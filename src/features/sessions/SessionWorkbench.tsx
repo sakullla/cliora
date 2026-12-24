@@ -8,7 +8,8 @@ import { createPortal } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
-import { acp, localSessionPrompt, mobileRemote, native, nativeAvailable, onAcpDependencyChanged, onAcpEvent, onLaunchSettingsChange, SESSION_CREATED_EVENT, SESSION_GRID_EVENT } from '../../lib/native';
+import { useLaunchSettings } from '../home/useLaunchSettings';
+import { acp, localSessionPrompt, mobileRemote, native, nativeAvailable, onAcpDependencyChanged, onAcpEvent, SESSION_CREATED_EVENT, SESSION_GRID_EVENT } from '../../lib/native';
 import { normalizeSessionGridEvent, type PtyGridState, type SessionGridEvent } from '../../types/mobileRemote';
 import { deleteAcpLaunchPreset, listAcpLaunchPresets, saveAcpLaunchPreset } from '../../lib/acpPresetsApi';
 import { promptSecretTokens } from '../../lib/secretCommands';
@@ -26,7 +27,7 @@ import { Icon } from '../../components/Icon';
 import { Button, IconButton } from '../../components/ui';
 import { ToolIcon, toolOptions } from '../../components/ToolIcon';
 import type { GitRootInfo, LaunchMode, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TwiglaneFeedbackPreview, TwiglaneReviewSignal, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchExit, WorkbenchGitContext, WorkbenchWorktree, WorkbenchOutput, WorkbenchRestoreCandidate, WorkbenchRestoreEvent, WorkbenchRestoreStage, WorkbenchSession, WorktreeBase, WorktreeBasePreview, WorktreeCleanupInspection, WorktreeCopySummary, WorktreeLaunchEvent, WorktreeLaunchIntent, WorktreeLaunchStage, WorktreeLedgerEntry, WorktreeMenuStatus } from '../../types/launch';
-import { preferredLaunchMode } from '../../types/launch';
+import { cappedLaunchMode, preferredLaunchMode } from '../../types/launch';
 import type { PromptContext } from '../../types/prompts';
 import { inferWorkspaceScope } from '../../lib/workspaceScope';
 import { defaultAcpProtocol, launchInteraction, launchYoloSupport, preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
@@ -109,6 +110,7 @@ import { WorkbenchLauncher, type LauncherQuickProject, type QuickProjectDirector
 import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { acpInboxRequests, createAcpStore, type AcpInboxRequest, type AcpSummary } from './acpStore';
 import { releaseAcpMedia, retainAcpMedia } from './acp/acpMediaCache';
+import { AcpRepositoryRootContext, repositoryRootOf } from './acp/repositoryPath';
 import {
   ACP_DRAFT_ATTACHMENTS_MOVED_EVENT,
   clearAcpDraft,
@@ -565,6 +567,9 @@ function findSelectionPreview(text: string): string {
     : clean;
 }
 
+/** One notice for everything a launch has to say: a later notice replaces the one before it. */
+const noticeLines = (...lines: string[]) => lines.filter(Boolean).join('\n');
+
 /** Every whitespace-separated term must appear in one of the fields (case-insensitive). */
 function matchesQuery(query: string, ...fields: Array<string | null | undefined>): boolean {
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -703,7 +708,7 @@ async function moveDraftAttachments(fromId: string, toId: string) {
 const EMPTY_COMMAND_ITEMS: CommandItem[] = [];
 const EMPTY_REMOTE_TARGETS: RemoteTarget[] = [];
 
-export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onOpenRecords, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onLiveCountChange, railToggleRef, windowChrome = null, captionSlotRef, notifications }: {
+export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onOpenRecords, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
   /** Home-to-Workbench launcher prefill request (e.g. "New Worktree thread", R1). */
   launcherPrefill?: { projectId?: string; directory?: string; toolId?: string; place?: 'worktree'; token: number } | null;
@@ -720,15 +725,23 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   paletteOpen?: boolean;
   onTogglePalette?: () => void;
   onRegisterPaletteCommands?: (commands: CommandItem[]) => void;
-  /** The app sidebar slot that shows the session list. Null keeps the list as a strip above the terminal. */
+  /** The shell's session panel body, which shows the list. Null keeps the list behind the title bar's switcher. */
   railHost?: HTMLElement | null;
-  /** The shared sidebar collapse state: a collapsed sidebar shows session icons only. */
+  /** A folded panel shows session icons only. */
   railSlim?: boolean;
   onToggleRailSlim?: () => void;
   onRailLayout?: (layout: WorkbenchRailLayout) => void;
+  /**
+   * How many sessions, on any host, hold something to handle or look at: the sessions behind the
+   * global inbox, each counted once. Called with the first count above zero and on every change,
+   * also while another page is on screen, and with 0 when the workbench unmounts.
+   */
+  onAttentionCountChange?: (count: number) => void;
   onLiveCountChange?: (count: number) => void;
-  /** The shell's sidebar toggle calls this so focus mode is left before the sidebar folds. */
+  /** The shell's panel toggle calls this so focus mode is left before the panel folds. */
   railToggleRef?: MutableRefObject<(() => void) | null>;
+  /** Lets the command palette name running sessions while another page is open; '' when a session has no title. */
+  sessionTitleRef?: MutableRefObject<((id: string) => string) | null>;
   active: boolean;
   tools: AdapterDescriptor[];
   remoteSshEnabled?: boolean;
@@ -769,6 +782,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [acpStore] = useState(() => createAcpStore({ onMediaChange: retainAcpMedia }));
   useEffect(() => () => acpStore.dispose(), [acpStore]);
   const conversations = useSyncExternalStore(acpStore.subscribeSummaries, acpStore.summaries);
+  const readAcpSnapshot = useCallback((id: string) => acpStore.get(id)?.snapshot, [acpStore]);
   const sessionStateUpdates = useRef(new Map<string, WorkbenchSession>());
   /** A restored snapshot can arrive before any list contains it. It survives the list reads
    *  that have not seen it yet; once the native list names that id, the list is authoritative. */
@@ -841,7 +855,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const remoteTargets = loadedRemoteTargets ?? syncedRemoteTargets;
   const [activeTargetId, setActiveTargetId] = useState(remoteTargetId);
   const [hostManagerOpen, setHostManagerOpen] = useState(false);
-  const [launchSettings, setLaunchSettings] = useState<LaunchSettings | null>(null);
+  const { settings: launchSettings, unread: launchSettingsUnread, ready: launchSettingsReady, adopt: setLaunchSettings } = useLaunchSettings(active);
   /** How the next local session talks to its CLI. A stored value that cannot be
    *  recognized reads as the terminal, exactly as the settings row does. */
   const savedInteraction: 'terminal' | 'acp' = launchSettings?.interactionError ? 'terminal' : launchSettings?.interaction === 'acp' ? 'acp' : 'terminal';
@@ -1701,7 +1715,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         clearDismissedInboxReadIds([event.sessionId]);
       } else if (event.kind === 'item' && event.item.kind === 'turn') {
         clearDismissedInboxReadIds([event.sessionId]);
-        if (!activeRef.current || !visibleIdsRef.current.includes(event.sessionId)) {
+        if (!inView(event.sessionId)) {
           setUnreadIds((current) => toggleInSet(current, event.sessionId, true));
         }
       }
@@ -1909,8 +1923,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   effectiveGridRef.current = effectiveGrid;
   const activeRef = useRef(active);
   activeRef.current = active;
+  // A session is in view only while the workbench is the page on screen: one that is merely
+  // selected behind another page still has to say that its turn ended.
+  const inView = (id: string) => activeRef.current && visibleIdsRef.current.includes(id);
   useEffect(() => {
     if (!active) return;
+    for (const id of visibleIds) handles.current.get(id)?.seen();
     setUnreadIds((current) => visibleIds.some((id) => current.has(id)) ? new Set([...current].filter((id) => !visibleIds.includes(id))) : current);
     setAttentionIds((current) => visibleIds.some((id) => current.has(id)) ? new Set([...current].filter((id) => !visibleIds.includes(id))) : current);
     clearDismissedInboxReadIds(visibleIds);
@@ -1966,7 +1984,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const wasRunning = prevMap.get(item.id);
       if (wasRunning === true && !item.running) {
         exitedIds.push(item.id);
-        if ((!activeRef.current || !visibleIdsRef.current.includes(item.id)) && sessionConfirmedEnded(item)) {
+        if (!inView(item.id) && sessionConfirmedEnded(item)) {
           unreadExitedIds.push(item.id);
         }
       }
@@ -2047,7 +2065,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (startedNewTurn || finishedTurn) {
           unmuteAcpIds.push(id);
         }
-        if (finishedTurn && (!activeRef.current || !visibleIdsRef.current.includes(id))) {
+        if (finishedTurn && !inView(id)) {
           unreadAcpIds.push(id);
         }
       }
@@ -2055,7 +2073,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const now = Date.now();
       const allowed = kind != null && acpNoticeAllowed({
         soundEnabled: soundEnabledRef.current,
-        viewing: id === selectedIdRef.current,
+        viewing: activeRef.current && id === selectedIdRef.current,
         windowFocused: documentVisible() && document.hasFocus(),
         now,
         lastAt: entry?.at ?? 0,
@@ -2082,11 +2100,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   useEffect(() => {
     const node = rootRef.current;
     if (!node) return;
-    // The breakpoints were tuned with a 60px icon rail beside the workbench. A docked session
-    // list widens the sidebar instead, so its extra room still counts as part of the frame.
-    const sidebar = railHost?.closest('aside') ?? null;
+    // The breakpoints were tuned with only an icon rail beside the workbench. The session panel
+    // takes its room from the same frame, so its width still counts.
+    const panel = railHost?.closest<HTMLElement>('.session-panel') ?? null;
     const update = () => {
-      const width = node.clientWidth + (sidebar ? Math.max(0, sidebar.getBoundingClientRect().width - 60) : 0);
+      const width = node.clientWidth + (panel?.getBoundingClientRect().width ?? 0);
       const stageWidth = stageRef.current?.clientWidth ?? width;
       const captionReserve = stageWindowChrome === 'windows' ? 146 : stageWindowChrome === 'linux' ? 120 : 0;
       const barWidth = Math.max(0, stageWidth - captionReserve);
@@ -2112,7 +2130,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const observer = new ResizeObserver(update);
     observer.observe(node);
     if (stageRef.current) observer.observe(stageRef.current);
-    if (sidebar) observer.observe(sidebar);
+    if (panel) observer.observe(panel);
     window.addEventListener('resize', update);
     return () => {
       observer.disconnect();
@@ -2677,7 +2695,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     },
     bell: (id) => {
       if (soundEnabledRef.current) playWorkbenchChime('bell');
-      if (id === selectedIdRef.current && document.hasFocus()) return;
+      if (activeRef.current && id === selectedIdRef.current && document.hasFocus()) return;
       setAttentionIds((current) => {
         if (current.has(id)) return current;
         const next = new Set(current);
@@ -2718,7 +2736,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         const programErrored = prev?.program?.state !== 'error' && value.program?.state === 'error';
         if ((commandFinished || programFinished || programErrored) && dismissedInboxDoneIdsRef.current.has(id)) {
           clearDismissedInboxReadIds([id]);
-          if (!activeRef.current || !visibleIdsRef.current.includes(id)) {
+          if (!inView(id)) {
             setUnreadIds((current) => toggleInSet(current, id, true));
           }
         }
@@ -2730,9 +2748,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         return next;
       });
     },
+    inView,
     outputActive: (id, isActive) => {
       setActiveOutputIds((current) => toggleInSet(current, id, isActive));
-      if (isActive && !visibleIdsRef.current.includes(id) && !dismissedInboxDoneIdsRef.current.has(id)) {
+      if (isActive && !inView(id) && !dismissedInboxDoneIdsRef.current.has(id)) {
         setUnreadIds((current) => toggleInSet(current, id, true));
       }
     },
@@ -3176,17 +3195,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     void native.listProjects().then((listed) => {
       if (alive) setProjects(Array.isArray(listed) ? listed : []);
     }).catch(() => {});
-    void native.getLaunchSettings().then((settings) => {
-      if (alive && settings) setLaunchSettings(settings);
-    }).catch(() => {});
-    // The Settings modal edits launch preferences while the workbench stays mounted.
-    const offLaunchSettings = onLaunchSettingsChange((settings) => {
-      if (alive && settings) setLaunchSettings(settings);
-    });
     void native.listWorktreeLedger().then((rows) => {
       if (alive) setLedger(Array.isArray(rows) ? rows : []);
     }).catch(() => {});
-    return () => { alive = false; offLaunchSettings(); };
+    return () => { alive = false; };
   }, [active, focusToken, focusSessionId, reload, remoteSshEnabled, t]);
 
   useEffect(() => { lastRemoteDiscovery.current.clear(); }, [reload, remoteSshEnabled]);
@@ -4156,14 +4168,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
   }, [launcherOpen, activeTargetId]);
   useEffect(() => {
-    if (!launcherOpen || !launchSettings) return;
+    if (!launcherOpen || !launchSettings && !launchSettingsUnread) return;
     if (!dialogPlaceTouched.current) {
-      setDialogPlace(launchSettings.worktreeLaunchError ? 'direct' : launchSettings.worktreeLaunch === 'worktree' ? 'worktree' : 'direct');
+      setDialogPlace(launchSettings?.worktreeLaunch === 'worktree' && !launchSettings.worktreeLaunchError ? 'worktree' : 'direct');
     }
     if (!launchModeTouched.current && effectiveLaunchToolId) {
       applyPreferredMode(launchSettings, dialogModeTarget(workspaceValue), effectiveLaunchToolId);
     }
-  }, [launcherOpen, launchSettings, effectiveLaunchToolId]);
+  }, [launcherOpen, launchSettings, launchSettingsUnread, effectiveLaunchToolId]);
 
   function openNewSessionDialog(prefill?: { toolId?: string; projectId?: string; remoteProjectId?: string; directory?: string; place?: 'worktree'; initialPrompt?: string; interaction?: 'terminal' | 'acp'; prefillDraftOnly?: boolean; compare?: boolean }, targetOverride?: string) {
     setWorktreeMenuOpen(false);
@@ -4183,13 +4195,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     dialogPlaceTouched.current = !!prefill?.place;
     const placeOf = (settings: LaunchSettings | null) => settings?.worktreeLaunchError ? 'direct' : settings?.worktreeLaunch === 'worktree' ? 'worktree' : 'direct';
     setDialogPlace(prefill?.place ?? placeOf(launchSettings));
-    // The preference is edited in Settings, so read it again: an untouched choice follows it.
-    if (nativeAvailable) void native.getLaunchSettings().then((settings) => {
-      if (!settings) return;
-      setLaunchSettings(settings);
+    // An untouched choice follows the settings. When they cannot be read it falls back to normal mode.
+    if (nativeAvailable) void launchSettingsReady().then(({ settings, unread }) => {
+      if (unread) setNotice(t('home.launcher.settingsUnreadDefault'));
       if (!dialogPlaceTouched.current) setDialogPlace(placeOf(settings));
       if (!launchModeTouched.current) applyPreferredMode(settings, launchModeBasis.current.target, launchModeBasis.current.toolId);
-    }).catch(() => {});
+    });
     setBaseChoice(null);
     setBaseDefaultRef(null);
     skipPreviewContext.current = null;
@@ -4311,7 +4322,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     try {
       const tool = terminalTools.find((item) => item.id === toolId);
       if (savedInteraction === 'acp' && !await ensureAcpDependency(tool, project.targetId, () => launchSelection.current.host === project.targetId)) return;
-      const mode = preferredLaunchMode(launchSettings, 'project', launchYoloSupport(tool, savedInteraction).available);
+      const { settings, unread } = await launchSettingsReady();
+      const unreadNote = unread ? t('home.launcher.settingsUnreadMode') : '';
+      if (unreadNote) setNotice(unreadNote);
+      const mode = preferredLaunchMode(settings, 'project', launchYoloSupport(tool, savedInteraction).available);
       const result = await native.launchCli({
         toolId,
         projectId: `remote:${project.id}`,
@@ -4324,7 +4338,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         resumeLatest: false,
         worktreeIntent: 'given',
       });
-      if (result.warnings?.length) setNotice(result.warnings.join('\n'));
+      if (result.warnings?.length) setNotice(noticeLines(unreadNote, ...result.warnings));
       const opened = await adoptLaunchResult(result);
       if (opened) {
         onFailure(null);
@@ -4333,7 +4347,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         const listed = await native.listWorkbenchSessions().catch(() => sessionsRef.current);
         if (Array.isArray(listed)) applyListedSessions(listed);
       } else {
-        setNotice(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'));
+        setNotice(noticeLines(t(result.status === 'desktop_requested' ? 'sessions.desktopOpened' : 'sessions.externalOpened'), unreadNote, ...result.warnings ?? []));
       }
     } catch (value) {
       setActionError(formatFailure(value, t('sessions.launchFailed'), t('sessions.failureHint')));
@@ -4527,7 +4541,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (!fallback && dialogInteraction === 'acp' && !await ensureAcpDependency(selectedLaunchTool, activeTargetId, isCurrent)) return;
       if (!isCurrent()) return;
       let useWorkbench = launchSettings?.selected === 'workbench';
-      if (launchSettings && launchSettings.selected !== 'workbench') {
+      if (launchSettings ? launchSettings.selected !== 'workbench' : launchSettingsUnread) {
         const updated = await native.setPreferredTerminal('workbench').catch(() => null);
         if (!isCurrent()) return;
         if (updated) setLaunchSettings(updated);
@@ -5615,8 +5629,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   const filteredSessions = useMemo(() => {
     const query = railSearch.trim().toLowerCase();
+    if (!query) return scopedSessions;
     return scopedSessions.filter((session) => {
-      if (!query) return true;
       if (
         toolName(session).toLowerCase().includes(query)
         || (titles.get(session.id) ?? '').toLowerCase().includes(query)
@@ -5641,11 +5655,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     });
   }, [scopedSessions, railSearch, projects, remoteProjects, gitContexts, tools, titles, conversations, customSessionNames, acpStore]);
 
-  const arrangedSessions = useMemo(() => {
-    const present = new Set(filteredSessions.map((session) => session.id));
+  // Every session of this host in list order; a search only narrows what is shown of it.
+  const arrangedHostSessions = useMemo(() => {
+    const present = new Set(scopedSessions.map((session) => session.id));
     const pinned = arrangement.pinned.filter((id) => present.has(id));
     const pinnedSet = new Set(pinned);
-    const rest = filteredSessions.filter((session) => !pinnedSet.has(session.id));
+    const rest = scopedSessions.filter((session) => !pinnedSet.has(session.id));
     const rank = new Map(arrangement.order.map((id, index) => [id, index]));
     // Sessions the user never placed keep their natural order after the arranged ones,
     // so a newly started session joins the end of its group instead of jumping to the top.
@@ -5657,9 +5672,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (rb === undefined) return -1;
       return ra - rb;
     });
-    const byId = new Map(filteredSessions.map((session) => [session.id, session]));
+    const byId = new Map(scopedSessions.map((session) => [session.id, session]));
     return [...pinned.map((id) => byId.get(id)!), ...rest];
-  }, [filteredSessions, arrangement]);
+  }, [scopedSessions, arrangement]);
+  const arrangedSessions = useMemo(() => {
+    if (filteredSessions === scopedSessions) return arrangedHostSessions;
+    const matching = new Set(filteredSessions.map((session) => session.id));
+    return arrangedHostSessions.filter((session) => matching.has(session.id));
+  }, [arrangedHostSessions, filteredSessions, scopedSessions]);
 
   // Every session holds an explicit rank, not only the ones moved by hand. A restart restores
   // sessions under new ids and maps the ranks across, so the rail comes back in the same order;
@@ -7137,11 +7157,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
    * The list is memoised so the workbench can re-render for its own reasons without rebuilding
    * every row: the facts below are the ones a row shows.
    */
-  const railSessions: RailSession[] = useMemo(() => {
+  const hostRailSessions: RailSession[] = useMemo(() => {
     // Disambiguate directory basenames once across the current scope while preserving distinct parent folders (R2).
     const localDirs: string[] = [];
     const remoteDirs: string[] = [];
-    for (const session of arrangedSessions) {
+    for (const session of arrangedHostSessions) {
       const snap = acpStore.get(session.id)?.snapshot;
       const isEndpoint = snap?.transport?.target === 'endpoint' || session.toolId === 'endpoint';
       if (isEndpoint) continue;
@@ -7154,7 +7174,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
     const localDirLabels = disambiguateDirectoryLabels(localDirs);
     const remoteDirLabels = disambiguateDirectoryLabels(remoteDirs, { caseInsensitive: false });
-    return arrangedSessions.map((session) => {
+    return arrangedHostSessions.map((session) => {
       const evidence = taskEvidenceOf(session);
       const task = taskStateFor(evidence);
       const snap = acpStore.get(session.id)?.snapshot;
@@ -7256,7 +7276,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         isWorktree: rowIsWorktree,
       };
     });
-  }, [activeTargetId, archivedIds, arrangedSessions, arrangement, attentionIds, activeOutputIds, clock, codeStatusReviews, commandById, conversations, customSessionNames, gitContexts, gitRoots, ledger, projects, remoteProjects, reviewStates, semanticsById, sessions, split, starredKeys, t, titles, tools, unreadIds]);
+  }, [activeTargetId, archivedIds, arrangedHostSessions, arrangement, attentionIds, activeOutputIds, clock, codeStatusReviews, commandById, conversations, customSessionNames, gitContexts, gitRoots, ledger, projects, remoteProjects, reviewStates, semanticsById, sessions, split, starredKeys, t, titles, tools, unreadIds]);
+  const railSessions = useMemo(() => {
+    if (arrangedSessions === arrangedHostSessions) return hostRailSessions;
+    const shown = new Set(arrangedSessions.map((session) => session.id));
+    return hostRailSessions.filter((item) => shown.has(item.session.id));
+  }, [hostRailSessions, arrangedSessions, arrangedHostSessions]);
 
   // Cross-host Global Inbox items aggregated across ALL loaded local + SSH sessions (never clipped by activeTargetId or railSearch, R3).
   const globalInboxItems: GlobalInboxItem[] = useMemo(() => {
@@ -7342,6 +7367,21 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
     return items;
   }, [sessions, conversationRows, remoteProjects, remoteTargets, activeTargetId, reviewStates, dismissedDeliveryKeys, dismissedInboxDoneIds, feedback, unreadIds, attentionIds, activeOutputIds, clock, codeStatusReviews, commandById, conversations, customSessionNames, gitContexts, gitRoots, ledger, projects, semanticsById, t, titles, tools]);
+
+  const attentionCount = useMemo(() => new Set(globalInboxItems.map((item) => item.sessionId)).size, [globalInboxItems]);
+  const onAttentionCountChangeRef = useRef(onAttentionCountChange);
+  onAttentionCountChangeRef.current = onAttentionCountChange;
+  const reportedAttentionCount = useRef(0);
+  useEffect(() => {
+    if (reportedAttentionCount.current === attentionCount) return;
+    reportedAttentionCount.current = attentionCount;
+    onAttentionCountChangeRef.current?.(attentionCount);
+  }, [attentionCount]);
+  useEffect(() => () => {
+    if (reportedAttentionCount.current === 0) return;
+    reportedAttentionCount.current = 0;
+    onAttentionCountChangeRef.current?.(0);
+  }, []);
 
   const markInboxDoneRead = useCallback((sessionId: string) => {
     dismissInboxReadIds([sessionId]);
@@ -7521,9 +7561,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   /**
    * The display-only projection the native attention hub consumes. It carries no
    * prompt, transcript or path body; the native side only uses it for tray rows,
-   * badges, notifications and the next-attention jump.
+   * badges, notifications and the next-attention jump. It covers the whole host: a search in the
+   * list hides rows, not facts.
    */
-  const attentionRows = useMemo(() => railSessions.map((item) => {
+  const attentionRows = useMemo(() => hostRailSessions.map((item) => {
     const conversation = conversationOf(item.session.id);
     const evidence = taskEvidenceOf(item.session);
     const host = libraryHostId(item.session.projectId, remoteProjects);
@@ -7539,7 +7580,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       attentionKind: evidence.attention ?? null,
       unread: item.unread,
     };
-  }), [railSessions, remoteProjects, conversations, semanticsById]);
+  }), [hostRailSessions, remoteProjects, conversations, semanticsById]);
   const attentionProjection = useMemo(
     () => buildAttentionSnapshot(attentionRows, attentionSince.current, Date.now()),
     [attentionRows],
@@ -7554,16 +7595,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const notificationSettings = useMemo(() => notificationPreferences(notifications), [notifications]);
   const inputReadyById = useMemo(() => {
     const ready: Record<string, boolean> = {};
-    for (const item of railSessions) {
+    for (const item of hostRailSessions) {
       const conversation = conversationOf(item.session.id);
       ready[item.session.id] = conversation
         ? conversation.state === 'ready'
         : semanticsById.get(item.session.id)?.inputReady === true;
     }
     return ready;
-  }, [railSessions, conversations, semanticsById]);
+  }, [hostRailSessions, conversations, semanticsById]);
   useEffect(() => {
-    const rows = railSessions.map((item) => {
+    const rows = hostRailSessions.map((item) => {
       const conversation = conversationOf(item.session.id);
       const host = libraryHostId(item.session.projectId, remoteProjects);
       return {
@@ -7587,7 +7628,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         completedAtMs: event.completedAtMs,
       }).catch(() => {});
     }
-  }, [railSessions, remoteProjects, conversations, inputReadyById, notificationSettings.completed]);
+  }, [hostRailSessions, remoteProjects, conversations, inputReadyById, notificationSettings.completed]);
   const copiedMessage = copiedState === 'branch' ? t('sessions.branchCopied') : copiedState === 'path' ? t('sessions.pathCopied')
     : copiedState === 'output' ? t('sessions.outputCopied')
       : copiedState === 'selection' ? t('sessions.selectionCopied') : t('sessions.outputEmpty');
@@ -7839,7 +7880,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   useEffect(() => {
     onRailLayout?.({ docked: railShown, focus: railDocked && focusMode });
   }, [onRailLayout, railShown, railDocked, focusMode]);
-  // The sidebar is the rail's column now: its width follows the stored rail width.
+  if (sessionTitleRef) sessionTitleRef.current = (id) => {
+    const row = sessions.find((item) => item.id === id) ?? conversationRows.find((item) => item.id === id);
+    return row ? stableTitle(taskTitle(row)) : '';
+  };
+  // The shell lays the panel out as a column: its width follows the stored rail width.
   useEffect(() => {
     const shell = railHost?.closest<HTMLElement>('.shell');
     if (!shell) return;
@@ -7847,7 +7892,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return () => { shell.style.removeProperty('--rail-w'); };
   }, [railHost, railWidth]);
   // Narrow-viewport switcher button still reflects whether any background session needs attention.
-  const narrowAttentionCount = railSessions.filter((item) => item.bucket === 'attention' && item.session.id !== selectedId).length;
+  const narrowAttentionCount = hostRailSessions.filter((item) => item.bucket === 'attention' && item.session.id !== selectedId).length;
   function selectSession(id: string, focusTerminal = true) {
     pendingCrossActionRef.current = null;
     if (focusTerminal) setNarrowRailOpen(false);
@@ -7958,6 +8003,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const supportsAcp = !!tool?.acp && tool.acp.state !== 'unsupported';
     const interaction = choice?.interaction ?? (supportsAcp ? launchInteraction(tool, launchSettings, { remote: project.isRemote }) : 'terminal');
     return { ...project, toolId, toolName: tool?.name ?? toolId, interaction, workspace, remembered: !!choice,
+      mode: preferredLaunchMode(launchSettings, 'project', launchYoloSupport(tool, interaction).available),
       unavailable: !tool || (interaction === 'acp' && !supportsAcp) };
   }
 
@@ -8007,8 +8053,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setNotice('');
     let chosenInteraction: 'acp' | 'terminal' = 'terminal';
     try {
-      let settings = launchSettings ?? await native.getLaunchSettings().catch(() => null);
-      if (settings && !launchSettings) setLaunchSettings(settings);
+      let { settings, unread } = await launchSettingsReady();
+      const unreadNote = unread ? t('home.launcher.settingsUnreadMode') : '';
+      if (unreadNote) setNotice(unreadNote);
       if (settings && settings.selected !== 'workbench') {
         const updated = await native.setPreferredTerminal('workbench').catch(() => null);
         if (updated) { setLaunchSettings(updated); settings = updated; }
@@ -8020,7 +8067,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (interaction === 'acp' && !await ensureAcpDependency(tool, targetHost, stillCurrent)) return;
       if (!stillCurrent()) return;
       const yoloOk = launchYoloSupport(tool, interaction).available;
-      const mode = preferredLaunchMode(settings, 'project', yoloOk);
+      // The row names the mode; the newest settings can only make it stricter.
+      const mode = cappedLaunchMode(project.mode ?? 'normal', preferredLaunchMode(settings, 'project', yoloOk));
       const storedAcp = settings ? (!settings.interactionError && settings.interaction === 'acp') : savedInteraction === 'acp';
       const request: LaunchRequest = {
         toolId,
@@ -8034,7 +8082,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         ...(interaction === 'acp' ? { acpProtocol: defaultAcpProtocol(tool) } : {}),
       };
       const result = await native.launchCli(request);
-      if (result.warnings?.length) setNotice(result.warnings.join('\n'));
+      if (result.warnings?.length) setNotice(noticeLines(unreadNote, ...result.warnings));
       const opened = await adoptLaunchResult(result);
       if (opened) {
         onFailure(null);
@@ -8044,7 +8092,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (Array.isArray(listed)) applyListedSessions(listed);
         return;
       }
-      setNotice(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'));
+      setNotice(noticeLines(t(result.status === 'desktop_requested' ? 'sessions.desktopOpened' : 'sessions.externalOpened'), unreadNote, ...result.warnings ?? []));
     } catch (value) {
       const stage = extractLaunchStage(value);
       const canFallbackTerminal = chosenInteraction === 'acp'
@@ -8063,6 +8111,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
   }
 
+  /** How a recent session continues with these settings: as a conversation when they prefer one, else in a terminal. */
+  function quickResumePlan(session: HistorySession, settings: LaunchSettings | null, limit: LaunchMode = 'yolo') {
+    const descriptor = terminalTools.find((item) => item.id === session.toolId);
+    const conversationMode = cappedLaunchMode(limit, preferredLaunchMode(settings, 'cli', launchYoloSupport(descriptor, 'acp').available));
+    const request = historyConversationRequest(descriptor, settings, session, conversationMode);
+    const mode = request ? conversationMode : cappedLaunchMode(limit, preferredLaunchMode(settings, 'cli', preferredYoloAvailable(descriptor, settings, { resume: true })));
+    return { request, mode };
+  }
+
   async function resumeQuickHistorySession(session: HistorySession) {
     if (launchingNew || newLaunchPending.current || quickBusyId) return;
     const descriptor = terminalTools.find((item) => item.id === session.toolId);
@@ -8072,18 +8129,18 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setActionError('');
     setNotice('');
     try {
-      let settings = launchSettings ?? await native.getLaunchSettings().catch(() => null);
-      if (settings && !launchSettings) setLaunchSettings(settings);
+      let { settings, unread } = await launchSettingsReady();
+      const unreadNote = unread ? t('home.launcher.settingsUnreadMode') : '';
+      if (unreadNote) setNotice(unreadNote);
       if (settings && settings.selected !== 'workbench') {
         const updated = await native.setPreferredTerminal('workbench').catch(() => null);
         if (updated) { setLaunchSettings(updated); settings = updated; }
       }
-      const conversationMode = preferredLaunchMode(settings, 'cli', launchYoloSupport(descriptor, 'acp').available);
-      const request = historyConversationRequest(descriptor, settings, session, conversationMode);
+      // The row names the mode; the newest settings can only make it stricter.
+      const { request, mode } = quickResumePlan(session, settings, quickResumePlan(session, launchSettings).mode);
       if (request?.interaction === 'acp' && !await ensureAcpDependency(descriptor, 'local', () => launchSelection.current.open && launchSelection.current.host === activeTargetId)) return;
-      const mode = request ? conversationMode : preferredLaunchMode(settings, 'cli', preferredYoloAvailable(descriptor, settings, { resume: true }));
       const result = request ? await native.launchCli(request) : await native.resumeHistorySession(session.id, mode);
-      if (result.warnings?.length) setNotice(result.warnings.join('\n'));
+      if (result.warnings?.length) setNotice(noticeLines(unreadNote, ...result.warnings));
       const opened = await adoptLaunchResult(result);
       if (opened) {
         onFailure(null);
@@ -8093,7 +8150,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (Array.isArray(listed)) applyListedSessions(listed);
         return;
       }
-      setNotice(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'));
+      setNotice(noticeLines(t(result.status === 'desktop_requested' ? 'sessions.desktopOpened' : 'sessions.externalOpened'), unreadNote, ...result.warnings ?? []));
     } catch (value) {
       setQuickError({ message: formatFailure(value, t('sessions.launchFailed'), t('sessions.failureHint')) });
     } finally {
@@ -8208,7 +8265,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       });
     }
   }
-  const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} inboxSlot={railInboxSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} compareGroups={compareGroups} collapsedCompareGroups={collapsedCompareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onOpenCompareSummary={(groupId) => setCompareSummaryGroupId(groupId)} onFocusCompareGroup={focusCompareGroupInGrid} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
+  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} compareGroups={compareGroups} collapsedCompareGroups={collapsedCompareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onOpenCompareSummary={(groupId) => setCompareSummaryGroupId(groupId)} onFocusCompareGroup={focusCompareGroupInGrid} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     endedCollapsed={endedCollapsed} archivedCollapsed={archivedCollapsed}
     onToggleEnded={toggleEndedCollapsed} onToggleArchived={toggleArchivedCollapsed} onSearch={setRailSearch} onSelect={railSelect} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onClearArchived={railClearArchived} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
@@ -8440,7 +8497,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             '--split-pct': `${(effectiveSplitRatio * 100).toFixed(4)}%`,
           }) as unknown as CSSProperties : undefined;
           return <div className={styles.window} hidden={launcherOpen || (!current && !feedbackPanelHere)} data-split={split ? 'true' : undefined} data-tone={tone}>
-            {current && <header className={styles.stageBar} data-window-titlebar={stageWindowChrome ?? undefined} {...windowDragRegionProps(stageWindowChrome)} onDoubleClick={(event) => {
+            {current && <header className={styles.stageBar} data-stage-align={currentIsAcp && !split ? 'conversation' : 'terminal'} style={{ '--stage-dock': `${currentInspectorDockedWidth}px` } as CSSProperties} data-window-titlebar={stageWindowChrome ?? undefined} {...windowDragRegionProps(stageWindowChrome)} onDoubleClick={(event) => {
               // In a browser, double-clicking the bare title bar toggles focus mode. In the desktop
               // window this bar is the window's title bar, where a double-click maximizes instead.
               if (stageWindowChrome) return;
@@ -8694,7 +8751,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       onFocusNextPane={() => focusGridDirection('next')}
                     />
                     <IconButton size="sm" className={`${styles.toolButton} ${styles.focusBtn}`} aria-pressed={focusMode} aria-label={focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')} title={(focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')) + ' · ' + t('sessions.focusHint')} onClick={() => setFocusMode((value) => !value)} icon={<Icon name={focusMode ? 'minimize' : 'maximize'} size={15} />} />
-                    <IconButton size="sm" className={`${styles.toolButton} ${styles.moreActionBtn}`} data-tool="more" aria-label={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={15} />} />
+                    <IconButton size="sm" className={styles.toolButton} data-tool="more" aria-label={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={15} />} />
                     {currentIsLocal && current.directory && (
                       <OpenInIdeMenu
                         headless
@@ -8980,7 +9037,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   if (conversations.has(session.id)) {
                     const scopeKey = `${acpHostScopeKey(session, acpStore.get(session.id)?.snapshot)}\0${session.toolId}`;
                     const placement = split && pane >= 0 ? paneGridPlacement(effectiveGrid.effectiveTopology, pane) : undefined;
-                    return <AcpConversation key={session.id}
+                    const repositoryRoot = remotePane ? null : repositoryRootOf(session.directory, lookupGitRoot(session.directory, gitRoots));
+                    return <AcpRepositoryRootContext.Provider key={session.id} value={repositoryRoot}><AcpConversation
                       store={acpStore} sessionId={session.id} toolName={toolName(session)} active={visible} inStage={pane >= 0} focused={focused} pane={split ? pane : undefined} panePlacement={placement} header={split && visible ? paneHeader(session, pane) : null}
                       inspectorOpen={inspectorPrefs[session.id] ?? null}
                       promptContext={promptContextBySessionId.get(session.id) ?? null} workspaces={businessWorkspaces} dropActive={visible && dropTarget === session.id} findOpen={findOpen && focused}
@@ -8989,7 +9047,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       canOpenTwiglane={nativeAvailable && !!session.directory}
                       canReattachRemote={!!remotePane}
                       openNativeIds={openNativeIdsByKey.get(scopeKey) ?? EMPTY_OPEN_NATIVE_IDS}
-                      bridge={acpBridge} handles={acpHandles} />;
+                      bridge={acpBridge} handles={acpHandles} /></AcpRepositoryRootContext.Provider>;
                   }
                   const upload = uploads.tasks[session.id];
                   const uploadIncomplete = remotePane && upload && upload.uploaded < upload.total;
@@ -9138,7 +9196,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             />
           ) : undefined}
           remoteEnabled={remoteSshEnabled}
-          showHostSwitcher={!wideShell || railSlim || focusMode}
+          showHostSwitcher={!wideShell || focusMode}
           remoteTargets={remoteTargets.filter((target) => target.enabled)}
           activeRemoteTarget={activeRemoteTarget}
           activeTargetId={activeTargetId}
@@ -9148,6 +9206,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           onOpenRecords={onOpenRecords}
           recentProjects={launcherRecentProjects}
           recentSessions={launcherRecentHistory}
+          quickSessionMode={(session) => quickResumePlan(session, launchSettings).mode}
           quickBusyId={quickBusyId}
           quickError={quickError?.message ?? ''}
           quickErrorStage={quickError?.stage ?? null}
@@ -9325,7 +9384,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           open={Boolean(compareSummaryGroupId)}
           group={compareGroups.find((item) => item.id === compareSummaryGroupId) ?? null}
           sessionsById={new Map(scopedSessions.map((item) => [item.id, item]))}
-          snapshotsById={new Map([...conversations.keys()].map((id) => [id, acpStore.get(id)?.snapshot]).filter((entry): entry is [string, AcpSessionSnapshot] => Boolean(entry[1])))}
+          readSnapshot={readAcpSnapshot}
+          subscribeSnapshot={acpStore.subscribe}
           onFetchChanges={(sessionId) => acp.worktreeChanges(sessionId).catch(() => null)}
           onCompareFileDiff={(leftDir, rightDir, path) => native.workspaceCompareFileDiff(leftDir, rightDir, path)}
           onInspectWorktreeCleanup={path => native.inspectWorktreeCleanup(path, null)}
@@ -9347,7 +9407,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       </section>
     </div>
 
-    {/* Wide windows show the session list in the app sidebar, where it replaces the page list. */}
+    {/* Wide windows show the session list in the shell's panel, beside the navigation. */}
     {railHost && showRail && createPortal(<>
       {rail}
       {/* A focusable separator is a window splitter: it exposes its size range and current value, and

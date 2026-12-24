@@ -60,6 +60,9 @@ async function setup(page: Page, supported = true, currentVersion = '3000.11.2',
 }
 
 const cliRow = (page: Page) => page.locator('[data-install-row="cli"]');
+/** Starting a run closes the rows and its progress stands where the versions were. */
+const chrome = (page: Page) => page.locator('[data-workspace-chrome]');
+const openRows = (page: Page) => page.getByText('安装与更新', { exact: true }).click();
 
 test('version lookup retries and an in-place installation can cancel, retry and show its log', async ({ page }) => {
   await setup(page);
@@ -70,9 +73,12 @@ test('version lookup retries and an in-place installation can cancel, retry and 
   await expect(row.getByText('3000.11.3', { exact: true })).toBeVisible();
   await row.getByRole('button', { name: '更新', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '更新', exact: true }).click();
-  // Progress takes its own line of the row: no sheet opens and nothing floats over the page.
-  const progress = row.getByRole('group', { name: '正在更新 Devin' });
+  // Progress takes the place of the versions: no sheet opens, nothing floats, and the rows close.
+  const progress = chrome(page).getByRole('group', { name: '正在更新 Devin' });
+  await expect(row).toBeHidden();
   await expect(progress).toContainText('Running postinstall');
+  // The button that started it is gone; the keyboard stays on the header line.
+  await expect(page.locator('summary').filter({ hasText: '安装与更新' })).toBeFocused();
   await expect(page.locator('dialog[open]')).toHaveCount(0);
   expect(await progress.evaluate((node) => {
     for (let at: Element | null = node; at && !at.matches('[data-tools-page]'); at = at.parentElement) if (getComputedStyle(at).position === 'fixed') return 'fixed';
@@ -87,11 +93,13 @@ test('version lookup retries and an in-place installation can cancel, retry and 
   await page.keyboard.press('Escape');
   await expect(log).toHaveCount(0);
   await expect(progress).toBeVisible();
-  // Closing the install panel keeps the progress in the page flow; reopening returns it to its row.
+  // Opening and closing the rows leaves the progress and its cancel where they are.
   const summary = page.locator('summary').filter({ hasText: '安装与更新' });
   await summary.click();
-  await expect(page.locator('[data-workspace-chrome]').getByRole('group', { name: '正在更新 Devin' })).toBeVisible();
+  await expect(row).toBeVisible();
+  await expect(progress).toBeVisible();
   await summary.click();
+  await expect(row).toBeHidden();
   await expect(progress).toBeVisible();
   for (const width of [1360, 720, 640]) {
     await page.setViewportSize({ width, height: 900 });
@@ -100,10 +108,10 @@ test('version lookup retries and an in-place installation can cancel, retry and 
     expect(cancel.x + cancel.width).toBeLessThanOrEqual(width);
   }
   await progress.getByRole('button', { name: '取消安装' }).click();
-  const failed = row.getByRole('group', { name: 'Devin 未完成' });
+  const failed = chrome(page).getByRole('group', { name: 'Devin 未完成' });
   await expect(failed).toContainText('安装已取消');
   await failed.getByRole('button', { name: '重试', exact: true }).click();
-  const done = row.getByRole('group', { name: 'Devin 已更新' });
+  const done = chrome(page).getByRole('group', { name: 'Devin 已更新' });
   await expect(done).toContainText('当前版本 3000.11.3');
   await done.getByRole('button', { name: '查看日志' }).click();
   await expect(log.getByLabel('安装日志')).toContainText('completed upgrade');
@@ -457,8 +465,7 @@ test('ACP bridge install supports live progress, cancel, retry, probe refresh, a
 
   await bridge.getByRole('button', { name: '安装桥接包' }).click();
   await page.getByRole('dialog').getByRole('button', { name: '安装', exact: true }).click();
-  // The bridge's own row carries its progress, not the CLI row above it.
-  const progress = bridge.locator('[data-maintenance-inline]');
+  const progress = chrome(page).locator('[data-maintenance-inline]');
   await expect(progress).toHaveAttribute('aria-label', '正在安装 Codex ACP 桥接包');
   await expect(progress).toContainText('Running install_acp');
   await progress.getByRole('button', { name: '取消安装' }).click();
@@ -468,6 +475,7 @@ test('ACP bridge install supports live progress, cancel, retry, probe refresh, a
   await expect(progress).toContainText('当前版本 2.12.1');
   await progress.getByRole('button', { name: '完成' }).click();
 
+  await openRows(page);
   await expect(bridge).toHaveAttribute('data-acp-status', 'installed');
   await expect(bridge.getByText('已安装', { exact: true })).toBeVisible();
   await expect(bridge.getByText('已是最新版本')).toBeVisible();
@@ -505,9 +513,10 @@ test('ACP bridge detects obsolete package, migrates safely, and allows managed u
   await expect(confirmDialog).toContainText('@agentclientprotocol/codex-acp');
   await confirmDialog.getByRole('button', { name: '迁移替换' }).click();
 
-  const progress = bridge.locator('[data-maintenance-inline]');
+  const progress = chrome(page).locator('[data-maintenance-inline]');
   await expect(progress).toHaveAttribute('aria-label', 'Codex ACP 桥接包已迁移');
   await progress.getByRole('button', { name: '完成' }).click();
+  await openRows(page);
   await expect(bridge).toHaveAttribute('data-acp-status', 'installed');
   await expect(bridge.getByText('已安装', { exact: true })).toBeVisible();
 
@@ -516,6 +525,7 @@ test('ACP bridge detects obsolete package, migrates safely, and allows managed u
   await expect(progress).toHaveAttribute('aria-label', '已卸载 Codex ACP 桥接包');
   await expect(progress).toContainText('已卸载 ACP 桥接包。');
   await progress.getByRole('button', { name: '完成' }).click();
+  await openRows(page);
   await expect(bridge).toHaveAttribute('data-acp-status', 'missing');
   await expect(bridge.getByRole('button', { name: '安装桥接包' })).toBeVisible();
 });
@@ -542,16 +552,17 @@ test('ACP bridge degrades offline latest lookup with retry while keeping manual 
   await expect(bridge.getByRole('button', { name: '更新桥接包' })).toBeVisible();
 
   await bridge.getByRole('button', { name: '重试查询' }).click();
-  await expect(bridge.getByText('可更新至 0.11.0')).toBeVisible();
+  await expect(bridge).toContainText(/当前版本\s*0\.10\.0\s*最新版本\s*0\.11\.0/);
 
   await bridge.getByRole('button', { name: '更新桥接包' }).click();
   await page.getByRole('dialog').getByRole('button', { name: '更新', exact: true }).click();
-  const progress = bridge.locator('[data-maintenance-inline]');
+  const progress = chrome(page).locator('[data-maintenance-inline]');
   await expect(progress).toHaveAttribute('aria-label', 'Claude Code ACP 桥接包已更新');
   await progress.getByRole('button', { name: '查看日志' }).click();
   const log = page.getByRole('dialog', { name: 'Claude Code 安装与更新' });
   await expect(log.getByLabel('版本从 0.10.0 到 0.11.0')).toBeVisible();
   await log.getByRole('button', { name: '完成' }).click();
+  await openRows(page);
   await expect(bridge.getByText('已是最新版本')).toBeVisible();
 });
 
@@ -599,4 +610,20 @@ test('up-to-date unmanaged system PATH ACP bridge hides Update button and avoids
   await expect(bridge.getByText('点击「更新桥接包」')).toHaveCount(0);
   await expect(bridge.getByRole('button', { name: '更新桥接包' })).toHaveCount(0);
   await expect(bridge.getByRole('button', { name: '卸载桥接包' })).toHaveCount(0);
+});
+
+test('one bridge update is offered once on the header line and starts from there', async ({ page }) => {
+  await setupAcpBridge(page, {
+    initialProbe: { status: 'installed', path: '/Users/tester/.cliora/acp/bin/codex-acp', version: '2.10.0', managed: true },
+    latestVersion: '2.12.1',
+  });
+  await openRows(page);
+  const header = chrome(page);
+  await expect(header.locator('[data-install-status]')).toHaveText(/^可更新.*桥接组件 2\.10\.02\.12\.1$/);
+  await expect(header.getByText('可更新', { exact: true })).toHaveCount(1);
+  await header.getByRole('button', { name: '更新桥接包' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '更新', exact: true }).click();
+  await expect(header.locator('[data-maintenance-inline]')).toHaveAttribute('aria-label', 'Codex ACP 桥接包已更新');
+  await header.getByRole('button', { name: '完成', exact: true }).click();
+  await expect(header.locator('[data-install-status]')).toHaveText('当前 1.0.0 · 已是最新原生');
 });

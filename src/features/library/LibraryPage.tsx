@@ -9,7 +9,8 @@ import { ConflictCompare } from '../../components/configuration/ConflictCompare'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { writeClipboard } from '../../lib/clipboard';
 import { useTranslation } from 'react-i18next';
-import { nativeAvailable, onLaunchSettingsChange } from '../../lib/native';
+import { nativeAvailable } from '../../lib/native';
+import { useLaunchSettings } from '../home/useLaunchSettings';
 import { confirmAction, type ConfirmationOptions } from '../../lib/confirm';
 import type { LaunchMode, LaunchSettings, Project } from '../../types/launch';
 import { preferredLaunchMode, worktreeIntentForNewWorkbench } from '../../types/launch';
@@ -36,10 +37,9 @@ import { extractRemoteAgentFailure, formatFailure } from '../../lib/feedback';
 import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { failedInWorkbench, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
 import { useToastContext, useToasts } from '../../lib/toast';
-import { SkeletonRows } from '../../components/Skeleton';
-import { navigateChoices } from '../../lib/choiceNavigation';
 import { ScopeMarks, samePath, scopeLabel } from './CliMarks';
-import { Badge, Button, Card, FilterChip, Segmented, Toolbar } from '../../components/ui';
+import { Button, Card, FilterChip, InlineMeta, Segmented, StatePanel, Tabs, Toolbar, tabPanelProps } from '../../components/ui';
+import { LibraryDetail, LibrarySplit, LibraryText, useLibraryCurrent, useLibrarySplit } from './LibrarySplit';
 import i18n from '../../i18n';
 import styles from './LibraryPage.module.css';
 
@@ -152,6 +152,8 @@ export type LibrarySkillSpotlight = { id: string; token: number; source: 'connec
 export function LibraryPage({ managedTools = [], remoteTargetId = 'local', active = true, spotlight = null, mcpSpotlight = null, skillSpotlight = null, sectionIntent = null, onOpenConnections, onOpenToolSkills, onWorkbenchSession, onWorkbenchFailure }: { managedTools?: AdapterDescriptor[]; remoteTargetId?: string; active?: boolean; spotlight?: LibrarySpotlight | null; mcpSpotlight?: LibraryMcpSpotlight | null; skillSpotlight?: LibrarySkillSpotlight | null; sectionIntent?: { section: 'mcp' | 'skill'; token: number } | null; onOpenConnections?: () => void; onOpenToolSkills?: () => void; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void }) {
   const { t } = useTranslation();
   const kindName = (value: LibraryKind) => t(value === 'prompt' ? 'library.page.promptShort' : 'library.page.ruleShort');
+  const pageRef = useRef<HTMLElement>(null);
+  const split = useLibrarySplit(pageRef);
   const [section, setSection] = useState<LibrarySection>('prompt');
   const [kind, setKind] = useState<LibraryKind>('prompt');
   const [search, setSearch] = useState('');
@@ -203,8 +205,9 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
   const bindingsKnown = binding.rows !== null && !binding.loading && !binding.error;
   const [launchItem, setLaunchItem] = useState<LibraryItem | null>(null);
   const [launchTool, setLaunchTool] = useState('');
-  const [launchMode, setLaunchMode] = useState<LaunchMode>('normal');
-  const [launchSettings, setLaunchSettings] = useState<LaunchSettings | null>(null);
+  /** The mode picked in the dialog; until then the launch settings decide. */
+  const [pickedMode, setPickedMode] = useState<LaunchMode | null>(null);
+  const { settings: launchSettings, unread: launchSettingsUnread, ready: launchSettingsReady } = useLaunchSettings(active);
   // Same choices as the workbench's new-session dialog: `__home`, `project:<id>` or `custom:<path>`.
   const [launchPlace, setLaunchPlace] = useState('__home');
   const [launchFolder, setLaunchFolder] = useState('');
@@ -220,14 +223,6 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
   // Host switching changes the execution target. Keep the same library/tool
   // choices as the local view; availability is resolved only when launching.
   const scopedTools = managedTools;
-  useEffect(() => {
-    if (!nativeAvailable || !active) return;
-    let live = true;
-    const reload = () => void native.getLaunchSettings().then((value) => { if (live) setLaunchSettings(value); }).catch(() => {});
-    reload();
-    const off = onLaunchSettingsChange(reload);
-    return () => { live = false; off(); };
-  }, [active, native]);
   // The agent roster follows the dialog's tool and working directory: a
   // project/custom directory merges the workspace scan with the global one
   // (the native roster holds both plus plugin agents), home lists global
@@ -446,6 +441,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     const item = items.find((entry) => entry.id === spotlight.id);
     if (!item) return;
     revealedSpotlight.current = spotlight.token;
+    pickCurrent(item.id);
     document.querySelector<HTMLElement>(`[data-library-id="${CSS.escape(spotlight.id)}"]`)?.scrollIntoView({ block: 'center' });
     void choose(item);
   }, [spotlight?.id, spotlight?.kind, spotlight?.token, active, section, search, projectFilter, categoryFilter, items]);
@@ -479,6 +475,8 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
   ])).sort(), [items, categoryFilter]);
   const shown = items.filter((item) => (projectFilter === '*' || (projectFilter === 'global' ? !item.projectId : item.projectId === projectFilter))
     && (categoryFilter === '*' || tagsOf(item.category).includes(categoryFilter)));
+
+  const [current, pickCurrent] = useLibraryCurrent(shown);
 
   async function canReplace() {
     if (busyRef.current) return false;
@@ -748,21 +746,20 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     const interaction = !desktop && settings?.interaction === 'acp' && !settings?.interactionError ? 'acp' : 'terminal';
     return launchYoloSupport(descriptor, interaction).available;
   }
+  function launchModeFor(settings: LaunchSettings | null, place: string, descriptor: AdapterDescriptor | undefined) {
+    return preferredLaunchMode(settings, place.startsWith('project:') ? 'project' : 'cli', yoloFor(descriptor, settings));
+  }
   function openLaunch(item: LibraryItem) {
     const initialTool = scopedTools[0]?.id ?? '';
     const initialPlace = item.projectId && projects.some((project) => project.id === item.projectId && project.available) ? `project:${item.projectId}` : '__home';
-    const descriptor = scopedTools.find((tool) => tool.id === initialTool);
     setLaunchItem(item);
     setLaunchText(item.body);
     setLaunchTool(initialTool);
     setLaunchPlace(initialPlace);
-    setLaunchMode(preferredLaunchMode(launchSettings, initialPlace.startsWith('project:') ? 'project' : 'cli', yoloFor(descriptor, launchSettings)));
+    setPickedMode(null);
     setLaunchError('');
-    void native.getLaunchSettings().then((settings) => {
-      if (!mounted.current) return;
-      setLaunchSettings(settings);
-      setLaunchMode(preferredLaunchMode(settings, initialPlace.startsWith('project:') ? 'project' : 'cli', yoloFor(descriptor, settings)));
-    }).catch(() => {});
+    // Reads once more when the last read failed; the dialog follows what it finds.
+    if (nativeAvailable) void launchSettingsReady();
   }
   const businessRepositoryOptions = useMemo(() => {
     if (remoteTargetId !== 'local') return [];
@@ -799,15 +796,20 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     const projectId = !desktop ? (repoOption?.selection.projectId ?? (launchPlace.startsWith('project:') ? launchPlace.slice('project:'.length) : null)) : null;
     // Desktop apps open without a directory, as on the home page.
     const directory = !desktop ? (repoOption?.selection.directory ?? (launchPlace.startsWith('custom:') ? launchPlace.slice('custom:'.length) : null)) : null;
-    const settings = await native.getLaunchSettings().catch(() => launchSettings);
-    const mode: LaunchMode = launchMode === 'yolo' && yoloFor(selectedDescriptor, settings, desktop) ? 'yolo' : 'normal';
-    const request = { ...(repoOption ? { workspaceId: repoOption.selection.workspaceId, repositoryId: repoOption.selection.repositoryId } : {}), toolId: launchTool, projectId, sessionId: null, mode, directory, initialPrompt: launchText, worktreeIntent: repoOption ? 'given' as const : worktreeIntentForNewWorkbench(settings, { desktop }), agent: selectedDescriptor?.agentLaunchAvailable && launchAgent ? launchAgent : null, interaction: (settings?.interaction ?? launchSettings?.interaction) === 'acp' ? 'acp' as const : null };
+    const shownMode = pickedMode ?? launchModeFor(launchSettings, launchPlace, selectedDescriptor);
+    const { settings, unread } = await launchSettingsReady();
+    // YOLO only when the dialog shows it, and unless it was picked only while the settings still say so.
+    const wantsYolo = shownMode === 'yolo' && (pickedMode ?? launchModeFor(settings, launchPlace, selectedDescriptor)) === 'yolo';
+    const mode: LaunchMode = wantsYolo && yoloFor(selectedDescriptor, settings, desktop) ? 'yolo' : 'normal';
+    const unreadNote = unread ? t(mode === 'yolo' ? 'home.launcher.settingsUnreadYolo' : 'home.launcher.settingsUnread') : '';
+    const request = { ...(repoOption ? { workspaceId: repoOption.selection.workspaceId, repositoryId: repoOption.selection.repositoryId } : {}), toolId: launchTool, projectId, sessionId: null, mode, directory, initialPrompt: launchText, worktreeIntent: repoOption ? 'given' as const : unread && !desktop && remoteTargetId === 'local' ? 'preference' as const : worktreeIntentForNewWorkbench(settings, { desktop }), agent: selectedDescriptor?.agentLaunchAvailable && launchAgent ? launchAgent : null, interaction: (settings?.interaction ?? launchSettings?.interaction) === 'acp' ? 'acp' as const : null };
     try {
       const result = await native.launchCli(request);
       const opened = workbenchSessionId(result);
       setLaunchItem(null);
-      if (opened) { onWorkbenchSession?.(opened); return; }
-      showNotice(desktop ? t('home.tools.launchedDesktop', { name: selectedDescriptor?.name ?? launchTool }) : t('library.page.sessionStarted'));
+      if (opened) { if (unreadNote) toasts.showWarning(unreadNote); onWorkbenchSession?.(opened); return; }
+      if (unreadNote && !desktop) toasts.showWarning(`${t('library.page.sessionStarted')} ${unreadNote}`);
+      else showNotice(desktop ? t('home.tools.launchedDesktop', { name: selectedDescriptor?.name ?? launchTool }) : t('library.page.sessionStarted'));
     } catch (value) {
       if (await failedInWorkbench(desktop)) {
         setLaunchItem(null);
@@ -974,30 +976,72 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     const failed = countsFailed.includes(id);
     if (counts[id] == null && !failed) return null;
     const label = failed ? t(counts[id] == null ? 'library.page.countUnknown' : 'library.page.countStale') : undefined;
-    return <Badge className={styles.tabCount} tone={failed ? 'warning' : section === id ? 'accent' : 'neutral'} title={label} data-count-state={failed ? counts[id] == null ? 'unknown' : 'stale' : undefined} aria-hidden="true">{counts[id] ?? '?'}</Badge>;
+    return <span className={styles.tabCount} title={label} data-count-state={failed ? counts[id] == null ? 'unknown' : 'stale' : undefined} aria-hidden="true">{counts[id] ?? '?'}</span>;
   }
   function listBody() {
-    if (listLoading && !items.length) return <SkeletonRows count={3} />;
-    if (!listLoaded && listError) return <EmptyState icon="alert" title={t('library.page.loadFailedTitle', { kind: kindName(kind) })} detail={listError} action={<Button variant="primary" icon={<Icon name="refresh" size={14} />} onClick={retryList}>{t('library.page.retryList')}</Button>} />;
+    if (listLoading && !items.length) return <StatePanel state="loading" rows={6} twoLine />;
+    if (!listLoaded && listError) return <EmptyState state="error" title={t('library.page.loadFailedTitle', { kind: kindName(kind) })} detail={listError} action={<Button variant="primary" icon={<Icon name="refresh" size={14} />} onClick={retryList}>{t('library.page.retryList')}</Button>} />;
     if (!shown.length && !items.length && !filtering) return <EmptyState icon="library" title={t('library.page.emptyTitle', { kind: kindName(kind) })} detail={kind === 'prompt' ? t('library.page.emptyPrompt') : t('library.page.emptyRule')} action={<Button icon={<Icon name="plus" size={14} />} onClick={() => start(kind)}>{t('library.page.emptyCreate', { kind: kindName(kind) })}</Button>} />;
-    if (!shown.length) return <EmptyState icon="search" title={t('library.page.noResults', { kind: kindName(kind) })} action={filtering ? <Button onClick={clearFilters}>{t('library.page.clearFilters')}</Button> : undefined} />;
+    if (!shown.length) return <StatePanel state="no-results" title={t('library.page.noResults', { kind: kindName(kind) })} action={filtering ? <Button onClick={clearFilters}>{t('library.page.clearFilters')}</Button> : undefined} />;
     return null;
   }
-  return <section className={styles.page} aria-label={t('library.page.label')} data-host-target={remoteTargetId}>{!listStale && <RemoteReadStatus state={remoteReads} />}<RemoteRevalidatingNotice active={section === 'rule' && (remoteReads.status.revalidating || hostReads.status.revalidating) && !remoteReads.status.stale && !listStale} />{section === 'rule' && <RemoteAgentRecovery error={agentError} onRetry={() => { retryList(); void reloadRulePlacements(true).catch(() => {}); setCountStamp((value) => value + 1); notifyPromptsChanged(); }} />}
+  function ruleMarks(item: LibraryItem) {
+    return <ScopeMarks label={t('library.page.cliMarks', { title: item.title })} tools={scopedTools} places={rulePlacements.filter((entry) => entry.ruleId === item.id)} projects={projects} busy={busy || !bindingsKnown} unavailable={(toolId, scope) => { const support = scopedTools.find(tool => tool.id === toolId)?.management?.rules; if (!support) return null; if (scope === 'project' && support.catalog) return t('library.page.ruleCatalog'); if (!support[scope]) return (scope === 'global' ? support.globalReason : support.projectReason) || t('library.page.ruleUnsupported', { scope: scope === 'global' ? t('tools.apply.global') : t('tools.accounts.scopeProject') }); return null; }} onToggle={(toolId, scope, projectPath) => void toggleRule(item, toolId, scope, projectPath)} mark={(place) => {
+      if (!place && binding.rows === null) return { pressed: false, state: 'unavailable', status: t('library.page.bindingsUnknown') };
+      if (!place) return { pressed: false, state: 'off', status: t('library.page.markOff') };
+      if (place.state === 'current') return { pressed: true, state: 'current', status: t('library.page.markCurrent') };
+      if (place.state === 'unavailable') return { pressed: true, state: 'unavailable', status: t('library.page.markUnavailable') };
+      return { pressed: true, state: 'drifted', status: t('library.page.markDrifted') };
+    }} />;
+  }
+  function itemMenu(item: LibraryItem, inList = false) {
+    return <RowMenu label={t('tools.workspace.moreActions')}>
+      {inList && <button type="button" role="menuitem" onClick={() => void choose(item)}><Icon name="pencil" size={14} /><span>{t('tools.workspace.edit')}</span></button>}
+      <button type="button" role="menuitem" disabled={busy} onClick={() => void duplicateItem(item)}><Icon name="copy" size={14} /><span>{t('library.resources.duplicate')}</span></button>
+      <button type="button" role="menuitem" data-danger="true" disabled={busy} onClick={() => void removeItem(item)}><Icon name="trash" size={14} /><span>{t('tools.agents.delete')}</span></button>
+    </RowMenu>;
+  }
+  function copyButton(item: LibraryItem) {
+    return copiedId === item.id && toasts.notice?.text === copiedText()
+      ? <Button variant="ghost" size="sm" aria-label={t('library.page.copy')} data-copied="true" icon={<Icon name="check" size={14} />} onClick={() => void copy(item.body, 'page', item.id)}>{t('home.launcher.copied')}</Button>
+      : <Button variant="ghost" size="sm" onClick={() => void copy(item.body, 'page', item.id)} disabled={!item.body}>{t('library.page.copy')}</Button>;
+  }
+  /** Wide pages: one line per rule, with the full text and its write targets beside the list. */
+  function ruleSplit(item: LibraryItem) {
+    const scopeName = (entry: LibraryItem) => entry.projectId ? projects.find((project) => project.id === entry.projectId)?.name ?? t('library.page.originalProject') : t('tools.apply.global');
+    const targets = (entry: LibraryItem) => new Set(rulePlacements.filter((place) => place.ruleId === entry.id).map((place) => place.toolId)).size;
+    return <LibrarySplit label={t('library.page.listAria', { kind: kindName(kind) })} currentId={item.id} onPick={pickCurrent}
+      onEdit={(id) => { const entry = shown.find((candidate) => candidate.id === id); if (entry) void choose(entry); }}
+      rows={shown.map((entry) => ({
+        id: entry.id,
+        title: entry.title,
+        meta: <InlineMeta items={[{ content: scopeName(entry), keep: true }, ...tagsOf(entry.category).map((tag) => `#${tag}`), entry.updatedAt ? { content: shortTime(entry.updatedAt), keep: true } : null]} />,
+        trailing: bindingsKnown && targets(entry) > 0 ? t('library.resources.placedCount', { count: targets(entry) }) : undefined,
+        actions: itemMenu(entry, true),
+        data: { 'data-library-id': entry.id, 'data-source': entry.projectId ? 'project' : 'global' },
+      }))}>
+      <LibraryDetail key={item.id} title={item.title} actions={<>{copyButton(item)}<Button size="sm" icon={<Icon name="pencil" size={14} />} onClick={() => void choose(item)}>{t('tools.workspace.edit')}</Button>{itemMenu(item)}</>}
+        facts={[
+          { label: t('library.detail.targets'), value: ruleMarks(item) },
+          { label: t('library.detail.scope'), value: scopeName(item) },
+          tagsOf(item.category).length > 0 && { label: t('library.detail.tags'), value: tagsOf(item.category).join(t('library.page.ruleTargetJoin')) },
+          !!item.updatedAt && { label: t('library.detail.updated'), value: fullTime(item.updatedAt) },
+        ]}>
+        <LibraryText text={item.body || t('library.page.emptyBody')} />
+      </LibraryDetail>
+    </LibrarySplit>;
+  }
+  return <section ref={pageRef} className={styles.page} aria-label={t('library.page.label')} data-host-target={remoteTargetId}>{!listStale && <RemoteReadStatus state={remoteReads} />}<RemoteRevalidatingNotice active={section === 'rule' && (remoteReads.status.revalidating || hostReads.status.revalidating) && !remoteReads.status.stale && !listStale} />{section === 'rule' && <RemoteAgentRecovery error={agentError} onRetry={() => { retryList(); void reloadRulePlacements(true).catch(() => {}); setCountStamp((value) => value + 1); notifyPromptsChanged(); }} />}
     <Toolbar className={styles.libraryBar} role="group" primary={(section === 'secrets' && remoteTargetId !== 'local') || (section === 'skill' && remoteTargetId !== 'local' && !scopedTools.some(tool => tool.remoteResources ? !!tool.remoteResources.skillRoot : tool.management?.skills === true)) ? undefined : <Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => { if (section === 'rule') start(kind); else setCreateSignal((value) => value + 1); }}>{section === 'mcp' ? t('library.resources.newMcp') : section === 'skill' ? t('tools.skills.add') : section === 'secrets' ? t('library.secrets.create') : t('library.page.new', { kind: kindName(kind) })}</Button>}>
-      <div className="tabs" role="tablist" aria-label={t('library.page.typesAria')} onKeyDown={navigateChoices}>
-        {sectionTabs.map(([id, icon, label]) => <button key={id} type="button" role="tab" id={`library-${id}-tab`} aria-controls={`library-${id}-panel`} className={section === id ? 'active' : undefined} aria-selected={section === id} tabIndex={section === id ? 0 : -1} onClick={() => void openSection(id)}>
-          <span className={styles.tabIcon} aria-hidden="true"><Icon name={icon} size={15} /></span>
-          <span>{label}</span>
-          {countBadge(id)}
-        </button>)}
-      </div>
+      <Tabs className={styles.sectionTabs} label={t('library.page.typesAria')} idBase="library" value={section} onChange={(next) => void openSection(next)} options={sectionTabs.map(([id, icon, label]) => ({
+        value: id, label, icon: <Icon name={icon} size={15} />, count: countBadge(id),
+      }))} />
     </Toolbar>
-    {section === 'secrets' && <div id="library-secrets-panel" role="tabpanel" aria-labelledby="library-secrets-tab" className={styles.tabPanel}><PromptSecrets standalone local={remoteTargetId === 'local'} createSignal={createSignal} onCountChange={(count) => childCount('secrets', count)} /></div>}
-    {section === 'mcp' && <div id="library-mcp-panel" role="tabpanel" aria-labelledby="library-mcp-tab" className={styles.tabPanel}><LibraryMcp active={active} tools={scopedTools} projects={projects} remoteTargetId={remoteTargetId === 'local' ? null : remoteTargetId} spotlight={section === 'mcp' ? mcpSpotlight : null} onOpenConnections={mcpSpotlight?.source === 'connections' ? onOpenConnections : undefined} createSignal={createSignal} onCountChange={(count) => childCount('mcp', count)} /></div>}
-    {section === 'skill' && <div id="library-skill-panel" role="tabpanel" aria-labelledby="library-skill-tab" className={styles.tabPanel}><LibraryResources active={active} tools={scopedTools} projects={projects} remoteTargetId={remoteTargetId === 'local' ? null : remoteTargetId} spotlight={section === 'skill' ? skillSpotlight : null} onOpenConnections={onOpenToolSkills ?? onOpenConnections} createSignal={createSignal} onCountChange={(count) => childCount('skill', count)} /></div>}
-    {section === 'prompt' && <div id="library-prompt-panel" role="tabpanel" aria-labelledby="library-prompt-tab" className={styles.tabPanel} ><PromptLibrary context={{ targetId: remoteTargetId === 'local' ? null : remoteTargetId }} active={active && section === 'prompt'} createSignal={createSignal} discardSignal={promptDiscard} spotlight={spotlight?.kind === 'prompt' ? spotlight : null} onDirtyChange={setPromptDirty} onCountChange={count => childCount('prompt', count)} onRetryCounts={() => { setAgentError(null); void reloadRulePlacements(true).catch(() => {}); setCountStamp(value => value + 1); }} onLaunch={openLaunch} /></div>}
-    {section === 'rule' && <div id={`library-${section}-panel`} role="tabpanel" aria-labelledby={`library-${section}-tab`} className={styles.tabPanel}>
+    {section === 'secrets' && <div {...tabPanelProps('library', 'secrets')} className={styles.tabPanel}><PromptSecrets standalone local={remoteTargetId === 'local'} createSignal={createSignal} onCountChange={(count) => childCount('secrets', count)} /></div>}
+    {section === 'mcp' && <div {...tabPanelProps('library', 'mcp')} className={styles.tabPanel}><LibraryMcp split={split} active={active} tools={scopedTools} projects={projects} remoteTargetId={remoteTargetId === 'local' ? null : remoteTargetId} spotlight={section === 'mcp' ? mcpSpotlight : null} onOpenConnections={mcpSpotlight?.source === 'connections' ? onOpenConnections : undefined} createSignal={createSignal} onCountChange={(count) => childCount('mcp', count)} /></div>}
+    {section === 'skill' && <div {...tabPanelProps('library', 'skill')} className={styles.tabPanel}><LibraryResources split={split} active={active} tools={scopedTools} projects={projects} remoteTargetId={remoteTargetId === 'local' ? null : remoteTargetId} spotlight={section === 'skill' ? skillSpotlight : null} onOpenConnections={onOpenToolSkills ?? onOpenConnections} createSignal={createSignal} onCountChange={(count) => childCount('skill', count)} /></div>}
+    {section === 'prompt' && <div {...tabPanelProps('library', 'prompt')} className={styles.tabPanel} ><PromptLibrary split={split} context={{ targetId: remoteTargetId === 'local' ? null : remoteTargetId }} active={active && section === 'prompt'} createSignal={createSignal} discardSignal={promptDiscard} spotlight={spotlight?.kind === 'prompt' ? spotlight : null} onDirtyChange={setPromptDirty} onCountChange={count => childCount('prompt', count)} onRetryCounts={() => { setAgentError(null); void reloadRulePlacements(true).catch(() => {}); setCountStamp(value => value + 1); }} onLaunch={openLaunch} /></div>}
+    {section === 'rule' && <div {...tabPanelProps('library', section)} className={styles.tabPanel}>
     {section === 'rule' && bindingFeedback()}
     {/* 修改当前 CLI 规则 reaches the native per-file rule editors. The entry
         follows the descriptors (only shown when some managed CLI publishes
@@ -1027,7 +1071,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
         {categoryFilter !== '*' && <FilterChip size="sm" active className={styles.filterChip} title={t('library.page.removeFilter')} onClick={() => setCategoryFilter('*')}><span>{t('library.page.activeTagChip', { tag: categoryFilter })}</span><Icon name="close" size={12} /></FilterChip>}
         {filtering && shown.length > 0 && <Button variant="ghost" size="sm" className={styles.clearFiltersInline} onClick={clearFilters}>{t('library.page.clearFilters')}</Button>}
       </div>}
-      <div className={styles.list} aria-label={t('library.page.listAria', { kind: kindName(kind) })}>
+      {active && split && current ? ruleSplit(current) : <div className={styles.list} aria-label={t('library.page.listAria', { kind: kindName(kind) })}>
         {active && (listBody() ?? shown.map((item) => <Card className={styles.card} interactive key={item.id} data-library-id={item.id} data-source={item.projectId ? 'project' : 'global'}>
           <div className={styles.cardHead}>
           <button className={styles.cardTitle} type="button" data-card-title onClick={() => choose(item)} onKeyDown={(event) => {
@@ -1036,27 +1080,18 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
             const next = titles[titles.indexOf(event.currentTarget) + (event.key === 'ArrowDown' ? 1 : -1)];
             if (next) { event.preventDefault(); next.focus(); }
           }}>{item.title}</button>
-            <div className={styles.cardActions} role="group" aria-label={t('library.page.itemActions', { title: item.title })}>{copiedId === item.id && toasts.notice?.text === copiedText()
-              ? <Button variant="ghost" size="sm" aria-label={t('library.page.copy')} data-copied="true" icon={<Icon name="check" size={14} />} onClick={() => void copy(item.body, 'page', item.id)}>{t('home.launcher.copied')}</Button>
-              : <Button variant="ghost" size="sm" onClick={() => void copy(item.body, 'page', item.id)} disabled={!item.body}>{t('library.page.copy')}</Button>}{kind === 'prompt' && <Button size="sm" onClick={() => openLaunch(item)} disabled={!item.body}>{t('library.page.launch')}</Button>}<Button variant="ghost" size="sm" onClick={() => choose(item)}>{t('tools.workspace.edit')}</Button><RowMenu label={t('tools.workspace.moreActions')}><button type="button" role="menuitem" disabled={busy} onClick={() => void duplicateItem(item)}><Icon name="copy" size={14} /><span>{t('library.resources.duplicate')}</span></button><button type="button" role="menuitem" data-danger="true" disabled={busy} onClick={() => void removeItem(item)}><Icon name="trash" size={14} /><span>{t('tools.agents.delete')}</span></button></RowMenu></div>
+            <div className={styles.cardActions} role="group" aria-label={t('library.page.itemActions', { title: item.title })}>{copyButton(item)}{kind === 'prompt' && <Button size="sm" onClick={() => openLaunch(item)} disabled={!item.body}>{t('library.page.launch')}</Button>}<Button variant="ghost" size="sm" onClick={() => choose(item)}>{t('tools.workspace.edit')}</Button>{itemMenu(item)}</div>
           </div>
           <p className={styles.cardBody}>{item.body ? item.body.length > 200 ? `${item.body.slice(0, 200)}…` : item.body : t('library.page.emptyBody')}</p>
           {(tagsOf(item.category).length > 0 || item.projectId || item.updatedAt) && <div className={styles.cardMeta}>
-            {tagsOf(item.category).map((tag) => <Badge key={tag} className={styles.metaBadge} tone="accent">{tag}</Badge>)}
-            {item.projectId && <Badge className={styles.metaBadge}>{projects.find((project) => project.id === item.projectId)?.name ?? t('library.page.originalProject')}</Badge>}
+            <InlineMeta items={[item.projectId && (projects.find((project) => project.id === item.projectId)?.name ?? t('library.page.originalProject')), ...tagsOf(item.category).map((tag) => `#${tag}`)]} />
             {!!item.updatedAt && <span className={styles.cardTime} title={fullTime(item.updatedAt)}><Icon name="clock" size={12} />{shortTime(item.updatedAt)}</span>}
           </div>}
           {kind === 'rule' ? <div className={styles.cardFoot}>
-            <ScopeMarks label={t('library.page.cliMarks', { title: item.title })} tools={scopedTools} places={rulePlacements.filter((entry) => entry.ruleId === item.id)} projects={projects} busy={busy || !bindingsKnown} unavailable={(toolId, scope) => { const support = scopedTools.find(tool => tool.id === toolId)?.management?.rules; if (!support) return null; if (scope === 'project' && support.catalog) return t('library.page.ruleCatalog'); if (!support[scope]) return (scope === 'global' ? support.globalReason : support.projectReason) || t('library.page.ruleUnsupported', { scope: scope === 'global' ? t('tools.apply.global') : t('tools.accounts.scopeProject') }); return null; }} onToggle={(toolId, scope, projectPath) => void toggleRule(item, toolId, scope, projectPath)} mark={(place) => {
-              if (!place && binding.rows === null) return { pressed: false, state: 'unavailable', status: t('library.page.bindingsUnknown') };
-              if (!place) return { pressed: false, state: 'off', status: t('library.page.markOff') };
-              if (place.state === 'current') return { pressed: true, state: 'current', status: t('library.page.markCurrent') };
-              if (place.state === 'unavailable') return { pressed: true, state: 'unavailable', status: t('library.page.markUnavailable') };
-              return { pressed: true, state: 'drifted', status: t('library.page.markDrifted') };
-            }} />
+            {ruleMarks(item)}
           </div> : null}
         </Card>))}
-      </div>
+      </div>}
     </div>
     <GuideDialog open={!!draft} closeDisabled={busy} title={draft?.id ? t('library.page.editTitle', { kind: kindName(kind) }) : t('library.page.newTitle', { kind: kindName(kind) })} hint={kind === 'rule' ? t('library.page.ruleHint') : t('library.page.promptHint')} onClose={() => { void (async () => { if (await canReplace()) { setDraft(null); setSavedText(''); clearDialogResult(); } })(); }}>
       {draft && <div className={styles.editor} aria-busy={busy}>
@@ -1092,21 +1127,21 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
         const desktop = selectedDescriptor?.launchForm === 'desktop';
         const inWorkbench = !desktop && launchSettings?.selected === 'workbench';
         const yoloAvailable = yoloFor(selectedDescriptor, launchSettings, desktop);
-        const effectiveMode: LaunchMode = launchMode === 'yolo' && yoloAvailable ? 'yolo' : 'normal';
+        const effectiveMode: LaunchMode = (pickedMode ?? launchModeFor(launchSettings, launchPlace, selectedDescriptor)) === 'yolo' && yoloAvailable ? 'yolo' : 'normal';
         const submitLabel = launchBusy ? t('library.page.launchStarting') : desktop ? t('library.page.launchSubmitDesktop') : inWorkbench ? t('library.page.launchSubmitWorkbench') : t('library.page.launchSubmit');
         return <div className={styles.editor}>
           {launchError && <div className={styles.error} role="alert">{launchError}</div>}
+          {launchSettingsUnread && !desktop && <p className={styles.notice} role="status">{t('home.launcher.settingsUnreadDefault')}</p>}
           <div className={styles.fields}>
             <label>CLI<FilterSelect label={t('library.page.launchCli')} value={launchTool} options={toolOptions(scopedTools)} placeholder={t('library.page.noCli')} disabled={!scopedTools.length} searchLabel={t('library.page.searchCli')} onChange={(nextTool) => {
               setLaunchTool(nextTool);
-              const nextDesc = scopedTools.find((item) => item.id === nextTool);
-              setLaunchMode(preferredLaunchMode(launchSettings, launchPlace.startsWith('project:') ? 'project' : 'cli', yoloFor(nextDesc, launchSettings)));
+              setPickedMode(null);
             }} /></label>
             {!desktop && <label>{t('sessions.pickWorkspaceLabel')}<FilterSelect label={t('sessions.pickWorkspaceLabel')} value={launchPlace} options={launchPlaces} searchable searchLabel={t('sessions.searchWorkspace')} onPickFolder={() => void pickLaunchFolder()} pickFolderLabel={t('sessions.pickFolder')} onChange={(nextPlace) => {
               setLaunchPlace(nextPlace);
-              setLaunchMode(preferredLaunchMode(launchSettings, nextPlace.startsWith('project:') ? 'project' : 'cli', yoloAvailable));
+              setPickedMode(null);
             }} /></label>}
-            {!desktop && <div className={styles.launchModeField}><span>{t('sessions.launchModeLabel')}</span><Segmented size="sm" label={t('sessions.launchModeLabel')} value={effectiveMode} onChange={setLaunchMode} options={[
+            {!desktop && <div className={styles.launchModeField}><span>{t('sessions.launchModeLabel')}</span><Segmented size="sm" label={t('sessions.launchModeLabel')} value={effectiveMode} onChange={setPickedMode} options={[
               { value: 'normal', label: t('settings.terminal.modeNormal') },
               { value: 'yolo', label: t('settings.terminal.modeYolo'), disabled: !yoloAvailable },
             ]} /></div>}

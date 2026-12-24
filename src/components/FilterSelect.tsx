@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { highlightRuns } from './CommandPalette';
+import { DENSITY_METRICS, useInterfaceDensity } from '../lib/interfaceDensity';
 import { Icon } from './Icon';
 import styles from './FilterSelect.module.css';
 
@@ -20,8 +21,6 @@ export type FilterSelectOption = { value: string; label: string; detail?: string
 const unfoldAllUpTo = 12;
 
 const searchThreshold = 4;
-/** Fixed row heights (px). Rows never grow after opening and long lists can be windowed. */
-const rowHeight = { plain: 36, detail: 48, nested: 32, nestedDetail: 44, group: 30 };
 /** Past this many visible rows only the rows in view (plus overscan) are rendered. */
 const virtualAbove = 60;
 const overscan = 8;
@@ -98,6 +97,10 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
     if (triggerRef) (triggerRef as { current: HTMLButtonElement | null }).current = node;
   };
   const revealIndex = useRef<number | null>(null);
+  const scrolled = useRef(0);
+  /** Fixed row heights (px) of the current density. Rows never grow after opening and long lists can be windowed. */
+  const { density } = useInterfaceDensity();
+  const metrics = DENSITY_METRICS[density];
   const [portalTarget, setPortalTarget] = useState<HTMLElement>(document.body);
   useLayoutEffect(() => { setPortalTarget(anchor.current?.closest('dialog') ?? document.body); }, [open]);
   const listId = useId();
@@ -158,7 +161,7 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
     window.addEventListener('resize', place);
     window.addEventListener('scroll', place, true);
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
-  }, [open, hasTree, hasDetail]);
+  }, [open, hasTree, hasDetail, density]);
 
   useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
   useLayoutEffect(() => {
@@ -171,6 +174,7 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
   useLayoutEffect(() => {
     if (!open) return;
     setScrollTop(0);
+    scrolled.current = 0;
     const index = Math.max(0, matches.findIndex((item) => item.value === value));
     revealIndex.current = index;
     setActive(index);
@@ -209,13 +213,13 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
     const heading = option.parent ? labels.get(option.parent) : undefined;
     const context = option.parent && (needle || (alone && heading !== option.label)) ? [heading, option.detail].filter(Boolean).join(' · ') : option.detail;
     const nested = !!option.parent && !needle && !alone;
-    const height = option.group && !context ? rowHeight.group : nested ? (context ? rowHeight.nestedDetail : rowHeight.nested) : context ? rowHeight.detail : rowHeight.plain;
+    const height = option.group && !context ? metrics.rowGroup : nested ? (context ? metrics.rowDetailNested : metrics.rowCompact) : context ? metrics.rowDetail : metrics.row;
     return { option, alone, heading, context, nested, height };
   });
   const offsets: number[] = [];
   let contentHeight = 0;
   for (const row of rows) { offsets.push(contentHeight); contentHeight += row.height; }
-  const listMax = box ? Math.max(140, box.maxHeight - (showSearch ? 52 : 8) - (onPickFolder || onPickRemote ? 40 : 0)) : 0;
+  const listMax = box ? Math.max(140, box.maxHeight - (showSearch ? metrics.control + 20 : 14) - (onPickFolder || onPickRemote ? metrics.control + 1 : 0)) : 0;
   const virtual = rows.length > virtualAbove;
   let first = 0;
   let last = rows.length;
@@ -241,6 +245,20 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
     // Same frame: the rendered window follows the scroll before anything paints.
     setScrollTop(list.scrollTop);
   }, [open, active, query, box]);
+
+  // A density change resizes every row: keep the row at the top of the view where it was.
+  const laidOut = useRef({ density, offsets, open });
+  useLayoutEffect(() => {
+    const before = laidOut.current;
+    laidOut.current = { density, offsets, open };
+    const list = listRef.current;
+    if (!open || !before.open || before.density === density || before.offsets.length !== offsets.length || !list) return;
+    let row = before.offsets.length - 1;
+    while (row > 0 && before.offsets[row] > scrolled.current) row--;
+    list.scrollTop = offsets[row] ?? 0;
+    scrolled.current = list.scrollTop;
+    setScrollTop(list.scrollTop);
+  });
 
   function choose(option: FilterSelectOption) {
     if (option.disabled) return;
@@ -314,7 +332,7 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
         {needle && options.length > 20 && <span className={styles.searchCount} aria-live="polite">{t('common.filterSelect.matchCount', { count: matches.length })}</span>}
         {query && <button type="button" className={styles.searchClear} aria-label={t('common.search.clear')} title={t('common.search.clear')} onClick={() => { changeQuery(''); searchInputRef.current?.focus(); }}><Icon name="close" size={14} /></button>}
       </div>}
-      <div ref={listRef} className={styles.list} id={listId} role="listbox" aria-label={label} data-virtual={virtual || undefined} style={{ maxHeight: listMax }} onScroll={(event) => { if (virtual) setScrollTop(event.currentTarget.scrollTop); }}>
+      <div ref={listRef} className={styles.list} id={listId} role="listbox" aria-label={label} data-virtual={virtual || undefined} style={{ maxHeight: listMax }} onScroll={(event) => { scrolled.current = event.currentTarget.scrollTop; if (virtual) setScrollTop(scrolled.current); }}>
         {rows.length ? <>
           {virtual && first > 0 && <div aria-hidden="true" style={{ height: offsets[first], flex: 'none' }} />}
           {rows.slice(first, last).map(({ option, alone, heading, context, nested, height }, slot) => {

@@ -23,6 +23,7 @@ import {
   parseCommandOutput,
   previewText,
   stripOuterCodeFence,
+  terminalText,
   toolKindOf,
   toolKindView,
   toolStatusKey,
@@ -83,17 +84,21 @@ export function failedStatusLabel(call: AcpToolCall, snapshot: AcpTimelineRowSta
 }
 
 /** Short single-line reason shown on a folded failed step (exit code or first error line).
- *  With `omitExit` the exit is left to the status chip and only the error line remains. */
+ *  With `omitExit` the exit is left to the status chip and only the error line remains:
+ *  for a terminal, the last line it printed. */
 export function failedStepHint(call: AcpToolCall, snapshot: AcpTimelineRowState, t: { (key: string): string; (key: string, opts: Record<string, unknown>): string }, omitExit = false): string {
   for (const content of call.content) {
     if (content.type === 'terminal') {
-      const exit = acpTerminal(snapshot, content.terminalId)?.exitStatus;
-      if (exit?.exitCode != null && exit.exitCode !== 0) {
-        return omitExit ? '' : t('sessions.acpTerminalExit', { code: exit.exitCode });
+      const terminal = acpTerminal(snapshot, content.terminalId);
+      const exit = terminal?.exitStatus;
+      if (omitExit) {
+        const lastLine = terminalText(terminal?.output ?? '').trimEnd().split('\n').pop();
+        const line = exit && (exit.exitCode || exit.signal) && lastLine ? previewText(lastLine) : '';
+        if (line) return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+        continue;
       }
-      if (exit?.signal) {
-        return omitExit ? '' : t('sessions.acpTerminalSignal', { signal: exit.signal });
-      }
+      if (exit?.exitCode != null && exit.exitCode !== 0) return t('sessions.acpTerminalExit', { code: exit.exitCode });
+      if (exit?.signal) return t('sessions.acpTerminalSignal', { signal: exit.signal });
     }
   }
   for (const content of call.content) {
@@ -404,12 +409,11 @@ export const AcpStep = memo(function AcpStep({
   const waitingApproval = !ended && stepRunning(call.status) && (awaiting || answerable);
   const title = call.title || call.callId;
   // A relative place reads at a glance; while finding, the whole path stays so every hit shows.
-  const baseSummary = stepSummaryShown(call, toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory));
+  const summary = stepSummaryShown(call, toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory));
   // A failed call names its exit on the status chip, always visible (ADR-4).
   const failedStatus = status === 'failed' ? failedStatusLabel(call, snapshot, t) : null;
   const failHint = !open && status === 'failed' ? failedStepHint(call, snapshot, t, !!failedStatus?.exit) : '';
-  const summary = baseSummary || failHint;
-  const fullSummary = toolSummaryOf(call) || failHint;
+  const fullSummary = toolSummaryOf(call);
   const arriving = acpInputStreaming(call);
   // The object's own capability list decides: a report without `cancel` removes
   // the action, and a settled step offers nothing to stop.
@@ -437,7 +441,9 @@ export const AcpStep = memo(function AcpStep({
       <Icon name="chevronRight" size={11} className={`${styles.disclosure} ${styles.stepChevron}`} />
       <span className={styles.stepIcon} role="img" aria-label={t(view.key)}><Icon name={view.icon} size={12} /></span>
       <span ref={titleRef} className={styles.stepTitle} data-mono={kind === 'execute' || undefined}>{renderRuns(title, searchQuery, searchCase)}</span>
-      {!open && summary && <span className={styles.stepSummary} data-failed-hint={(status === 'failed' && !baseSummary) || undefined} title={fullSummary !== summary ? fullSummary : undefined}>{renderRuns(summary, searchQuery, searchCase)}</span>}
+      {/* Why it failed comes before where: the reason never gives way to a path. */}
+      {failHint && <span className={styles.stepSummary} data-failed-hint="">{renderRuns(failHint, searchQuery, searchCase)}</span>}
+      {!open && summary && <span className={styles.stepSummary} title={fullSummary !== summary ? fullSummary : undefined}>{renderRuns(summary, searchQuery, searchCase)}</span>}
       {/* The write parameter is still arriving: say how much has (R24). */}
       {arriving && <span className={styles.toolInput} data-acp-raw-progress={call.rawInput?.length ?? 0}>{t('sessions.acpToolInputProgress', { count: call.rawInput?.length ?? 0 })}</span>}
     </button>

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { installPromptFixtureBridge } from './capture-prompt-fixtures.mjs';
 import {
-  browserLocale, captureLanguage, captureText, findOverflow, isMainModule, localeOut, localeSuffix, openPage, parseCaptureArgs, planSkips, planTasks,
+  browserLocale, captureLanguage, captureText, captureViewport, findOverflow, isMainModule, localeOut, localeSuffix, openPage, parseCaptureArgs, planSkips, planTasks,
   previousCaptureCleanup, resolveCaptureLocales, runPool, settleCapture, startPreview, writeGallery,
 } from './capture-ready.mjs';
 
@@ -56,7 +56,7 @@ const reviewTokensNew = reviewTokensOld
   .replace('  --radius-lg: 10px;\n', '  --radius-lg: 10px;\n  --radius-xl: 14px;\n');
 
 /** Paint macOS traffic-light stand-ins matching tauri.conf.json trafficLightPosition { x: 14, y: 20 } on 40px chrome. */
-async function installMacosChrome(page) {
+export async function installMacosChrome(page) {
   await page.addInitScript(() => {
     const internals = window.__TAURI_INTERNALS__;
     if (internals) internals.metadata = { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } };
@@ -77,7 +77,7 @@ async function installMacosChrome(page) {
   });
 }
 
-async function installWorkbenchFixture(page, { theme, empty = false, acpMode = null, remoteState = null, prompts = false, locale = 'zh-CN' }) {
+export async function installWorkbenchFixture(page, { theme, empty = false, acpMode = null, remoteState = null, prompts = false, locale = 'zh-CN' }) {
   const transcripts = { s1: b64(ptyTranscript), s2: b64(claudeTranscript), r1: b64(ptyTranscript) };
   await page.addInitScript(({ theme, transcripts, blank, language, acpMode, remoteState, prompts, acpDiffMissing, reviewTokensOld, reviewTokensNew }) => {
     try { localStorage.setItem('cliora:language', language); } catch { /* ignore */ }
@@ -151,7 +151,7 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
         acpMessage('m2', 'agent', '`--space-1` 改为 4px，并在 `--radius-lg` 之后加入 `--radius-xl: 14px`。'),
         acpEnd('turn-1'),
       ];
-      if (acpMode === 'rewind' || acpMode === 'outline') return [
+      if (acpMode === 'rewind') return [
         acpPrompt('u1', '把工作台工具栏的固定像素间距改成共享令牌。', 'turn-1'),
         acpTool('t1', '编辑 SessionWorkbench.module.css', 'edit', 'completed', { turnId: 'turn-1', locations: [{ path: acpStyles, line: 86 }], content: [{ type: 'diff', path: acpStyles, oldText: sampleOld, newText: sampleNew, truncated: false }] }),
         acpMessage('m1', 'agent', '工具栏的 padding 与 gap 已改用 `--space-1` 和 `--space-2_5`。', 'turn-1'),
@@ -407,7 +407,7 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
           if (command === 'acp_worktree_file_diff' && acpMode === 'diff-error' && args.path === acpDiffMissing) throw { message: '目标文件不存在于 HEAD 或工作区' };
           if (command === 'acp_worktree_file_diff') return { path: String(args.path ?? ''), oldPath: null, change: 'modify', oldText: sampleOld, newText: sampleNew, isBinary: false, truncated: false };
           if (command === 'acp_checkpoints' && acpMode === 'review') return { available: true, reason: null, items: [{ turnId: 'turn-1', promptPreview: '把间距令牌改成 4px 栅格', createdAtMs: now - 60000, changedFiles: 1, paths: [reviewPath] }] };
-          if (command === 'acp_checkpoints' && (acpMode === 'rewind' || acpMode === 'outline')) {
+          if (command === 'acp_checkpoints' && acpMode === 'rewind') {
             return { available: true, reason: null, items: ['turn-1', 'turn-2', 'turn-3'].map((turnId, index) => ({ turnId, promptPreview: turnId, createdAtMs: now - (3 - index) * 60000, changedFiles: index === 1 ? 0 : 1, paths: index === 1 ? [] : [acpStyles] })) };
           }
           if (command === 'acp_checkpoints') return { available: true, reason: null, items: [{ turnId: 'turn-1', promptPreview: '把工具栏间距改成共享令牌', createdAtMs: now - 60000, changedFiles: 1, paths: [acpStyles] }] };
@@ -505,17 +505,6 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
   }, { theme, transcripts, blank: empty, language: String(locale).toLowerCase().startsWith('en') ? 'en' : 'zh', acpMode, remoteState, prompts, acpDiffMissing, reviewTokensOld, reviewTokensNew });
 }
 
-/** Open the inspector's 大纲 tab and return the outline list. */
-async function openOutline(page, t) {
-  await page.locator('[data-tool="inspector"]').click();
-  const inspector = page.locator('[data-acp-inspector]');
-  await inspector.waitFor();
-  await inspector.getByRole('tab', { name: t('大纲') }).click();
-  const outline = inspector.locator('[data-acp-outline]');
-  await outline.locator('[data-acp-outline-turn]').first().waitFor();
-  return outline;
-}
-
 /** Throw when a control sits outside its card or a row scrolls: the clipping the scene exists to rule out. */
 async function assertInside(page, cardSelector, controlSelectors, rowSelector) {
   const problems = await page.evaluate(({ cardSelector, controlSelectors, rowSelector }) => {
@@ -592,26 +581,29 @@ export const workbenchScenes = [
     },
   },
   {
-    name: 'workbench-macos-folded', title: 'macOS 原生顶栏 (40px) 与 48px 折叠侧栏', state: 'macOS {x:14,y:20} traffic lights + 40px chrome + 48px folded rail',
+    name: 'workbench-macos-folded', title: 'macOS 原生顶栏 (40px) 与折叠的会话面板', state: 'macOS {x:14,y:20} traffic lights + 40px chrome + 56px navigation + 48px folded session panel',
     acpMode: 'conversation', macos: true,
-    wideOnly: { minWidth: 761, reason: '窗口 ≤760px 时侧栏改为单行顶栏，没有折叠侧栏按钮（shell.css 窄屏布局），48px 折叠侧栏只存在于宽屏' },
+    wideOnly: { minWidth: 761, reason: '窗口 ≤760px 时导航改为单行顶栏，会话列表收进标题栏的切换器（shell.css 窄屏布局），会话面板只存在于宽屏' },
     run: async (page, { t }) => {
       await page.locator('[data-acp-body="acp1"] table').waitFor();
-      await page.getByRole('button', { name: t('折叠侧栏'), exact: true }).click();
-      await page.waitForFunction(() => document.querySelector('.shell')?.getAttribute('data-sidebar-collapsed') === 'true');
+      await page.getByRole('button', { name: t('折叠会话面板'), exact: true }).click();
+      await page.waitForFunction(() => document.querySelector('.shell')?.getAttribute('data-panel') === 'slim');
       const geometry = await page.evaluate(() => {
         const sidebar = document.querySelector('.sidebar')?.getBoundingClientRect();
+        const panel = document.querySelector('.session-panel')?.getBoundingClientRect();
         const stageBar = document.querySelector('[data-window-titlebar]')?.getBoundingClientRect();
         const lights = document.querySelector('[data-capture-macos-lights]')?.getBoundingClientRect();
         const firstTitlebarInteractive = document.querySelector('[data-window-titlebar] button, [data-window-titlebar] [data-stage-title]')?.getBoundingClientRect();
         return {
           sidebarW: sidebar ? Math.round(sidebar.width) : 0,
+          panelW: panel ? Math.round(panel.width) : 0,
           chromeH: stageBar ? Math.round(stageBar.height) : 0,
           lightsRight: lights ? Math.round(lights.right) : 0,
           titleLeft: firstTitlebarInteractive ? Math.round(firstTitlebarInteractive.left) : 0,
         };
       });
-      if (geometry.sidebarW > 50 || geometry.sidebarW < 46) throw new Error(`Expected 48px macOS folded rail, got ${geometry.sidebarW}px`);
+      if (geometry.sidebarW !== 56) throw new Error(`Expected the 56px navigation, got ${geometry.sidebarW}px`);
+      if (geometry.panelW !== 48) throw new Error(`Expected the 48px folded session panel, got ${geometry.panelW}px`);
       if (geometry.chromeH > 42 || geometry.chromeH < 38) throw new Error(`Expected 40px chrome height, got ${geometry.chromeH}px`);
       if (geometry.titleLeft < geometry.lightsRight + 4) throw new Error(`macOS traffic lights (${geometry.lightsRight}px) overlap titlebar content (${geometry.titleLeft}px)`);
     },
@@ -732,7 +724,7 @@ export async function runWorkbenchCapture({ browser, url, out, themes = ['light'
     let page = null;
     try {
       context = await browser.newContext({
-        viewport: { width, height: width <= 760 ? 860 : 940 },
+        viewport: captureViewport(width, width <= 760 ? 860 : 940),
         deviceScaleFactor: scale,
         locale: browserLocale(language),
         colorScheme: theme,
@@ -769,7 +761,7 @@ export async function runWorkbenchCapture({ browser, url, out, themes = ['light'
   return writeGallery(out, {
     title: '工作台与 Chat/ACP 捕获',
     manifestName: 'capture-workbench-manifest.json',
-    description: '覆盖启动器、对话主栏、过程胶囊与 Ctrl+O 详细过程、并行子任务、历史会话、Git 与文件面板、终端快捷输入、输入卡与建议下一句、阻塞卡、Diff 抽屉（保留 Hunk 与批注）、回到此处、对话大纲、PTY 分屏、macOS 48px 折叠侧栏与 720px 窄屏。',
+    description: '覆盖启动器、对话主栏、过程胶囊与 Ctrl+O 详细过程、并行子任务、历史会话、Git 与文件面板、终端快捷输入、输入卡与建议下一句、阻塞卡、Diff 抽屉（保留 Hunk 与批注）、回到此处、PTY 分屏、macOS 折叠会话面板与 720px 窄屏。',
     invocation,
     shots,
     failures,

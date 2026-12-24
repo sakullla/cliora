@@ -8,7 +8,7 @@ import { runRuleResultsCapture } from './capture-library-rule-results.mjs';
 import { runMemoryCapture } from './capture-memory.mjs';
 import {
   ACCEPTANCE, ACCEPTANCE_NOTE, isMainModule, localeOut, parseCaptureArgs,
-  readOption, resolveCaptureLocales, startPreview,
+  readOption, resolveCaptureLocales, startPreview, fixDensity,
 } from './capture-ready.mjs';
 import { runSyncCapture } from './capture-sync.mjs';
 import { runUiAreaCapture, uiAreaNames } from './capture-ui.mjs';
@@ -35,6 +35,7 @@ export async function runProductUxCapture({
   out = path.resolve(process.env.CLIORA_PRODUCT_CAPTURE_OUT ?? process.env.CLIORA_CAPTURE_OUT ?? path.join(root, 'docs/verification/product-ui-ux')),
   buildDir = path.resolve(root, process.env.CLIORA_PRODUCT_BUILD_OUT ?? 'dist'),
   themes = ['light', 'dark'],
+  density = '',
   widths = [1360],
   full = false,
   only = '',
@@ -65,7 +66,7 @@ export async function runProductUxCapture({
   const allFailures = [];
   try {
     server = await startPreview(root, buildDir);
-    browser = await chromium.launch();
+    browser = fixDensity(await chromium.launch(), density);
     // zh keeps the existing `<area>/` folders; another language writes `<language>/<area>/` with suffixed files.
     for (const locale of locales) {
       for (const area of selected) {
@@ -117,7 +118,7 @@ export async function runProductUxCapture({
     success,
     durationMs,
     jobs,
-    matrix: { themes, widths, full, locales },
+    matrix: { themes, widths, full, locales, density: density || 'auto' },
     imageCount: allShots.length,
     results,
     shots: allShots,

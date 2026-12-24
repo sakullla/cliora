@@ -5,8 +5,8 @@ import { openCli } from './cli-switcher';
 type Call = { command: string; args: any };
 
 /** One managed CLI (Codex) with the MCP tab open. Native writes are supported and every IPC is recorded. */
-async function install(page: Page, options: { failList?: boolean; external?: boolean; sourceIssue?: boolean } = {}) {
-  await page.addInitScript((settings: { failList: boolean; external: boolean; sourceIssue: boolean }) => {
+async function install(page: Page, options: { failList?: boolean; external?: boolean; sourceIssue?: boolean; credentials?: boolean } = {}) {
+  await page.addInitScript((settings: { failList: boolean; external: boolean; sourceIssue: boolean; credentials: boolean }) => {
     const state = {
       entries: [
         { name: 'server-one', transport: 'stdio', command: 'npx', args: ['-y', 'server-one'], cwd: '', url: '', env: {}, headers: {}, inLibrary: true, enabled: true, protectedValues: false },
@@ -20,6 +20,12 @@ async function install(page: Page, options: { failList?: boolean; external?: boo
       sourceIssue: settings.sourceIssue,
       conflict: false,
     };
+    if (settings.credentials) {
+      state.entries[0].args = ['-y', 'server-one', '--api-key', 'canary-one', '--token=canary-two'];
+      state.entries[0].env = { PGPASSWORD: 'canary-five', API_KEYS: 'canary-six', TOKEN2: 'canary-seven', REGION: 'eu-demo' } as any;
+      state.entries[1].headers = { AuthTokens: 'canary-eight', Cookie: 'a=canary-nine', 'X-Region': 'eu-demo' } as any;
+      state.entries[1].url = 'https://user:canary-three@example.test/mcp?token=canary-four&team=orchard';
+    }
     Object.assign(window, { isTauri: true, __mcp: state, __TAURI_INTERNALS__: { invoke: async (command: string, args: any = {}) => {
       state.calls.push({ command, args });
       if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'light' }, tools: [{ id: 'codex', name: 'Codex' }] };
@@ -65,7 +71,7 @@ async function install(page: Page, options: { failList?: boolean; external?: boo
       if (command.startsWith('plugin:event|')) return 1;
       throw new Error(`Unexpected IPC: ${command}`);
     } } });
-  }, { failList: options.failList === true, external: options.external === true, sourceIssue: options.sourceIssue === true });
+  }, { failList: options.failList === true, external: options.external === true, sourceIssue: options.sourceIssue === true, credentials: options.credentials === true });
   await page.goto('/');
   await openCli(page, 'Codex');
   await page.getByRole('tab', { name: 'MCP', exact: true }).click();
@@ -309,7 +315,7 @@ test('the list and the open entry fit at 1360, 900 and 640 without page-level ho
     return !!article && article.scrollWidth > article.clientWidth + 1;
   });
 
-  for (const width of [1360]) {
+  for (const width of [1360, 900]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(list(page)).toBeVisible();
     await expect(detail.getByRole('textbox', { name: '名称' })).toBeVisible();
@@ -318,7 +324,7 @@ test('the list and the open entry fit at 1360, 900 and 640 without page-level ho
   }
 
   // The document pane narrows to one column before the page does; the entry stays whole.
-  for (const width of [900, 640]) {
+  for (const width of [720, 640]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(list(page)).toBeHidden();
     await expect(detail.getByRole('textbox', { name: '名称' })).toBeVisible();
@@ -403,4 +409,40 @@ test('MCP listing is read once and draft switches do not rescan native files', a
   await search(page).fill('remote');
   await expect(list(page).getByRole('listitem')).toHaveCount(1);
   expect((await calls(page)).filter(call => call.command === 'list_native_mcp')).toHaveLength(1);
+});
+
+test('the list and the open entry mask credentials in arguments and addresses, and editing keeps them', async ({ page }) => {
+  await install(page, { credentials: true });
+  await expect(list(page).getByRole('listitem').filter({ hasText: 'server-one' })).toContainText('npx -y server-one --api-key •••••• --token=••••••');
+  await expect(list(page).getByRole('listitem').filter({ hasText: 'remote-service' })).toContainText('https://••••••@example.test/mcp?token=••••••&team=orchard');
+  const readable = () => page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll('[title], [aria-label]')].map(node => `${node.getAttribute('title')} ${node.getAttribute('aria-label')}`)].join('\n'));
+  expect(await readable()).not.toContain('canary');
+  await row(page, 'remote-service').click();
+  await expect(card(page, 'remote-service')).toContainText('team=orchard');
+  expect(await readable()).not.toContain('canary');
+  await row(page, 'server-one').click();
+  await expect(card(page, 'server-one')).toContainText('--api-key');
+  expect(await readable()).not.toContain('canary');
+  await card(page, 'server-one').getByRole('button', { name: '编辑', exact: true }).click();
+  await expect.poll(() => card(page, 'server-one').locator('input, textarea').evaluateAll(fields => fields.map(field => (field as HTMLInputElement).value).join('\n'))).toContain('canary-one');
+});
+
+test('details and the edit form hide environment values and headers with glued, plural and numbered names', async ({ page }) => {
+  await install(page, { credentials: true });
+  for (const [name, keys] of [['server-one', ['PGPASSWORD', 'API_KEYS', 'TOKEN2']], ['remote-service', ['AuthTokens', 'Cookie']]] as const) {
+    await row(page, name).click();
+    const entry = card(page, name);
+    for (const key of keys) await expect(entry.getByRole('button', { name: `显示 ${key} 的值` })).toBeVisible();
+    await expect(entry).toContainText('eu-demo');
+    await expect(entry).not.toContainText('canary');
+    await entry.getByRole('button', { name: '编辑', exact: true }).click();
+    const fields = entry.locator('[data-row]:not([data-single])');
+    await expect(fields).toHaveCount(keys.length + 1);
+    // The stored value stays in the field for editing; it is drawn as dots until it is asked for.
+    expect(await fields.evaluateAll((rows) => rows.map((item) => {
+      const [key, value] = item.querySelectorAll('input');
+      return [key.value, value.hasAttribute('data-masked'), getComputedStyle(value).getPropertyValue('-webkit-text-security')];
+    }))).toEqual([...keys.map((key) => [key, true, 'disc']), [name === 'server-one' ? 'REGION' : 'X-Region', false, 'none']]);
+    await entry.getByRole('button', { name: '关闭详情' }).click();
+  }
 });

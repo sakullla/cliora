@@ -4,10 +4,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
-import { native, nativeAvailable, onLaunchSettingsChange } from '../../lib/native';
+import { native, nativeAvailable } from '../../lib/native';
 import { confirmAction } from '../../lib/confirm';
-import type { LaunchRequest, LaunchSettings, Project, TrayRepairTarget } from '../../types/launch';
-import { preferredLaunchMode, versionInRange, worktreeIntentForNewWorkbench } from '../../types/launch';
+import type { LaunchMode, LaunchRequest, Project, TrayRepairTarget } from '../../types/launch';
+import { cappedLaunchMode, preferredLaunchMode, versionInRange, worktreeIntentForNewWorkbench } from '../../types/launch';
 import { preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
 import type { RemoteProject, RemoteTarget } from '../../types/remote';
 import { displayPath, shortPath } from '../../lib/paths';
@@ -18,13 +18,18 @@ import { Icon } from '../../components/Icon';
 import { ToolIcon, toolOptions } from '../../components/ToolIcon';
 import { GuideDialog } from '../../components/GuideDialog';
 import { RowMenu } from '../../components/RowMenu';
-import { SkeletonRows } from '../../components/Skeleton';
-import { Badge, Button, FilterChip, IconButton, Segmented, SplitButton, Toolbar } from '../../components/ui';
+import { SkeletonList } from '../../components/Skeleton';
+import { Badge, Button, FilterChip, IconButton, Segmented, SplitButton, StatePanel, Toolbar } from '../../components/ui';
 import { ensureRemoteProject, useRemoteFolderPicker } from '../remote/remoteLaunch';
 import { formatFailure } from '../../lib/feedback';
 import { useToastContext } from '../../lib/toast';
 import { failedInWorkbench, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
 import { ProjectInfoDialog, type ProjectInfoRow } from './ProjectInfoDialog';
+import { homeMemory } from './homeMemory';
+import { beginReveal, type Reveal } from './reveal';
+import { useLaunchSettings } from './useLaunchSettings';
+import { lastOpenedMs, relativeTime } from './relativeTime';
+import { useCliUpdate } from '../tools/cliUpdate';
 import styles from './ProjectLauncher.module.css';
 
 /** Remote reads keep their own outcome so a failed read never looks like an empty host. */
@@ -91,37 +96,32 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
   const toasts = useToastContext();
   const projectNext = t('home.launcher.projectNext');
   // Recent work is identified with real project data: the backend returns projects by last_opened.
-  const relative = new Intl.RelativeTimeFormat(i18n.language || 'zh-CN', { numeric: 'auto' });
-  function lastUsed(stamp: number): string | null {
-    // Values before 2001 are not real timestamps; showing "20,000 days ago" would invent precision.
-    if (!stamp || stamp < 1_000_000_000) return null;
-    const minutes = Math.round((stamp * 1000 - Date.now()) / 60000);
-    const abs = Math.abs(minutes);
-    if (abs < 60) return relative.format(minutes, 'minute');
-    if (abs < 1440) return relative.format(Math.round(minutes / 60), 'hour');
-    return relative.format(Math.round(minutes / 1440), 'day');
+  function lastUsed(seconds: number): string | null {
+    const stamp = lastOpenedMs(seconds);
+    return stamp ? relativeTime(stamp, i18n.language) : null;
   }
-  const [projects, setProjects] = useState<Project[]>([]);
+  const [projects, setProjects] = useState<Project[]>(() => homeMemory.projects ?? []);
   const [listLoading, setListLoading] = useState(nativeAvailable);
   const [listFailed, setListFailed] = useState(false);
   const listFailedRef = useRef(false);
   // Counts reload attempts that failed again, so a repeated native message still reads as new.
   const [reloadFailures, setReloadFailures] = useState(0);
-  const [profileNames, setProfileNames] = useState<Record<string, Record<string, string> | null>>({});
+  const [profileNames, setProfileNames] = useState<Record<string, Record<string, string> | null>>(() => homeMemory.profileNames ?? {});
   const [names, setNames] = useState<Record<string, string>>({});
   const [globalTool, setGlobalTool] = useState('');
   const [sessionId, setSessionId] = useState('');
   const [projectSessions, setProjectSessions] = useState<Record<string, string>>({});
   const [resumeIdProject, setResumeIdProject] = useState<string | null>(null);
   const [busy, setBusy] = useState('');
+  const [launching, setLaunching] = useState('');
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [dialogError, setDialogError] = useState('');
   const [dialogFeedback, setDialogFeedback] = useState('');
-  const [launchSettings, setLaunchSettings] = useState<LaunchSettings | null>(null);
-  const [remoteTargets, setRemoteTargets] = useState<RemoteTarget[]>([]);
-  const [remoteProjects, setRemoteProjects] = useState<RemoteProject[]>([]);
-  const [remoteRead, setRemoteRead] = useState<RemoteRead>(remoteIdle);
+  const { settings: launchSettings, ready: launchSettingsReady } = useLaunchSettings();
+  const [remoteTargets, setRemoteTargets] = useState<RemoteTarget[]>(() => homeMemory.remoteTargets ?? []);
+  const [remoteProjects, setRemoteProjects] = useState<RemoteProject[]>(() => homeMemory.remoteProjects ?? []);
+  const [remoteRead, setRemoteRead] = useState<RemoteRead>(() => ({ ...remoteIdle, loaded: !!homeMemory.remoteProjects }));
   const remoteGeneration = useRef(0);
   // Card-level failures (open directory) stay on the card that triggered them.
   const [cardError, setCardError] = useState<{ id: string; message: string } | null>(null);
@@ -135,8 +135,19 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
   const [editingId, setEditingId] = useState<string | null>(null);
   const [pinned, setPinned] = useState<string[]>(readPinned);
   const [sortMode, setSortMode] = useState<ProjectSort>(readSort);
-  const [attentionOnly, setAttentionOnly] = useState(false);
-  const [limit, setLimit] = useState(PAGE_SIZE);
+  const [attentionOnly, setAttentionOnly] = useState(() => homeMemory.attentionOnly ?? false);
+  const [resumeOpen, setResumeOpen] = useState(false);
+  // A new query, order, filter or host starts again from the first page of rows.
+  const rowsKey = [projectQuery, sortMode, attentionOnly, remoteTargetId].join('\n');
+  const [rows, setRows] = useState(() => homeMemory.projectRows ?? { key: rowsKey, limit: PAGE_SIZE });
+  const limit = rows.key === rowsKey ? rows.limit : PAGE_SIZE;
+  const setLimit = (next: number) => setRows({ key: rowsKey, limit: next });
+  // Leaving the page unmounts it; the next visit starts from what this one last showed.
+  useEffect(() => {
+    if (projects.length || (!listLoading && !listFailed)) homeMemory.projects = projects;
+    if (remoteRead.loaded) { homeMemory.remoteTargets = remoteTargets; homeMemory.remoteProjects = remoteProjects; }
+    Object.assign(homeMemory, { profileNames, attentionOnly, projectRows: { key: rowsKey, limit } });
+  }, [projects, listLoading, listFailed, remoteRead.loaded, remoteTargets, remoteProjects, profileNames, attentionOnly, rowsKey, limit]);
   function togglePin(id: string) {
     setPinned((current) => {
       const next = current.includes(id) ? current.filter((item) => item !== id) : [id, ...current];
@@ -148,8 +159,6 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
     setSortMode(next);
     try { localStorage.setItem(sortKey, next); } catch { /* Sorting works without storage. */ }
   }
-  // A new query, order or filter starts again from the first page of rows.
-  useEffect(() => { setLimit(PAGE_SIZE); }, [projectQuery, sortMode, attentionOnly, remoteTargetId]);
   const [copiedPath, setCopiedPath] = useState('');
   const copiedTimer = useRef(0);
   const launchPending = useRef(false);
@@ -157,8 +166,7 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
   const repairToolSelect = useRef<HTMLButtonElement>(null);
   const editToolSelect = useRef<HTMLButtonElement>(null);
   const repairCard = useRef<HTMLElement>(null);
-  const focusedRepair = useRef(0);
-  const revealedRepair = useRef(0);
+  const arrivedRepair = useRef(0);
   const latestProjects = useRef(projects); latestProjects.current = projects;
   const mounted = useRef(true);
   const feedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -178,58 +186,69 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
   function showDialogFeedback(text: string) { setDialogError(''); setDialogFeedback(text); }
   function begin(id: string) { setBusy(id); setError(''); setFeedback(''); toasts?.dismiss('status'); setDialogError(''); setDialogFeedback(''); }
 
-  useEffect(() => {
-    if (!repair?.projectId || focusedRepair.current === repair.sequence || revealedRepair.current === repair.sequence) return;
-    // Repairs target local projects; nothing is armed until the local list is the one shown.
-    if (remoteTargetId !== 'local') return;
-    const project = projects.find((item) => item.id === repair.projectId);
-    if (!project) return;
-    // An explicit repair outranks the restored search: a query that hides the target gives way,
-    // and the effect continues once the cleared list renders the card.
-    if (!projectMatches(project, projectQuery)) {
-      setProjectQuery('');
-      return;
-    }
+  // Both kinds of request follow the rule in reveal.ts: they clear the search that was left behind on
+  // arrival, then wait for the list, because the one from the last visit may call a missing directory
+  // available or still hold a removed project.
+  const [repairReveal, setRepairReveal] = useState<{ projectId: string; reveal: Reveal } | null>(null);
+  useLayoutEffect(() => {
+    if (!repair?.projectId) return;
+    // App keeps the request after this page is left; it is opened (or given up) only once.
+    if (homeMemory.handledRepair === repair.sequence && arrivedRepair.current !== repair.sequence) return;
+    arrivedRepair.current = homeMemory.handledRepair = repair.sequence;
+    // Repairs target local projects only; switching the host gives the request up for good.
+    if (remoteTargetId !== 'local') { arrivedRepair.current = 0; return; }
+    const reveal = beginReveal();
+    const known = projects.find((item) => item.id === repair.projectId);
+    // A search that still shows the target is kept.
+    if (!known || !projectMatches(known, projectQuery)) setProjectQuery('');
     setAttentionOnly(false);
-    // Opened once per request; later searches and closes belong to the user again.
-    revealedRepair.current = repair.sequence;
-    // Repair now lands in the project editor, where tool, directory and model share one context.
-    setEditingId(project.id);
-    repairCard.current?.scrollIntoView({ block: 'center' });
-  }, [repair?.sequence, projects, projectQuery, remoteTargetId]);
+    setRepairReveal({ projectId: repair.projectId, reveal });
+    return reveal.end;
+  }, [repair?.sequence, remoteTargetId]);
   useLayoutEffect(() => {
-    if (!repair?.projectId || editingId !== repair.projectId || focusedRepair.current === repair.sequence) return;
-    const project = projects.find((item) => item.id === repair.projectId);
-    const target = project?.available ? repairToolSelect.current : repairDirectoryInput.current;
+    if (!repairReveal?.reveal.live() || listLoading) return;
+    const { projectId, reveal } = repairReveal;
+    // A failed read ends the wait too: the last known list is all there is.
+    const project = projects.find((item) => item.id === projectId);
+    if (!project || !projectMatches(project, projectQuery)) { reveal.end(); return; }
+    if (editingId !== project.id) {
+      // Repair lands in the project editor, where tool, directory and model share one context.
+      setEditingId(project.id);
+      return;
+    }
+    const target = project.available ? repairToolSelect.current : repairDirectoryInput.current;
     if (!target || target.disabled) return;
+    reveal.end();
+    repairCard.current?.scrollIntoView({ block: 'center' });
     target.focus();
-    focusedRepair.current = repair.sequence;
-  }, [editingId, repair?.projectId, repair?.sequence, projects]);
-  const revealedSpotlight = useRef<number | null>(null);
+  }, [repairReveal, projects, listLoading, projectQuery, editingId]);
+  const arrivedSpotlight = useRef<{ token: number; host: string } | null>(null);
+  const [located, setLocated] = useState<{ id: string; token: number; reveal: Reveal } | null>(null);
   useLayoutEffect(() => {
-    if (!spotlight || revealedSpotlight.current === spotlight.token) return;
-    const spotlightTarget = projects.find((item) => item.id === spotlight.id);
-    if (spotlightTarget?.workspaceBacked && spotlightTarget.id !== repair?.projectId) {
-      revealedSpotlight.current = spotlight.token;
-      document.querySelector<HTMLElement>('[data-business-workspaces]')?.scrollIntoView({ block: 'start', behavior: 'auto' });
-      return;
-    }
-    if (projectQuery || attentionOnly) {
-      setProjectQuery('');
-      setAttentionOnly(false);
-      return;
-    }
-    const card = document.querySelector<HTMLElement>(`[data-project-id="${CSS.escape(spotlight.id)}"]`);
-    if (!card) return;
-    revealedSpotlight.current = spotlight.token;
-    const reveal = () => card.scrollIntoView({ block: 'center', behavior: 'auto' });
-    reveal();
-    const frame = requestAnimationFrame(() => {
-      reveal();
-      card.focus({ preventScroll: true });
+    if (!spotlight) return;
+    // The request belongs to the host it arrived on; another host does not start it again.
+    if (arrivedSpotlight.current?.token !== spotlight.token) arrivedSpotlight.current = { token: spotlight.token, host: remoteTargetId };
+    if (arrivedSpotlight.current.host !== remoteTargetId) { arrivedSpotlight.current.host = ''; return; }
+    const reveal = beginReveal();
+    setProjectQuery('');
+    setAttentionOnly(false);
+    setLocated({ ...spotlight, reveal });
+    return reveal.end;
+  }, [spotlight?.id, spotlight?.token, remoteTargetId]);
+  // A repository of a business project is found by the project browser below, with the same request.
+  const inBrowser = (id: string) => id !== repair?.projectId && !!projects.find((project) => project.id === id)?.workspaceBacked;
+  useLayoutEffect(() => {
+    if (!located?.reveal.live() || listLoading || inBrowser(located.id)) return;
+    const { id, reveal } = located;
+    const find = () => document.querySelector<HTMLElement>(`[data-project-id="${CSS.escape(id)}"]`);
+    // Without a card the project is gone or belongs to another host.
+    if (!find()) { reveal.end(); return; }
+    reveal.complete(() => {
+      const card = find();
+      card?.scrollIntoView({ block: 'center', behavior: 'auto' });
+      card?.focus({ preventScroll: true });
     });
-    return () => cancelAnimationFrame(frame);
-  }, [spotlight?.id, spotlight?.token, projects, projectQuery, attentionOnly, repair?.projectId]);
+  }, [located, projects, listLoading, projectQuery, attentionOnly, repair?.projectId]);
 
   async function refresh() {
     if (!nativeAvailable) return;
@@ -258,15 +277,6 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
     }
     finally { setListLoading(false); }
   }
-
-  useEffect(() => {
-    if (!nativeAvailable) return;
-    let active = true;
-    const reload = () => void native.getLaunchSettings().then((value) => { if (active) setLaunchSettings(value); }).catch(() => {});
-    reload();
-    const off = onLaunchSettingsChange(reload);
-    return () => { active = false; off(); };
-  }, []);
 
   /** Reads hosts and remote projects together; a failure keeps the last good list and says so. */
   async function loadRemote(retry = false, withTargets = true) {
@@ -444,15 +454,13 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
   /** The launch menu: another tool is saved to the project first, then launched with its own mode. */
   async function launchWith(project: Project, currentToolId: string, toolId: string) {
     if (toolId !== currentToolId && !await updateTool(project, toolId)) return;
-    const descriptor = managed.find((tool) => tool.id === toolId);
-    await launch(toolId, project.id, preferredLaunchMode(launchSettings, 'project', preferredYoloAvailable(descriptor, launchSettings)));
+    await launch(toolId, project.id, 'preferred');
   }
 
   /** Remote projects keep the chosen tool in memory only, as the card's tool picker does. */
   async function launchRemoteWith(project: RemoteProject, toolId: string) {
     setRemoteProjects((items) => items.map((item) => item.id === project.id ? { ...item, preferredTool: toolId } : item));
-    const descriptor = managed.find((tool) => tool.id === toolId);
-    await launch(toolId, `remote:${project.id}`, preferredLaunchMode(launchSettings, 'project', preferredYoloAvailable(descriptor, launchSettings, { remote: true })));
+    await launch(toolId, `remote:${project.id}`, 'preferred');
   }
 
   function launchMenu(currentToolId: string, choose: (toolId: string) => void) {
@@ -506,9 +514,12 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
     copiedTimer.current = window.setTimeout(() => setCopiedPath(''), 1600);
   }
 
+  // Applying runs the CLI, which an update on this computer is replacing.
+  const update = useCliUpdate();
+  const updateBlocks = (toolId: string) => update?.tool === toolId ? t('tools.workspace.updateBlocks', { headline: update.headline }) : '';
   async function applySelected(project: Project, toolId: string) {
     const profileId = project.selectedProfiles[toolId];
-    if (!profileId || !project.path) return;
+    if (!profileId || !project.path || updateBlocks(toolId)) return;
     begin(project.id);
     try {
       await native.applyRegisteredNativeProfile(toolId, profileId, 'project', project.path, false);
@@ -518,13 +529,30 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
     finally { setBusy(''); }
   }
 
-  async function launch(toolId: string, projectId: string | null, mode: 'normal' | 'yolo', resumeId?: string, surface: 'page' | 'dialog' = 'page', resumeLatest = false) {
+  async function launch(toolId: string, projectId: string | null, mode: LaunchMode | 'preferred', resumeId?: string, surface: 'page' | 'dialog' = 'page', resumeLatest = false) {
     if (launchPending.current) return;
     launchPending.current = true;
     begin(projectId ?? 'global');
-    const desktop = managed.find((item) => item.id === toolId)?.launchForm === 'desktop';
+    setLaunching(projectId ?? 'global');
+    // The settings decide the mode and the worktree, so the launch waits for them. When they cannot be
+    // read it stays without YOLO, the backend applies the stored worktree preference, and the page says so.
+    const { settings, unread } = await launchSettingsReady();
+    const descriptor = managed.find((item) => item.id === toolId);
+    const desktop = descriptor?.launchForm === 'desktop';
+    const remote = !!projectId?.startsWith('remote:');
+    const resume = resumeLatest || !!resumeId?.trim();
+    const modeOf = (from: typeof settings) => projectId
+      ? preferredLaunchMode(from, 'project', preferredYoloAvailable(descriptor, from, { remote }))
+      : preferredLaunchMode(from, 'cli', preferredYoloAvailable(descriptor, from, { resume: true }));
+    // `launchSettings` is what the page showed at the click.
+    const chosenMode = mode !== 'preferred' ? mode : cappedLaunchMode(modeOf(launchSettings), modeOf(settings));
     const chosenOptions = Object.fromEntries(Object.entries(sessionOptionEdits[`${projectId}:${toolId}`] ?? {}).filter(([, value]) => value));
-    const request: LaunchRequest = { toolId, projectId, sessionId: resumeLatest ? null : (resumeId?.trim() || null), mode, directory: null, ...(projectId?.startsWith('remote:') ? { remoteIntent: { kind: 'new' as const } } : {}), ...(resumeLatest ? { resumeLatest: true } : {}), ...(Object.keys(chosenOptions).length ? { sessionOptions: chosenOptions } : {}), worktreeIntent: worktreeIntentForNewWorkbench(launchSettings, { desktop, remote: !!projectId?.startsWith('remote:'), resume: resumeLatest || !!resumeId?.trim() }) };
+    const request: LaunchRequest = { toolId, projectId, sessionId: resumeLatest ? null : (resumeId?.trim() || null), mode: chosenMode, directory: null, ...(remote ? { remoteIntent: { kind: 'new' as const } } : {}), ...(resumeLatest ? { resumeLatest: true } : {}), ...(Object.keys(chosenOptions).length ? { sessionOptions: chosenOptions } : {}), worktreeIntent: unread && !desktop && !remote && !resume ? 'preference' : worktreeIntentForNewWorkbench(settings, { desktop, remote, resume }) };
+    // A mode the user chose is kept without the settings, and only a new session has a worktree to decide.
+    const unreadNote = !unread ? '' : t(resume
+      ? chosenMode === 'yolo' ? 'home.launcher.settingsUnreadModeYolo' : 'home.launcher.settingsUnreadMode'
+      : chosenMode === 'yolo' ? 'home.launcher.settingsUnreadYolo' : 'home.launcher.settingsUnread');
+    if (unreadNote) toasts?.showWarning(unreadNote);
     const text = (resultMode: string) => t('home.launcher.launched', { action: t(resumeLatest || resumeId?.trim() ? 'home.launcher.actionResume' : 'home.launcher.actionLaunch'), mode: resultMode === 'yolo' ? ' YOLO' : '' });
     try {
       const result = await native.launchCli(request);
@@ -539,10 +567,8 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
       const message = launchedTool?.launchForm === 'desktop'
         ? t('home.tools.launchedDesktop', { name: launchedTool.name })
         : text(result.mode);
-      if (surface === 'dialog') {
-        showDialogFeedback(message);
-        showPageFeedback(message);
-      } else showPageFeedback(message);
+      if (surface === 'dialog') showDialogFeedback(message);
+      showPageFeedback(unreadNote ? `${message} ${unreadNote}` : message);
       // Keep the project card state current without delaying the launch result.
       void refresh();
     } catch (value) {
@@ -553,7 +579,7 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
       }
       if (surface === 'dialog') showDialogError(value); else showPageError(value);
     }
-    finally { launchPending.current = false; setBusy(''); }
+    finally { launchPending.current = false; setBusy(''); setLaunching(''); }
   }
 
   function localInfo(project: Project, toolName?: string): ProjectInfoRow[] {
@@ -588,7 +614,6 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
   const projectNeedle = projectQuery.trim().toLowerCase();
   // A directory that only backs a business-project repository is listed under that project below,
   // not here as a standalone directory without a tool. A repair request still reaches it.
-  const spotlightProject = spotlight ? projects.find((project) => project.id === spotlight.id) : undefined;
   const scopedProjects = remoteTargetId === 'local' ? projects.filter((project) => !project.workspaceBacked || project.id === repair?.projectId) : [];
   const scopedRemoteProjects = remoteTargetId === 'local' ? [] : remoteProjects.filter((project) => project.targetId === remoteTargetId);
   const visibleProjects = projectNeedle ? scopedProjects.filter((project) => projectMatches(project, projectNeedle)) : scopedProjects;
@@ -601,7 +626,7 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
   const remoteLoading = remoteScope && remoteRead.state === 'loading';
   const remoteUnread = remoteScope && !remoteRead.loaded;
   const scopeReadFailed = remoteScope ? remoteUnread && remoteFailed : listFailed;
-  const scopeLoading = (listLoading && !totalProjects) || (remoteUnread && remoteLoading && !scopedRemoteProjects.length) || (remoteScope && remoteRead.state === 'idle' && remoteSshEnabled);
+  const scopeLoading = (listLoading && !totalProjects) || (remoteUnread && remoteLoading && !scopedRemoteProjects.length) || (remoteUnread && remoteRead.state === 'idle' && remoteSshEnabled);
   const remoteHostLabel = scopeTarget?.name || t('home.remote.currentHost');
   const pathLabels = distinctPaths(remoteScope ? scopedRemoteProjects.map((project) => project.path) : scopedProjects.flatMap((project) => project.path ? [project.path] : []));
   const toolOf = (project: Project) => managed.some((tool) => tool.id === project.preferredTool) ? project.preferredTool! : '';
@@ -640,18 +665,29 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
   const fallbackBadge = (toolId: string, mode: 'normal' | 'yolo') => defaultYolo && toolId && mode !== 'yolo'
     ? <Badge className={styles.modeBadge} data-launch-mode="normal" title={t('home.tools.launchYoloFallback')}>{t('home.launcher.normalFallback')}</Badge> : null;
   return <section className={`${styles.workspace} home-launcher`} aria-label={t('home.launcher.label')}>
-    <Toolbar className={styles.heading} title={t(remoteScope ? 'home.continue.title' : 'workspaces.directoryTitle')} count={totalProjects ? <span className={styles.headingBadges}><Badge>{totalProjects}</Badge>{defaultYolo && <Badge tone="warning" data-launch-default="yolo" title={t('home.launcher.yoloDefaultHint')}>{t('home.launcher.yoloDefault')}</Badge>}</span> : undefined} actions={totalProjects ? <Button size="sm" icon={<Icon name="plus" size={14} />} disabled={!!busy} onClick={() => void chooseDirectory()}>{t(remoteScope ? 'home.launcher.add' : 'workspaces.directoryAdd')}</Button> : undefined} />
+    <Toolbar className={styles.heading} title={t(remoteScope ? 'home.continue.title' : 'workspaces.directoryTitle')} count={totalProjects ? <span className={styles.headingBadges}><Badge>{totalProjects}</Badge>{defaultYolo && <Badge tone="warning" data-launch-default="yolo" title={t('home.launcher.yoloDefaultHint')}>{t('home.launcher.yoloDefault')}</Badge>}</span> : undefined} actions={<>
+      {!!managed.length && <Button size="sm" variant="ghost" aria-expanded={resumeOpen} aria-controls={resumeOpen ? 'home-resume-by-id' : undefined} title={t('home.launcher.resumeHint')} onClick={() => setResumeOpen(!resumeOpen)}>{t('home.launcher.resumeTitle')}</Button>}
+      {totalProjects > 0 && <Button size="sm" icon={<Icon name="plus" size={14} />} disabled={!!busy} onClick={() => void chooseDirectory()}>{t(remoteScope ? 'home.launcher.add' : 'workspaces.directoryAdd')}</Button>}
+    </>} />
     {error && <div className={styles.error} role="alert" aria-busy={listLoading || undefined}><span className={styles.errorText}>{error}</span>{listFailed && reloadFailures > 0 && !listLoading && <span className={styles.errorHint}>{t('home.launcher.reloadFailed')}</span>}{listFailed && <Button size="sm" variant="ghost" className={styles.errorAction} loading={listLoading} disabled={listLoading || !!busy} onClick={() => void refresh()}>{t('home.launcher.reload')}</Button>}</div>}
     {feedback && <div className={styles.feedback} role="status">{feedback}</div>}
     {remoteFailed && <div className={styles.error} role="alert" aria-busy={remoteLoading || undefined} data-remote-read={remoteRead.loaded ? 'stale' : 'failed'}><span className={styles.errorText}><strong className={styles.errorTitle}>{remoteRead.loaded ? t('home.remote.refreshFailed', { host: remoteHostLabel }) : t('home.remote.readFailed', { host: remoteHostLabel })}</strong> {remoteRead.error}</span>{remoteRead.failures > 0 && !remoteLoading && <span className={styles.errorHint}>{t('home.launcher.reloadFailed')}</span>}<Button size="sm" variant="ghost" className={styles.errorAction} loading={remoteLoading} disabled={remoteLoading} onClick={() => void loadRemote(true)}>{t('home.remote.retry')}</Button></div>}
     {!managed.length && <p className={styles.note}>{t('home.launcher.enableFirst')}</p>}
+    {!!managed.length && resumeOpen && <div id="home-resume-by-id" className={styles.quick}><div className={styles.quickContent}>
+      {resumable.length ? <><div><strong>{t('home.launcher.resumeById')}</strong><span>{directMode === 'yolo' ? t('home.launcher.resumeDescYolo') : t('home.launcher.resumeDescNormal')}</span></div>
+      <FilterSelect className={styles.quickTool} label={t('home.launcher.resumeTool')} value={resumeTool} options={toolOptions(resumable)} placeholder={t('home.launcher.pickTool')} searchLabel={t('home.launcher.searchTool')} onChange={setGlobalTool} />
+      <input autoFocus aria-label={t('home.launcher.resumeIdLabel')} value={sessionId} placeholder={t('home.launcher.resumeIdPlaceholder')} onChange={(event) => setSessionId(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && !busy && sessionId.trim() && resumeTool) { event.preventDefault(); void launch(resumeTool, null, 'preferred', sessionId); } }} />
+      <div className={styles.actions}><Button variant="primary" loading={launching === 'global'} disabled={!!busy || !sessionId.trim() || !resumeTool} onClick={() => void launch(resumeTool, null, 'preferred', sessionId)}>{t('home.launcher.resume')}</Button>{directMode === 'yolo' ? <Button disabled={!!busy || !sessionId.trim() || !resumeTool} onClick={() => void launch(resumeTool, null, 'normal', sessionId)}>{t('home.launcher.resumeNormal')}</Button> : <Button disabled={!!busy || !sessionId.trim() || !resumeTool || !resumeYolo} title={resumeYolo ? t('home.tools.launchYolo') : t('home.launcher.yoloUnavailable')} onClick={() => void launch(resumeTool, null, 'yolo', sessionId)}>{t('home.launcher.resumeYolo')}</Button>}</div></> : !unindexedResume.length && <p>{t('home.launcher.resumeNone')}</p>}
+      {unindexedResume.map((item) => <p key={item.id}>{item.name}：{item.history.reason} {t('home.launcher.resumeOnProject')}</p>)}
+      {!resumable.length && managed.filter((item) => item.resume != null && item.resume.state !== 'available').map((item) => <p key={item.id}>{item.name}：{item.resume.reason}</p>)}
+    </div></div>}
     {listTools && <div className={styles.listTools} role="group" aria-label={t('home.launcher.listToolsAria')}>
       <SearchField className={styles.projectSearch} pageSearch label={t('home.launcher.searchLabel')} value={projectQuery} placeholder={t('home.launcher.searchPlaceholder')} onChange={setProjectQuery} />
       {attentionCount > 0 && <FilterChip className={styles.attentionChip} active={attentionActive} title={t('home.launcher.attentionHint')} icon={<span className={styles.attentionDot} aria-hidden="true" />} onClick={() => setAttentionOnly(!attentionActive)}>{t('home.launcher.attention', { count: attentionCount })}</FilterChip>}
       <Segmented size="sm" className={styles.sortSwitch} label={t('home.launcher.sortLabel')} value={sortMode} onChange={changeSort} options={[{ value: 'recent', label: t('home.launcher.sortRecent') }, { value: 'name', label: t('home.launcher.sortName') }]} />
     </div>}
     <div className={styles.directorySurface} data-directory-surface>
-    {scopeLoading ? <SkeletonRows count={2} /> : (orderedProjects.length || orderedRemote.length) ? <>
+    {scopeLoading ? <SkeletonList count={2} /> : (orderedProjects.length || orderedRemote.length) ? <>
     {pageProjects.length > 0 && <div className={styles.projectList}>
     {pageProjects.map((project) => {
       const toolId = toolOf(project);
@@ -696,8 +732,8 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
                 onClick={() => onOpenLauncherPrefill({ projectId: project.id, directory: project.path ?? undefined, toolId: toolId || undefined, place: 'worktree' })}
               />
             )}
-            {descriptor?.resumeLatestAvailable && <IconButton size="sm" className={styles.rowActionIcon} disabled={!!busy || !project.available || !toolId} aria-label={t('home.launcher.resumeLatest')} title={t('home.launcher.resumeLatest')} icon={<Icon name="clock" size={14} />} onClick={() => void launch(toolId, project.id, projectMode, undefined, 'page', true)} />}
-            <SplitButton variant="secondary" size="sm" className={styles.launchSplit} icon={<Icon name="play" size={14} />} disabled={!!busy || !project.available || !toolId} title={!project.available ? t('home.launcher.dirUnavailable') : projectMode === 'yolo' ? t('home.tools.launchYolo') : launchSettings?.projectMode === 'yolo' ? t('home.tools.launchYoloFallback') : undefined} menuLabel={t('home.launcher.launchMenu', { name: project.name })} menuDisabled={!!busy || !project.available || !managed.length} menu={launchMenu(toolId, (next) => void launchWith(project, toolId, next))} onClick={() => void launch(toolId, project.id, projectMode)}>{t('home.tools.launch')}</SplitButton>
+            {descriptor?.resumeLatestAvailable && <IconButton size="sm" className={styles.rowActionIcon} disabled={!!busy || !project.available || !toolId} aria-label={t('home.launcher.resumeLatest')} title={t('home.launcher.resumeLatest')} icon={<Icon name="clock" size={14} />} onClick={() => void launch(toolId, project.id, 'preferred', undefined, 'page', true)} />}
+            <SplitButton variant="secondary" size="sm" className={styles.launchSplit} loading={launching === project.id} icon={<Icon name="play" size={14} />} disabled={!!busy || !project.available || !toolId} title={!project.available ? t('home.launcher.dirUnavailable') : projectMode === 'yolo' ? t('home.tools.launchYolo') : launchSettings?.projectMode === 'yolo' ? t('home.tools.launchYoloFallback') : undefined} menuLabel={t('home.launcher.launchMenu', { name: project.name })} menuDisabled={!!busy || !project.available || !managed.length} menu={launchMenu(toolId, (next) => void launchWith(project, toolId, next))} onClick={() => void launch(toolId, project.id, 'preferred')}>{t('home.tools.launch')}</SplitButton>
             <RowMenu label={t('home.launcher.moreActions', { name: project.name })}>
               {descriptor?.resume?.state === 'available' && descriptor.history?.state === 'unsupported' && <button type="button" role="menuitem" disabled={!!busy || !project.available} onClick={() => setResumeIdProject((current) => current === project.id ? null : project.id)}><Icon name="terminal" size={14} /><span>{t('home.launcher.resumeById')}</span></button>}
               <button type="button" role="menuitem" onClick={() => setEditingId(project.id)}><Icon name="pencil" size={14} /><span>{t('home.launcher.edit')}</span></button>
@@ -708,8 +744,8 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
         </div>
         </div>
         {cardError?.id === project.id && <div className={styles.cardError} role="alert"><span>{cardError.message}</span><button type="button" className={styles.cardErrorClose} aria-label={t('home.launcher.dismissError')} title={t('home.launcher.dismissError')} onClick={() => setCardError(null)}><Icon name="close" size={13} /></button></div>}
-        {resumeIdProject === project.id && descriptor?.resume?.state === 'available' && descriptor.history?.state === 'unsupported' && <div className={styles.extra}><label>{t('home.launcher.projectSessionLabel')}<input autoFocus aria-label={t('home.launcher.projectSessionAria', { name: project.name })} value={projectSessions[project.id] ?? ''} placeholder={t('home.launcher.resumeIdPlaceholder')} disabled={!!busy || !project.available} onChange={(event) => setProjectSessions((old) => ({ ...old, [project.id]: event.target.value }))} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); setResumeIdProject(null); return; } if (event.key === 'Enter' && !event.nativeEvent.isComposing && !busy && project.available && toolId && (projectSessions[project.id] ?? '').trim()) { event.preventDefault(); void launch(toolId, project.id, projectMode, projectSessions[project.id], 'page', false); } }} /></label><Button size="sm" disabled={!!busy || !project.available || !toolId || !(projectSessions[project.id] ?? '').trim()} title={!project.available ? t('home.launcher.dirUnavailable') : descriptor.history.reason} onClick={() => void launch(toolId, project.id, projectMode, projectSessions[project.id], 'page', false)}>{t('home.launcher.resumeById')}</Button><IconButton size="sm" aria-label={t('common.dialog.close')} title={t('common.dialog.close')} icon={<Icon name="close" size={13} />} onClick={() => setResumeIdProject(null)} /><span>{t('home.launcher.projectSessionHint', { reason: descriptor.history.reason })}</span></div>}
-        {pendingProfile && <div className={styles.extra} data-tone="pending"><span>{project.reapplyProfiles?.[toolId] ? t('home.launcher.reapplyRelinked') : t('home.launcher.pendingProfile')}</span><Button size="sm" disabled={!!busy || !project.available} onClick={() => void applySelected(project, toolId)}>{t('home.launcher.apply')}</Button></div>}
+        {resumeIdProject === project.id && descriptor?.resume?.state === 'available' && descriptor.history?.state === 'unsupported' && <div className={styles.extra}><label>{t('home.launcher.projectSessionLabel')}<input autoFocus aria-label={t('home.launcher.projectSessionAria', { name: project.name })} value={projectSessions[project.id] ?? ''} placeholder={t('home.launcher.resumeIdPlaceholder')} disabled={!!busy || !project.available} onChange={(event) => setProjectSessions((old) => ({ ...old, [project.id]: event.target.value }))} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); setResumeIdProject(null); return; } if (event.key === 'Enter' && !event.nativeEvent.isComposing && !busy && project.available && toolId && (projectSessions[project.id] ?? '').trim()) { event.preventDefault(); void launch(toolId, project.id, 'preferred', projectSessions[project.id], 'page', false); } }} /></label><Button size="sm" disabled={!!busy || !project.available || !toolId || !(projectSessions[project.id] ?? '').trim()} title={!project.available ? t('home.launcher.dirUnavailable') : descriptor.history.reason} onClick={() => void launch(toolId, project.id, 'preferred', projectSessions[project.id], 'page', false)}>{t('home.launcher.resumeById')}</Button><IconButton size="sm" aria-label={t('common.dialog.close')} title={t('common.dialog.close')} icon={<Icon name="close" size={13} />} onClick={() => setResumeIdProject(null)} /><span>{t('home.launcher.projectSessionHint', { reason: descriptor.history.reason })}</span></div>}
+        {pendingProfile && <div className={styles.extra} data-tone="pending"><span>{project.reapplyProfiles?.[toolId] ? t('home.launcher.reapplyRelinked') : t('home.launcher.pendingProfile')}</span><Button size="sm" disabled={!!busy || !project.available || !!updateBlocks(toolId)} title={updateBlocks(toolId) || undefined} onClick={() => void applySelected(project, toolId)}>{t('home.launcher.apply')}</Button></div>}
         <GuideDialog open={editingId === project.id} title={t('home.launcher.editTitle', { name: project.name })} hint={t('home.launcher.editHint')} onClose={() => { setEditingId(null); setDialogError(''); setDialogFeedback(''); }}>
           {dialogError && <div className={styles.error} role="alert">{dialogError}</div>}
           {dialogFeedback && <div className={styles.feedback} role="status">{dialogFeedback}</div>}
@@ -765,7 +801,7 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
             <FilterSelect className={styles.toolSelect} label={t('home.launcher.toolFor', { name: project.name })} value={toolId} options={[{ value: '', label: t('home.launcher.pickTool') }, ...toolOptions(managed)]} placeholder={t('home.launcher.pickTool')} disabled={!!busy || !managed.length} searchLabel={t('home.launcher.searchTool')} onChange={(value) => setRemoteProjects((items) => items.map((item) => item.id === project.id ? { ...item, preferredTool: value || null } : item))} />
             <div className={styles.actions}>
               {pinButton(`remote:${project.id}`, project.name)}
-              <SplitButton variant="secondary" size="sm" className={styles.launchSplit} icon={<Icon name="play" size={14} />} disabled={!!busy || !toolId} title={projectMode === 'yolo' ? t('home.tools.launchYolo') : undefined} menuLabel={t('home.launcher.launchMenu', { name: project.name })} menuDisabled={!!busy || !managed.length} menu={launchMenu(toolId, (next) => void launchRemoteWith(project, next))} onClick={() => void launch(toolId, `remote:${project.id}`, projectMode)}>{t('home.tools.launch')}</SplitButton>
+              <SplitButton variant="secondary" size="sm" className={styles.launchSplit} loading={launching === `remote:${project.id}`} icon={<Icon name="play" size={14} />} disabled={!!busy || !toolId} title={projectMode === 'yolo' ? t('home.tools.launchYolo') : undefined} menuLabel={t('home.launcher.launchMenu', { name: project.name })} menuDisabled={!!busy || !managed.length} menu={launchMenu(toolId, (next) => void launchRemoteWith(project, next))} onClick={() => void launch(toolId, `remote:${project.id}`, 'preferred')}>{t('home.tools.launch')}</SplitButton>
               <RowMenu label={t('home.launcher.moreActions', { name: project.name })}>
                 <button type="button" role="menuitem" onClick={() => setInfoId(`remote:${project.id}`)}><Icon name="info" size={14} /><span>{t('home.launcher.info')}</span></button>
                 <button type="button" role="menuitem" data-danger="true" onClick={() => void removeRemote(project)}><Icon name="trash" size={14} /><span>{t('home.remote.remove')}</span></button>
@@ -777,23 +813,15 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
         </article>;
       })}
     </div>}
-    {hiddenCount > 0 && <div className={styles.moreRow}><Button size="sm" variant="ghost" className={styles.moreButton} icon={<Icon name="chevronDown" size={14} />} onClick={() => setLimit((value) => value + PAGE_STEP)}>{t('home.launcher.showMore', { count: hiddenCount })}</Button></div>}
+    {hiddenCount > 0 && <div className={styles.moreRow}><Button size="sm" variant="ghost" className={styles.moreButton} icon={<Icon name="chevronDown" size={14} />} onClick={() => setLimit(limit + PAGE_STEP)}>{t('home.launcher.showMore', { count: hiddenCount })}</Button></div>}
     {limit > PAGE_SIZE && hiddenCount === 0 && (orderedProjects.length + orderedRemote.length) > PAGE_SIZE && <div className={styles.moreRow}><Button size="sm" variant="ghost" className={styles.moreButton} icon={<Icon name="arrowUp" size={14} />} onClick={() => setLimit(PAGE_SIZE)}>{t('home.launcher.showLess')}</Button></div>}
     {/* A failed read keeps its own error band above; only a successful empty read offers the empty state. */}
-    </> : projectQuery.trim() || attentionActive ? <div className={styles.noMatch}><p>{t('home.launcher.noMatch', { query: projectQuery.trim() })}</p><Button size="sm" variant="ghost" onClick={() => setProjectQuery('')}>{t('common.search.clear')}</Button></div>
+    </> : projectQuery.trim() || attentionActive ? <StatePanel state="no-results" layout="inline" className={styles.noMatch} title={t('home.launcher.noMatch', { query: projectQuery.trim() })} action={<Button size="sm" variant="ghost" onClick={() => { setProjectQuery(''); setAttentionOnly(false); }}>{t('common.search.clear')}</Button>} />
     : scopeReadFailed ? null
     : <div className={styles.emptyProjects}><span className={styles.emptyIcon} aria-hidden="true"><Icon name="folder" size={18} /></span><span className={styles.emptyCopy}><strong>{t(remoteScope ? 'home.launcher.emptyTitle' : 'workspaces.directoryEmpty')}</strong><span>{t(remoteScope ? 'home.launcher.emptyDetail' : 'workspaces.directoryEmptyDetail')}</span></span><Button size="sm" icon={<Icon name="plus" size={14} />} disabled={!!busy} onClick={() => void chooseDirectory()}>{t(remoteScope ? 'home.launcher.addProject' : 'workspaces.directoryAdd')}</Button></div>}
-    {!!managed.length && <details className={styles.quick}><summary><span>{t('home.launcher.resumeTitle')}</span><small>{t('home.launcher.resumeHint')}</small></summary><div className={styles.quickContent}>
-      {resumable.length ? <><div><strong>{t('home.launcher.resumeById')}</strong><span>{directMode === 'yolo' ? t('home.launcher.resumeDescYolo') : t('home.launcher.resumeDescNormal')}</span></div>
-      <FilterSelect className={styles.quickTool} label={t('home.launcher.resumeTool')} value={resumeTool} options={toolOptions(resumable)} placeholder={t('home.launcher.pickTool')} searchLabel={t('home.launcher.searchTool')} onChange={setGlobalTool} />
-      <input aria-label={t('home.launcher.resumeIdLabel')} value={sessionId} placeholder={t('home.launcher.resumeIdPlaceholder')} onChange={(event) => setSessionId(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && !busy && sessionId.trim() && resumeTool) { event.preventDefault(); void launch(resumeTool, null, directMode, sessionId); } }} />
-      <div className={styles.actions}><Button variant="primary" disabled={!!busy || !sessionId.trim() || !resumeTool} onClick={() => void launch(resumeTool, null, directMode, sessionId)}>{t('home.launcher.resume')}</Button>{directMode === 'yolo' ? <Button disabled={!!busy || !sessionId.trim() || !resumeTool} onClick={() => void launch(resumeTool, null, 'normal', sessionId)}>{t('home.launcher.resumeNormal')}</Button> : <Button disabled={!!busy || !sessionId.trim() || !resumeTool || !resumeYolo} title={resumeYolo ? t('home.tools.launchYolo') : t('home.launcher.yoloUnavailable')} onClick={() => void launch(resumeTool, null, 'yolo', sessionId)}>{t('home.launcher.resumeYolo')}</Button>}</div></> : !unindexedResume.length && <p>{t('home.launcher.resumeNone')}</p>}
-      {unindexedResume.map((item) => <p key={item.id}>{item.name}：{item.history.reason} {t('home.launcher.resumeOnProject')}</p>)}
-      {!resumable.length && managed.filter((item) => item.resume != null && item.resume.state !== 'available').map((item) => <p key={item.id}>{item.name}：{item.resume.reason}</p>)}
-    </div></details>}
     </div>
     {/* Business projects group repositories for management; launching from a directory comes first. */}
-    {remoteTargetId === 'local' && <WorkspaceBrowser tools={tools} launchSettings={launchSettings} enablePageSearch={!(totalProjects > 4 || projectQuery)} spotlightProject={spotlightProject?.workspaceBacked && spotlightProject.id !== repair?.projectId ? spotlight : null} onSession={onWorkbenchSession} onOpenLauncherPrefill={onOpenLauncherPrefill} incomingManifest={incomingManifest} onManifestConsumed={onManifestConsumed} />}
+    {remoteTargetId === 'local' && <WorkspaceBrowser tools={tools} projects={projects} launchSettingsReady={launchSettingsReady} enablePageSearch={!(totalProjects > 4 || projectQuery)} spotlightProject={located && spotlight?.token === located.token && inBrowser(located.id) ? located : null} onSession={onWorkbenchSession} onOpenLauncherPrefill={onOpenLauncherPrefill} incomingManifest={incomingManifest} onManifestConsumed={onManifestConsumed} />}
     {remotePicker.element}
   </section>;
 }

@@ -82,9 +82,19 @@ export function canResumeRemoteAsConversation(
   return true;
 }
 
+/** A read of the launch settings that takes longer counts as failed, so nothing waits for it forever. */
+export const LAUNCH_SETTINGS_LIMIT_MS = 8000;
+/** `pending`, or a rejection once the limit has passed. */
+export function withinSettingsLimit<T>(pending: Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error('launch settings: no answer')), LAUNCH_SETTINGS_LIMIT_MS);
+    pending.then(resolve, reject).finally(() => window.clearTimeout(timer));
+  });
+}
+
 /** Desktop launches never become workbench sessions. */
 export async function failedInWorkbench(desktop = false): Promise<boolean> {
   if (desktop || !nativeAvailable) return false;
-  try { return (await native.getLaunchSettings()).selected === 'workbench'; }
+  try { return (await withinSettingsLimit(native.getLaunchSettings())).selected === 'workbench'; }
   catch { return false; }
 }

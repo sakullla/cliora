@@ -241,3 +241,94 @@ test('an MCP import preview names the entry it cannot preview, aligns values and
   expect(lefts.length).toBeGreaterThan(2);
   expect(new Set(lefts).size).toBe(1);
 });
+
+/** A second rule, so there is something to move to. */
+async function addSecondRule(page: Page) {
+  await page.addInitScript(() => {
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const original = internals.invoke;
+    internals.invoke = async (command: string, args: Record<string, any> = {}) => {
+      const rows = await original(command, args);
+      return command === 'list_library_items' && args.kind === 'rule' ? [...rows, { id: 'rule-2', kind: 'rule', title: '示例第二条规则', body: '第二条规则的完整正文', category: '', projectId: null, version: 1, updatedAt: 1 }] : rows;
+    };
+  });
+}
+
+async function openRules(page: Page) {
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
+  const library = page.getByRole('region', { name: '资料库内容' });
+  await library.getByRole('tab', { name: /长期规则/ }).click();
+  await expect(library.locator('[data-library-id]')).toHaveCount(2);
+  return library;
+}
+
+test('a wide window reads rules beside the list by mouse and keyboard, and the editor returns focus', async ({ page }) => {
+  await installRules(page);
+  await addSecondRule(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  const library = await openRules(page);
+  const row = (name: string) => library.getByRole('list', { name: '规则列表' }).getByRole('button', { name, exact: true });
+  const detail = library.locator('[data-library-detail]');
+  const edit = detail.getByRole('button', { name: '修改', exact: true });
+  await expect(detail).toContainText('先跑测试再提交');
+
+  // One click shows the other rule at once, marks it current and opens nothing.
+  await row('示例第二条规则').click();
+  await expect(detail).toContainText('第二条规则的完整正文');
+  await expect(row('示例第二条规则')).toHaveAttribute('aria-current', 'true');
+  await expect(edit).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  // Arrows move and select, Enter opens the current one, closing comes back to the row.
+  await page.keyboard.press('ArrowUp');
+  await expect(row(longTitle)).toBeFocused();
+  await expect(row(longTitle)).toHaveAttribute('aria-current', 'true');
+  await expect(detail).toContainText('先跑测试再提交');
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('textbox', { name: '标题', exact: true })).toHaveValue(longTitle);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(row(longTitle)).toBeFocused();
+
+  // The visible edit button does the same and takes the focus back.
+  await edit.click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(edit).toBeFocused();
+});
+
+test('an unsaved rule survives crossing the wide limit and asks before it is dropped', async ({ page }) => {
+  await installRules(page);
+  await addSecondRule(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  const library = await openRules(page);
+  await library.locator('[data-library-detail]').getByRole('button', { name: '修改', exact: true }).click();
+  const editor = page.getByRole('dialog').filter({ has: page.getByRole('textbox', { name: '资料正文' }) });
+  const title = editor.getByRole('textbox', { name: '标题', exact: true });
+  await title.fill('尚未保存的标题');
+  for (const width of [1100, 1440, 720, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(library.locator('[data-library-split]')).toHaveCount(width >= 1440 ? 1 : 0);
+    await expect(title).toHaveValue('尚未保存的标题');
+  }
+  // Leaving for another rule means closing the editor, which asks first.
+  await editor.getByRole('button', { name: '关闭', exact: true }).click();
+  const confirm = page.getByRole('dialog', { name: '放弃未保存修改？' });
+  await confirm.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(title).toHaveValue('尚未保存的标题');
+});
+
+test('a narrow window opens the clicked rule directly', async ({ page }) => {
+  await installRules(page);
+  await addSecondRule(page);
+  await page.setViewportSize({ width: 1160, height: 900 });
+  await page.goto('/');
+  const library = await openRules(page);
+  await expect(library.locator('[data-library-detail]')).toHaveCount(0);
+  await library.getByRole('button', { name: '示例第二条规则', exact: true }).click();
+  await expect(page.getByRole('dialog').getByRole('textbox', { name: '标题', exact: true })).toHaveValue('示例第二条规则');
+});

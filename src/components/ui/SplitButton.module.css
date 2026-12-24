@@ -21,7 +21,7 @@
 .split > .main:focus-visible,
 .split > :last-child > button:focus-visible { position: relative; z-index: 1; outline: var(--focus-ring); outline-offset: 2px; }
 .split > :last-child > button:disabled { cursor: not-allowed; opacity: .5; }
-.split[data-size="sm"] > :last-child > button { min-height: var(--control-h-sm); width: var(--row-h-compact); }
+.split[data-size="sm"] > :last-child > button { min-height: var(--control-h-sm); width: var(--control-h-sm); }
 
 .split[data-split-variant="primary"] > :last-child > button {
   border-color: var(--accent);

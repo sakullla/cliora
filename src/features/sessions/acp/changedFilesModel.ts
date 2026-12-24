@@ -2,6 +2,11 @@ import type { AcpDiffChange, AcpTimelineItem, AcpToolContent, AcpWorktreeChange,
 import { splitLines, trimCommonLines } from '../../../lib/textDiff.ts';
 import { displayPath } from './acpView.ts';
 
+/** Changed files shown as chips before the rest folds away. */
+export const CHANGED_FILES_PREVIEW = 6;
+/** Rows added at a time to a long list of changed files. */
+export const CHANGED_FILES_PAGE = 40;
+
 /** Above this combined line count, estimate added/removed via O(N) multiset instead of Myers. */
 export const DIFF_EXACT_LINE_LIMIT = 1600;
 
@@ -342,13 +347,15 @@ export function filterChangedFiles(
   entries: readonly ChangedFileEntry[],
   query: string,
   directory?: string | null,
+  /** The path as the list shows it, when it is not simply relative to `directory`. */
+  shownPath?: (path: string) => string,
 ): ChangedFileEntry[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return [...entries];
   return entries.filter((entry) => {
     if (entry.path.toLowerCase().includes(needle)) return true;
     if (entry.oldPath && entry.oldPath.toLowerCase().includes(needle)) return true;
-    const shown = displayPath(directory, entry.path);
+    const shown = shownPath ? shownPath(entry.path) : displayPath(directory, entry.path);
     return shown.toLowerCase().includes(needle);
   });
 }

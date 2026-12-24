@@ -186,7 +186,7 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
   const linked = definitions.find(item => item.id === draft.id) ?? definitions.find(item => item.name === draft.name.trim());
   const linkedInLibrary = !!linked && linked.inLibrary !== false;
   const needle = search.trim().toLowerCase();
-  const shown = needle ? entries.filter(item => (item.name + ' ' + mcpSummary(item)).toLowerCase().includes(needle)) : entries;
+  const shown = needle ? entries.filter(item => [item.name, item.command, ...item.args, item.url].join(' ').toLowerCase().includes(needle)) : entries;
   const openedLibrary = selected ? libraryFor(selected.name) : undefined;
 
   function resetForm(next: McpDraft, nextEnv: KeyValueRow[], nextHeaders: KeyValueRow[], nextEnabled: boolean, nextSync = false) {
@@ -427,8 +427,8 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
     const remote = isRemoteMcp(item.transport);
     return <li key={item.name}>
       <button type="button" className={doc.row} aria-current={!creating && selected?.name === item.name ? 'true' : undefined} data-disabled={!item.enabled || undefined} aria-label={t('tools.mcp.rowOpen', { name: item.name })} title={t('tools.mcp.doubleClickHint')} disabled={busy} onClick={() => void openEntry(item)} onDoubleClick={() => void openEntry(item, true)}>
-        <span className={doc.rowTitle}><Icon name={remote ? 'globe' : 'terminal'} size={14} /><strong>{item.name}</strong>{inLibrary && <Badge tone="info">{t('tools.mcp.inLibrary')}</Badge>}</span>
-        <span className={doc.rowSummary}>{summary || t(remote ? 'library.resources.noUrl' : 'library.resources.noCommand')}</span>
+        <span className={doc.rowTitle}><Icon name={remote ? 'globe' : 'terminal'} size={14} /><strong title={item.name}>{item.name}</strong>{inLibrary && <Badge tone="info">{t('tools.mcp.inLibrary')}</Badge>}</span>
+        <span className={doc.rowSummary} title={summary || undefined}>{summary || t(remote ? 'library.resources.noUrl' : 'library.resources.noCommand')}</span>
         <span className={doc.rowMeta}>
           <Badge>{mcpTransportBadge(item.transport)}</Badge>
           {item.source && <Badge><Icon name="lock" size={10} />{item.source}</Badge>}

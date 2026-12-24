@@ -51,7 +51,7 @@ globalThis.__clioraUsageI18n = {
 };
 const displaySource = readFileSync(new URL('src/features/tools/usageDisplay.ts', root), 'utf8')
   .replace("import i18n from '../../i18n';", 'const i18n = globalThis.__clioraUsageI18n;');
-const { usagePercent, usageReset, usageUnit } = await moduleFrom(displaySource, 'usageDisplay.ts');
+const { usageLevel, usagePercent, usageReset, usageUnit } = await moduleFrom(displaySource, 'usageDisplay.ts');
 const metric = { used: null, remaining: null, total: null, sourcePercent: null, unlimited: false, unit: { kind: 'credits' }, window: null };
 
 test('missing, zero, overage and unlimited remain distinct', () => {
@@ -76,4 +76,18 @@ test('a window without a reset time never leaves a bare reset label', () => {
   for (const recovery of ['rolling', 'fixed', 'unknown']) {
     assert.equal(usageReset({ ...metric, window: { recovery, resetsAt: null } }, 0), '', recovery);
   }
+});
+
+test('exceeded, used up and nearly used up are different levels', () => {
+  const level = (metric) => usageLevel({ unlimited: false, sourcePercent: null, used: null, remaining: null, total: null, ...metric });
+  assert.equal(level({ total: 120, remaining: -0.3612 }), 'over');
+  assert.equal(level({ sourcePercent: 100.3 }), 'over');
+  // A negative balance is exceeded whatever the supplier's own percentage says.
+  assert.equal(level({ sourcePercent: 98, remaining: -1, total: 50 }), 'over');
+  assert.equal(level({ sourcePercent: 100 }), 'spent');
+  assert.equal(level({ total: 50, remaining: 0 }), 'spent');
+  assert.equal(level({ sourcePercent: 90 }), 'near');
+  assert.equal(level({ sourcePercent: 89.9 }), 'normal');
+  assert.equal(level({}), 'normal');
+  assert.equal(level({ unlimited: true, remaining: -1 }), 'normal');
 });

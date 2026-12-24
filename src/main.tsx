@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import { startInterfaceDensity } from './lib/interfaceDensity';
 import './i18n';
 import './style.css';
 
@@ -17,6 +18,9 @@ document.addEventListener('focusin', (event) => {
   target.setAttribute('autocorrect', 'off');
   target.setAttribute('autocapitalize', 'off');
 }, true);
+
+// Before the first render, so nothing is laid out at one density and painted at another.
+startInterfaceDensity();
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

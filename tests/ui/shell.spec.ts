@@ -97,17 +97,15 @@ test('full pages are navigable and browser mode never implies native data', asyn
   await page.keyboard.press('Enter');
   await expect(page.locator('#main')).toBeFocused();
   await expect(page.locator('#main')).toHaveAttribute('tabindex', '-1');
-  // After the skip link, focus lands on the collapse control, then quick jump, then the page list.
+  // After the skip link, focus lands on the page list; quick jump follows the last page.
   await page.reload();
   // Wait for the app to mount again before tabbing: keys pressed mid-mount reset focus.
   await expect(page.getByRole('status')).toContainText('浏览器预览');
   await page.keyboard.press('Tab');
   await page.keyboard.press('Tab');
-  await expect(page.getByRole('button', { name: '折叠侧栏', exact: true })).toBeFocused();
-  await page.keyboard.press('Tab');
-  await expect(page.getByRole('button', { name: /快速前往/ })).toBeFocused();
-  await page.keyboard.press('Tab');
   await expect(page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台' })).toBeFocused();
+  for (let index = 0; index < pageNames.length; index += 1) await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: /快速前往/ })).toBeFocused();
   await expect(page.locator('.brandmark')).toBeVisible();
   await expect(page.locator('.brandmark')).toHaveAttribute('src', /128x128/);
   for (const name of ['首页', '工作台', '工具', '资料库', '记录']) {
@@ -277,6 +275,38 @@ test('home resumes with native session ID and explicit normal or YOLO mode', asy
   ]);
 });
 
+for (const [locale, button, yolo, normal] of [['zh', 'YOLO 恢复', '无法读取启动设置，已按你选择的 YOLO 模式启动。', '无法读取启动设置，已按普通模式启动。'], ['en', 'Resume with YOLO', 'Launch settings could not be read; started in YOLO mode as you chose.', 'Launch settings could not be read; started in normal mode.']]) {
+  test(`a resume without readable settings names the mode it really used (${locale})`, async ({ page }) => {
+    await page.addInitScript((locale) => {
+      localStorage.setItem('cliora:language', locale);
+      const requests: unknown[] = [];
+      Object.assign(window, {
+        isTauri: true,
+        __launchRequests: requests,
+        __TAURI_INTERNALS__: { invoke: async (command: string, args: { request?: { mode: string } } = {}) => {
+          if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['grok'], theme: 'system', language: locale }, tools: [{ id: 'grok', name: 'Grok', installation: 'not_checked', configuration: 'not_checked' }] };
+          if (command === 'list_cli_adapters') return { registered: [{ id: 'grok', name: 'Grok', interfaceFormats: [], yoloAvailable: true, resume: { state: 'available', reason: '' }, history: { state: 'available', reason: '' } }], managedIds: ['grok'], preservedUnknown: [] };
+          if (command === 'get_registered_tool_workspace') return { probe: { selectedPath: null, installations: [], nativeFiles: [], nativeWrites: { state: 'unknown', reason: '' } }, profiles: [], binding: null, snapshots: [], recoveryNeeded: [], common: null, customPath: null };
+          if (command === 'launch_cli') { requests.push(args.request); return { mode: args.request?.mode, status: 'terminal_requested' }; }
+          if (command === 'get_launch_settings') throw { message: '读取失败' };
+          if (command === 'list_projects') return [];
+          throw new Error(`Unexpected IPC: ${command}`);
+        } },
+      });
+    }, locale);
+    await page.goto('/');
+    await page.getByRole('navigation').getByRole('button', { name: locale === 'zh' ? '首页' : 'Home', exact: true }).click();
+    const home = page.locator('.home-launcher');
+    await home.locator('button[aria-expanded]').filter({ hasText: locale === 'zh' ? '恢复指定会话' : /resume/i }).click();
+    const section = home.locator('#home-resume-by-id');
+    await section.getByRole('textbox').fill('synthetic-session');
+    await section.getByRole('button', { name: button, exact: true }).click();
+    await expect(page.getByText(yolo, { exact: false }).first()).toBeVisible();
+    await expect(page.getByText(normal, { exact: false })).toHaveCount(0);
+    expect(await page.evaluate(() => (window as any).__launchRequests.map((request: any) => request.mode))).toEqual(['yolo']);
+  });
+}
+
 test('storage failure preserves an actionable page and retry loads repaired data', { tag: '@integration' }, async ({ page }) => {
   await page.addInitScript(() => {
     (window as any).__storageRepaired = false;
@@ -305,7 +335,8 @@ test('storage failure preserves an actionable page and retry loads repaired data
   await page.goto('/');
   await expect(page.getByRole('alert')).toContainText('无法打开本机数据库');
   await expect(page.getByRole('alert')).toContainText('C:\\Users\\test');
-  await expect(page.getByText('暂时无法读取本机资料')).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('暂时无法读取本机资料');
+  await expect(page.getByRole('alert')).toHaveAttribute('data-state', 'error');
   await expect(page.locator('.tool-row')).toHaveCount(0);
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置' }).click();
   const broken = page.getByRole('dialog', { name: '设置' });
@@ -318,7 +349,7 @@ test('storage failure preserves an actionable page and retry loads repaired data
 });
 
 
-// Startup docks the session list and moves the page icons while the reader may already be pressing one.
+// Startup docks the session list while the reader may already be pressing a page button.
 for (const layout of [
   { name: 'wide', width: 1360, slim: false, docks: true },
   { name: 'folded rail', width: 1360, slim: true, docks: true },
@@ -496,13 +527,9 @@ test('browser preview keeps every page reachable at 640 and does not scroll side
   await page.goto('/');
   const nav = page.getByRole('navigation', { name: '页面' });
   const status = page.locator('.sidebar-status');
-  await expect(status).toBeVisible();
   await expect(status).toHaveText('浏览器预览');
   await expect(status).not.toContainText('本机资料');
-  const statusBox = await status.boundingBox();
-  expect(statusBox).not.toBeNull();
-  expect(statusBox!.x).toBeGreaterThanOrEqual(0);
-  expect(statusBox!.x + statusBox!.width).toBeLessThanOrEqual(640 + 1);
+  await expect(page.getByRole('status').filter({ hasText: '浏览器预览' })).toBeVisible();
   for (const name of pageNames) {
     const button = nav.getByRole('button', { name });
     await expect(button).toBeVisible();
@@ -510,7 +537,6 @@ test('browser preview keeps every page reachable at 640 and does not scroll side
     expect(box?.width ?? 0).toBeGreaterThan(36);
     await button.click();
     await expectPageLanded(page, name);
-    await expect(status).toBeVisible();
   }
   for (const width of [1360, 900, 640]) {
     await page.setViewportSize({ width, height: 768 });
@@ -533,8 +559,8 @@ test('desktop shell keeps on-device copy, first-screen actions, and no sideways 
   await page.goto('/');
   await expect(page.getByText('正在读取本机设置')).toBeHidden();
   const status = page.locator('.sidebar-status');
-  await expect(status).toBeVisible();
   await expect(status).toHaveText('本机资料 · 仅存于此设备');
+  await expect(page.locator('.brand')).toHaveAttribute('title', '本机资料仅存于此设备');
   const nav = page.getByRole('navigation', { name: '页面' });
   await nav.getByRole('button', { name: '设置' }).click();
   const settingsModal = page.getByRole('dialog', { name: '设置' });
@@ -560,72 +586,87 @@ test('desktop shell keeps on-device copy, first-screen actions, and no sideways 
       await expectNoHorizontalScroll(page);
     }
   }
-  await expect(status).toHaveText('本机资料 · 仅存于此设备');
-  const narrowBox = await status.boundingBox();
-  expect(narrowBox).not.toBeNull();
-  expect(narrowBox!.x + narrowBox!.width).toBeLessThanOrEqual(640 + 1);
 });
 
 
 
-test('sidebar collapse preserves navigation and records use the wide viewport', async ({ page }) => {
+const navEntries = [...pageNames, '设置'];
+
+test('the navigation keeps its place, order and names on every page, and pages fill wide windows', async ({ page }) => {
   await installDesktop(page);
-  await page.setViewportSize({ width: 2560, height: 1440 });
+  await page.setViewportSize({ width: 1160, height: 780 });
   await page.goto('/');
-  const sidebar = page.getByLabel('主导航');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '记录', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '折叠侧栏', exact: true }).click();
-  await expect(page.getByRole('button', { name: '展开侧栏', exact: true })).toHaveAttribute('aria-expanded', 'false');
-  await expect.poll(async () => (await sidebar.boundingBox())?.width ?? 999).toBeLessThan(80);
-  expect((await page.locator('.content-inner').boundingBox())!.width).toBeGreaterThan(2400);
-  await expectNoHorizontalScroll(page);
-  // Pages and the workbench keep separate collapse preferences: the workbench stays expanded.
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await expect(page.getByRole('button', { name: '折叠侧栏', exact: true })).toBeVisible();
-  await page.reload();
-  await expect(page.getByRole('button', { name: '折叠侧栏', exact: true })).toBeVisible();
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
-  await expect(page.getByRole('button', { name: '展开侧栏', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '展开侧栏', exact: true }).click();
-  await expect(page.getByRole('button', { name: '折叠侧栏', exact: true })).toHaveAttribute('aria-expanded', 'true');
-  await expect.poll(async () => (await sidebar.boundingBox())?.width ?? 0).toBeGreaterThan(180);
-  await page.setViewportSize({ width: 640, height: 760 });
-  await expectNoHorizontalScroll(page);
+  const nav = page.getByRole('navigation', { name: '页面' });
+  const layout = () => nav.getByRole('button').evaluateAll((buttons) => buttons.map((button) => {
+    const box = button.getBoundingClientRect();
+    const label = button.querySelector<HTMLElement>('.nav-text');
+    return { name: button.getAttribute('aria-label'), label: label?.textContent, cut: !label || label.scrollWidth > label.clientWidth, x: box.x, y: box.y, width: box.width, height: box.height };
+  }));
+  await nav.getByRole('button', { name: '首页', exact: true }).click();
+  await expectPageLanded(page, '首页');
+  const reference = await layout();
+  expect(reference.map((entry) => entry.label)).toEqual(['工作台', '首页', '工具', '资料库', '记录', '搜索', '主题', '设置']);
+  for (const entry of reference) {
+    expect(entry.name).toBeTruthy();
+    expect(entry.cut, entry.label ?? '').toBe(false);
+  }
+  for (const name of pageNames) {
+    await nav.getByRole('button', { name, exact: true }).click();
+    await expectPageLanded(page, name);
+    expect(await layout(), name).toEqual(reference);
+  }
+  // Pages use the width they get, without a cap and without scrolling sideways.
+  for (const width of [1160, 1440, 1920, 2560]) {
+    await page.setViewportSize({ width, height: 1000 });
+    for (const name of ['首页', '工具', '资料库', '记录']) {
+      await nav.getByRole('button', { name, exact: true }).click();
+      await expectPageLanded(page, name);
+      await expectNoHorizontalScroll(page);
+      expect((await page.locator('.content-inner').boundingBox())!.width).toBeGreaterThan(width - 80);
+      expect(await page.locator('.content-inner').evaluate((node) => getComputedStyle(node).containerName)).toBe('page');
+      // Exactly one page title, whoever renders it.
+      await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
+    }
+  }
 });
 
-test('quick jump sits above the page list and leaves the sidebar footer to theme and status', async ({ page }) => {
+test('every navigation entry stays in the smallest window, in one row when narrow and at any density', async ({ page }) => {
+  await page.goto('/');
+  const nav = page.getByRole('navigation', { name: '页面' });
+  await openHome(page);
+  for (const density of ['compact', 'standard', 'relaxed']) {
+    await page.evaluate((value) => { document.documentElement.dataset.density = value; }, density);
+    for (const viewport of [{ width: 900, height: 560 }, { width: 720, height: 560 }]) {
+      await page.setViewportSize(viewport);
+      for (const name of navEntries) await expect(nav.getByRole('button', { name, exact: true }), `${density} ${viewport.width} ${name}`).toBeInViewport({ ratio: 1 });
+      await expect(page.getByRole('button', { name: /快速前往/ })).toBeInViewport({ ratio: 1 });
+      await expectNoHorizontalScroll(page);
+    }
+    const rows = await nav.getByRole('button').evaluateAll((buttons) => new Set(buttons.map((button) => Math.round(button.getBoundingClientRect().y))).size);
+    expect(rows).toBe(1);
+  }
+});
+
+test('quick jump follows the pages and opens from its button and shortcut at every width', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 768 });
   await page.goto('/');
   const jump = page.getByRole('button', { name: /快速前往/ });
   const nav = page.getByRole('navigation', { name: '页面' });
-  const foot = page.locator('.sidebar-foot');
-  await expect(jump).toBeVisible();
-  await expect(foot).not.toContainText('快速前往');
-  const jumpBox = await jump.boundingBox();
-  const navBox = await nav.boundingBox();
-  expect(jumpBox).not.toBeNull();
-  expect(navBox).not.toBeNull();
-  expect(jumpBox!.y + jumpBox!.height).toBeLessThanOrEqual(navBox!.y + 1);
-  await jump.click();
   const dialog = page.getByRole('dialog', { name: '快速前往' });
+  await expect(jump).toBeVisible();
+  const last = (await nav.getByRole('button', { name: '记录', exact: true }).boundingBox())!;
+  expect((await jump.boundingBox())!.y).toBeGreaterThanOrEqual(last.y + last.height);
+  await jump.click();
   await expect(dialog).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
-
-  await page.getByRole('button', { name: '折叠侧栏', exact: true }).click();
-  await expect(jump).toBeVisible();
-  const collapsed = await jump.boundingBox();
-  expect(collapsed).not.toBeNull();
-  expect(collapsed!.width).toBeLessThanOrEqual(48);
-  expect(collapsed!.height).toBeLessThanOrEqual(48);
 
   await page.setViewportSize({ width: 640, height: 760 });
   // The narrow shell keeps a visible search entry as well as Mod+K.
   await expect(jump).toBeVisible();
   expect((await jump.boundingBox())!.width).toBeLessThanOrEqual(40);
   await jump.click();
-  await expect(page.getByRole('dialog', { name: '快速前往' })).toBeVisible();
+  await expect(dialog).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   // The active workbench owns Ctrl+K. Exercise the global shortcut on Home
@@ -633,10 +674,10 @@ test('quick jump sits above the page list and leaves the sidebar footer to theme
   await nav.getByRole('button', { name: '首页', exact: true }).click();
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
   await page.keyboard.press('Control+K');
-  await expect(page.getByRole('dialog', { name: '快速前往' })).toBeVisible();
+  await expect(dialog).toBeVisible();
 });
 
-test('command palette jumps between pages and the sidebar shortcut collapses navigation', async ({ page }) => {
+test('command palette jumps between pages and changes the density, and the panel shortcut leaves pages alone', async ({ page }) => {
   await page.goto('/');
   await openHome(page);
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
@@ -680,10 +721,20 @@ test('command palette jumps between pages and the sidebar shortcut collapses nav
   await page.keyboard.press('Escape');
   await expect(settingsModal).toHaveCount(0);
 
+  // Only the workbench has a panel to fold: elsewhere the shortcut does nothing and is not offered.
+  const width = (await page.getByLabel('主导航').boundingBox())!.width;
   await page.keyboard.press('Control+Backslash');
-  await expect(page.getByRole('button', { name: '展开侧栏', exact: true })).toBeVisible();
-  await page.keyboard.press('Control+Backslash');
-  await expect(page.getByRole('button', { name: '折叠侧栏', exact: true })).toBeVisible();
+  expect((await page.getByLabel('主导航').boundingBox())!.width).toBe(width);
+  expect(await page.evaluate(() => localStorage.getItem('cliora:workbench-rail-slim'))).toBeNull();
+  await page.keyboard.press('Control+K');
+  await combobox.fill('会话面板');
+  await expect(dialog.getByRole('option')).toHaveCount(0);
+  // Density changes from here at once and is remembered.
+  await combobox.fill('密度');
+  await expect(dialog.getByRole('option')).toHaveCount(4);
+  await dialog.getByRole('option', { name: /界面密度：宽松/ }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-density', 'relaxed');
+  expect(await page.evaluate(() => localStorage.getItem('cliora:interface-density'))).toBe('relaxed');
 });
 
 test('command palette scrolls a filtered project into view', async ({ page }) => {
@@ -1105,14 +1156,15 @@ test('workbench separates two sessions, marks a self-exit, and returns to manage
   await expect(codexOutput).toContainText('codex-ready');
   await expect(codexOutput).not.toContainText('codex-readyready');
   const stage = page.getByRole('region', { name: '当前会话' });
-  // A CLI names its task through OSC 0; the rail and header keep the spinner glyph as the live icon.
+  // A CLI names its task through OSC 0; the header keeps the spinner glyph, the rail row has its own state icon.
   await page.evaluate(() => {
     const bridge = (window as unknown as { __events: { handlers: Array<(event: { payload: unknown }) => void>; listens: Record<string, number> } }).__events;
     const title = String.fromCharCode(0x1b) + ']0;\u280b \u4fee\u590d\u767b\u5f55' + String.fromCharCode(7);
     const bytes = new TextEncoder().encode(title);
     bridge.handlers[bridge.listens['cliora:session-output']]?.({ payload: { sessionId: 's1', dataBase64: btoa(String.fromCharCode(...bytes)) } });
   });
-  await expect(codex.locator('strong')).toHaveText('⠋ 修复登录');
+  await expect(stage.locator('h2')).toHaveText('⠋ 修复登录');
+  await expect(codex.locator('strong')).toHaveText(/^修复登录$/);
   await expect(codex.locator('[class*="sessionPlace"]')).toHaveText('Codex');
   await expect(stage).toContainText('修复登录');
   // User-facing emoji in an OSC title survives title sanitizing. This is
@@ -1123,7 +1175,8 @@ test('workbench separates two sessions, marks a self-exit, and returns to manage
     const bytes = new TextEncoder().encode(title);
     bridge.handlers[bridge.listens['cliora:session-output']]?.({ payload: { sessionId: 's1', dataBase64: btoa(String.fromCharCode(...bytes)) } });
   });
-  await expect(codex.locator('strong')).toHaveText('✨ 远端修复');
+  await expect(stage.locator('h2')).toHaveText('✨ 远端修复');
+  await expect(codex.locator('strong')).toHaveText(/^远端修复$/);
   await codex.click({ button: 'right' });
   const rowMenu = page.getByRole('menu', { name: 'Codex 会话操作' });
   await expect(rowMenu.getByRole('menuitem')).toHaveText(['置顶', '收藏', '重命名会话', '归档会话', '复制工作目录路径', '结束此会话']);
@@ -1207,16 +1260,7 @@ test('workbench separates two sessions, marks a self-exit, and returns to manage
   await expect(codex).toContainText('已结束');
   await expect(stage).toContainText('已结束');
   const openPage = async (name: string) => {
-    // A workbench re-entry runs its ResizeObserver after the first paint. Wait for two frames
-    // before choosing between a direct icon and the overflow menu, so the target cannot move mid-click.
-    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-    let button = nav.getByRole('button', { name, exact: true }).filter({ visible: true });
-    const more = nav.getByRole('button', { name: '更多页面' }).filter({ visible: true });
-    await expect(button.or(more)).toHaveCount(1);
-    if (await more.count()) {
-      await more.click();
-      button = page.getByRole('menu', { name: '更多页面' }).getByRole('menuitem', { name: new RegExp(`^${name}`) });
-    }
+    const button = nav.getByRole('button', { name, exact: true });
     const discard = page.getByRole('dialog', { name: '放弃未保存修改？' });
     await button.click();
     if (await discard.isVisible()) await discard.getByRole('button', { name: '放弃修改' }).click();
@@ -1549,16 +1593,20 @@ test('workbench re-reads library prompts after the library changes', async ({ pa
 
 test('command palette surfaces live workbench sessions and searches deep settings and usage sections', async ({ page }) => {
   await page.addInitScript(() => {
+    // The native snapshot lists favorites first, however old they are.
+    const entry = (id: string, title: string, updatedAt: number, favorite: boolean) => ({ id, toolId: 'codex', nativeId: null, title, cwd: null, model: null, projectId: null, startedAt: null, updatedAt, favorite, partial: false, stale: false, messageCount: 1, usageCount: 0 });
+    const history = [...Array.from({ length: 30 }, (_, index) => entry(`old-${index}`, `旧收藏 ${index}`, 100 - index, true)), entry('recent-1', '最近的会话', 5000, false), entry('recent-2', '次近的会话', 4000, false)];
     Object.assign(window, {
       isTauri: true,
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
       __TAURI_INTERNALS__: {
         transformCallback: () => 0,
-        invoke: async (command: string) => {
+        invoke: async (command: string, args: any = {}) => {
           if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'light' }, tools: [{ id: 'codex', name: 'Codex' }] };
           if (command === 'list_cli_adapters') return { registered: [{ id: 'codex', name: 'Codex', interfaceFormats: [], yoloAvailable: true, launchForm: 'terminal', launch: { state: 'available', reason: '' }, resume: { state: 'available', reason: '' }, history: { state: 'available', reason: '' } }], managedIds: ['codex'], preservedUnknown: [] };
           if (command === 'list_workbench_sessions') return [{ id: 'live-1', toolId: 'codex', projectId: null, directory: 'C:/repos/alpha-service', mode: 'normal', running: true, exitCode: null }];
-          if (command === 'replay_workbench_session') return btoa('ready');
+          if (command === 'replay_workbench_session') return btoa('\x1b]0;Draft release notes\x07ready');
+          if (command === 'list_history_sessions') return history.slice(0, args.filter.limit);
           if (command === 'get_launch_settings') return { selected: 'workbench', terminals: [{ id: 'workbench', label: '工作台', available: true }], cliMode: 'normal', projectMode: 'normal' };
           if (command === 'get_tray_status') return { available: false, error: null };
           if (command === 'get_usage_report') return { generatedAt: 0, from: null, to: null, bucket: 'day', currency: 'USD', previous: null, timeline: [], totals: { requests: 0, usageRecords: 0, unknownRequestRecords: 0, sessions: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0, cost: null, unpricedTokens: 0 }, byModel: [], byTool: [], byProject: [], topSessions: [], models: [], untimedRequests: 0, duplicateRequests: 0, partialSessions: 0, staleSessions: 0, mixedCurrency: false, latestEventAt: null, priceSources: [], scans: [] };
@@ -1570,6 +1618,7 @@ test('command palette surfaces live workbench sessions and searches deep setting
     });
   });
   await page.goto('/');
+  await expect(page.locator('[data-session-id="live-1"]')).toContainText('Draft release notes');
   await openHome(page);
   // Keys pressed before the shell mounts never reach the shortcut listener.
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
@@ -1579,6 +1628,11 @@ test('command palette surfaces live workbench sessions and searches deep setting
   // Active workbench sessions appear at rest; deep settings sections stay hidden until searched.
   await expect(dialog.locator('.command-group', { hasText: '进行中会话' })).toBeVisible();
   await expect(dialog.getByRole('option', { name: /alpha-service/ })).toBeVisible();
+  // It is named by its title, although the workbench is not the page on screen.
+  await expect(dialog.locator('[data-command-id="live-session-live-1"] .command-label')).toHaveText('Draft release notes');
+  // History comes newest first: old favorites do not push out recent sessions.
+  await expect(dialog.locator('[data-command-id^="session-"] .command-label').first()).toHaveText('最近的会话');
+  await expect(dialog.locator('[data-command-id^="session-"] .command-label').nth(1)).toHaveText('次近的会话');
   await expect(dialog.getByRole('option', { name: /同步与备份/ })).toHaveCount(0);
 
   // Searching "webdav" jumps directly to the Settings modal -> Sync & backup.
@@ -1601,7 +1655,7 @@ test('command palette surfaces live workbench sessions and searches deep setting
   // Selecting the live session switches straight to Workbench on that session.
   await page.keyboard.press('Control+K');
   await dialog.getByRole('option', { name: /alpha-service/ }).click();
-  await expect(page.getByRole('region', { name: '当前会话' })).toContainText('Codex');
+  await expect(page.getByRole('region', { name: '当前会话' })).toContainText('Draft release notes');
 });
 
 test('home uses compact page header and dark theme keeps clear surface and muted-text separation', async ({ page }) => {
@@ -1620,7 +1674,10 @@ test('home uses compact page header and dark theme keeps clear surface and muted
   expect(headerBox!.height).toBeLessThanOrEqual(64);
   await expectNoHorizontalScroll(page);
 
-  await page.getByRole('button', { name: '深色主题', exact: true }).click();
+  // One entry steps through the three themes: system, light, dark.
+  await page.getByRole('button', { name: /^切换主题/ }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await page.getByRole('button', { name: /^切换主题/ }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 
   const tokens = await page.evaluate(() => {

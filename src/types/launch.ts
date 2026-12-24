@@ -126,6 +126,14 @@ export function preferredLaunchMode(settings: LaunchSettings | null, target: 'cl
   return preferred === 'yolo' && yoloAvailable ? 'yolo' : 'normal';
 }
 
+/**
+ * A page that shows a mode starts no more than it shows: YOLO needs both the mode on the screen and the
+ * newest settings, because either may be behind the other while the settings are read again.
+ */
+export function cappedLaunchMode(shown: LaunchMode, latest: LaunchMode): LaunchMode {
+  return shown === 'yolo' && latest === 'yolo' ? 'yolo' : 'normal';
+}
+
 /** Adapter-declared install range `[since, before)`. No range means not version-shaped. */
 export function versionInRange(version: string | null | undefined, since?: string | null, before?: string | null): boolean {
   if (!since && !before) return true;

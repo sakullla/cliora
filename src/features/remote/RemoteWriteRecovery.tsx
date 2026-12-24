@@ -4,8 +4,7 @@ import { native } from '../../lib/native';
 import { EmptyState } from '../../components/EmptyState';
 import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
-import { SkeletonRows } from '../../components/Skeleton';
-import { Badge, Button } from '../../components/ui';
+import { Badge, Button, StatePanel } from '../../components/ui';
 import { StatusBanner } from '../../components/StatusBanner';
 import { confirmAction } from '../../lib/confirm';
 import type { RemoteTarget, RemoteWriteReceipt } from '../../types/remote';
@@ -143,7 +142,7 @@ export function RemoteWriteRecovery({
       {error && <StatusBanner tone="error" onDismiss={() => setError('')}>{error}</StatusBanner>}
 
       {busy && !current.length ? (
-        <div role="status" aria-label={t('common.loading.note')}><SkeletonRows count={2} /></div>
+        <StatePanel state="loading" title={t('common.loading.note')} rows={3} twoLine />
       ) : !current.length ? (
         <EmptyState icon="records" title={t('common.remoteWrite.empty')} />
       ) : (

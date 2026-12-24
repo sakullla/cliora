@@ -7,11 +7,17 @@ import {
   browserLocale,
   captureLanguage,
   captureText,
+  captureViewport,
   localeOut,
   localeSuffix,
   previousCaptureCleanup,
+  resolveCaptureDensity,
   resolveCaptureLocales,
 } from '../../scripts/capture-ready.mjs';
+import {
+  feedbackChanges, feedbackHome, feedbackRecords, feedbackSteps, feedbackTools, feedbackWorkbench,
+} from '../../scripts/capture-feedback-fixtures.mjs';
+import { feedbackScenes } from '../../scripts/capture-feedback.mjs';
 
 test('replacing a gallery removes only obsolete PNGs owned by its previous manifest', () => {
   const root = fs.mkdtempSync(path.join(tmpdir(), 'cliora-capture-cleanup-'));
@@ -67,4 +73,46 @@ test('the label translator reads the app catalog: zh unchanged, en translated, d
   assert.equal(zh('模型显示名', { en: 'Model display name' }), '模型显示名');
   assert.ok(en.pattern('{{name}}，切换 CLI').test(en('{{name}}，切换 CLI', { name: 'Codex' })));
   assert.ok(zh.pattern('{{name}}，切换 CLI').test('Codex，切换 CLI'));
+});
+
+test('1920 and 2560 capture whole 1080p and 2K screens; other widths keep the area height', () => {
+  assert.deepEqual(captureViewport(1920, 940), { width: 1920, height: 1080 });
+  assert.deepEqual(captureViewport(2560, 1000), { width: 2560, height: 1440 });
+  for (const [width, height] of [[720, 860], [1160, 780], [1360, 940], [1440, 1000]]) assert.deepEqual(captureViewport(width, height), { width, height });
+});
+
+test('every gallery area sizes its page through the shared viewport rule', () => {
+  for (const name of ['configuration', 'feedback', 'library-rule-results', 'memory', 'sync', 'ui', 'workbench']) {
+    const source = fs.readFileSync(new URL(`../../scripts/capture-${name}.mjs`, import.meta.url), 'utf8');
+    assert.match(source, /viewport: captureViewport\(/, name);
+    assert.doesNotMatch(source, /viewport: \{/, name);
+  }
+});
+
+test('the feedback scenes cover all seven screenshots with the reported amounts of data', () => {
+  assert.deepEqual([...new Set(feedbackScenes.map((scene) => scene.reported))].sort(), [1, 2, 3, 4, 5, 6, 7]);
+  const home = feedbackHome();
+  const names = home.workspaces[0].repositories.map((repository) => repository.name);
+  assert.equal(new Set(names).size, 99);
+  assert.equal(names.filter((name) => name.startsWith('ax-be-')).length, 53);
+  const tools = feedbackTools();
+  assert.equal(tools.workspace.profiles.length, 3);
+  const daily = tools.caches.find((cache) => cache.queryId === 'quota-claude').success.result.metrics[0];
+  assert.equal((daily.used / daily.total * 100).toFixed(1), '100.3');
+  const records = feedbackRecords();
+  assert.deepEqual([records.sessions.length, records.hits.length], [644, 3]);
+  const changes = feedbackChanges();
+  assert.deepEqual([new Set(changes.files).size, changes.worktree.files.length], [12, 3]);
+  const failed = feedbackSteps();
+  assert.equal(failed.terminals[0].exitStatus.exitCode, 1);
+  const mixed = feedbackWorkbench(true);
+  const shown = [...mixed.chats, ...mixed.terminals.filter((item) => !mixed.archived.includes(item.session.id))];
+  assert.equal(shown.length, 12);
+  assert.equal(new Set(shown.map((item) => item.projectId ?? item.session.projectId)).size, 6);
+});
+
+test('a capture can fix the interface density, and refuses an unknown one', () => {
+  assert.equal(resolveCaptureDensity(['--density', 'relaxed']), 'relaxed');
+  assert.equal(resolveCaptureDensity([]), '');
+  assert.throws(() => resolveCaptureDensity(['--density', 'huge']), /--density/);
 });

@@ -111,17 +111,17 @@ test('R2 & R3 & R4 & R6: sidebar removes kind/status filters, stage bar hides 0-
 
   await openWorkbench(page);
 
-  // R2: No kind/status filter pills, stale localStorage filters do not hide any session, footer fuses theme-cycle into primary nav.
+  // R2: No kind/status filter pills, stale localStorage filters do not hide any session, and the navigation has the theme entry.
   await expect(page.locator('[data-rail-kind-filter]')).toHaveCount(0);
   await expect(page.locator('[data-rail-status-filter]')).toHaveCount(0);
   await expect(page.locator('[data-session-id="a1"]')).toBeVisible();
   await expect(page.locator('[data-session-id="pty-1"]')).toBeVisible();
-  await expect(page.locator('.sidebar-primary > .theme-cycle')).toBeVisible();
-  await expect(page.locator('.theme-switch')).toHaveCount(0);
+  const themeEntry = page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: /切换主题/ });
+  await expect(themeEntry).toBeVisible();
 
-  // Non-workbench page preserves 3-state .theme-switch.
+  // Other pages have the same entry.
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true }).click();
-  await expect(page.locator('.theme-switch')).toBeVisible();
+  await expect(themeEntry).toBeVisible();
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.locator('[data-session-id="a1"]').click();
   await expect(page.locator('[data-acp-body="a1"]')).toBeVisible();
@@ -981,6 +981,8 @@ test('R12 history: search and footer stay put, a directory is named once, and th
   const filter = dialog.locator('[data-acp-history-filter]');
   const refresh = dialog.locator('[data-acp-history-retry]');
   const fixed = async () => [(await filter.boundingBox())!.y, (await refresh.boundingBox())!.y];
+  // The dialog opens with a 3% scale and a 10px slide: positions read during it are not where things stay.
+  await dialog.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)));
   const before = await fixed();
   await rows.last().scrollIntoViewIfNeeded();
   await expect(rows.last()).toBeInViewport({ ratio: 1 });

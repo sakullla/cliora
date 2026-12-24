@@ -1,15 +1,16 @@
-import { BoundedCache } from '../../lib/boundedCache';
 import { displayPath } from '../../lib/paths';
 import type { ReactNode } from 'react';
 import { ExternalLink } from '../../components/ExternalLink';
 import { Badge, Button } from '../../components/ui';
 import { Icon } from '../../components/Icon';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { native } from '../../lib/native';
 import type { AcpCapability, ToolProbe } from '../../types/native';
 import i18n from '../../i18n';
+import { useInterfaceDensity } from '../../lib/interfaceDensity';
 import { AcpBridgeSection, type AcpBridgeMaintenanceAction } from './AcpBridgeSection';
+import { combineToolStatus, isBehind, type BridgeVersion, type ToolStatus } from './toolStatusModel';
+import { compareVersions, latestVersion, readLatest, type LatestVersion } from './versions';
 import styles from './ToolWorkspace.module.css';
 
 function sourceLabel(source: string) {
@@ -31,71 +32,87 @@ function isBunCommand(command: string | null | undefined) {
   return Boolean(command?.startsWith('bun '));
 }
 
-function versionParts(value: string) {
-  return value.trim().replace(/^v/i, '').split('-')[0].split('.').map((part) => {
-    const number = Number.parseInt(part, 10);
-    return Number.isFinite(number) ? number : 0;
-  });
+/** How far the version line folds: everything, no bridge versions, no installed version, only what to do. */
+const FOLDS = 3;
+
+/**
+ * Folds whole parts until the line fits, so a version is shown complete or not at all. `content` names
+ * everything the line and its neighbours say. The room each fold needs is measured once per content and
+ * density; after that a new width only compares numbers, and nothing is written unless the fold changes.
+ * Set on the element directly: it must settle before a paint.
+ */
+function useFoldedLine(content: string) {
+  const line = useRef<HTMLDivElement>(null);
+  const { density } = useInterfaceDensity();
+  useLayoutEffect(() => {
+    const node = line.current;
+    const head = node?.parentElement;
+    if (!node || !head) return;
+    // The headings change their width with the fold and must not call back.
+    const beside = [...head.children].filter(other => other !== node && !/^H\d$/.test(other.tagName)) as HTMLElement[];
+    let needs: number[] | null = null;
+    let measured = '';
+    let last = '';
+    const measure = () => {
+      const gap = parseFloat(getComputedStyle(node).columnGap) || 0;
+      const current = node.dataset.fold;
+      const widths = Array.from({ length: FOLDS + 1 }, (_, fold) => {
+        node.dataset.fold = String(fold);
+        // A sentence ends in an ellipsis; it never asks for room.
+        const parts = ([...node.children] as HTMLElement[]).filter(part => part.offsetWidth);
+        return parts.reduce((sum, part) => sum + (part.classList.contains(styles.installSentence) ? 0 : part.getBoundingClientRect().width), gap * Math.max(0, parts.length - 1));
+      });
+      if (current === undefined) delete node.dataset.fold; else node.dataset.fold = current;
+      return widths;
+    };
+    const fit = () => {
+      if (!node.clientWidth) return;
+      const look = `${document.documentElement.dataset.density ?? ''}|${getComputedStyle(node).fontSize}`;
+      const sizes = [look, head.clientWidth, ...beside.map(other => other.offsetWidth)].join('|');
+      if (sizes === last) return;
+      last = sizes;
+      if (!needs || measured !== look) { needs = measure(); measured = look; }
+      const folded = node.dataset.fold === String(FOLDS);
+      const room = node.getBoundingClientRect().width;
+      // At the last fold the line keeps its own width and the CLI name gives way: room is free only beyond that.
+      let fold = folded && room <= needs[FOLDS] + 1 ? FOLDS : needs.findIndex(need => need <= room + .5);
+      if (fold < 0) fold = FOLDS;
+      if (node.dataset.fold !== String(fold)) node.dataset.fold = String(fold);
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(head);
+    for (const other of beside) observer.observe(other);
+    return () => observer.disconnect();
+  }, [content, density]);
+  return line;
 }
 
-const latestVersions = new BoundedCache<string, { request: Promise<string> }>(32, 300_000);
-function latestVersion(tool: string, version: string, fresh: boolean) {
-  // One release query per install line: a 1.x and a 2.x install ask different
-  // packages, so the cache key carries the identified version.
-  const key = `${tool}:${version}`;
-  const cached = latestVersions.get(key);
-  if (!fresh && cached) return cached.request;
-  const request = native.cliLatestVersion(tool, version || undefined).catch(error => {
-    if (latestVersions.get(key)?.request === request) latestVersions.delete(key);
-    throw error;
-  });
-  latestVersions.set(key, { request });
-  return request;
-}
-
-/** Negative when current is older than latest. */
-export function compareVersions(current: string, latest: string) {
-  const left = versionParts(current);
-  const right = versionParts(latest);
-  const length = Math.max(left.length, right.length);
-  for (let index = 0; index < length; index += 1) {
-    const delta = (left[index] ?? 0) - (right[index] ?? 0);
-    if (delta) return delta;
-  }
-  const prerelease = (version: string) => version.split('+')[0].split('-').slice(1).join('-');
-  const a = prerelease(current);
-  const b = prerelease(latest);
-  if (!a || !b) return a ? -1 : b ? 1 : 0;
-  const aParts = a.split('.');
-  const bParts = b.split('.');
-  for (let index = 0; index < Math.max(aParts.length, bParts.length); index += 1) {
-    if (aParts[index] === undefined) return -1;
-    if (bParts[index] === undefined) return 1;
-    if (aParts[index] === bParts[index]) continue;
-    const aNumber = /^\d+$/.test(aParts[index]);
-    const bNumber = /^\d+$/.test(bParts[index]);
-    if (aNumber && bNumber) return Number(aParts[index]) - Number(bParts[index]);
-    if (aNumber !== bNumber) return aNumber ? -1 : 1;
-    return aParts[index] < bParts[index] ? -1 : 1;
-  }
-  return 0;
-}
-
-export function InstallPanel({ toolName, heading, probe, acp, remoteTargetId = null, acpRefreshToken = 0, customPath, busy, loading, collapsed = false, progress, onOpenChange, onCustomPath, onSavePath, onMaintain, onMaintainAcp, onUsePath }: {
+/**
+ * One line of the page header: the versions, a direct update when there is exactly one, and the switch
+ * that opens the installation rows (paths, packages, other sources, uninstall) below. A maintenance run
+ * takes the place of the versions, so starting one never pushes the configurations down.
+ */
+export function InstallPanel({ toolName, broken = false, probe, acp, remoteTargetId = null, acpRefreshToken = 0, customPath, busy, busyReason = '', loading, collapsed = false, progress, running = false, onStatus, onCustomPath, onSavePath, onMaintain, onMaintainAcp, onUsePath }: {
   toolName: string;
   /** Keeps the panel to its one-line summary (the page shows another task); closes it if open. */
   collapsed?: boolean;
-  /** A running or finished maintenance action, shown on the row it belongs to. */
-  progress?: { target: 'cli' | 'acp'; node: ReactNode } | null;
-  onOpenChange?: (open: boolean) => void;
-  /** The CLI header (h2) shown in the summary in place of the plain name. */
-  heading?: ReactNode;
+  /** A running or finished maintenance action. */
+  progress?: ReactNode;
+  /** The run is in flight; its start closes the rows it was started from. */
+  running?: boolean;
+  /** The files of this CLI need attention, whatever its version is. */
+  broken?: boolean;
+  /** The same reading the tool list shows for this CLI. */
+  onStatus?: (status: ToolStatus) => void;
   probe: Omit<ToolProbe, 'tool'> & { tool: string };
   acp?: AcpCapability;
   remoteTargetId?: string | null;
   acpRefreshToken?: number;
   customPath: string;
   busy: boolean;
+  /** Why installing and updating have to wait, when it takes longer than a moment. */
+  busyReason?: string;
   loading: boolean;
   onCustomPath: (value: string) => void;
   onSavePath: () => void;
@@ -121,16 +138,12 @@ export function InstallPanel({ toolName, heading, probe, acp, remoteTargetId = n
   const problems = probe.dependencies.filter(item => item.status !== 'found');
   const selectedVersion = selected?.version?.trim() ?? '';
   const [retry, setRetry] = useState(0);
-  const [latest, setLatest] = useState<{ state: 'loading' | 'ready' | 'unknown' | 'unsupported'; version: string }>({ state: 'loading', version: '' });
+  const [latest, setLatest] = useState<LatestVersion>({ state: 'loading', version: '' });
   useEffect(() => {
     if (probe.latestVersionSupported === false) { setLatest({ state: 'unsupported', version: '' }); return; }
     let live = true;
     setLatest({ state: 'loading', version: '' });
-    void latestVersion(probe.tool, selectedVersion, retry > 0).then((version) => {
-      if (!live) return;
-      const text = typeof version === 'string' ? version.trim() : '';
-      setLatest(text ? { state: 'ready', version: text } : { state: 'unknown', version: '' });
-    }).catch(() => { if (live) setLatest({ state: 'unknown', version: '' }); });
+    void readLatest(latestVersion(probe.tool, selectedVersion, retry > 0)).then(value => { if (live) setLatest(value); });
     return () => { live = false; };
   }, [probe.tool, selectedVersion, probe.latestVersionSupported, retry]);
   const currentVersion = selected?.version?.trim() ?? '';
@@ -143,8 +156,18 @@ export function InstallPanel({ toolName, heading, probe, acp, remoteTargetId = n
   // 未安装时默认展开检测面板；安装完成后自动收敛，用户折叠后不再强制展开。
   const [startOpen] = useState(!selected && !collapsed);
   const panel = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(startOpen);
   const wasInstalled = useRef(Boolean(selected));
   useEffect(() => { if (collapsed && panel.current?.open) panel.current.open = false; }, [collapsed]);
+  useEffect(() => {
+    if (!running) return;
+    const details = panel.current;
+    if (!details) return;
+    const inside = details.contains(document.activeElement);
+    details.open = false;
+    // The button that started the run is gone or hidden now; keep the keyboard on this line.
+    if (inside || !document.activeElement || document.activeElement === document.body) details.querySelector('summary')?.focus({ preventScroll: true });
+  }, [running]);
   useEffect(() => {
     const nowInstalled = Boolean(selected);
     if (!wasInstalled.current && nowInstalled && panel.current?.open) {
@@ -163,14 +186,42 @@ export function InstallPanel({ toolName, heading, probe, acp, remoteTargetId = n
   const remoteInstall = probe.installCommand === 'remote';
   const target = latest.state === 'ready' ? latest.version : undefined;
   const canUpdate = Boolean(selected && probe.upgradeCommand && (behind || unknownCurrent || latest.state === 'unknown' || latest.state === 'unsupported'));
-  return <details ref={panel} className={styles.pathControl} data-update={behind || undefined} data-missing={!selected || undefined} open={startOpen || undefined} onToggle={event => { if (event.target === event.currentTarget) onOpenChange?.(event.currentTarget.open); }}>
-    <summary>
-      {heading ?? <strong>{toolName}</strong>}
-      {selected && <Badge className={styles.installSourceBadge} tone={behind ? 'warning' : probe.nativeWrites.state === 'supported' ? 'success' : 'neutral'} dot>{sourceLabel(selected.source)}</Badge>}
-      <span className={styles.installSummaryText} data-state={behind ? 'behind' : current ? 'current' : undefined}>{selected || probe.nativeWrites.state === 'supported' ? summary : remoteInstall ? t('tools.install.notInstalled') : probe.nativeWrites.reason}</span>
-      <span className={styles.diagnosticLabel}>{t('tools.install.label')}</span>
-    </summary>
-    <div className={styles.installBody}>
+  const [bridge, setBridge] = useState<BridgeVersion | null>(null);
+  const bridgeShown = Boolean(acp && acp.state !== 'unsupported' && acp.entry?.dependency && onMaintainAcp);
+  const bridgeBehind = bridge?.status === 'installed' && isBehind(bridge.version, bridge.latest);
+  const bridgePending = bridgeBehind || bridge?.status === 'obsolete';
+  const status = combineToolStatus({ installed: Boolean(selected), broken: broken || !selected && failed.length > 0, version: currentVersion, latest, bridge: bridgeShown ? bridge ?? (acp?.remoteRefusal && remoteTargetId ? null : { status: 'loading', version: '', latest }) : null });
+  const report = useRef(onStatus); report.current = onStatus;
+  useEffect(() => { report.current?.(status); }, [status.state, status.version]);
+  const versionLine = !selected && probe.nativeWrites.state !== 'supported' && !remoteInstall ? probe.nativeWrites.reason || summary : remoteInstall && !selected ? t('tools.install.notInstalled') : summary;
+  // `data-until` names the last fold a part is still shown at. The arrow stays: “→ 2.1.0” reads as the version to come.
+  const pair = (from: string, to: string, until: number, latestUntil = until) => <span className={styles.versionPair} data-until={latestUntil}><span data-until={until}>{from}</span><Icon name="arrowRight" size={12} /><strong>{to}</strong></span>;
+  const bridgeText = bridgePending ? `${t('tools.install.bridgeShort')} ${bridgeBehind ? `${bridge!.version} → ${bridge!.latest.version}` : t('tools.install.acpBridge.statusObsolete')}` : '';
+  const full = [versionLine, bridgeText, selected && displayPath(selected.path)].filter(Boolean).join('\n');
+  const spoken = [(behind || bridgePending) && t('tools.install.canUpdate'), versionLine, bridgeText].filter(Boolean).join(' · ');
+  // The installed version stays when the words around it go.
+  const at = currentVersion ? versionLine.indexOf(currentVersion) : -1;
+  const direct = behind && canUpdate && !bridgePending ? <Button size="sm" disabled={busy || loading} onClick={() => onMaintain('upgrade', selected!.source, selected!.version ?? undefined, target)}>{updateLabel}</Button>
+    : !behind && bridgeBehind && acp?.entry?.dependency?.installer ? <Button size="sm" disabled={busy} onClick={() => onMaintainAcp?.('upgrade_acp', { from: bridge!.version || null, target: bridge!.latest.version })}>{t('tools.install.acpBridge.actionUpdate')}</Button>
+    : behind && bridgePending ? <Button size="sm" disabled={busy} onClick={() => { const details = panel.current; if (!details) return; details.open = true; details.querySelector('summary')?.focus({ preventScroll: true }); }}>{t('tools.install.updateCount', { count: 2 })}</Button>
+    : null;
+  const line = useFoldedLine(JSON.stringify([i18n.language, toolName, spoken, behind, bridgePending, bridgeBehind, selected?.source, !!progress, open, !!direct, updateLabel]));
+  return <>
+    {/* The open rows state the versions themselves. */}
+    {progress ? <div className={styles.installProgress}>{progress}</div> : open ? <div className={styles.installStatus} /> : <div ref={line} className={styles.installStatus} data-install-status data-state={status.state} role="group" aria-label={spoken} title={full}>
+      {/* "Can be updated" is said once for the CLI and its bridge; the versions say which, and the badge does once they are folded. */}
+      {(behind || bridgePending) && <Badge tone="warning"><Icon name="arrowUp" size={11} strokeWidth={2.4} /><span data-until={bridgePending ? 2 : undefined}>{t('tools.install.canUpdate')}</span>{bridgePending && <span data-from="3">{behind ? t('tools.install.canUpdateCount', { count: 2 }) : t('tools.install.canUpdateBridge')}</span>}</Badge>}
+      {behind ? <span className={styles.installSummaryText} data-until="2">{pair(currentVersion, latest.version, 1, 2)}</span>
+        : at < 0 ? <span className={styles.installSentence} data-until={bridgePending ? 1 : undefined}>{versionLine}</span>
+        : <span className={styles.installSummaryText} data-until={bridgePending ? 1 : 2}><span><span data-until="1">{versionLine.slice(0, at)}</span>{currentVersion}<span data-until="1">{versionLine.slice(at + currentVersion.length)}</span></span></span>}
+      {selected && !behind && !bridgePending && <span className={styles.installSource} data-until="0">{sourceLabel(selected.source)}</span>}
+      {bridgePending && <span className={styles.installSummaryText} data-until="2">{t('tools.install.bridgeShort')} {bridgeBehind ? pair(bridge!.version, bridge!.latest.version, 0) : <span data-until="0">{t('tools.install.acpBridge.statusObsolete')}</span>}</span>}
+    </div>}
+    <span className={styles.installDirect}>{!open && !progress && direct}</span>
+    <details ref={panel} className={styles.pathControl} data-update={behind || undefined} data-missing={!selected || undefined} open={startOpen || undefined} onToggle={event => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}>
+    <summary><span className={styles.diagnosticLabel}>{t('tools.install.label')}</span></summary>
+    <div className={styles.installBody} role="group" aria-label={t('tools.install.label')} aria-describedby={busyReason ? 'tools-install-waits' : undefined}>
+      {busyReason && <p id="tools-install-waits" className={styles.installWaits}><Icon name="info" size={14} /><span>{busyReason}</span></p>}
       <section className={styles.installItem} data-install-row="cli">
         <div className={styles.installLine}>
           <strong className={styles.installName}>{toolName}</strong>
@@ -196,10 +247,9 @@ export function InstallPanel({ toolName, heading, probe, acp, remoteTargetId = n
             </>}
             {!selected && !multiple && probe.installCommand && <Button size="sm" variant="primary" disabled={busy} onClick={() => onMaintain('install', undefined, undefined, target)}>{isBunCommand(probe.installCommand) ? t('tools.install.installBun') : t('tools.install.install')}</Button>}
             {selected && probe.majorUpgrade?.command && <Button size="sm" disabled={busy || loading} onClick={() => onMaintain('upgrade_major', selected.source, selected.version ?? undefined)}>{probe.majorUpgrade.label}</Button>}
-            {canUpdate && <Button size="sm" variant="primary" disabled={busy || loading} onClick={() => onMaintain('upgrade', selected!.source, selected!.version ?? undefined, target)}>{updateLabel}</Button>}
+            {canUpdate && <Button size="sm" disabled={busy || loading} onClick={() => onMaintain('upgrade', selected!.source, selected!.version ?? undefined, target)}>{updateLabel}</Button>}
           </span>
         </div>
-        {progress?.target === 'cli' && progress.node}
         {(failed.length > 0 || (hasNpm && hasNative) || problems.length > 0 || Boolean(selected && !probe.majorUpgrade?.command && probe.majorUpgrade?.guidance)) && <div className={styles.installDiagnostics}>
         {failed.map(item => {
           const detailLine = item.detail?.trim() ?? '';
@@ -234,7 +284,7 @@ export function InstallPanel({ toolName, heading, probe, acp, remoteTargetId = n
           </div>
         </details>
       </section>
-      {acp && acp.state !== 'unsupported' && acp.entry?.dependency && onMaintainAcp && (
+      {bridgeShown && acp?.entry?.dependency && onMaintainAcp && (
         <AcpBridgeSection
           key={`${probe.tool}:${remoteTargetId ?? 'local'}`}
           toolId={probe.tool}
@@ -245,10 +295,10 @@ export function InstallPanel({ toolName, heading, probe, acp, remoteTargetId = n
           busy={busy}
           refreshToken={acpRefreshToken}
           onMaintain={onMaintainAcp}
-          progress={progress?.target === 'acp' ? progress.node : null}
+          onVersion={setBridge}
         />
       )}
     </div>
-  </details>;
+  </details>
+  </>;
 }
-

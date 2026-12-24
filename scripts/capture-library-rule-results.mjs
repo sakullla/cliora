@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import {
-  browserLocale, captureLanguage, captureText, findOverflow, isMainModule, localeOut, localeSuffix, openPage, parseCaptureArgs, planTasks,
+  browserLocale, captureLanguage, captureText, captureViewport, findOverflow, isMainModule, localeOut, localeSuffix, openPage, parseCaptureArgs, planTasks,
   previousCaptureCleanup, resolveCaptureLocales, runPool, settleCapture, startPreview, writeGallery,
 } from './capture-ready.mjs';
 
@@ -99,7 +99,7 @@ export async function runRuleResultsCapture({ browser, url, out, themes = ['ligh
     const shot = { name: scene.name, file, theme, width, locale: language, state: scene.state, pageErrors: [], overflow: false, resultOverflow: false, actionError: null };
     let page = null;
     try {
-      page = await browser.newPage({ viewport: { width, height: 940 }, colorScheme: theme, locale: browserLocale(language), reducedMotion: 'reduce' });
+      page = await browser.newPage({ viewport: captureViewport(width, 940), colorScheme: theme, locale: browserLocale(language), reducedMotion: 'reduce' });
       page.setDefaultTimeout(30000);
       page.on('pageerror', (error) => shot.pageErrors.push(error.message));
       await page.addInitScript(installMock, { tools, theme, ...scene.seed });

@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test';
-import { expect, test } from './sharedPage';
+import { expect, freshPage, test } from './sharedPage';
 
 /** Rules library with hundreds of projects: the project filter is a shared FilterSelect. */
 async function install(page: Page, count: number) {
@@ -72,7 +72,7 @@ test('a picker over hundreds of projects paints its final rows at once and rende
   })).toBe(true);
   expect(await rowsSettled(page)).toBe(true);
   // Scrolling by hand moves the window as well.
-  await list.evaluate((node) => { node.scrollTop = 48 * 150; node.dispatchEvent(new Event('scroll')); });
+  await list.evaluate((node) => { node.scrollTop = 44 * 150; node.dispatchEvent(new Event('scroll')); });
   await expect(list.getByRole('option', { name: /demo-module-150\b/ })).toBeVisible();
   // Search narrows hundreds in one step and names how many matched.
   await page.keyboard.press('Home');
@@ -91,5 +91,52 @@ test('a short picker renders every option without windowing', async ({ page }) =
   const list = page.getByRole('listbox', { name: '项目筛选' });
   await expect(list.getByRole('option')).toHaveCount(5);
   await expect(list).not.toHaveAttribute('data-virtual', /.*/);
+  expect(await rowsSettled(page)).toBe(true);
+});
+
+for (const [density, row] of [['compact', 44], ['standard', 48], ['relaxed', 52]] as const) {
+  test(`the windowed picker stays aligned at the ${density} density`, async ({ page }) => {
+    await page.addInitScript((value) => { localStorage.setItem('cliora:interface-density', value); }, density);
+    await install(page, 300);
+    const trigger = page.getByRole('button', { name: '项目筛选' });
+    await trigger.click();
+    const list = page.getByRole('listbox', { name: '项目筛选' });
+    await expect(list.getByRole('option', { name: /demo-module-0\b/ })).toHaveCSS('height', `${row}px`);
+    expect(await rowsSettled(page)).toBe(true);
+    // The panel fits the window and starts right below its trigger.
+    const [box, anchor] = [await page.locator('[data-select-panel]').boundingBox(), await trigger.boundingBox()];
+    expect(Math.abs(box!.y - (anchor!.y + anchor!.height + 4))).toBeLessThan(1);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(900);
+    // Any scroll position is covered by rendered rows without a gap or an overlap.
+    for (const target of [row * 40, row * 150, row * 400]) {
+      await list.evaluate((node, top) => { node.scrollTop = top; node.dispatchEvent(new Event('scroll')); }, target);
+      await expect.poll(() => list.evaluate((node) => {
+        const view = node.getBoundingClientRect();
+        const rows = [...node.querySelectorAll('[role="option"]')].map((option) => option.getBoundingClientRect());
+        const touching = rows.every((rect, index) => index === 0 || Math.abs(rect.top - rows[index - 1].bottom) < 0.5);
+        return touching && rows[0].top <= view.top + 1 && rows[rows.length - 1].bottom >= view.bottom - 1;
+      })).toBe(true);
+    }
+    await page.keyboard.press('End');
+    await expect(list.getByRole('option', { name: /demo-module-299\b/ })).toBeInViewport({ ratio: 1 });
+  });
+}
+
+test('changing the density while a long picker is open keeps the same row at the top', freshPage('a second page changes the preference'), async ({ page, context }) => {
+  await page.addInitScript(() => { localStorage.getItem('cliora:interface-density') ?? localStorage.setItem('cliora:interface-density', 'relaxed'); });
+  await install(page, 300);
+  await page.getByRole('button', { name: '项目筛选' }).click();
+  const list = page.getByRole('listbox', { name: '项目筛选' });
+  await list.evaluate((node) => { node.scrollTop = 52 * 150; });
+  const topRow = () => list.evaluate((node) => {
+    const top = node.getBoundingClientRect().top;
+    return [...node.querySelectorAll('[role="option"]')].find((option) => option.getBoundingClientRect().bottom > top + 1)?.getAttribute('data-value');
+  });
+  await expect.poll(topRow).toBe('p148');
+  const other = await context.newPage();
+  await other.goto('/');
+  await other.evaluate(() => localStorage.setItem('cliora:interface-density', 'compact'));
+  await expect(page.locator('html')).toHaveAttribute('data-density', 'compact');
+  await expect.poll(topRow).toBe('p148');
   expect(await rowsSettled(page)).toBe(true);
 });

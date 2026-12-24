@@ -1,17 +1,12 @@
-.workspace { display: grid; align-content: start; gap: var(--space-3); min-width: 0; container: launcher / inline-size; }
+.workspace { display: grid; align-content: start; gap: var(--space-2); min-width: 0; container: launcher / inline-size; }
+/* Business projects follow as their own area. */
+.workspace > [data-business-workspaces] { margin-top: calc(var(--region-gap) - var(--space-2)); }
 
-/* Unified hairline surface for the directory list (or empty bar) with 'resume by session id' attached cleanly below. */
-.directorySurface { display: grid; gap: 0; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-card); }
+.directorySurface { display: grid; gap: 0; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); }
 .directorySurface:empty { display: none; }
 
-/* Advanced resume by id attaches cleanly to the bottom of the directory card. */
-.quick { overflow: hidden; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--surface-2) 55%, var(--surface)); transition: background-color var(--fast) var(--ease); }
-.quick:first-child { border-top: 0; }
-.quick[open] { background: var(--surface); }
-.quick > summary { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: 36px; padding: 0 var(--space-3_5); border: 0; border-radius: 0; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
-.quick[open] > summary { min-height: 38px; border-bottom: 1px solid var(--line); background: var(--surface-2); color: var(--text); font-weight: var(--fw-semibold); }
-.quick > summary small { min-width: 0; margin-left: auto; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); text-overflow: ellipsis; white-space: nowrap; }
-.quick:not([open]) > summary:hover { background: var(--surface-2); color: var(--text); }
+/* Resume by session id opens from the heading. */
+.quick { border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); }
 .quickContent { display: grid; gap: var(--space-3); min-width: 0; padding: var(--space-4); }
 .quickContent > div:first-child { display: grid; gap: var(--space-0_5); }
 .quickContent > div:first-child strong { font-size: var(--fs-body); font-weight: var(--fw-semibold); }
@@ -21,8 +16,7 @@
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); }
 .quickContent .actions { justify-content: flex-start; gap: var(--space-2); }
 .heading { min-height: var(--control-h-sm); }
-.noMatch { margin: 0; padding: var(--space-5) var(--space-1); color: var(--text-3); font-size: var(--fs-body); text-align: center; }
-.noMatch > p { margin: 0 0 var(--space-2); }
+.noMatch { border: 0; border-radius: 0; }
 
 /* Find and arrange: one quiet row above the list. */
 .listTools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
@@ -59,7 +53,7 @@
 .contextTool { flex: 0 1 auto; }
 .contextTool[data-missing] { color: var(--warning); font-weight: var(--fw-medium); }
 .contextHost { flex: 0 100 auto; color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); }
-.contextProfile { color: var(--text-2); font-size: var(--fs-caption); }
+.contextProfile { flex: 0 100 auto; color: var(--text-2); font-size: var(--fs-caption); }
 .contextProfile[data-profile-name="unavailable"] { color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); }
 .metaLine { grid-area: meta; color: var(--text-3); }
 .metaLine::before { content: '·'; flex: none; color: var(--text-3); }
@@ -68,7 +62,7 @@
 .remoteProject .projectIcon { color: var(--info, var(--accent)); }
 /* Remote rows keep fixed columns: badge, tool and host have the same width on every row, so the host
    truncates the same way and every path starts at the same x whatever the tool name is. */
-.remoteProject .identity { grid-template-columns: minmax(0, 30em) minmax(0, 1fr); }
+.remoteProject .identity { grid-template-columns: minmax(0, min(30em, 56%)) minmax(0, 1fr); }
 .remoteProject .contextLine { display: grid; grid-template-columns: auto minmax(0, 8.5em) minmax(0, 1fr); max-width: none; }
 .remoteProject .contextTool { width: 100%; }
 /* Heading: the item count and, when it applies, the one project-default YOLO badge. */
@@ -175,9 +169,6 @@
 .errorAction, .errorAction:hover:not(:disabled) { flex: none; border-color: var(--danger-line); color: var(--danger); }
 .errorHint { flex: 1 1 auto; min-width: 0; color: var(--text-2); font-size: var(--fs-micro); }
 .feedback { border-color: var(--accent-line); background: var(--accent-soft); color: var(--text); }
-@container launcher (max-width: 420px) {
-  .quick > summary small { display: none; }
-}
 @container launcher (min-width: 620px) {
   .quickContent { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .quickContent > div:first-child, .quickContent .actions { grid-column: 1 / -1; }
@@ -194,4 +185,17 @@
 @container project-list (max-width: 420px) {
   .main { grid-template-columns: minmax(0, 1fr); }
   .controls { justify-content: flex-end; }
+}
+/* Too little room for the host beside the tool: the tool is named by the picker at the end of the row. */
+@container project-list (min-width: 560.02px) and (max-width: 63em) {
+  .remoteProject .contextLine { grid-template-columns: auto minmax(0, 1fr); }
+  .remoteProject .contextTool { display: none; }
+}
+/* Wide lists read as one line: name, tool and configuration, directory, last used. */
+@container project-list (min-width: 760px) {
+  .project:not(.remoteProject) { padding-block: var(--space-1); }
+  .project:not(.remoteProject) .main { min-height: calc(var(--row-h) - var(--space-1)); }
+  .project:not(.remoteProject) .identity { grid-template-columns: minmax(0, 5fr) minmax(0, 4fr) minmax(0, 6fr); grid-template-areas: "title context meta"; column-gap: var(--space-3); }
+  .project:not(.remoteProject) .contextLine { max-width: none; padding-left: 0; }
+  .project:not(.remoteProject) .metaLine::before { content: none; }
 }

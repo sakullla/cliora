@@ -1,0 +1,17 @@
+.meta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1_5);
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-regular);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.item { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item[data-shrink] { flex-shrink: 1000; }
+.item[data-keep] { flex-shrink: 0; max-width: 60%; }
+.item[data-mono] { font-family: var(--font-mono); }
+.separator { flex: none; }

@@ -192,9 +192,9 @@ test('incoming batch duplicates are visible in an empty library without becoming
 test('remote prompt edits carry both observed file baselines and retain host identity', async ({ page }) => {
   await install(page, true); const panel = await library(page);
   await panel.getByRole('button', { name: '远端审查', exact: true }).click();
-  await expect(page.locator('dialog[open]')).toHaveAccessibleName('编辑提示词');
+  await expect(page.locator('dialog[open]')).toHaveAccessibleName('修改提示词');
 
-  const editor = page.getByRole('dialog', { name: '编辑提示词' });
+  const editor = page.getByRole('dialog', { name: '修改提示词' });
   await editor.getByRole('textbox', { name: '资料正文', exact: true }).fill('remote updated\nbody');
   await editor.getByRole('button', { name: '保存', exact: true }).click();
   await expect(editor).not.toBeVisible();
@@ -346,6 +346,36 @@ test('quick input keeps one header line and moves prompts that do not fit into a
   await expect(draft).toBeFocused();
 });
 
+test('a new width of the quick input never shows a frame with the prompts of the old one', async ({ page }) => {
+  await install(page);
+  await page.evaluate((names) => {
+    (window as any).__promptFixture.documents.local = names.map((title, index) => ({ id: `quick-${index}`, title, body: `正文 ${index}`, scope: { kind: 'global' }, tags: [], version: 1, updatedAt: 1, legacyProjectId: null }));
+  }, ['审查当前改动并说明影响用户的行为', '整理发布说明并逐项确认回滚步骤', '排查问题并给出具体文件与建议']);
+  await page.setViewportSize({ width: 1360, height: 800 });
+  const pane = await composer(page);
+  await expect(pane.getByRole('group', { name: '资料库提示词' }).locator('button:visible').filter({ hasText: /审查|整理|排查/ })).toHaveCount(3);
+  const frames = await pane.evaluate(async (node) => {
+    const group = node.querySelector<HTMLElement>('[role="group"][aria-label="资料库提示词"]')!;
+    const shown = () => [...group.querySelectorAll('button')].filter((button) => /审查|整理|排查/.test(button.textContent ?? '') && getComputedStyle(button).visibility !== 'hidden').length;
+    const seen: Array<{ width: number; painted: number; settled: number }> = [];
+    for (const width of [900, 640, 420, 760, 1100]) {
+      seen.push(await new Promise((resolve) => requestAnimationFrame(() => {
+        (node as HTMLElement).style.width = `${width}px`;
+        // Posted before the layout of this frame, so it answers right after the paint and before later work.
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => {
+          const painted = shown();
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve({ width, painted, settled: shown() })));
+        };
+        channel.port2.postMessage(null);
+      })));
+    }
+    return seen;
+  });
+  expect(new Set(frames.map((frame) => frame.settled)).size).toBeGreaterThan(1);
+  expect(frames.filter((frame) => frame.painted !== frame.settled)).toEqual([]);
+});
+
 /** Prompt calls fail on demand: a plain error, a remote-agent error, or only the usage record. */
 async function breakPrompts(page: Page) {
   await page.evaluate(() => {
@@ -439,4 +469,46 @@ test('opening the prompt picker does not reflow the quick input behind it', asyn
   await group.getByRole('button', { name: '查找提示词', exact: true }).click();
   await expect(page.getByRole('dialog', { name: '查找提示词' }).locator('[data-prompt-pick]').first()).toBeVisible();
   expect(await shown()).toEqual(before);
+});
+
+test('a wide library shows the whole prompt, keeps secret references as placeholders, and recovers a failed read', async ({ page }) => {
+  await install(page);
+  const reference = '{{cliora-secret:00000000-0000-4000-8000-000000000001}}';
+  await page.evaluate((reference) => {
+    const doc = (id: string, title: string, body: string) => ({ id, title, body, scope: { kind: 'global' }, tags: ['example'], version: 1, updatedAt: 1, legacyProjectId: null });
+    (window as any).__promptFixture.documents.local = [
+      doc('wide-a', '示例提示词 A', 'A 的正文'),
+      doc('wide-b', '示例提示词 B', `${'很长的说明。'.repeat(60)}\n使用 ${reference} 登录示例服务\n最后一行`),
+    ];
+  }, reference);
+  await breakPrompts(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const panel = await library(page);
+  const detail = panel.locator('[data-library-detail]');
+  await expect(detail).toContainText('A 的正文');
+
+  await panel.getByRole('button', { name: '示例提示词 B', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(detail.locator('pre')).toContainText('最后一行');
+  await expect(detail.locator('pre')).toContainText(`使用 ${reference} 登录示例服务`);
+  // Showing the detail reads the prompt only; nothing asks for a secret.
+  const secretCalls = await page.evaluate(() => (window as any).__promptBaseCalls.map((call: any) => call.command).filter((command: string) => command.includes('secret')));
+  expect(secretCalls).toEqual([]);
+
+  // A read that fails keeps the preview, says so and retries in place.
+  await page.evaluate(() => { (window as any).__break = 'read'; });
+  await panel.getByRole('button', { name: '示例提示词 A', exact: true }).click();
+  const failed = detail.getByRole('alert');
+  await expect(failed).toContainText('无法读取正文');
+  await expect(detail.locator('pre')).toHaveText('A 的正文');
+  await page.evaluate(() => { (window as any).__break = ''; });
+  await failed.getByRole('button', { name: '重试读取', exact: true }).click();
+  await expect(failed).toHaveCount(0);
+  await expect(detail.locator('pre')).toHaveText('A 的正文');
+
+  // The row keeps its batch checkbox and its menu carries the other actions.
+  await panel.getByRole('checkbox', { name: /示例提示词 A/ }).check();
+  await expect(panel.getByRole('toolbar', { name: '批量归类' })).toBeVisible();
+  await panel.getByRole('list').getByRole('button', { name: '更多操作' }).first().click();
+  await expect(page.getByRole('menuitem')).toHaveCount(6);
 });

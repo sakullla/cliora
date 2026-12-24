@@ -257,7 +257,6 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
                     onKillTerminal={onKillTerminal ?? (async () => {})}
                     onCancelWorkItem={onCancelWorkItem}
                     onOpenPath={onOpenPath}
-                    forceOpen={entry.kind === 'tool' && entry.status === 'failed'}
                   />
                   <button
                     type="button"

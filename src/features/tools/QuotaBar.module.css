@@ -8,8 +8,12 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--space-2);
+  /* A name that leaves no room for the warning and the number takes a line of its own. */
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
   min-width: 0;
+  /* The same with and without a warning, and as reserved for a reading still on its way. */
+  min-height: calc(var(--fs-body) * 1.4);
 }
 
 .label {
@@ -25,6 +29,7 @@
 
 .value {
   flex: none;
+  margin-left: auto;
   color: var(--text);
   font-size: var(--fs-body);
   font-weight: var(--fw-semibold);
@@ -50,20 +55,31 @@
   transition: width var(--medium) var(--ease);
 }
 
-.wrap[data-warning="true"] .value {
-  color: var(--warning);
+.level {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0_75);
+  margin-left: auto;
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+  white-space: nowrap;
 }
 
-.wrap[data-warning="true"] .fill {
-  background: var(--warning);
-}
+.level + .value { margin-left: 0; }
 
+.wrap[data-level="near"] :is(.value, .level) { color: var(--warning); }
+.wrap[data-level="near"] .fill { background: var(--warning); }
+.wrap:is([data-level="over"], [data-level="spent"]) :is(.value, .level) { color: var(--danger); }
+.wrap:is([data-level="over"], [data-level="spent"]) .fill { background: var(--danger); }
+
+/* On one line the name is the only part that may be cut; beside it the bar and the number always fit. */
 @container quota-metric (min-width: 460px) {
   .wrap[data-inline] { display: flex; align-items: center; gap: var(--space-2_5); }
   .wrap[data-inline] .head { display: contents; }
   .wrap[data-inline] .label { flex: 0 1 auto; }
-  .wrap[data-inline] .track { flex: 1 1 64px; order: 1; width: auto; min-width: 48px; }
-  .wrap[data-inline] .value { order: 2; }
+  .wrap[data-inline] .track { flex: 1 1 64px; order: 1; width: auto; min-width: 64px; }
+  .wrap[data-inline] .level { order: 2; margin-left: 0; }
+  .wrap[data-inline] .value { order: 3; margin-left: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

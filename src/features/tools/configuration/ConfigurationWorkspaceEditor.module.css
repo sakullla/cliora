@@ -50,6 +50,7 @@
 .problems > p, .problems > div { margin: 0 !important; }
 .problemActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
 .warning > p, .errors > p { margin: 0; }
+.waits { cursor: not-allowed; opacity: .5; }
 .warning { padding: var(--space-2_5) var(--space-3); border: 1px solid var(--warning-line); border-left-width: 3px; border-left-color: var(--warning); border-radius: var(--radius); background: var(--warning-soft); color: var(--text) !important; font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .success { padding: var(--space-2_5) var(--space-3); border: 1px solid var(--accent-line); border-left-width: 3px; border-left-color: var(--accent); border-radius: var(--radius); background: var(--accent-soft); color: var(--text) !important; font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .status { display: inline-flex; align-items: center; gap: var(--space-2); }
@@ -103,6 +104,8 @@
 .sourcePicker { display: grid; gap: var(--space-2); }
 .sourceChoices { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: var(--space-2_5); }
 .sourcePicker [role='radio'] { display: flex; align-items: flex-start; gap: var(--space-2_5); min-height: 68px; padding: var(--space-3_5) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); box-shadow: none; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-medium); line-height: 1.4; text-align: left; white-space: normal; cursor: pointer; transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+/* The shared rule for buttons without a class sets no room above and below; wrapped text needs it. */
+.sourcePicker .sourceChoices [role='radio'] { padding-block: var(--space-1_5); }
 .sourcePicker [role='radio']:hover:not(:disabled):not([aria-checked='true']) { border-color: var(--line-strong); background: var(--surface); }
 .sourcePicker [role='radio'][aria-checked='true'] { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 72%, var(--surface)); box-shadow: 0 0 0 1px var(--accent), var(--shadow-xs); color: var(--text); }
 .sourcePicker [role='radio'][aria-checked='true']:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-soft) 85%, var(--surface)); }

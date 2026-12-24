@@ -559,7 +559,7 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
     </> : undefined}
     list={<div className={panel.listWrap}>
       {busy && !snapshot && <div role="status" aria-label={t('tools.plugins.loading')}><SkeletonRows count={3} /></div>}
-      {showFailed && <EmptyState title={t('tools.plugins.loadFailedTitle')} detail={t('tools.plugins.loadFailedDetail')} action={<Button variant="primary" onClick={() => void refresh()}>{t('tools.plugins.rescan')}</Button>} />}
+      {showFailed && <EmptyState state="error" title={t('tools.plugins.loadFailedTitle')} detail={t('tools.plugins.loadFailedDetail')} action={<Button variant="primary" onClick={() => void refresh()}>{t('tools.plugins.rescan')}</Button>} />}
       {showEmpty && <EmptyState title={t('tools.plugins.emptyTitle')} detail={[canInstall ? t('tools.plugins.emptyInstallable') : t('tools.plugins.emptyNone'), snapshot?.detail, canInstall ? '' : snapshot?.capability.detail].filter(Boolean).join(' ')} action={canInstall
         ? <Button variant="primary" onClick={openInstall}>{installLabel}</Button>
         : <Button variant="primary" disabled={busy} onClick={() => void refresh()}>{t('tools.plugins.rescan')}</Button>} />}
@@ -571,8 +571,8 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
         return <li key={key}><button type="button" className={`${doc.row} ${styles.row}`} data-plugin-key={key} data-status={statusTone(entry)} aria-current={opened && pluginKey(opened) === key ? 'true' : undefined} onClick={() => setSelectedKey(key)}>
           <span className={styles.monogram} aria-hidden="true">{initials(entry.name)}</span>
           <span className={styles.rowCopy}>
-            <span className={styles.rowTitle}><strong>{entry.name}</strong>{entry.version && <small>{entry.version}</small>}</span>
-            <span className={doc.rowSummary}>{displayPath(entry.source)} · {scopeLabel(entry.scope)}</span>
+            <span className={styles.rowTitle}><strong title={entry.name}>{entry.name}</strong>{entry.version && <small>{entry.version}</small>}</span>
+            <span className={doc.rowSummary} title={`${displayPath(entry.source)} · ${scopeLabel(entry.scope)}`}>{`${displayPath(entry.source)} · ${scopeLabel(entry.scope)}`}</span>
             <span className={styles.rowMeta}>
               <span className={styles.status} data-status={statusTone(entry)}>{statusLabel(entry)}</span>
               {kinds.length > 0 && <span className={styles.kindMarks} title={kinds.map(kindLabel).join(' · ')}>{kinds.slice(0, 5).map(kind => <Icon key={kind} name={kindIcon(kind)} size={13} />)}<span className="sr-only">{kinds.map(kindLabel).join(' · ')}</span></span>}

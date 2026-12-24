@@ -3,12 +3,11 @@ import { useTranslation } from 'react-i18next';
 import { open } from '@tauri-apps/plugin-dialog';
 import { EmptyState } from '../../components/EmptyState';
 import { Icon } from '../../components/Icon';
-import { SkeletonRows } from '../../components/Skeleton';
 import { confirmAction } from '../../lib/confirm';
 import { extractRemoteAgentFailure, formatFailure } from '../../lib/feedback';
 import { native, nativeAvailable } from '../../lib/native';
 import type { LocalRemoteAgentInfo, RemoteTarget } from '../../types/remote';
-import { Badge, Button, IconButton, Segmented } from '../../components/ui';
+import { Badge, Button, IconButton, Segmented, StatePanel } from '../../components/ui';
 import { StatusBanner } from '../../components/StatusBanner';
 import { REMOTE_AGENTS_CHANGED_EVENT, RemoteAgentRecovery, pickAndImportLocalRemoteAgent } from '../remote/RemoteAgentRecovery';
 import { RemoteWriteRecovery } from '../remote/RemoteWriteRecovery';
@@ -199,8 +198,8 @@ export function RemoteHosts() {
       {targets.length > 0 && !adding && <Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => setEditing({ ...emptyDraft })}>{t('settings.remoteSsh.addHost')}</Button>}
     </header>
     {notice && <StatusBanner tone="success" autoDismissMs={5000} onDismiss={() => setNotice('')}>{notice}</StatusBanner>}
-    {loadError && <div className={styles.error} role="alert"><span>{loadError}</span><Button size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => void reload()}>{t('settings.remoteSsh.retry')}</Button></div>}
-    {!loaded && !loadError && <div role="status" aria-label={t('common.loading.note')}><SkeletonRows count={2} /></div>}
+    {loadError && <StatePanel layout="inline" state="error" title={loadError} action={<Button size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => void reload()}>{t('settings.remoteSsh.retry')}</Button>} />}
+    {!loaded && !loadError && <StatePanel state="loading" title={t('common.loading.note')} rows={3} twoLine />}
     {loaded && !loadError && !targets.length && !adding && <EmptyState
       icon="server"
       title={t('settings.remoteSsh.emptyTitle')}
@@ -283,10 +282,7 @@ export function RemoteHosts() {
       {agentNotice && <StatusBanner tone="success" autoDismissMs={5000} onDismiss={() => setAgentNotice('')}>{agentNotice}</StatusBanner>}
       {agentsError && <StatusBanner tone="error" onDismiss={() => setAgentsError('')}>{agentsError}</StatusBanner>}
       {agents.length === 0 ? (
-        <div className={styles.agentEmpty}>
-          <strong>{t('settings.remoteSsh.agents.emptyTitle')}</strong>
-          <p>{t('settings.remoteSsh.agents.emptyDetail')}</p>
-        </div>
+        <StatePanel layout="inline" state="empty" icon="package" title={t('settings.remoteSsh.agents.emptyTitle')} detail={t('settings.remoteSsh.agents.emptyDetail')} />
       ) : (
         <ul className={styles.agentList} aria-label={t('settings.remoteSsh.agents.title')}>
           {agents.map((agent) => {

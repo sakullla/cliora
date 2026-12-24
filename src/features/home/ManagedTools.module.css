@@ -41,6 +41,8 @@
 .favorite[aria-pressed="true"] svg { fill: currentColor; }
 /* A healthy install reads as quiet metadata; badges are kept for states that need attention. */
 .version { flex: none; max-width: 96px; overflow: hidden; color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-regular); text-overflow: ellipsis; white-space: nowrap; }
+/* Beside a long name a part of the version says nothing: it shows whole or not at all, and the name tells it on hover. */
+.name:has(> .version) { flex-wrap: wrap; height: 24px; overflow: hidden; }
 .unset { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .status[data-status="managedTool.loading"] > span:first-child { animation: pulse 1.2s ease-in-out infinite; }
 
@@ -164,9 +166,10 @@
    against the home column container; its rows resolve it against the list itself. */
 @container (max-width: 560px) {
   .list { grid-template-columns: minmax(0, 1fr) repeat(4, auto); }
-  .row { row-gap: var(--space-2); padding: var(--space-2_5) var(--space-3); }
-  .name { grid-column: 1; grid-row: 1; }
-  .switch { grid-column: 1 / -1; grid-row: 2; padding-left: calc(var(--space-6) + var(--space-2_5)); }
+  .row { row-gap: var(--space-1); padding: var(--space-1_5) var(--space-3); }
+  .name { grid-column: 1; grid-row: 1; gap: var(--space-2); }
+  .name strong { flex: 0 0 auto; max-width: calc(100% - var(--space-8)); }
+  .switch { display: flex; align-items: center; grid-column: 1 / -1; grid-row: 2; min-height: var(--row-h-compact); padding-left: calc(var(--space-6) + var(--space-2_5)); }
   .rowActions { grid-column: 2 / -1; grid-row: 1; }
   .note { grid-row: 3; }
 }

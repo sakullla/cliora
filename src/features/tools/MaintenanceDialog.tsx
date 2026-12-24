@@ -13,6 +13,8 @@ export type MaintenanceAction = CliMaintenanceAction;
 
 export type MaintenanceState = {
   tool: string;
+  /** `local` or the remote target the action runs on. */
+  host: string;
   name: string;
   running: boolean;
   action: MaintenanceAction;
@@ -113,7 +115,7 @@ export function MaintenanceInline({ state, busy, canRetry, onCancel, onRetry, on
   return <div className={styles.inline} data-phase={phase} data-maintenance-inline role="group" aria-label={headline}>
     <span className={styles.inlineBadge} aria-hidden="true">{badge}</span>
     <span className={styles.inlineText} role="status">
-      <strong>{headline}</strong>
+      <strong title={headline}>{headline}</strong>
       <small data-log={detail === lastLine || undefined} title={detail}>{detail}</small>
     </span>
     <span className={styles.dockTime}>{elapsed}</span>
@@ -234,8 +236,8 @@ export function MaintenanceDialog({ state, away, busy, canRetry, onCancel, onRet
         <span className={styles.heroBadge} aria-hidden="true">{badge}</span>
       </span>
       <span className={styles.dockText}>
-        <strong>{headline}</strong>
-        <small>{phase === 'running' ? (lastLine || status) : status}</small>
+        <strong title={headline}>{headline}</strong>
+        <small title={phase === 'running' ? (lastLine || status) : status}>{phase === 'running' ? (lastLine || status) : status}</small>
       </span>
       <span className={styles.dockTime}>{elapsed}</span>
       <Button size="sm" className={styles.dockOpen} onClick={onOpenLog}>{t('tools.workspace.maintenanceShow')}</Button>

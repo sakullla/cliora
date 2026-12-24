@@ -63,6 +63,14 @@ export function buildSettingsSearchEntries(
       'theme appearance dark light system 主题 外观 配色 深色 浅色 跟随系统 暗黑',
     ),
     item(
+      'general-density',
+      'general',
+      t('settings.density.label'),
+      t('settings.density.hint'),
+      'settings-interface',
+      'density interface size scale compact standard relaxed comfortable spacing 1080p 界面密度 密度 紧凑 标准 宽松 自动 间距 大小 缩放 控件',
+    ),
+    item(
       'general-language',
       'general',
       t('settings.language.label'),

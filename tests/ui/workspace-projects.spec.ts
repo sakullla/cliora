@@ -1,6 +1,7 @@
 import { type Page } from '@playwright/test';
-import { expect, test } from './sharedPage';
+import { expect, freshPage, test } from './sharedPage';
 import { openHome } from './loadApp';
+import { answerCommand, heldCommands, holdCommands, holdCommandsOnLoad, releaseCommands } from './heldCommands';
 import { installWorkspaceFixtures } from '../../scripts/capture-workspace-fixtures.mjs';
 
 async function projectAction(page: Page, name: string) {
@@ -415,7 +416,10 @@ test('hundreds of repositories narrow by several words and favorites update with
   await install(page, 400);
   const project = page.locator('[data-business-workspaces]').first();
   await expect(project.getByText('400 个仓库', { exact: true })).toBeVisible();
-  await expect(project.locator('[data-repository-id]')).toHaveCount(400);
+  // Rows render in steps; reaching the end of the list brings the next ones without a click.
+  await expect(project.locator('[data-repository-id]')).toHaveCount(60);
+  await project.locator('[data-repository-id="repo-59"]').scrollIntoViewIfNeeded();
+  await expect.poll(() => project.locator('[data-repository-id]').count()).toBeGreaterThan(60);
   const listings = () => page.evaluate(() => (window as any).__workspaceFixture.calls.filter((call: { command: string }) => call.command === 'list_business_workspaces').length);
   const search = project.getByRole('textbox', { name: '搜索仓库名称或路径' });
   // Every word must match the name or a path.
@@ -436,7 +440,7 @@ test('hundreds of repositories narrow by several words and favorites update with
   await expect(project.getByText('没有匹配的仓库')).toBeVisible();
   await project.getByRole('button', { name: '清除筛选', exact: true }).click();
   await expect(search).toHaveValue('');
-  await expect(project.locator('[data-repository-id]')).toHaveCount(400);
+  await expect(project.getByRole('status').filter({ hasText: '/ 400 个' })).toHaveCount(0);
   await expect(project.locator('[data-repository-id]').first()).toHaveAttribute('data-repository-id', 'repo-137');
   // Returning to the window soon after a listing does not re-check every repository either.
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
@@ -903,13 +907,14 @@ test('a worktree fallback keeps the checkout path readable at medium widths', as
 test('a uniquely named repository reads as one line and lines up with its neighbours', async ({ page }) => {
   await install(page);
   const project = page.locator('[data-business-workspaces]').first();
-  await project.getByRole('button', { name: '紧凑列表', exact: true }).click();
+  await project.getByRole('radio', { name: '紧凑列表', exact: true }).click();
   const unique = project.locator('[data-repository-id="repo-2"]');
   await expect(unique).toBeVisible();
-  // Nothing tells a unique name apart, so no empty path track is reserved for it.
   await expect(unique.locator('em')).toHaveCount(0);
-  const height = async (id: string) => (await project.locator(`[data-repository-id="${id}"]`).boundingBox())!.height;
-  expect(await height('repo-2')).toBeLessThan(await height('repo-0'));
+  // One line each, whether or not a path or a checkout picker has to tell the row apart.
+  const height = async (id: string) => Math.round((await project.locator(`[data-repository-id="${id}"]`).boundingBox())!.height);
+  expect(await height('repo-2')).toBeLessThanOrEqual(40);
+  expect(await height('repo-0')).toBe(await height('repo-2'));
   const launch = async (id: string) => (await project.locator(`[data-repository-id="${id}"] [data-row-primary]`).boundingBox())!.x;
   expect(Math.abs(await launch('repo-0') - await launch('repo-2'))).toBeLessThanOrEqual(1);
 });
@@ -977,11 +982,405 @@ test('large business projects default to multi-column card grid with smart prefi
   await expect(project.locator('[data-repository-id]')).toHaveCount(20);
 
   // Explicit view switch toggles to list mode and persists.
-  await project.getByRole('button', { name: '紧凑列表', exact: true }).click();
+  await project.getByRole('radio', { name: '紧凑列表', exact: true }).click();
   await expect(list).toHaveAttribute('data-view', 'list');
   await expect.poll(async () => {
     const firstList = (await project.locator('[data-repository-id="r-0"]').boundingBox())!;
     const secondList = (await project.locator('[data-repository-id="r-1"]').boundingBox())!;
     return secondList.y > firstList.y + 20 && Math.abs(secondList.x - firstList.x) <= 2;
   }).toBe(true);
+});
+
+/** Repositories, projects and recent sessions that answer late, as the desktop's own reads do. */
+async function installLateHome(page: Page, repositories = 99, launched = [2, 3]) {
+  await install(page, repositories);
+  await page.addInitScript(launched => {
+    const app = window as any;
+    const invoke = app.__TAURI_INTERNALS__.invoke;
+    const sessions = Array.from({ length: 6 }, (_, index) => ({ id: `s${index}`, nativeId: `n${index}`, toolId: 'codex', title: `示例会话 ${index}`, cwd: `/work/demo-${index}`, updatedAt: Date.now() - index * 60_000, projectId: null }));
+    const projects = [
+      ...Array.from({ length: 4 }, (_, index) => ({ id: `p${index}`, name: `demo-${index}`, path: `/work/demo-${index}`, lastOpened: 1_790_000_000 })),
+      ...launched.map(index => ({ id: `backed-${index}`, name: `service-${index}`, path: `/work/commerce/team-${index}/service-${index}`, workspaceBacked: true, lastOpened: index === 2 ? Math.floor(Date.now() / 1000) - 600 : 0 })),
+      // Its record is still there, but no project lists the repository any more.
+      { id: 'backed-gone', name: 'service-gone', path: '/work/commerce/service-gone', workspaceBacked: true, lastOpened: 0 },
+    ].map(project => ({ available: true, preferredTool: 'codex', modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {}, ...project }));
+    const delays: Record<string, number> = { list_projects: 60, list_history_sessions: 120, list_business_workspaces: 180 };
+    app.__lateReads = 0;
+    app.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (delays[command]) await new Promise(resolve => setTimeout(resolve, delays[command]));
+      const value = command === 'list_projects' ? projects : command === 'list_history_sessions' ? sessions : await invoke(command, args);
+      if (command === 'list_business_workspaces') {
+        for (const repo of value[0]?.repositories ?? []) if (launched.includes(Number(repo.id.replace('repo-', '')))) repo.locations[0].projectId = repo.id.replace('repo', 'backed');
+        app.__lateReads++;
+      }
+      return value;
+    };
+  }, launched);
+  await page.reload();
+  await openHome(page);
+  await expect(page.locator('[data-repository-id]').first()).toBeVisible();
+}
+
+test('home returns to exactly the position it was left at, however late its reads answer', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await installLateHome(page);
+  const main = page.locator('main.content');
+  const nav = page.getByRole('navigation', { name: '页面' });
+  const reads = () => page.evaluate(() => (window as any).__lateReads);
+  // Deep in the first rows, and at the end once every step has been rendered.
+  for (const share of [0.4, 1]) {
+    await expect.poll(() => main.evaluate((el, at) => {
+      el.scrollTop = (el.scrollHeight - el.clientHeight) * at;
+      return document.querySelectorAll('[data-repository-id]').length;
+    }, share)).toBe(share === 1 ? 99 : 60);
+    const before = await main.evaluate(el => el.scrollTop);
+    expect(before).toBeGreaterThan(300);
+    const known = await reads();
+    await nav.getByRole('button', { name: '资料库', exact: true }).click();
+    await expect(page.locator('[data-business-workspaces]')).toHaveCount(0);
+    await nav.getByRole('button', { name: '首页', exact: true }).click();
+    // Right away, and still after the last read has replaced the list.
+    await expect.poll(() => main.evaluate(el => el.scrollTop)).toBe(before);
+    await expect.poll(reads).toBeGreaterThan(known);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await main.evaluate(el => el.scrollTop)).toBe(before);
+  }
+});
+
+test('a repository card is two lines, names its last use only when there is one, and hovering moves nothing', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await installLateHome(page);
+  const project = page.locator('[data-business-workspaces]').first();
+  const card = (id: string) => project.locator(`[data-repository-id="${id}"]`);
+  await expect(card('repo-2').locator('time')).toHaveText('10分钟前');
+  // Neither a repository without a record nor one with an empty timestamp keeps a place for it.
+  await expect(card('repo-3').locator('time')).toHaveCount(0);
+  await expect(card('repo-4').locator('time')).toHaveCount(0);
+  expect((await card('repo-2').boundingBox())!.height).toBeLessThanOrEqual(68);
+  // The rows belong to the page: the list has no scroll box of its own.
+  const list = project.locator('[data-view]');
+  expect(await list.evaluate(node => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1);
+
+  const boxes = () => card('repo-2').evaluate(node => [node, ...node.querySelectorAll('*')].map(item => { const box = item.getBoundingClientRect(); return [box.x, box.y, box.width, box.height].map(Math.round).join(); }));
+  const star = card('repo-2').getByRole('button', { name: '收藏仓库', exact: true });
+  const opacity = () => star.evaluate(node => getComputedStyle(node).opacity);
+  await page.mouse.move(0, 0);
+  await expect.poll(opacity).toBe('0');
+  const rest = await boxes();
+  await card('repo-2').hover();
+  await expect.poll(opacity).toBe('1');
+  expect(await boxes()).toEqual(rest);
+  await page.mouse.move(0, 0);
+  await expect.poll(opacity).toBe('0');
+  await star.focus();
+  await expect.poll(opacity).toBe('1');
+  expect(await boxes()).toEqual(rest);
+});
+
+test('without hover the secondary repository actions are always shown', freshPage('a touch context'), async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 1160, height: 780 }, locale: 'zh-CN' });
+  try {
+    const page = await context.newPage();
+    await install(page);
+    expect(await page.evaluate(() => matchMedia('(hover: none)').matches)).toBe(true);
+    const row = page.locator('[data-business-workspaces]').first().locator('[data-repository-id="repo-2"]');
+    for (const name of ['收藏仓库', /的更多操作$/]) {
+      // The page itself fades in when it opens; an action hidden until hover would stay at 0.
+      await expect.poll(() => row.getByRole('button', { name }).evaluate(node => { let value = 1; for (let item: Element | null = node; item; item = item.parentElement) value *= Number(getComputedStyle(item).opacity); return value; })).toBe(1);
+    }
+  } finally { await context.close(); }
+});
+
+test('the keyboard alone finds a repository, starts it and reaches its other actions', async ({ page }) => {
+  await install(page);
+  const project = page.locator('[data-business-workspaces]').first();
+  await page.keyboard.press('/');
+  await expect(project.getByRole('textbox', { name: '搜索仓库名称或路径' })).toBeFocused();
+  await page.keyboard.type('service-1');
+  await expect(project.locator('[data-repository-id]')).toHaveCount(10);
+  await page.keyboard.press('ArrowDown');
+  await expect(project.locator('[data-repository-id="repo-10"] [data-row-primary]')).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(project.getByRole('button', { name: 'service-10 的更多操作' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as any).__workspaceFixture.launches.map((call: any) => call.repositoryId))).toEqual(['repo-10']);
+});
+
+test('the view switch stays inside its track at every density and keeps a saved choice', async ({ page }) => {
+  await page.addInitScript(() => { if (!localStorage.getItem('cliora:workspace-view-mode')) localStorage.setItem('cliora:workspace-view-mode', 'list'); });
+  await install(page);
+  const project = page.locator('[data-business-workspaces]').first();
+  // 48 repositories would open as cards; the saved list wins.
+  await expect(project.locator('[data-view]')).toHaveAttribute('data-view', 'list');
+  const views = project.getByRole('radiogroup', { name: '仓库视图' });
+  for (const density of ['compact', 'standard', 'relaxed']) {
+    await page.evaluate(value => { document.documentElement.dataset.density = value; }, density);
+    const outside = await views.evaluate(track => {
+      const outer = track.getBoundingClientRect();
+      return [...track.querySelectorAll('button, svg')].filter(node => { const box = node.getBoundingClientRect(); return box.top < outer.top || box.bottom > outer.bottom || box.left < outer.left || box.right > outer.right; }).length;
+    });
+    expect(outside, density).toBe(0);
+  }
+});
+
+/** Opens a project from the command palette, wherever the page currently is. */
+async function openFromPalette(page: Page, name: string) {
+  await page.keyboard.press('ControlOrMeta+K');
+  const palette = page.getByRole('dialog', { name: '快速前往' });
+  await palette.getByRole('combobox').fill(name);
+  await palette.getByRole('option', { name: new RegExp(name) }).first().click();
+  await expect(palette).toHaveCount(0);
+}
+
+for (const view of ['grid', 'list'] as const) for (const from of ['another page', 'home itself'] as const) {
+  test(`the palette reveals a repository hidden by a home search left behind: ${view}, from ${from}`, async ({ page }) => {
+    await page.addInitScript(mode => localStorage.setItem('cliora:workspace-view-mode', mode), view);
+    await page.setViewportSize({ width: 1160, height: 780 });
+    await installLateHome(page, 99, [20, 90]);
+    const project = page.locator('[data-business-workspaces]').first();
+    await expect(project.locator('[data-view]')).toHaveAttribute('data-view', view);
+    const search = project.getByRole('textbox', { name: '搜索仓库名称或路径' });
+    // The second one is also beyond the first step of rendered rows.
+    for (const index of [20, 90]) {
+      await search.fill('service-1');
+      await expect(project.locator('[data-repository-id]')).toHaveCount(10);
+      if (from === 'another page') {
+        await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
+        await expect(project).toHaveCount(0);
+      }
+      await openFromPalette(page, `service-${index}`);
+      const target = project.locator(`[data-repository-id="repo-${index}"] [data-row-primary]`);
+      await expect(target).toBeFocused();
+      await expect(target).toBeInViewport({ ratio: 1 });
+      await expect(search).toHaveValue('');
+      // Done once: a search typed afterwards belongs to the user.
+      await search.fill('service-3');
+      await expect(project.locator('[data-repository-id]')).toHaveCount(10);
+      await expect(search).toBeFocused();
+    }
+  });
+}
+
+test('revealing a repository that no project lists any more ends at the projects and leaves later searches alone', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await installLateHome(page);
+  const project = page.locator('[data-business-workspaces]').first();
+  const search = project.getByRole('textbox', { name: '搜索仓库名称或路径' });
+  await search.fill('service-1');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
+  const known = await page.evaluate(() => (window as any).__lateReads);
+  await openFromPalette(page, 'service-gone');
+  await expect.poll(() => page.evaluate(() => (window as any).__lateReads)).toBeGreaterThan(known);
+  await expect(project.getByRole('button', { name: '选择业务项目' })).toBeInViewport();
+  await search.fill('service-3');
+  await expect(project.locator('[data-repository-id]')).toHaveCount(10);
+  // Another read must not replay the request either.
+  await projectAction(page, '刷新项目');
+  await expect.poll(() => page.evaluate(() => (window as any).__lateReads)).toBeGreaterThan(known + 1);
+  await page.locator('main.content').evaluate(el => { el.scrollTop = 0; });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(search).toHaveValue('service-3');
+  expect(await page.locator('main.content').evaluate(el => el.scrollTop)).toBe(0);
+});
+
+test('a linked member is found behind a home search left behind on an earlier visit', async ({ page }) => {
+  await install(page);
+  await seedSharedProject(page, { attached: true });
+  const project = page.locator('[data-business-workspaces]').first();
+  await project.getByRole('textbox', { name: '搜索仓库名称或路径' }).fill('service-1');
+  await expect(project.locator('[data-repository-id]')).toHaveCount(10);
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
+  await expect(project).toHaveCount(0);
+  await expect.poll(() => page.evaluate(url => (window as any).__emitWorkspaceLink(url), VALID_LINK)).toBe(true);
+  await expect(project.locator('[data-repository-id="shared-api"]').getByRole('button', { name: '启动会话', exact: true })).toBeFocused();
+});
+
+test('a linked project is refreshed after the list has been read again, not before', async ({ page }) => {
+  await install(page);
+  await seedSharedProject(page, { attached: true });
+  await switchProject(page, /共享研发项目/);
+  const nav = page.getByRole('navigation', { name: '页面' });
+  await nav.getByRole('button', { name: '资料库', exact: true }).click();
+  await expect(page.locator('[data-business-workspaces]')).toHaveCount(0);
+  await page.evaluate(() => {
+    const app = window as any;
+    const invoke = app.__TAURI_INTERNALS__.invoke;
+    app.__order = [];
+    app.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (command === 'refresh_workspace_manifest') app.__order.push('refresh');
+      const value = await invoke(command, args);
+      if (command === 'list_business_workspaces') { await new Promise(resolve => setTimeout(resolve, 150)); app.__order.push('listed'); }
+      return value;
+    };
+  });
+  await nav.getByRole('button', { name: '首页', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__order.filter((step: string) => step === 'refresh').length)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => (window as any).__order)).toEqual(['listed', 'refresh']);
+});
+
+test('relinking a repository beyond the first rows keeps the keyboard on it', async ({ page }) => {
+  await install(page, 99);
+  await page.evaluate(() => {
+    const workspace = (window as any).__workspaceFixture.workspaces[0];
+    for (const repo of workspace.repositories) for (const location of repo.locations) Object.assign(location, repo.id === 'repo-90' ? { available: false, reason: '目录不存在', worktrees: [] } : { available: true, reason: null });
+    workspace.revision++;
+    window.dispatchEvent(new CustomEvent('cliora:business-workspaces-changed', { detail: { workspace: structuredClone(workspace) } }));
+  });
+  const project = page.locator('[data-business-workspaces]').first();
+  await project.getByRole('button', { name: '需处理 1', exact: true }).click();
+  const moved = project.locator('[data-repository-id="repo-90"]');
+  await moved.getByRole('button', { name: '关联本机目录', exact: true }).click();
+  await expect(project.getByRole('button', { name: /^需处理/ })).toHaveCount(0);
+  await expect(moved.getByRole('button', { name: '启动会话', exact: true })).toBeFocused();
+});
+
+/** Goes to another page with a search left behind, then asks for service-20 while its list is held. */
+async function revealWhileReading(page: Page) {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await installLateHome(page, 99, [20, 90]);
+  const project = page.locator('[data-business-workspaces]').first();
+  const search = project.getByRole('textbox', { name: '搜索仓库名称或路径' });
+  await search.fill('service-1');
+  await expect(project.locator('[data-repository-id]')).toHaveCount(10);
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
+  await expect(project).toHaveCount(0);
+  await holdCommands(page, 'list_business_workspaces');
+  await openFromPalette(page, 'service-20');
+  await expect.poll(() => heldCommands(page)).toBeGreaterThan(0);
+  return { project, search, target: project.locator('[data-repository-id="repo-20"] [data-row-primary]') };
+}
+
+/** Lets the held read answer and gives a late reveal the time to do its harm. */
+async function finishReading(page: Page) {
+  await releaseCommands(page);
+  // Deliberate window: nothing may move, clear or focus within it.
+  await page.waitForTimeout(500);
+}
+
+test('a search typed while a revealed repository is still being read stays, and Enter starts what it found', async ({ page }) => {
+  const { project, search } = await revealWhileReading(page);
+  // What was left behind is gone at once, not when the read ends.
+  await expect.soft(search).toHaveValue('');
+  await search.click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('service-42');
+  await finishReading(page);
+  await expect(search).toHaveValue('service-42');
+  await expect(search).toBeFocused();
+  await expect(project.locator('[data-repository-id]')).toHaveCount(1);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as any).__workspaceFixture.launches.map((call: any) => call.repositoryId))).toEqual(['repo-42']);
+});
+
+test('choosing another control while a revealed repository is still being read keeps the focus there', async ({ page }) => {
+  const { search, target } = await revealWhileReading(page);
+  const main = page.locator('main.content');
+  const other = page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true });
+  await other.click();
+  await expect(other).toBeFocused();
+  const at = await main.evaluate(el => el.scrollTop);
+  await finishReading(page);
+  await expect(other).toBeFocused();
+  await expect(target).not.toBeFocused();
+  expect(await main.evaluate(el => el.scrollTop)).toBe(at);
+  await expect(search).toHaveValue('');
+});
+
+test('focus that reaches a field from nowhere while a revealed repository is still being read stays there', async ({ page }) => {
+  const { search, target } = await revealWhileReading(page);
+  // As assistive technology does: no key, no pointer, and nothing had the focus before.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  await search.evaluate(el => (el as HTMLInputElement).focus());
+  await finishReading(page);
+  await expect(search).toBeFocused();
+  await expect(target).not.toBeFocused();
+});
+
+for (const how of ['wheel', 'scrollbar'] as const) {
+  test(`scrolling with the ${how} while a revealed repository is still being read keeps the position`, async ({ page }) => {
+    const { target } = await revealWhileReading(page);
+    const main = page.locator('main.content');
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    if (how === 'wheel') { await main.hover(); await page.mouse.wheel(0, 137); }
+    else await main.evaluate(el => { el.scrollTop += 137; });
+    await expect.poll(() => main.evaluate(el => el.scrollTop)).toBeGreaterThan(10);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const at = await main.evaluate(el => el.scrollTop);
+    await finishReading(page);
+    await expect(target).not.toBeFocused();
+    expect(await main.evaluate(el => el.scrollTop)).toBe(at);
+  });
+}
+
+test('a search typed while a linked member is still being read stays and keeps the focus', async ({ page }) => {
+  await install(page);
+  await seedSharedProject(page, { attached: true });
+  const project = page.locator('[data-business-workspaces]').first();
+  const search = project.getByRole('textbox', { name: '搜索仓库名称或路径' });
+  await search.fill('service-1');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
+  await expect(project).toHaveCount(0);
+  await holdCommands(page, 'list_business_workspaces');
+  await expect.poll(() => page.evaluate(url => (window as any).__emitWorkspaceLink(url), VALID_LINK)).toBe(true);
+  await expect(project).toContainText('共享研发项目');
+  await expect.poll(() => heldCommands(page)).toBeGreaterThan(0);
+  await expect.soft(search).toHaveValue('');
+  await search.click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('shared');
+  await finishReading(page);
+  await expect(search).toHaveValue('shared');
+  await expect(search).toBeFocused();
+});
+
+for (const outcome of ['answer', 'fail'] as const) {
+  test(`a repository started before the launch settings ${outcome} waits for them and starts once`, async ({ page }) => {
+    await install(page, 48, 'yolo');
+    await holdCommandsOnLoad(page, 'get_launch_settings');
+    await page.reload();
+    await openHome(page);
+    const start = page.locator('[data-repository-id="repo-3"] [data-row-primary]');
+    await start.click();
+    await expect.soft(start).toBeDisabled({ timeout: 1000 });
+    if (await start.count()) await start.click({ force: true });
+    await page.waitForTimeout(200); // Deliberate window: no launch may leave before the settings.
+    const modes = () => page.evaluate(() => (window as any).__workspaceFixture.launches.map((call: any) => call.request.mode));
+    expect.soft(await modes()).toEqual([]);
+    if (outcome === 'fail') await answerCommand(page, 'get_launch_settings', { fails: '读取失败' });
+    await releaseCommands(page);
+    await expect.poll(modes).toEqual([outcome === 'fail' ? 'normal' : 'yolo']);
+    if (outcome === 'fail') await expect(page.getByText('无法读取启动设置', { exact: false }).first()).toBeAttached();
+  });
+}
+
+/** Saves a launch setting the way the settings page does; every read after it fails. */
+async function saveModesThenFailReads(page: Page, modes: { cliMode: string; projectMode: string }) {
+  await answerCommand(page, 'get_launch_settings', { fails: '读取失败' });
+  await page.evaluate(modes => window.dispatchEvent(new CustomEvent('cliora:launch-settings-changed', { detail: { selected: 'workbench', terminals: [], worktreeLaunch: 'direct', ...modes } })), modes);
+}
+const launchModes = (page: Page) => page.evaluate(() => (window as any).__workspaceFixture.launches.map((call: any) => call.request.mode));
+
+test('YOLO that was turned off stays off when the settings cannot be read afterwards', async ({ page }) => {
+  await install(page, 48, 'yolo', 'yolo');
+  await holdCommands(page);
+  await saveModesThenFailReads(page, { cliMode: 'normal', projectMode: 'normal' });
+  await page.locator('[data-repository-id="repo-3"] [data-row-primary]').click();
+  await expect.poll(() => launchModes(page)).toEqual(['normal']);
+  // The saved value is known, so nothing is reported as unread.
+  await expect(page.getByText('无法读取启动设置', { exact: false })).toHaveCount(0);
+});
+
+test('a saved change wins over a read of the old settings that is still under way', async ({ page }) => {
+  await install(page, 48, 'yolo', 'yolo');
+  await holdCommandsOnLoad(page, 'get_launch_settings');
+  await page.reload();
+  await openHome(page);
+  await expect.poll(() => heldCommands(page)).toBeGreaterThan(0);
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('cliora:launch-settings-changed', { detail: { selected: 'workbench', terminals: [], worktreeLaunch: 'direct', cliMode: 'normal', projectMode: 'normal' } })));
+  await releaseCommands(page);
+  await page.locator('[data-repository-id="repo-3"] [data-row-primary]').click();
+  await expect.poll(() => launchModes(page)).toEqual(['normal']);
 });

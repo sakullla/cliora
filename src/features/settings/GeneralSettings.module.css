@@ -1,27 +1,11 @@
 /* One settings category: its groups stacked. */
-.stack { display: grid; gap: var(--space-3_5); min-width: 0; }
-
-/* "Saved" only appears after the preference handed back matches what was requested. */
-.saved {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1_5);
-  margin-top: var(--space-2);
-  padding: var(--space-0_5) var(--space-2_5);
-  border: 1px solid var(--success-line);
-  border-radius: var(--radius-pill);
-  background: var(--success-soft);
-  color: var(--success);
-  font-size: var(--fs-caption);
-  font-weight: var(--fw-medium);
-  animation: reveal 200ms var(--ease);
-}
+.stack { display: grid; gap: var(--region-gap); min-width: 0; }
 
 .iconAlert {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin: var(--space-3) var(--space-5) 0;
+  margin: var(--space-3) var(--setting-pad-x) 0;
   padding: var(--space-2_5) var(--space-3);
   border: 1px solid var(--danger-line);
   border-radius: var(--radius);
@@ -243,7 +227,7 @@
 }
 
 /* ---------- App update card ---------- */
-.update { display: flex; align-items: center; gap: var(--space-4); min-width: 0; padding: var(--space-4) var(--space-5); }
+.update { display: flex; align-items: center; gap: var(--space-4); min-width: 0; padding: var(--setting-pad-y) var(--setting-pad-x); }
 .updateMark { position: relative; flex: none; display: grid; place-items: center; width: 48px; height: 48px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); box-shadow: none; }
 .updateMark > img { width: 32px; height: 32px; object-fit: contain; }
 .updateBadge { position: absolute; right: -5px; bottom: -5px; display: grid; place-items: center; width: 20px; height: 20px; border: 2px solid var(--surface); border-radius: 50%; background: var(--accent); color: var(--on-accent); animation: reveal var(--medium) var(--ease); }
@@ -258,14 +242,14 @@
 .updateActions { flex: none; display: flex; gap: var(--space-2); }
 .update .updateText .updateError { color: var(--danger); }
 
-.updateProgressRow { display: grid; gap: var(--space-2); padding: 0 var(--space-5) var(--space-4) calc(var(--space-5) + var(--space-12) + var(--space-4)); }
+.updateProgressRow { display: grid; gap: var(--space-2); padding: 0 var(--setting-pad-x) var(--space-4) calc(var(--setting-pad-x) + var(--space-12) + var(--space-4)); }
 .updateProgressRow small { display: flex; justify-content: space-between; gap: var(--space-3); color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
 .updateProgressRow small strong { color: var(--accent); font-weight: var(--fw-semibold); }
 .updateProgress { width: 100%; height: 6px; border-radius: var(--radius-pill); background: var(--surface-3); overflow: hidden; }
 .updateProgress > div { height: 100%; border-radius: inherit; background: var(--accent); transition: width var(--medium) var(--ease); }
 .updateProgress > div.indeterminate { width: 40%; animation: update-indeterminate 1.2s var(--ease) infinite; }
 
-.releaseNotes { display: grid; gap: var(--space-2_5); margin: 0 var(--space-5) var(--space-5) calc(var(--space-5) + var(--space-12) + var(--space-4)); padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); }
+.releaseNotes { display: grid; gap: var(--space-2_5); margin: 0 var(--setting-pad-x) var(--setting-pad-x) calc(var(--setting-pad-x) + var(--space-12) + var(--space-4)); padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); }
 .releaseNotesHead { display: flex; align-items: center; gap: var(--space-1_5); color: var(--accent); }
 .releaseNotesHead strong { color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-semibold); }
 .releaseNotesBody { max-height: 260px; overflow: auto; color: var(--text-2); font-size: var(--fs-body); line-height: 1.65; }
@@ -282,7 +266,7 @@
 
 @media (max-width: 760px) {
   .themeGrid { grid-template-columns: minmax(0, 1fr); }
-  .update { flex-wrap: wrap; padding: var(--space-4); }
+  .update { flex-wrap: wrap; }
   .updateActions { width: 100%; }
   .updateProgressRow { padding: 0 var(--space-4) var(--space-4); }
   .releaseNotes { margin: 0 var(--space-4) var(--space-4); }
@@ -298,7 +282,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-4);
-  padding: var(--space-3) var(--space-5);
+  padding: var(--setting-pad-y) var(--setting-pad-x);
   border-top: 1px solid var(--line);
   color: var(--text-3);
   font-size: var(--fs-caption);

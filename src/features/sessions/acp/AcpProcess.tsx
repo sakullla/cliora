@@ -4,10 +4,6 @@ import { Icon } from '../../../components/Icon';
 import type { AcpSubagentHistory, AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
-import {
-  CHANGED_FILES_PAGE,
-  CHANGED_FILES_PREVIEW,
-} from './AcpChangedFilesStrip';
 import { AcpDuration } from './AcpDuration';
 import type { ElicitationAction } from './AcpElicitationForm';
 import { AcpMessage } from './AcpMessage';
@@ -17,7 +13,7 @@ import { AcpDetailContext } from './acpDetailContext';
 import { TimelineFollowContext, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { computeFoldAnchorScrollTop, previewText, toolKindView, visibleControls } from './acpView';
-import { extractChangedFiles, summarizeChangedFiles, type ChangedFileEntry } from './changedFilesModel';
+import { CHANGED_FILES_PAGE, CHANGED_FILES_PREVIEW, extractChangedFiles, summarizeChangedFiles, type ChangedFileEntry } from './changedFilesModel';
 import { buildSubagentList } from './subagentGroupModel';
 import { collectSubagentSubtreeItems, processItemKind, processRichEntries, type ProcessRichEntry, type SubagentSegment, type TimelineSegment } from './timelineModel';
 import styles from './acp.module.css';

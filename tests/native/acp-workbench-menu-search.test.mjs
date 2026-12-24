@@ -563,7 +563,7 @@ test('SessionWorkbench & App wire flattened WorkbenchMenu, fork/summary prefill,
   assert.match(workbenchSrc, /forkSession:\s*async\s*\(id,\s*sourceNativeId,\s*messageId,\s*options\)/);
   assert.match(workbenchSrc, /prefillDraftOnly:\s*!!options\?\.prefillDraft/);
   assert.match(workbenchSrc, /if \(!newDialogOpen \|\| !launcherOpen\) dialogPrefillDraftOnly\.current = false;/);
-  assert.match(appSrc, /onOpenRecords=\{\(\)\s*=>\s*\{\s*void go\('records'\);\s*\}\}/);
+  assert.match(appSrc, /onOpenRecords=\{openRecordsPage\}/);
 
   // Cross-session ACP search is wired into the Find overlay (R2); obsolete peek overlay stays removed.
   assert.match(workbenchSrc, /searchOpenAcpSessions\(/);

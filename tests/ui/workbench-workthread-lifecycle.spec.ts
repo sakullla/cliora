@@ -890,6 +890,8 @@ test('Regression: Idle WorktreeCloseDialog Open-in-IDE targets worktree director
   await expect(page.locator('[data-session-id="s1"]')).toBeVisible();
 
   // 1. Open Manage Worktrees via Cmd+K (Ctrl+Shift+K while terminal is focused, R13), switch scope to All projects, and click Clean on idle worktree app-idle -> cleanup returns needsConfirmation and opens dirty WorktreeCloseDialog!
+  // The shortcut belongs to the terminal, which takes the focus in a frame after its session is shown.
+  await expect(page.locator('.xterm-helper-textarea').first()).toBeFocused();
   await page.keyboard.press('Control+Shift+k');
   const wtPalette = page.locator('[data-command-palette]');
   await expect(wtPalette).toBeVisible();
@@ -1295,7 +1297,7 @@ test('R13: Background ACP turn completion re-arms dismissed inbox item, stays ex
     }, { state, seq, endReason });
 
   // While acp-bg is running (working), inbox has 0 items.
-  await expect(page.locator('[data-session-id="acp-bg"] [data-task="working"]')).toBeVisible();
+  await expect(page.locator('[data-drag-id="acp-bg"][data-task="working"]')).toBeVisible();
   await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
 
   // Turn 1 finishes (running -> ready) -> enters "done" section.
@@ -1314,7 +1316,7 @@ test('R13: Background ACP turn completion re-arms dismissed inbox item, stays ex
   // Turn 2 starts (ready -> running) -> still not in inbox while running;
   // then finishes (running -> ready) -> re-armed and appears in "done" again!
   await emitAcpStatus('running', 3);
-  await expect(page.locator('[data-session-id="acp-bg"] [data-task="working"]')).toBeVisible();
+  await expect(page.locator('[data-drag-id="acp-bg"][data-task="working"]')).toBeVisible();
   await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
   await emitAcpStatus('ready', 4);
   await expect(trigger).toBeVisible();

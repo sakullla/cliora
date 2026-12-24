@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ChildSession, HistoryDetail, HistoryMessage } from '../../types/history';
 import { Icon } from '../../components/Icon';
@@ -74,7 +74,7 @@ const Message = memo(function Message({ item, toolId, toolName, raw, query, curr
   </article>;
 });
 
-export const SessionReader = memo(function SessionReader({ detail, toolName, children = noChildren, onOpenChild, context, onContextChange, notice }: {
+export const SessionReader = memo(function SessionReader({ detail, toolName, children = noChildren, onOpenChild, context, onContextChange, notice, jumpRef, outline, facts }: {
   detail: HistoryDetail;
   toolName: string;
   children?: readonly ChildSession[];
@@ -84,6 +84,12 @@ export const SessionReader = memo(function SessionReader({ detail, toolName, chi
   onContextChange?: (settings: ReadingSettings) => void;
   /** Feedback about the shown conversation, kept in the sticky toolbar. */
   notice?: ReactNode;
+  /** Receives the jump to one message, for an outline outside the reader. */
+  jumpRef?: RefObject<((id: string) => void) | null>;
+  /** The question outline as a menu, where it has no column of its own. */
+  outline?: ReactNode;
+  /** The record's details as a menu, likewise. The toolbar stays in view, so looking them up keeps the place. */
+  facts?: ReactNode;
 }) {
   const { t } = useTranslation();
   const [query, setQuery] = useState(context?.query ?? '');
@@ -95,6 +101,9 @@ export const SessionReader = memo(function SessionReader({ detail, toolName, chi
   // Only a find the reader opens takes focus; a restored find stays where it was.
   const focusFind = useRef(false);
   const optionsRef = useDisclosure();
+  const outlineRef = useDisclosure();
+  const factsRef = useDisclosure();
+  const [outlineOpen, setOutlineOpen] = useState(false);
   const [onlyQuestions, setOnlyQuestions] = useState(context?.onlyQuestions ?? false);
   const [raw, setRaw] = useState(context?.raw ?? false);
   const [current, setCurrent] = useState(context?.current ?? 0);
@@ -223,13 +232,23 @@ export const SessionReader = memo(function SessionReader({ detail, toolName, chi
       }
       targetIndex = found >= 0 ? found : elements.length - 1;
     }
-    const target = elements[targetIndex];
+    revealQuestion(elements[targetIndex], targetIndex);
+  }
+  function revealQuestion(target: { id: string; node: HTMLElement }, targetIndex: number) {
     const messageIndex = detail.messages.findIndex((item) => item.id === target.id);
     const nextReply = messageIndex >= 0 ? detail.messages[messageIndex + 1] : undefined;
     if (nextReply?.role === 'assistant') setRendered((old) => old.has(nextReply.id) ? old : new Set([...old, nextReply.id]));
     target.node.scrollIntoView({ block: 'start', behavior: 'instant' });
-    steppedPrompt.current = { index: targetIndex, scrollTop: scroller?.scrollTop ?? 0 };
+    steppedPrompt.current = { index: targetIndex, scrollTop: root.current?.parentElement?.scrollTop ?? 0 };
   }
+  useEffect(() => {
+    if (!jumpRef) return;
+    jumpRef.current = (id) => {
+      const node = root.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`);
+      if (node) revealQuestion({ id, node }, userPromptIds.indexOf(id));
+    };
+    return () => { jumpRef.current = null; };
+  });
   useEffect(() => {
     // The restored match and scroll place belong to the page; only a changed find or filter
     // starts again from the first match.
@@ -241,11 +260,16 @@ export const SessionReader = memo(function SessionReader({ detail, toolName, chi
   }, [search, onlyQuestions]);
   return <div className={styles.reader} data-reader-root="" aria-label={t('records.reader.label')} ref={root} style={toolbarHeight > 0 ? { '--reader-toolbar-h': `${toolbarHeight + 16}px` } as CSSProperties : undefined}>
     <div ref={toolbarRef} className={styles.readerToolbar}>
-      <div className={styles.readerTitle}><strong>{onlyQuestions ? t('records.reader.onlyQuestions') : t('records.reader.allMessages')}</strong><span>{t('records.reader.messageCount', { count: visible.length.toLocaleString() })}{raw ? t('records.reader.rawSuffix') : ''}</span>
+      <div className={styles.readerTitle}>{onlyQuestions && <strong>{t('records.reader.onlyQuestions')}</strong>}<span>{t('records.reader.messageCount', { count: visible.length.toLocaleString() })}{raw ? t('records.reader.rawSuffix') : ''}</span>
         {detail.session.messageCount > detail.messages.length && <span title={t('records.reader.indexedTitle')}>{t('records.reader.indexed', { count: detail.session.messageCount.toLocaleString() })}</span>}
       </div>
       <div className={styles.readerOptions}>
         <button type="button" ref={findButton} data-reader-find="" aria-label={t('records.reader.findAria')} aria-expanded={findOpen} onClick={() => { const next = !findOpen; focusFind.current = next; setFindOpen(next); }}><Icon name="search" size={14} />{t('records.reader.find')}</button>
+        {facts && <details className={styles.readingOptions} data-wide="" ref={factsRef}><summary aria-label={t('records.facts.title')}>{t('records.facts.short')}</summary><div data-padded="" role="region" aria-label={t('records.facts.title')}>{facts}</div></details>}
+        {outline && <details className={styles.readingOptions} data-wide="" ref={outlineRef} onToggle={(event) => setOutlineOpen(event.currentTarget.open)}><summary>{t('records.outline.title')}</summary><div onClick={(event) => {
+          if (!(event.target as Element).closest('[data-outline-id]') || !outlineRef.current) return;
+          outlineRef.current.open = false;
+        }}>{outlineOpen && outline}</div></details>}
         <details className={styles.readingOptions} data-active={(onlyQuestions || raw) || undefined} ref={optionsRef}><summary>{t('records.reader.options')}</summary><div>
         <label><input type="checkbox" checked={onlyQuestions} onChange={(event) => setOnlyQuestions(event.target.checked)} />{t('records.reader.onlyQuestions')}</label>
         <label><input type="checkbox" checked={raw} onChange={(event) => setRaw(event.target.checked)} />{t('records.reader.showRaw')}</label>

@@ -677,7 +677,7 @@ export default {
   },
   interface: {
     title: 'Interface',
-    description: 'Theme and language apply right away.',
+    description: 'Theme, density, and language apply right away.',
   },
   appearance: {
     title: 'Appearance',
@@ -692,6 +692,15 @@ export default {
     lightHint: 'Clean neutral light',
     dark: 'Dark',
     darkHint: 'Soft graphite, low glare at night',
+  },
+  density: {
+    label: 'Interface density',
+    hint: 'Size of controls, rows, and text. Automatic follows the display’s pixel density. Terminal font size and line spacing are not affected.',
+    autoNow: 'Now {{density}}.',
+    auto: 'Automatic',
+    compact: 'Compact',
+    standard: 'Standard',
+    relaxed: 'Relaxed',
   },
   language: {
     title: 'Language',

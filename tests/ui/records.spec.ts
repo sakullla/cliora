@@ -1,5 +1,6 @@
 import { qoderHistoryFixtures } from '../../scripts/capture-workflow-fixtures.mjs';
-import { expect, test } from './sharedPage';
+import { expect, freshPage, test } from './sharedPage';
+import { cliItem } from './cli-switcher';
 
 type Totals = { requests: number; usageRecords: number; unknownRequestRecords: number; sessions: number; input: number; cacheRead: number; cacheWrite: number; output: number; total: number; cost: number | null; unpricedTokens: number };
 const totals = (input: number, cacheRead: number, cacheWrite: number, output: number, extra: Partial<Totals> = {}): Totals => ({
@@ -68,7 +69,7 @@ test('records show the index before scanning and reuse a fresh usage report unti
   });
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
-  await expect(page.getByRole('heading', { name: '正在加载会话…' })).toBeVisible();
+  await expect(page.getByLabel('会话列表').getByRole('status').filter({ hasText: '正在加载会话…' })).toBeVisible();
   expect(await probe()).toEqual({ scans: 0, reports: 0 });
   await page.evaluate(() => (window as unknown as { __loadProbe: { releaseList: () => void } }).__loadProbe.releaseList());
   await expect.poll(async () => (await probe()).scans).toBe(1);
@@ -216,6 +217,7 @@ test('records keep search, show native resume command and only launch on request
           ];
           return { session, messages, usage: [], resumeReason: session?.nativeId ? null : '原始记录没有可验证的恢复 ID' };
         }
+        if (command === 'get_launch_settings') return { selected: 'auto', terminals: [], cliMode: 'normal', projectMode: 'normal' };
         if (command === 'set_history_favorite') { const item = records.find((value) => value.id === args.id); if (item) item.favorite = args.favorite; return null; }
         if (command === 'set_history_project') { const item = records.find((value) => value.id === args.id); if (item) item.projectId = args.projectId; return null; }
         if (command === 'get_usage_report') { (window as typeof window & { __reportFilters?: unknown[] }).__reportFilters?.push(args.filter); return report; }
@@ -250,27 +252,27 @@ test('records keep search, show native resume command and only launch on request
   expect(listLayout.titleLines).toBeGreaterThan(1);
   expect(listLayout.titleLines).toBeLessThanOrEqual(2.05);
   // The common filter stays directly reachable; the advanced controls open on request.
-  await expect(page.locator('details').filter({ has: page.locator('summary', { hasText: /^筛选/ }) })).toHaveCount(0);
+  await expect(page.getByText('全部会话 18', { exact: true })).toBeVisible();
   const filterBar = page.getByRole('group', { name: '会话筛选' });
   await expect(filterBar.getByRole('button', { name: '只看收藏', exact: true })).toHaveAttribute('aria-pressed', 'false');
   const filterRow = await filterBar.evaluate((bar) => {
-    const controls = [...bar.querySelectorAll<HTMLElement>('[aria-pressed], button[data-select-trigger]')]
+    const controls = [...bar.querySelectorAll<HTMLElement>('input, button[data-select-trigger], [aria-pressed], [aria-expanded]:not([data-select-trigger])')]
       .filter((control) => { const box = control.getBoundingClientRect(); return box.width > 0 && box.height > 0; });
     const barBox = bar.getBoundingClientRect();
     const boxes = controls.map((control) => control.getBoundingClientRect());
     return {
       names: controls.map((control) => control.getAttribute('aria-label') ?? control.textContent?.replace(/[☆★]/g, '').trim()),
-      oneRow: boxes.every((box) => Math.abs(box.top - boxes[0].top) < 2),
+      oneRow: boxes.every((box) => Math.abs((box.top + box.bottom) - (boxes[0].top + boxes[0].bottom)) < 4),
       leftToRight: boxes.every((box, index) => index === 0 || box.left > boxes[index - 1].left),
       inside: boxes.every((box) => box.left >= barBox.left - 1 && box.right <= barBox.right + 1),
     };
   });
-  expect(filterRow).toEqual({ names: ['只看收藏'], oneRow: true, leftToRight: true, inside: true });
-  const advanced = filterBar.locator('details').filter({ has: filterBar.page().getByText('更多筛选', { exact: true }) });
-  await advanced.locator('summary').click();
-  await expect(advanced.getByRole('button', { name: '时间范围', exact: true })).toBeVisible();
-  await expect(advanced.getByRole('button', { name: '筛选项目', exact: true })).toBeVisible();
-  await expect(advanced.getByRole('button', { name: '筛选模型', exact: true })).toBeVisible();
+  expect(filterRow).toEqual({ names: ['搜索会话', '筛选工具', '只看收藏', '更多筛选'], oneRow: true, leftToRight: true, inside: true });
+  await expect(filterBar.getByRole('button', { name: '时间范围', exact: true })).toBeHidden();
+  await filterBar.getByRole('button', { name: '更多筛选', exact: true }).click();
+  await expect(filterBar.getByRole('button', { name: '时间范围', exact: true })).toBeVisible();
+  await expect(filterBar.getByRole('button', { name: '筛选项目', exact: true })).toBeVisible();
+  await expect(filterBar.getByRole('button', { name: '筛选模型', exact: true })).toBeVisible();
   await expect(page.getByLabel('原生恢复命令')).toContainText("'resume' '1111-2222'");
   await expect(page.getByLabel('原生恢复命令')).toBeHidden();
   await page.getByText('会话选项', { exact: true }).click();
@@ -413,13 +415,14 @@ test('the empty session list shares the empty state heading spec and localizes u
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
   const heading = page.getByRole('heading', { name: '从第一段会话开始' });
   await expect(heading).toBeVisible();
-  // The local list empty title follows the shared EmptyState spec: 17px heading, weight 600.
+  // The local list empty title follows the shared EmptyState spec: the density's heading size, weight 600.
   const headingSpec = await heading.evaluate((node) => {
     const style = getComputedStyle(node);
     const root = getComputedStyle(document.documentElement);
-    return { fontSize: style.fontSize, fontWeight: style.fontWeight, fsHeading: root.getPropertyValue('--fs-heading').trim(), fwSemibold: root.getPropertyValue('--fw-semibold').trim() };
+    return { fontSize: style.fontSize, fontWeight: style.fontWeight, fsHeading: root.getPropertyValue('--fs-heading').trim(), fsBody: root.getPropertyValue('--fs-body').trim(), fwSemibold: root.getPropertyValue('--fw-semibold').trim() };
   });
-  expect(headingSpec).toEqual({ fontSize: '17px', fontWeight: '600', fsHeading: '17px', fwSemibold: '600' });
+  expect(headingSpec).toMatchObject({ fontSize: headingSpec.fsHeading, fontWeight: '600', fwSemibold: '600' });
+  expect(parseFloat(headingSpec.fontSize)).toBeGreaterThan(parseFloat(headingSpec.fsBody));
   // The note under the empty title interpolates through i18n; zh separates tool and reason with a full-width colon.
   const list = page.getByLabel('会话列表');
   await expect(list.getByText('Qoder CN：native session history not provided')).toBeVisible();
@@ -1422,8 +1425,9 @@ test('a failed session refresh keeps the list readable, marks the scope and retr
   await page.getByRole('button', { name: '重新读取列表' }).click();
   await expect(page.getByText('刷新失败，下面仍是上次读取的会话。')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Beta session/ })).toHaveCount(0);
-  // Reading keeps the filtered scope visible with a one-click way out of it.
-  await expect(page.getByText('筛选后 1 个会话，共 2 个')).toBeVisible();
+  // Reading keeps the filtered scope visible, stated once, with one way out of it.
+  await expect(page.getByText('命中 1 / 共 2')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: '清除全部筛选' })).toHaveCount(1);
   await page.getByRole('button', { name: '清除全部筛选' }).click();
   await expect(page.getByRole('textbox', { name: '搜索会话' })).toHaveValue('');
   await expect(page.getByRole('button', { name: /Beta session/ })).toBeVisible();
@@ -1692,7 +1696,7 @@ test('records detail header stays compact and usage KPI cards with primary chart
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
   await expect(page.getByRole('heading', { name: 'Compact reading layout check' })).toBeVisible();
-  await expect(page.locator('[class*="modelBadge"]')).toHaveAttribute('title', 'gpt-6-astra');
+  await expect(page.locator('[class*="detailMeta"]').getByTitle('gpt-6-astra', { exact: true })).toBeVisible();
 
   const detailMetrics = await page.evaluate(() => {
     const detailBar = document.querySelector<HTMLElement>('[class*="detailBar"]');
@@ -1706,8 +1710,8 @@ test('records detail header stays compact and usage KPI cards with primary chart
     };
   });
   expect(detailMetrics.detailBarHeight).toBeGreaterThan(0);
-  expect(detailMetrics.detailBarHeight).toBeLessThanOrEqual(140);
-  expect(detailMetrics.transcriptTop).toBeLessThanOrEqual(340);
+  expect(detailMetrics.detailBarHeight).toBeLessThanOrEqual(90);
+  expect(detailMetrics.transcriptTop).toBeLessThanOrEqual(200);
   expect(detailMetrics.nestedToastStacks).toBe(0);
   expect(detailMetrics.overflowX).toBe(false);
 
@@ -1743,4 +1747,392 @@ test('records detail header stays compact and usage KPI cards with primary chart
 
   await page.setViewportSize({ width: 720, height: 850 });
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+type ResumeFixture = { resumeReason?: string | null; resumeBlock?: string | null; session?: Record<string, unknown>; planError?: unknown; detail?: Record<string, unknown>; question?: string; projects?: unknown[]; report?: unknown };
+/** Three sessions of a fictional project; the newest one carries the given resume state. */
+async function installResume(page: import('@playwright/test').Page, fixture: ResumeFixture) {
+  await page.addInitScript((value) => {
+    const base = { toolId: 'codex', cwd: '/work/orchard/core', model: 'gpt-6-astra', projectId: null, startedAt: 1790668800000, favorite: false, partial: false, stale: false, usageCount: 0 };
+    const sessions = ['Prune the orchard map', 'Label the seed trays', 'Water schedule'].map((title, index) => ({
+      ...base, id: `orchard-${index}`, nativeId: `0190aaaa-0000-7000-8000-00000000000${index}`, title, updatedAt: 1790668900000 - index * 1000, messageCount: 24, ...(index ? {} : value.session),
+    }));
+    const filler = 'The rows are walked from north to south. '.repeat(16);
+    const messages = Array.from({ length: 24 }, (_, index) => ({ id: `m${index}`, role: index % 2 ? 'assistant' : 'user', timestamp: 1790668800000 + index * 1000, text: index % 2 ? filler : value.question ?? `Question ${index / 2 + 1}` }));
+    const probe = { planError: value.planError as unknown, calls: [] as string[], opened: [] as unknown[], hold: null as Promise<void> | null };
+    Object.assign(window, { isTauri: true, __resume: probe, __TAURI_INTERNALS__: { transformCallback: () => 1, invoke: async (command: string, args: Record<string, any> = {}) => {
+      probe.calls.push(command);
+      if (command === 'get_registered_tool_workspace') probe.opened.push(args.toolId);
+      if (command === 'list_projects' && value.projects) return value.projects;
+      if (command === 'get_usage_report' && value.report) return value.report;
+      if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['claude_code', 'codex'], theme: 'light' }, tools: [{ id: 'claude_code', name: 'Claude Code' }, { id: 'codex', name: 'Codex' }] };
+      if (command === 'list_cli_adapters') return { registered: ['claude_code', 'codex'].map((id) => ({ id, name: id === 'codex' ? 'Codex' : 'Claude Code', launchForm: 'terminal', interfaceFormats: [], yoloAvailable: false, history: { state: 'available', reason: '' }, association: { state: 'available', reason: '' } })), managedIds: ['claude_code', 'codex'], preservedUnknown: [] };
+      if (command === 'list_history_sessions') return sessions.filter((item) => !args.filter.search || item.title.toLowerCase().includes(args.filter.search.toLowerCase()));
+      if (command === 'list_history_scans' || command === 'refresh_history') return [{ toolId: 'codex', scannedAt: Date.now(), sourceCount: 1, failedCount: 0, incomplete: false, detail: '' }];
+      if (command === 'get_history_session') {
+        const session = sessions.find((item) => item.id === args.id)!;
+        const own = session.id === 'orchard-0';
+        return { session, messages, usage: [], resumeReason: own ? value.resumeReason ?? null : null, resumeBlock: own ? value.resumeBlock ?? null : null, effectiveCwd: session.cwd, ...(own ? value.detail : {}) };
+      }
+      if (command === 'copy_history_resume_command') { await probe.hold; if (probe.planError) throw probe.planError; return `codex resume ${args.id}`; }
+      if (command === 'get_launch_settings') return { selected: 'workbench', terminals: [], cliMode: 'normal', projectMode: 'normal' };
+      if (command === 'get_history_scan_progress') return { running: false, toolId: '', completedSources: 0, totalSources: 0 };
+      if (command === 'get_tray_status') return { available: false, error: null };
+      if (command.startsWith('plugin:event|')) return 1;
+      return command.startsWith('list_') || command.startsWith('usage_') ? [] : null;
+    } } });
+  }, fixture);
+}
+const openRecords = (page: import('@playwright/test').Page) => page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
+
+test('one toolbar holds the page controls, states each filter once and leaves the first screen to the content', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  // The wording differs from the backend on purpose: only the stage may decide.
+  await installResume(page, { planError: { message: 'orchard launcher is absent', action: 'generic advice', launch_stage: 'tool' } });
+  await page.goto('/');
+  await openRecords(page);
+  await page.getByRole('textbox', { name: '搜索会话' }).fill('e');
+  await expect(page.getByText('命中 3 / 共 3')).toBeVisible();
+  await expect(page.getByText(/命中 \d+|筛选后/)).toHaveCount(1);
+  await expect(page.getByRole('button', { name: '清除全部筛选' })).toHaveCount(1);
+  await expect(page.getByLabel('已启用的筛选')).toHaveCount(0);
+  await expect(page.locator('[data-resume-issue]')).toBeVisible();
+  const layout = await page.evaluate(() => {
+    const middle = (node: Element | null) => { const box = node!.getBoundingClientRect(); return (box.top + box.bottom) / 2; };
+    const controls = ['main h1', '[role="tablist"]', 'input[data-page-search]', '[aria-label="筛选工具"]', '[aria-label="刷新本机记录"]'].map((selector) => middle(document.querySelector(selector)));
+    return {
+      spread: Math.max(...controls) - Math.min(...controls),
+      firstMessage: document.querySelector('[data-reader-root] [data-message-id]')!.getBoundingClientRect().top,
+      firstRow: document.querySelector('[data-session-id]')!.getBoundingClientRect().top,
+      overflow: document.documentElement.scrollWidth > innerWidth,
+    };
+  });
+  expect(layout.spread).toBeLessThanOrEqual(3);
+  // Before the redesign the conversation started at 492 and the list at 392 in this window.
+  expect(layout.firstMessage).toBeLessThan(300);
+  expect(layout.firstRow).toBeLessThan(200);
+  expect(layout.overflow).toBe(false);
+});
+
+test('a refused tool stage leads to the page of that tool, whatever the message says', async ({ page }) => {
+  await installResume(page, { planError: { message: 'orchard launcher is absent', action: 'generic advice', launch_stage: 'tool' } });
+  await page.goto('/');
+  await openRecords(page);
+  const issue = page.locator('[data-resume-issue="tool"]');
+  await expect(issue).toContainText('orchard launcher is absent');
+  await expect(issue).not.toContainText('generic advice');
+  await expect(page.getByRole('button', { name: '在工作台继续' })).toHaveCount(0);
+  await issue.getByRole('button', { name: '前往工具页' }).click();
+  await expect(page.getByRole('heading', { name: '工具', level: 1 })).toBeVisible();
+  // The record's own tool is opened; the first one of the list is another tool.
+  expect(await page.evaluate(async () => (await (window as any).__TAURI_INTERNALS__.invoke('list_cli_adapters')).managedIds[0])).toBe('claude_code');
+  await expect.poll(() => page.evaluate(() => (window as any).__resume.opened)).not.toEqual([]);
+  // The tool list checks the others for updates afterwards, so the first read and the page itself decide.
+  expect(await page.evaluate(() => (window as any).__resume.opened[0])).toBe('codex');
+  await expect(page.locator('[data-workspace-chrome]').getByRole('heading', { level: 2, name: 'Codex' })).toBeVisible();
+  await expect(cliItem(page, 'Codex')).toHaveAttribute('aria-current', 'true');
+  // Coming back after the repair plans the resume again.
+  await page.evaluate(() => { (window as any).__resume.planError = null; });
+  await openRecords(page);
+  await expect(page.getByRole('button', { name: '在工作台继续' })).toBeEnabled();
+  await expect(issue).toHaveCount(0);
+});
+
+for (const [kind, exit, fixture] of [
+  ['identity', '新建会话', { resumeReason: 'no id', resumeBlock: 'missing_id', session: { nativeId: null } }],
+  ['source', '刷新记录', { resumeReason: 'unreadable', resumeBlock: 'source_unreadable', session: { stale: true } }],
+  ['remote', '重新检查', { planError: { message: 'host did not answer', remote: { code: 'ssh', message: 'host did not answer' } } }],
+  // Wording that names the tools page does not lead there without the stage.
+  ['other', '重新检查', { planError: { message: 'CLI 未确认安装，请在工具页检查安装路径' } }],
+] as const) {
+  test(`a session that cannot continue offers the matching way out: ${kind}`, async ({ page }) => {
+    await installResume(page, fixture as ResumeFixture);
+    await page.goto('/');
+    await openRecords(page);
+    const issue = page.locator('[data-resume-issue]');
+    await expect(issue).toHaveAttribute('data-resume-issue', kind);
+    await expect(issue.getByRole('button')).toHaveCount(1);
+    const calls = (name: string) => page.evaluate((command) => (window as any).__resume.calls.filter((call: string) => call === command).length, name);
+    const scans = await calls('refresh_history');
+    await page.evaluate(() => { (window as any).__resume.planError = null; });
+    await issue.getByRole('button', { name: exit }).click();
+    if (kind === 'identity') await expect(page.getByRole('heading', { name: '工作台', level: 1 })).toBeVisible();
+    else if (kind === 'source') await expect.poll(() => calls('refresh_history')).toBeGreaterThan(scans);
+    else await expect(page.getByRole('button', { name: '在工作台继续' })).toBeEnabled();
+  });
+}
+
+const LONG_ZH = '果园灌溉计划需要按照地块重新核对每一条支线的水量并把异常记录整理成清单交给值班同事逐项确认处理结果后再归档保存以便下次查询使用'.slice(0, 60);
+const LONG_EN = 'OrchardIrrigationPlanWithoutAnySpaces'.repeat(8).slice(0, 300);
+const LONG_ID = '0190aaaa-0000-7000-8000-'.repeat(6);
+const LONG_PROJECT = [{ id: 'orchard', name: LONG_EN, path: `/work/${LONG_EN}`, available: true, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {} }];
+/** What sticks out sideways: page, list, reader column, header rows, or a header control outside its column or the window. */
+const sidewaysOverflow = (page: import('@playwright/test').Page) => page.evaluate(() => {
+  const found: string[] = [];
+  const wide = (name: string, node: Element | null | undefined) => { if (node && node.scrollWidth > node.clientWidth + 1) found.push(`${name} +${node.scrollWidth - node.clientWidth}`); };
+  wide('page', document.documentElement);
+  wide('list', document.querySelector('[aria-label="会话列表"]'));
+  wide('library', document.querySelector('[aria-label="会话列表"]')?.parentElement);
+  const column = document.querySelector('[data-reader-root]')?.parentElement;
+  if (!column) return ['no reader'];
+  wide('detail', column);
+  wide('reader area', column.parentElement);
+  for (const side of document.querySelectorAll('[data-sides] > aside, [data-sides] > aside *')) if (getComputedStyle(side).overflowX !== 'visible') wide(`side ${side.tagName}`, side);
+  const bar = column.querySelector('h2')!.parentElement!.parentElement!;
+  const edge = column.getBoundingClientRect();
+  for (const control of bar.querySelectorAll('button, summary, [data-resume-issue], [data-missing-dir-recovery]')) {
+    const box = control.getBoundingClientRect();
+    if (!box.width) continue;
+    if (box.left < edge.left - 1 || box.right > Math.min(edge.left + column.clientWidth, innerWidth) + 1) found.push(`${control.textContent!.slice(0, 20)} ${Math.round(box.left)}-${Math.round(box.right)} of ${Math.round(edge.left)}-${Math.round(edge.right)}`);
+  }
+  for (const pill of document.querySelectorAll('[data-row-resume]')) { const box = pill.getBoundingClientRect(); if (box.width && box.right > pill.closest('[aria-label="会话列表"]')!.getBoundingClientRect().right) found.push('row resume'); }
+  return found;
+});
+
+for (const [language, title] of [['Chinese', LONG_ZH], ['unspaced English', LONG_EN]] as const) {
+  for (const [state, fixture, control] of [
+    ['ready', {}, '在工作台继续'],
+    ['refused', { planError: { message: LONG_EN, launch_stage: 'tool' } }, '前往工具页'],
+    ['directory missing', { resumeReason: '原项目目录不存在，请先关联有效目录', resumeBlock: 'missing_directory', detail: { originalCwdMissing: true, effectiveCwd: null } }, '重建原目录并恢复'],
+  ] as const) {
+    test(`long ${language} data keeps every header control in view: ${state}`, async ({ page }) => {
+      await installResume(page, { ...fixture, question: LONG_EN, projects: LONG_PROJECT, session: { title, model: LONG_EN, cwd: `/work/${LONG_EN}`, nativeId: LONG_ID, projectId: 'orchard' } } as ResumeFixture);
+      await page.goto('/');
+      await openRecords(page);
+      const heading = page.locator('main h2').filter({ hasText: title });
+      const main = page.locator('main');
+      for (const width of [720, 800, 1160, 1920]) {
+        await page.setViewportSize({ width, height: 780 });
+        if (!await heading.isVisible()) await page.locator('[data-session-id="orchard-0"]').click();
+        for (const density of ['compact', 'standard', 'relaxed']) {
+          await page.evaluate((value) => { document.documentElement.dataset.density = value; }, density);
+          const where = `${width} ${density}`;
+          await expect(main.getByRole('button', { name: control, exact: true }), where).toBeInViewport({ ratio: 1 });
+          await expect(page.getByRole('button', { name: '收藏会话', exact: true }), where).toBeInViewport({ ratio: 1 });
+          await expect(page.locator('summary', { hasText: '会话选项' }), where).toBeInViewport({ ratio: 1 });
+          await expect.poll(() => sidewaysOverflow(page), where).toEqual([]);
+          // One line, cut with an ellipsis, with the whole title on hover.
+          const line = await heading.evaluate((node) => ({ height: node.getBoundingClientRect().height, line: Number.parseFloat(getComputedStyle(node).lineHeight), cut: node.scrollWidth > node.clientWidth, overflow: getComputedStyle(node).textOverflow, title: node.getAttribute('title') }));
+          expect(line.height, where).toBeLessThanOrEqual(line.line + 1);
+          expect(line, where).toMatchObject({ overflow: 'ellipsis', title });
+          if (title === LONG_EN) expect(line.cut, where).toBe(true);
+        }
+        // The menus hold the same long values.
+        for (const name of width < 1900 ? ['会话选项', '信息', '提问目录'] : ['会话选项']) {
+          await main.locator('summary', { hasText: name }).click();
+          const panel = main.getByRole('region', { name: name === '信息' ? '会话信息' : name, exact: true }).or(main.locator('details[open] > div')).first();
+          await expect(panel, `${name} ${width}`).toBeVisible();
+          expect(await panel.evaluate((node) => { const box = node.getBoundingClientRect(); return node.scrollWidth <= node.clientWidth + 1 && box.left >= 0 && box.right <= innerWidth; }), `${name} ${width}`).toBe(true);
+          await page.keyboard.press('Escape');
+          await expect(main.locator('details[open]')).toHaveCount(0);
+        }
+      }
+    });
+  }
+}
+
+test('long child session names wrap the path instead of widening the reader', async ({ page }) => {
+  const message = (id: string) => ({ id, role: 'assistant', text: 'Checked the rows', timestamp: 1790668801500 });
+  const nested = { key: 'nested', name: LONG_EN, readable: true, messages: [message('n1')], children: [] };
+  await installResume(page, { session: { title: LONG_EN }, detail: { children: [{ key: 'child', name: LONG_EN, readable: true, messages: [message('c1')], children: [nested] }] } });
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await page.goto('/');
+  await openRecords(page);
+  const trail = page.getByRole('navigation', { name: '子会话层级' });
+  for (let depth = 0; depth < 2; depth++) {
+    await page.locator('[data-reader-root]').getByRole('button', { name: `打开 ${LONG_EN}` }).click();
+    await expect(trail).toBeVisible();
+    for (const width of [1920, 1160, 800, 720]) {
+      await page.setViewportSize({ width, height: 780 });
+      if (!await trail.isVisible()) await page.locator('[data-session-id="orchard-0"]').click();
+      await expect(trail).toBeVisible();
+      await expect.poll(() => sidewaysOverflow(page), `${depth} ${width}`).toEqual([]);
+    }
+  }
+});
+
+test('long names stay inside the cards of the usage page', async ({ page }) => {
+  const report = todayReport();
+  const name = LONG_EN;
+  await installResume(page, { projects: LONG_PROJECT, report: { ...report, models: [name],
+    byModel: report.byModel.map((item) => ({ ...item, label: name, model: name })),
+    byProject: report.byProject.map((item) => ({ ...item, label: name })),
+    topSessions: [LONG_EN, LONG_ZH].map((title, index) => ({ ...report.topSessions[0], id: `long-${index}`, title, model: name })) } });
+  await page.goto('/');
+  await openRecords(page);
+  await page.getByRole('tab', { name: '用量' }).click();
+  const pane = page.getByRole('tabpanel');
+  await expect(pane.getByRole('button', { name: new RegExp(LONG_ZH) })).toBeAttached();
+  for (const view of ['模型', '项目']) {
+    await pane.getByRole('radio', { name: view }).or(pane.getByRole('button', { name: view, exact: true })).first().click();
+    for (const width of [720, 800, 1160, 1920]) {
+      await page.setViewportSize({ width, height: 780 });
+      for (const density of ['compact', 'standard', 'relaxed']) {
+        await page.evaluate((value) => { document.documentElement.dataset.density = value; }, density);
+        await expect.poll(() => pane.evaluate((root) => {
+          const found = [root, ...root.querySelectorAll('section, section > ol, section > ul, section li, details, header')].filter((node) => node.clientWidth && node.scrollWidth > node.clientWidth + 1).map((node) => `${node.tagName} ${node.getAttribute('aria-label') ?? node.getAttribute('aria-labelledby') ?? node.className} +${node.scrollWidth - node.clientWidth}`);
+          if (document.documentElement.scrollWidth > innerWidth) found.push('page');
+          return found;
+        }), `${view} ${width} ${density}`).toEqual([]);
+      }
+    }
+  }
+});
+
+test('a missing directory whose log is unreadable too states one cause and keeps its way out', async ({ page }) => {
+  await installResume(page, { resumeReason: '原项目目录不存在，请先关联有效目录', resumeBlock: 'missing_directory', session: { stale: true }, detail: { originalCwdMissing: true, effectiveCwd: null } });
+  await page.goto('/');
+  await openRecords(page);
+  const issue = page.locator('[data-resume-issue="directory"]');
+  await expect(issue).toContainText('原项目目录不存在，请先关联有效目录');
+  await expect(issue.getByRole('button', { name: '前往最近项目重新关联目录' })).toBeVisible();
+  await expect(issue.getByRole('button', { name: '刷新记录' })).toHaveCount(0);
+  // Another directory cannot be tried while the log is unreadable.
+  await expect(page.getByRole('button', { name: '选择目录恢复' })).toHaveCount(0);
+  await issue.getByRole('button', { name: '前往最近项目重新关联目录' }).click();
+  await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
+});
+
+test('a directory refused by the planner can be replaced or relinked', async ({ page }) => {
+  await installResume(page, { planError: { message: 'orchard folder cannot be entered', launch_stage: 'project_directory' } });
+  await page.goto('/');
+  await openRecords(page);
+  const issue = page.locator('[data-resume-issue="directory"]');
+  await expect(issue).toContainText('orchard folder cannot be entered');
+  await expect(issue.getByRole('button', { name: '选择目录恢复' })).toBeVisible();
+  await expect(issue.getByRole('button', { name: '前往最近项目重新关联目录' })).toBeVisible();
+  // The directory may also simply be back.
+  await page.evaluate(() => { (window as any).__resume.planError = null; });
+  await issue.getByRole('button', { name: '重新检查' }).click();
+  await expect(page.getByRole('button', { name: '在工作台继续' })).toBeEnabled();
+});
+
+for (const interaction of ['terminal', 'acp'] as const) {
+  test(`a directory deleted after the record was opened offers its way out when continuing is refused (${interaction})`, async ({ page }) => {
+    await installResume(page, {});
+    await page.addInitScript((interaction) => {
+      const app = window as any;
+      const invoke = app.__TAURI_INTERNALS__.invoke;
+      app.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+        if (command === 'get_launch_settings') return { ...await invoke(command, args), interaction };
+        if (command === 'list_cli_adapters' && interaction === 'acp') {
+          const catalog = await invoke(command, args);
+          return { ...catalog, registered: catalog.registered.map((item: any) => ({ ...item, acp: { state: 'supported', evidence: 'interactive', reason: '', entry: { executable: 'codex-acp', args: [], origin: 'adapter', environment: { inherit: true }, versionRangeReason: '', capabilities: { session: true, authorization: true, cancel: true, resume: true }, rejectsSystemProgram: false, yolo: { kind: 'client' } } } })) };
+        }
+        if ((command === 'resume_history_session' || command === 'launch_cli') && !args.directoryOverride) {
+          app.__resume.planError = { message: 'orchard folder is gone', launch_stage: 'project_directory' };
+          throw app.__resume.planError;
+        }
+        return invoke(command, args);
+      };
+    }, interaction);
+    await page.goto('/');
+    await openRecords(page);
+    await expect(page.locator('[data-resume-issue]')).toHaveCount(0);
+    await page.locator('[data-resume-interaction]').first().click();
+    const issue = page.locator('[data-resume-issue="directory"]');
+    await expect(issue).toContainText('orchard folder is gone');
+    await expect(issue.getByRole('button', { name: '选择目录恢复' })).toBeVisible();
+    await expect(issue.getByRole('button', { name: '前往最近项目重新关联目录' })).toBeVisible();
+  });
+}
+
+for (const [outcome, next, target] of [
+  ['success', null, '[data-resume-interaction]'],
+  ['the same failure', { message: 'host did not answer', remote: { code: 'ssh', message: 'host did not answer' } }, '[data-resume-exit="retry"]'],
+  ['another failure', { message: 'launcher is absent', launch_stage: 'tool' }, '[data-resume-exit="tool"]'],
+] as const) {
+  test(`checking again from the keyboard keeps the focus beside the outcome: ${outcome}`, async ({ page }) => {
+    await installResume(page, { planError: { message: 'host did not answer', remote: { code: 'ssh', message: 'host did not answer' } } });
+    await page.goto('/');
+    await openRecords(page);
+    const retry = page.getByRole('button', { name: '重新检查' });
+    await retry.focus();
+    await page.evaluate((value) => { const probe = (window as any).__resume; probe.planError = value; probe.hold = new Promise<void>((resolve) => { probe.release = resolve; }); }, next);
+    const plans = () => page.evaluate(() => (window as any).__resume.calls.filter((call: string) => call === 'copy_history_resume_command').length);
+    const before = await plans();
+    await page.keyboard.press('Enter');
+    await expect.poll(plans).toBe(before + 1);
+    // The notice stays while the check runs, and a second press does not start another one.
+    await expect(page.locator('[data-resume-issue]')).toHaveAttribute('aria-busy', 'true');
+    await expect(retry).toHaveAttribute('aria-disabled', 'true');
+    await expect(retry).toBeFocused();
+    await page.keyboard.press('Enter');
+    expect(await plans()).toBe(before + 1);
+    await page.evaluate(() => (window as any).__resume.release());
+    await expect(page.locator('[data-resume-issue][aria-busy]')).toHaveCount(0);
+    await expect(page.locator(target)).toBeFocused();
+  });
+}
+
+test('details and questions stand beside a wide reader and move into menus in a narrow one', async ({ page }) => {
+  await installResume(page, {});
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto('/');
+  await openRecords(page);
+  const reader = page.getByLabel('会话正文');
+  await expect(reader).toContainText('Question 1');
+  const details = page.getByRole('complementary', { name: '会话信息' });
+  const outline = page.getByRole('navigation', { name: '提问目录' });
+  await expect(details).toContainText('/work/orchard/core');
+  await expect(details.locator('[data-native-id-copy]')).toBeVisible();
+  await expect(outline.getByRole('button')).toHaveCount(12);
+  await expect(outline.getByRole('button').first()).toHaveAttribute('aria-current', 'location');
+  // The text keeps a readable width instead of taking the added space.
+  expect((await reader.locator('[data-message-id="m1"]').boundingBox())!.width).toBeLessThanOrEqual(820);
+  await outline.getByRole('button', { name: 'Question 7' }).click();
+  await expect(reader.locator('[data-message-id="m12"]')).toBeInViewport();
+  await expect(outline.getByRole('button', { name: 'Question 7' })).toHaveAttribute('aria-current', 'location');
+  // Reading on moves the mark along; the last question cannot reach the top edge and is still marked when picked.
+  await page.evaluate(() => { const box = document.querySelector('[data-reader-root]')!.parentElement!; box.scrollTop = 0; });
+  await expect(outline.getByRole('button', { name: 'Question 1', exact: true })).toHaveAttribute('aria-current', 'location');
+  await outline.getByRole('button', { name: 'Question 12' }).click();
+  await expect(outline.getByRole('button', { name: 'Question 12' })).toHaveAttribute('aria-current', 'location');
+
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await expect(outline).toHaveCount(0);
+  await expect(details).toHaveCount(0);
+  const menu = reader.locator('details').filter({ has: page.locator('summary', { hasText: '提问目录' }) });
+  await menu.locator('summary').click();
+  await menu.getByRole('button', { name: 'Question 5' }).click();
+  await expect(menu).not.toHaveAttribute('open');
+  await expect(reader.locator('[data-message-id="m8"]')).toBeInViewport();
+  const place = await messageTop(page, 'm8');
+  // Looking at the details and leaving the page both return to the same place.
+  await reader.getByText('信息', { exact: true }).click();
+  await expect(reader.getByRole('region', { name: '会话信息' })).toContainText('/work/orchard/core');
+  await page.keyboard.press('Escape');
+  expect(await messageTop(page, 'm8')).toBe(place);
+  await page.setViewportSize({ width: 720, height: 780 });
+  if (await page.getByLabel('会话列表').isVisible()) await page.locator('[data-session-id="orchard-0"]').click();
+  for (const name of ['信息', '提问目录']) {
+    await reader.locator('summary', { hasText: name }).click();
+    const box = (await reader.locator('details[open] > div').boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(16);
+    expect(box.x + box.width).toBeLessThanOrEqual(704);
+    await page.keyboard.press('Escape');
+  }
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await expect(reader.locator('[data-message-id="m8"]')).toBeAttached();
+  await reader.getByRole('button', { name: '开头', exact: true }).click();
+  await reader.locator('summary', { hasText: '提问目录' }).click();
+  await reader.getByRole('button', { name: 'Question 5' }).click();
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true }).click();
+  await openRecords(page);
+  await expect.poll(async () => Math.abs((await messageTop(page, 'm8'))! - place!)).toBeLessThanOrEqual(4);
+});
+
+test('the first visit leaves the focus on the page title even while the page is still loading', freshPage('page.route'), async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(/\/assets\/RecordsPage-[^/]*\.js$/, async (route) => { await held; await route.continue(); });
+  await installResume(page, {});
+  await page.goto('/');
+  await openRecords(page);
+  const title = page.getByRole('heading', { name: '记录', level: 1 });
+  await expect(title).toBeFocused();
+  await expect(page.getByRole('textbox', { name: '搜索会话' })).toHaveCount(0);
+  release();
+  await expect(page.getByRole('textbox', { name: '搜索会话' })).toBeVisible();
+  await expect(title).toBeFocused();
 });

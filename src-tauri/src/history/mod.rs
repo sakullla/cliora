@@ -949,6 +949,56 @@ pub struct HistorySession {
     pub usage_count: usize,
 }
 
+/// What a recorded session lacks to be continued. The UI picks the way out from this
+/// instead of reading the message.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeBlock {
+    MissingId,
+    MissingDirectory,
+    SourceUnreadable,
+}
+
+/// A refused resume plan. `stage` is set when the launch planner refused it.
+#[derive(Debug)]
+pub struct ResumePlanError {
+    pub stage: Option<crate::launch::LaunchStage>,
+    pub message: String,
+}
+
+impl From<String> for ResumePlanError {
+    fn from(message: String) -> Self {
+        Self { stage: None, message }
+    }
+}
+
+impl From<&str> for ResumePlanError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+/// A missing directory has the same way out as one the launch planner cannot open; the other blocks
+/// are not a launch stage.
+impl From<ResumeBlock> for ResumePlanError {
+    fn from(block: ResumeBlock) -> Self {
+        let stage = (block == ResumeBlock::MissingDirectory).then_some(crate::launch::LaunchStage::ProjectDirectory);
+        Self { stage, message: block.reason() }
+    }
+}
+
+impl From<crate::launch::LaunchPlanError> for ResumePlanError {
+    fn from(error: crate::launch::LaunchPlanError) -> Self {
+        Self { stage: Some(error.stage), message: error.message }
+    }
+}
+
+impl std::fmt::Display for ResumePlanError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryDetail {
@@ -958,6 +1008,7 @@ pub struct HistoryDetail {
     /// Direct child sessions. Export omits this so child bodies stay out of the file.
     pub children: Vec<ChildSession>,
     pub resume_reason: Option<String>,
+    pub resume_block: Option<ResumeBlock>,
     pub original_cwd_missing: bool,
     pub effective_cwd: Option<String>,
     pub totals: report::UsageTotals,
@@ -1723,15 +1774,26 @@ pub fn recreate_missing_directory(db: &Database, id: &str) -> Result<PathBuf, St
     Ok(canonical)
 }
 
-fn resume_reason(native_id: Option<&str>, path: Option<&str>, stale: bool) -> Option<String> {
+fn resume_block(native_id: Option<&str>, path: Option<&str>, stale: bool) -> Option<ResumeBlock> {
     if native_id.is_none() {
-        Some("原始记录没有可验证的恢复 ID".into())
+        Some(ResumeBlock::MissingId)
     } else if path.is_none_or(|cwd| !Path::new(cwd).is_dir()) {
-        Some("原项目目录不存在，请先关联有效目录".into())
+        Some(ResumeBlock::MissingDirectory)
     } else if stale {
-        Some("会话源最近读取失败，请修复后刷新索引".into())
+        Some(ResumeBlock::SourceUnreadable)
     } else {
         None
+    }
+}
+
+impl ResumeBlock {
+    pub(crate) fn reason(self) -> String {
+        match self {
+            Self::MissingId => "原始记录没有可验证的恢复 ID",
+            Self::MissingDirectory => "原项目目录不存在，请先关联有效目录",
+            Self::SourceUnreadable => "会话源最近读取失败，请修复后刷新索引",
+        }
+        .into()
     }
 }
 
@@ -1763,7 +1825,7 @@ pub fn detail(db: &Database, id: &str) -> Result<HistoryDetail, String> {
         .flatten();
     let original_cwd_missing = is_original_cwd_missing(session.0.cwd.as_deref());
     let effective_cwd = effective_resume_path(session.0.cwd.as_deref(), linked_path.as_deref());
-    let reason = resume_reason(
+    let block = resume_block(
         session.0.native_id.as_deref(),
         effective_cwd.as_deref(),
         session.0.stale,
@@ -1773,7 +1835,8 @@ pub fn detail(db: &Database, id: &str) -> Result<HistoryDetail, String> {
         messages,
         usage,
         children,
-        resume_reason: reason,
+        resume_reason: block.map(ResumeBlock::reason),
+        resume_block: block,
         original_cwd_missing,
         effective_cwd,
         totals: report::session_totals(db, id)?,
@@ -1929,7 +1992,7 @@ pub fn resume_plan(
     id: &str,
     mode: crate::adapters::LaunchMode,
 ) -> Result<crate::launch::LaunchPlan, String> {
-    resume_plan_with_directory(db, registry, home, id, mode, None)
+    resume_plan_with_directory(db, registry, home, id, mode, None).map_err(|error| error.message)
 }
 
 pub fn resume_plan_with_directory(
@@ -1939,8 +2002,8 @@ pub fn resume_plan_with_directory(
     id: &str,
     mode: crate::adapters::LaunchMode,
     directory_override: Option<&str>,
-) -> Result<crate::launch::LaunchPlan, String> {
-    resume_plan_with_options(db, registry, home, id, mode, directory_override, None)
+) -> Result<crate::launch::LaunchPlan, ResumePlanError> {
+    staged_resume_plan(db, registry, home, id, mode, directory_override, None)
 }
 
 pub fn resume_plan_with_options(
@@ -1952,6 +2015,19 @@ pub fn resume_plan_with_options(
     directory_override: Option<&str>,
     initial_prompt: Option<&str>,
 ) -> Result<crate::launch::LaunchPlan, String> {
+    staged_resume_plan(db, registry, home, id, mode, directory_override, initial_prompt)
+        .map_err(|error| error.message)
+}
+
+fn staged_resume_plan(
+    db: &Database,
+    registry: &Registry,
+    home: &Path,
+    id: &str,
+    mode: crate::adapters::LaunchMode,
+    directory_override: Option<&str>,
+    initial_prompt: Option<&str>,
+) -> Result<crate::launch::LaunchPlan, ResumePlanError> {
     // Rendering the resume button needs launch metadata only. The transcript
     // and its usage report have already been loaded by the session reader.
     let (tool_id, native_id, project_id, session_cwd, project_path, stale, source_path) = db.with_read_connection(|conn| {
@@ -1968,14 +2044,14 @@ pub fn resume_plan_with_options(
         .filter(|value| !value.is_empty());
     let cwd = if let Some(override_dir) = override_dir {
         let checked = crate::projects::checked_directory(override_dir)?;
-        if let Some(reason) = resume_reason(native_id.as_deref(), checked.to_str(), stale) {
-            return Err(reason);
+        if let Some(block) = resume_block(native_id.as_deref(), checked.to_str(), stale) {
+            return Err(block.into());
         }
         checked
     } else {
         let effective = effective_resume_path(session_cwd.as_deref(), project_path.as_deref());
-        if let Some(reason) = resume_reason(native_id.as_deref(), effective.as_deref(), stale) {
-            return Err(reason);
+        if let Some(block) = resume_block(native_id.as_deref(), effective.as_deref(), stale) {
+            return Err(block.into());
         }
         PathBuf::from(effective.ok_or("原会话没有工作目录")?)
     };
@@ -2011,7 +2087,7 @@ pub fn resume_plan_with_options(
         &cwd,
         context,
     )
-    .map_err(|error| error.message)
+    .map_err(ResumePlanError::from)
 }
 
 pub fn copy_resume_command(
@@ -2022,6 +2098,7 @@ pub fn copy_resume_command(
     mode: crate::adapters::LaunchMode,
 ) -> Result<String, String> {
     copy_resume_command_with_directory(db, registry, home, id, mode, None)
+        .map_err(|error| error.message)
 }
 
 pub fn copy_resume_command_with_directory(
@@ -2031,15 +2108,9 @@ pub fn copy_resume_command_with_directory(
     id: &str,
     mode: crate::adapters::LaunchMode,
     directory_override: Option<&str>,
-) -> Result<String, String> {
-    crate::launch::native_command(&resume_plan_with_directory(
-        db,
-        registry,
-        home,
-        id,
-        mode,
-        directory_override,
-    )?)
+) -> Result<String, ResumePlanError> {
+    let plan = resume_plan_with_directory(db, registry, home, id, mode, directory_override)?;
+    Ok(crate::launch::native_command(&plan)?)
 }
 
 fn attribution_label(attribution: &UsageAttribution) -> String {
@@ -2291,7 +2362,14 @@ mod missing_dir_tests {
         assert!(initial.original_cwd_missing);
         assert_eq!(initial.effective_cwd, None);
         assert!(initial.resume_reason.is_some());
-        assert!(resume_plan(&db, &registry, home, &id, LaunchMode::Normal).is_err());
+        assert_eq!(initial.resume_block, Some(ResumeBlock::MissingDirectory));
+        // The refusal names the directory, so a page that opened before the deletion offers one too.
+        let refused = resume_plan_with_directory(&db, &registry, home, &id, LaunchMode::Normal, None).unwrap_err();
+        assert_eq!(refused.stage, Some(crate::launch::LaunchStage::ProjectDirectory));
+        assert_eq!(refused.message, ResumeBlock::MissingDirectory.reason());
+        let copied = copy_resume_command_with_directory(&db, &registry, home, &id, LaunchMode::Normal, None).unwrap_err();
+        assert_eq!(copied.stage, Some(crate::launch::LaunchStage::ProjectDirectory));
+        assert_eq!(ResumePlanError::from(ResumeBlock::SourceUnreadable).stage, None);
 
         // Explicit directory_override allows planning and copying resume command even while original cwd is missing.
         let override_plan = resume_plan_with_directory(
@@ -2365,6 +2443,7 @@ mod missing_dir_tests {
             project.path.as_deref()
         );
         assert_eq!(linked_detail.resume_reason, None);
+        assert_eq!(linked_detail.resume_block, None);
 
         let resolved_dir = native_session_directory(&db, "codex", NATIVE_ID)
             .unwrap()
@@ -2376,6 +2455,40 @@ mod missing_dir_tests {
 
         // Native CLI rollout on disk is untouched.
         assert_eq!(fs::read(&rollout).unwrap(), before_rollout);
+    }
+
+    #[test]
+    fn refused_resume_names_the_launch_stage_or_the_missing_fact() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let workspace = home.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let (db, registry, _rollout, id) = setup_codex_env(home, &workspace.display().to_string());
+        assert_eq!(detail(&db, &id).unwrap().resume_block, None);
+
+        // The CLI is no longer installed: the planner refuses at the tool stage.
+        let registry = registry.with_fixture_not_installed("codex");
+        let refused = copy_resume_command_with_directory(&db, &registry, home, &id, LaunchMode::Normal, None).unwrap_err();
+        assert_eq!(refused.stage, Some(crate::launch::LaunchStage::Tool), "{refused}");
+
+        // A record that cannot be continued at all is not a launch failure.
+        for (column, value, block) in [
+            ("stale", "1", ResumeBlock::SourceUnreadable),
+            ("native_id", "NULL", ResumeBlock::MissingId),
+        ] {
+            db.with_connection(|conn| {
+                conn.execute(&format!("UPDATE history_sessions SET {column} = {value} WHERE id = ?1"), [&id])
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            })
+            .unwrap();
+            let shown = detail(&db, &id).unwrap();
+            assert_eq!(shown.resume_block, Some(block));
+            assert_eq!(shown.resume_reason, Some(block.reason()));
+            let refused = resume_plan_with_directory(&db, &registry, home, &id, LaunchMode::Normal, None).unwrap_err();
+            assert_eq!(refused.stage, None);
+        }
+        assert_eq!(serde_json::to_value(ResumeBlock::MissingId).unwrap(), "missing_id");
     }
 
     #[test]

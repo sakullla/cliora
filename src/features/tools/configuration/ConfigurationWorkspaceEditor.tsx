@@ -24,6 +24,7 @@ import { Icon, type IconName } from '../../../components/Icon';
 import { Badge, Button, SearchField } from '../../../components/ui';
 import { extractRemoteAgentFailure } from '../../../lib/feedback';
 import { RemoteAgentRecovery } from '../../remote/RemoteAgentRecovery';
+import { useCliUpdate } from '../cliUpdate';
 
 type Session = ReturnType<typeof createConfigurationSession>;
 type Props = {
@@ -367,8 +368,18 @@ export function ConfigurationWorkspaceEditor(props: Props) {
     catch (failure) { if (alive.current && token === sequence.current) setError(messageOf(failure)); }
     finally { if (alive.current && token === sequence.current) setPreviewLoading(false); }
   }
+  // Using a configuration runs this CLI; while an update replaces it, everything that applies waits. Saving a named
+  // or common configuration does not; saving the files in use writes to this CLI, so it waits as well.
+  const update = useCliUpdate();
+  const waits = !remoteTargetId && update?.tool === toolId ? t(subject === 'current' ? 'tools.workspace.updateBlocksCurrent' : 'tools.workspace.updateBlocksEditor', { headline: update.headline }) : '';
+  const waiting = useRef(waits); waiting.current = waits;
+  const waitProps = waits ? { title: waits, 'aria-describedby': 'tools-editor-waits' } : {};
+  const [refused, setRefused] = useState(false);
+  useEffect(() => { if (!waits) setRefused(false); }, [waits]);
   async function applyStored(result: ConfigurationSaveResult) {
     if (remoteTargetId) return true;
+    // The update can begin between the press and the end of the save: keep what is saved and wait.
+    if (waiting.current) { setNotice(t('tools.config.savedNotUsed')); setError(waiting.current); return false; }
     if (result.profile) {
       try { await native.applyRegisteredNativeProfile(toolId, result.profile.id, scope, projectPath || undefined, false); }
       catch (failure) { setNotice(t('tools.config.savedNotUsed')); setError(messageOf(failure)); setComparison(await native.compareRegisteredApplication(result.profile.id, scope, projectPath).catch(() => null)); return false; }
@@ -381,6 +392,7 @@ export function ConfigurationWorkspaceEditor(props: Props) {
   async function save(use = false) {
     const owner = session.current; if (!owner || !owner.canSubmit || busy || submitting.current) return;
     if (subject === 'profile' && !owner.draft.profile.name.trim()) { setError(t('tools.config.nameRequired')); document.querySelector<HTMLInputElement>(`[aria-label="${t('tools.config.name')}"]`)?.focus(); return; }
+    if (subject === 'current' && waiting.current) { setRefused(true); return; }
     submitting.current = true;
     setBusy(true); setError(''); setAgentError(null); setNotice('');
     try {
@@ -390,6 +402,8 @@ export function ConfigurationWorkspaceEditor(props: Props) {
         if (!alive.current || owner !== session.current) return;
         if (owner.draft.profile.connection) throw new Error(workspace.probe.connectionPolicy?.providerAddress.reason || workspace.probe.connectionPolicy?.apiKey.reason || t('tools.config.connectionFirst'));
       }
+      // The update can begin while the draft is still being prepared.
+      if (subject === 'current' && waiting.current) { setRefused(true); return; }
       const result = await saveConfigurationDraft(owner.draft);
       if (!alive.current || owner !== session.current) return;
       if (!owner.acceptSaved(result.draft)) return; acceptApiCredential(owner.draft); setDraft(owner.draft); setRawInputs(owner.draft.profile.files);
@@ -401,7 +415,7 @@ export function ConfigurationWorkspaceEditor(props: Props) {
       if (!alive.current || owner !== session.current) return;
       setError(messageOf(failure));
       setAgentError(extractRemoteAgentFailure(failure) ? failure : null);
-      if (subject === 'current') {
+      if (subject === 'current' && !waiting.current) {
         await compareCurrent();
       }
     } finally { submitting.current = false; if (alive.current) setBusy(false); }
@@ -461,7 +475,7 @@ export function ConfigurationWorkspaceEditor(props: Props) {
   }
 
   async function applyComparison() {
-    if (!comparison) return;
+    if (!comparison || waiting.current) return;
     if (remoteTargetId) { setComparison(null); return; }
     setBusy(true);
     try { await native.applyComparedApplication(comparison, scope, projectPath); if (alive.current) { setComparison(null); setNotice(t('tools.workspace.appliedShort')); } }
@@ -620,17 +634,18 @@ export function ConfigurationWorkspaceEditor(props: Props) {
         {shownView === 'models' && subject !== 'common' && !connectionChainAbsent && shownDirectory && draft.catalogSupport?.multiple !== true && (shownDirectory.error ? <p role="alert" className={styles.hint}>{shownDirectory.error}</p> : <p role="status" className={styles.hint}>{t('tools.config.directoryFetched', { count: shownDirectory.models.length, synced: Editor ? t('tools.config.dirSynced') : t('tools.config.dirAvailable') })}</p>)}
         {shownView === 'models' && subject !== 'common' && !connectionChainAbsent && <details className={styles.diagnostics} hidden={quick}><summary>{Editor && draft.catalogSupport?.multiple !== true ? t('tools.config.diagConnection') : t('tools.config.diagCatalog')}</summary><div className={styles.buttons}>{!(Editor && draft.catalogSupport?.multiple !== true) && <button className={sharedStyles.accent} disabled={querying || pending || !draft.catalogSupport?.available} onClick={() => void query('directory')}>{t('common.field.fetchCatalog')}</button>}<button disabled={querying || pending || !connection} onClick={() => void query('check')}>{t('tools.config.checkConnection')}</button><button disabled={!querying || pending || cancelling} onClick={() => void cancelRequests()}>{cancelling ? t('tools.config.cancellingRequests') : t('tools.config.cancelRequests')}</button></div>{draft.catalogSupport?.reason && <p className={styles.hint}>{draft.catalogSupport.reason}{t('tools.config.catalogReasonSuffix')}</p>}<details><summary>{t('tools.config.moreDiagnostics')}</summary><button disabled={querying || pending || !connection} onClick={() => void query('check', true)}>{t('tools.config.sendMinimal')}</button></details>{check && <div role="status"><p className={styles.hint}>{check.format.message}</p><p className={styles.hint}>{check.connectivity.message}</p><p className={styles.hint}>{check.modelRequest.message}</p></div>}</details>}
         {subject === 'profile' && <details className={sharedStyles.disclosureCard} hidden={quick}><summary>{t('tools.config.inheritSummary')}</summary><label><input type="checkbox" disabled={busy || pending || cancelling} checked={draft.profile.inheritCommon} onChange={event => metadata({ inheritCommon: event.target.checked })} />{t('tools.config.inheritCommon')}</label></details>}
-        {subject === 'common' && <section aria-label={t('tools.config.influenceLabel')} className={styles.influence}><div className={styles.influenceHead}><strong>{t('tools.config.influenceTitle')}{influence && <Badge>{influence.targets.length}</Badge>}</strong><button disabled={busy || cancelling} onClick={() => { void commonInfluence(toolId).then(value => { if (alive.current) setInfluence(value); }).catch(failure => setError(messageOf(failure))); }}>{t('tools.config.influenceRefresh')}</button></div>{influence?.targets.length ? <ul>{influence.targets.map(target => <li key={target.scopeKey}>{t('tools.config.influenceEntry', { profile: target.profileName, scope: target.scope === 'global' ? t('tools.apply.global') : target.projectPath, version: target.appliedVersion })}</li>)}</ul> : <p>{t('tools.config.influenceEmpty')}</p>}{applications.map(item => <p key={item.scopeKey} role={item.status === 'failed' ? 'alert' : 'status'}>{applyScopeCopy(item.scopeKey, influence?.targets ?? [])} · {applyStatusCopy(item.status, item.detail)}{item.status === 'failed' && saved?.common && <button onClick={() => { const target = influence?.targets.find(target => target.scopeKey === item.scopeKey); if (target) void applyCommonConfiguration(saved.common!, [target]).then(next => setApplications(previous => previous.map(old => old.scopeKey === item.scopeKey ? next[0] : old))).catch(failure => setError(messageOf(failure))); }}>{t('tools.config.retryScope')}</button>}</p>)}</section>}
+        {subject === 'common' && <section aria-label={t('tools.config.influenceLabel')} className={styles.influence}><div className={styles.influenceHead}><strong>{t('tools.config.influenceTitle')}{influence && <Badge>{influence.targets.length}</Badge>}</strong><button disabled={busy || cancelling} onClick={() => { void commonInfluence(toolId).then(value => { if (alive.current) setInfluence(value); }).catch(failure => setError(messageOf(failure))); }}>{t('tools.config.influenceRefresh')}</button></div>{influence?.targets.length ? <ul>{influence.targets.map(target => <li key={target.scopeKey}>{t('tools.config.influenceEntry', { profile: target.profileName, scope: target.scope === 'global' ? t('tools.apply.global') : target.projectPath, version: target.appliedVersion })}</li>)}</ul> : <p>{t('tools.config.influenceEmpty')}</p>}{applications.map(item => <p key={item.scopeKey} role={item.status === 'failed' ? 'alert' : 'status'}>{applyScopeCopy(item.scopeKey, influence?.targets ?? [])} · {applyStatusCopy(item.status, item.detail)}{item.status === 'failed' && saved?.common && <button disabled={!!waits} {...waitProps} onClick={() => { const target = influence?.targets.find(target => target.scopeKey === item.scopeKey); if (target) void applyCommonConfiguration(saved.common!, [target]).then(next => setApplications(previous => previous.map(old => old.scopeKey === item.scopeKey ? next[0] : old))).catch(failure => setError(messageOf(failure))); }}>{t('tools.config.retryScope')}</button>}</p>)}</section>}
         {subject === 'current' && <details className={sharedStyles.disclosureCard}><summary>{t('tools.config.restoreSummary')}</summary><button disabled={pending || busy} onClick={() => void compareCurrent()}>{t('tools.config.recompare')}</button><button disabled={pending || busy} onClick={() => void showHistory()}>{t('tools.config.historyButton')}</button></details>}
-        {comparison && <section aria-label={t('tools.config.conflictLabel')}>{comparison.files.map((file, index) => <ConflictCompare key={file.role} title={file.role} banner={index === 0 ? t('tools.config.conflictBanner') : undefined} actions={false} currentContent={file.current} nextContent={file.proposedText} format={file.format} busy={busy || cancelling} onUseNext={() => void applyComparison()} onKeepCurrent={() => setComparison(null)} />)}<div className={styles.buttons}><button disabled={busy || cancelling} onClick={() => void applyComparison()}>{t('common.conflict.useNext')}</button><button onClick={() => setComparison(null)}>{t('common.conflict.keepCurrent')}</button></div></section>}
+        {comparison && <section aria-label={t('tools.config.conflictLabel')}>{comparison.files.map((file, index) => <ConflictCompare key={file.role} title={file.role} banner={index === 0 ? t('tools.config.conflictBanner') : undefined} actions={false} currentContent={file.current} nextContent={file.proposedText} format={file.format} busy={busy || cancelling} onUseNext={() => void applyComparison()} onKeepCurrent={() => setComparison(null)} />)}<div className={styles.buttons}><button disabled={busy || cancelling || !!waits} {...waitProps} onClick={() => void applyComparison()}>{t('common.conflict.useNext')}</button><button onClick={() => setComparison(null)}>{t('common.conflict.keepCurrent')}</button></div></section>}
       </div>
       <div ref={problems} className={styles.problems} data-config-problems="">
       {draft.issues.length > 0 && <div role="alert" className={styles.errors}>{draft.issues.map((issue, index) => <p key={index}>{issue.message}</p>)}{quick && <div className={styles.problemActions}><Button size="sm" variant="ghost" onClick={() => setLevel('advanced')}>{t('tools.config.switchToAdvancedIssues')}</Button></div>}</div>}
       {!valid && !pending && !draft.issues.length && <div role="alert" className={styles.warning}><p>{t('tools.config.invalidWarning', { fields: invalidList.length ? t('tools.config.invalidFields', { fields: invalidList.join('；') }) : '' })}</p>{quick && <div className={styles.problemActions}><Button size="sm" variant="ghost" onClick={() => setLevel('advanced')}>{t('tools.config.switchToAdvancedIssues')}</Button></div>}</div>}
+      {refused && waits && <p role="alert" className={styles.warning}>{waits}</p>}
       <RemoteAgentRecovery compact error={agentError} onRetry={() => void save(false)} />
       {error && !agentError && !draft.issues.some(issue => issue.message === error) && <p role="alert" className={styles.errors}>{error}</p>}{notice && <p role="status" className={styles.success}>{notice}</p>}
       </div>
     </div>
-    <footer className={`${styles.footer} ${sharedStyles.controls}`}><Button onClick={props.onClose}>{t('common.dialog.cancel')}</Button>{status?.jump ? <button type="button" className={styles.status} data-config-context data-tone={status.tone} title={t('tools.config.statusJumpTitle')} onClick={() => problems.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })}>{status.text}</button> : status && <span className={styles.status} data-config-context data-tone={status.tone} title={status.text}>{status.text}</span>}{!picking && !history && <div className={styles.actions}><Button variant={subject === 'profile' && workspace.probe.nativeWrites.state === 'supported' ? 'secondary' : 'primary'} data-dialog-save title={saveShortcutHint()} disabled={!canSubmit || subject === 'current' && !remoteTargetId && workspace.probe.nativeWrites.state !== 'supported'} onClick={() => void save()}>{subject === 'current' ? t('tools.config.saveCurrent') : subject === 'common' ? t('tools.config.saveCommon') : t('tools.config.saveProfile')}</Button>{subject === 'profile' && workspace.probe.nativeWrites.state === 'supported' && <Button variant="primary" disabled={!canSubmit} onClick={() => void save(true)}>{t('tools.config.saveAndUse')}</Button>}{(subject === 'common' || saved) && <details><summary>{t('tools.config.moreSaveActions')}</summary>{subject === 'common' && <button disabled={!canSubmit || !influence?.targets.length} onClick={() => void save(true)}>{t('tools.config.saveAndApply')}</button>}{saved && <button disabled={busy || cancelling} onClick={() => { setBusy(true); void applyStored(saved).finally(() => { if (alive.current) setBusy(false); }); }}>{t('tools.config.retryUse')}</button>}</details>}</div>}</footer>
+    <footer className={`${styles.footer} ${sharedStyles.controls}`}><Button onClick={props.onClose}>{t('common.dialog.cancel')}</Button>{status?.jump ? <button type="button" className={styles.status} data-config-context data-tone={status.tone} title={t('tools.config.statusJumpTitle')} onClick={() => problems.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })}>{status.text}</button> : status && <span className={styles.status} data-config-context data-tone={status.tone} title={status.text}>{status.text}</span>}{!picking && !history && <div className={styles.actions}><Button variant={subject === 'profile' && workspace.probe.nativeWrites.state === 'supported' ? 'secondary' : 'primary'} className={subject === 'current' && waits ? styles.waits : undefined} data-dialog-save title={saveShortcutHint()} {...(subject === 'current' ? waitProps : {})} aria-disabled={subject === 'current' && !!waits || undefined} disabled={!canSubmit || subject === 'current' && !remoteTargetId && workspace.probe.nativeWrites.state !== 'supported'} onClick={() => void save()}>{subject === 'current' ? t('tools.config.saveCurrent') : subject === 'common' ? t('tools.config.saveCommon') : t('tools.config.saveProfile')}</Button>{subject === 'profile' && workspace.probe.nativeWrites.state === 'supported' && <Button variant="primary" className={waits ? styles.waits : undefined} disabled={!canSubmit} aria-disabled={!!waits || undefined} {...waitProps} onClick={() => { if (waits) setRefused(true); else void save(true); }}>{t('tools.config.saveAndUse')}</Button>}{(subject === 'common' || saved) && <details><summary>{t('tools.config.moreSaveActions')}</summary>{subject === 'common' && <button disabled={!canSubmit || !influence?.targets.length || !!waits} {...waitProps} onClick={() => void save(true)}>{t('tools.config.saveAndApply')}</button>}{saved && <button disabled={busy || cancelling || !!waits} {...waitProps} onClick={() => { setBusy(true); void applyStored(saved).finally(() => { if (alive.current) setBusy(false); }); }}>{t('tools.config.retryUse')}</button>}</details>}</div>}</footer>
   </div>;
 }

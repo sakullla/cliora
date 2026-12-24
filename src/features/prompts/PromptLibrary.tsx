@@ -11,10 +11,9 @@ import { GuideDialog } from '../../components/GuideDialog';
 import { SearchField } from '../../components/SearchField';
 import { FilterSelect } from '../../components/FilterSelect';
 import { Icon } from '../../components/Icon';
-import { Badge, Button, FilterChip } from '../../components/ui';
+import { Badge, Button, FilterChip, InlineMeta, StatePanel } from '../../components/ui';
 import { saveShortcutHint } from '../../lib/shortcut';
 import { EmptyState } from '../../components/EmptyState';
-import { SkeletonRows } from '../../components/Skeleton';
 import { StatusBanner } from '../../components/StatusBanner';
 import { RowMenu } from '../../components/RowMenu';
 import type { BusinessWorkspace } from '../../types/workspaces';
@@ -24,15 +23,17 @@ import { PromptCodeEditor } from './PromptCodeEditor';
 import { PromptImportDialog } from './PromptImportDialog';
 import { PromptSecrets, findReference, insertReferenceAt, removeReference } from './PromptSecrets';
 import type { BodySelection } from './PromptSecrets';
+import { PromptDetailText } from './PromptDetailText';
 import { PromptTagInput, mergeTags } from './PromptTagInput';
 import { reveal } from '../../lib/reveal';
-import { parseScope, scopeLabel, scopeOptions, scopeTone, scopeValue } from './promptScope';
+import { parseScope, scopeLabel, scopeOptions, scopeValue } from './promptScope';
 import { notifyPromptsChanged, promptContextKey, usePromptQuery } from './usePromptQuery';
+import { LibraryDetail, LibrarySplit, useLibraryCurrent } from '../library/LibrarySplit';
 import styles from './Prompts.module.css';
 
 const tagsOf = (value: string) => value.split(/[,，、]/).map(item => item.trim()).filter(Boolean);
 const fromDocument = (doc: PromptDocument): PromptDraft => ({ id: doc.id, title: doc.title, body: doc.body, scope: doc.scope, tags: doc.tags, expectedVersion: doc.version });
-export function PromptLibrary({ context, active, createSignal, discardSignal, spotlight, onDirtyChange, onCountChange, onRetryCounts, onLaunch }: { context: PromptContext; active: boolean; createSignal: number; discardSignal: number; spotlight?: { id: string; token: number } | null; onDirtyChange: (dirty: boolean) => void; onCountChange: (count: number) => void; onRetryCounts: () => void; onLaunch: (item: LibraryItem) => void }) {
+export function PromptLibrary({ split = false, context, active, createSignal, discardSignal, spotlight, onDirtyChange, onCountChange, onRetryCounts, onLaunch }: { split?: boolean; context: PromptContext; active: boolean; createSignal: number; discardSignal: number; spotlight?: { id: string; token: number } | null; onDirtyChange: (dirty: boolean) => void; onCountChange: (count: number) => void; onRetryCounts: () => void; onLaunch: (item: LibraryItem) => void }) {
   const { t, i18n } = useTranslation();
   const [search, setSearch] = useState('');
   const [scopeFilter, setScopeFilter] = useState('*');
@@ -309,6 +310,7 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
     if (matches) { hasKnownSaved = true; rows = [{ id: known.id, title: known.title, scope: known.scope, tags: known.tags, version: known.version, updatedAt: known.updatedAt, preview: known.body.slice(0, 160) + (known.body.length > 160 ? '…' : ''), favorite: previous?.favorite ?? false, lastUsed: previous?.lastUsed ?? 0 }, ...rows]; }
   }
   const stale = query.stale || hasKnownSaved;
+  const [current, pickCurrent] = useLibraryCurrent(rows);
 
   const pageSelected = query.page.items.length > 0 && query.page.items.every(item => !!selected[item.id]);
   const pagePartlySelected = !pageSelected && query.page.items.some(item => !!selected[item.id]);
@@ -323,6 +325,43 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
       : null;
   const pageAgentError = actionAgentError ?? queryAgentError;
   const toggleMode = (value: string) => filters(() => setMode(mode === value ? 'all' : value));
+  const menuOf = (item: PromptSummary, inList = false) => <RowMenu label={t('tools.workspace.moreActions')}>
+    {inList && <><button type="button" role="menuitem" disabled={busy} onClick={() => void edit(item.id, item.version)}>{t('tools.workspace.edit')}</button>
+      <button type="button" role="menuitem" disabled={!item.preview} onClick={() => void withBody(item, 'launch')}>{t('prompts.launch')}</button>
+      <button type="button" role="menuitem" disabled={!item.preview} onClick={() => void withBody(item, 'copy')}>{t('prompts.copy')}</button>
+      <button type="button" role="menuitem" onClick={() => void favorite(item)}>{t(item.favorite ? 'prompts.unfavorite' : 'prompts.favorite')}</button></>}
+    <button type="button" role="menuitem" disabled={busy} onClick={() => void duplicate(item)}>{t('library.resources.duplicate')}</button>
+    <button type="button" role="menuitem" data-danger="true" disabled={busy} onClick={() => void remove(item)}>{t('prompts.remove')}</button></RowMenu>;
+  const checkOf = (item: PromptSummary) => <input type="checkbox" className={styles.rowCheck} aria-label={`${t('prompts.select')} ${item.title}`} checked={!!selected[item.id]} onChange={event => setSelected(previous => { const next = { ...previous }; if (event.target.checked) next[item.id] = item; else delete next[item.id]; return next; })} />;
+  const copyOf = (item: PromptSummary) => <Button size="sm" variant="ghost" className={styles.secondaryAction} aria-label={t('prompts.copy')} title={t('prompts.copy')} data-copied={copiedId === item.id || undefined} disabled={!item.preview} icon={<Icon name={copiedId === item.id ? 'check' : 'copy'} size={13} />} onClick={() => void withBody(item, 'copy')}>{t('prompts.copy')}</Button>;
+  const launchOf = (item: PromptSummary) => <Button size="sm" className={styles.primaryAction} disabled={!item.preview} icon={<Icon name="play" size={12} />} onClick={() => void withBody(item, 'launch')}>{t('prompts.launch')}</Button>;
+  const favoriteOf = (item: PromptSummary) => <Button size="sm" variant="ghost" className={styles.favorite} aria-label={t(item.favorite ? 'prompts.unfavorite' : 'prompts.favorite')} title={t(item.favorite ? 'prompts.unfavorite' : 'prompts.favorite')} aria-pressed={item.favorite} icon={<Icon name="star" size={13} />} onClick={() => void favorite(item)} />;
+  const paging = paged && !query.error && <div className={styles.pageNav}><Button size="sm" variant="ghost" disabled={!offset || query.loading} icon={<Icon name="chevronLeft" size={13} />} onClick={() => setOffset(Math.max(0, offset - 40))}>{t('prompts.previous')}</Button><span className={styles.pageRange}><span>{offset + 1}–{offset + query.page.items.length}</span><span>{t('prompts.pageCount', { count: query.page.total })}</span></span><Button size="sm" variant="ghost" disabled={query.page.nextOffset === null || query.loading} onClick={() => setOffset(query.page.nextOffset ?? 0)}>{t('prompts.next')}<Icon name="chevronRight" size={13} /></Button></div>;
+  /** Wide pages: the list keeps one line of facts per prompt, and the full text sits beside it. */
+  function splitView(item: PromptSummary) {
+    const editPrompt = (id: string) => { const entry = rows.find(row => row.id === id); if (entry && !busy) void edit(entry.id, entry.version); };
+    return <LibrarySplit label={t('library.page.listAria', { kind: t('prompts.title') })} busy={query.loading} currentId={item.id} onPick={pickCurrent} onEdit={editPrompt} footer={paging}
+      rows={rows.map(entry => ({
+        id: entry.id,
+        title: entry.title,
+        before: checkOf(entry),
+        meta: <InlineMeta items={[{ content: scopeLabel(entry.scope, workspaces, t), keep: true }, ...entry.tags.map(tag => `#${tag}`), !entry.tags.length && { content: entry.preview, shrink: true }]} />,
+        trailing: entry.favorite ? <Icon name="star" size={12} className={styles.starMark} /> : undefined,
+        actions: menuOf(entry, true),
+        data: { 'data-library-id': entry.id, 'data-source': entry.scope.kind },
+      }))}>
+      <LibraryDetail key={item.id} title={item.title}
+        actions={<>{favoriteOf(item)}{copyOf(item)}{launchOf(item)}<Button size="sm" disabled={busy} icon={<Icon name="pencil" size={13} />} onClick={() => void edit(item.id, item.version)}>{t('tools.workspace.edit')}</Button>{menuOf(item)}</>}
+        facts={[
+          { label: t('library.detail.scope'), value: scopeLabel(item.scope, workspaces, t) },
+          item.tags.length > 0 && { label: t('library.detail.tags'), value: item.tags.map(tag => `#${tag}`).join(' ') },
+          !!item.updatedAt && { label: t('library.detail.updated'), value: new Date(item.updatedAt * 1000).toLocaleString(i18n.language === 'en' ? 'en-US' : 'zh-CN') },
+        ]}>
+        <PromptDetailText context={context} source={source} id={item.id} version={item.version} preview={item.preview} known={known?.id === item.id ? known.body : undefined} />
+      </LibraryDetail>
+    </LibrarySplit>;
+  }
+  const splitItem = split && active && !(query.error && !stale) ? current : null;
   return <div className={styles.library} data-prompt-library data-selecting={selectedCount > 0 || undefined}>
     <div className={styles.toolbar}>
       <div className={styles.toolbarSearch}><SearchField pageSearch label={t('library.page.searchLabel')} title={t('prompts.bodySearchHint')} value={search} onChange={value => filters(() => setSearch(value))} placeholder={t('prompts.searchPlaceholder')} /></div>
@@ -353,26 +392,26 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
       {(hasKnownSaved && savedReadError ? savedReadError.replace(t('library.page.savedListNext'), t('library.page.listRetryNext')) : query.error) && <> <span className={styles.staleDetail}>{hasKnownSaved && savedReadError ? savedReadError.replace(t('library.page.savedListNext'), t('library.page.listRetryNext')) : query.error}</span></>}
     </StatusBanner>}
     {notice && <StatusBanner tone="success">{notice}</StatusBanner>}
-    <div className={styles.libraryList} aria-label={t('library.page.listAria', { kind: t('prompts.title') })} aria-busy={query.loading || undefined}>
-      {query.loading && !rows.length && <div className={styles.skeletonWrap} role="status" aria-label={t('prompts.loading')}><SkeletonRows count={4} /></div>}
-      {query.error && !stale ? <EmptyState icon="library" title={t('library.page.loadFailedTitle', { kind: t('prompts.title') })} detail={query.error} action={<Button onClick={refresh}>{t('prompts.retry')}</Button>} /> : active && rows.map(item => <article className={styles.row} key={item.id} data-library-id={item.id} data-source={item.scope.kind} data-selected={selected[item.id] ? 'true' : undefined}>
+    {splitItem ? splitView(splitItem) : <div className={styles.libraryList} aria-label={t('library.page.listAria', { kind: t('prompts.title') })} aria-busy={query.loading || undefined}>
+      {query.loading && !rows.length && <StatePanel state="loading" title={t('prompts.loading')} rows={6} twoLine />}
+      {query.error && !stale ? <EmptyState state="error" title={t('library.page.loadFailedTitle', { kind: t('prompts.title') })} detail={query.error} action={<Button onClick={refresh}>{t('prompts.retry')}</Button>} /> : active && rows.map(item => <article className={styles.row} key={item.id} data-library-id={item.id} data-source={item.scope.kind} data-selected={selected[item.id] ? 'true' : undefined}>
         <div className={styles.cardHead}>
-          <input type="checkbox" className={styles.rowCheck} aria-label={`${t('prompts.select')} ${item.title}`} checked={!!selected[item.id]} onChange={event => setSelected(previous => { const next = { ...previous }; if (event.target.checked) next[item.id] = item; else delete next[item.id]; return next; })} />
+          {checkOf(item)}
           <button type="button" className={styles.rowButton} aria-label={item.title} title={item.title} onClick={() => void edit(item.id, item.version)}><strong data-card-title>{item.title}</strong></button>
           {item.favorite && <Icon name="star" size={12} className={styles.starMark} />}
-          <span className={styles.cardMeta}><Badge tone={scopeTone(item.scope, workspaces)}>{scopeLabel(item.scope, workspaces, t)}</Badge>{item.tags.map(tag => <span className={styles.tag} key={tag}>{tag}</span>)}</span>
+          <InlineMeta className={styles.cardMeta} items={[scopeLabel(item.scope, workspaces, t), ...item.tags.map(tag => `#${tag}`)]} />
           <div className={styles.rowActions}>
-            <Button size="sm" variant="ghost" className={styles.secondaryAction} aria-label={t('prompts.copy')} title={t('prompts.copy')} data-copied={copiedId === item.id || undefined} disabled={!item.preview} icon={<Icon name={copiedId === item.id ? 'check' : 'copy'} size={13} />} onClick={() => void withBody(item, 'copy')}>{t('prompts.copy')}</Button>
+            {copyOf(item)}
             <Button size="sm" variant="ghost" className={styles.secondaryAction} disabled={busy} onClick={() => void edit(item.id, item.version)}>{t('tools.workspace.edit')}</Button>
-            <Button size="sm" className={styles.primaryAction} disabled={!item.preview} icon={<Icon name="play" size={12} />} onClick={() => void withBody(item, 'launch')}>{t('prompts.launch')}</Button>
-            <Button size="sm" variant="ghost" className={styles.favorite} aria-label={t(item.favorite ? 'prompts.unfavorite' : 'prompts.favorite')} title={t(item.favorite ? 'prompts.unfavorite' : 'prompts.favorite')} aria-pressed={item.favorite} icon={<Icon name="star" size={13} />} onClick={() => void favorite(item)} />
-            <RowMenu label={t('tools.workspace.moreActions')}><button type="button" role="menuitem" disabled={busy} onClick={() => void duplicate(item)}>{t('library.resources.duplicate')}</button><button type="button" role="menuitem" data-danger="true" disabled={busy} onClick={() => void remove(item)}>{t('prompts.remove')}</button></RowMenu>
+            {launchOf(item)}
+            {favoriteOf(item)}
+            {menuOf(item)}
           </div>
         </div>
         <p className={styles.summary} data-prompt-preview>{item.preview || t('library.page.emptyBody')}</p>
       </article>)}
-      {!query.loading && !query.error && !rows.length && (filtering ? <div className={styles.filteredEmpty}><p>{t('library.page.noResults', { kind: t('prompts.title') })}</p></div> : <EmptyState icon="library" title={t('library.page.emptyTitle', { kind: t('prompts.title') })} detail={t('library.page.emptyPrompt')} action={<Button variant="primary" onClick={() => void create()}>{t('library.page.emptyCreate', { kind: t('prompts.title') })}</Button>} />)}
-    </div>
+      {!query.loading && !query.error && !rows.length && (filtering ? <StatePanel state="no-results" title={t('library.page.noResults', { kind: t('prompts.title') })} /> : <EmptyState icon="library" title={t('library.page.emptyTitle', { kind: t('prompts.title') })} detail={t('library.page.emptyPrompt')} action={<Button variant="primary" onClick={() => void create()}>{t('library.page.emptyCreate', { kind: t('prompts.title') })}</Button>} />)}
+    </div>}
     {selectedCount > 0 && <div className={styles.selectionBar} role="toolbar" aria-label={t('prompts.batchAssign')}>
       <label className={styles.checkLabel}><input type="checkbox" aria-label={t('prompts.selectAll')} checked={pageSelected} ref={node => { if (node) node.indeterminate = pagePartlySelected; }} onChange={event => setSelected(previous => { const next = { ...previous }; for (const item of query.page.items) { if (event.target.checked) next[item.id] = item; else delete next[item.id]; } return next; })} />{t('prompts.selectAll')}</label>
       <span className={styles.count}>{t('prompts.selectedCount', { count: selectedCount })}</span>
@@ -380,7 +419,7 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
       <Button size="sm" variant="ghost" onClick={() => setSelected({})}>{t('prompts.clearSelection')}</Button>
       <Button size="sm" variant="primary" disabled={busy} icon={<Icon name="sliders" size={13} />} onClick={beginAssignment}>{t('prompts.batchAssign')}</Button>
     </div>}
-    {paged && !query.error && <div className={styles.pageNav}><Button size="sm" variant="ghost" disabled={!offset || query.loading} icon={<Icon name="chevronLeft" size={13} />} onClick={() => setOffset(Math.max(0, offset - 40))}>{t('prompts.previous')}</Button><span className={styles.pageRange}><span>{offset + 1}–{offset + query.page.items.length}</span><span>{t('prompts.pageCount', { count: query.page.total })}</span></span><Button size="sm" variant="ghost" disabled={query.page.nextOffset === null || query.loading} onClick={() => setOffset(query.page.nextOffset ?? 0)}>{t('prompts.next')}<Icon name="chevronRight" size={13} /></Button></div>}
+    {!splitItem && paging}
     <GuideDialog open={!!draft} title={t(draft?.id ? 'prompts.edit' : 'prompts.new')} wide closeDisabled={busy} onClose={() => { void canDiscard().then(allowed => { if (allowed) { setDraft(null); setTagText(''); setError(''); setEditorNotice(''); setActionAgentError(null); documentRead.current++; } }); }}>
       {draft && <div className={styles.form}>
         {actionAgentError

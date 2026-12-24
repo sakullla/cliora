@@ -70,7 +70,7 @@
 
 /* Setting selector: compact themed control with clear default vs. non-default override contrast. */
 .trigger[data-variant="setting"] {
-  min-height: 30px;
+  min-height: var(--control-h-sm);
   padding: 0 calc(var(--space-6) + var(--space-0_5)) 0 var(--space-2_5);
   border-color: var(--control-line);
   border-radius: var(--radius-sm);
@@ -122,12 +122,12 @@
 .panel:focus, .panel:focus-visible { outline: none; }
 .panel > input { width: 100%; border-radius: var(--radius-sm); background-color: var(--surface); }
 .panel > input:focus { box-shadow: none; }
-.searchRow { display: flex; align-items: center; gap: var(--space-2); min-height: 34px; padding: 0 var(--space-1) 0 var(--space-2_5); border: 1px solid var(--control-line); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-3); }
+.searchRow { display: flex; align-items: center; flex: none; gap: var(--space-2); height: var(--control-h); padding: 0 var(--space-1) 0 var(--space-2_5); border: 1px solid var(--control-line); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-3); }
 .searchRow:focus-within { border-color: var(--accent); background: var(--surface); outline: var(--focus-ring); outline-offset: -1px; box-shadow: 0 0 0 3px var(--accent-ring); }
 .searchRow > svg { flex: none; }
-.searchRow > input { flex: 1; width: 0; min-width: 0; min-height: 30px; padding: 0; border: 0; background: transparent; color: var(--text); font-size: var(--fs-control); box-shadow: none; }
+.searchRow > input { flex: 1; width: 0; min-width: 0; min-height: 0; height: 100%; padding: 0; border: 0; background: transparent; color: var(--text); font-size: var(--fs-control); box-shadow: none; }
 .searchRow > input:hover, .searchRow > input:focus { border: 0; box-shadow: none; }
-.searchClear, .searchClear:hover:not(:disabled) { display: grid; place-items: center; flex: none; width: 26px; min-height: 26px; padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-3); box-shadow: none; }
+.searchClear, .searchClear:hover:not(:disabled) { display: grid; place-items: center; flex: none; width: var(--control-h-xs); min-height: var(--control-h-xs); padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-3); box-shadow: none; }
 .searchClear:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
 
 /* Rows never paint past the list's box (no press nudge, no focus ring), so folding a branch can never
@@ -180,7 +180,7 @@
 .list > [role="option"][data-group][data-active="true"] { background: var(--surface-2); }
 .list > [role="option"][data-group] .optionCopy > strong { font-size: var(--fs-caption); font-weight: var(--fw-semibold); letter-spacing: .02em; }
 /* The fold control: the child count and a chevron that turns when the branch is open. */
-.disclosure { display: inline-flex; align-items: center; gap: var(--space-0_5); min-height: 22px; padding: 0 var(--space-1) 0 var(--space-1_5); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--text-2); cursor: pointer; }
+.disclosure { display: inline-flex; align-items: center; gap: var(--space-0_5); height: 20px; padding: 0 var(--space-1) 0 var(--space-1_5); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--text-2); cursor: pointer; }
 .disclosure:hover { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-ink); }
 .disclosure[data-open] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-ink); }
 .disclosure > small { font-size: var(--fs-micro); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
@@ -199,7 +199,7 @@
   flex: none;
   align-items: center;
   gap: var(--space-2);
-  min-height: 36px;
+  min-height: var(--control-h);
   margin: 0;
   padding: 0 calc(var(--space-3) + var(--space-0_5));
   border: 0;

@@ -1,7 +1,7 @@
 import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { openHome } from './loadApp';
-import { cliSwitcher } from './cli-switcher';
+import { cliItem, cliSwitcher } from './cli-switcher';
 import { setupConfigurationWorkspace } from './configuration-workspace-fixture';
 
 // R6: navigation, launching a tool, a dialog and a row menu all work from the keyboard alone,
@@ -75,7 +75,9 @@ test('the keyboard alone navigates, launches from the split button, closes a dia
   await expect(page.getByRole('heading', { name: '工具', level: 1 })).toBeVisible();
   await expect(page.getByRole('heading', { name: '工具', level: 1 })).toBeFocused();
 
-  // The header switcher opens from the keyboard; arrows choose and Enter opens the CLI.
+  // A narrow page switches CLIs in its header: it opens from the keyboard, arrows choose and Enter opens the CLI.
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ ...size, width: 900 });
   const picker = cliSwitcher(page);
   await expect(picker).toHaveAccessibleName('Codex，切换 CLI');
   await picker.focus();
@@ -95,6 +97,9 @@ test('the keyboard alone navigates, launches from the split button, closes a dia
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: 'Grok', level: 2 })).toBeVisible();
   await expect(picker).toHaveAccessibleName('Grok，切换 CLI');
+  // A wide page lists them; the open one is marked there.
+  await page.setViewportSize(size);
+  await expect(cliItem(page, 'Grok')).toHaveAttribute('aria-current', 'true');
   // Mod+2 returns home, Mod+3 switches to 工具 again, Mod+2 goes back.
   await page.keyboard.press('ControlOrMeta+2');
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
@@ -160,7 +165,7 @@ test('the keyboard alone navigates, launches from the split button, closes a dia
   await expect(page.getByRole('heading', { name: '工具', level: 1 })).toBeVisible();
   await expect(page.getByRole('heading', { name: '工具', level: 1 })).toBeFocused();
   await expect(page.getByRole('heading', { name: 'Codex', level: 2 })).toBeVisible();
-  await expect(picker).toHaveAccessibleName('Codex，切换 CLI');
+  await expect(cliItem(page, 'Codex')).toHaveAttribute('aria-current', 'true');
 
   // Command palette supports multi-keyword search, PageDown/PageUp navigation, and backdrop click dismissal.
   await page.keyboard.press('ControlOrMeta+K');

@@ -1,0 +1,153 @@
+import type { Page } from '@playwright/test';
+import { expect, test } from './sharedPage';
+import { installWorkbenchMock } from './workbenchMock';
+import { expectReadable } from './text-fit';
+
+const navigation = (page: Page) => page.getByRole('navigation', { name: /^(页面|Pages)$/ });
+const entry = (page: Page) => navigation(page).getByRole('button').first();
+const pill = (page: Page) => page.locator('[data-nav-waiting]');
+const output = (page: Page, text: string, session: string) => page.evaluate(([text, session]) => (window as any).__output(text, session), [text, session]);
+/** A command ran to its end: OSC 133 C, then D. */
+const finish = (page: Page, session: string) => output(page, '\x1b]133;C\x07npm test ok\r\n\x1b]133;D;0\x07', session);
+
+async function open(page: Page, extra = 0) {
+  await page.addInitScript((extra) => {
+    Object.assign(window, { __moreSessions: ['s-bg', 's-bell', ...Array.from({ length: extra }, (_, index) => `s-more-${index}`)].map((id, index) => (
+      { id, toolId: index % 2 ? 'codex' : 'claude_code', projectId: null, directory: `C:/work/${id}`, mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 25_000 }
+    )) });
+  }, extra);
+  await installWorkbenchMock(page);
+  await page.addInitScript(() => {
+    const app = window as any;
+    const invoke = app.__TAURI_INTERNALS__.invoke;
+    app.__replayed = [];
+    app.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (command === 'replay_workbench_session') app.__replayed.push(args?.sessionId);
+      const value = await invoke(command, args);
+      return command === 'get_bootstrap' && app.__shellVariant ? { ...value, preferences: { ...value.preferences, language: app.__shellVariant.locale } } : value;
+    };
+    if (app.__shellVariant) app.__TAURI_INTERNALS__.metadata = { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } };
+  });
+  await page.goto('/');
+  await expect(page.locator('[data-session-id="s1"]')).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(() => page.evaluate(() => (window as any).__replayed)).toEqual(expect.arrayContaining(['s1', 's-bg', 's-bell']));
+}
+
+test('another page shows how many sessions wait, apart from the running count, until each has been seen', async ({ page }) => {
+  await open(page);
+  const nav = navigation(page);
+  await nav.getByRole('button', { name: '首页', exact: true }).click();
+  await expect(pill(page)).toHaveCount(0);
+  await finish(page, 's-bg');
+  await expect(pill(page)).toHaveText('1');
+  await expect(entry(page)).toHaveAccessibleName('工作台');
+  await expect(entry(page)).toHaveAccessibleDescription(/1 个会话待查看.*个会话运行中/);
+  // It needs an answer: counted on every other page too.
+  await output(page, '\x07', 's-bell');
+  await expect(pill(page)).toHaveText('2');
+  for (const name of ['工具', '资料库', '记录']) {
+    await nav.getByRole('button', { name, exact: true }).click();
+    await expect(pill(page), name).toHaveText('2');
+  }
+  // The session that was open when the user left finishes unseen as well.
+  await finish(page, 's1');
+  await expect(pill(page)).toHaveText('3');
+  const live = page.locator('.nav-live-pill');
+  const [waiting, running] = await Promise.all([pill(page), live].map((node) => node.evaluate((el) => ({ box: el.getBoundingClientRect().toJSON(), color: getComputedStyle(el).backgroundColor }))));
+  expect(waiting.color).not.toBe(running.color);
+  expect(waiting.box.right).toBeLessThanOrEqual(running.box.left);
+
+  // Back on the workbench its list takes over; the open session is seen, the others still wait.
+  await entry(page).click();
+  await expect(pill(page)).toHaveCount(0);
+  await expect(page.locator('[data-session-id="s1"]')).toHaveAttribute('aria-selected', 'true');
+  await nav.getByRole('button', { name: '首页', exact: true }).click();
+  await expect(pill(page)).toHaveText('2');
+  await entry(page).click();
+  await page.locator('[data-session-id="s-bg"]').click();
+  await page.locator('[data-session-id="s-bell"]').click();
+  await expect(page.locator('[data-session-id="s-bell"]')).toHaveAttribute('aria-selected', 'true');
+  await nav.getByRole('button', { name: '首页', exact: true }).click();
+  await expect(entry(page)).toHaveAccessibleDescription(/个会话运行中/);
+  await expect(pill(page)).toHaveCount(0);
+});
+
+test('three-digit counts leave the workbench glyph recognisable at every density', async ({ page }) => {
+  await open(page, 105);
+  await navigation(page).getByRole('button', { name: '首页', exact: true }).click();
+  await expect(page.locator('.nav-live-pill')).toHaveText('99+');
+  await finish(page, 's-bg');
+  await expect(pill(page)).toHaveText('1');
+  // The widest the marker gets.
+  await pill(page).evaluate((node) => { node.textContent = '99+'; (node as HTMLElement).dataset.wide = 'true'; });
+  for (const density of ['compact', 'standard', 'relaxed']) {
+    await page.evaluate((value) => new Promise((resolve) => { document.documentElement.dataset.density = value; requestAnimationFrame(() => requestAnimationFrame(resolve)); }), density);
+    const covered = await entry(page).evaluate((button) => {
+      const glyph = button.querySelector('.nav-glyph svg')!.getBoundingClientRect();
+      return [...button.querySelectorAll('.nav-live-pill, .nav-wait-pill')].map((node) => {
+        const box = node.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(node);
+        const width = Math.max(0, Math.min(box.right, glyph.right) - Math.max(box.left, glyph.left));
+        const height = Math.max(0, Math.min(box.bottom, glyph.bottom) - Math.max(box.top, glyph.top));
+        return { share: width * height / (glyph.width * glyph.height), cut: text.getBoundingClientRect().width > box.width + .5 };
+      });
+    });
+    expect(covered).toHaveLength(2);
+    // Before the change one count alone covered 27% to 43% of the glyph's box.
+    for (const one of covered) { expect(one.share, density).toBeLessThan(.15); expect(one.cut, density).toBe(false); }
+  }
+});
+
+for (const locale of ['zh', 'en'] as const) for (const chrome of ['macos', 'windows', 'linux'] as const) {
+  test(`every page stays in the narrow top row with host, phone and update beside it (${locale}, ${chrome})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1160, height: 780 });
+    await page.addInitScript(({ locale, chrome }) => {
+      localStorage.setItem('cliora:language', locale);
+      const agent = { macos: 'Macintosh; Intel Mac OS X 10_15_7', windows: 'Windows NT 10.0; Win64; x64', linux: 'X11; Linux x86_64' }[chrome];
+      Object.defineProperty(navigator, 'userAgent', { configurable: true, value: `Mozilla/5.0 (${agent}) AppleWebKit/537.36 Chrome/140 Safari/537.36` });
+      Object.defineProperty(navigator, 'platform', { configurable: true, value: { macos: 'MacIntel', windows: 'Win32', linux: 'Linux x86_64' }[chrome] });
+      (window as any).__shellVariant = { locale, chrome };
+    }, { locale, chrome });
+    await open(page);
+    await expect(page.locator('html')).toHaveAttribute('data-native', chrome);
+    await page.setViewportSize({ width: 720, height: 780 });
+    const pages = navigation(page).locator('[data-group="pages"]');
+    await pages.getByRole('button').nth(1).click();
+    await finish(page, 's-bg');
+    await expect(pill(page)).toHaveText('1');
+    // The three optional entries, as wide as the app draws them.
+    await page.evaluate(() => {
+      const group = document.querySelector('.nav [data-group="app"]')!;
+      const model = group.querySelector('.theme-cycle')!;
+      for (const name of ['sidebar-host', 'sidebar-remote', 'sidebar-update']) if (!group.querySelector(`.${name}`)) {
+        const copy = model.cloneNode(true) as HTMLElement;
+        copy.className = name; copy.dataset.stand = ''; group.append(copy);
+      }
+    });
+    for (const density of ['compact', 'standard', 'relaxed']) {
+      await page.evaluate((value) => new Promise((resolve) => { document.documentElement.dataset.density = value; requestAnimationFrame(() => requestAnimationFrame(resolve)); }), density);
+      for (const index of [0, 4]) {
+        await pages.getByRole('button').nth(index).click();
+        await expect(pages.getByRole('button').nth(index)).toHaveAttribute('aria-current', 'page');
+        const where = `${density} ${index}`;
+        const row = await page.evaluate(() => {
+          const pages = document.querySelector('.nav [data-group="pages"]')!.getBoundingClientRect();
+          const all = [...document.querySelectorAll('.nav button')].map((node) => node.getBoundingClientRect());
+          const buttons = [...document.querySelectorAll('.nav [data-group="pages"] button')].map((node) => node.getBoundingClientRect());
+          const bar = document.querySelector('.sidebar')!;
+          return { inside: buttons.every((box) => box.left >= pages.left - .5 && box.right <= pages.right + .5), last: Math.max(...all.map((box) => box.right)), room: bar.getBoundingClientRect().right - parseFloat(getComputedStyle(bar).paddingRight), glyphs: [...document.querySelectorAll('.nav [data-group="pages"] .nav-glyph')].filter((node) => (node as HTMLElement).checkVisibility()).length };
+        });
+        expect(row.inside, where).toBe(true);
+        expect(row.last, where).toBeLessThanOrEqual(row.room + .5);
+        expect(row.glyphs, where).toBe(5);
+        await expect(pages.getByRole('button').nth(index).locator('.nav-text'), where).toBeVisible();
+        await expectReadable(navigation(page), where);
+      }
+    }
+    // With room again every page has its name back.
+    await page.setViewportSize({ width: 760, height: 780 });
+    await page.evaluate(() => document.querySelectorAll('.nav [data-stand]').forEach((node) => node.remove()));
+    if (locale === 'zh') await expect(pages.locator('.nav-text:visible')).toHaveCount(5);
+  });
+}

@@ -127,6 +127,7 @@ mod terminal_paths;
 pub mod tray;
 pub mod twiglane;
 pub mod usage;
+mod window_state;
 mod windows_registry;
 #[cfg(windows)]
 #[path = "../../remote-agent/src/windows_security.rs"]
@@ -191,6 +192,9 @@ pub fn run() {
                 let _ = window.set_shadow(true);
             }
             app.manage(attention::AttentionState::default());
+            // The window is created hidden. Place it after the frame is settled, then show it;
+            // the focus event that follows needs the attention state above.
+            window_state::restore_and_show(app.handle());
             tray::setup(app);
             attention::install(app.handle());
             let attention_handle = app.handle().clone();
@@ -238,8 +242,18 @@ pub fn run() {
                 attention::reconcile_badge(window.app_handle());
                 return;
             }
+            if matches!(
+                event,
+                tauri::WindowEvent::Moved(_)
+                    | tauri::WindowEvent::Resized(_)
+                    | tauri::WindowEvent::ScaleFactorChanged { .. }
+            ) {
+                window_state::changed(window.app_handle());
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                window_state::flush(window.app_handle());
                 let status = window.app_handle().state::<tray::TrayState>().status();
                 if status.available {
                     if let Err(error) = window.hide() {
@@ -774,6 +788,7 @@ async fn auto_check_update(handle: tauri::AppHandle) {
 /// Dock click on macOS. A hidden main window stays hidden unless we show it.
 fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
+        window_state::flush(app);
         mobile_remote::shutdown();
         if let Err(error) = commands::checkpoint_workbench(app) {
             eprintln!("工作台恢复检查点保存失败：{error}");
@@ -782,6 +797,8 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         session_host::shutdown();
         remote::agent_pool::shutdown_all();
     } else if matches!(event, tauri::RunEvent::Exit) {
+        // Quitting from the macOS application menu or Dock skips ExitRequested.
+        window_state::flush(app);
         // Double-cleanup safety net to guarantee quick-tunnel and remote listeners never leak.
         mobile_remote::shutdown();
     }

@@ -151,13 +151,15 @@ test('row menu supports keyboard navigation and returns focus to its trigger', a
   const trigger = page.getByRole('button', { name: '配置 1 更多操作' });
   await trigger.click();
   const menu = page.getByRole('menu', { name: '配置 1 更多操作' });
+  await expect(menu.getByRole('menuitem', { name: '修改配置' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
   await expect(menu.getByRole('menuitem', { name: '复制配置' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(menu.getByRole('menuitem', { name: '添加额度查询' })).toBeFocused();
   await page.keyboard.press('End');
   await expect(menu.getByRole('menuitem', { name: '删除配置' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
-  await expect(menu.getByRole('menuitem', { name: '复制配置' })).toBeFocused();
+  await expect(menu.getByRole('menuitem', { name: '修改配置' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(menu).toHaveCount(0);
   await expect(trigger).toBeFocused();
@@ -272,4 +274,26 @@ test('a remote target is unconfirmed instead of empty or in effect', async ({ pa
   });
   expect(dot.background).toBe('rgba(0, 0, 0, 0)');
   expect(dot.shadow).toContain('inset');
+});
+
+test('a configuration read that fails is an error with a retry, not an empty page', async ({ page }) => {
+  await mockWorkspace(page, 2);
+  await page.addInitScript(() => {
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const original = internals.invoke;
+    (window as any).failReads = true;
+    internals.invoke = async (command: string, args: Record<string, any> = {}) => {
+      if (command === 'get_registered_tool_workspace' && (window as any).failReads) throw { message: '原生目录无法读取' };
+      return original(command, args);
+    };
+  });
+  await page.reload();
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
+  const failure = page.locator('.empty-state');
+  await expect(failure).toHaveAttribute('data-state', 'error');
+  await expect(failure).toContainText('配置读取失败');
+  await page.evaluate(() => { (window as any).failReads = false; });
+  await failure.getByRole('button', { name: '重试读取配置' }).click();
+  await expect(page.locator('[data-profile-id="p0"]')).toBeVisible();
+  await expect(failure).toHaveCount(0);
 });

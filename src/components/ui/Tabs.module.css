@@ -1,0 +1,49 @@
+.tabs {
+  position: relative;
+  display: flex;
+  gap: var(--space-4);
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  box-shadow: inset 0 -1px 0 var(--line);
+  scrollbar-width: none;
+}
+.tabs::-webkit-scrollbar { display: none; }
+.tabs > button {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1_5);
+  height: calc(var(--control-h) + var(--space-1));
+  padding: 0 var(--space-0_5);
+  color: var(--text-2);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  transition: color var(--fast) var(--ease);
+}
+.tabs[data-size="sm"] { gap: var(--space-3); }
+.tabs[data-size="sm"] > button { height: calc(var(--control-h-sm) + var(--space-1)); font-size: var(--fs-caption); }
+.tabs > button::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  border-radius: var(--radius-2xs);
+  background: transparent;
+}
+.tabs > button:hover:not(:disabled) { color: var(--text); }
+.tabs > button:hover:not(:disabled)::after { background: var(--line-strong); }
+.tabs > button[aria-selected="true"] { color: var(--text); }
+.tabs > button[aria-selected="true"]::after,
+.tabs > button[aria-selected="true"]:hover:not(:disabled)::after { background: var(--accent); }
+/* The row clips an outer ring, so the shared ring sits inset. */
+.tabs > button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; border-radius: var(--radius-sm); }
+.icon { display: inline-grid; place-items: center; flex: none; color: var(--text-3); }
+.icon > svg { width: var(--control-icon); height: var(--control-icon); }
+.tabs > button[aria-selected="true"] > .icon { color: var(--accent); }
+.count { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }

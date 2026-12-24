@@ -20,7 +20,8 @@ import { TerminalRenderPause } from './terminalRenderPause';
 import type { OutputChunk, PendingTerminalOutput } from './pendingOutput';
 import { createTerminalIme, type TerminalIme } from './terminalIme';
 import { computeAppWheelSteps, computeViewportWheelLines, createWheelAccumulator, resetWheelAccumulator } from './terminalWheel';
-import { applyCommandMarker, applyProgressReport, commandStateKey, idleCommandState, parseCommandMarker, parseProgressReport, type TerminalCommandState } from './terminalCommandState';
+import { applyCommandMarker, applyProgressReport, commandStateKey, idleCommandState, parseCommandMarker, parseProgressReport, withScreenActivity, type TerminalCommandState } from './terminalCommandState';
+import { TerminalLiveOutput, type ScreenChange } from './terminalLiveOutput';
 import { TerminalProgramStatuses } from './terminalProgramStatus';
 import { stripHistorySideEffects } from './terminalReplaySanitizer';
 import { TERMINAL_SCROLL_MULTIPLIER, type TerminalScrollSpeed } from '../../lib/terminalPreferences';
@@ -58,10 +59,15 @@ function subscribeActivityGlyph(sessionId: string, listener: () => void) {
   };
 }
 
+/** The spinner frame a CLI currently prepends to its title, or ''. */
+export function useActivityGlyph(sessionId: string): string {
+  const subscribe = useCallback((listener: () => void) => subscribeActivityGlyph(sessionId, listener), [sessionId]);
+  return useSyncExternalStore(subscribe, () => activityGlyphs.get(sessionId) ?? '');
+}
+
 /** The CLI's live spinner frame in front of a session title. */
 export function ActivityGlyph({ sessionId }: { sessionId: string }) {
-  const subscribe = useCallback((listener: () => void) => subscribeActivityGlyph(sessionId, listener), [sessionId]);
-  const glyph = useSyncExternalStore(subscribe, () => activityGlyphs.get(sessionId) ?? '');
+  const glyph = useActivityGlyph(sessionId);
   if (!glyph) return null;
   return <><span className={styles.titleGlyph}>{glyph}</span>{' '}</>;
 }
@@ -99,6 +105,8 @@ export type TerminalHandle = {
   getSelection: () => string;
   clearSelection: () => void;
   copySelection: () => boolean;
+  /** The session came into view: what was drawn before needs no reminder. */
+  seen: () => void;
   paste: (text: string) => void;
   readonly bracketedPaste: boolean;
   pasteAttachments: (payloads: string[]) => Promise<void>;
@@ -432,6 +440,8 @@ export type TerminalBridge = {
   bell: (sessionId: string) => void;
   title: (sessionId: string, title: string) => void;
   outputActive: (sessionId: string, active: boolean) => void;
+  /** Whether the user can see this session now: `active` stays set behind another page. */
+  inView: (sessionId: string) => boolean;
   /** The adapter's own read of the current screen, or null when it recognizes nothing. */
   semantics: (sessionId: string, value: TerminalSemantics | null) => void;
   /** Command phase (OSC 133) and program progress (OSC 9;4) of this terminal, or null when idle. */
@@ -524,6 +534,7 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
   const focusedRef = useRef(focused);
   const suspendInputRef = useRef(suspendInput);
   const runningRef = useRef(running);
+  const endActivityRef = useRef<(() => void) | null>(null);
   const remoteRef = useRef(remote);
   const imagePasteRef = useRef(onFilesPaste);
   const fontSizeRef = useRef(fontSize);
@@ -601,8 +612,11 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
     const cursorSub = term.onCursorMove(() => ime.schedule());
     let acceptLive = false;
     let replayReady = false;
-    let liveStreaming = false;
-    let liveTimer = 0;
+    const liveOutput: TerminalLiveOutput = new TerminalLiveOutput((value) => {
+      bridge.current.outputActive(sessionId, value);
+      // A working screen that is no longer believed must not keep hiding the program's own report.
+      if (!value && liveOutput.still) projectCommand();
+    }, () => bridge.current.inView(sessionId), uiAdapterFor(toolId).terminalStillMs);
     const activity = uiAdapterFor(toolId).terminalActivity;
     const semantics = uiAdapterFor(toolId).terminalSemantics;
     let terminalTitle = '';
@@ -671,19 +685,6 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
         flushTimer = window.setTimeout(flushWrites, delay);
       }
     };
-    const markLiveOutput = () => {
-      if (disposed || !runningRef.current) return;
-      if (knownActivity !== null) return;
-      if (!liveStreaming) {
-        liveStreaming = true;
-        bridge.current.outputActive(sessionId, true);
-      }
-      window.clearTimeout(liveTimer);
-      liveTimer = window.setTimeout(() => {
-        liveStreaming = false;
-        if (!disposed) bridge.current.outputActive(sessionId, false);
-      }, 1500);
-    };
     const writeChunk = (chunk: OutputChunk, isLive = false) => {
       if (!chunk.data || disposed) return;
       try {
@@ -717,7 +718,9 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       // without holding a single key or a cursor reply for a frame.
       if (!runningRef.current || !data) return;
       awaitingInputResponse = true;
-      if (!binary && (data.includes('\r') || data.includes('\n'))) markLiveOutput();
+      if (!binary && (data.includes('\r') || data.includes('\n'))) liveOutput.submit();
+      // Device replies and navigation keys start with an escape; anything else is typed text.
+      else if (!binary && !data.startsWith('\x1b')) liveOutput.typing();
       pendingInput.push(ptyBytes(data, binary));
       if (inputScheduled) return;
       inputScheduled = true;
@@ -1027,11 +1030,12 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       activityTimer = 0;
       if (disposed) return;
       const buffer = term.buffer.active;
-      const previousActivity = knownActivity;
-      // Only CLI-specific footer readers need these rows. Known states never
-      // allocate a copy of the full viewport or inspect the scrollback buffer.
-      const footer = activity || semantics ? Array.from({ length: Math.min(term.rows, 12) }, (_, row) => buffer.getLine(buffer.baseY + Math.max(0, term.rows - 12) + row)?.translateToString(true) ?? '') : [];
-      knownActivity = activity?.({ title: terminalTitle, lines: footer }) ?? null;
+      // Only CLI-specific footer readers need these rows; the scrollback buffer is never inspected.
+      // An inline TUI starts at the top of a fresh terminal, so the footer ends at the last drawn row.
+      let footerEnd = term.rows;
+      if (activity || semantics) while (footerEnd > 12 && !buffer.getLine(buffer.baseY + footerEnd - 1)?.translateToString(true).trim()) footerEnd -= 1;
+      const footer = activity || semantics ? Array.from({ length: Math.min(term.rows, 12) }, (_, row) => buffer.getLine(buffer.baseY + Math.max(0, footerEnd - 12) + row)?.translateToString(true) ?? '') : [];
+      knownActivity = runningRef.current ? activity?.({ title: terminalTitle, lines: footer }) ?? null : null;
       if (semantics) {
         const read = semantics({ title: terminalTitle, lines: footer });
         // Publish the facts the workbench acts on: asks for a person and waits for input. The
@@ -1042,18 +1046,20 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
           if (!disposed) bridge.current.semantics(sessionId, read);
         }
       }
-      if (knownActivity !== null || !runningRef.current) {
+      if (!runningRef.current) {
         lastScreen = '';
-        window.clearTimeout(liveTimer);
-        if (knownActivity !== null && liveStreaming !== knownActivity) {
-          liveStreaming = knownActivity;
-          if (!disposed && runningRef.current) bridge.current.outputActive(sessionId, knownActivity);
-        }
+        liveOutput.end();
       } else {
         const screen = Array.from({ length: term.rows }, (_, row) => buffer.getLine(buffer.baseY + row)?.translateToString(true) ?? '').join('\n');
-        if ((pendingLiveOutput && screen !== lastScreen) || (previousActivity !== null && liveStreaming)) markLiveOutput();
+        let change: ScreenChange = 'none';
+        if (pendingLiveOutput && screen !== lastScreen) {
+          change = lastScreen && screen.replace(/[\d\s]+/g, ' ') === lastScreen.replace(/[\d\s]+/g, ' ') ? 'digits' : 'content';
+        }
         lastScreen = screen;
+        liveOutput.screen(knownActivity, change);
+        if (change === 'digits') liveOutput.tick(); else if (change === 'content') liveOutput.output();
       }
+      projectCommand();
       pendingLiveOutput = false;
       if (publishedTitle !== terminalTitle) {
         publishedTitle = terminalTitle;
@@ -1099,6 +1105,7 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       getSelection: () => (!disposed && term.hasSelection() ? term.getSelection() : ''),
       clearSelection: () => { if (!disposed) term.clearSelection(); },
       copySelection: () => !disposed && copySelection(),
+      seen: () => liveOutput.seen(),
       paste: (text: string) => { if (!disposed && activeRef.current && runningRef.current && text) term.paste(text); },
       get bracketedPaste() { return term.modes.bracketedPasteMode; },
       pasteFiles,
@@ -1248,14 +1255,31 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
     // split pane reports its own command while the other keeps its state.
     let command: TerminalCommandState = idleCommandState;
     let publishedCommand = commandStateKey(command);
+    let programState = command.program?.state;
     const publishCommand = (next: TerminalCommandState) => {
       if (next === command) return;
       command = next;
-      const key = commandStateKey(next);
+      projectCommand();
+    };
+    // Marks and screen reads arrive separately; either one can change what the workbench is told.
+    const projectCommand = () => {
+      const shown = withScreenActivity(command, liveOutput.still ? null : knownActivity);
+      const key = commandStateKey(shown);
       // An identical repaint of the same marks is not new evidence.
       if (key === publishedCommand) return;
       publishedCommand = key;
-      if (!disposed) bridge.current.command(sessionId, next);
+      if (disposed) return;
+      const previousState = programState;
+      programState = shown.program?.state;
+      bridge.current.command(sessionId, shown);
+      // A lost transport or replayed history also changes the report, but ends no turn here.
+      if (previousState === 'working' && (programState === 'done' || programState === 'idle' || programState === 'error')
+        && runningRef.current && replayReady && !replies.replaying) liveOutput.finished();
+    };
+    endActivityRef.current = () => {
+      knownActivity = null;
+      liveOutput.end();
+      projectCommand();
     };
     const programs = new TerminalProgramStatuses();
     let currentCommandStart: { marker: ReturnType<Terminal['registerMarker']> | null; line: number } | null = null;
@@ -1283,6 +1307,7 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       if (marker.kind === 'prompt') {
         programs.prompt();
       } else if (marker.kind === 'executing') {
+        liveOutput.boundary();
         disposeMarker(currentCommandStart?.marker);
         let startMarker: ReturnType<Terminal['registerMarker']> | null = null;
         try { startMarker = term.registerMarker(0) ?? null; } catch { /* ignore */ }
@@ -1553,7 +1578,9 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       if (imeRef.current === ime) imeRef.current = null;
       replies.dispose();
       window.clearTimeout(repaintTimer);
-      window.clearTimeout(liveTimer);
+      // An ended session can lose its terminal at once; the workbench must not keep it as active.
+      liveOutput.end();
+      endActivityRef.current = null;
       window.clearTimeout(activityTimer);
       flushWrites();
       cancelAnimationFrame(resizeFrame);
@@ -1606,6 +1633,11 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       }
     };
   }, [sessionId, toolId, writers, pending, handles, bridge]);
+
+  // A process can end without printing anything, so its last screen must not stay "working".
+  useEffect(() => {
+    if (!running) endActivityRef.current?.();
+  }, [running]);
 
   useEffect(() => {
     const term = termRef.current;

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Button, Segmented, Switch } from '../../components/ui';
+import { Badge, Button, Segmented, Switch, StatePanel } from '../../components/ui';
 import { getVersion } from '@tauri-apps/api/app';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { check, type Update } from '@tauri-apps/plugin-updater';
@@ -13,6 +13,7 @@ import { TraySettings } from './TerminalSettings';
 import { navigateChoices } from '../../lib/choiceNavigation';
 import { confirmAction } from '../../lib/confirm';
 import { acp, native, nativeAvailable } from '../../lib/native';
+import { INTERFACE_DENSITY_PREFERENCES, setInterfaceDensity, useInterfaceDensity } from '../../lib/interfaceDensity';
 import { searchShortcutHint } from '../../lib/shortcut';
 import { useToastContext } from '../../lib/toast';
 import { setUpdateOffer, useUpdateOffer, type UpdateOffer } from '../../lib/appUpdate';
@@ -206,6 +207,24 @@ function ThemeChoice({ value, disabled, onChange }: { value: Theme; disabled: bo
   </div>;
 }
 
+/** Applies at once and saves itself, like the language; no native preference is involved. */
+function DensityRow() {
+  const { t } = useTranslation();
+  const { preference, density } = useInterfaceDensity();
+  return <div className="setting-row" id="settings-density">
+    <span>
+      <strong>{t('settings.density.label')}</strong>
+      <small>{t('settings.density.hint')}{preference === 'auto' && <> {t('settings.density.autoNow', { density: t(`settings.density.${density}`) })}</>}</small>
+    </span>
+    <Segmented
+      label={t('settings.density.label')}
+      value={preference}
+      onChange={setInterfaceDensity}
+      options={INTERFACE_DENSITY_PREFERENCES.map((id) => ({ value: id, label: t(`settings.density.${id}`) }))}
+    />
+  </div>;
+}
+
 function LanguageChoice({ value, disabled }: { value: AppLanguage; disabled: boolean }) {
   const { t } = useTranslation();
   return <Segmented
@@ -322,7 +341,7 @@ function NotificationSettings({ value, disabled, onChange }: {
     <div className="setting-intro">
       <h2>{t('settings.notifications.title')}</h2>
       <p>{t('settings.notifications.description')}</p>
-      {savedNotice && <span className={styles.saved} role="status"><Icon name="check" size={13} />{savedNotice}</span>}
+      {savedNotice && <span className="setting-saved" role="status"><Icon name="check" size={13} />{savedNotice}</span>}
       {error && <p className={styles.iconAlert} role="alert"><Icon name="alert" size={14} /><span>{error}</span></p>}
     </div>
     <div className="setting-row">
@@ -476,12 +495,9 @@ function PermissionRules({ open, tools }: { open: boolean; tools: readonly ToolI
   return <div className={`setting-row ${styles.rules}`} data-permission-rules="">
     <span><strong>{t('settings.advanced.rulesTitle')}</strong><small>{t('settings.advanced.rulesHint')}</small></span>
     <div className={styles.rulesBody}>
-      {loadFailed && <p className={styles.iconAlert} role="alert">
-        <Icon name="alert" size={14} /><span>{t('settings.advanced.rulesLoadFailed')}</span>
-        <Button size="sm" onClick={() => setReload((value) => value + 1)}>{t('settings.advanced.rulesRetry')}</Button>
-      </p>}
+      {loadFailed && <StatePanel layout="inline" state="error" title={t('settings.advanced.rulesLoadFailed')} action={<Button size="sm" onClick={() => setReload((value) => value + 1)}>{t('settings.advanced.rulesRetry')}</Button>} />}
       {deleteFailed && <p className={styles.iconAlert} role="alert"><Icon name="alert" size={14} /><span>{t('settings.advanced.ruleDeleteFailed')}</span></p>}
-      {deletedNotice && <span className={styles.saved} role="status"><Icon name="check" size={13} />{deletedNotice}</span>}
+      {deletedNotice && <span className="setting-saved" role="status"><Icon name="check" size={13} />{deletedNotice}</span>}
       {rules && !rules.length && !loadFailed && <p className={styles.rulesEmpty} data-permission-rules-empty="">{t('settings.advanced.rulesEmpty')}</p>}
       {groups.map((group) => <section key={group.key} className={styles.rulesGroup} data-permission-rule-group="" aria-label={`${group.project} · ${group.tool}`}>
         <p className={styles.rulesGroupHead}><span title={group.project}>{group.project}</span><span aria-hidden="true">·</span><span>{group.tool}</span></p>
@@ -567,7 +583,7 @@ export function AdvancedSettings({ tools = [] }: { tools?: readonly ToolItem[] }
       <span>
         <h2>{t('settings.advanced.title')}</h2>
         <p>{t('settings.advanced.description')}</p>
-        {savedNotice && <span className={styles.saved} role="status"><Icon name="check" size={13} />{savedNotice}</span>}
+        {savedNotice && <span className="setting-saved" role="status"><Icon name="check" size={13} />{savedNotice}</span>}
       </span>
       <Icon name="chevronDown" size={16} className={styles.advancedChevron} />
     </summary>
@@ -671,7 +687,7 @@ export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons,
   }
 
   const ack = (target: string) => saved?.target === target
-    ? <span className={styles.saved} role="status"><Icon name="check" size={13} />{saved.text}</span>
+    ? <span className="setting-saved" role="status"><Icon name="check" size={13} />{saved.text}</span>
     : null;
 
   if (pane === 'tools') return <div className={styles.stack}>
@@ -727,8 +743,7 @@ export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons,
           </li>;
         })}
       </ul> : !!toolNeedle && <div className="managed-empty">
-        <p>{t('settings.managed.noMatch', { query: toolQuery.trim() })}</p>
-        <Button size="sm" variant="ghost" onClick={() => setToolQuery('')}>{t('common.search.clear')}</Button>
+        <StatePanel layout="inline" state="no-results" title={t('settings.managed.noMatch', { query: toolQuery.trim() })} action={<Button size="sm" variant="ghost" onClick={() => setToolQuery('')}>{t('common.search.clear')}</Button>} />
       </div>}
       {preservedUnknown.map((item) => <div className="setting-row" key={item.id}>
         <span><strong>{item.id}</strong><small>{t('settings.managed.preservedUnknown', { count: item.profileCount })}</small></span>
@@ -751,6 +766,7 @@ export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons,
         </div>
         <ThemeChoice value={theme} disabled={busy} onChange={chooseTheme} />
       </div>
+      <DensityRow />
       <div className="setting-row">
         <span><strong>{t('settings.language.label')}</strong><small>{t('settings.language.hint')}</small></span>
         <LanguageChoice value={language} disabled={busy} />

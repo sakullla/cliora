@@ -1203,7 +1203,7 @@ test('Skill scan failure replaces an existing list instead of keeping it as comp
   await page.getByRole('tab', { name: 'Skill', exact: true }).click();
   await page.getByRole('button', { name: /kept/ }).click();
   await page.getByRole('switch', { name: '启用 Skill' }).click();
-  await expect(page.getByText('Skill 列表加载失败：插件清单无法读取')).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: 'Skill 读取失败' })).toContainText('插件清单无法读取');
   await expect(page.getByText('这个 CLI 还没有生效的 Skill')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /kept/ })).toHaveCount(0);
 });

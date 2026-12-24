@@ -70,7 +70,7 @@ test('returning to the workbench keeps the session the user selected', async ({ 
   await expect(launched).toHaveAttribute('aria-selected', 'false');
 });
 
-test('the CLI spinner stays in front of the terminal title', async ({ page }) => {
+test('the CLI spinner stays in front of the title-bar title and out of the session row', async ({ page }) => {
   await page.addInitScript(() => {
     const sessions = [{ id: 's1', toolId: 'claude_code', projectId: null, directory: 'C:/home', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() }];
     const bridge: { handlers: Array<(event: { payload: unknown }) => void>; listens: Record<string, number> } = { handlers: [], listens: {} };
@@ -106,18 +106,21 @@ test('the CLI spinner stays in front of the terminal title', async ({ page }) =>
   await expect(tab).toBeVisible();
   const emit = (text: string) => page.evaluate((value) => (window as unknown as { __emitOutput: (text: string) => void }).__emitOutput(value), text);
   await emit('\u001b]0;\u2733 develop分支更新\u0007');
-  // The CLI spinner is the live activity icon, so it belongs to the title.
-  await expect(tab.locator('strong')).toHaveText('✳ develop分支更新');
+  // The row says its state with its own icon, so the CLI spinner stays with the title bar.
+  const heading = page.getByRole('region', { name: '当前会话' }).locator('h2');
+  await expect(heading).toHaveText('✳ develop分支更新');
+  await expect(tab.locator('strong')).toHaveText(/^develop分支更新$/);
   // The task title leads the card; grouped under its project header "home", the subtitle shows the CLI name without repeating "home" (R4).
   await expect(tab.locator('[class*="sessionPlace"]')).toHaveText('Claude Code');
   await emit('\u001b]0;\u25d1 \u2736 修复登录\u0007');
-  await expect(tab.locator('strong')).toHaveText('◑ ✶ 修复登录');
+  await expect(heading).toHaveText('◑ ✶ 修复登录');
+  await expect(tab.locator('strong')).toHaveText(/^修复登录$/);
   // Hover text must not follow the spinner, or the native tooltip restarts on every frame and flickers.
-  const heading = page.getByRole('region', { name: '当前会话' }).locator('h2');
   await expect(tab).toHaveAttribute('title', /^修复登录\n/);
   await expect(heading).toHaveAttribute('title', 'Claude Code · 修复登录');
   await emit('\u001b]0;\u25d2 \u273b 修复登录\u0007');
-  await expect(tab.locator('strong')).toHaveText('◒ ✻ 修复登录');
+  await expect(heading).toHaveText('◒ ✻ 修复登录');
+  await expect(tab.locator('strong')).toHaveText(/^修复登录$/);
   await expect(tab).toHaveAttribute('title', /^修复登录\n/);
   await expect(heading).toHaveAttribute('title', 'Claude Code · 修复登录');
 });

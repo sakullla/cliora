@@ -10,7 +10,15 @@ use crate::adapters::{CliAdapter, Registry};
 use super::adapter;
 
 const LOG_BYTES: usize = 64 * 1024;
-static ACTIVE: Mutex<Option<(String, Arc<AtomicBool>)>> = Mutex::new(None);
+
+struct Active { tool: String, cancelled: Arc<AtomicBool>, replaces_cli: bool }
+static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
+
+/// The ACP bridge is a package of its own: its lifecycle leaves the CLI's files alone.
+/// Mirrors `isAcpMaintenanceAction` on the 工具 page.
+pub fn is_acp_action(action: &str) -> bool {
+    matches!(action, "install_acp" | "upgrade_acp" | "uninstall_acp" | "migrate_acp")
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,15 +28,44 @@ pub struct MaintenanceProgress { pub tool_id: String, pub output: String }
 #[serde(rename_all = "camelCase")]
 pub struct MaintenanceResult { pub output: String, pub version: Option<String> }
 
-struct ActiveGuard;
+#[derive(Debug)]
+pub(crate) struct ActiveGuard { cancelled: Arc<AtomicBool> }
 impl Drop for ActiveGuard {
     fn drop(&mut self) { *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = None; }
 }
 
+/// One run at a time. The run counts as active until the guard is dropped.
+pub(crate) fn begin(tool: &str, action: &str) -> Result<ActiveGuard, String> {
+    let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+    if active.is_some() { return Err("已有安装或更新正在进行，请等待完成".into()); }
+    let cancelled = Arc::new(AtomicBool::new(false));
+    *active = Some(Active { tool: tool.to_owned(), cancelled: cancelled.clone(), replaces_cli: !is_acp_action(action) });
+    Ok(ActiveGuard { cancelled })
+}
+
 pub fn cancel(tool: &str) {
-    if let Some((id, flag)) = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        if id == tool { flag.store(true, Ordering::Relaxed); }
+    if let Some(active) = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if active.tool == tool { active.cancelled.store(true, Ordering::Relaxed); }
     }
+}
+
+/// Applying a configuration runs the CLI to confirm its version, so it has to wait while a run on
+/// this computer replaces that CLI's files. Every local apply asks here before it touches anything.
+pub fn ensure_not_replacing(registry: &Registry, tool: &str) -> Result<(), String> {
+    replaced_cli(registry, tool).map_or(Ok(()), |name| Err(format!("正在安装、更新或卸载 {name}，请等待完成或取消后再应用它的配置")))
+}
+
+/// Saving the native files in use probes the CLI and writes its files, like an apply. Saving a named
+/// configuration only writes this app's own database and never asks.
+pub fn ensure_current_files_writable(registry: &Registry, tool: &str) -> Result<(), String> {
+    replaced_cli(registry, tool).map_or(Ok(()), |name| Err(format!("正在安装、更新或卸载 {name}，请等待完成或取消后再保存正在使用的文件")))
+}
+
+/// The name of `tool` while a run on this computer replaces its files.
+fn replaced_cli(registry: &Registry, tool: &str) -> Option<String> {
+    let replacing = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        .is_some_and(|active| active.replaces_cli && active.tool == tool);
+    replacing.then(|| registry.get(tool).map_or(tool, |adapter| adapter.name()).to_owned())
 }
 
 /// Resolve an adapter-declared ACP bridge maintenance command for a remote host.
@@ -422,13 +459,8 @@ pub fn maintain(registry: &Registry, tool: &str, action: &str, source: &str, ver
     let source = if source == "claude_native" { "native" } else { source };
     let adapter = registry.get(tool).ok_or("此 CLI 适配器未注册")?;
     let (script, expected_source) = script(adapter, action, source, version)?;
-    let cancelled = Arc::new(AtomicBool::new(false));
-    {
-        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        if active.is_some() { return Err("已有安装或更新正在进行，请等待完成".into()); }
-        *active = Some((tool.to_owned(), cancelled.clone()));
-    }
-    let _guard = ActiveGuard;
+    let guard = begin(tool, action)?;
+    let cancelled = &guard.cancelled;
     let mut command = shell(&script, home);
     // Native self-updaters (e.g. `opencode upgrade`, `claude update`) live in
     // adapter-owned native binary directories that a GUI app's inherited PATH
@@ -436,7 +468,7 @@ pub fn maintain(registry: &Registry, tool: &str, action: &str, source: &str, ver
     if source == "native" || expected_source.as_deref() == Some("native") {
         prepend_path_dirs(&mut command, &adapter.native_binary_directories(home));
     }
-    let output = run(command, &cancelled, Duration::from_secs(15 * 60), &|output| {
+    let output = run(command, cancelled, Duration::from_secs(15 * 60), &|output| {
         progress(MaintenanceProgress { tool_id: tool.to_owned(), output: output.to_owned() });
     });
     // Failures can also modify shims: never keep pre-install probe evidence.
@@ -470,6 +502,62 @@ pub fn maintain(registry: &Registry, tool: &str, action: &str, source: &str, ver
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct NoStore;
+    impl crate::credentials::CredentialStore for NoStore {
+        fn put(&self, _: &str, _: &str) -> Result<(), String> { Err("unused".into()) }
+        fn get(&self, _: &str) -> Result<String, String> { Err("unused".into()) }
+        fn delete(&self, _: &str) -> Result<(), String> { Err("unused".into()) }
+    }
+
+    // ACTIVE is shared by the whole test process, so only tool ids no other test uses appear here.
+    #[test]
+    fn a_configuration_waits_only_while_its_own_cli_is_replaced() {
+        let registry = Registry::builtins();
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::database::Database::open(&temp.path().join("db")).unwrap();
+        let store = NoStore;
+        let apply = |tool: &str| super::super::apply::apply_registered_profile(
+            &registry, &db, &store, tool, "absent-profile", adapter::Scope::Global, temp.path(), None, None, false,
+        ).unwrap_err();
+        let waits = "正在安装、更新或卸载 synthetic-cli，请等待完成或取消后再应用它的配置";
+        for action in ["install", "install_native", "upgrade", "upgrade_major", "uninstall", "uninstall_npm"] {
+            let run = begin("synthetic-cli", action).unwrap();
+            assert_eq!(apply("synthetic-cli"), waits, "{action}");
+            assert_ne!(apply("other-synthetic-cli"), waits, "{action}");
+            assert!(begin("other-synthetic-cli", "upgrade").is_err());
+            drop(run);
+            assert_ne!(apply("synthetic-cli"), waits, "{action}");
+        }
+        for action in ["install_acp", "upgrade_acp", "uninstall_acp", "migrate_acp"] {
+            let _run = begin("synthetic-cli", action).unwrap();
+            assert_ne!(apply("synthetic-cli"), waits, "{action}");
+        }
+        // Saving the files in use waits as well, with a reason of its own; a named configuration does not.
+        let draft: super::super::configuration::ConfigurationDraft = {
+            let sessions = super::super::workspace::DraftSessions::default();
+            let mut draft = sessions.begin(&registry, &db, super::super::workspace::ConfigurationBeginRequest {
+                tool_id: "open_code".into(), scope: adapter::Scope::Global, project_path: None, session_id: "current".into(),
+                subject: crate::adapters::configuration::ConfigurationSubject::Current, profile: None,
+                remote_target_id: None, remote_common: None, remote_files: Default::default(),
+            }, None, vec![], None).unwrap();
+            draft.profile.tool = "synthetic-cli".into();
+            draft
+        };
+        let sessions = super::super::workspace::DraftSessions::default();
+        let waits = "正在安装、更新或卸载 synthetic-cli，请等待完成或取消后再保存正在使用的文件";
+        for (action, blocked) in [("upgrade", true), ("uninstall", true), ("upgrade_acp", false)] {
+            let _run = begin("synthetic-cli", action).unwrap();
+            assert_eq!(sessions.save_current(&registry, &db, &store, draft.clone(), &[]).err().as_deref() == Some(waits), blocked, "{action}");
+            assert_ne!(sessions.save_database(&registry, &db, &store, draft.clone()).err().as_deref(), Some(waits), "{action}");
+        }
+        assert_ne!(sessions.save_current(&registry, &db, &store, draft, &[]).err().as_deref(), Some(waits));
+        // A registered CLI is called by its name.
+        let _run = begin("mimo_code", "upgrade").unwrap();
+        let name = registry.get("mimo_code").map_or("mimo_code", |adapter| adapter.name());
+        assert!(ensure_not_replacing(&registry, "mimo_code").unwrap_err().contains(name));
+    }
+
     #[test]
     fn utf8_output_survives_every_pipe_chunk_boundary() {
         let text = "安装失败（403）\r\n重试 🛠";

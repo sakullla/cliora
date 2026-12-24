@@ -8,7 +8,7 @@ import { altLabel, modLabel } from '../../lib/shortcut';
 import { SessionActivityIcon } from './SessionActivityIcon';
 import { SessionTitle, stableTitle } from './SessionTitle';
 import { placeParts, type PlaceParts } from './railTitle';
-import { ActivityGlyph } from './SessionTerminal';
+import { useActivityGlyph } from './SessionTerminal';
 import type { WorkbenchSession } from '../../types/launch';
 import type { CompareGroup } from './compare/compareGroupModel';
 import { remoteSessionMayExist, sessionConfirmedEnded } from './sessionState';
@@ -128,6 +128,14 @@ export function matchesRailFilter(item: RailSession, filter: RailStatusFilter): 
   }
 }
 
+/**
+ * Someone has to act on this row: a request, a bell or a failure nobody has looked at. An
+ * archived session can still wait, and counts here as it does in the inbox.
+ */
+export function railNeedsAttention(item: RailSession): boolean {
+  return item.bucket === 'attention' || item.task === 'needsYou' || item.attention;
+}
+
 export function groupRailSessions(
   sessions: RailSession[],
   options: {
@@ -152,8 +160,11 @@ export function groupRailSessions(
   const activeSessions = visibleSessions.filter((item) => !archivedIdSet.has(item.session.id));
 
   // Confirmed ended sessions (neither pinned nor unconfirmed remote) settle into the ended group.
+  // A failed one goes there at once: reading it changes its bucket and must not move the row
+  // out from under the pointer.
   const endedSessions = activeSessions.filter(
-    (item) => !item.pinned && !remoteSessionMayExist(item.session) && item.bucket === 'ended',
+    (item) => !item.pinned && !remoteSessionMayExist(item.session)
+      && (item.bucket === 'ended' || (item.task === 'error' && !item.session.running)),
   );
   const endedIds = new Set(endedSessions.map((item) => item.session.id));
   const liveSessions = activeSessions.filter((item) => !endedIds.has(item.session.id));
@@ -182,12 +193,14 @@ export function groupRailSessions(
     else entry.normal.push(item);
   }
 
+  // Folding a group hides what can wait. The open session and the ones that need someone stay.
+  const staysVisible = (item: RailSession) => item.session.id === options.selectedId || railNeedsAttention(item);
   const collapsedProjects = options.collapsedProjects ?? new Set<string>();
   const projectGroups: RailProjectGroup[] = groupOrder.map((key) => {
     const entry = groupBuckets.get(key)!;
     const items = [...entry.pinned, ...entry.normal];
     const collapsed = collapsedProjects.has(key) && !options.narrow && !hasSearch;
-    const visibleItems = collapsed ? items.filter((item) => item.session.id === options.selectedId) : items;
+    const visibleItems = collapsed ? items.filter(staysVisible) : items;
     return {
       key,
       label: entry.label,
@@ -202,7 +215,7 @@ export function groupRailSessions(
 
   // Searching temporarily expands folded groups so matches inside them are immediately reachable.
   const effectiveEndedCollapsed = options.endedCollapsed && !options.narrow && !hasSearch;
-  const endedVisible = effectiveEndedCollapsed ? endedSessions.filter((item) => item.session.id === options.selectedId) : endedSessions;
+  const endedVisible = effectiveEndedCollapsed ? endedSessions.filter(staysVisible) : endedSessions;
   const effectiveArchivedCollapsed = (options.archivedCollapsed ?? true) && !options.narrow && !hasSearch;
   const archivedVisible = effectiveArchivedCollapsed
     ? archivedSessions.filter((item) => item.session.id === options.selectedId)
@@ -235,6 +248,31 @@ export function PlaceLabel({ text, parts }: { text: string; parts?: PlaceParts }
   return <><span className={styles.placeHead}>{parts.head}</span><span className={styles.placeTail}>{parts.tail}</span></>;
 }
 
+/** Frames within this time count as one animation; a longer pause ends it. */
+const GLYPH_MOVING_MS = 4000;
+
+/**
+ * The CLI's own title spinner, for a row whose state does not say it is working. Some CLIs keep
+ * animating only their window title, which no screen reading sees. A mark that stands still
+ * (✳ in front of an idle prompt) says nothing, so only a moving one shows.
+ */
+function MovingGlyph({ sessionId }: { sessionId: string }) {
+  const { t } = useTranslation();
+  const glyph = useActivityGlyph(sessionId);
+  const frames = useRef<number[]>([]);
+  const [moving, setMoving] = useState(false);
+  useEffect(() => {
+    if (!glyph) { frames.current = []; setMoving(false); return; }
+    const now = Date.now();
+    frames.current = [...frames.current.filter((at) => now - at < GLYPH_MOVING_MS), now].slice(-3);
+    if (frames.current.length === 3) setMoving(true);
+    const timer = window.setTimeout(() => setMoving(false), GLYPH_MOVING_MS);
+    return () => window.clearTimeout(timer);
+  }, [glyph]);
+  if (!moving || !glyph) return null;
+  return <span className={styles.movingGlyph} data-rail-moving-glyph="" title={t('sessions.railTitleMoving')}>{glyph}</span>;
+}
+
 /** Pointer travel before a press on a session becomes a drag instead of a click. */
 const DRAG_THRESHOLD = 5;
 /** Distance from the list edge where a drag scrolls the list. */
@@ -265,7 +303,14 @@ function directoryTail(path: string): string {
 }
 
 export type SessionRailProps = {
+  /** The rows of this host that match the search. */
   sessions: RailSession[];
+  /** Every session of this host, whatever the search says; the line at the top counts these. */
+  hostSessions: RailSession[];
+  /** Entries in the cross-host inbox, and the way to open it from the line at the top. */
+  inboxCount: number;
+  inboxOpen: boolean;
+  onToggleInbox: (anchor: HTMLElement) => void;
   total: number;
   /** Optional cross-host Global Inbox trigger docked in the rail header (R3, R5). */
   inboxSlot?: ReactNode;
@@ -322,7 +367,7 @@ export type SessionRailProps = {
  * The session list is memoised: the workbench re-renders for many reasons, and the list only
  * has to follow the facts it shows.
  */
-export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlot, statusFilter = 'all', onStatusFilterChange, onBatchArchive, collapsedProjects, onToggleProjectGroup, compareGroups = [], collapsedCompareGroups, onToggleCompareGroup, onOpenCompareSummary, onFocusCompareGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, drawer = false, busy, canLaunch, endedCollapsed, archivedCollapsed = true, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
+export const SessionRail = memo(function SessionRail({ sessions, hostSessions, inboxCount, inboxOpen, onToggleInbox, total, inboxSlot, statusFilter = 'all', onStatusFilterChange, onBatchArchive, collapsedProjects, onToggleProjectGroup, compareGroups = [], collapsedCompareGroups, onToggleCompareGroup, onOpenCompareSummary, onFocusCompareGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, drawer = false, busy, canLaunch, endedCollapsed, archivedCollapsed = true, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
   const press = useRef<DragPress | null>(null);
@@ -396,6 +441,41 @@ export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlo
     effectiveArchivedCollapsed,
     renderedIds,
   } = grouped;
+
+  // Counted over the whole host: a search narrows the list, not what is waiting.
+  const needsCount = hostSessions.filter(railNeedsAttention).length;
+  const workingCount = hostSessions.filter((item) => matchesRailFilter(item, 'working')).length;
+  const [locating, setLocating] = useState<string | null>(null);
+  /** Opens the next session that needs someone, in list order after the open one. */
+  function locateNext() {
+    const needing = new Map(hostSessions.filter(railNeedsAttention).map((item) => [item.session.id, item]));
+    const order = groupRailSessions(hostSessions, { endedCollapsed: false, archivedCollapsed: false, narrow, search: '', selectedId })
+      .renderedIds.filter((id) => needing.has(id) || id === selectedId);
+    const from = selectedId ? order.indexOf(selectedId) : -1;
+    const next = [...order.slice(from + 1), ...order.slice(0, from + 1)].find((id) => needing.has(id));
+    if (!next) return;
+    // Only what hides the row is cleared; a search that already shows it stays.
+    if (!sessions.some((item) => item.session.id === next)) onSearch('');
+    if (!matchesRailFilter(needing.get(next)!, statusFilter)) onStatusFilterChange?.('all');
+    onSelect(next);
+    setLocating(next);
+  }
+  // The row may only be drawn once the search is gone or its folded group shows it.
+  useEffect(() => {
+    if (!locating) return;
+    const row = listRef.current?.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(locating)}"]`);
+    if (!row) return;
+    row.scrollIntoView({ block: 'nearest' });
+    // A session that takes the keyboard gets it a frame later; one with an open request keeps it here.
+    row.focus({ preventScroll: true });
+    setLocating(null);
+  }, [locating, sessions, statusFilter, selectedId]);
+  const groupNeeds = (items: RailSession[]) => {
+    const count = items.filter(railNeedsAttention).length;
+    return count > 0 && <span className={styles.groupNeeds} data-group-needs={count} title={t('sessions.railGroupNeeds', { count })}>
+      <Icon name="bell" size={11} /><span aria-hidden="true">{count}</span><span className={styles.srOnly}>{t('sessions.railGroupNeeds', { count })}</span>
+    </span>;
+  };
 
   function onListKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === 'Escape' && press.current?.active) { event.preventDefault(); cancelDrag(); return; }
@@ -529,7 +609,10 @@ export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlo
     const branchHint = item.isWorktree
       ? `${t('sessions.railWorktreeBadge')}${item.branch ? ` · ${item.branch}` : ''}`
       : (item.branch ?? '');
-    const tooltip = [stableTitle(item.title), item.place, [item.name, modeHint, yolo ? t('sessions.modeYolo') : '', branchHint].filter(Boolean).join(' · '), item.directory, item.taskLabel, item.taskHint, item.command?.label ?? ''].filter(Boolean).join('\n');
+    const needsYou = railNeedsAttention(item);
+    const exitHint = failed ? t('sessions.exitCode', { code: session.exitCode }) : '';
+    const unreadHint = item.unread && item.task !== 'working' ? t('sessions.unread') : '';
+    const tooltip = [stableTitle(item.title), item.place, [item.name, modeHint, yolo ? t('sessions.modeYolo') : '', branchHint].filter(Boolean).join(' · '), item.directory, item.taskLabel, item.taskHint, exitHint, item.command?.label ?? '', unreadHint].filter(Boolean).join('\n');
     const pending = !session.running && remoteSessionMayExist(session);
     // The command's own wording replaces the task wording, and its icon replaces the task icon.
     const state = pending ? t('sessions.sshNeedsCheck') : command ? command.label : item.taskLabel;
@@ -544,7 +627,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlo
       const cleanTitle = stableTitle(item.title).trim().toLowerCase();
       const cleanTool = item.name.trim();
       if (cleanTool && cleanTool.toLowerCase() !== cleanTitle) {
-        return <span className={styles.placeTail}>{cleanTool}</span>;
+        return <span className={styles.placeTail} data-tool-name="">{cleanTool}</span>;
       }
       const tail = directoryTail(item.directory);
       if (tail && tail !== normalizedGroup) {
@@ -553,10 +636,30 @@ export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlo
       const fallback = modeHint || state || cleanTool;
       return <span className={styles.placeTail}>{fallback}</span>;
     })();
-    // A running session that is only waiting for input already reads that way from its tool icon
-    // and quiet state dot; repeating the label on every row would spend the room titles need.
-    // A command fact is news, so it is never hidden as quiet.
-    const quietState = !pending && !command && item.task === 'unknown' && item.session.running && item.taskLabel === t('sessions.stateIdle');
+    // The state icon says working, idle and ended by its shape. Words are kept for what the icon
+    // cannot tell: which request waits, why it failed, what the command reported.
+    const quietState = !pending && !command && !failed && (item.task === 'working' || item.task === 'ended'
+      || (item.task === 'unknown' && item.session.running && item.taskLabel === t('sessions.stateIdle')));
+    const stateWord = failed && !pending && !command ? exitHint : state;
+    // New output is worth a mark only once the row's own state does not already say so.
+    const showUnread = !!unreadHint && !needsYou;
+    const stateTone = pending ? 'pending' : rowTone;
+    const stateIcon = compact
+      ? <span className={styles.sessionIconWrap} data-rail-icon="" data-tone={stateTone} data-needs={needsYou || undefined}>
+        <ToolIcon toolId={session.toolId} size={20} />
+        <SessionActivityIcon tone={rowTone} slot="rail" className={styles.sessionStateDot} />
+        {showUnread && <span className={styles.slimNotice} aria-hidden="true" />}
+      </span>
+      : <span className={styles.sessionStateIcon} data-rail-icon="" data-tone={stateTone} data-needs={needsYou || undefined}>
+        <SessionActivityIcon tone={rowTone} slot="rail" />
+      </span>;
+    const subtitle = <>
+      {!compact && <span className={styles.sessionTool} aria-hidden="true"><ToolIcon toolId={session.toolId} size={13} /></span>}
+      {item.kind && <span className={styles.kindTag} data-session-kind={item.kind} title={modeHint} aria-hidden="true">
+        <Icon name={item.kind === 'acp' ? 'chat' : 'terminal'} size={10} />
+      </span>}
+      <span className={styles.sessionPlace}>{subtitleContent}</span>
+    </>;
     const dragging = drag?.id === session.id;
     const dropMark = drag && !dragging && drag.group === group && drag.target === session.id ? (drag.after ? 'after' : 'before') : undefined;
     const showRemove = !session.running || (narrow && selected);
@@ -576,10 +679,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlo
         />
       )}
       {isRenaming ? <div className={`${styles.session} ${styles.sessionRenaming}`} data-session-id={session.id} aria-selected={selected}>
-        <span className={styles.sessionIconWrap} data-rail-icon="" data-tone={pending ? 'pending' : rowTone}>
-          <ToolIcon toolId={session.toolId} size={18} />
-          <SessionActivityIcon tone={rowTone} slot="rail" className={styles.sessionStateDot} />
-        </span>
+        {stateIcon}
         <span className={styles.sessionBody}>
           <input
             ref={renameInputRef}
@@ -607,10 +707,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlo
             }}
           />
           <span className={styles.sessionSub}>
-            {item.kind && <span className={styles.kindTag} data-session-kind={item.kind} title={modeHint} aria-hidden="true">
-              <Icon name={item.kind === 'acp' ? 'chat' : 'terminal'} size={10} />
-            </span>}
-            <span className={styles.sessionPlace}>{subtitleContent}</span>
+            {subtitle}
           </span>
         </span>
       </div> : <button type="button" role="tab" tabIndex={session.id === tabbableId ? 0 : -1} data-session-id={session.id} className={styles.session} aria-selected={selected} aria-haspopup="menu" title={tooltip}
@@ -633,34 +730,27 @@ export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlo
             onOpenMenu(session, rect.left + 24, rect.bottom - 6, event.currentTarget);
           }
         }}>
-        <span className={styles.sessionIconWrap} data-rail-icon="" data-tone={pending ? 'pending' : rowTone}>
-          <ToolIcon toolId={session.toolId} size={compact ? 20 : 18} />
-          <SessionActivityIcon tone={rowTone} slot="rail" className={styles.sessionStateDot} />
-          {compact && (item.unread || item.attention) && <span className={styles.slimNotice} data-attention={item.attention || undefined} aria-hidden="true" />}
-        </span>
+        {stateIcon}
         <span className={styles.sessionBody}>
           <span className={styles.sessionTop}>
             {item.pinned && <span className={styles.pinBadge} title={t('sessions.unpinSession')}><Icon name="pin" size={12} /></span>}
             {item.starred && <span className={styles.starBadge} data-rail-starred="" title={t('sessions.unstarSession')}><Icon name="star" size={11} /></span>}
-            <strong className={item.title ? undefined : styles.placeLine} title={item.title ? stableTitle(item.title) : undefined}>{item.title ? <><ActivityGlyph sessionId={session.id} /><SessionTitle title={stableTitle(item.title)} /></> : <PlaceLabel text={item.place} parts={places.get(item.place)} />}</strong>
-            {item.unread && <span className={styles.unreadDot} title={t('sessions.unread')} aria-label={t('sessions.unread')} />}
+            <strong className={item.title ? undefined : styles.placeLine} title={item.title ? stableTitle(item.title) : undefined}>{item.title ? <SessionTitle title={stableTitle(item.title)} /> : <PlaceLabel text={item.place} parts={places.get(item.place)} />}</strong>
+            {showUnread && <span className={styles.unreadDot} title={t('sessions.unread')} aria-label={t('sessions.unread')} />}
           </span>
           <span className={styles.sessionSub}>
-            {item.kind && <span className={styles.kindTag} data-session-kind={item.kind} title={modeHint} aria-hidden="true">
-              <Icon name={item.kind === 'acp' ? 'chat' : 'terminal'} size={10} />
-            </span>}
-            <span className={styles.sessionPlace}>{subtitleContent}</span>
+            {subtitle}
             {/* YOLO is a launch setting: the title bar says it for the session in front, and the
                 row keeps it in its hover text and spoken name instead of a badge on every row. */}
             {item.pane != null && <span className={styles.paneTag} title={t('sessions.splitView')}><Icon name="columns" size={11} />{item.pane + 1}</span>}
-            {failed && <span className={styles.exitTag}>{t('sessions.exitCode', { code: session.exitCode })}</span>}
+            {/* What the icon cannot say, then how long the session has run. */}
+            <span className={styles.sessionMeta} data-tone={stateTone} data-task={item.task} data-command={command?.tone} data-quiet={quietState || undefined} aria-hidden="true">
+              {!quietState && <span className={styles.sessionState}>{stateWord}</span>}
+              {quietState && session.running && item.task === 'unknown' && <MovingGlyph sessionId={session.id} />}
+              {session.running && item.elapsed && <span className={styles.sessionTime}>{item.elapsed}</span>}
+            </span>
           </span>
-          <span className={styles.srOnly}>{[item.title ? item.name : '', modeHint, yolo ? t('sessions.modeYolo') : '', item.taskLabel, item.taskHint, item.command?.label ?? ''].filter(Boolean).join(' · ')}</span>
-        </span>
-        {/* What the session is doing now — only when it needs saying — then how long it has run. */}
-        <span className={styles.sessionMeta} data-tone={pending ? 'pending' : rowTone} data-task={item.task} data-command={command?.tone} data-quiet={quietState || undefined} aria-hidden="true">
-          {!quietState && <span className={styles.sessionState}>{state}</span>}
-          {session.running && item.elapsed && <span className={styles.sessionTime}>{item.elapsed}</span>}
+          <span className={styles.srOnly}>{[item.title ? item.name : '', modeHint, yolo ? t('sessions.modeYolo') : '', item.taskLabel, item.taskHint, exitHint, item.command?.label ?? '', showUnread ? '' : unreadHint].filter(Boolean).join(' · ')}</span>
         </span>
       </button>}
       {!isRenaming && <div className={styles.rowActions}>
@@ -700,6 +790,26 @@ export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlo
         </div>
         {inboxSlot}
         {canLaunch && <IconButton variant="primary" className={styles.railNewSquare} aria-label={t('sessions.newSession')} title={`${t('sessions.newSession')} (${altLabel}+N)`} aria-keyshortcuts="Alt+N" onClick={onNewSession} icon={<Icon name="plus" size={16} />} />}
+      </div>}
+      {/* Always one line, also at zero: a session that starts to wait must not push the list down. */}
+      {!compact && !narrow && total > 0 && <div className={styles.railSummaryRow} data-rail-summary="">
+        {/* This host only. "Nothing" is said when the inbox, which spans all hosts, agrees. */}
+        {needsCount > 0
+          ? <button key="locate" type="button" className={styles.railNeeds} data-rail-needs={needsCount}
+            aria-label={t('sessions.railNeedsLabel', { count: needsCount })} title={t('sessions.railNeedsLocate')} onClick={locateNext}>
+            <Icon name="arrowRight" size={12} />
+            <span>{t('sessions.railNeeds', { count: needsCount })}</span>
+          </button>
+          : <button key="inbox" type="button" className={styles.railNeeds} data-rail-needs={0} data-quiet="" disabled={inboxCount === 0}
+            data-inbox-opener={inboxCount > 0 ? '' : undefined} aria-haspopup={inboxCount > 0 ? 'dialog' : undefined} aria-expanded={inboxCount > 0 ? inboxOpen : undefined}
+            aria-label={inboxCount > 0 ? `${t('sessions.railNeedsHereNone')} ${t('sessions.railNeedsInbox', { count: inboxCount })}` : undefined} title={inboxCount > 0 ? t('sessions.railNeedsElsewhereHint', { count: inboxCount }) : undefined} onClick={(event) => onToggleInbox(event.currentTarget)}>
+            <Icon name={inboxCount > 0 ? 'bell' : 'check'} size={12} />
+            {inboxCount > 0
+              // The count that is not zero stays: this host's part leaves the line first.
+              ? <span className={styles.railElsewhere}><span>{t('sessions.railNeedsHereNone')}</span>{' '}<span data-rail-inbox-count="">{t('sessions.railNeedsInbox', { count: inboxCount })}</span></span>
+              : <span>{t('sessions.railNeedsNone')}</span>}
+          </button>}
+        {workingCount > 0 && <span className={styles.railWorking}>{t('sessions.railWorking', { count: workingCount })}</span>}
       </div>}
       {showFilterBar && (
         <div className={styles.railFilterBar} data-rail-filter-bar="">
@@ -816,7 +926,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlo
             if (!items.length) return null;
             for (const row of items) compareSessionIds.add(row.session.id);
             const collapsed = Boolean(collapsedCompareGroups?.has(group.id)) && !narrow && !grouped.hasSearch;
-            const visibleItems = collapsed ? items.filter((item) => item.session.id === selectedId) : items;
+            const visibleItems = collapsed ? items.filter((item) => item.session.id === selectedId || railNeedsAttention(item)) : items;
             return { group, items, visibleItems, collapsed };
           })
           .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
@@ -849,6 +959,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlo
                         <Icon name="migration" size={12} className={styles.groupKindIcon} />
                         <span className={styles.groupLabelText}>{t('sessions.compareGroupPrefix')} · {group.title}</span>
                         <em>{items.length}</em>
+                        {groupNeeds(items)}
                       </button>
                     : <><span>{group.title}</span>{!compact && <em>{items.length}</em>}</>}
                   {!compact && !narrow && (
@@ -897,6 +1008,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlo
                       <Icon name={group.kind === 'endpoint' ? 'plug' : 'folder'} size={12} className={styles.groupKindIcon} />
                       <span className={styles.groupLabelText}>{group.label}</span>
                       <em>{group.items.length}</em>
+                      {groupNeeds(group.items)}
                     </button>
                   : <><span>{group.label}</span>{!compact && <em>{group.items.length}</em>}</>}
                 {canLaunch && group.prefill && !compact && !narrow && onNewSessionForProject && (
@@ -920,7 +1032,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlo
       {endedSessions.length > 0 && <div className={styles.sessionGroup} role="presentation" data-group="ended">
         <div className={styles.groupLabel} role="presentation">
           {!compact && !narrow
-            ? <button type="button" className={styles.groupToggle} aria-expanded={!effectiveEndedCollapsed} title={effectiveEndedCollapsed ? t('sessions.endedExpand') : t('sessions.endedCollapse')} onClick={onToggleEnded}><Icon name="chevronDown" size={11} /><span className={styles.groupLabelText}>{t('sessions.ended')}</span><em>{endedSessions.length}</em></button>
+            ? <button type="button" className={styles.groupToggle} aria-expanded={!effectiveEndedCollapsed} title={effectiveEndedCollapsed ? t('sessions.endedExpand') : t('sessions.endedCollapse')} onClick={onToggleEnded}><Icon name="chevronDown" size={11} /><span className={styles.groupLabelText}>{t('sessions.ended')}</span><em>{endedSessions.length}</em>{groupNeeds(endedSessions)}</button>
             : <><span>{t('sessions.ended')}</span></>}
           {!compact && !narrow && <button type="button" className={styles.groupAction} disabled={busy} aria-label={t('sessions.clearEnded')} title={t('sessions.clearEndedTitle')} onClick={onClearEnded}><Icon name="trash" size={12} /><span>{t('sessions.clearEndedShort')}</span></button>}
         </div>
@@ -934,6 +1046,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlo
                 <Icon name="archive" size={12} className={styles.groupKindIcon} />
                 <span className={styles.groupLabelText}>{t('sessions.archived')}</span>
                 <em>{archivedSessions.length}</em>
+                {groupNeeds(archivedSessions)}
               </button>
             : <><span>{t('sessions.archived')}</span></>}
           {!compact && !narrow && onClearArchived && (

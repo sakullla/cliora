@@ -1,14 +1,14 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ExternalLink } from '../../components/ExternalLink';
 import { Icon } from '../../components/Icon';
 import { Badge, Button } from '../../components/ui';
 import i18n from '../../i18n';
-import { BoundedCache } from '../../lib/boundedCache';
 import { acp, nativeAvailable } from '../../lib/native';
 import { displayPath } from '../../lib/paths';
 import type { AcpDependency, AcpDependencyProbe } from '../../types/native';
-import { compareVersions } from './InstallPanel';
+import type { BridgeVersion } from './toolStatusModel';
+import { compareVersions, latestBridgeVersion, readLatest, type LatestVersion } from './versions';
 import styles from './ToolWorkspace.module.css';
 
 export type AcpBridgeMaintenanceAction = 'install_acp' | 'upgrade_acp' | 'uninstall_acp' | 'migrate_acp';
@@ -21,8 +21,8 @@ export type AcpBridgeSectionProps = {
   remoteRefusal?: string;
   busy: boolean;
   refreshToken: number;
-  /** The bridge's own running or finished maintenance action. */
-  progress?: ReactNode;
+  /** What the header line says about the bridge; null while this host cannot run it. */
+  onVersion: (version: BridgeVersion | null) => void;
   onMaintain: (action: AcpBridgeMaintenanceAction, options?: { from?: string | null; target?: string }) => void;
 };
 
@@ -30,22 +30,6 @@ type ProbeState =
   | { kind: 'loading' }
   | { kind: 'ready'; probe: AcpDependencyProbe }
   | { kind: 'error'; error: string };
-
-type LatestState = { state: 'loading' | 'ready' | 'unknown' | 'unsupported'; version: string };
-
-const latestAcpVersions = new BoundedCache<string, { request: Promise<string> }>(32, 300_000);
-
-function fetchLatestAcpVersion(toolId: string, packageName: string, fresh: boolean) {
-  const key = `${toolId}:${packageName}`;
-  const cached = latestAcpVersions.get(key);
-  if (!fresh && cached) return cached.request;
-  const request = acp.dependencyLatestVersion(toolId).catch(error => {
-    if (latestAcpVersions.get(key)?.request === request) latestAcpVersions.delete(key);
-    throw error;
-  });
-  latestAcpVersions.set(key, { request });
-  return request;
-}
 
 function fileName(path: string) {
   return path.split(/[\\/]/).pop() || path;
@@ -66,14 +50,14 @@ export function AcpBridgeSection({
   remoteRefusal,
   busy,
   refreshToken,
-  progress,
+  onVersion,
   onMaintain,
 }: AcpBridgeSectionProps) {
   const { t } = useTranslation();
   const [probeState, setProbeState] = useState<ProbeState>({ kind: 'loading' });
   const [probeRetry, setProbeRetry] = useState(0);
   const [latestRetry, setLatestRetry] = useState(0);
-  const [latest, setLatest] = useState<LatestState>(() => (
+  const [latest, setLatest] = useState<LatestVersion>(() => (
     dependency.installer === 'npm'
       ? { state: 'loading', version: '' }
       : { state: 'unsupported', version: '' }
@@ -106,20 +90,15 @@ export function AcpBridgeSection({
     }
     let live = true;
     setLatest({ state: 'loading', version: '' });
-    void fetchLatestAcpVersion(toolId, dependency.name, latestRetry > 0)
-      .then(version => {
-        if (!live) return;
-        const text = typeof version === 'string' ? version.trim() : '';
-        setLatest(text ? { state: 'ready', version: text } : { state: 'unknown', version: '' });
-      })
-      .catch(() => {
-        if (live) setLatest({ state: 'unknown', version: '' });
-      });
+    void readLatest(latestBridgeVersion(toolId, dependency.name, latestRetry > 0)).then(value => { if (live) setLatest(value); });
     return () => { live = false; };
   }, [toolId, dependency.name, dependency.installer, remoteBlocked, latestRetry]);
 
   const probe = probeState.kind === 'ready' ? probeState.probe : null;
   const currentVersion = probe?.version?.trim() ?? '';
+  const status = remoteBlocked ? null : probeState.kind === 'ready' ? probeState.probe.status : probeState.kind;
+  useEffect(() => { onVersion(status && { status, version: currentVersion, latest }); }, [status, currentVersion, latest, onVersion]);
+  useEffect(() => () => onVersion(null), [onVersion]);
   const behind = Boolean(probe?.status === 'installed' && currentVersion && latest.state === 'ready' && compareVersions(currentVersion, latest.version) < 0);
   const upToDate = Boolean(probe?.status === 'installed' && currentVersion && latest.state === 'ready' && compareVersions(currentVersion, latest.version) >= 0);
   const unknownCurrent = Boolean(probe?.status === 'installed' && !currentVersion && latest.state === 'ready');
@@ -148,7 +127,7 @@ export function AcpBridgeSection({
       : probeState.kind === 'loading'
         ? 'neutral'
         : probe?.status === 'installed'
-          ? (behind ? 'warning' : 'success')
+          ? 'success'
           : probe?.status === 'obsolete'
             ? 'warning'
             : 'neutral';
@@ -160,15 +139,16 @@ export function AcpBridgeSection({
       : probeState.kind === 'loading'
         ? t('tools.install.acpBridge.statusChecking')
         : probe?.status === 'installed'
-          ? (behind ? t('tools.install.acpBridge.statusUpdateAvailable') : t('tools.install.acpBridge.statusInstalled'))
+          ? t('tools.install.acpBridge.statusInstalled')
           : probe?.status === 'obsolete'
             ? t('tools.install.acpBridge.statusObsolete')
             : probe?.status === 'manual'
               ? t('tools.install.acpBridge.statusManual')
               : t('tools.install.acpBridge.statusMissing');
 
+  // The version pair and the update button already say that a newer one exists.
   const latestNote = behind
-    ? t('tools.install.acpBridge.canUpdate', { latest: latest.version })
+    ? ''
     : upToDate
       ? t('tools.install.upToDate')
       : unknownCurrent
@@ -213,7 +193,7 @@ export function AcpBridgeSection({
           <span>{t('tools.install.currentVersion')}</span><strong>{currentVersion || t('tools.install.unknown')}</strong>
           {(behind || unknownCurrent) && <><Icon name="arrowRight" size={12} /><span>{t('tools.install.latestVersion')}</span><strong data-state={behind ? 'behind' : undefined}>{latest.version}</strong></>}
         </span>}
-        <Badge tone={statusTone} dot>{statusLabel}</Badge>
+        {!behind && <Badge tone={statusTone} dot>{statusLabel}</Badge>}
         {probe && (installed || probe.status === 'obsolete') && <Badge title={place || undefined}>{t(probe.managed ? 'tools.install.acpBridge.sourceManaged' : 'tools.install.acpBridge.sourceSystem')}</Badge>}
         {probe && !installed && latest.state === 'ready' && <Badge>{t('tools.install.acpBridge.latestBadge', { latest: latest.version })}</Badge>}
         {note && <small className={styles.installHint} data-tone={probeState.kind === 'error' ? 'danger' : undefined} role={probeState.kind === 'loading' ? 'status' : undefined}>{note}</small>}
@@ -223,12 +203,11 @@ export function AcpBridgeSection({
           {!remoteBlocked && probeState.kind === 'error' && <Button size="sm" variant="ghost" disabled={busy} icon={<Icon name="refresh" size={12} />} onClick={() => setProbeRetry(value => value + 1)}>{t('tools.install.acpBridge.retryProbe')}</Button>}
           {probe && probe.status !== 'manual' && latest.state === 'unknown' && <Button variant="ghost" size="sm" icon={<Icon name="refresh" size={12} />} onClick={() => setLatestRetry(value => value + 1)}>{t('tools.install.retryVersion')}</Button>}
           {canUninstall && <Button variant="ghost" size="sm" className={styles.acpBridgeDanger} disabled={busy} onClick={() => onMaintain('uninstall_acp', { from: currentVersion || null })}>{t('tools.install.acpBridge.actionUninstall')}</Button>}
-          {probe?.status === 'missing' && canAutoManage && <Button variant="primary" size="sm" disabled={busy} onClick={() => onMaintain('install_acp', { target: targetVersion })}>{t('tools.install.acpBridge.actionInstall')}</Button>}
-          {canMigrate && <Button variant="primary" size="sm" disabled={busy} onClick={() => onMaintain('migrate_acp', { from: currentVersion || null, target: targetVersion })}>{t('tools.install.acpBridge.actionMigrate')}</Button>}
-          {canUpdate && <Button variant={behind ? 'primary' : 'secondary'} size="sm" disabled={busy} onClick={() => onMaintain('upgrade_acp', { from: currentVersion || null, target: targetVersion })}>{t('tools.install.acpBridge.actionUpdate')}</Button>}
+          {probe?.status === 'missing' && canAutoManage && <Button size="sm" disabled={busy} onClick={() => onMaintain('install_acp', { target: targetVersion })}>{t('tools.install.acpBridge.actionInstall')}</Button>}
+          {canMigrate && <Button size="sm" disabled={busy} onClick={() => onMaintain('migrate_acp', { from: currentVersion || null, target: targetVersion })}>{t('tools.install.acpBridge.actionMigrate')}</Button>}
+          {canUpdate && <Button size="sm" disabled={busy} onClick={() => onMaintain('upgrade_acp', { from: currentVersion || null, target: targetVersion })}>{t('tools.install.acpBridge.actionUpdate')}</Button>}
         </span>
       </div>
-      {progress}
       {extra && <p className={styles.installExtra}>{extra}</p>}
       {!remoteBlocked && <details className={styles.installMore}>
         <summary>{t('tools.install.acpBridge.details')}</summary>

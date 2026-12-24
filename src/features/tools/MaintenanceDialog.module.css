@@ -137,28 +137,32 @@
 .quietDanger { color: var(--danger); }
 .quietDanger:hover:not(:disabled) { background: var(--danger-soft); }
 
-/* ---------- In-place progress: one line of the install row or of the page chrome ---------- */
+/* ---------- In-place progress: it stands where the versions were ---------- */
 .inline {
   position: relative;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1) var(--space-2_5);
+  gap: 0 var(--space-2_5);
   min-width: 0;
-  padding: var(--space-1) var(--space-1_5) var(--space-1) var(--space-3);
+  min-height: var(--control-h-sm);
+  padding: 0 var(--space-1) 0 var(--space-2_5);
   overflow: hidden;
-  border-top: 1px solid var(--line);
+  border-radius: var(--radius);
   background: var(--accent-soft);
 }
-.inline[data-phase='error'] { background: var(--danger-soft); }
+/* The reason of a failure is shown in full. */
+.inline[data-phase='error'] { flex-wrap: wrap; padding-block: var(--space-0_5); background: var(--danger-soft); }
 .inlineBadge { display: grid; flex: none; place-items: center; color: var(--accent); }
 .inline[data-phase='error'] .inlineBadge { color: var(--danger); }
-.inlineText { display: flex; flex: 1 1 220px; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); min-width: 0; line-height: 1.45; }
-.inlineText strong { color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); }
-.inlineText small { min-width: 0; color: var(--text-2); font-size: var(--fs-caption); overflow-wrap: anywhere; }
+/* One line: the log line gives way first (it wraps out of the row when little room is left), then the headline. */
+.inlineText { display: flex; flex: 1 1 0; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); min-width: 0; height: 1.45em; overflow: hidden; font-size: var(--fs-control); line-height: 1.45; }
+.inline[data-phase='error'] .inlineText { flex: 1 1 220px; height: auto; }
+.inlineText strong { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); }
+.inlineText small { flex: 1 1 8em; min-width: 0; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
+.inline[data-phase='error'] .inlineText small { overflow-wrap: anywhere; white-space: normal; }
 .inlineText small[data-log] { overflow: hidden; font-family: var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
 .inline[data-phase='error'] .inlineText small { color: var(--danger); }
-.inlineActions { display: inline-flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-0_5); margin-left: auto; }
+.inlineActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); margin-left: auto; }
 
 /* ---------- Floating activity dock (the tools page is not on screen) ---------- */
 .dock {

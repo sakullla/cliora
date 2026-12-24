@@ -72,10 +72,6 @@
 .tools { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-1); min-width: 0; }
 .toolIcons { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); }
 .actionsRight { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); margin-left: auto; min-width: 0; }
-.actionsMeta { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); min-width: 0; overflow: hidden; }
-.actionsMeta:empty { display: none; }
-.actionsMeta:has(.actionsError) { flex-wrap: wrap; justify-content: flex-end; }
-.actionsRight:has(.actionsError) { flex-wrap: wrap; justify-content: flex-end; }
 .primary { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); }
 /* Stop and Send are the same size and the same target: the stop action is a word,
    never only a small square (R20). */
@@ -86,7 +82,6 @@
   border-color: var(--line); background: var(--acp-surface-subtle); color: var(--text-3);
   box-shadow: none; opacity: 1;
 }
-.actionsError { order: 9; flex-basis: 100%; margin: 0; color: var(--danger); font-size: var(--fs-micro); overflow-wrap: anywhere; }
 
 .busyFeedback {
   display: flex; align-items: center; gap: var(--space-1_5); margin: 0;
@@ -111,8 +106,6 @@
 /* The icon-only form of a button in a narrow window: the same target, without the
    word that does not fit beside it. The primary row pads its buttons, so the narrow
    form has to outrank that padding. */
-.buttonIcon,
-.primary .buttonIcon { width: var(--composer-control-h, var(--control-h-sm)); padding: 0; }
 .button:hover:not(:disabled) { border-color: color-mix(in srgb, var(--text) 22%, var(--line-strong)); background: var(--row-hover); box-shadow: none; }
 .button:active:not(:disabled) { transform: none; background: var(--surface-pressed); box-shadow: none; }
 .button:disabled { cursor: not-allowed; opacity: .45; }
@@ -278,10 +271,6 @@
 .secretPickerEmpty { display: flex; flex-direction: column; gap: var(--space-1_5); padding: var(--space-2) var(--space-1); color: var(--text-3); font-size: var(--fs-micro); }
 .secretPickerNote { margin: 0; padding-top: var(--space-1); border-top: 1px solid color-mix(in srgb, var(--line) 76%, transparent); color: var(--text-3); font-size: var(--fs-micro); line-height: 1.4; }
 .askOtherInputWrap { padding: var(--space-1) 0 0 var(--space-5); }
-/* Icon-only tools at every width: the name is the accessible label and the hover
-   text, and the placeholder already says "/", "@" and paste. The row stays one quiet
-   strip, so the model and effort selectors next to it read first. */
-.toolLabel { display: none; }
 
 .iconButton {
   display: inline-grid; flex: none; place-items: center;
@@ -302,8 +291,7 @@
 /* The filter box owns the focus border so the inner input never stacks a second ring. */
 .pickerFilter:focus, .pickerFilter:focus-visible { outline: none; box-shadow: none; }
 /* A click never draws a ring; only the keyboard does (the app's select rule would). */
-.settingSelect:focus:not(:focus-visible), .usage:focus:not(:focus-visible) { outline: none; box-shadow: none; }
-.settingSelect:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; box-shadow: none; }
+.usage:focus:not(:focus-visible) { outline: none; box-shadow: none; }
 
 /* Context usage ring & live output-speed indicator (R6): circular indicator + fused
    live tok/s with hover/click-to-pin detail popover and hover grace bridge. */
@@ -578,15 +566,6 @@
 /* `@` references the draft holds but no tray attachment covers: removable chips, so a
    reference is deleted where it is written (R20). */
 .references { display: flex; flex-wrap: wrap; gap: var(--space-1_5); margin: 0; padding: var(--space-2) var(--space-3) var(--space-1_5); border-bottom: 1px solid color-mix(in srgb, var(--line) 68%, transparent); list-style: none; min-width: 0; }
-.referenceItem {
-  display: inline-flex; align-items: center; gap: var(--space-1_25); max-width: 100%; min-width: 0;
-  padding: var(--space-0_5) var(--space-0_75) var(--space-0_5) var(--space-2);
-  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line)); border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--accent) 6%, var(--acp-canvas));
-  color: var(--text); font-size: var(--fs-micro);
-}
-.referenceItem > svg { flex: none; color: var(--accent); }
-.referencePath { min-width: 0; max-width: 32ch; overflow: hidden; font-family: var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
 
 /* Unified context chip bar (files, images, Git diffs, terminal output, and `@` references, R5). */
 .tray { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); margin: 0; padding: var(--space-2) var(--space-3) var(--space-1_5); border-bottom: 1px solid color-mix(in srgb, var(--line) 56%, transparent); list-style: none; min-width: 0; }
@@ -830,7 +809,6 @@
   color: var(--text); box-shadow: none;
 }
 .settingsMoreButton[aria-expanded='true'] > svg { color: var(--accent); }
-.settingsMoreLabel { white-space: nowrap; }
 .settingsInline .setting { flex: 0 1 auto; }
 /* A picker on the row keeps its width (up to its cap) instead of shrinking to a stub;
    a row without room folds pickers into the menu (the composer measures the fit). */
@@ -1203,24 +1181,7 @@
 }
 .settingSwitch { flex: none; margin: 0; accent-color: var(--accent); }
 /* Selects draw their own chevron: the app resets the native one. */
-.selectWrap { position: relative; display: inline-flex; min-width: 0; max-width: 100%; color: var(--text-3); }
-.selectWrap::after {
-  content: ''; position: absolute; top: 50%; right: var(--space-2); width: 5px; height: 5px;
-  border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
-  transform: translateY(-70%) rotate(45deg); pointer-events: none;
-}
-.fieldSelect { width: 100%; max-width: 32em; }
-.fieldSelect .fieldInput { padding-right: var(--space-6); appearance: none; }
-.settingSelect {
-  appearance: none;
-  min-width: 0; max-width: 16em; height: 28px; min-height: 0; padding: 0 var(--space-5) 0 var(--space-2_5);
-  border: 1px solid var(--line); border-radius: var(--radius); background: var(--acp-canvas); color: var(--text);
-  font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); box-shadow: none; text-overflow: ellipsis; cursor: pointer;
-  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
-}
-.settingSelect:hover:not(:disabled) { border-color: var(--line-strong); background: var(--row-hover); }
-.settingSelect option, .settingSelect optgroup, .fieldInput option { background: var(--surface-raised); color: var(--text); }
-.settingSelect:disabled { opacity: .55; cursor: not-allowed; }
+.fieldInput option { background: var(--surface-raised); color: var(--text); }
 
 /* Login panel, in place of the input: sculpted composer-width auth card (R4). */
 .auth {
@@ -1704,7 +1665,6 @@
 /* The selected request reads in full in the card below (D6): its tab keeps the label
    for assistive technology only. */
 .askTabLabel[data-selected] { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; }
-.askTabDot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 /* Mixed AskUser vs Approval switcher pills inside the dock header. */
 .askSectionSwitch {
   display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5);
@@ -1874,7 +1834,6 @@
   font-size: var(--fs-micro); line-height: 1.45;
 }
 .askBackgroundNote > svg { flex: none; color: var(--accent); }
-.askPromptTitle { margin: 0; color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1.4; overflow-wrap: anywhere; }
 .askPromptMessage { margin: 0; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-medium); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .askFooter { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1_5) var(--space-2); padding-top: var(--space-1); }
 .askActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); }
@@ -2006,12 +1965,10 @@
 .skeletonButton { display: block; width: 56px; height: 22px; margin: var(--space-1) 0 var(--space-1) auto; border-radius: var(--radius-sm); background: var(--surface-2); }
 
 @container acp-body (max-width: 680px) {
-  .settingsMoreLabel { display: none; }
   .askShortcutHint { display: none; }
 }
 
 @container acp-body (max-width: 560px) {
-  .grantKind { display: none; }
   .settingsSummary { max-width: 10ch; }
   .endedActions { margin-left: 0; }
 }
@@ -2130,6 +2087,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composerCard, .button, .toolButton, .contextMenuItem, .contextMenuIcon, .iconButton, .settingsTrigger, .settingsMoreButton, .settingPill, .settingTrigger, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .menuTab, .historyFilterBox, .historyRow, .historyCopyIdBtn, .trayPreviewButton, .trayFileButton, .trayInsertRef, .trayRemove, .contextRingBtn, .contextRingAction, .telemetryBarFill, .queueItem, .queueActions, .fieldInput, .askNoteTextarea, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .askSectionBtn, .askStepChip, .customSwitchRow, .customSegmentOption, .customChoiceCard, .endedErrorChevron, .suggestionChip, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
+  .composerCard, .button, .toolButton, .contextMenuItem, .contextMenuIcon, .iconButton, .settingsTrigger, .settingsMoreButton, .settingPill, .settingTrigger, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .menuTab, .historyRow, .historyCopyIdBtn, .trayPreviewButton, .trayFileButton, .trayInsertRef, .trayRemove, .contextRingBtn, .contextRingAction, .telemetryBarFill, .queueItem, .queueActions, .fieldInput, .askNoteTextarea, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .askSectionBtn, .askStepChip, .customSwitchRow, .customSegmentOption, .customChoiceCard, .endedErrorChevron, .suggestionChip, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
   .trayReading::after, .trayItem[data-arrived], .actionDockPulse, .buttonSpinner, .queuePendingSpinner, .queuePendingBar::after, .rateDot { animation: none; }
 }

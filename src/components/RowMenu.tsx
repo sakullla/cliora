@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { useInterfaceDensity } from '../lib/interfaceDensity';
 import styles from './RowMenu.module.css';
 
 /** `icon` and `title` replace the default ellipsis trigger, e.g. for the menu half of a split button.
@@ -21,6 +22,8 @@ export function RowMenu({ label, children, className, icon, title, side = false 
 function MenuPanel({ anchor, label, side, close, children }: { anchor: HTMLButtonElement; label: string; side: boolean; close: () => void; children: ReactNode }) {
   const [box, setBox] = useState<{ top: number; left: number } | null>(null);
   const panel = useRef<HTMLDivElement>(null);
+  // Density changes the trigger and the menu itself, without any resize or scroll event.
+  const { density } = useInterfaceDensity();
   const portalTarget = anchor.closest('dialog') ?? document.body;
   const items = () => [...panel.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []];
   const dismiss = (restoreFocus: boolean) => { close(); if (restoreFocus) anchor.focus(); };
@@ -70,7 +73,7 @@ function MenuPanel({ anchor, label, side, close, children }: { anchor: HTMLButto
       window.removeEventListener('scroll', place, true);
       dialogHost?.removeEventListener('animationend', place);
     };
-  }, [anchor, side, portalTarget]);
+  }, [anchor, side, portalTarget, density]);
   useEffect(() => {
     const outside = (event: MouseEvent) => {
       const target = event.target as Node;

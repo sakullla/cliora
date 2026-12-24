@@ -1,4 +1,7 @@
 import type { McpDefinition, McpDraft, McpTransport } from '../types/resources';
+import { maskMcpArgs, maskMcpCommand, maskMcpUrl } from './mcpMask.ts';
+
+export { isSecretEntry, isSensitiveKey, isSensitiveName, isValueReference, MASKED_VALUE, maskMcpArgs, maskMcpCommand, maskMcpUrl } from './mcpMask.ts';
 
 export type KeyValueRow = { key: string; value: string };
 
@@ -134,17 +137,6 @@ export function hasMcpIssues(issues: McpDraftIssues): boolean {
   return !!(issues.name || issues.command || issues.url);
 }
 
-// Same words the backend treats as sensitive when exporting.
-export function isSensitiveKey(key: string): boolean {
-  const name = key.toLowerCase();
-  return ['key', 'token', 'secret', 'authorization', 'password'].some((word) => name.includes(word));
-}
-
-// `${VAR}` / `$VAR` references carry no secret themselves and stay readable.
-export function isValueReference(value: string): boolean {
-  return /\$\{[^}]+\}|^\$[A-Za-z_][A-Za-z0-9_]*$/.test(value.trim());
-}
-
 function quoteArg(value: string): string {
   return /[\s"']/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
 }
@@ -153,8 +145,9 @@ export function mcpCommandLine(command: string, args: string[]): string {
   return [command.trim(), ...keptMcpArgs(args)].filter(Boolean).map(quoteArg).join(' ');
 }
 
+/** One line for reading only: never write, copy or edit this text, its credentials are masked. */
 export function mcpSummary(item: { transport: McpTransport; command: string; args: string[]; url: string | null }): string {
-  return isRemoteMcp(item.transport) ? (item.url ?? '').trim() : mcpCommandLine(item.command, item.args);
+  return isRemoteMcp(item.transport) ? maskMcpUrl((item.url ?? '').trim()) : mcpCommandLine(maskMcpCommand(item.command), maskMcpArgs(keptMcpArgs(item.args)));
 }
 
 export type McpParseIssue = 'serverInvalid' | 'argsInvalid' | 'envInvalid' | 'headersInvalid' | 'cwdInvalid' | 'transportUnknown' | 'fieldUnknown';

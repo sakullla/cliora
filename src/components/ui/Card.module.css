@@ -2,7 +2,7 @@
   display: grid;
   gap: var(--space-3);
   min-width: 0;
-  padding: var(--space-4) var(--space-5);
+  padding: var(--panel-pad);
   border: 1px solid var(--line);
   border-radius: var(--radius-xl);
   background: var(--surface);

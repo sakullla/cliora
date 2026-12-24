@@ -1,6 +1,6 @@
 import { ToolHealth } from './ToolHealth';
 import { useRemoteReads, RemoteReadStatus, RemoteReadVisibility } from '../../lib/remoteReads';
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -26,6 +26,11 @@ import type { UsageQuery } from '../../types/usage';
 import { AccountsPanel, useAccounts } from './AccountsPanel';
 import { ProfileQuota, QuotaEditor, useUsageQuota } from './UsageQuota';
 import { InstallPanel } from './InstallPanel';
+import { placeProfiles, type ProfilePlacement } from './profilePlacement';
+import { useRowAnchor } from './useRowAnchor';
+import { usePublishCliUpdate } from './cliUpdate';
+import { ToolList, toolPickerOptions } from './ToolList';
+import { useToolStatuses } from './toolStatus';
 import { MaintenanceDialog, MaintenanceInline, type MaintenanceAction, type MaintenanceState } from './MaintenanceDialog';
 const loadConfigurationWorkspaceEditor = () => import('./configuration/ConfigurationWorkspaceEditor').then(module => ({ default: module.ConfigurationWorkspaceEditor }));
 const ConfigurationWorkspaceEditor = lazy(loadConfigurationWorkspaceEditor);
@@ -46,8 +51,7 @@ import { GuideDialog } from '../../components/GuideDialog';
 import { RowMenu } from '../../components/RowMenu';
 import { ConflictCompare } from '../../components/configuration/ConflictCompare';
 import { displayPath, shortPath } from '../../lib/paths';
-import { navigateChoices } from '../../lib/choiceNavigation';
-import { Badge, Button, StatusBadge } from '../../components/ui';
+import { Badge, Button, IconButton, InlineMeta, StatePanel, StatusBadge, tabPanelProps, Tabs } from '../../components/ui';
 import i18n from '../../i18n';
 import styles from './ToolWorkspace.module.css';
 
@@ -63,6 +67,8 @@ type EditFrame = { key: string; subject: ConfigurationSubject; profile: Register
 export type WorkspaceOpenIntent = { resource?: ResourceView; create?: boolean };
 
 const resourceViews: ResourceView[] = ['config', 'accounts', 'mcp', 'skills', 'agents', 'plugins', 'memory'];
+/** The page is at least this wide when the tools stand beside the open one; below it they are a dropdown. */
+const LIST_FROM = 900;
 const contextStoreKey = 'cliora:workspace-context';
 // Presentation-only snapshots. Always re-read bindings and native files;
 // editor opens and mutations still obtain their own current baselines.
@@ -75,8 +81,18 @@ function readStoredContexts(): Record<string, StoredContext> {
   try { return JSON.parse(localStorage.getItem(contextStoreKey) ?? '{}') as Record<string, StoredContext>; } catch { return {}; }
 }
 
-export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', initialTool, openSequence = 0, openIntent = null, active = true, repair, onDirtyChange, discardSignal = 0, onWorkbenchSession, onWorkbenchFailure, onOpenMcpLibrary, onOpenSkillLibrary, onToolChange, onPickTool }: { active?: boolean; managedTools: AdapterDescriptor[]; remoteTargetId?: string; initialTool?: string; openSequence?: number; openIntent?: WorkspaceOpenIntent | null; repair?: TrayRepairTarget | null; onDirtyChange?: (dirty: boolean) => void; discardSignal?: number; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void; onOpenMcpLibrary?: (definitionId: string) => void; onOpenSkillLibrary?: (packageId?: string) => void; onToolChange?: (toolId: string) => void; onPickTool?: (toolId: string) => void }) {
-  const { t, i18n } = useTranslation();
+/** Arrows move between the radios without choosing: a choice writes the CLI's files, so it takes Enter or Space. */
+function navigateRadios(event: ReactKeyboardEvent<HTMLElement>) {
+  const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
+  if (!step && event.key !== 'Home' && event.key !== 'End') return;
+  const radios = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+  event.preventDefault();
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? radios.length - 1 : (radios.indexOf(event.target as HTMLButtonElement) + step! + radios.length) % radios.length;
+  radios[next]?.focus();
+}
+
+export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', initialTool, openSequence = 0, openIntent = null, active = true, repair, onDirtyChange, discardSignal = 0, onWorkbenchSession, onWorkbenchFailure, onOpenMcpLibrary, onOpenSkillLibrary, onToolChange, onPickTool, onManageTools }: { active?: boolean; managedTools: AdapterDescriptor[]; remoteTargetId?: string; initialTool?: string; openSequence?: number; openIntent?: WorkspaceOpenIntent | null; repair?: TrayRepairTarget | null; onDirtyChange?: (dirty: boolean) => void; discardSignal?: number; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void; onOpenMcpLibrary?: (definitionId: string) => void; onOpenSkillLibrary?: (packageId?: string) => void; onToolChange?: (toolId: string) => void; onPickTool?: (toolId: string) => void; onManageTools?: () => void }) {
+  const { t } = useTranslation();
   const [tool, setTool] = useState(repair?.toolId ?? initialTool ?? managedTools[0]?.id ?? '');
   const descriptor = managedTools.find(item => item.id === tool) ?? managedTools[0];
   const toolId = descriptor?.id ?? '';
@@ -95,13 +111,21 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   const [remoteAgentError, setRemoteAgentError] = useState<unknown>(null);
   const remoteStoreRef = useRef<{ key: string; probe: RemoteCliProbe; store: RemoteToolStore } | null>(null);
   // Action results float as toasts; persistent problems stay inline below.
-  const { setError, setNotice } = useFeedback();
+  const { setError, setNotice, setWarning } = useFeedback();
   const [busy, setBusy] = useState(false);
   const [maintenance, setMaintenance] = useState<MaintenanceState | null>(null);
-  const [installOpen, setInstallOpen] = useState(false);
   const pageTitle = useRef<HTMLHeadingElement>(null);
   const [acpRefreshToken, setAcpRefreshToken] = useState(0);
   const [applying, setApplying] = useState<string | null>(null);
+  // The context whose apply is still in flight: a second click before the next render does nothing.
+  const applyLock = useRef<string | null>(null);
+  // Row places last for one visit (see placeProfiles); `touched` is set by the first pointer or focus in the list.
+  const placement = useRef<ProfilePlacement | null>(null);
+  const touched = useRef(false);
+  const visible = useRef(active);
+  // Counts the visits, so what is held for one of them is let go with it.
+  const visits = useRef(0);
+  const [nudge, setNudge] = useState(0);
   const [resource, setResource] = useState<ResourceView>(repair?.resourceView ?? readStoredContexts()[tool]?.resource ?? 'config');
   const [frame, setFrame] = useState<EditFrame | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -111,38 +135,24 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   // target tab on that item once; `token` keeps a later revisit from re-applying it.
   const [resourceFocus, setResourceFocus] = useState<{ resource: ResourceView; key: string; token: number } | null>(null);
   const focusToken = useRef(0);
-  const viewsRef = useRef<HTMLDivElement>(null);
-  const [viewsOverflow, setViewsOverflow] = useState({ left: false, right: false });
-  const syncViewsOverflow = useCallback(() => {
-    const node = viewsRef.current;
+  const page = useRef<HTMLElement>(null);
+  const [wide, setWide] = useState(false);
+  useLayoutEffect(() => {
+    const node = page.current;
     if (!node) return;
-    const left = node.scrollLeft > 2;
-    const right = node.scrollWidth - node.clientWidth - node.scrollLeft > 2;
-    setViewsOverflow(previous => previous.left === left && previous.right === right ? previous : { left, right });
-  }, []);
-  useEffect(() => {
-    const node = viewsRef.current;
-    if (!node) return;
-    syncViewsOverflow();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(syncViewsOverflow);
+    // A hidden page has no width; keep the layout it had.
+    const measure = () => { if (node.clientWidth) setWide(node.clientWidth >= LIST_FROM); };
+    measure();
+    const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [syncViewsOverflow, toolId, scope, remoteTargetId]);
-  // The strip scrolls on a narrow page; the open tab is always brought into it, clear of the 40px edge fade.
-  useEffect(() => {
-    const node = viewsRef.current;
-    const tab = node?.querySelector<HTMLElement>('[aria-selected="true"]');
-    if (!active || !node || !tab) return;
-    const start = tab.offsetLeft - 40;
-    const end = tab.offsetLeft + tab.offsetWidth + 40;
-    if (start < node.scrollLeft) node.scrollLeft = start;
-    else if (end > node.scrollLeft + node.clientWidth) node.scrollLeft = end - node.clientWidth;
-  }, [resource, toolId, active]);
-  // The page heading replaces the loading placeholder's; keep the focus navigation put there.
+  }, []);
+  const listShown = wide && managedTools.length > 1 && !!onPickTool;
+  // The page heading replaces the loading placeholder's; keep the focus navigation put there, also
+  // when the heading moves between the list and the header line.
   useLayoutEffect(() => {
     if (active && (!document.activeElement || document.activeElement === document.body)) pageTitle.current?.focus({ preventScroll: true });
-  }, []);
+  }, [listShown]);
   const configBoard = useRef<HTMLDivElement>(null);
   // The list keeps its scroll offset when a configuration dialog closes.
   const listScroll = useRef(0);
@@ -167,8 +177,6 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   // A failed "use this content" must be visible in the dialog; page toasts sit behind it.
   const [compareError, setCompareError] = useState('');
   const [filter, setFilter] = useState('');
-  // Once a query outlives the long-list threshold (e.g. after a deletion), keep the field until the context changes.
-  const [filterPinned, setFilterPinned] = useState(false);
   const [customPath, setCustomPath] = useState('');
   const [quotaAddFor, setQuotaAddFor] = useState<string | null>(null);
   const [accountUsageQuery, setAccountUsageQuery] = useState<UsageQuery | null>(null);
@@ -183,7 +191,11 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   const currentFrame = useRef(frame); currentFrame.current = frame;
   const allDirty = dirty || Object.values(resourceDirty).some(Boolean);
   const currentDirty = useRef(allDirty); currentDirty.current = allDirty;
+  const recheckTool = useRef<(toolId: string) => void>(() => {});
   const maintenanceRunning = useRef(false); maintenanceRunning.current = !!maintenance?.running;
+  // One installation runs at a time, so installing and updating wait for it on every CLI.
+  const installing = !!maintenance?.running;
+  const updatingHere = installing && maintenance.tool === toolId && maintenance.host === remoteTargetId;
   const appliedRepair = useRef(0);
   const appliedOpen = useRef(0);
   const appliedDiscard = useRef(0);
@@ -323,6 +335,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
         const cached = !fresh ? workspaceSnapshots.get(key) : undefined;
         if (cached && !value.nativeContextError && cached.effectiveContextId === value.effectiveContextId) {
           setWorkspace(cached);
+          setNativeFile({ key, state: cached.appliedFileState ?? 'unchecked' });
           setCustomPath(cached.customPath ?? '');
         }
       }
@@ -341,13 +354,14 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   useEffect(() => {
     remoteStoreRef.current = null;
     setRemoteAgentError(null);
+    // A quick read can replace the workspace before an empty one was ever rendered.
+    placement.current = null; touched.current = false; visits.current++;
     setWorkspace(null);
     setFrame(null);
     setDirty(false);
     setComparison(null);
     setCompareError('');
     setFilter('');
-    setFilterPinned(false);
     if (active) setNotice('');
     setCustomPath('');
     setResourceDirty({ mcp: false, skills: false, agents: false, memory: false });
@@ -355,11 +369,10 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     setResourceFocus(null);
     setQuotaAddFor(null);
     setAccountUsageQuery(null);
-    setInstallOpen(false);
     // A read of the retired context cannot resolve this spinner; clear it so the new target's
     // row actions stay enabled. A running install/upgrade still owns `busy`.
     setApplying(null);
-    if (!maintenanceRunning.current) setBusy(false);
+    setBusy(false);
     epoch.current++;
     if (active) void reload(toolId, scope, projectPath);
   }, [toolId, scope, projectPath, remoteTargetId, remoteReads.identity]);
@@ -576,9 +589,13 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     discard();
   }, [discardSignal]);
   async function apply(profile: RegisteredProfile) {
+    if (applyLock.current === currentContext.current) return;
     remoteReads.beginWriteAction();
-    if (!await mayLeave()) return;
-    const identity = currentContext.current; setApplying(profile.id); setError(''); setNotice('');
+    // The button that was pressed goes away once the configuration is in use; its radio stays.
+    configBoard.current?.querySelector<HTMLElement>(`[data-profile-id="${CSS.escape(profile.id)}"] [role="radio"]`)?.focus({ preventScroll: true });
+    applyLock.current = currentContext.current;
+    if (!await mayLeave()) { applyLock.current = null; return; }
+    const identity = currentContext.current; applyLock.current = identity; setApplying(profile.id); setError(''); setNotice('');
     try {
       if (isRemote) {
         const storeKey = JSON.stringify([remoteReads.identity, toolId, scope, projectPath]);
@@ -589,11 +606,11 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
       } else await native.applyRegisteredNativeProfile(toolId, profile.id, scope, projectPath || undefined, false);
       if (identity !== currentContext.current || !alive.current) return; await reload(toolId, scope, projectPath, true); setNotice(t('tools.workspace.applied')); }
     catch (failure) { if (identity !== currentContext.current || !alive.current) return; if (extractRemoteAgentFailure(failure)) setRemoteAgentError(failure); setError(errorText(failure)); try { const value = await native.compareRegisteredApplication(profile.id, scope, projectPath); if (identity === currentContext.current) { setCompareError(''); setComparison(value); } } catch {} }
-    finally { if (identity === currentContext.current) setApplying(null); }
+    finally { if (applyLock.current === identity) applyLock.current = null; if (identity === currentContext.current) setApplying(null); }
   }
   function closeComparison() { setComparison(null); setCompareError(''); }
   async function compareUse() {
-    if (!comparison) return; const value = comparison; const identity = currentContext.current; setBusy(true); setError(''); setCompareError('');
+    if (!comparison || updateBlocks) return; const value = comparison; const identity = currentContext.current; setBusy(true); setError(''); setCompareError('');
     try {
       if (isRemote) { closeComparison(); return; }
       await native.applyComparedApplication(value, scope, projectPath); if (identity === currentContext.current && alive.current) { closeComparison(); await reload(toolId, scope, projectPath, true); setNotice(t('tools.workspace.appliedShort')); }
@@ -684,16 +701,17 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     });
   }
   async function maintain(action: MaintenanceAction, source?: string, retry = false, lineVersion?: string, target?: string, fromOverride?: string | null) {
-    if (busy) return;
+    if (busy || applying || maintenanceRunning.current) return;
     if (!retry && (!await mayLeave() || !await confirmMaintenance(action))) return;
     const acpAction = isAcpMaintenanceAction(action);
     const startedContext = currentContext.current;
-    setBusy(true);
+    const startedTool = toolId;
+    maintenanceRunning.current = true;
     const installed = workspace?.probe.installations.find(item => item.status === 'available' && item.path === workspace.probe.selectedPath) ?? workspace?.probe.installations.find(item => item.status === 'available');
     const from = acpAction
       ? (action === 'install_acp' ? null : (fromOverride ?? null))
       : (action.startsWith('install') ? null : installed?.version?.trim() || null);
-    setMaintenance(previous => ({ expanded: retry && previous?.expanded, tool: toolId, name: descriptor.name, running: true, action, source, lineVersion, target, from, output: '', error: '', startedAt: Date.now() }));
+    setMaintenance(previous => ({ expanded: retry && previous?.expanded, tool: toolId, host: remoteTargetId, name: descriptor.name, running: true, action, source, lineVersion, target, from, output: '', error: '', startedAt: Date.now() }));
     let stop: (() => void) | undefined;
     try {
       stop = await listen<MaintenanceProgress>('cliora:maintenance-progress', event => {
@@ -716,7 +734,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     } finally {
       stop?.();
       if (alive.current) {
-        setBusy(false);
+        recheckTool.current(startedTool);
         if (currentContext.current === startedContext) {
           if (acpAction) {
             setAcpRefreshToken(value => value + 1);
@@ -755,12 +773,44 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   const liveText = liveCopy[liveState];
   const modelOf = (profile: RegisteredProfile) => workspace?.profileModelSummaries ? workspace.profileModelSummaries[profile.id]?.model : profile.connection?.model;
   const query = filter.trim().toLocaleLowerCase();
-  const longProfileList = (workspace?.profiles.length ?? 0) > 6;
-  if (workspace && filter && !longProfileList && !filterPinned) setFilterPinned(true);
-  const showProfileFilter = longProfileList || filter !== '' || filterPinned;
+  const pinned = live.profile?.id;
+  const writesBlocked = !!workspace && workspace.probe.nativeWrites.state !== 'supported';
+  const subscribed = (profile: RegisteredProfile) => quotaIds.has(profile.id) || quota.expects(profile.id) || profile.authentication?.kind === 'oauth';
+  if (!workspace || active && !visible.current) { placement.current = null; touched.current = false; visits.current++; }
+  visible.current = active;
+  const profilesById = new Map(workspace?.profiles.map(profile => [profile.id, profile]));
+  if (workspace) placement.current = placeProfiles(placement.current, { ids: [...profilesById.keys()], pinned, subscribed: id => subscribed(profilesById.get(id)!), touched: touched.current, longFrom: 6, strip: liveState !== 'applied', locked: writesBlocked });
+  const showProfileFilter = !!placement.current?.long;
   const matches = (profile: RegisteredProfile) => !query || [profile.name, modelOf(profile), host(profile.connection?.baseUrl)].some(value => value?.toLocaleLowerCase().includes(query));
-  const profileGroups = (workspace ? [{ id: 'subscription', label: t('tools.workspace.groupSubscription'), profiles: workspace.profiles.filter(profile => quotaIds.has(profile.id) || profile.authentication?.kind === 'oauth') }, { id: 'other', label: t('tools.workspace.groupOther'), profiles: workspace.profiles.filter(profile => !quotaIds.has(profile.id) && profile.authentication?.kind !== 'oauth') }] : [])
+  // The one in use (or meant to be, while its record needs attention) led when this visit began.
+  const profileGroups = ([
+    ['current', ''],
+    ['subscription', t('tools.workspace.groupSubscription')],
+    ['other', t('tools.workspace.groupOther')],
+    ['added', t('tools.workspace.groupAdded')],
+  ] as const).map(([id, label]) => ({ id, label, profiles: placement.current?.rows.flatMap(row => row.group === id ? profilesById.get(row.id) ?? [] : []) ?? [] }))
     .map(group => ({ ...group, visible: group.profiles.filter(matches) })).filter(group => group.visible.length);
+  const labelled = (id: string) => id === 'added' || !!placement.current?.labelled;
+  // One Tab stop for the choice: the configuration in use, otherwise the first one shown.
+  const visibleProfiles = profileGroups.flatMap(group => group.visible);
+  const choiceStop = visibleProfiles.find(profile => profile.id === pinned)?.id ?? visibleProfiles[0]?.id;
+  // Applying a local configuration first runs this CLI to confirm its version, and an update is replacing
+  // exactly those files. A remote apply only writes files, and other CLIs share nothing with the run.
+  // The ACP bridge is a separate package that neither an apply nor a launch from here runs.
+  const headline = maintenance ? t(`tools.workspace.maintenanceHeadline.running.${maintenance.action}`, { name: maintenance.name }) : '';
+  const replacingCli = updatingHere && !isAcpMaintenanceAction(maintenance.action);
+  const updateBlocks = replacingCli && !isRemote ? t('tools.workspace.updateBlocks', { headline }) : '';
+  const launchBlocks = replacingCli ? t('tools.workspace.updateBlocksLaunch', { headline }) : '';
+  const writesReason = writesBlocked ? `${t('tools.workspace.applyBlocked')}${workspace.probe.nativeWrites.reason ? ` · ${workspace.probe.nativeWrites.reason}` : ''}` : '';
+  const applyBlocks = updateBlocks || writesReason;
+  const writesNote = writesBlocked && <p id={updateBlocks ? undefined : 'tools-apply-blocked'} className={styles.boardNote}><Icon name="lock" size={14} />{writesReason}</p>;
+  const requestApply = (profile: RegisteredProfile) => {
+    if (applyBlocks) { setWarning(applyBlocks); setNudge(value => value + 1); return; }
+    if (!busy && !applying) void apply(profile);
+  };
+  usePublishCliUpdate(installing && maintenance.host === 'local' && !isAcpMaintenanceAction(maintenance.action) ? maintenance.tool : '', headline);
+  useRowAnchor(configBoard, '[data-profile-id]', `${context}|${visits.current}|${!!workspace && resource === 'config'}`, !!applying);
+  const requestLaunch = () => { if (launchBlocks) setWarning(launchBlocks); else void launch(); };
   function row(profile: RegisteredProfile) {
     const binding = workspace?.binding;
     const { same, commonPending, trusted } = configurationApplicationState(profile, binding, workspace?.common);
@@ -778,21 +828,44 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     const versionNote = same && (binding!.profileVersion !== profile.version || commonPending) ? `${t('tools.workspace.versions', { used: binding!.profileVersion, saved: profile.version })}${commonPending ? t('tools.workspace.commonPending') : ''}` : '';
     const usedSummary = frozen ? [frozenSource, frozen.providerId, host(frozen.baseUrl ?? undefined), frozen.model].filter(Boolean).join(' · ') : '';
     const usedNote = usedSummary ? t('tools.workspace.lastUsed', { summary: usedSummary }) : '';
+    const blocked = busy || !!applying || !!applyBlocks;
+    const site = host(profile.connection?.baseUrl);
+    const open = () => void openFrame('profile', profile);
     return <div className={styles.profileRow} role="listitem" data-profile-id={profile.id} data-profile-state={state} data-active={state === 'active' || undefined} key={profile.id}>
-      <div className={styles.profileHead} data-tools-row-head>
+      {/* A click anywhere on the line opens the configuration; its name is the same action for the keyboard. */}
+      <div className={styles.profileHead} data-tools-row-head onPointerEnter={warmEditor} onClick={event => { if (!(event.target as Element).closest('button, summary, details, a, [data-tools-row-actions]')) open(); }}>
+        <button type="button" role="radio" className={styles.choice} aria-checked={state === 'active'} aria-disabled={state !== 'active' && blocked || undefined} aria-label={t('tools.workspace.choose', { name: profile.name })} title={state !== 'active' && applyBlocks || t(state === 'active' ? 'tools.workspace.stateActive' : 'tools.workspace.choose', { name: profile.name })} aria-describedby={state !== 'active' && applyBlocks ? 'tools-apply-blocked' : undefined} tabIndex={profile.id === choiceStop ? 0 : -1} onClick={() => { if (state !== 'active') requestApply(profile); }}><span aria-hidden="true" /></button>
         <span className={styles.profileMain}>
-          <span className={styles.profileTitle}><button className={styles.profileName} title={profile.name} onPointerEnter={warmEditor} onFocus={warmEditor} onClick={() => void openFrame('profile', profile)}>{profile.name}</button>{state === 'active' || state === 'pending' || state === 'saved' ? <StatusBadge className={styles.profileState} domain="profile" state={state} dot={state === 'active'} /> : <Badge className={styles.profileState} tone="warning" dot={state === 'external'}>{t(state === 'external' ? 'tools.workspace.stateExternal' : 'tools.workspace.stateUnconfirmed')}</Badge>}</span>
-          <span className={styles.profileMeta}>{model && <Badge className={styles.profileModel} title={model}>{model}</Badge>}<span data-tone={authentication?.kind === 'rebind_required' ? 'warn' : undefined} title={t('tools.workspace.savedAs', { credential })}>{credential}{host(profile.connection?.baseUrl) && ` · ${host(profile.connection?.baseUrl)}`}</span>{state === 'external' && <span data-tone="warn" title={t('tools.workspace.liveExternalHint')}>{t('tools.workspace.rowExternalChanged')}</span>}{state === 'unconfirmed' && <span data-tone="warn" title={trusted ? t('tools.workspace.liveUnconfirmedLocalHint') : t('tools.workspace.liveUnconfirmedRecordHint')}>{t('tools.workspace.rowUnconfirmed')}</span>}</span>
+          <span className={styles.profileTitle}><button className={styles.profileName} title={profile.name} onFocus={warmEditor} onClick={open}>{profile.name}</button>{state === 'active' || state === 'pending' ? <StatusBadge className={styles.profileState} domain="profile" state={state} dot={state === 'active'} /> : state !== 'saved' && <Badge className={styles.profileState} tone="warning" dot={state === 'external'}>{t(state === 'external' ? 'tools.workspace.stateExternal' : 'tools.workspace.stateUnconfirmed')}</Badge>}</span>
+          <InlineMeta className={styles.profileMeta} items={[
+            model ? { key: 'model', content: model, title: model, mono: true } : null,
+            { key: 'source', content: <span data-tone={authentication?.kind === 'rebind_required' ? 'warn' : undefined}>{site ? `${credential} · ${site}` : credential}</span>, title: t('tools.workspace.savedAs', { credential: site ? `${credential} · ${site}` : credential }) },
+            state === 'external' && { key: 'note', content: <span data-tone="warn">{t('tools.workspace.rowExternalChanged')}</span>, title: `${t('tools.workspace.rowExternalChanged')}\n${t('tools.workspace.liveExternalHint')}` },
+            state === 'unconfirmed' && { key: 'note', content: <span data-tone="warn">{t('tools.workspace.rowUnconfirmed')}</span>, title: `${t('tools.workspace.rowUnconfirmed')}\n${t(trusted ? 'tools.workspace.liveUnconfirmedLocalHint' : 'tools.workspace.liveUnconfirmedRecordHint')}` },
+          ]} />
           {(versionNote || usedNote) && <details className={styles.profileDetails}><summary>{t('tools.workspace.detailsSummary')}</summary><span className={styles.profileHistory}>{versionNote && <span title={versionNote}>{versionNote}</span>}{usedNote && <span title={usedNote}>{usedNote}</span>}</span></details>}
         </span>
-        <span className={styles.profileActions} data-tools-row-actions>{state !== 'active' && <Button size="sm" disabled={busy || !!applying || workspace?.probe.nativeWrites.state !== 'supported'} onClick={() => void apply(profile)}>{applying === profile.id ? t('tools.workspace.applying') : reapply ? t('tools.workspace.liveReapply') : same ? t('tools.workspace.useNew') : t('tools.workspace.use')}</Button>}<Button variant="ghost" size="sm" onPointerEnter={warmEditor} onFocus={warmEditor} onClick={() => void openFrame('profile', profile)}>{t('tools.workspace.edit')}</Button><RowMenu label={t('tools.workspace.rowMenu', { name: profile.name })}><button role="menuitem" onClick={() => void duplicate(profile)}><Icon name="copy" size={14} /><span>{t('tools.workspace.duplicateConfig')}</span></button><button role="menuitem" onClick={() => setQuotaAddFor(profile.id)}><Icon name="plus" size={14} /><span>{t('tools.workspace.addQuota')}</span></button><button role="menuitem" data-danger="true" disabled={busy || !!applying} onClick={() => void remove(profile)}><Icon name="trash" size={14} /><span>{t('tools.workspace.deleteConfig')}</span></button></RowMenu></span>
+        <span className={styles.profileActions} data-tools-row-actions onMouseDown={event => { /* A press on what does nothing now must not take the focus from the chosen radio. */ if (!(event.target as Element).closest('button:not([aria-disabled="true"])')) event.preventDefault(); }}><Button variant="ghost" size="sm" className={styles.rowEdit} onFocus={warmEditor} onClick={open}>{t('tools.workspace.edit')}</Button>{state !== 'active' ? <Button size="sm" className={styles.rowUse} aria-disabled={blocked || undefined} title={applyBlocks || undefined} aria-describedby={applyBlocks ? 'tools-apply-blocked' : undefined} onClick={() => requestApply(profile)}>{applying === profile.id ? t('tools.workspace.applying') : reapply ? t('tools.workspace.liveReapply') : same ? t('tools.workspace.useNew') : t('tools.workspace.use')}</Button> : /* Its place is kept, so a second click in the same spot meets nothing. */ <span className={styles.rowUseSpace} data-label={t('tools.workspace.use')} aria-hidden="true" />}<RowMenu label={t('tools.workspace.rowMenu', { name: profile.name })}><button role="menuitem" onClick={open}><Icon name="pencil" size={14} /><span>{t('tools.workspace.editConfig')}</span></button><button role="menuitem" onClick={() => void duplicate(profile)}><Icon name="copy" size={14} /><span>{t('tools.workspace.duplicateConfig')}</span></button><button role="menuitem" onClick={() => setQuotaAddFor(profile.id)}><Icon name="plus" size={14} /><span>{t('tools.workspace.addQuota')}</span></button><button role="menuitem" data-danger="true" disabled={busy || !!applying} onClick={() => void remove(profile)}><Icon name="trash" size={14} /><span>{t('tools.workspace.deleteConfig')}</span></button></RowMenu></span>
       </div>
       {!isRemote && <ProfileQuota profileId={profile.id} profileVersion={profile.version} toolId={toolId} profileAccountId={profile.authentication?.kind === 'oauth' ? profile.authentication.accountId : undefined} state={quota} addRequested={quotaAddFor === profile.id} onAddHandled={() => setQuotaAddFor(null)} />}
     </div>;
   }
+  // A strip that was needed when the visit began keeps its line above the rows and says when all is well
+  // again. One that is needed only later goes below everything, so neither moves a row.
+  const stripAbove = !!placement.current?.strip;
+  const stripBelow = !stripAbove && liveState !== 'applied';
+  const liveStrip = <div className={styles.liveStrip} data-tools-live data-live-state={liveState} data-live-tone={liveTone} data-live-profile={live.profile?.id ?? ''} title={liveText.title}>
+    <span className={styles.liveDot} aria-hidden="true" />
+    <span className={styles.liveLabel}>{liveText.label}</span>
+    {liveText.value && <strong title={liveText.value}>{liveText.value}</strong>}
+    {liveText.note && <span className={styles.liveNote}>{liveText.note}</span>}
+    {/* The strip names the problem, so it also carries the one fix: apply the same configuration again. */}
+    {(liveState === 'invalid' || liveState === 'external' || liveState === 'unconfirmed') && !isRemote && live.profile && workspace?.probe.nativeWrites.state === 'supported' && <Button size="sm" className={styles.liveAction} aria-disabled={busy || !!applying || !!applyBlocks || undefined} title={applyBlocks || undefined} aria-describedby={applyBlocks ? 'tools-apply-blocked' : undefined} onClick={() => requestApply(live.profile!)}>{applying === live.profile.id ? t('tools.workspace.applying') : t('tools.workspace.liveReapply')}</Button>}
+  </div>;
   const linkedAuthentication = workspace?.profiles.find(profile => profile.id === accountUsageQuery?.config.identity.profileId)?.authentication;
   const queryAccount = linkedAuthentication?.kind === 'oauth' ? linkedAuthentication.accountId : accountUsageQuery?.config.identity.profileId ? undefined : accountUsageQuery?.config.identity.accountId ?? undefined;
   const resourceContext = scopedContext?.key === context ? scopedContext.value : null;
+  const list = useToolStatuses({ tools: managedTools, host: remoteTargetId, identity: remoteReads.identity, active, ready: !loading, current: toolId });
   const memoryProjects = useMemo(() => projects.flatMap(project => project.available && project.path ? [{ name: project.name, path: project.path }] : []), [projects]);
   const resourcesReady = resourceContext !== null && !resourceContext.nativeContextError;
   useFillHeight(configBoard, 'minHeight', !!workspace && resource === 'config');
@@ -814,7 +887,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   const scopeOptions = useMemo<FilterSelectOption[]>(() => {
     const seenPaths = new Set(scopeRepositoryOptions.map(item => item.path));
     return [
-      { value: '__global__', label: t('tools.workspace.scopeGlobal') },
+      { value: '__global__', label: t('tools.workspace.scopeGlobal'), detail: t('tools.workspace.scopeGlobalDetail') },
       ...scopeRepositoryOptions.flatMap(({ path, label, detail, workspaceId, workspaceName }, index, all) => [
         ...(index === 0 || all[index - 1].workspaceId !== workspaceId ? [{ value: `group:${workspaceId}`, label: workspaceName, group: true, icon: <Icon name="package" size={14} /> }] : []),
         { value: path, label, detail, parent: `group:${workspaceId}`, keywords: workspaceName, triggerLabel: label === workspaceName ? undefined : `${workspaceName} / ${label}`, icon: <Icon name="branch" size={14} /> },
@@ -829,90 +902,102 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   // A project scope without a project is a question, not a failed read: it gets its own state.
   const projectMissing = scope === 'project' && !projectPath;
   const contextScope = resource === 'memory' ? '' : scope === 'global' ? t('tools.workspace.scopeGlobal') : contextProject?.name ?? (contextRepo ? `${contextRepo.workspaceName} / ${contextRepo.label}` : projectPath);
-  // Progress stays in the page flow: on its install row while that is open, otherwise as one line of the chrome.
+  recheckTool.current = list.recheck;
   const retryMaintenance = () => { if (maintenance) void maintain(maintenance.action, maintenance.source, true, maintenance.lineVersion, maintenance.target, maintenance.from); };
   const openMaintenanceLog = () => setMaintenance(previous => previous ? { ...previous, expanded: true } : previous);
-  const progress = maintenance && <MaintenanceInline state={maintenance} busy={busy} canRetry={maintenance.tool === toolId} onCancel={cancelMaintenance} onRetry={retryMaintenance} onClose={() => setMaintenance(null)} onOpenLog={openMaintenanceLog} />;
-  const progressTarget = maintenance && isAcpMaintenanceAction(maintenance.action) ? 'acp' as const : 'cli' as const;
-  const progressInRow = !!maintenance && installOpen && !!workspace && resource === 'config' && maintenance.tool === toolId;
-  // The page header is the CLI switcher; picking routes through the app's open sequence so the
-  // unsaved-changes prompt stays the single confirmation.
+  const progress = maintenance && <MaintenanceInline state={maintenance} busy={busy || installing} canRetry={maintenance.tool === toolId && maintenance.host === remoteTargetId} onCancel={cancelMaintenance} onRetry={retryMaintenance} onClose={() => setMaintenance(null)} onOpenLog={openMaintenanceLog} />;
   const launchTitle = t(descriptor.launchForm === 'desktop' ? 'tools.workspace.launchTitleDesktop' : 'tools.workspace.launchTitle', { name: descriptor.name });
-  const toolHeading = <h2 className={styles.chromeTitle}>{managedTools.length > 1 && onPickTool
-    ? <FilterSelect className={styles.toolPicker} variant="title" label={t('tools.workspace.switchTool', { name: descriptor.name })} searchLabel={t('tools.workspace.searchTool')} value={toolId} options={managedTools.map(item => ({ value: item.id, label: item.name, icon: <ToolIcon toolId={item.id} size={item.id === toolId ? 22 : 18} /> }))} onChange={id => { if (id !== toolId) onPickTool(id); }} />
-    : <><ToolIcon toolId={toolId} size={22} /><strong>{descriptor.name}</strong></>}</h2>;
-  return <RemoteReadVisibility.Provider value={active}><section className={styles.workspace} aria-label={t('common.nav.connections')} data-host-target={remoteTargetId} data-tools-page>
+  const title = active && <h1 ref={pageTitle} className={styles.pageTitle} tabIndex={-1}>{t('common.pages.connections.title')}</h1>;
+  const manage = onManageTools && <IconButton size="sm" icon={<Icon name="sliders" size={15} />} aria-label={t('tools.list.manage')} title={t('tools.list.manage')} onClick={onManageTools} />;
+  // Picking routes through the app's open sequence, so the unsaved-changes prompt stays the single confirmation.
+  const pick = (id: string) => { if (id !== toolId) onPickTool?.(id); };
+  const installRows = workspace && <InstallPanel toolName={descriptor.name} collapsed={resource !== 'config'} progress={progress} running={!!maintenance?.running} broken={!!workspace.nativeContextError || workspace.recoveryNeeded.length > 0} onStatus={status => { if (!workspace.probe.tool || workspace.probe.tool === toolId) list.report(toolId, status); }} probe={workspace.probe} acp={descriptor.acp} remoteTargetId={isRemote ? remoteTargetId : null} acpRefreshToken={acpRefreshToken} customPath={customPath} busy={busy || !!applying || installing} busyReason={installing ? t(updatingHere ? 'tools.workspace.updateBlocksInstallSelf' : 'tools.workspace.updateBlocksInstall', { headline }) : ''} loading={loading} onCustomPath={setCustomPath} onSavePath={() => void savePath()} onMaintain={(action, source, lineVersion, target) => void maintain(action, source, false, lineVersion, target)} onMaintainAcp={(action, options) => void maintain(action, undefined, false, undefined, options?.target, options?.from)} onUsePath={path => void usePath(path)} />;
+  return <RemoteReadVisibility.Provider value={active}><section ref={page} className={styles.workspace} aria-label={t('common.nav.connections')} data-host-target={remoteTargetId} data-tools-page data-list={listShown || undefined}>
+    {listShown && <aside className={styles.side}>
+      <div className={styles.sideHead}>{title}{manage}</div>
+      <ToolList tools={managedTools} statuses={list.statuses} missing={list.missing} value={toolId} onPick={pick} />
+    </aside>}
     <div className={styles.main}><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={remoteAgentError} onRetry={() => void reload(toolId, scope, projectPath, true)} />
     <div className={styles.chrome} data-workspace-chrome>
     <div className={styles.chromeHead} data-tools-chrome-head>
-      {active && <h1 ref={pageTitle} className={styles.pageTitle} tabIndex={-1}>{t('common.pages.connections.title')}</h1>}
-      {toolHeading}
-      {workspace && <div className={styles.chromeInstall}><InstallPanel toolName={descriptor.name} heading={false} collapsed={resource !== 'config'} progress={progressInRow ? { target: progressTarget, node: progress } : null} onOpenChange={setInstallOpen} probe={workspace.probe} acp={descriptor.acp} remoteTargetId={isRemote ? remoteTargetId : null} acpRefreshToken={acpRefreshToken} customPath={customPath} busy={busy} loading={loading} onCustomPath={setCustomPath} onSavePath={() => void savePath()} onMaintain={(action, source, lineVersion, target) => void maintain(action, source, false, lineVersion, target)} onMaintainAcp={(action, options) => void maintain(action, undefined, false, undefined, options?.target, options?.from)} onUsePath={path => void usePath(path)} /></div>}
+      {!listShown && title}
+      <h2 className={styles.chromeTitle} title={descriptor.name}>{!listShown && managedTools.length > 1 && onPickTool
+        ? <FilterSelect className={styles.toolPicker} variant="title" label={t('tools.workspace.switchTool', { name: descriptor.name })} searchLabel={t('tools.workspace.searchTool')} value={toolId} triggerDetail={false} options={toolPickerOptions(managedTools, list.statuses, list.missing, t)} onChange={pick} />
+        : <><ToolIcon toolId={toolId} size={22} /><strong>{descriptor.name}</strong></>}</h2>
+      {installRows || (progress && <div className={styles.installProgress}>{progress}</div>)}
+      <span className={styles.chromeTail}>
       {workspace?.probe.tool === toolId && <ToolHealth key={context} tool={descriptor} workspace={workspace}
         remote={isRemote} source={[liveText.label, liveText.value].filter(Boolean).join(' · ')} loading={loading}
         retry={() => void reload(toolId, scope, projectPath, true)} openConfig={() => void switchResource('config')}
         openAccounts={supported.accounts ? () => void switchResource('accounts') : undefined} />}
+      {!listShown && manage}
+      </span>
     </div>
-    {!progressInRow && progress}
-    <div className={styles.taskBar} data-tools-taskbar lang={i18n.language}><div className={styles.viewsWrap} data-scroll-left={viewsOverflow.left || undefined} data-scroll-right={viewsOverflow.right || undefined}><div ref={viewsRef} className={styles.views} role="tablist" aria-label={t('tools.workspace.tasksAria')} onScroll={syncViewsOverflow} onKeyDown={navigateChoices}>{resourceViews.filter((id) => supported[id]).map((id) => { const label = t(`tools.workspace.view.${id}`); const shortcutIndex = resourceViews.findIndex((view) => view === id) + 1; return <button role="tab" key={id} id={`tools-${id}-tab`} aria-controls={`tools-${id}-panel`} aria-selected={resource === id} aria-keyshortcuts={`Alt+${shortcutIndex}`} tabIndex={resource === id ? 0 : -1} title={t('tools.workspace.viewTitle', { label, index: shortcutIndex })} className={resource === id ? styles.selected : ''} onClick={() => void switchResource(id)}>{label}</button>; })}</div></div><div className={styles.scopeBar} data-tools-scope hidden={resource === 'memory'}><FilterSelect className={styles.projectSelect} label={t('tools.workspace.scopeLabel')} value={scope === 'global' ? '__global__' : projectPath} forceSearch searchLabel={t('home.launcher.searchLabel')} options={scopeOptions} onChange={value => void switchScope(value === '__global__' ? 'global' : 'project', value === '__global__' ? '' : value)} onPickFolder={() => void pickProject()} pickFolderLabel={t('common.filterSelect.pickFolder')} /></div>
+    <div className={styles.taskBar} data-tools-taskbar lang={i18n.language}>
+      <Tabs label={t('tools.workspace.tasksAria')} idBase="tools" className={styles.views} value={resource} onChange={next => void switchResource(next)} options={resourceViews.flatMap((id, index) => { const label = t(`tools.workspace.view.${id}`); return supported[id] ? [{ value: id, label, title: t('tools.workspace.viewTitle', { label, index: index + 1 }) }] : []; })} />
+      <div className={styles.barEnd}>
+      <div className={styles.scopeBar} data-tools-scope hidden={resource === 'memory'}><span className={styles.scopeLabel} aria-hidden="true">{t('tools.workspace.scopeApplies')}</span><FilterSelect className={styles.projectSelect} label={t('tools.workspace.scopeLabel')} title={scope === 'global' ? t(isRemote ? 'tools.workspace.scopeGlobalRemoteHint' : 'tools.workspace.scopeGlobalHint') : t('tools.workspace.scopeProjectHint', { path: displayPath(projectPath) })} value={scope === 'global' ? '__global__' : projectPath} forceSearch searchLabel={t('home.launcher.searchLabel')} options={scopeOptions} onChange={value => void switchScope(value === '__global__' ? 'global' : 'project', value === '__global__' ? '' : value)} onPickFolder={() => void pickProject()} pickFolderLabel={t('common.filterSelect.pickFolder')} /></div>
       {resource === 'config' && workspace && <div className={styles.barActions} data-tools-actions>
         <span className={styles.barSecondary}>
-          <Button variant="ghost" size="sm" icon={<Icon name="play" size={14} />} title={launchTitle} disabled={launching} onClick={() => void launch()} onContextMenu={(event) => { event.preventDefault(); void launch(); }}>{launching ? t('tools.workspace.launching') : t('home.tools.launch')}</Button>
+          <Button variant="ghost" size="sm" icon={<Icon name="play" size={14} />} title={launchBlocks || launchTitle} disabled={launching} aria-disabled={!!launchBlocks || undefined} onClick={requestLaunch} onContextMenu={(event) => { event.preventDefault(); requestLaunch(); }}>{launching ? t('tools.workspace.launching') : t('home.tools.launch')}</Button>
           <Button variant="ghost" size="sm" icon={<Icon name="settings" size={14} />} title={t('tools.workspace.commonTitle')} onPointerEnter={warmEditor} onFocus={warmEditor} onClick={() => void openFrame('common')}>{t('tools.workspace.common')}</Button>
         </span>
         <span className={styles.barMore}><RowMenu label={t('tools.workspace.barMenu')}>
-          <button role="menuitem" title={launchTitle} disabled={launching} onClick={() => void launch()}><Icon name="play" size={14} /><span>{launching ? t('tools.workspace.launching') : t('home.tools.launch')}</span></button>
+          <button role="menuitem" title={launchBlocks || launchTitle} disabled={launching} aria-disabled={!!launchBlocks || undefined} onClick={requestLaunch}><Icon name="play" size={14} /><span>{launching ? t('tools.workspace.launching') : t('home.tools.launch')}</span></button>
           <button role="menuitem" title={t('tools.workspace.commonTitle')} onClick={() => void openFrame('common')}><Icon name="settings" size={14} /><span>{t('tools.workspace.common')}</span></button>
         </RowMenu></span>
-        <Button variant="primary" size="sm" className={styles.barNew} aria-label={t('tools.workspace.frameNew')} title={t('tools.workspace.frameNew')} icon={<Icon name="plus" size={14} />} onPointerEnter={warmEditor} onFocus={warmEditor} onClick={() => void createProfile()}><span data-bar-label="">{t('tools.workspace.frameNew')}</span></Button>
+        <Button variant="primary" size="sm" aria-label={t('tools.workspace.frameNew')} title={t('tools.workspace.frameNew')} icon={<Icon name="plus" size={14} />} onPointerEnter={warmEditor} onFocus={warmEditor} onClick={() => void createProfile()}>{t('tools.workspace.frameNew')}</Button>
       </div>}
+      </div>
     </div>
     </div>
-    <div id="tools-config-panel" role="tabpanel" aria-labelledby="tools-config-tab" hidden={resource !== 'config'}>
+    <div {...tabPanelProps('tools', 'config')} hidden={resource !== 'config'}>
       {workspace?.nativeContextError && <div className={styles.feedback}><StatusBanner tone="error">{workspace.nativeContextError}</StatusBanner></div>}
       {workspace?.recoveryNeeded.length ? <div className={styles.feedback}><StatusBanner tone="error" action={<Button size="sm" onClick={() => { void native.recoverNativeTransactions().then(() => reload(toolId, scope, projectPath, true)).catch(failure => setError(errorText(failure))); }}>{t('tools.workspace.retryRecovery')}</Button>}>{t('tools.workspace.recoveryNeeded', { count: workspace.recoveryNeeded.length })}</StatusBanner></div> : null}
       {!workspace ? (projectMissing
         ? <div data-tools-project-required><EmptyState icon="folder" title={t('tools.workspace.projectMissingTitle')} detail={t('tools.workspace.projectMissingDetail')} action={<Button variant="primary" onClick={() => void pickProject()}>{t('tools.workspace.projectMissingPick')}</Button>} /></div>
         : loading && nativeAvailable
-        ? <div className={styles.loadingList} role="status" aria-label={t(isRemote ? 'tools.workspace.loadingRemote' : 'tools.workspace.loading')}><p className={styles.loadingLabel}>{t(isRemote ? 'tools.workspace.loadingRemote' : 'tools.workspace.loading')}</p><span className="skeleton-block short" /><span className="skeleton-block" /><span className="skeleton-block" /></div>
-        : <EmptyState icon={nativeAvailable ? 'alert' : 'monitor'} title={nativeAvailable ? t('tools.workspace.loadFailed') : t('tools.workspace.needDesktop')} detail={nativeAvailable ? t('tools.workspace.loadFailedHint') : t('tools.workspace.previewHint')} action={nativeAvailable ? <Button variant="primary" onClick={() => void reload(toolId, scope, projectPath)}>{t('tools.workspace.retryLoad')}</Button> : undefined} />)
-      : <div ref={configBoard} className={styles.profileList} data-tools-board aria-label={t('tools.workspace.listAria')}>
+        ? <StatePanel state="loading" twoLine rows={4} title={t(isRemote ? 'tools.workspace.loadingRemote' : 'tools.workspace.loading')} />
+        : <EmptyState state={nativeAvailable ? 'error' : 'empty'} icon={nativeAvailable ? undefined : 'monitor'} title={nativeAvailable ? t('tools.workspace.loadFailed') : t('tools.workspace.needDesktop')} detail={nativeAvailable ? t('tools.workspace.loadFailedHint') : t('tools.workspace.previewHint')} action={nativeAvailable ? <Button variant="primary" onClick={() => void reload(toolId, scope, projectPath)}>{t('tools.workspace.retryLoad')}</Button> : undefined} />)
+      : <div ref={configBoard} className={styles.profileList} data-tools-board aria-label={t('tools.workspace.listAria')} onPointerEnter={() => { touched.current = true; }} onFocusCapture={() => { touched.current = true; }}>
         <div className={styles.boardBody}>
         {/* A configuration in effect is already marked on its own row; the strip speaks only when something is off. */}
-        {liveState !== 'applied' && <div className={styles.liveStrip} data-tools-live data-live-state={liveState} data-live-tone={liveTone} data-live-profile={live.profile?.id ?? ''} title={liveText.title}>
-          <span className={styles.liveDot} aria-hidden="true" />
-          <span className={styles.liveLabel}>{liveText.label}</span>
-          {liveText.value && <strong title={liveText.value}>{liveText.value}</strong>}
-          {liveText.note && <span className={styles.liveNote}>{liveText.note}</span>}
-          {/* The strip names the problem, so it also carries the one fix: apply the same configuration again. */}
-          {(liveState === 'invalid' || liveState === 'external' || liveState === 'unconfirmed') && !isRemote && live.profile && workspace.probe.nativeWrites.state === 'supported' && <Button size="sm" className={styles.liveAction} disabled={busy || !!applying} onClick={() => void apply(live.profile!)}>{applying === live.profile.id ? t('tools.workspace.applying') : t('tools.workspace.liveReapply')}</Button>}
-        </div>}
-        {workspace.probe.nativeWrites.state !== 'supported' && <p className={styles.boardNote}><Icon name="lock" size={14} />{t('tools.workspace.applyBlocked')}{workspace.probe.nativeWrites.reason ? ` · ${workspace.probe.nativeWrites.reason}` : ''}</p>}
-        {currentFile && <div className={styles.profileRow} data-kind="native"><span><button className={styles.profileName} onClick={() => void openFrame('current')}>{t('tools.workspace.currentFile')}</button><small>{t('tools.workspace.currentFileHint')}</small></span><Button variant="ghost" size="sm" onClick={() => void openFrame('current')}>{t('tools.workspace.edit')}</Button></div>}
+        {stripAbove && liveStrip}
+        {placement.current?.locked && writesNote}
         {showProfileFilter && <label className={styles.profileFilter}><SearchField type="search" label={t('home.tools.searchProfile')} pageSearch title={searchShortcutHint()} placeholder={t('tools.workspace.searchPlaceholder')} value={filter} onChange={setFilter} />{query && <span>{profileGroups.reduce((total, group) => total + group.visible.length, 0)} / {workspace.profiles.length}</span>}</label>}
         {!workspace.profiles.length && <div className={styles.profileEmpty}><strong>{t('tools.workspace.emptyTitle')}</strong><span>{t('tools.workspace.emptyDetail')}{currentFile ? t('tools.workspace.emptyCurrent') : ''}</span><Button size="sm" icon={<Icon name="plus" size={14} />} onClick={() => void createProfile()}>{t('tools.workspace.emptyCreate')}</Button></div>}
         {query && !profileGroups.length && <div className={styles.profileEmpty}><span>{t('tools.workspace.noMatch', { query: filter.trim() })}</span><Button variant="ghost" size="sm" onClick={() => setFilter('')}>{t('tools.workspace.clearSearch')}</Button></div>}
-        <div role="list" aria-label={t('tools.workspace.itemsAria')} className={`${styles.profileCards}${workspace.profiles.length > 6 ? ` ${styles.profileScroll}` : ''}`}>{profileGroups.map(group => <div key={group.id} className={styles.profileGroup} data-group={group.id}>{profileGroups.length > 1 && <div className={styles.groupLabel}><strong>{group.label}</strong><Badge>{query ? `${group.visible.length}/${group.profiles.length}` : group.profiles.length}</Badge></div>}{group.visible.map(row)}</div>)}</div>
+        <div role="radiogroup" aria-label={t('tools.workspace.chooseLabel')} onKeyDown={event => { if ((event.target as Element).getAttribute('role') === 'radio') navigateRadios(event); }}>
+        <div role="list" aria-label={t('tools.workspace.itemsAria')} className={styles.profileCards}>{profileGroups.map(group => <div key={group.id} className={styles.profileGroup} data-group={group.id}>{labelled(group.id) && group.label && <div className={styles.groupLabel}><strong>{group.label}</strong><span>{query ? `${group.visible.length}/${group.profiles.length}` : group.profiles.length}</span></div>}{group.visible.map(row)}</div>)}</div>
+        </div>
+        {/* Below the rows and in view, so neither its start nor its end moves one of them. */}
+        {updateBlocks && workspace.profiles.length > 0 && <p key={nudge} id="tools-apply-blocked" className={styles.updateNote} data-nudge={nudge > 0 || undefined}><Icon name="info" size={14} /><span>{updateBlocks}</span></p>}
+        {/* The raw file is another way in, not one of the configurations to choose from. */}
+        {currentFile && <section className={styles.advanced} data-kind="native" aria-label={t('tools.workspace.advanced')}><span className={styles.advancedLabel}>{t('tools.workspace.advanced')}</span><button type="button" className={styles.advancedOpen} title={t('tools.workspace.currentFileHint')} onClick={() => void openFrame('current')}><Icon name="file" size={14} />{t('tools.workspace.currentFile')}</button><small>{t('tools.workspace.currentFileHint')}</small></section>}
+        {stripBelow && liveStrip}
+        {!placement.current?.locked && writesNote}
         </div>
       </div>}
-      <GuideDialog wide suspended={!active} open={!!frame} title={frame?.title ?? t('tools.workspace.frameFallback')} hint={t(frame?.subject === 'current' ? 'tools.workspace.frameCurrentHint' : 'tools.workspace.frameHint', { tool: descriptor.name, scope: scope === 'global' ? t('tools.apply.global') : projectPath })} onClose={() => void closeFrame()}>{frame && !workspace && <p role="status">{t('tools.workspace.frameLoading')}</p>}{frame && workspace && <Suspense fallback={<SkeletonRows count={3} />}><ConfigurationWorkspaceEditor key={frame.key} toolId={toolId} subject={frame.subject} profile={frame.profile} scope={scope} projectPath={projectPath} remoteTargetId={isRemote ? remoteTargetId : null} workspace={workspace} accounts={accounts} onClose={() => void closeFrame()} onDirtyChange={value => { if (value) epoch.current++; setDirty(value); }} onDraftChange={changed} onStored={stored} onDone={(result, used) => { setFrame(null); setDirty(false); setNotice(result.application ? t('tools.workspace.doneUpdated') : used ? t('tools.workspace.doneSavedUsed') : t('tools.workspace.doneSaved')); void reload(toolId, scope, projectPath, true).then(() => restoreListScroll()); }} /></Suspense>}</GuideDialog>
-      <GuideDialog wide open={!!comparison} title={t('home.conflict.title')} onClose={closeComparison}>{comparison && <div>{comparison.files.map((file, index) => <ConflictCompare key={file.role} title={file.role} banner={index === 0 ? t('tools.workspace.compareBanner') : undefined} actions={false} currentContent={file.current} nextContent={file.proposedText} format={file.format} onUseNext={() => void compareUse()} onKeepCurrent={closeComparison} />)}{compareError && <div className={styles.feedback}><StatusBanner tone="error">{t('tools.workspace.compareFailed', { error: compareError })}</StatusBanner></div>}<div className="dialog-footer"><Button onClick={closeComparison}>{t('common.conflict.keepCurrent')}</Button><span className="dialog-footer-gap" /><Button variant="primary" disabled={busy} onClick={() => void compareUse()}>{busy ? t('tools.workspace.applying') : t('common.conflict.useNext')}</Button></div></div>}</GuideDialog>
+      <GuideDialog wide suspended={!active} open={!!frame} title={frame?.title ?? t('tools.workspace.frameFallback')} hint={t(frame?.subject === 'current' ? 'tools.workspace.frameCurrentHint' : 'tools.workspace.frameHint', { tool: descriptor.name, scope: scope === 'global' ? t('tools.apply.global') : projectPath })} onClose={() => void closeFrame()}>{frame && updateBlocks && <div id="tools-editor-waits" className={styles.feedback}><StatusBanner tone="warning">{t(frame.subject === 'current' ? 'tools.workspace.updateBlocksCurrent' : 'tools.workspace.updateBlocksEditor', { headline })}</StatusBanner></div>}{frame && !workspace && <p role="status">{t('tools.workspace.frameLoading')}</p>}{frame && workspace && <Suspense fallback={<SkeletonRows count={3} />}><ConfigurationWorkspaceEditor key={frame.key} toolId={toolId} subject={frame.subject} profile={frame.profile} scope={scope} projectPath={projectPath} remoteTargetId={isRemote ? remoteTargetId : null} workspace={workspace} accounts={accounts} onClose={() => void closeFrame()} onDirtyChange={value => { if (value) epoch.current++; setDirty(value); }} onDraftChange={changed} onStored={stored} onDone={(result, used) => { setFrame(null); setDirty(false); setNotice(result.application ? t('tools.workspace.doneUpdated') : used ? t('tools.workspace.doneSavedUsed') : t('tools.workspace.doneSaved')); void reload(toolId, scope, projectPath, true).then(() => restoreListScroll()); }} /></Suspense>}</GuideDialog>
+      <GuideDialog wide open={!!comparison} title={t('home.conflict.title')} onClose={closeComparison}>{comparison && <div>{comparison.files.map((file, index) => <ConflictCompare key={file.role} title={file.role} banner={index === 0 ? t('tools.workspace.compareBanner') : undefined} actions={false} currentContent={file.current} nextContent={file.proposedText} format={file.format} onUseNext={() => void compareUse()} onKeepCurrent={closeComparison} />)}{compareError && <div className={styles.feedback}><StatusBanner tone="error">{t('tools.workspace.compareFailed', { error: compareError })}</StatusBanner></div>}{updateBlocks && <div id="tools-compare-waits" className={styles.feedback}><StatusBanner tone="warning">{updateBlocks}</StatusBanner></div>}<div className="dialog-footer"><Button onClick={closeComparison}>{t('common.conflict.keepCurrent')}</Button><span className="dialog-footer-gap" /><Button variant="primary" className={styles.rowUse} disabled={busy} aria-disabled={!!updateBlocks || undefined} title={updateBlocks || undefined} aria-describedby={updateBlocks ? 'tools-compare-waits' : undefined} onClick={() => void compareUse()}>{busy ? t('tools.workspace.applying') : t('common.conflict.useNext')}</Button></div></div>}</GuideDialog>
     </div>
     <Suspense fallback={<PageSkeleton />}>
-    {resource === 'accounts' && <div id="tools-accounts-panel" role="tabpanel" aria-labelledby="tools-accounts-tab">{supported.accounts && <AccountsPanel key={toolId} toolId={toolId} state={accounts} onOpenProfile={(id, target) => void openTarget(id, target)} onOpenUsage={id => void openAccountQuota(id)} />}{accountUsageQuery && <QuotaEditor key={accountUsageQuery.id} query={accountUsageQuery} profileId={accountUsageQuery.config.identity.profileId ?? ''} profileAccountId={queryAccount} toolId={toolId} presets={quota.presets} onClose={() => setAccountUsageQuery(null)} onSaved={() => { setAccountUsageQuery(null); void quota.reload(); }} />}</div>}
+    {resource === 'accounts' && <div {...tabPanelProps('tools', 'accounts')}>{supported.accounts && <AccountsPanel key={toolId} toolId={toolId} state={accounts} onOpenProfile={(id, target) => void openTarget(id, target)} onOpenUsage={id => void openAccountQuota(id)} />}{accountUsageQuery && <QuotaEditor key={accountUsageQuery.id} query={accountUsageQuery} profileId={accountUsageQuery.config.identity.profileId ?? ''} profileAccountId={queryAccount} toolId={toolId} presets={quota.presets} onClose={() => setAccountUsageQuery(null)} onSaved={() => { setAccountUsageQuery(null); void quota.reload(); }} />}</div>}
     {/* Lazy panels: the wrapper exists whenever its tab is active, so the tab's aria-controls always
         resolves — the shared context-not-ready state renders inside the pending panel. */}
-    {['mcp', 'skills', 'agents', 'plugins'].includes(resource) && <div id={`tools-${resource}-panel`} role="tabpanel" aria-labelledby={`tools-${resource}-tab`}>{!resourcesReady ? <div role="status" className={styles.contextState}><p>{resourceContext?.nativeContextError ?? (loading ? t('tools.workspace.contextLoading') : workspace?.nativeContextError ?? t('tools.workspace.contextFailed'))}</p>{!loading && <Button size="sm" onClick={() => void reload(toolId, scope, projectPath, true)}>{t('tools.workspace.contextRetry')}</Button>}</div> : <>
+    {['mcp', 'skills', 'agents', 'plugins'].includes(resource) && <div {...tabPanelProps('tools', resource)}>{!resourcesReady ? loading || projectMissing
+      ? <StatePanel state={projectMissing ? 'empty' : 'loading'} icon="folder" title={projectMissing ? t('tools.workspace.projectMissingTitle') : t('tools.workspace.contextLoading')} detail={projectMissing ? t('tools.workspace.projectMissingDetail') : undefined} action={projectMissing ? <Button variant="primary" onClick={() => void pickProject()}>{t('tools.workspace.projectMissingPick')}</Button> : undefined} />
+      : <StatePanel state="error" title={t('tools.workspace.contextFailed')} detail={resourceContext?.nativeContextError ?? workspace?.nativeContextError ?? undefined} action={<Button onClick={() => void reload(toolId, scope, projectPath, true)}>{t('tools.workspace.contextRetry')}</Button>} /> : <>
     {resource === 'mcp' && supported.mcp && <McpWorkspace key={`${context}:${resourceEpoch}:${resourceContext?.effectiveContextId}`} toolId={toolId} toolName={descriptor.name} scopeLabel={contextScope} scope={scope} projectPath={projectPath} contextId={resourceContext?.effectiveContextId ?? null} remoteTargetId={isRemote ? remoteTargetId : null} onDirtyChange={mcpDirty} onOpenLibrary={onOpenMcpLibrary} />}
     {resource === 'skills' && supported.skills && <SkillsWorkspace key={`${context}:${resourceEpoch}:${resourceContext?.effectiveContextId}`} toolId={toolId} scope={scope} projectPath={projectPath} contextId={resourceContext?.effectiveContextId ?? null} remoteTargetId={isRemote ? remoteTargetId : null} remoteWritable={scope === 'global' && (!descriptor?.remoteResources || !!descriptor.remoteResources.skillRoot)} onDirtyChange={skillsDirty} focusPath={focusFor('skills')} onOpenLibrary={onOpenSkillLibrary} />}
     {resource === 'agents' && supported.agents && <AgentsWorkspace key={`${context}:${resourceEpoch}:${resourceContext?.effectiveContextId}`} toolId={toolId} scope={scope} projectPath={projectPath} contextId={resourceContext?.effectiveContextId ?? null} remoteTargetId={isRemote ? remoteTargetId : null} onDirtyChange={agentsDirty} focusPath={focusFor('agents')} onOpenPlugin={supported.plugins ? id => void openResourceItem('plugins', id) : undefined} />}
     {resource === 'plugins' && supported.plugins && <PluginsWorkspace key={`${context}:${resourceEpoch}:${resourceContext?.effectiveContextId}`} toolId={toolId} scope={scope} projectPath={projectPath} contextId={resourceContext?.effectiveContextId ?? null} remoteTargetId={isRemote ? remoteTargetId : null} focusPlugin={resourceFocus?.resource === 'plugins' ? { id: resourceFocus.key, token: resourceFocus.token } : null} onOpenItem={(tab, path) => void openResourceItem(tab, path)} openTabs={pluginTabs} />}
     </>}</div>}
-    {resource === 'memory' && <div id="tools-memory-panel" role="tabpanel" aria-labelledby="tools-memory-tab">{supported.memory && (management?.memory
+    {resource === 'memory' && <div {...tabPanelProps('tools', 'memory')}>{supported.memory && (management?.memory
       ? <MemoryWorkspace key={toolId} toolId={toolId} toolName={descriptor.name} memory={management.memory} active={active} remoteTargetId={isRemote ? remoteTargetId : null} suggestedProjectPath={scope === 'project' && projectPath ? projectPath : readStoredContexts()[toolId]?.projectPath ?? null} projects={memoryProjects} onDirtyChange={memoryDirty} />
-      : management?.memoryReason && <EmptyState icon="alert" title={t('tools.workspace.memoryUnavailable')} detail={management.memoryReason} />)}</div>}
+      : management?.memoryReason && <StatePanel state="offline" title={t('tools.workspace.memoryUnavailable')} detail={management.memoryReason} />)}</div>}
     </Suspense>
-    <MaintenanceDialog state={maintenance} away={!active} busy={busy} canRetry={maintenance?.tool === toolId} onCancel={cancelMaintenance} onRetry={retryMaintenance} onClose={() => setMaintenance(null)} onCollapse={() => setMaintenance(previous => previous ? { ...previous, expanded: false } : previous)} onOpenLog={openMaintenanceLog} />
+    <MaintenanceDialog state={maintenance} away={!active} busy={busy || installing} canRetry={maintenance?.tool === toolId && maintenance.host === remoteTargetId} onCancel={cancelMaintenance} onRetry={retryMaintenance} onClose={() => setMaintenance(null)} onCollapse={() => setMaintenance(previous => previous ? { ...previous, expanded: false } : previous)} onOpenLog={openMaintenanceLog} />
     </div>
   {remotePicker.element}</section></RemoteReadVisibility.Provider>;
 }

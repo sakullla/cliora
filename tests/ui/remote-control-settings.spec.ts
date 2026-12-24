@@ -761,20 +761,15 @@ test('sidebar capsule & workbench handoff entries are hidden when off, appear wh
   await page.keyboard.press('Escape');
   await expect(settingsModal).toBeHidden();
 
-  // Sidebar remote button appears fused with the host switcher on the exact same row, while workbench footer fuses theme cycle into primary nav.
+  // The navigation shows the host switcher, the phone entry and the theme as separate entries of one column.
   await expect(capsule).toBeVisible();
   await expect(capsule).toHaveAttribute('data-state', 'online');
   await expect(capsule).toHaveAttribute('aria-label', '手机远程 · 1 台在线');
-  const hostBox = await page.locator('.sidebar-host').boundingBox();
-  const capsuleBox = await capsule.boundingBox();
-  const themeCycleBox = await page.locator('.sidebar-primary > .theme-cycle').boundingBox();
-  expect(hostBox).not.toBeNull();
-  expect(capsuleBox).not.toBeNull();
-  expect(themeCycleBox).not.toBeNull();
-  await expect(page.locator('.theme-switch')).toHaveCount(0);
-  const hostMidY = hostBox!.y + hostBox!.height / 2;
-  const capsuleMidY = capsuleBox!.y + capsuleBox!.height / 2;
-  expect(Math.abs(hostMidY - capsuleMidY)).toBeLessThanOrEqual(4);
+  await expect(capsule.getByText('1 台在线', { exact: true })).toBeVisible();
+  const column = await Promise.all([page.locator('.sidebar-host'), capsule, page.locator('.theme-cycle')].map((entry) => entry.boundingBox()));
+  for (const box of column) expect(box).not.toBeNull();
+  expect(new Set(column.map((box) => box!.x)).size).toBe(1);
+  for (let index = 1; index < column.length; index += 1) expect(column[index]!.y).toBeGreaterThanOrEqual(column[index - 1]!.y + column[index - 1]!.height);
 
   // Clicking the workbench handoff action inside Stage More -> More opens the dialog and immediately displays Web/PWA QR code + short code.
   const enabledStageSubmenu = await openStageMoreSubmenu(page);

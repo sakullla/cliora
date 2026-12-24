@@ -2,11 +2,10 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { EmptyState } from '../../components/EmptyState';
 import { Icon } from '../../components/Icon';
-import { SkeletonRows } from '../../components/Skeleton';
 import { confirmAction } from '../../lib/confirm';
 import { acp, nativeAvailable } from '../../lib/native';
 import type { AcpEndpointSettings, AcpEndpointSummary, EndpointTest } from '../../types/acp';
-import { Badge, Button, IconButton, Segmented } from '../../components/ui';
+import { Badge, Button, IconButton, Segmented, StatePanel } from '../../components/ui';
 import { StatusBanner } from '../../components/StatusBanner';
 import { SettingsSubView } from './SettingsLayout';
 import styles from './RemoteHosts.module.css';
@@ -141,8 +140,8 @@ export function AcpEndpoints() {
       <Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => setEditing({ ...emptyDraft })}>{t('settings.acpEndpoints.add')}</Button>
     </header>
     {notice && <StatusBanner tone="success" autoDismissMs={5000} onDismiss={() => setNotice('')}>{notice}</StatusBanner>}
-    {loadError && <div className={styles.error} role="alert"><span>{loadError}</span><Button size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => void reload()}>{t('settings.acpEndpoints.retry')}</Button></div>}
-    {!loaded && !loadError && <div role="status" aria-label={t('common.loading.note')}><SkeletonRows count={2} /></div>}
+    {loadError && <StatePanel layout="inline" state="error" title={loadError} action={<Button size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => void reload()}>{t('settings.acpEndpoints.retry')}</Button>} />}
+    {!loaded && !loadError && <StatePanel state="loading" title={t('common.loading.note')} rows={3} twoLine />}
     {loaded && !loadError && !rows.length && <EmptyState
       icon="plug"
       title={t('settings.acpEndpoints.emptyTitle')}

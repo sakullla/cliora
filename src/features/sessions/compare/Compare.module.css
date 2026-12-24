@@ -240,33 +240,6 @@
   white-space: nowrap;
 }
 
-.modelInput {
-  flex: 1 1 160px;
-  min-width: 0;
-  height: 28px;
-  padding: 0 var(--space-2_5);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  font-size: var(--fs-micro);
-  transition: border-color var(--fast) var(--ease);
-}
-
-.modelInput:hover:not(:disabled) {
-  border-color: var(--line-strong);
-}
-
-.modelInput:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.modelInput::placeholder {
-  color: var(--text-3);
-}
-
 .panelFooter {
   display: flex;
   align-items: center;
@@ -347,15 +320,6 @@
 
 .summaryDialog::backdrop {
   background: var(--overlay);
-}
-
-.drawerBackdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  background: var(--overlay);
-  display: flex;
-  justify-content: flex-end;
 }
 
 .summaryDrawer {

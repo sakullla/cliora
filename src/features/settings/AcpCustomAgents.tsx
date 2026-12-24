@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import { GuideDialog } from '../../components/GuideDialog';
 import { EmptyState } from '../../components/EmptyState';
 import { Icon } from '../../components/Icon';
-import { SkeletonRows } from '../../components/Skeleton';
 import { confirmAction } from '../../lib/confirm';
 import { acp, nativeAvailable } from '../../lib/native';
 import type {
@@ -14,7 +13,7 @@ import type {
   AcpRegistrySource,
   CustomAgentHandshakeResult,
 } from '../../types/acp';
-import { Badge, Button, IconButton, Segmented } from '../../components/ui';
+import { Badge, Button, IconButton, StatePanel, Tabs, tabPanelProps } from '../../components/ui';
 import { StatusBanner } from '../../components/StatusBanner';
 import { SettingsSubView } from './SettingsLayout';
 import styles from './RemoteHosts.module.css';
@@ -475,7 +474,9 @@ export function AcpCustomAgents() {
         {agents.length > 0 && <p className={styles.hostCount}>{t('settings.acpCustomAgents.count', { count: agents.length })}</p>}
       </div>
       <div className={customStyles.headControls}>
-        <Segmented
+        <Tabs
+          size="sm"
+          idBase="custom-agents"
           label={t('settings.acpCustomAgents.title')}
           value={tab}
           onChange={setTab}
@@ -494,17 +495,12 @@ export function AcpCustomAgents() {
     </header>
 
     {notice && <StatusBanner tone="success" autoDismissMs={5000} onDismiss={() => setNotice('')}>{notice}</StatusBanner>}
-    {loadError && <div className={styles.error} role="alert"><span>{loadError}</span><Button size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => void reloadAgents()}>{t('settings.acpCustomAgents.retry')}</Button></div>}
+    {loadError && <StatePanel layout="inline" state="error" title={loadError} action={<Button size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => void reloadAgents()}>{t('settings.acpCustomAgents.retry')}</Button>} />}
 
-    {tab === 'local' && <>
-      {!loaded && !loadError && <div className={customStyles.skeletonWrap} role="status" aria-label={t('common.loading.note')}><SkeletonRows count={2} /></div>}
-      {loaded && !loadError && !agents.length && <div className={customStyles.empty} data-custom-agents-empty="">
-        <span className={styles.hostGlyph} aria-hidden="true"><Icon name="terminal" size={16} /></span>
-        <div className={customStyles.emptyCopy}>
-          <strong>{t('settings.acpCustomAgents.emptyTitle')}</strong>
-          <p>{t('settings.acpCustomAgents.emptyDetail')}</p>
-        </div>
-        <Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => setEditing(emptyDraft())}>{t('settings.acpCustomAgents.add')}</Button>
+    {tab === 'local' && <div {...tabPanelProps('custom-agents', 'local')} className={styles.panel}>
+      {!loaded && !loadError && <StatePanel state="loading" title={t('common.loading.note')} rows={3} twoLine />}
+      {loaded && !loadError && !agents.length && <div data-custom-agents-empty="">
+        <StatePanel layout="inline" state="empty" icon="terminal" title={t('settings.acpCustomAgents.emptyTitle')} detail={t('settings.acpCustomAgents.emptyDetail')} action={<Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => setEditing(emptyDraft())}>{t('settings.acpCustomAgents.add')}</Button>} />
       </div>}
       {agents.length > 0 && <ul className={styles.list} aria-label={t('settings.acpCustomAgents.tabLocal')}>
         {agents.map((row) => {
@@ -554,9 +550,9 @@ export function AcpCustomAgents() {
           </li>;
         })}
       </ul>}
-    </>}
+    </div>}
 
-    {tab === 'registry' && <div className={styles.editor} data-acp-registry-panel="">
+    {tab === 'registry' && <div {...tabPanelProps('custom-agents', 'registry')} className={styles.editor} data-acp-registry-panel="">
       {registry?.fromCache && <StatusBanner tone="warning">{t('settings.acpCustomAgents.registryCacheNotice')}</StatusBanner>}
       {registry?.warnings.map((warning, idx) => <StatusBanner key={idx} tone="warning">{warning}</StatusBanner>)}
       {sourceError && <div className={styles.error} role="alert"><span>{sourceError}</span></div>}
@@ -611,7 +607,7 @@ export function AcpCustomAgents() {
       </label>
 
       {registryBusy && !registry
-        ? <div className={customStyles.skeletonWrap} role="status" aria-label={t('settings.acpCustomAgents.registryRefreshing')}><SkeletonRows count={3} /></div>
+        ? <StatePanel state="loading" title={t('settings.acpCustomAgents.registryRefreshing')} rows={3} twoLine />
         : filteredRegistry.length === 0
           ? <EmptyState icon="plug" title={t('settings.acpCustomAgents.registryEmpty')} />
         : <ul className={styles.list} aria-label={t('settings.acpCustomAgents.tabRegistry')}>

@@ -121,6 +121,18 @@ export function extractLaunchStage(error: unknown): LaunchStage | null {
   return LAUNCH_STAGES.has(normalized) ? (normalized as LaunchStage) : null;
 }
 
+/** Whether the failure came from a remote host rather than from this machine. */
+export function isRemoteFailure(error: unknown): boolean {
+  return !!error && typeof error === 'object' && !!(error as { remote?: unknown }).remote;
+}
+
+/** What went wrong without the suggested next step, for places that offer the step as a button. */
+export function failureReason(error: unknown, fallback: string): string {
+  const value = typeof error === 'object' && error ? error as { message?: unknown; remote?: Partial<RemoteFailure> } : { message: error };
+  const text = [value.message, value.remote?.message].find((item): item is string => typeof item === 'string' && !!item.trim() && !isGenericMessage(item.trim()));
+  return text?.trim() ?? fallback;
+}
+
 export function formatFailure(error: unknown, objectText: string, nextText: string): string {
   const fallback = `${objectText}${separator()}${nextText}`;
   if (typeof error === 'string') {

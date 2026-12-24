@@ -1,5 +1,6 @@
 import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixtures.mjs';
 import { type Locator, type Page } from '@playwright/test';
+import { holdCommands } from './heldCommands';
 import { expect, test } from './sharedPage';
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(installPromptFixtureBridge); });
@@ -281,5 +282,100 @@ test('library MCP search narrows rows and clears like the other library lists', 
     await page.setViewportSize({ width, height: 900 });
     expect(await workspace.evaluate(node => node.scrollWidth - node.clientWidth), String(width)).toBeLessThanOrEqual(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), String(width)).toBeLessThanOrEqual(0);
+  }
+});
+
+test('a wide window shows the picked MCP beside the list, names its variables, and hides their values', async ({ page }) => {
+  await installLibrary(page, [
+    mcpDefinition('mcp-chrome', shortName, summary),
+    { ...mcpDefinition('mcp-token', 'example-token-server', 'example-server --verbose'), env: { EXAMPLE_TOKEN: 'fixture-env-value' } },
+  ]);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openLibraryMcp(page);
+  const workspace = page.getByRole('region', { name: '资料库 MCP' });
+  const list = page.getByRole('list', { name: 'MCP 列表' });
+  const row = (name: string) => list.getByRole('button', { name, exact: true });
+  const detail = workspace.getByRole('article');
+  // The first row is current from the start, so the detail is never blank.
+  await expect(row(shortName)).toHaveAttribute('aria-current', 'true');
+  await expect(detail).toHaveAccessibleName(`${shortName} 的详情`);
+
+  await row('example-token-server').click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(row('example-token-server')).toHaveAttribute('aria-current', 'true');
+  await expect(row(shortName)).not.toHaveAttribute('aria-current', 'true');
+  await expect(detail).toHaveAccessibleName('example-token-server 的详情');
+  await expect(detail).toContainText('--verbose');
+  await expect(detail).toContainText('EXAMPLE_TOKEN');
+  await expect(workspace).not.toContainText('fixture-env-value');
+
+  // Every action of a row is in the detail or its menu.
+  const marks = detail.getByRole('group', { name: 'example-token-server 的 CLI · 全局' });
+  await marks.getByRole('button', { name: 'CLI Extra · 未写入' }).click();
+  await expect(marks.getByRole('button', { name: 'CLI Extra · 已生效' })).toBeVisible();
+  await expect(list.locator('[data-mcp-id="mcp-token"]')).toContainText('已写入 1 处');
+  await detail.getByRole('button', { name: 'example-token-server 的更多操作', exact: true }).click();
+  await expect(page.getByRole('menuitem')).toHaveText(['创建副本', '删除']);
+  await page.keyboard.press('Escape');
+  await detail.getByRole('button', { name: '修改', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: '修改 MCP' })).toBeVisible();
+});
+
+/** Every text, tooltip and accessible name on the page; fields for editing are not among them. */
+const readable = (page: Page) => page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll('[title], [aria-label]')].map((node) => `${node.getAttribute('title')} ${node.getAttribute('aria-label')}`)].join('\n'));
+
+for (const width of [1160, 1920]) {
+  test(`credentials in arguments and addresses are masked to read and kept to edit and copy at ${width}px`, async ({ page }) => {
+    const args = ['-y', 'synthetic-server', '--api-key', 'canary-one', '--token=canary-two', '--team', 'orchard'];
+    const url = 'https://user:canary-three@mcp.example.test/v1?api_key=canary-four&team=orchard';
+    await page.setViewportSize({ width, height: 900 });
+    await installLibrary(page, [
+      { ...mcpDefinition('mcp-local', 'local-server', 'npx'), args },
+      { ...mcpDefinition('mcp-remote', 'remote-server', ''), transport: 'http', url },
+    ]);
+    await openLibraryMcp(page);
+    const local = page.locator('[data-mcp-id="mcp-local"]');
+    const remote = page.locator('[data-mcp-id="mcp-remote"]');
+    await expect(local).toContainText('npx -y synthetic-server --api-key •••••• --token=•••••• --team orchard');
+    await expect(remote).toContainText('https://••••••@mcp.example.test/v1?api_key=••••••&team=orchard');
+    expect(await readable(page)).not.toContain('canary');
+    if (width === 1920) {
+      // The detail beside the list, first of the local entry and then of the remote one.
+      await expect(page.getByText('--token=••••••', { exact: false })).toHaveCount(2);
+      await remote.click();
+      await expect(page.getByText('api_key=••••••', { exact: false })).toHaveCount(2);
+      expect(await readable(page)).not.toContain('canary');
+    }
+    await holdCommands(page);
+    await local.getByRole('button', { name: 'local-server 的更多操作', exact: true }).click();
+    await page.getByRole('menuitem', { name: '创建副本', exact: true }).click();
+    await expect(page.locator('[data-mcp-id]')).toHaveCount(3);
+    expect(await page.evaluate(() => (window as any).__held.seen.filter((call: any) => call.command === 'save_mcp_definition').map((call: any) => call.args.draft.args))).toEqual([args]);
+    // The editor is where the real value is needed.
+    if (width === 1920) await page.getByRole('button', { name: '修改', exact: true }).first().click();
+    else await remote.getByRole('button', { name: '修改', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: '修改 MCP' });
+    await expect.poll(() => editor.locator('input, textarea').evaluateAll((fields) => fields.map((field) => (field as HTMLInputElement).value))).toContain(url);
+  });
+}
+
+test('the edit dialog hides environment values and headers with glued, plural and numbered names', async ({ page }) => {
+  const hidden = { PGPASSWORD: 'canary-1', API_KEYS: 'canary-2', API_KEY2: 'canary-3', AUTHTOKENS: 'canary-4', DB_PWD: 'canary-5' };
+  await installLibrary(page, [
+    { ...mcpDefinition('mcp-local', 'local', 'npx local'), env: { ...hidden, REGION: 'eu-demo' } },
+    { ...mcpDefinition('mcp-remote', 'remote', ''), transport: 'http', url: 'https://example.test/mcp', headers: { Cookie: 'canary-6', 'X-Tokens': 'canary-7', 'X-Region': 'eu-demo' } },
+  ]);
+  await openLibraryMcp(page);
+  for (const [id, masked] of [['mcp-local', Object.keys(hidden)], ['mcp-remote', ['Cookie', 'X-Tokens']]] as const) {
+    await page.locator(`li[data-mcp-id="${id}"]`).getByRole('button', { name: '修改', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: '修改 MCP' });
+    const rows = editor.locator('[data-row]:not([data-single])');
+    await expect(rows).toHaveCount(masked.length + 1);
+    expect(await rows.evaluateAll((items) => items.filter((item) => {
+      const value = item.querySelectorAll('input')[1];
+      return value.hasAttribute('data-masked') && getComputedStyle(value).getPropertyValue('-webkit-text-security') === 'disc';
+    }).map((item) => item.querySelector('input')!.value))).toEqual(masked);
+    await page.keyboard.press('Escape');
+    await expect(editor).toHaveCount(0);
   }
 });

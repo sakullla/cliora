@@ -47,7 +47,7 @@ test('an automatic update offer surfaces in the sidebar and opens the settings c
   await page.evaluate(() => (window as any).__updateTest.emit('cliora:update-available', { version: '0.5.0', notes: '## 新功能\n- 全新安装进度窗口\n- MCP 编辑器重做' }));
   const chip = nav.getByRole('button', { name: '栖点 0.5.0 已发布，点击查看更新内容' });
   await expect(chip).toBeVisible();
-  await expect(chip).toContainText('新版本 0.5.0');
+  await expect(chip.getByText('更新', { exact: true })).toBeVisible();
   await chip.click();
   const card = page.locator('#app-update');
   await expect(card.getByRole('status')).toHaveText('发现新版本 0.5.0');

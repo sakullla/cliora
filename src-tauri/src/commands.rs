@@ -1065,6 +1065,16 @@ pub(crate) fn native_error(message: String) -> ApiError {
     }
 }
 
+/// A refused history resume keeps the stage it stopped at, so the page can offer the matching way
+/// out. A structured remote failure already names its own cause.
+fn resume_error(error: history::ResumePlanError) -> ApiError {
+    let mut result = native_error(error.message);
+    if result.remote.is_none() {
+        result.launch_stage = error.stage;
+    }
+    result
+}
+
 /// Stable codes for the fixed native error literals the UI recognizes; every other
 /// message keeps the generic `native_error` code with unchanged message/action text.
 fn native_error_code(message: &str) -> &'static str {
@@ -1246,7 +1256,7 @@ pub async fn copy_history_resume_command(
                 mode,
                 directory_override.as_deref(),
             )
-            .map_err(native_error)
+            .map_err(resume_error)
         })
     })
     .await
@@ -1274,7 +1284,7 @@ pub async fn resume_history_session(
                 mode,
                 directory_override.as_deref(),
             )
-            .map_err(native_error)?;
+            .map_err(resume_error)?;
             launch::spawn(db, plan).map_err(native_error)
         })
     })
@@ -3787,10 +3797,6 @@ struct AcpDependencyChangedEvent {
 
 const ACP_DEPENDENCY_CHANGED_EVENT: &str = "cliora:acp-dependency-changed";
 
-fn is_acp_maintenance_action(action: &str) -> bool {
-    matches!(action, "install_acp" | "upgrade_acp" | "uninstall_acp" | "migrate_acp")
-}
-
 #[tauri::command]
 pub async fn acp_dependency_probe(
     window: tauri::WebviewWindow,
@@ -3883,7 +3889,7 @@ pub async fn maintain_registered_cli(
             },
         )
         .map_err(native_error)?;
-        if is_acp_maintenance_action(&action) {
+        if crate::native::maintenance::is_acp_action(&action) {
             let _ = app.emit(
                 ACP_DEPENDENCY_CHANGED_EVENT,
                 AcpDependencyChangedEvent {
@@ -3924,7 +3930,7 @@ pub async fn maintain_remote_cli(
         let adapter = adapters::Registry::builtins()
             .get(&tool_id)
             .ok_or_else(|| native_error("此 CLI 适配器未注册".into()))?;
-        let is_acp = is_acp_maintenance_action(&action);
+        let is_acp = crate::native::maintenance::is_acp_action(&action);
         let mut probed_acp_version: Option<String> = None;
         let result = match action.as_str() {
             "install_acp" | "upgrade_acp" | "uninstall_acp" | "migrate_acp" => (|| {
@@ -5242,7 +5248,7 @@ pub async fn copy_remote_history_resume_command(
                 project,
                 target,
             )
-            .map_err(|error| native_error(error.message))?;
+            .map_err(|error| resume_error(error.into()))?;
             launch::native_command(&plan).map_err(native_error)
         })
     })
@@ -8761,6 +8767,17 @@ mod tests {
     }
 
     #[test]
+    fn resume_error_keeps_the_stage_unless_the_remote_host_failed() {
+        let refused = |message: &str| history::ResumePlanError { stage: Some(launch::LaunchStage::Tool), message: message.into() };
+        let local = serde_json::to_value(resume_error(refused("CLI 未确认安装"))).unwrap();
+        assert_eq!(local["launch_stage"], "tool");
+        let context = crate::remote::operations::Context::local(crate::remote::operations::Kind::Read, std::time::Duration::from_secs(1));
+        let remote = resume_error(refused(&context.failure("ssh_connect", "无法连接").to_string()));
+        assert!(remote.remote.is_some());
+        assert!(remote.launch_stage.is_none());
+    }
+
+    #[test]
     fn native_error_assigns_stable_codes_only_to_the_two_recognized_literals() {
         const ACTION: &str = "检查工具版本、原生文件和作用范围后重试；原配置不会自动清空。";
         // apply.rs fills a variable role/pointer between the fixed template parts.
@@ -9343,6 +9360,8 @@ pub async fn save_configuration_draft(
                     draft.context_id.as_deref(),
                 )
                 .map_err(native_error)?;
+                // The probe already runs the CLI that is being replaced.
+                crate::native::maintenance::ensure_current_files_writable(&registry, &draft.profile.tool).map_err(native_error)?;
                 let custom = registered_tool_path(db, &draft.profile.tool).map_err(native_error)?;
                 let probe = adapter::probe_registered(
                     &registry,
@@ -9420,6 +9439,7 @@ pub async fn apply_common_configuration(
                         &common.tool,
                         target.context_id.as_deref(),
                     )?;
+                    crate::native::maintenance::ensure_not_replacing(&registry, &common.tool)?;
                     let custom = registered_tool_path(db, &common.tool)?;
                     let probe = adapter::probe_registered(
                         &registry,

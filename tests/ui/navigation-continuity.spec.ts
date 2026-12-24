@@ -1,16 +1,17 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { openHome } from './loadApp';
+import { answerCommand, heldCommands, holdCommands, holdCommandsOnLoad, launchRequests, releaseCommands } from './heldCommands';
 import { installConfigurationWorkspace } from './configuration-workspace-fixture';
 
-type InstallOptions = { nameFailure?: boolean; savedHost?: string; hostRead?: 'reject' | 'pending' };
+type InstallOptions = { nameFailure?: boolean; savedHost?: string; hostRead?: 'reject' | 'pending'; extraProjects?: number };
 async function install(page: Page, options: InstallOptions = {}) {
   await installConfigurationWorkspace(page, 'codex');
-  await page.addInitScript(({ nameFailure, savedHost, hostRead }) => {
+  await page.addInitScript(({ nameFailure, savedHost, hostRead, extraProjects }) => {
     if (savedHost) localStorage.setItem('cliora:remote-target', savedHost);
     const app = window as any;
     const invoke = app.__TAURI_INTERNALS__.invoke;
-    const projects = ['api-one', 'api-two', 'website', 'desktop', 'docs'].map((name, index) => ({
+    const projects = ['api-one', 'api-two', 'website', 'desktop', 'docs', ...Array.from({ length: extraProjects }, (_, index) => `api-extra-${index}`)].map((name, index) => ({
       id: `p${index}`, name, path: `C:/projects/${name}`, available: true, preferredTool: 'codex', lastOpened: 1790758800,
       modelOverrides: {}, selectedProfiles: { codex: 'existing' }, appliedProfiles: { codex: 'existing' },
     }));
@@ -21,7 +22,7 @@ async function install(page: Page, options: InstallOptions = {}) {
     let callbackId = 0;
     app.__TAURI_INTERNALS__.transformCallback = (callback: (event: unknown) => void) => { callbacks.set(++callbackId, callback); return callbackId; };
     app.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
-    const state = app.navigationFixture = { emit: (event: string, payload: unknown) => (handlers.get(event) ?? []).forEach(id => callbacks.get(id)?.({ event, id: 1, payload })), projects, hosts, nameReads: 0, hostReads: 0, hostChanges: [] as string[], intents: [] as unknown[], projectDelay: false, releaseProjects: null as (() => void) | null, nameHold: false as false | 'stale' | 'current', heldNames: [] as Array<() => void> };
+    const state = app.navigationFixture = { emit: (event: string, payload: unknown) => (handlers.get(event) ?? []).forEach(id => callbacks.get(id)?.({ event, id: 1, payload })), projects, hosts, nameReads: 0, hostReads: 0, hostChanges: [] as string[], intents: [] as unknown[], projectDelay: false, projectFailure: false, releaseProjects: null as (() => void) | null, nameHold: false as false | 'stale' | 'current', heldNames: [] as Array<() => void> };
     window.addEventListener('cliora:remote-target-changed', (event: any) => state.hostChanges.push(event.detail));
     window.addEventListener('cliora:open-remote-session', (event: any) => state.intents.push(event.detail));
     app.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
@@ -38,6 +39,7 @@ async function install(page: Page, options: InstallOptions = {}) {
       }
       if (command === 'list_projects') {
         if (state.projectDelay) await new Promise<void>(resolve => { state.releaseProjects = resolve; });
+        if (state.projectFailure) throw { message: '项目列表读取失败' };
         return structuredClone(state.projects);
       }
       if (command === 'remove_project') { state.projects = state.projects.filter((project: any) => project.id !== args.projectId); return null; }
@@ -62,10 +64,10 @@ async function install(page: Page, options: InstallOptions = {}) {
       }
       return invoke(command, args);
     };
-  }, { nameFailure: false, savedHost: '', hostRead: undefined, ...options });
+  }, { nameFailure: false, savedHost: '', hostRead: undefined, extraProjects: 0, ...options });
   await page.goto('/');
   await openHome(page);
-  if (!options.savedHost) await expect(page.locator('[data-project-id]')).toHaveCount(5);
+  if (!options.savedHost) await expect(page.locator('[data-project-id]')).toHaveCount(Math.min(12, 5 + (options.extraProjects ?? 0)));
   else await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
 }
 
@@ -96,23 +98,70 @@ test('switching workbench hosts defers hidden host pages until opened', async ({
 });
 
 test('home restores its query and scroll after delayed reads and same-page navigation', async ({ page }) => {
-  await page.setViewportSize({ width: 900, height: 650 });
-  await install(page);
+  await page.setViewportSize({ width: 900, height: 560 });
+  await install(page, { extraProjects: 40 });
   await search(page).fill('api');
-  await expect(page.locator('[data-project-id]')).toHaveCount(2);
-  await page.locator('main').evaluate(el => { el.scrollTop = 280; });
+  await page.getByRole('button', { name: /^显示更多/ }).click();
+  await expect(page.locator('[data-project-id]')).toHaveCount(42);
+  await page.locator('main').evaluate(el => { el.scrollTop = 900; });
   const previous = await page.locator('main').evaluate(el => el.scrollTop);
-  expect(previous).toBeGreaterThan(0);
+  expect(previous).toBe(900);
   await nav(page, '资料库').click();
   await page.evaluate(() => { (window as any).navigationFixture.projectDelay = true; });
   await nav(page, '首页').click();
   await expect(search(page)).toHaveValue('api');
   await expect.poll(() => page.evaluate(() => !!(window as any).navigationFixture.releaseProjects)).toBe(true);
   await page.evaluate(() => { const fixture = (window as any).navigationFixture; fixture.projectDelay = false; fixture.releaseProjects(); });
-  await expect(page.locator('[data-project-id]')).toHaveCount(2);
+  await expect(page.locator('[data-project-id]')).toHaveCount(42);
   await expect.poll(() => page.locator('main').evaluate(el => el.scrollTop)).toBe(previous);
   await nav(page, '首页').click();
   await expect.poll(() => page.locator('main').evaluate(el => el.scrollTop)).toBe(previous);
+});
+
+test('English navigation labels read whole at every density, the local host included', async ({ page }) => {
+  await install(page);
+  await nav(page, '设置').click();
+  await page.getByRole('radiogroup', { name: '界面语言' }).getByRole('radio', { name: 'English' }).click();
+  await page.keyboard.press('Escape');
+  const entries = page.getByRole('navigation', { name: 'Pages' }).getByRole('button');
+  await expect(entries.filter({ hasText: 'Settings' })).toBeVisible();
+  await expect(page.locator('.sidebar-host .host-switcher-trigger')).toHaveAccessibleName(/This device/);
+  for (const density of ['compact', 'standard', 'relaxed']) {
+    await page.evaluate((value) => { document.documentElement.dataset.density = value; }, density);
+    const labels = await entries.evaluateAll((buttons) => buttons.map((button) => {
+      const label = button.querySelector<HTMLElement>('.nav-text, .host-switcher-copy strong')!;
+      // scrollWidth rounds, and a label is cut by a fraction of a pixel. The selected page is bold.
+      const text = document.createRange();
+      text.selectNodeContents(label);
+      label.style.fontWeight = '600';
+      const width = text.getBoundingClientRect().width;
+      label.style.fontWeight = '';
+      return { text: label.textContent, width, cut: width > button.getBoundingClientRect().width };
+    }));
+    expect(labels.map((label) => label.text)).toEqual(expect.arrayContaining(['Work', 'Records', 'Local', 'Settings']));
+    expect(labels.filter((label) => label.cut), density).toEqual([]);
+  }
+});
+
+test('an open row menu stays attached to its button when the density changes', async ({ page }) => {
+  await install(page);
+  await page.locator('[data-project-id="p0"]').getByRole('button', { name: 'api-one 的更多操作' }).click();
+  const menu = page.getByRole('menu', { name: 'api-one 的更多操作' });
+  const trigger = page.locator('[data-project-id="p0"]').getByRole('button', { name: 'api-one 的更多操作' });
+  const offset = async () => {
+    const [box, anchor] = [(await menu.boundingBox())!, (await trigger.locator('..').boundingBox())!];
+    return { right: Math.round(box.x + box.width - anchor.x - anchor.width), gap: Math.round(box.y - anchor.y - anchor.height) };
+  };
+  await expect.poll(offset).toEqual({ right: 0, gap: 4 });
+  for (const density of ['relaxed', 'compact', 'standard']) {
+    // What another window's change delivers: no resize, no scroll.
+    await page.evaluate((value) => {
+      localStorage.setItem('cliora:interface-density', value);
+      window.dispatchEvent(new StorageEvent('storage', { key: 'cliora:interface-density', newValue: value }));
+    }, density);
+    await expect(page.locator('html')).toHaveAttribute('data-density', density);
+    await expect.poll(offset, density).toEqual({ right: 0, gap: 4 });
+  }
 });
 
 test('project search stays clearable after deleting across the visibility threshold and when nothing matches', async ({ page }) => {
@@ -235,7 +284,7 @@ for (const hostRead of ['reject', 'pending'] as const) {
 
 test('a command-palette project reveal overrides the saved home scroll', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 650 });
-  await install(page);
+  await install(page, { extraProjects: 40 });
   const main = page.locator('main');
   await main.evaluate(el => { el.scrollTop = el.scrollHeight; });
   const saved = await main.evaluate(el => el.scrollTop);
@@ -370,3 +419,146 @@ test('a late local project list after switching hosts does not replace the remot
   await expect(page.locator('[data-project-id]')).toHaveCount(2);
   await expect(page.locator('[data-project-id="p0"]')).toBeVisible();
 });
+
+for (const outcome of ['answers', 'fails'] as const) {
+  test(`a tray repair waits for the project list and picks its focus once the read ${outcome}`, async ({ page }) => {
+    await install(page);
+    await nav(page, '资料库').click();
+    // The directory disappears while another page is open; home still remembers it as available.
+    await page.evaluate(fails => {
+      const fixture = (window as any).navigationFixture;
+      fixture.projects.find((project: any) => project.id === 'p2').available = false;
+      fixture.projectDelay = true;
+      fixture.projectFailure = fails;
+    }, outcome === 'fails');
+    await trayRepair(page, 'p2');
+    await expect.poll(() => page.evaluate(() => !!(window as any).navigationFixture.releaseProjects)).toBe(true);
+    await page.evaluate(() => { const fixture = (window as any).navigationFixture; fixture.projectDelay = false; fixture.releaseProjects(); });
+    const editor = page.getByRole('dialog', { name: '修改website' });
+    await expect(editor).toBeVisible();
+    if (outcome === 'answers') await expect(editor.getByRole('textbox', { name: 'website 新目录' })).toBeFocused();
+    // Without a new list the last known one decides, and the page says that the read failed.
+    else {
+      await expect(editor.getByRole('button', { name: 'website 的工具' })).toBeFocused();
+      await expect(page.getByText('项目列表读取失败', { exact: false }).first()).toBeAttached();
+    }
+    // The request is spent: coming back later does not open the editor again.
+    await page.keyboard.press('Escape');
+    await expect(editor).toHaveCount(0);
+    await nav(page, '资料库').click();
+    await page.evaluate(() => { (window as any).navigationFixture.projectFailure = false; });
+    await nav(page, '首页').click();
+    await expect(page.locator('[data-project-id="p2"][data-unavailable]')).toBeVisible();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(editor).toHaveCount(0);
+  });
+}
+
+for (const known of [true, false]) {
+  test(`revealing a project that was removed meanwhile ends without taking over later searches: ${known ? 'home still remembers it' : 'home never showed it'}`, async ({ page }) => {
+    await install(page);
+    await nav(page, '资料库').click();
+    // Added and removed again while home was away, so only the palette ever listed it.
+    if (!known) await page.evaluate(() => { const fixture = (window as any).navigationFixture; fixture.projects.find((project: any) => project.id === 'p2').id = 'p8'; });
+    await page.keyboard.press('ControlOrMeta+K');
+    const palette = page.getByRole('dialog', { name: '快速前往' });
+    await palette.getByRole('combobox', { name: '搜索页面、工具或项目' }).fill('website');
+    await expect(palette.getByRole('option', { name: /website/ }).first()).toBeVisible();
+    await page.evaluate(() => { const fixture = (window as any).navigationFixture; fixture.projects = fixture.projects.filter((project: any) => !['p2', 'p8'].includes(project.id)); });
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-project-id]')).toHaveCount(4);
+    await expect(page.locator('[data-project-id="p2"]')).toHaveCount(0);
+    await page.evaluate(() => { (window as any).navigationFixture.projects.push({ ...(window as any).navigationFixture.projects[0], id: 'p9', name: 'later', path: 'C:/projects/later' }); (window as any).navigationFixture.emit('cliora:projects-changed', null); });
+    await expect(page.locator('[data-project-id="p9"]')).toBeVisible();
+    await search(page).fill('api');
+    await expect(page.locator('[data-project-id]')).toHaveCount(2);
+    await expect(search(page)).toHaveValue('api');
+  });
+}
+
+test('a search typed while a revealed project is still being read stays, and Enter starts what it found', async ({ page }) => {
+  await install(page);
+  await search(page).fill('desk');
+  await nav(page, '资料库').click();
+  await page.keyboard.press('ControlOrMeta+K');
+  const palette = page.getByRole('dialog', { name: '快速前往' });
+  await palette.getByRole('combobox', { name: '搜索页面、工具或项目' }).fill('website');
+  await expect(palette.getByRole('option', { name: /website/ }).first()).toBeVisible();
+  await holdCommands(page, 'list_projects');
+  await page.keyboard.press('Enter');
+  await expect.soft(search(page)).toHaveValue('');
+  await expect.poll(() => heldCommands(page)).toBeGreaterThan(0);
+  await search(page).click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('api-two');
+  await releaseCommands(page);
+  await page.waitForTimeout(500); // Deliberate window: nothing may be cleared or focused.
+  await expect(search(page)).toHaveValue('api-two');
+  await expect(search(page)).toBeFocused();
+  await expect(page.locator('[data-project-id]')).toHaveCount(1);
+  const start = page.locator('[data-project-id="p1"]').getByRole('button', { name: /^启动/ }).first();
+  await expect(async () => { await page.keyboard.press('Tab'); await expect(start).toBeFocused({ timeout: 50 }); }).toPass();
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => (await launchRequests(page)).map((request: any) => request.projectId)).toEqual(['p1']);
+});
+
+for (const act of ['typing a search', 'choosing another control'] as const) {
+  test(`${act} while a tray repair waits for the project list gives the repair up`, async ({ page }) => {
+    await install(page);
+    await search(page).fill('api');
+    await nav(page, '资料库').click();
+    await holdCommands(page, 'list_projects');
+    await trayRepair(page, 'p2');
+    await expect.soft(search(page)).toHaveValue('');
+    await expect.poll(() => heldCommands(page)).toBeGreaterThan(0);
+    const other = act === 'typing a search' ? search(page) : nav(page, '首页');
+    if (act === 'typing a search') { await other.click(); await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.type('desk'); }
+    else { await other.focus(); await page.keyboard.press('ArrowLeft'); }
+    await releaseCommands(page);
+    await page.waitForTimeout(500); // Deliberate window: no editor may open.
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(other).toBeFocused();
+    await expect(search(page)).toHaveValue(act === 'typing a search' ? 'desk' : '');
+  });
+}
+
+test('switching the host ends a repair for good', async ({ page }) => {
+  await install(page);
+  await nav(page, '资料库').click();
+  await trayRepair(page, 'p2');
+  const editor = page.getByRole('dialog', { name: '修改website' });
+  await expect(editor).toBeVisible();
+  await page.keyboard.press('Escape');
+  await changeHost(page, '开发主机 a');
+  await expect(page.locator('[data-project-id="p2"]')).toHaveCount(0);
+  await changeHost(page, '本机');
+  await expect(page.locator('[data-project-id="p2"]')).toBeVisible();
+  await page.waitForTimeout(300); // Deliberate window: the editor must not come back.
+  await expect(editor).toHaveCount(0);
+});
+
+for (const from of ['a project', 'a tool'] as const) for (const outcome of ['answer', 'fail'] as const) {
+  test(`${from} started before the launch settings ${outcome} waits for them and starts once`, async ({ page }) => {
+    await install(page);
+    await holdCommandsOnLoad(page, 'get_launch_settings');
+    await page.reload();
+    await openHome(page);
+    const settings = { selected: 'workbench', terminals: [{ id: 'workbench', label: '工作台', available: true }], worktreeLaunch: 'worktree', cliMode: 'normal', projectMode: 'normal' };
+    await answerCommand(page, 'get_launch_settings', outcome === 'fail' ? { fails: '读取失败' } : { value: settings });
+    await answerCommand(page, 'plugin:dialog|open', { value: 'C:/projects/website' });
+    await answerCommand(page, 'launch_cli', { value: { mode: 'normal', status: 'terminal_requested' } });
+    const start = from === 'a project'
+      ? page.locator('[data-project-id="p1"]').getByRole('button', { name: /^启动/ }).first()
+      : page.locator('[data-tool-row]').first().getByRole('button', { name: /启动/ }).first();
+    await start.click();
+    await expect.soft(start).toHaveAttribute('aria-busy', 'true', { timeout: 1000 });
+    await start.click({ force: true });
+    await page.waitForTimeout(200); // Deliberate window: no launch may leave before the settings.
+    expect.soft(await launchRequests(page)).toEqual([]);
+    await releaseCommands(page);
+    await expect.poll(async () => (await launchRequests(page)).length).toBe(1);
+    // Unread settings leave the worktree to the stored preference and never turn YOLO on.
+    expect((await launchRequests(page))[0]).toMatchObject({ projectId: from === 'a project' ? 'p1' : null, mode: 'normal', worktreeIntent: 'preference' });
+    if (outcome === 'fail') await expect(page.getByText('无法读取启动设置', { exact: false }).first()).toBeAttached();
+  });
+}

@@ -4,7 +4,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1_5);
-  min-height: 26px;
+  min-height: var(--control-h-xs);
   padding: var(--space-1) var(--space-2_5);
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
@@ -57,7 +57,7 @@ code { font-family: var(--font-mono); font-size: var(--fs-control); white-space:
 .value dt { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; overflow-wrap: anywhere; }
 .value dd { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .value dd > code { padding: 0; background: none; }
-.reveal { flex: none; width: 28px; min-width: 28px; min-height: 28px; padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--text-3); }
+.reveal { flex: none; width: var(--control-h-sm); min-width: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--text-3); }
 .reveal:hover { background: var(--surface-3); color: var(--text); box-shadow: none; }
 .none { margin: 0; padding: var(--space-3); border: 1px dashed var(--line); border-radius: var(--radius); color: var(--text-3); font-size: var(--fs-caption); }
 @media (max-width: 520px) { .fields > div, .value { grid-template-columns: minmax(0, 1fr); gap: var(--space-1_5); } }

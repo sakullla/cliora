@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { native } from '../../lib/native';
 import { extractRemoteAgentFailure, formatFailure } from '../../lib/feedback';
@@ -161,7 +161,9 @@ export const PromptPicker = forwardRef<PromptPickerHandle, {
   useLayoutEffect(() => { measure.current(); });
   useEffect(() => {
     if (!fit || !bar.current) return;
-    const observer = new ResizeObserver(() => measure.current());
+    // In the frame of the new width: left to React's scheduler, that frame would still show the prompts
+    // of the old width, cut or beside a menu that does not list them.
+    const observer = new ResizeObserver(() => flushSync(() => measure.current()));
     observer.observe(bar.current);
     return () => observer.disconnect();
   }, [fit]);
@@ -185,7 +187,7 @@ export const PromptPicker = forwardRef<PromptPickerHandle, {
         if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent.isComposing && selected && !reading) { event.preventDefault(); event.stopPropagation(); void read(selected, true); }
       }}>
         <div className={styles.pickerTop}>
-          <div className={styles.pickerSearch} onKeyDown={event => {
+          <div onKeyDown={event => {
             if (event.key !== 'ArrowDown' || !(event.target instanceof HTMLInputElement)) return;
             const first = event.currentTarget.closest(`.${styles.picker}`)?.querySelector<HTMLButtonElement>('[data-prompt-pick]:not(:disabled)');
             if (first) { event.preventDefault(); first.focus(); }

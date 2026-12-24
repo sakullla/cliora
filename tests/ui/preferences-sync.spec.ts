@@ -137,3 +137,31 @@ test('settings group preferences by task, confirm each save, and confirm the qui
   await expect(page.locator('#settings-managed')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
+
+test('preferences saved by an older version keep their values and the density starts on automatic', async ({ page }) => {
+  const stored = { 'cliora:workbench-font-size': '16', 'cliora:workbench-density': 'compact', 'cliora:workbench-terminal-theme': 'light', 'cliora:workbench-rail-width': '300' };
+  await page.addInitScript((stored) => {
+    // Written once, before the first load of the new version.
+    for (const [key, value] of Object.entries(stored)) localStorage.setItem(key, value);
+    const writes: string[] = [];
+    const bootstrap = () => ({ preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'dark', language: 'zh', remote_ssh_enabled: true, tool_icons: {} }, tools: [{ id: 'codex', name: 'Codex', installation: 'not_checked', configuration: 'not_checked' }] });
+    Object.assign(window, { isTauri: true, __writes: writes, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} }, __TAURI_INTERNALS__: { transformCallback: () => 0, invoke: async (command: string) => {
+      if (command.startsWith('set_')) writes.push(command);
+      if (command === 'get_bootstrap') return bootstrap();
+      if (command === 'list_cli_adapters') return { registered: [{ id: 'codex', name: 'Codex', interfaceFormats: [], launchForm: 'terminal' }], managedIds: ['codex'], preservedUnknown: [] };
+      if (command === 'get_launch_settings') return { selected: 'auto', terminals: [{ id: 'auto', label: '系统默认', available: true }], cliMode: 'yolo', projectMode: 'normal', presets: [] };
+      if (command === 'get_tray_status') return { available: false, error: null };
+      return command.startsWith('plugin:event|') ? 1 : [];
+    } } });
+  }, stored);
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: '设置' });
+  await expect(settings.getByRole('radiogroup', { name: '主题' }).getByRole('radio', { name: '深色', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(settings.getByRole('radiogroup', { name: '界面密度' }).getByRole('radio', { name: '自动' })).toHaveAttribute('aria-checked', 'true');
+  await settings.getByRole('tab', { name: '终端与启动', exact: true }).click();
+  await expect(settings.getByRole('radiogroup', { name: '行距' }).getByRole('radio', { name: '紧凑' })).toHaveAttribute('aria-checked', 'true');
+  expect(await page.evaluate((keys) => Object.fromEntries(keys.map((key) => [key, localStorage.getItem(key)])), Object.keys(stored))).toEqual(stored);
+  expect(await page.evaluate(() => localStorage.getItem('cliora:interface-density'))).toBeNull();
+  expect(await page.evaluate(() => (window as any).__writes)).toEqual([]);
+});

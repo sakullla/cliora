@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { productAreaNames, runProductUxCapture } from './capture-product-ux.mjs';
-import { parseCaptureArgs, readOption, resolveCaptureLocales } from './capture-ready.mjs';
+import { parseCaptureArgs, readOption, resolveCaptureDensity, resolveCaptureLocales } from './capture-ready.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const argv = process.argv.slice(2);
@@ -64,6 +64,7 @@ const manifest = await runProductUxCapture({
   workbenchOnly,
   jobs: parsed.jobs,
   locales: resolveCaptureLocales(argv),
+  density: resolveCaptureDensity(argv),
 });
 appendCaptureSummary(path.resolve(process.env.CLIORA_PRODUCT_CAPTURE_OUT ?? process.env.CLIORA_CAPTURE_OUT ?? path.join(root, 'docs/verification/product-ui-ux')), manifest);
 

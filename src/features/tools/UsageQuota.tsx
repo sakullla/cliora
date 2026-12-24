@@ -1,14 +1,14 @@
 import { uiAdapterFor } from '../../adapters';
 import { usageMetricLabel } from '../../adapters/providers';
 import { Icon } from '../../components/Icon';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { native, nativeAvailable } from '../../lib/native';
 import { BoundedCache } from '../../lib/boundedCache';
 import type { AuthAccount } from '../../types/accounts';
 import type { CredentialDraft, DraftTestReport, QueryConfig, UsageCache, UsageMetric, UsagePreset, UsageQuery, UsageQueryDraft, UsageResult, UsageSample } from '../../types/usage';
 import { GuideDialog } from '../../components/GuideDialog';
 import { CodeEditor } from '../../components/CodeEditor';
-import { usageAmount, usagePercent, usageReset, usageUnit } from './usageDisplay';
+import { usageAmount, usageLevel, usagePercent, usageReset, usageUnit } from './usageDisplay';
 import { BurnDown, depletionBeforeReset } from './UsageBurnDown';
 import { QuotaBar } from './QuotaBar';
 import { saveShortcutHint } from '../../lib/shortcut';
@@ -25,7 +25,43 @@ const shortDate = (value: string, now: number) => {
   const time = new Date(value);
   return time.toLocaleString(dateLocale(), { ...(time.toDateString() === new Date(now).toDateString() ? {} : { month: 'numeric', day: 'numeric' }), hour: '2-digit', minute: '2-digit' });
 };
+/** Which configurations had a quota last time, so their rows are as tall as they will be before it is read. */
+const knownKey = 'cliora:quota-profiles';
+function readKnown(): Set<string> {
+  try { const ids: unknown = JSON.parse(localStorage.getItem(knownKey) ?? '[]'); return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []); } catch { return new Set(); }
+}
+function rememberKnown(queries: UsageQuery[]) {
+  const ids = [...new Set(queries.flatMap(query => query.config.identity.profileId ?? []))].sort();
+  try { const text = JSON.stringify(ids); if (localStorage.getItem(knownKey) !== text) localStorage.setItem(knownKey, text); } catch { /* The rows then grow once. */ }
+}
+/** How tall the quotas of a configuration were, per layout. How many lines they take depends on their text. */
+const heightsKey = 'cliora:quota-heights';
+const LAYOUTS_KEPT = 6;
+type Heights = Record<string, Array<[layout: string, height: number]>>;
+function readHeights(): Heights {
+  try { const value: unknown = JSON.parse(localStorage.getItem(heightsKey) ?? '{}'); return value && typeof value === 'object' && !Array.isArray(value) ? value as Heights : {}; } catch { return {}; }
+}
+const layoutOf = (section: HTMLElement) => `${section.clientWidth}|${document.documentElement.dataset.density ?? ''}|${i18n.language}`;
+function knownHeight(profileId: string, section: HTMLElement): number {
+  const kept = readHeights()[profileId];
+  const height = Array.isArray(kept) ? kept.find(entry => entry?.[0] === layoutOf(section))?.[1] : undefined;
+  return typeof height === 'number' && height > 0 && height < 2000 ? height : 0;
+}
+function rememberHeight(profileId: string, section: HTMLElement) {
+  // Fractions count: rounded, every line above would move the rows by up to half a pixel.
+  const height = Math.round(section.getBoundingClientRect().height * 100) / 100;
+  if (!height || knownHeight(profileId, section) === height) return;
+  const heights = readHeights();
+  const layout = layoutOf(section);
+  const others = Array.isArray(heights[profileId]) ? heights[profileId].filter(entry => entry?.[0] !== layout) : [];
+  // Configurations that are gone leave with the list of known ones.
+  const known = readKnown();
+  const kept = Object.fromEntries(Object.entries(heights).filter(([id]) => known.has(id)));
+  try { localStorage.setItem(heightsKey, JSON.stringify({ ...kept, [profileId]: [[layout, height], ...others].slice(0, LAYOUTS_KEPT) })); } catch { /* One line is reserved then. */ }
+}
 export function useUsageQuota(active: boolean) {
+  const [known] = useState(readKnown);
+  const [ready, setReady] = useState(false);
   const [queries, setQueries] = useState<UsageQuery[]>([]);
   const [cache, setCache] = useState<UsageCache[]>([]);
   const [presets, setPresets] = useState<UsagePreset[]>([]);
@@ -74,7 +110,8 @@ export function useUsageQuota(active: boolean) {
           else idleTicks.current += 1;
           lastDigest.current = digest;
           refreshingRef.current = anyRefreshing;
-          setQueries(q ?? []); setCache(c ?? []); setPresets(p ?? []); setError('');
+          setQueries(q ?? []); setCache(c ?? []); setPresets(p ?? []); setError(''); setReady(true);
+          rememberKnown(q ?? []);
           const versions = new Map<string, string>();
           for (const entry of history) {
             const version = entry.samples !== null ? entry.version : sampleVersions.current.get(entry.id);
@@ -86,7 +123,7 @@ export function useUsageQuota(active: boolean) {
             for (const entry of history) next[entry.id] = entry.samples ?? previous[entry.id] ?? [];
             return next;
           });
-        } catch (e) { if (current === sequence.current && enabled.current) setError(message(e)); }
+        } catch (e) { if (current === sequence.current && enabled.current) { setError(message(e)); setReady(true); } }
       } while (requested.current && enabled.current);
       if (enabled.current) rescheduleRef.current?.();
     })().finally(() => { if (inFlight.current === task) inFlight.current = null; });
@@ -155,7 +192,8 @@ export function useUsageQuota(active: boolean) {
     initialQueries.current.set(key, task);
     return task;
   }, [reload]);
-  return { queries, cache, presets, samples, error, reload, ensureProfile };
+  const expects = useCallback((profileId: string) => !ready && nativeAvailable && known.has(profileId), [ready, known]);
+  return { queries, cache, presets, samples, error, reload, ensureProfile, expects };
 }
 type QuotaState = ReturnType<typeof useUsageQuota>;
 /** The single renderer for a quota metric. The card summary and the expanded details (and
@@ -175,14 +213,14 @@ function QuotaMetric({ metric, label, now, samples, detail = false }: { metric: 
   const resetText = metric.unlimited ? '' : usageReset(metric, now);
   const windowText = [metric.window?.durationSeconds ? t('tools.quota.windowHours', { hours: usageAmount(metric.window.durationSeconds / 3600) }) : '', usageReset(metric, now)].filter(Boolean).join(' · ');
   const depletion = !detail && samples ? depletionBeforeReset(metric, samples, now) : null;
-  const warning = (percent !== null && percent >= 90) || (metric.remaining !== null && metric.remaining < 0);
-  return <div className={styles.summaryMetric} data-quota-metric={metric.id} data-detail={detail || undefined} data-warning={warning}><div className={styles.metricBody}>
+  const level = usageLevel(metric);
+  return <div className={styles.summaryMetric} data-quota-metric={metric.id} data-detail={detail || undefined} data-level={level}><div className={styles.metricBody}>
     <QuotaBar
       inline={!detail}
       label={label}
       percent={percent}
       valueText={percentText}
-      warning={warning}
+      level={level}
       ariaLabel={t('tools.quota.percentAria', { label })}
     />
     {detail ? <>
@@ -221,7 +259,22 @@ export function ProfileQuota({ profileId, profileVersion, profileAccountId, tool
   async function refresh(q: UsageQuery, cancel = false) {
     try { setError(''); await (cancel ? native.cancelUsageRefresh(q.id) : native.refreshUsageQuery(q.id)); await state.reload(); } catch (e) { setError(message(e)); }
   }
-  return <section className={styles.quota} aria-label={t('tools.quota.label')} data-empty={queries.length === 0}>
+  const section = useRef<HTMLElement>(null);
+  const expected = !queries.length && state.expects(profileId);
+  const readings = queries.map(q => state.cache.find(c => c.queryId === q.id && c.generation === q.generation));
+  const arriving = expected || queries.some((q, index) => q.config.enabled && !readings[index]?.success && !readings[index]?.errors.length && !readings[index]?.authPaused);
+  const settled = queries.length > 0 && !arriving && !expanded.size && !error && !state.error;
+  const [room, setRoom] = useState(0);
+  useLayoutEffect(() => { setRoom(arriving && section.current ? knownHeight(profileId, section.current) : 0); }, [arriving, profileId]);
+  useEffect(() => {
+    const node = section.current;
+    if (!settled || !node) return;
+    const observer = new ResizeObserver(() => rememberHeight(profileId, node));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [settled, profileId]);
+  return <section ref={section} style={arriving && room ? { minHeight: room } : undefined} className={styles.quota} aria-label={t('tools.quota.label')} data-empty={queries.length === 0 && !state.expects(profileId)}>
+    {expected && <div className={styles.expected} style={room ? { height: 0 } : undefined} aria-hidden="true" />}
     {!nativeAvailable && queries.length > 0 && <small>{t('tools.quota.nativeUnavailable')}</small>}
     {(error || state.error) && <p role="alert" className={styles.error}>{error || state.error}</p>}
     {queries.map((q, index) => {
@@ -234,8 +287,8 @@ export function ProfileQuota({ profileId, profileVersion, profileAccountId, tool
       const metrics = snapshot?.result.metrics ?? [];
       const primary = [...metrics.filter(metric => metric.subject !== 'extra'), ...metrics.filter(metric => metric.subject === 'extra')].slice(0, 3);
       return <div className={styles.query} data-stale={stale || undefined} data-refreshing={cache?.refreshing || undefined} key={q.id}>
-        <div className={styles.heading}><div className={styles.queryTitle}><span title={q.config.label}>{q.config.program.kind === 'profile_builtin' ? t('tools.quota.official') : q.config.label}</span>{!q.config.enabled ? <small>{t('tools.quota.disabled')}</small> : snapshot?.measuredAt && <small className={styles.updated} title={date(snapshot.measuredAt)}>{t(stale ? 'tools.quota.updatedExpired' : 'tools.quota.updatedAt', { time: shortDate(snapshot.measuredAt, now) })}</small>}</div><div className={styles.actions}><Button variant="ghost" size="sm" className={styles.refresh} onClick={() => void refresh(q)} disabled={!q.config.enabled || cache?.refreshing || cooldown > 0}>{cache?.refreshing ? t('tools.quota.refreshing') : cooldown > 0 ? t('tools.quota.cooldown', { seconds: cooldown }) : t('tools.quota.refresh')}</Button>{cache?.refreshing && <Button variant="ghost" size="sm" onClick={() => void refresh(q, true)}>{t('tools.quota.stop')}</Button>}<IconButton size="sm" className={styles.iconButton} aria-label={t('tools.quota.settings')} title={t('tools.quota.settings')} onClick={() => setEditing(q)} icon={<Icon name="settings" size={16} />} />{index === 0 && <IconButton size="sm" className={styles.iconButton} aria-label={t('tools.quota.add')} title={t('tools.quota.add')} disabled={!nativeAvailable} onClick={() => setEditing('new')} icon={<Icon name="plus" size={16} />} />}</div></div>
-        {snapshot ? <div className={styles.summaryMetrics}>{primary.map(metric => <QuotaMetric key={metric.id} metric={metric} label={usageMetricLabel(q.config.program, metric)} now={now} samples={state.samples[q.id] ?? []} />)}</div> : <small>{cache?.refreshing ? t('tools.quota.querying') : !q.config.enabled ? t('tools.quota.enableFirst') : t('tools.quota.noData')}</small>}
+        <div className={styles.heading}><div className={styles.queryTitle}><span title={q.config.label}>{q.config.program.kind === 'profile_builtin' ? t('tools.quota.official') : q.config.label}</span>{!q.config.enabled ? <small>{t('tools.quota.disabled')}</small> : snapshot?.measuredAt && <small className={styles.updated} title={date(snapshot.measuredAt)}>{stale && <Icon name="clock" size={12} />}{t(stale ? 'tools.quota.updatedExpired' : 'tools.quota.updatedAt', { time: shortDate(snapshot.measuredAt, now) })}</small>}</div><div className={styles.actions}><Button variant="ghost" size="sm" className={styles.refresh} onClick={() => void refresh(q)} disabled={!q.config.enabled || cache?.refreshing || cooldown > 0}>{cache?.refreshing ? t('tools.quota.refreshing') : cooldown > 0 ? t('tools.quota.cooldown', { seconds: cooldown }) : t('tools.quota.refresh')}</Button>{cache?.refreshing && <Button variant="ghost" size="sm" onClick={() => void refresh(q, true)}>{t('tools.quota.stop')}</Button>}<IconButton size="sm" className={styles.iconButton} aria-label={t('tools.quota.settings')} title={t('tools.quota.settings')} onClick={() => setEditing(q)} icon={<Icon name="settings" size={16} />} />{index === 0 && <IconButton size="sm" className={styles.iconButton} aria-label={t('tools.quota.add')} title={t('tools.quota.add')} disabled={!nativeAvailable} onClick={() => setEditing('new')} icon={<Icon name="plus" size={16} />} />}</div></div>
+        {snapshot ? <div className={styles.summaryMetrics}>{primary.map(metric => <QuotaMetric key={metric.id} metric={metric} label={usageMetricLabel(q.config.program, metric)} now={now} samples={state.samples[q.id] ?? []} />)}</div> : <small className={!cache?.errors.length && !cache?.authPaused && q.config.enabled ? styles.awaited : undefined}>{cache?.refreshing ? t('tools.quota.querying') : !q.config.enabled ? t('tools.quota.enableFirst') : t('tools.quota.noData')}</small>}
         {cache?.authPaused && <p className={styles.error}>{t('tools.quota.authPaused')}</p>}
         {!!cache?.errors.length && <p role="alert" className={styles.error}>{cache.errors.map(e => e.message).join(t('tools.quota.errorSeparator'))}</p>}
         {!!snapshot?.result.errors.length && <p role="alert" className={styles.error}>{snapshot.result.errors.map(e => e.message).join(t('tools.quota.errorSeparator'))}</p>}

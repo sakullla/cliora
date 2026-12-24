@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
-import { Badge, Button } from '../../components/ui';
+import { Button, InlineMeta, ListRow, StatePanel } from '../../components/ui';
 import { useToastContext } from '../../lib/toast';
 import { native, nativeAvailable } from '../../lib/native';
 import { shortPath, displayPath } from '../../lib/paths';
 import type { HistorySession } from '../../types/history';
 import type { AdapterDescriptor } from '../../types/native';
+import { homeMemory } from './homeMemory';
+import { relativeTime } from './relativeTime';
 import styles from './RecentSessions.module.css';
 
 const LIMIT = 6;
@@ -23,13 +25,14 @@ export function RecentSessions({ tools, active, remoteTargetId = 'local', onResu
 }) {
   const { t, i18n } = useTranslation();
   const toasts = useToastContext();
-  const [sessions, setSessions] = useState<HistorySession[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [readFailed, setReadFailed] = useState(false);
   const [reload, setReload] = useState(0);
   const managed = new Map(tools.filter((tool) => tool.launchForm !== 'desktop').map((tool) => [tool.id, tool]));
   const toolKey = [...managed.keys()].join('|');
+  const [known] = useState(() => homeMemory.sessions?.tools === toolKey ? homeMemory.sessions.items : null);
+  const [sessions, setSessions] = useState<HistorySession[]>(known ?? []);
 
   const isRemote = remoteTargetId !== 'local';
   useEffect(() => {
@@ -38,10 +41,12 @@ export function RecentSessions({ tools, active, remoteTargetId = 'local', onResu
     setLoading(true);
     void native.listHistorySessions({ limit: 24 }).then((result) => {
       if (!live || !Array.isArray(result)) return;
-      setSessions(result
+      const items = result
         .filter((item) => item.nativeId && managed.has(item.toolId))
         .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-        .slice(0, LIMIT));
+        .slice(0, LIMIT);
+      homeMemory.sessions = { tools: toolKey, items };
+      setSessions(items);
       setReadFailed(false);
     }).catch(() => { if (live) setReadFailed(true); })
       .finally(() => { if (live) setLoading(false); });
@@ -50,16 +55,8 @@ export function RecentSessions({ tools, active, remoteTargetId = 'local', onResu
   }, [active, isRemote, toolKey, reload]);
 
   if (!nativeAvailable) return null;
-  const relative = new Intl.RelativeTimeFormat(i18n.language || 'zh-CN', { numeric: 'auto' });
-  const when = (stamp: number | null) => {
-    if (!stamp) return null;
-    const minutes = Math.round((stamp - Date.now()) / 60000);
-    const abs = Math.abs(minutes);
-    if (abs < 1) return t('home.recent.justNow');
-    if (abs < 60) return relative.format(minutes, 'minute');
-    if (abs < 1440) return relative.format(Math.round(minutes / 60), 'hour');
-    return relative.format(Math.round(minutes / 1440), 'day');
-  };
+  const when = (stamp: number | null) => !stamp ? null
+    : Math.abs(stamp - Date.now()) < 30_000 ? t('home.recent.justNow') : relativeTime(stamp, i18n.language);
 
   async function resume(session: HistorySession) {
     if (busy) return;
@@ -76,43 +73,36 @@ export function RecentSessions({ tools, active, remoteTargetId = 'local', onResu
         <h2 id="home-recent-title">{t('home.recent.title')}</h2>
         <Button variant="ghost" size="sm" onClick={onOpenRecords}>{t('home.recent.viewAll')} <span aria-hidden="true">→</span></Button>
       </div>
-      <div className={styles.readState}>
-        <span><strong>{t('home.recent.remoteTitle')}</strong><small>{t('home.recent.remoteDetail')}</small></span>
-        <Button size="sm" variant="secondary" icon={<Icon name="records" size={13} />} onClick={onOpenRecords}>{t('home.recent.viewAll')}</Button>
-      </div>
+      <StatePanel state="empty" layout="inline" icon="globe" className={styles.state} title={t('home.recent.remoteTitle')} detail={t('home.recent.remoteDetail')} />
     </section>;
   }
 
   return <section className={`${styles.recent} home-recent`} aria-labelledby="home-recent-title" data-home-section="recent">
     <div className="section-heading">
-      <h2 id="home-recent-title">{t('home.recent.title')}{sessions.length > 0 && <Badge className="heading-count" aria-hidden="true">{sessions.length}</Badge>}</h2>
+      <h2 id="home-recent-title">{t('home.recent.title')}</h2>
       <Button variant="ghost" size="sm" onClick={onOpenRecords}>{t('home.recent.viewAll')} <span aria-hidden="true">→</span></Button>
     </div>
-    {readFailed && <div className={styles.readState} data-tone="error" role="alert"><span>{t(sessions.length ? 'home.recent.refreshFailed' : 'home.recent.loadFailed')}</span><Button size="sm" variant="ghost" loading={loading} onClick={() => setReload((value) => value + 1)}>{t('home.recent.retry')}</Button></div>}
-    {loading && !sessions.length && !readFailed ? <div className={styles.readState} role="status">{t('home.recent.loading')}</div>
-      : sessions.length === 0 && !readFailed ? <div className={styles.readState}><span><strong>{t('home.recent.emptyTitle')}</strong><small>{t('home.recent.emptyDetail')}</small></span></div>
-      : sessions.length > 0 && <ul className={styles.grid}>
+    {readFailed && <StatePanel state="error" layout="inline" className={styles.state} title={t(sessions.length ? 'home.recent.refreshFailed' : 'home.recent.loadFailed')} action={<Button size="sm" variant="ghost" loading={loading} onClick={() => setReload((value) => value + 1)}>{t('home.recent.retry')}</Button>} />}
+    {loading && !known && !sessions.length && !readFailed
+      // The placeholders take the places of the rows, so the page below does not move when they arrive.
+      ? <><span className="sr-only" role="status">{t('home.recent.loading')}</span><ul className={styles.list} aria-hidden="true">{Array.from({ length: LIMIT }, (_, index) => <li key={index} className={styles.pending}><span className="skeleton-block" /></li>)}</ul></>
+      : sessions.length === 0 && !readFailed ? <StatePanel state="empty" layout="inline" className={styles.state} title={t('home.recent.emptyTitle')} detail={t('home.recent.emptyDetail')} />
+      : sessions.length > 0 && <ul className={styles.list}>
         {sessions.map((session) => {
           const title = session.title.trim() || t('home.recent.untitled');
-          const tool = managed.get(session.toolId);
-          const time = when(session.updatedAt);
-          return <li key={session.id} className={styles.card}>
-            <span className={styles.lead}>
-              <span className={styles.icon} aria-hidden="true"><ToolIcon toolId={session.toolId} size={20} /></span>
-              <span className={styles.copy}>
-                <strong title={title}>{title}</strong>
-                <span className={styles.meta}>
-                  <span>{tool?.name ?? session.toolId}</span>
-                  {time && <time>{time}</time>}
-                  {session.cwd && <span className={styles.path} title={displayPath(session.cwd)}>{shortPath(session.cwd)}</span>}
-                </span>
-              </span>
-            </span>
-            <span className={styles.rowActions}>
-              {onOpenSession && <Button size="sm" variant="ghost" className={styles.viewRecord} icon={<Icon name="records" size={13} />} aria-label={t('home.recent.openAria', { title })} title={t('home.recent.openAria', { title })} onClick={() => onOpenSession(session)}>{t('home.recent.viewRecord')}</Button>}
-              <Button size="sm" variant="secondary" className={styles.resume} icon={<Icon name="play" size={13} />} loading={busy === session.id} disabled={!!busy && busy !== session.id} aria-label={t('home.recent.resumeAria', { title })} title={t('home.recent.resumeAria', { title })} onClick={() => void resume(session)}>{t('home.recent.resume')}</Button>
-            </span>
-          </li>;
+          const tool = managed.get(session.toolId)?.name ?? session.toolId;
+          return <li key={session.id}><ListRow
+            title={title}
+            titleText={`${title}\n${tool}`}
+            leading={<span title={tool}><ToolIcon toolId={session.toolId} size={20} /></span>}
+            meta={<InlineMeta items={[
+              { content: when(session.updatedAt), keep: true },
+              session.cwd && { content: shortPath(session.cwd), title: displayPath(session.cwd), mono: true, shrink: true },
+            ]} />}
+            onOpen={onOpenSession && (() => onOpenSession(session))}
+            openLabel={t('home.recent.openAria', { title })}
+            trailing={<Button size="sm" variant="secondary" icon={<Icon name="play" size={13} />} loading={busy === session.id} disabled={!!busy && busy !== session.id} aria-label={t('home.recent.resumeAria', { title })} title={t('home.recent.resumeAria', { title })} onClick={() => void resume(session)}>{t('home.recent.resume')}</Button>}
+          /></li>;
         })}
       </ul>}
   </section>;

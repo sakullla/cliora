@@ -6,7 +6,7 @@ import { chromium } from '@playwright/test';
 import { installCaptureConfigurationProtocol } from './capture-configuration.mjs';
 import { installPromptFixtureBridge, installRichPromptFixtures } from './capture-prompt-fixtures.mjs';
 import {
-  browserLocale, captureLanguage, captureText, findOverflow, isMainModule, localeSuffix, openCli, openPage, parseCaptureArgs, planTasks,
+  browserLocale, captureLanguage, captureText, captureViewport, findOverflow, isMainModule, localeSuffix, openCli, openPage, parseCaptureArgs, planTasks,
   localeOut, previousCaptureCleanup, resolveCaptureLocales, runPool, settleCapture, startPreview, writeGallery,
 } from './capture-ready.mjs';
 import { mock } from './capture-ui-mock.mjs';
@@ -176,7 +176,7 @@ export const uiAreaDefinitions = {
         },
       },
       {
-        name: 'tools-update-progress', daily: true, title: '工具 · 更新进行中（原位进度）', state: 'running CLI update shown in its own row',
+        name: 'tools-update-progress', daily: true, title: '工具 · 更新进行中（原位进度）', state: 'running CLI update shown in place of the versions',
         setup: async (page) => { await page.addInitScript(holdCliUpdate); },
         run: async (page, { t }) => {
           await openCli(page, 'Codex', t);
@@ -184,7 +184,7 @@ export const uiAreaDefinitions = {
           const row = page.locator('[data-install-row="cli"]');
           await row.getByRole('button', { name: t('更新'), exact: true }).click();
           await page.getByRole('dialog').getByRole('button', { name: t('更新'), exact: true }).click();
-          await row.locator('[data-maintenance-inline]').waitFor();
+          await page.locator('[data-workspace-chrome] [data-maintenance-inline]').waitFor();
         },
       },
       {
@@ -275,7 +275,7 @@ export const uiAreaDefinitions = {
         },
       },
       {
-        name: 'prompts-edit', daily: true, title: '资料库 · 编辑提示词与密钥边界', state: 'prompt editor dialog',
+        name: 'prompts-edit', daily: true, title: '资料库 · 修改提示词与密钥边界', state: 'prompt editor dialog',
         setup: async (page) => { await page.addInitScript(installWorkspaceFixtures); await page.addInitScript(installRichPromptFixtures); },
         run: async (page, { t }) => {
           await openPage(page, t, '资料库');
@@ -284,7 +284,7 @@ export const uiAreaDefinitions = {
           await panel.getByRole('button', { name: t('项目筛选'), exact: true }).click();
           await page.getByRole('option', { name: /^电商平台/ }).click();
           await panel.getByRole('button', { name: t('项目 A 发布'), exact: true }).click();
-          await page.getByRole('dialog', { name: t('编辑提示词') }).getByRole('textbox', { name: t('资料正文'), exact: true }).waitFor();
+          await page.getByRole('dialog', { name: t('修改提示词') }).getByRole('textbox', { name: t('资料正文'), exact: true }).waitFor();
         },
       },
       {
@@ -419,7 +419,9 @@ export const uiAreaDefinitions = {
           const panel = page.getByRole('dialog', { name: t('设置'), exact: true });
           await panel.getByText('OpenCode').first().waitFor();
           // Five CLIs fit a tall dialog; a low window makes the list scroll under its heading.
-          await page.setViewportSize({ width, height: 560 });
+          // In a wide window the hint takes one line and 560px already holds every CLI, so only 480px scrolls.
+          // 480 exists to check the sticky heading; it is not a real window size.
+          await page.setViewportSize({ width, height: width >= 1920 ? 480 : 560 });
           const box = await panel.boundingBox();
           await page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2);
           await page.mouse.wheel(0, 130);
@@ -471,7 +473,7 @@ export async function runUiAreaCapture({ area, browser, url, out, themes = ['lig
     const shot = { name: scene.name, title: scene.title, area, file, theme, width, locale: language, state: scene.state, pageErrors: [], overflow: false, actionError: null };
     let page = null;
     try {
-      page = await browser.newPage({ viewport: { width, height: 1000 }, locale: browserLocale(language), colorScheme: theme, reducedMotion: 'reduce' });
+      page = await browser.newPage({ viewport: captureViewport(width, 1000), locale: browserLocale(language), colorScheme: theme, reducedMotion: 'reduce' });
       page.setDefaultTimeout(30000);
       page.on('pageerror', (error) => shot.pageErrors.push(error.message));
       await page.clock.setFixedTime(FIXED_NOW);

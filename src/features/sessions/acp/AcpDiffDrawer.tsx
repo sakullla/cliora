@@ -6,7 +6,8 @@ import { writeClipboard } from '../../../lib/clipboard';
 import type { AcpDiffChange, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, GitHunkActionResult } from '../../../types/acp';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDiff, type AcpDiffHunkReview } from './AcpDiff';
-import { displayPath, fileChipParts, insideDirectory } from './acpView';
+import { insideDirectory } from './acpView';
+import { AcpRepositoryRootContext, changedFileLabel, changedFilePath } from './repositoryPath';
 import { diffChangeLetter, filterChangedFiles, type AcpFilesScope, type ChangedFileEntry } from './changedFilesModel';
 import type { DiffHunkRange } from './diffHunksModel';
 import { AcpSessionContext } from './acpImageCache';
@@ -186,6 +187,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const { t, i18n } = useTranslation();
   const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
   const sessionId = useContext(AcpSessionContext);
+  const repositoryRoot = useContext(AcpRepositoryRootContext);
   const commentsCtx = useContext(AcpDiffCommentsContext);
   const comments = commentsCtx?.comments ?? [];
   const [commentsListOpen, setCommentsListOpen] = useState(false);
@@ -220,8 +222,10 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   useEffect(() => () => window.clearTimeout(errorCopyTimerRef.current), []);
 
   const filtered = useMemo(
-    () => (files.length > DRAWER_FILTER_THRESHOLD ? filterChangedFiles(files, filter, directory) : [...files]),
-    [files, filter, directory],
+    () => (files.length > DRAWER_FILTER_THRESHOLD ? filterChangedFiles(files, filter, directory, (path) => (
+      changedFileLabel(changedFilePath(directory, repositoryRoot, path, scope === 'worktree'))
+    )) : [...files]),
+    [files, filter, directory, repositoryRoot, scope],
   );
 
   const activeEntry = useMemo(() => {
@@ -567,8 +571,9 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
 
   if (!open || !activeEntry) return null;
 
-  const shownPath = displayPath(directory, activeEntry.path);
-  const { name: activeName, folder: activeFolder } = fileChipParts(directory ?? '', activeEntry.path);
+  const activePathParts = changedFilePath(directory, repositoryRoot, activeEntry.path, scope === 'worktree');
+  const { name: activeName, folder: activeFolder } = activePathParts;
+  const shownPath = changedFileLabel(activePathParts);
   const hasMultiple = files.length > 1;
   const canStepPrev = filtered.length > 1 && activeIndex > 0;
   const canStepNext = filtered.length > 1 && activeIndex >= 0 && activeIndex < filtered.length - 1;
@@ -687,7 +692,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     if (!onOpenPath || opening) return;
     setOpenError('');
     setOpenErrorKind('');
-    const rel = displayPath(directory, entry.path);
+    const rel = changedFileLabel(changedFilePath(directory, repositoryRoot, entry.path, isWorktreeScope));
     if (!directory || !insideDirectory(directory, entry.path)) {
       setOpenErrorKind('external');
       setOpenError(t('sessions.acpDiffDrawerOpenMissing'));
@@ -1262,7 +1267,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         onKeyDown={handlePillKeyDown}
       >
         {filtered.length > 0 ? filtered.map((entry, index) => {
-          const { name } = fileChipParts(directory ?? '', entry.path);
+          const { name } = changedFilePath(directory, repositoryRoot, entry.path, isWorktreeScope);
           const selected = entry.path === activeEntry.path;
           return <button
             key={entry.path}
@@ -1322,7 +1327,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           onKeyDown={handleListKeyDown}
         >
           {filtered.length > 0 ? filtered.map((entry, index) => {
-            const { name, folder } = fileChipParts(directory ?? '', entry.path);
+            const { name, folder } = changedFilePath(directory, repositoryRoot, entry.path, isWorktreeScope);
             const selected = entry.path === activeEntry.path;
             const entryCanLocate = Boolean(onLocateStep && !isWorktreeScope && entry.stepId && entry.stepId !== 'worktree');
             return <div key={entry.path} className={styles.diffDrawerFileItem} data-selected={selected || undefined}>

@@ -300,3 +300,144 @@ test('default names are valid, ascii, and avoid every taken name', () => {
   assert.ok(taken.every(name => mcp.MCP_NAME_PATTERN.test(name)));
   assert.deepEqual(mcp.mcpDraftIssues({ name: mcp.mcpDefaultName([]), transport: 'stdio', command: 'npx', url: '' }), {});
 });
+
+test('text shown for a server masks credentials in arguments and addresses, one argument for one', () => {
+  const mask = mcp.MASKED_VALUE;
+  const cases = [
+    [['--api-key=synthetic-1'], [`--api-key=${mask}`]],
+    [['--api-key', 'synthetic-1', '--verbose'], ['--api-key', mask, '--verbose']],
+    [['--accessToken', '-synthetic-2'], ['--accessToken', mask]],
+    [['-e', 'GITHUB_TOKEN=synthetic-3', 'image'], ['-e', `GITHUB_TOKEN=${mask}`, 'image']],
+    [['--password=two words "quoted"'], [`--password=${mask}`]],
+    [['--header', 'Authorization: Bearer synthetic-4'], ['--header', `Authorization: ${mask}`]],
+    [['--header=X-Api-Key:synthetic-5'], [`--header=X-Api-Key:${mask}`]],
+    [['--url=https://user:synthetic-6@x.test/mcp?token=synthetic-7&team=a'], [`--url=https://${mask}@x.test/mcp?token=${mask}&team=a`]],
+    [['-c', "curl -H 'Authorization: Bearer synthetic-8' --secret synthetic-9 https://x.test/?api_key=synthetic-10"], ['-c', `curl -H 'Authorization: ${mask}' --secret ${mask} https://x.test/?api_key=${mask}`]],
+    [['{"apiKey":"synthetic-11","port":3000}'], [`{"apiKey":"${mask}","port":3000}`]],
+  ];
+  for (const [args, shown] of cases) {
+    const before = [...args];
+    assert.deepEqual(mcp.maskMcpArgs(args), shown);
+    assert.deepEqual(args, before, 'the arguments themselves are never changed');
+    assert.doesNotMatch(mcp.mcpSummary({ transport: 'stdio', command: 'npx', args, url: null }), /synthetic/);
+  }
+  assert.equal(mcp.maskMcpUrl('https://x.test/mcp?api%5Fkey=synthetic#access_token=synthetic'), `https://x.test/mcp?api%5Fkey=${mask}#access_token=${mask}`);
+  assert.equal(mcp.maskMcpUrl('https://x.test/go?next=https%3A%2F%2Fy.test%2F%3Ftoken%3Dsynthetic'), `https://x.test/go?next=${mask}`);
+  assert.equal(mcp.maskMcpUrl('https://synthetic@x.test/mcp'), `https://${mask}@x.test/mcp`);
+  assert.doesNotMatch(mcp.mcpSummary({ transport: 'stdio', command: 'npx -y pkg --token synthetic', args: [], url: null }), /synthetic/);
+});
+
+test('credentials without a plain name beside them are masked as well', () => {
+  const mask = mcp.MASKED_VALUE;
+  const cases = [
+    [['-H', 'Cookie: session=synthetic-1; theme=synthetic-2'], ['-H', `Cookie: ${mask}`]],
+    [['-c', "curl -H 'Cookie: a=synthetic-1; b=synthetic-2' -u demo:synthetic-3 https://x.test"], ['-c', `curl -H 'Cookie: ${mask}' -u demo:${mask} https://x.test`]],
+    [['-u', 'demo:synthetic-1'], ['-u', `demo:${mask}`]],
+    [['--user', 'demo:synthetic-1'], ['--user', `demo:${mask}`]],
+    [['--user=demo:synthetic-1'], [`--user=demo:${mask}`]],
+    [['-udemo:synthetic-1'], [`-udemo:${mask}`]],
+    [['--cookie', 'a=synthetic-1', '--session', 'synthetic-2', '--jwt=synthetic-3'], ['--cookie', mask, '--session', mask, `--jwt=${mask}`]],
+    [['demo:synthetic-1@db.x.test:5432/app'], [`${mask}@db.x.test:5432/app`]],
+    [['--dsn=demo:synthetic-1@db'], [`--dsn=${mask}@db`]],
+    [['${TOKEN:-synthetic-1}', '--key=${KEY:-synthetic-2}', 'run ${OTHER:-synthetic-3} now'], [`\${TOKEN:-${mask}}`, `--key=\${KEY:-${mask}}`, `run \${OTHER:-${mask}} now`]],
+    [['{\\"token\\":\\"synthetic-1\\",\\"port\\":3000}'], [`{\\"token\\":\\"${mask}\\",\\"port\\":3000}`]],
+    [['{"password":"synthetic \\"quoted\\" synthetic","port":3000}'], [`{"password":"${mask}","port":3000}`]],
+    [['sk-synthetic-0001', 'ghp_synthetic0002', 'xoxb-synthetic-0003', 'model=sk-synthetic-0004'], [mask, mask, mask, `model=${mask}`]],
+    [['--token', '--synthetic-1', '--verbose'], ['--token', mask, '--verbose']],
+    [['--token', '--api-key', 'synthetic-1'], ['--token', mask, mask]],
+    [['-c', 'run --token --api-key synthetic-1 --port 3000'], ['-c', `run --token ${mask} ${mask} --port 3000`]],
+  ];
+  for (const [args, shown] of cases) {
+    assert.deepEqual(mcp.maskMcpArgs(args), shown);
+    assert.doesNotMatch(mcp.mcpSummary({ transport: 'stdio', command: 'npx', args, url: null }), /synthetic/);
+    assert.doesNotMatch(mcp.maskMcpCommand(args.join(' ')), /synthetic/, args.join(' '));
+  }
+  assert.equal(mcp.maskMcpUrl('https://x.test/callback?code=synthetic&page=2'), `https://x.test/callback?code=${mask}&page=2`);
+  assert.equal(mcp.maskMcpUrl('https://x.test/sk-synthetic-0001/mcp'), `https://x.test/${mask}/mcp`);
+  for (const [key, value, secret] of [['Cookie', 'a=synthetic', true], ['API_KEY', '${KEY:-synthetic}', true], ['API_KEY', '${KEY}', false], ['Authorization', 'Bearer ${T}', false], ['ROOT', '/tmp', false]]) assert.equal(mcp.isSecretEntry(key, value), secret, `${key}=${value}`);
+});
+
+test('a huge or deeply nested argument is shown by its beginning and costs little', () => {
+  const pieces = ['a'.repeat(64_000), 'a='.repeat(10_000), 'a:'.repeat(10_000), '${a:-'.repeat(10_000), '"'.repeat(64_000), '\\'.repeat(64_000), '-'.repeat(64_000), 'a@'.repeat(30_000), 'a:b=a:b@'.repeat(8_000), ' '.repeat(64_000), '?a='.repeat(20_000), 'eyJ'.repeat(20_000), `--token=${'synthetic'.repeat(8_000)}`, `https://demo:${'synthetic'.repeat(8_000)}@x.test`, `x ${'y '.repeat(20_000)}--token synthetic`];
+  let nested = 'https://x.test/?token=synthetic';
+  for (let depth = 0; depth < 12; depth++) nested = `https://x.test/?next=${encodeURIComponent(nested)}`;
+  const started = performance.now();
+  for (const piece of [...pieces, nested]) for (const shown of [mcp.maskMcpArgs([piece])[0], mcp.maskMcpArgs(['--name', piece])[1], mcp.maskMcpCommand(piece), mcp.maskMcpUrl(piece)]) {
+    if (piece.length > 4_096) assert.ok(shown.length < 200 && shown.endsWith(mcp.MASKED_VALUE), `${piece.slice(0, 20)}: ${shown.length} characters`);
+    assert.doesNotMatch(shown, /synthetic/);
+  }
+  // Without a name nothing of it is shown: it could be the beginning of a key.
+  for (const piece of ['synthetic'.repeat(8_000), `"${'synthetic'.repeat(8_000)}"`, `${'synthetic'.repeat(12)} ${'synthetic'.repeat(8_000)}`, `${'synthetic'.repeat(12)}\n`.repeat(400)]) assert.doesNotMatch(mcp.maskMcpArgs([piece])[0], /synth/);
+  assert.equal(mcp.maskMcpArgs([`--data=${'synthetic'.repeat(8_000)}`])[0], `--data=${mcp.MASKED_VALUE}`);
+  assert.ok(mcp.maskMcpArgs([`run --verbose ${'y '.repeat(20_000)}`])[0].startsWith('run --verbose y'));
+  // About 50 ms in all; the old version needed seconds for the first piece alone and overflowed on the second.
+  assert.ok(performance.now() - started < 3_000);
+});
+
+test('text that holds no credential of its own is shown as it is', () => {
+  for (const args of [
+    ['-y', 'chrome-devtools-mcp@latest', '--port=3000', '--keyboard', 'us', '--max-tokens', '4096'],
+    ['--api-key', '${API_KEY}', '--token=$TOKEN', '--header', 'Authorization: Bearer ${TOKEN}', '--secret={{cliora-secret:0190aaaa-0000-7000-8000-000000000001}}'],
+    ['--verbose', 'C:\\Program Files\\key\\app', '/srv/secret/dir', 'https://x.test:8080/a?team=b&page=2'],
+    ['-e', 'ROOT=/tmp', 'note: plain text', 'redis://localhost:6379/0'],
+    ['--token-limit', '5', '--auth-mode', 'none', '--sort-key=name', '--primary-key', 'id', '--key-file', '/srv/demo.pem'],
+    ['--no-auth', '--verbose', '--password-stdin', 'demo', '-k', '-t', 'demo', '-p', '8080:80'],
+    ['--user', '1000:1000', '-u', 'demo', '-u', 'C:\\demo\\run.py', 'npm:demo-package@1.2.3', 'demo-image:tag@sha256:0123', '@demo/server@latest'],
+    ['${PORT:-3000}', '${ROOT:-/srv/demo}', '${env:API_KEY}', '--api-key', '${input:api-key}', 'git@example.test:demo/repo'],
+    ['localhost:3000/@x', '127.0.0.1:3000/@x', 'watch:dev@x', '--map', '8080:80@tcp', '--map=8080:80@udp'],
+    ['--max-tokens=4096', 'MAX_TOKENS=4096', '--tokens-per-minute', '5', '--pass-through', '--auth0-domain', 'demo.test', '--compass', 'north', '--auth-mode', 'basic', '--verbose'],
+  ]) assert.deepEqual(mcp.maskMcpArgs(args), args);
+});
+
+test('an environment value or a header stays hidden for every name that was hidden before', () => {
+  // The rule before the arguments were read by words, kept here for comparison.
+  const before = (key, value) => ['key', 'token', 'secret', 'authorization', 'password'].some(word => key.toLowerCase().includes(word)) && !!value && !(/\$\{[^}]+\}|^\$[A-Za-z_][A-Za-z0-9_]*$/.test(value.trim()));
+  const words = ['PASSWORD', 'PASSWORDS', 'KEY', 'KEYS', 'TOKEN', 'TOKENS', 'SECRET', 'SECRETS', 'AUTHORIZATION', 'MONKEY', 'PRIMARYKEY'];
+  const names = ['PGPASSWORD', 'DBPASSWORD', 'MYSQLPASSWORD', 'SMTPPASSWORD', 'API_KEYS', 'OPENAI_API_KEYS', 'API_KEY2', 'TOKEN2', 'SECRET1', 'TOKENS', 'PASSWORDS', 'AUTHTOKENS',
+    'TOKEN_LIMIT', 'MAX_TOKENS', 'KEY_FILE', 'NO_TOKEN', 'SORT_KEY', 'PASSWORD_STDIN', 'X-Api-Key', 'Proxy-Authorization', 'apiKeyValue', 'keyboard',
+    ...words.flatMap(word => ['', 'DB', 'DEMO_', 'NO_', 'SORT_', 'x-'].flatMap(head => ['', '1', '_2', 'X', '_FILE', '_LIMIT', '-Mode'].flatMap(tail => [`${head}${word}${tail}`, `${head}${word}${tail}`.toLowerCase()])))];
+  const values = ['synthetic', 'Bearer synthetic', '%SYNTHETIC%', '{{cliora-secret:0190aaaa-0000-7000-8000-000000000001}}', ' ', '', '${VAR}', '$VAR', 'Bearer ${VAR}', '${VAR:-synthetic}'];
+  for (const name of names) {
+    assert.equal(before(name, 'synthetic'), true, `${name} is an example of the old rule`);
+    for (const value of values) if (before(name, value)) assert.equal(mcp.isSecretEntry(name, value), true, `${name}=${value}`);
+  }
+  for (const name of ['Cookie', 'Set-Cookie', 'PWD', 'DB_PWD', 'MYSQL_PWD', 'DB_PASS', 'PASSPHRASE', 'AUTH_MODE', 'JWT', 'SESSION']) assert.equal(mcp.isSecretEntry(name, 'synthetic'), true, name);
+  for (const name of ['ROOT', 'REGION', 'PORT', 'COMPASS', 'AUTHOR']) assert.equal(mcp.isSecretEntry(name, 'synthetic'), false, name);
+  assert.equal(mcp.isSecretEntry('PGPASSWORD', '${PGPASSWORD}'), false);
+});
+
+test('glued, plural and numbered names and a header in pieces are masked in arguments', () => {
+  const mask = mcp.MASKED_VALUE;
+  const names = ['PGPASSWORD', 'DBPASSWORD', 'MYSQLPASSWORD', 'SMTPPASSWORD', 'API_KEYS', 'OPENAI_API_KEYS', 'API_KEY2', 'TOKEN2', 'SECRET1', 'TOKENS', 'PASSWORDS', 'AUTHTOKENS', 'DBPASSWD', 'MYSQL_PWD', 'API_KEY_2'];
+  for (const name of names) {
+    assert.deepEqual(mcp.maskMcpArgs(['-e', `${name}=synthetic`, `--${name.toLowerCase()}`, 'synthetic']), ['-e', `${name}=${mask}`, `--${name.toLowerCase()}`, mask], name);
+    assert.equal(mcp.maskMcpCommand(`${name}=synthetic psql -h localhost`), `${name}=${mask} psql -h localhost`);
+  }
+  for (const [args, shown] of [
+    [['--pass', 'synthetic', '--pw=synthetic', '--otp', 'synthetic', '--pin', 'synthetic', '--db-pass', 'synthetic'], ['--pass', mask, `--pw=${mask}`, '--otp', mask, '--pin', mask, '--db-pass', mask]],
+    [['--authorization', 'Bearer', 'synthetic', '--verbose'], ['--authorization', mask, mask, '--verbose']],
+    [['--authorization', 'Digest', 'synthetic'], ['--authorization', mask, mask]],
+    [['-H', 'Authorization:', 'synthetic', '--verbose'], ['-H', 'Authorization:', mask, '--verbose']],
+    [['-H', 'Authorization:', 'Bearer', 'synthetic', '--verbose'], ['-H', 'Authorization:', mask, mask, '--verbose']],
+    [['-H', 'Authorization: Bearer', 'synthetic', 'run'], ['-H', `Authorization: ${mask}`, mask, 'run']],
+    [['--header=X-Api-Key:', 'synthetic', 'run'], ['--header=X-Api-Key:', mask, 'run']],
+    [['-H', 'Cookie:', 'a=synthetic;', 'b=synthetic', 'run'], ['-H', 'Cookie:', mask, mask, 'run']],
+    // Too close to `user:password@host` to be shown.
+    [['demo:3000@x', 'test:synthetic@x', 'demo.test:3000/@x'], [`${mask}@x`, `${mask}@x`, `${mask}@x`]],
+  ]) assert.deepEqual(mcp.maskMcpArgs(args), shown);
+});
+
+test('a plain word after a scheme or a sentence stays readable, and a value there does not', () => {
+  const mask = mcp.MASKED_VALUE;
+  for (const [args, shown] of [
+    [['server', 'basic', 'run'], ['server', 'basic', 'run']],
+    [['--auth', 'basic', 'run'], ['--auth', mask, 'run']],
+    [['--prompt', 'the token:', 'is'], ['--prompt', 'the token:', 'is']],
+    [['server', 'basic', 'synthetic', 'run'], ['server', 'basic', mask, 'run']],
+    [['--auth', 'basic', 'synthetic'], ['--auth', mask, mask]],
+    [['Enter the password:', 'synthetic'], ['Enter the password:', mask]],
+    // Named by a flag or a header of its own, every word is hidden.
+    [['--token', 'run', '--password', 'is'], ['--token', mask, '--password', mask]],
+    [['-H', 'Authorization:', 'run'], ['-H', 'Authorization:', mask]],
+  ]) assert.deepEqual(mcp.maskMcpArgs(args), shown);
+});

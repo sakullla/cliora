@@ -4,7 +4,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { native, nativeAvailable } from '../../lib/native';
 import { formatFailure } from '../../lib/feedback';
 import { confirmAction } from '../../lib/confirm';
-import { Badge, Button, FilterChip, IconButton, SplitButton, Toolbar } from '../../components/ui';
+import { Badge, Button, FilterChip, IconButton, Segmented, SplitButton, StatePanel } from '../../components/ui';
 import { RowMenu } from '../../components/RowMenu';
 import { ToolIcon } from '../../components/ToolIcon';
 import { displayPath } from '../../lib/paths';
@@ -13,9 +13,13 @@ import { FilterSelect } from '../../components/FilterSelect';
 import { SearchField } from '../../components/SearchField';
 import { GuideDialog } from '../../components/GuideDialog';
 import { preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
-import { preferredLaunchMode, type LaunchSettings } from '../../types/launch';
+import { preferredLaunchMode, type Project } from '../../types/launch';
 import type { BusinessWorkspace, WorkspaceCandidate, WorkspaceManifestPreview, WorkspaceRepository } from '../../types/workspaces';
 import i18n from '../../i18n';
+import { useReveal, type Reveal } from '../home/reveal';
+import type { LaunchSettingsRead } from '../home/useLaunchSettings';
+import { useToastContext } from '../../lib/toast';
+import { lastOpenedMs, relativeTime } from '../home/relativeTime';
 import styles from './WorkspaceBrowser.module.css';
 import { WORKSPACES_CHANGED, notifyWorkspacesChanged, changedWorkspace, FOCUS_REFRESH_INTERVAL } from '../../lib/workspaceEvents';
 
@@ -32,6 +36,17 @@ const viewKey = 'cliora:workspace-view-mode';
 type WorkspaceViewMode = 'grid' | 'list';
 const GRID_AUTO_THRESHOLD = 8;
 const GROUP_BAR_THRESHOLD = 12;
+/** Repositories render in steps as the page scrolls towards the end of the list. */
+const PAGE_STEP = 60;
+
+type RepositoryFilter = 'all' | 'favorites' | 'attention';
+/**
+ * What the list last showed, for as long as the app runs: the home page unmounts when another page
+ * opens, and it returns with the same rows, search and height, so its scroll position still fits.
+ * The projects are read again on every visit, and nothing that happens once (revealing, focusing,
+ * refreshing a linked project) acts on them before that read has ended.
+ */
+const memory: { workspaces: BusinessWorkspace[]; query: string; filter: RepositoryFilter; prefixGroup: string; limits: Record<string, number> } = { workspaces: [], query: '', filter: 'all', prefixGroup: '', limits: {} };
 
 /** Derive smart prefix groups (e.g. `demo-common`, `demo-app`, `jobs`) for large multi-repo projects. */
 function repositoryPrefixGroups(repositories: WorkspaceRepository[]): { key: string; count: number; match: (name: string) => boolean }[] {
@@ -120,17 +135,22 @@ export function commonRoot(paths: string[]): string | null {
   return shared.join(separator);
 }
 
-export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePageSearch = false, spotlightProject = null, onSession, onOpenLauncherPrefill, incomingManifest, onManifestConsumed }: { tools?: AdapterDescriptor[]; launchSettings?: LaunchSettings | null; enablePageSearch?: boolean; spotlightProject?: { id: string; token: number } | null; incomingManifest?: WorkspaceManifestPreview | null; onManifestConsumed?: (preview: WorkspaceManifestPreview) => void; onSession?: (id: string) => void; onOpenLauncherPrefill?: (prefill: { projectId?: string; directory?: string; toolId?: string; place?: 'worktree' }) => void }) {
-  const { t } = useTranslation();
-  const [workspaces, setWorkspaces] = useState<BusinessWorkspace[]>([]);
-  const [selectedId, setSelectedId] = useState(() => stored(selectedKey));
-  const [query, setQuery] = useState('');
+export function WorkspaceBrowser({ tools = [], projects = [], launchSettingsReady, enablePageSearch = false, spotlightProject = null, onSession, onOpenLauncherPrefill, incomingManifest, onManifestConsumed }: { tools?: AdapterDescriptor[]; /** Launch records of the repositories: where a last-used time comes from. */ projects?: Project[]; /** Settles once the launch settings have been read, or could not be. */ launchSettingsReady?: () => Promise<LaunchSettingsRead>; enablePageSearch?: boolean; spotlightProject?: { id: string; reveal: Reveal } | null; incomingManifest?: WorkspaceManifestPreview | null; onManifestConsumed?: (preview: WorkspaceManifestPreview) => void; onSession?: (id: string) => void; onOpenLauncherPrefill?: (prefill: { projectId?: string; directory?: string; toolId?: string; place?: 'worktree' }) => void }) {
+  const { t, i18n: { language } } = useTranslation();
+  const [workspaces, setWorkspaces] = useState<BusinessWorkspace[]>(() => memory.workspaces);
+  const [selectedId, setSelectedId] = useState(() => {
+    const saved = stored(selectedKey);
+    return !workspaces.length || workspaces.some(item => item.id === saved) ? saved : workspaces[0].id;
+  });
+  const [query, setQuery] = useState(() => memory.query);
   // Typing stays responsive while hundreds of rows are filtered behind it.
   const deferredQuery = useDeferredValue(query);
   const instance = useId();
   const loadedAt = useRef(0);
-  const [filter, setFilter] = useState<'all' | 'favorites' | 'attention'>('all');
-  const [prefixGroup, setPrefixGroup] = useState('');
+  const [filter, setFilter] = useState<RepositoryFilter>(() => memory.filter);
+  const [prefixGroup, setPrefixGroup] = useState(() => memory.prefixGroup);
+  const [limits, setLimits] = useState(() => memory.limits);
+  useEffect(() => { Object.assign(memory, { workspaces, query, filter, prefixGroup, limits }); }, [workspaces, query, filter, prefixGroup, limits]);
   const [viewPref, setViewPref] = useState<WorkspaceViewMode | ''>(() => {
     const saved = stored(viewKey);
     return saved === 'grid' || saved === 'list' ? saved : '';
@@ -143,6 +163,8 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
   const [paths, setPaths] = useState<Record<string, string>>(readPaths);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
+  /** The first read of this visit has ended; until then the projects are those of the last one. */
+  const [settled, setSettled] = useState(!nativeAvailable);
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
@@ -154,7 +176,10 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
   const [scanQuery, setScanQuery] = useState('');
   const [preview, setPreview] = useState<WorkspaceManifestPreview | null>(null);
   /** The member a v2 handoff came from; cleared as soon as this page has continued (or dropped) it. */
-  const [sourceIntent, setSourceIntent] = useState<{ workspaceId: string; repositoryId: string } | null>(null);
+  const [sourceIntent, setSourceIntent] = useState<{ workspaceId: string; repositoryId: string; reveal: Reveal } | null>(null);
+  const startReveal = useReveal();
+  const toasts = useToastContext();
+  const clearSearch = () => { setQuery(''); setFilter('all'); setPrefixGroup(''); };
   const [scanBusy, setScanBusy] = useState(false);
   useEffect(() => {
     if (!incomingManifest) return;
@@ -166,8 +191,8 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
       // This project is already linked with exactly this content: continue the source member
       // instead of asking the user to confirm the same file again.
       setSelectedId(incomingManifest.manifest.workspaceId);
-      setQuery(''); setFilter('all'); setPrefixGroup('');
-      setSourceIntent({ workspaceId: incomingManifest.manifest.workspaceId, repositoryId: source });
+      clearSearch();
+      setSourceIntent({ workspaceId: incomingManifest.manifest.workspaceId, repositoryId: source, reveal: startReveal() });
       return;
     }
     setPreview(incomingManifest);
@@ -200,7 +225,7 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
       setLoadError('');
       loadedAt.current = Date.now();
     } catch (value) { if (mounted.current && seq === sequence.current) setLoadError(failure(value)); }
-    finally { if (mounted.current && seq === sequence.current) setLoading(false); }
+    finally { if (mounted.current && seq === sequence.current) { setLoading(false); setSettled(true); } }
   }, []);
   useEffect(() => {
     mounted.current = true;
@@ -223,7 +248,7 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
   useEffect(() => { writePaths(paths); }, [paths]);
   const hasViewedProject = useRef(false);
   useEffect(() => {
-    if (!currentId || !nativeAvailable) return;
+    if (!currentId || !nativeAvailable || !settled) return;
     // The initial listing just probed every checkout. Only a linked project also needs its
     // source file read. Later project switches still recheck directories that may have moved.
     const initialLocal = !hasViewedProject.current && !manifestPath;
@@ -234,7 +259,7 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
       if (live && value) setWorkspaces(previous => previous.map(item => item.id === value.id ? value : item));
     }).catch(() => undefined);
     return () => { live = false; };
-  }, [currentId, manifestPath]);
+  }, [currentId, manifestPath, settled]);
   useEffect(() => {
     const receive = (event: Event) => {
       const path = (event as CustomEvent<string>).detail;
@@ -318,8 +343,9 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
     try {
       const path = await open({ directory: true, multiple: false, title: t('workspaces.relink') });
       if (typeof path === 'string') {
+        const reveal = startReveal();
         await operate(() => native.relinkWorkspaceRepository(current.id, repository.id, path, current.revision));
-        if (mounted.current) returnFocus(repository.id);
+        if (mounted.current) returnFocus(reveal, repository.id);
       }
     } catch (value) { setError(failure(value)); }
   }
@@ -330,6 +356,7 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
     if (!name) return;
     const target = renaming ? current : null;
     let saved = false;
+    const reveal = startReveal();
     await operate(async () => {
       const value = target ? await native.renameBusinessWorkspace(target.id, name, target.revision) : await native.createBusinessWorkspace(name);
       setWorkspaces(previous => previous.some(item => item.id === value.id) ? previous.map(item => item.id === value.id ? value : item) : [...previous, value]);
@@ -340,24 +367,27 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
     });
     // A first project replaces the intro that held the dialog's trigger: the dialog has nothing to
     // return focus to. Only a focus really left on the page moves on, so the usual return stays.
-    if (saved && mounted.current) requestAnimationFrame(() => { if (document.activeElement === document.body) returnFocus(''); });
+    if (saved && mounted.current) requestAnimationFrame(() => { if (document.activeElement === document.body) returnFocus(reveal, ''); else reveal.end(); });
+    else reveal.end();
   }
   async function deleteProject() {
     if (!current || !await confirmAction(t('workspaces.deleteConfirm', { name: current.name }), () => mounted.current, { title: t('workspaces.deleteProject'), confirmLabel: t('workspaces.deleteProject') })) return;
     const id = current.id;
     let deleted = false;
-    await operate(async () => { await native.deleteBusinessWorkspace(id); setSelectedId(previous => previous === id ? '' : previous); setQuery(''); setFilter('all'); deleted = true; });
+    const reveal = startReveal();
+    await operate(async () => { await native.deleteBusinessWorkspace(id); setSelectedId(previous => previous === id ? '' : previous); if (reveal.live()) clearSearch(); deleted = true; });
     // A failed deletion leaves the project, and the choices its members still resolve, in place.
-    if (!deleted || !mounted.current) return;
+    if (!deleted || !mounted.current) { reveal.end(); return; }
     // The project's own choices leave with it; other projects keep theirs.
     setPaths(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => !key.startsWith(`${id}\u0000`))));
-    returnFocus('');
+    returnFocus(reveal, '');
   }
   async function remove(repository: WorkspaceRepository) {
     if (!current || !await confirmAction(t('workspaces.removeConfirm', { name: repository.name }), () => mounted.current, { title: t('workspaces.remove'), confirmLabel: t('workspaces.remove') })) return;
     const neighbour = Math.max(0, shown.findIndex(repo => repo.id === repository.id));
+    const reveal = startReveal();
     await operate(() => native.removeWorkspaceRepository(current.id, repository.id, current.revision));
-    if (mounted.current) returnFocus(repository.id, neighbour);
+    if (mounted.current) returnFocus(reveal, repository.id, neighbour);
   }
   /** A star flips at once; the whole list never waits on (or is disabled by) a favorite. */
   async function toggleFavorite(repository: WorkspaceRepository) {
@@ -389,12 +419,15 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
     const selection = { workspaceId: current.id, repositoryId: repository.id, directory: path, projectId: available.projectId, label: `${current.name} / ${repository.name}` };
     setLaunching(repository.id);
     await operate(async () => {
+      // Mode follows the user's settings, so a click before they are read waits; unreadable means no YOLO.
+      const { settings, unread } = await launchSettingsReady?.() ?? { settings: null, unread: false };
+      if (unread) toasts?.showWarning(t('home.launcher.settingsUnreadMode'));
       const result = await native.launchCli({
         ...selection,
         toolId: chosenTool,
         projectId: available.projectId,
         sessionId: null,
-        mode: preferredLaunchMode(launchSettings, 'project', preferredYoloAvailable(chosenDescriptor, launchSettings)),
+        mode: preferredLaunchMode(settings, 'project', preferredYoloAvailable(chosenDescriptor, settings)),
         ...(options?.resumeLatest ? { resumeLatest: true } : {}),
         worktreeIntent: 'given',
       });
@@ -414,20 +447,35 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
     const chosen = remembered && places.has(remembered) ? remembered : '';
     return { places, available, remembered, chosen, path: chosen || available?.path || '', fallback: !!remembered && !chosen };
   }
-  /** A removed or repaired row must not drop the keyboard onto the page: keep it in the project. */
-  function returnFocus(repositoryId: string, neighbour = 0) {
-    requestAnimationFrame(() => {
+  /**
+   * Ends a request on a repository's action. A removed or repaired row must not drop the keyboard onto
+   * the page, so without the row its neighbour or the project's own action takes the focus.
+   */
+  function returnFocus(reveal: Reveal, repositoryId: string, neighbour = 0, block: ScrollLogicalPosition = 'nearest') {
+    const attempt = (frames: number) => requestAnimationFrame(() => {
+      if (!reveal.live()) return;
+      // The row may only now be part of the list, or lie beyond the rows rendered so far.
+      const position = latest.current.shown.findIndex(repo => repo.id === repositoryId);
+      if (frames && position >= latest.current.limit) { showUpTo(position); attempt(frames - 1); return; }
+      reveal.end();
       // Removing a project never pulls focus away from what the project still shows.
       if (!repositoryId && blockRef.current?.contains(document.activeElement) && document.activeElement !== document.body) return;
       const rows = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-repository-id]') ?? []);
       const at = rows.findIndex(row => row.dataset.repositoryId === repositoryId);
       const row = at >= 0 ? rows[at] : rows[Math.min(neighbour, rows.length - 1)];
       const target = row?.querySelector<HTMLElement>('[data-row-primary]:not(:disabled)') ?? blockRef.current?.querySelector<HTMLElement>('[data-project-add]:not(:disabled)') ?? null;
-      row?.scrollIntoView({ block: 'nearest' });
+      row?.scrollIntoView({ block, behavior: 'auto' });
       target?.focus({ preventScroll: true });
     });
+    attempt(10);
   }
   const allRepositories = current?.repositories ?? [];
+  const limit = limits[selectedId] ?? PAGE_STEP;
+  /** Renders the list at least up to this row. */
+  const showUpTo = (index: number) => setLimits(previous => ({ ...previous, [selectedId]: Math.max(previous[selectedId] ?? PAGE_STEP, Math.ceil((index + 1) / PAGE_STEP) * PAGE_STEP) }));
+  const lastUsed = useMemo(() => new Map(projects.flatMap(project => { const stamp = lastOpenedMs(project.lastOpened); return stamp ? [[project.id, stamp] as const] : []; })), [projects]);
+  /** The latest launch in any checkout of the repository, or nothing when there is no record. */
+  const usedAt = (repo: WorkspaceRepository) => Math.max(0, ...repo.locations.map(location => (location.projectId && lastUsed.get(location.projectId)) || 0));
   const root = useMemo(() => commonRoot(allRepositories.flatMap(repo => repo.locations.filter(location => location.path && !location.targetId).map(location => location.path!))), [allRepositories]);
   const duplicateNames = useMemo(() => {
     const counts = new Map<string, number>();
@@ -465,6 +513,18 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
     return matching.sort((a, b) => Number(b.favorite) - Number(a.favorite));
   }, [allRepositories, activeFilter, activePrefixGroup, needle]);
   const filtered = shown.length !== allRepositories.length;
+  const hiddenCount = Math.max(0, shown.length - limit);
+  const latest = useRef({ shown, limit });
+  latest.current = { shown, limit };
+  const moreRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const more = moreRef.current;
+    if (!more || !hiddenCount) return;
+    // The page scrolls, not the list, so its scroller is what the end of the list comes close to.
+    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) showUpTo(limit); }, { root: more.closest('main'), rootMargin: '0px 0px 600px' });
+    observer.observe(more);
+    return () => observer.disconnect();
+  }, [selectedId, limit, hiddenCount, viewMode]);
   const visibleCandidates = (candidates ?? []).filter(item => `${item.name} ${item.path}`.toLowerCase().includes(scanQuery.trim().toLowerCase()));
   const addable = (candidates ?? []).filter(item => item.kind === 'repository');
   const kindTone = { repository: 'success', directory: 'neutral', duplicate: 'neutral', unavailable: 'danger' } as const;
@@ -486,65 +546,43 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
     event.preventDefault();
     buttons[Math.max(0, Math.min(buttons.length - 1, at + (event.key === 'ArrowDown' ? 1 : -1)))].focus();
   }
-  const revealedSpotlight = useRef<number | null>(null);
   const blockRef = useRef<HTMLElement>(null);
+  /** The search is empty and the rows answer to that, not to one that was just cleared. */
+  const unfiltered = !query && !deferredQuery && filter === 'all' && !prefixGroup;
+  // Requests follow the rule in ../home/reveal.ts: the search left behind goes on arrival, the rest
+  // waits for the read of this visit and for a running write, which disables the row's action.
+  useLayoutEffect(() => { if (spotlightProject?.reveal.live()) clearSearch(); }, [spotlightProject]);
   useLayoutEffect(() => {
-    if (!spotlightProject || revealedSpotlight.current === spotlightProject.token || loading) return;
-    const matchedWorkspace = workspaces.find(ws => ws.repositories.some(repo => repo.locations.some(loc => loc.projectId === spotlightProject.id)));
-    if (matchedWorkspace) {
-      if (selectedId !== matchedWorkspace.id || query || filter !== 'all' || prefixGroup) {
-        setSelectedId(matchedWorkspace.id);
-        setQuery('');
-        setFilter('all');
-        setPrefixGroup('');
-        return;
-      }
-      const matchedRepo = matchedWorkspace.repositories.find(repo => repo.locations.some(loc => loc.projectId === spotlightProject.id));
-      const row = matchedRepo ? blockRef.current?.querySelector<HTMLElement>(`[data-repository-id="${CSS.escape(matchedRepo.id)}"]`) : null;
-      if (row) {
-        revealedSpotlight.current = spotlightProject.token;
-        row.scrollIntoView({ block: 'center', behavior: 'auto' });
-        const frame = requestAnimationFrame(() => {
-          row.scrollIntoView({ block: 'center', behavior: 'auto' });
-          (row.querySelector<HTMLElement>('[data-row-primary]:not(:disabled)') ?? row).focus({ preventScroll: true });
-        });
-        return () => cancelAnimationFrame(frame);
-      }
-    }
-    if (workspaces.length > 0 || !nativeAvailable) {
-      revealedSpotlight.current = spotlightProject.token;
-      blockRef.current?.scrollIntoView({ block: 'start', behavior: 'auto' });
-    }
-  }, [spotlightProject?.id, spotlightProject?.token, workspaces, selectedId, query, filter, prefixGroup, loading]);
+    if (!spotlightProject?.reveal.live() || busy || loading || !settled || !unfiltered) return;
+    const { id, reveal } = spotlightProject;
+    const launchedHere = (repo: WorkspaceRepository) => repo.locations.some(location => location.projectId === id);
+    const workspace = workspaces.find(item => item.repositories.some(launchedHere));
+    if (workspace && selectedId !== workspace.id) { setSelectedId(workspace.id); return; }
+    const repository = workspace?.repositories.find(launchedHere);
+    if (repository) returnFocus(reveal, repository.id, 0, 'center');
+    // No project lists it any more: the projects are as close as it gets.
+    else reveal.complete(() => blockRef.current?.scrollIntoView({ block: 'start', behavior: 'auto' }));
+  }, [spotlightProject, workspaces, selectedId, unfiltered, busy, loading, settled]);
 
-  // A v2 handoff continues the sender's own member: this page selects that project, clears any
-  // narrowing the viewer left behind and lands on the member row. It never picks another
-  // repository and never launches or writes anything on its own.
+  // A v2 handoff continues the sender's own member: this page selects that project and lands on the
+  // member row. It never picks another repository and never launches or writes anything on its own.
   useEffect(() => {
-    // Wait for the list, its selection, and the end of any in-flight write: the row's primary
-    // action is disabled while an operation runs, so focusing earlier would land nowhere.
-    if (!sourceIntent || busy || loading || workspaces.length === 0) return;
-    setQuery(''); setFilter('all'); setPrefixGroup('');
-    const workspace = workspaces.find(item => item.id === sourceIntent.workspaceId) ?? null;
-    // A first-time acceptance reaches this effect before the refreshed list carries the project;
-    // the intent waits for that read instead of being dropped.
-    if (!workspace) return;
-    if (selectedId !== sourceIntent.workspaceId) {
-      setSelectedId(sourceIntent.workspaceId);
-      return;
-    }
-    const repository = workspace.repositories.find(item => item.id === sourceIntent.repositoryId) ?? null;
+    if (!sourceIntent?.reveal.live() || busy || loading || !settled || !unfiltered) return;
+    const { workspaceId, repositoryId, reveal } = sourceIntent;
+    if (selectedId !== workspaceId && workspaces.some(item => item.id === workspaceId)) { setSelectedId(workspaceId); return; }
+    const repository = workspaces.find(item => item.id === workspaceId)?.repositories.find(item => item.id === repositoryId);
     setSourceIntent(null);
     if (!repository) {
       // The local copy no longer carries that member; nothing else is opened in its place.
-      setError(t('workspaces.sourceStale'));
+      reveal.end();
+      if (!loadError) setError(t('workspaces.sourceStale'));
       return;
     }
     // A member without a usable directory stays here as the repair context: its row explains why
     // and its primary action is the relink entry the user needs.
     if (!repository.locations.some(location => location.available)) setNotice(`${repository.name} · ${t('workspaces.unavailable')} · ${t('workspaces.relink')}`);
-    returnFocus(repository.id);
-  }, [sourceIntent, workspaces, selectedId, loading, busy, t]);
+    returnFocus(reveal, repository.id);
+  }, [sourceIntent, workspaces, selectedId, unfiltered, busy, loading, settled, loadError, t]);
 
   const launchLabel = t('workspaces.launch');
   const launchShort = t('workspaces.launchShort');
@@ -562,21 +600,18 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
   </RowMenu>;
   return <section ref={blockRef} className={styles.block} aria-label={t('workspaces.title')} data-business-workspaces>
     {workspaces.length > 0 && current ? <>
-      <Toolbar className={styles.heading} title={t('workspaces.title')} count={<Badge>{workspaces.length}</Badge>} />
-      <div className={styles.browser}>
       <div className={styles.header}>
-        <div className={styles.titleBlock}>
-          <FilterSelect variant="title" className={styles.select} disabled={busy || scanBusy || candidates !== null} label={t('workspaces.select')} triggerDetail={false} value={selectedId} options={workspaces.map(item => ({ value: item.id, label: item.name, detail: t('workspaces.repositories', { count: item.repositories.length }) }))} onChange={id => { setSelectedId(id); setQuery(''); setFilter('all'); setPrefixGroup(''); }} />
-          <span className={styles.meta}>
+        <h2 className={styles.title}>{t('workspaces.title')}</h2>
+        <FilterSelect variant="title" className={styles.select} disabled={busy || scanBusy || candidates !== null} label={t('workspaces.select')} triggerDetail={false} value={selectedId} options={workspaces.map(item => ({ value: item.id, label: item.name, detail: t('workspaces.repositories', { count: item.repositories.length }) }))} onChange={id => { setSelectedId(id); setQuery(''); setFilter('all'); setPrefixGroup(''); }} />
+        <span className={styles.meta}>
             <span>{t('workspaces.repositories', { count: allRepositories.length })}</span>
             {root && <span className={styles.root} title={t('workspaces.rootHint', { path: displayPath(root) })}><Icon name="folder" size={12} /><span>{displayPath(root)}</span></span>}
             {current.manifestPath
               ? <span className={styles.linked} title={`${current.manifestPath} · ${t('workspaces.version', { revision: current.manifestRevision })}`}><Icon name="link" size={12} />{t('workspaces.linked')}</span>
               : <span>{t('workspaces.local')}</span>}
-          </span>
-        </div>
+        </span>
         <div className={styles.headerActions}>
-          <Button size="sm" variant="primary" data-project-add disabled={busy || scanBusy} icon={<Icon name="plus" size={14} />} onClick={() => void discover(false)}>{t('workspaces.add')}</Button>
+          <Button size="sm" data-project-add disabled={busy || scanBusy} icon={<Icon name="plus" size={14} />} onClick={() => void discover(false)}>{t('workspaces.add')}</Button>
           {projectMenu}
         </div>
       </div>
@@ -589,37 +624,41 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
           {favoriteCount > 0 && <FilterChip className={styles.favoriteChip} active={activeFilter === 'favorites'} icon={<Icon name="star" size={12} />} onClick={() => setFilter(activeFilter === 'favorites' ? 'all' : 'favorites')}>{t('workspaces.filterFavorites', { count: favoriteCount })}</FilterChip>}
           {brokenCount > 0 && <FilterChip className={styles.dangerChip} data-tone="danger" active={activeFilter === 'attention'} title={t('workspaces.attentionHint', { count: brokenCount })} icon={<span className={styles.dot} aria-hidden="true" />} onClick={() => setFilter(activeFilter === 'attention' ? 'all' : 'attention')}>{t('workspaces.filterAttention', { count: brokenCount })}</FilterChip>}
           {filtered && <span className={styles.matchCount} role="status">{t('workspaces.matchCount', { shown: shown.length, total: allRepositories.length })}</span>}
-          {allRepositories.length >= 4 && <div className={styles.viewSwitch} role="group" aria-label={t('workspaces.viewMode')}>
-            <button type="button" aria-pressed={viewMode === 'grid'} aria-label={t('workspaces.viewGrid')} title={t('workspaces.viewGrid')} onClick={() => { setViewPref('grid'); remember(viewKey, 'grid'); }}><Icon name="grid" size={14} /></button>
-            <button type="button" aria-pressed={viewMode === 'list'} aria-label={t('workspaces.viewList')} title={t('workspaces.viewList')} onClick={() => { setViewPref('list'); remember(viewKey, 'list'); }}><Icon name="list" size={14} /></button>
-          </div>}
+          {allRepositories.length >= 4 && <Segmented label={t('workspaces.viewMode')} value={viewMode} onChange={mode => { setViewPref(mode); remember(viewKey, mode); }} options={[
+            { value: 'grid', label: <Icon name="grid" size={14} />, ariaLabel: t('workspaces.viewGrid'), title: t('workspaces.viewGrid') },
+            { value: 'list', label: <Icon name="list" size={14} />, ariaLabel: t('workspaces.viewList'), title: t('workspaces.viewList') },
+          ]} />}
           {enabledTools.length > 0 && <FilterSelect className={styles.toolPick} label={t('workspaces.tool')} title={t('workspaces.tool')} value={launchTool} options={enabledTools.map(tool => ({ value: tool.id, label: tool.name, icon: <ToolIcon toolId={tool.id} size={14} /> }))} onChange={id => { setToolId(id); remember(toolKey, id); }} />}
         </div>
         {prefixGroups.length > 0 && <div className={styles.groupBar} role="group" aria-label={t('workspaces.groupFilter')}>
           <FilterChip size="sm" className={styles.groupChip} active={!activePrefixGroup} count={allRepositories.length} onClick={() => setPrefixGroup('')}>{t('workspaces.groupAll')}</FilterChip>
           {prefixGroups.map(group => <FilterChip size="sm" key={group.key} className={styles.groupChip} active={activePrefixGroup?.key === group.key} count={group.count} onClick={() => setPrefixGroup(activePrefixGroup?.key === group.key ? '' : group.key)}>{group.key}</FilterChip>)}
         </div>}
-        {shown.length > 0 ? <div className={styles.list} data-view={viewMode} ref={listRef} aria-label={t('workspaces.previewRepositories')} onKeyDown={event => moveFocus(event)}>
-          {shown.map(repo => {
+        {shown.length > 0 ? <><div className={styles.list} data-view={viewMode} ref={listRef} aria-label={t('workspaces.previewRepositories')} onKeyDown={event => moveFocus(event)}>
+          {shown.slice(0, limit).map(repo => {
             const { places, available, remembered, path: selectedPath, fallback } = placeOf(current.id, repo);
             const broken = !available;
             const missing = repo.locations[0];
             const shownPath = broken ? (missing?.path ? relativePath(missing.path, repo.name) : '') : relativePath(selectedPath, repo.name);
             const currentBranch = !broken ? available?.worktrees.find(tree => tree.path === selectedPath)?.branch : null;
-            // Identity reads as one block: the name, and below it only what tells this row apart
-            // (a distinguishing path, a missing directory or a fallback). Unique rows stay one line.
-            const hasDetail = broken || fallback || !!shownPath;
-            return <article key={repo.id} className={styles.row} data-repository-id={repo.id} data-state={broken ? 'unavailable' : undefined} data-detail={hasDetail || undefined} data-favorite={repo.favorite || undefined}>
-              <span className={styles.name}>{broken && <span className={styles.dot} aria-hidden="true" />}<strong title={repo.name}>{repo.name}</strong>{available?.kind === 'legacy' && <Badge>{t('workspaces.legacy')}</Badge>}</span>
-              {hasDetail && <span className={styles.path} title={broken ? [missing?.path && displayPath(missing.path), t('workspaces.unavailable'), missing?.reason].filter(Boolean).join(' · ') : displayPath(selectedPath)}>{broken ? <>{missing?.path ? shownPath && <span>{shownPath}</span> : <span>{t('workspaces.invalid')}</span>}<em>{t('workspaces.unavailable')}{missing?.reason ? ` · ${missing.reason}` : ''}</em></> : <>{shownPath && <span>{shownPath}</span>}{fallback && (places.size > 1
+            // The path tells same-named repositories apart and explains a missing or replaced checkout.
+            // For any other row it is a detail: the list shows it when there is room, the card in its tooltip.
+            const notice = broken || fallback;
+            const essential = notice || duplicateNames.has(repo.name);
+            const used = usedAt(repo);
+            const fullPath = broken ? missing?.path : selectedPath;
+            return <article key={repo.id} className={styles.row} data-repository-id={repo.id} data-state={broken ? 'unavailable' : undefined} data-notice={notice || undefined} data-favorite={repo.favorite || undefined}>
+              <span className={styles.name}>{broken && <span className={styles.dot} aria-hidden="true" />}<strong title={fullPath ? `${repo.name}\n${displayPath(fullPath)}` : repo.name}>{repo.name}</strong>{available?.kind === 'legacy' && <Badge>{t('workspaces.legacy')}</Badge>}</span>
+              <span className={styles.details}>
+                {(notice || shownPath) && <span className={styles.path} data-essential={essential || undefined} title={broken ? [missing?.path && displayPath(missing.path), t('workspaces.unavailable'), missing?.reason].filter(Boolean).join(' · ') : displayPath(selectedPath)}>{broken ? <>{missing?.path ? shownPath && <span>{shownPath}</span> : <span>{t('workspaces.invalid')}</span>}<em>{t('workspaces.unavailable')}{missing?.reason ? ` · ${missing.reason}` : ''}</em></> : <>{shownPath && <span>{shownPath}</span>}{fallback && (places.size > 1
                 // Only a row that shows the picker may promise that choosing replaces the fallback.
                 ? <em className={styles.fallback} title={t('workspaces.worktreeFallbackHint', { path: displayPath(remembered ?? '') })}>{t('workspaces.worktreeFallback')}</em>
                 : <em className={styles.fallback} title={t('workspaces.worktreeFallbackHintSingle', { path: displayPath(remembered ?? '') })}>{t('workspaces.worktreeFallbackSingle', { path: displayPath(selectedPath) })}</em>)}</>}</span>}
-              {places.size > 1
-                ? <select className={styles.place} aria-label={`${repo.name} ${worktreeLabel}`} title={selectedPath} value={selectedPath} onChange={event => setPaths(previous => ({ ...previous, [placeKey(current.id, repo.id)]: event.target.value }))}>{[...places].map(([path, place]) => <option key={path} value={path}>{place.label}</option>)}</select>
-                : currentBranch
-                  ? <span className={styles.branchTag} title={currentBranch}><Icon name="branch" size={11} /><span>{currentBranch}</span></span>
-                  : <span className={styles.placeholder} />}
+                {places.size > 1
+                  ? <select className={styles.place} aria-label={`${repo.name} ${worktreeLabel}`} title={selectedPath} value={selectedPath} onChange={event => setPaths(previous => ({ ...previous, [placeKey(current.id, repo.id)]: event.target.value }))}>{[...places].map(([path, place]) => <option key={path} value={path}>{place.label}</option>)}</select>
+                  : currentBranch && <span className={styles.branch} title={currentBranch}><Icon name="branch" size={12} /><span>{currentBranch}</span></span>}
+                {used > 0 && <time className={styles.used} dateTime={new Date(used).toISOString()} title={t('workspaces.lastUsed', { when: new Date(used).toLocaleString(language) })}>{relativeTime(used, language)}</time>}
+              </span>
               <span className={styles.rowActions}>
                 <IconButton size="sm" className={styles.favorite} aria-label={repo.favorite ? unfavoriteLabel : favoriteLabel} title={repo.favorite ? unfavoriteLabel : favoriteLabel} aria-pressed={repo.favorite} icon={<Icon name="star" size={14} />} onClick={() => void toggleFavorite(repo)} />
                 {!broken && onOpenLauncherPrefill && selectedPath && (
@@ -645,13 +684,22 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
                     onClick={() => void pick(repo, { resumeLatest: true })}
                   />
                 )}
+                <RowMenu className={styles.rowMenu} label={t('workspaces.repoActions', { name: repo.name })}>{() => <>
+                  {!broken && onOpenLauncherPrefill && selectedPath && <button type="button" role="menuitem" disabled={busy} onClick={() => onOpenLauncherPrefill({ projectId: available?.projectId ?? undefined, directory: selectedPath, toolId: launchTool || undefined, place: 'worktree' })}>{t('workspaces.newWorktreeThread')}</button>}
+                  {!broken && launchDescriptor?.resumeLatestAvailable && <button type="button" role="menuitem" disabled={busy || !launchTool} onClick={() => void pick(repo, { resumeLatest: true })}>{t('workspaces.resumeLatest')}</button>}
+                  {!broken && <button type="button" role="menuitem" disabled={busy} onClick={() => void relink(repo)}>{t('workspaces.relink')}</button>}
+                  {current.manifestPath && !broken && <button type="button" role="menuitem" disabled={busy} onClick={() => void openInTwiglane(repo)}>{t('workspaces.openInTwiglane')}</button>}
+                  <button type="button" role="menuitem" data-danger="true" disabled={busy} onClick={() => void remove(repo)}>{t('workspaces.remove')}</button>
+                </>}</RowMenu>
+              </span>
+              <span className={styles.primary}>
                 {broken
                   ? <Button size="sm" data-row-primary disabled={busy} icon={<Icon name="link" size={13} />} onClick={() => void relink(repo)}>{t('workspaces.relink')}</Button>
                   : enabledTools.length > 1
                     ? <SplitButton
                         size="sm"
                         variant="secondary"
-                        className={styles.launchSplit}
+                        className={styles.launch}
                         data-row-primary
                         loading={launching === repo.id}
                         disabled={busy || !launchTool}
@@ -664,27 +712,23 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
                         onClick={() => void pick(repo)}
                       >{launchShort}</SplitButton>
                     : <Button size="sm" className={styles.launch} data-row-primary loading={launching === repo.id} disabled={busy || !launchTool} aria-label={launchLabel} title={launchTool ? undefined : t('workspaces.chooseTool')} icon={<Icon name="play" size={12} />} onClick={() => void pick(repo)}>{launchShort}</Button>}
-                <RowMenu className={styles.rowMenu} label={t('workspaces.repoActions', { name: repo.name })}>{() => <>
-                  {!broken && onOpenLauncherPrefill && selectedPath && <button type="button" role="menuitem" disabled={busy} onClick={() => onOpenLauncherPrefill({ projectId: available?.projectId ?? undefined, directory: selectedPath, toolId: launchTool || undefined, place: 'worktree' })}>{t('workspaces.newWorktreeThread')}</button>}
-                  {!broken && launchDescriptor?.resumeLatestAvailable && <button type="button" role="menuitem" disabled={busy || !launchTool} onClick={() => void pick(repo, { resumeLatest: true })}>{t('workspaces.resumeLatest')}</button>}
-                  {!broken && <button type="button" role="menuitem" disabled={busy} onClick={() => void relink(repo)}>{t('workspaces.relink')}</button>}
-                  {current.manifestPath && !broken && <button type="button" role="menuitem" disabled={busy} onClick={() => void openInTwiglane(repo)}>{t('workspaces.openInTwiglane')}</button>}
-                  <button type="button" role="menuitem" data-danger="true" disabled={busy} onClick={() => void remove(repo)}>{t('workspaces.remove')}</button>
-                </>}</RowMenu>
               </span>
             </article>;
           })}
-        </div> : <div className={styles.empty} role="status"><span>{t('workspaces.noMatches')}</span><Button size="sm" variant="ghost" onClick={() => { setQuery(''); setFilter('all'); setPrefixGroup(''); }}>{t('workspaces.clearFilters')}</Button></div>}
-      </> : <div className={styles.emptyState}><p>{t('workspaces.emptyReposAction')}</p><Button size="sm" variant="ghost" icon={<Icon name="search" size={13} />} disabled={busy || scanBusy} onClick={() => void discover(true)}>{t('workspaces.discover')}</Button></div>}
-      </div>
-    </> : <div className={styles.introBar} data-empty-workspace>
+        </div>
+        {hiddenCount > 0 && <div ref={moreRef} className={styles.more}><Button size="sm" variant="ghost" icon={<Icon name="chevronDown" size={14} />} onClick={() => showUpTo(limit)}>{t('home.launcher.showMore', { count: hiddenCount })}</Button></div>}
+        </> : <StatePanel state="no-results" layout="inline" title={t('workspaces.noMatches')} action={<Button size="sm" variant="ghost" onClick={() => { setQuery(''); setFilter('all'); setPrefixGroup(''); }}>{t('workspaces.clearFilters')}</Button>} />}
+      </> : <StatePanel state="empty" layout="inline" icon="folder" title={t('workspaces.emptyRepos')} detail={t('workspaces.emptyReposAction')} action={<Button size="sm" variant="ghost" icon={<Icon name="search" size={13} />} disabled={busy || scanBusy} onClick={() => void discover(true)}>{t('workspaces.discover')}</Button>} />}
+    </> : loadError
+      ? <StatePanel state="error" layout="inline" title={t('workspaces.loadFailed')} detail={loadError} action={<Button size="sm" loading={loading} onClick={() => void reload(true)}>{t('workspaces.retry')}</Button>} />
+      : <div className={styles.introBar} data-empty-workspace>
       <span className={styles.introIcon} aria-hidden="true"><Icon name="folder" size={16} /></span>
       <div className={styles.introCopy}>
         <strong>{loading ? t('workspaces.loading') : t('workspaces.title')}</strong>
-        <span>{loadError || t('workspaces.empty')}</span>
+        <span>{t('workspaces.empty')}</span>
       </div>
       {!loading && <div className={styles.headerActions}>
-        {loadError ? <Button size="sm" onClick={() => void reload(true)}>{t('workspaces.retry')}</Button> : <Button size="sm" data-project-add disabled={busy} icon={<Icon name="plus" size={14} />} onClick={startCreate}>{t('workspaces.create')}</Button>}
+        <Button size="sm" data-project-add disabled={busy} icon={<Icon name="plus" size={14} />} onClick={startCreate}>{t('workspaces.create')}</Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => void chooseManifest()}>{t('workspaces.openManifest')}</Button>
       </div>}
     </div>}
@@ -732,7 +776,7 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
           const result = await native.attachWorkspaceManifest(preview.path, preview.digest, preview.conflict);
           setSelectedId(result.id);
           setPreview(null);
-          if (source) { setQuery(''); setFilter('all'); setSourceIntent({ workspaceId: result.id, repositoryId: source }); }
+          if (source) { clearSearch(); setSourceIntent({ workspaceId: result.id, repositoryId: source, reveal: startReveal() }); }
         })}>{t(preview.conflict ? 'workspaces.adopt' : 'workspaces.attach')}</Button></div>
       </div>}
     </GuideDialog>

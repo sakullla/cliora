@@ -125,6 +125,8 @@ test('install panel updates the active source and can switch to the native CLI',
   await page.getByRole('button', { name: '更新 npm', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '更新', exact: true }).click();
   await page.locator('[data-maintenance-inline]').getByRole('button', { name: /^(完成|关闭)$/ }).click();
+  // Starting the update closed the rows; the other installation is still one click away.
+  await page.getByText('安装与更新').click();
   await page.getByRole('button', { name: '使用', exact: true }).click();
   const maintain = await page.evaluate(() => (window as unknown as { __maintainCalls: Array<{ action: string; source: string | null }> }).__maintainCalls);
   const paths = await page.evaluate(() => (window as unknown as { __pathCalls: Array<{ path: string }> }).__pathCalls);
@@ -239,12 +241,12 @@ test('subscription profiles are grouped apart and quota is added from the row me
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
   const subscription = page.locator('[data-group="subscription"]');
-  const other = page.locator('[data-group="other"]');
   await expect(subscription.getByText('订阅套餐', { exact: true })).toBeVisible();
   await expect(subscription.locator('[data-profile-id="plan"]')).toBeVisible();
-  await expect(other.getByText('其他配置', { exact: true })).toBeVisible();
-  await expect(other.locator('[data-profile-id="plain"]')).toBeVisible();
-  const plain = other.locator('[data-profile-id="plain"]');
+  // The applied one stands alone at the top, before the groups.
+  await expect(page.locator('[data-profile-id]').first()).toHaveAttribute('data-profile-id', 'plain');
+  await expect(page.locator('[data-group="other"]')).toHaveCount(0);
+  const plain = page.locator('[data-group="current"] [data-profile-id="plain"]');
   await expect(plain.getByRole('button', { name: '添加额度查询' })).toHaveCount(0);
   await plain.getByRole('button', { name: '普通配置 更多操作' }).click();
   await page.getByRole('menuitem', { name: '添加额度查询' }).click();
@@ -454,7 +456,7 @@ test('a remote read in progress shows a wait state instead of another context', 
   await expect(page.locator('.sidebar-host').getByRole('button', { name: '运行位置：远程主机' })).toBeVisible();
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具', exact: true }).click();
   // While the host answers, the page states what it is waiting for and never reuses local content.
-  const waiting = page.getByRole('status', { name: '正在从远程主机读取配置' });
+  const waiting = page.getByRole('status').filter({ hasText: '正在从远程主机读取配置' });
   await expect(waiting).toBeVisible();
   await expect(page.getByText('配置读取失败', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '重试读取配置', exact: true })).toHaveCount(0);
@@ -530,7 +532,7 @@ for (const theme of ['light'] as const) {
     await expect(search).toHaveValue('');
 
     await page.getByRole('button', { name: '配置范围', exact: true }).click();
-    await page.getByRole('option', { name: '全局配置', exact: true }).click();
+    await page.getByRole('option', { name: /^全局配置/ }).click();
     await expect(group.getByRole('listitem')).toHaveCount(6);
     await expect(search).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
@@ -1406,4 +1408,20 @@ test('deleting an active profile when sibling profiles exist keeps siblings read
   await expect(backup).toBeVisible();
   await expect(backup).toHaveAttribute('data-profile-state', 'saved');
   await expect(backup.getByRole('button', { name: '使用', exact: true })).toBeEnabled();
+});
+
+test('sign-in choices grow with wrapped text instead of touching their border', async ({ page }) => {
+  await setupConfigurationWorkspace(page, 'codex');
+  await page.setViewportSize({ width: 1360, height: 1000 });
+  await page.getByRole('button', { name: '新建配置', exact: true }).first().click();
+  const cards = page.locator('[class*="sourceChoices"] [role="radio"]');
+  await expect(cards.first()).toBeVisible();
+  const gaps = await cards.evaluateAll((nodes) => {
+    for (const node of nodes) node.querySelector('small')!.textContent = 'Use the account already signed in here, with the settings it has';
+    return nodes.map((node) => {
+      const card = node.getBoundingClientRect(), copy = node.querySelector('[class*="sourceCopy"]')!.getBoundingClientRect();
+      return Math.min(copy.top - card.top, card.bottom - copy.bottom);
+    });
+  });
+  expect(Math.min(...gaps)).toBeGreaterThanOrEqual(5);
 });

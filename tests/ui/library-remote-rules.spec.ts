@@ -491,7 +491,7 @@ test('remote rules SWR shows cached rules after TTL expiry while revalidating an
   await recovery.getByRole('button', { name: '手动导入本地 Agent', exact: true }).click();
   await expect(recovery).toHaveCount(0);
   await page.getByRole('tab', { name: /提示词/ }).click();
-  await expect(page.locator('#library-prompt-panel').getByRole('button', { name: '远端提示词', exact: true })).toBeVisible();
+  await expect(page.getByRole('tabpanel', { name: '提示词' }).getByRole('button', { name: '远端提示词', exact: true })).toBeVisible();
 });
 
 test('default Library Prompts tab surfaces agent_download_failed recovery, recovers after local import, and revalidates via SWR', async ({ page }) => {
@@ -499,7 +499,7 @@ test('default Library Prompts tab surfaces agent_download_failed recovery, recov
   await page.addInitScript(() => { (window as any).__ruleState.agentFail = true; });
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
-  const promptPanel = page.locator('#library-prompt-panel');
+  const promptPanel = page.getByRole('tabpanel', { name: '提示词' });
   const recoveries = page.locator('[data-agent-recovery="agent_download_failed"]');
   await expect(recoveries).toHaveCount(1);
   await expect(promptPanel.locator('[data-agent-recovery="agent_download_failed"]')).toBeVisible();

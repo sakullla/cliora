@@ -1,8 +1,11 @@
 import type { ReactNode } from 'react';
-import { Icon } from './Icon';
 import type { IconName } from './Icon';
+import { StatePanel } from './ui/StatePanel';
 
-/** `icon={null}` gives a plain empty state: the title and detail carry the message on their own. */
-export function EmptyState({ title, detail, action, icon = 'leaf' }: { title: string; detail?: string; action?: ReactNode; icon?: IconName | null }) {
-  return <div className="empty-state">{icon && <div className="empty-symbol" aria-hidden="true"><Icon name={icon} size={24} /></div>}<h2>{title}</h2>{detail && <p>{detail}</p>}{action}</div>;
+/**
+ * A page-sized state with a title of its own. `state="error"` is for content that failed to load: it
+ * takes the danger colors, the alert icon and `role="alert"`. `icon={null}` leaves the icon out.
+ */
+export function EmptyState({ title, detail, action, icon, state = 'empty' }: { title: string; detail?: ReactNode; action?: ReactNode; icon?: IconName | null; state?: 'empty' | 'error' }) {
+  return <StatePanel state={state} title={title} detail={detail} action={action} icon={icon} />;
 }

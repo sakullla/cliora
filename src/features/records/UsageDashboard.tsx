@@ -12,7 +12,7 @@ import { ToolIcon, toolOptions } from '../../components/ToolIcon';
 import { Icon } from '../../components/Icon';
 import { formatNativeValue, nativeUnitLabel, nativeValue, knownTokens, formatTotalTokens, usageSummary, usageDetail, DAY_MS, bucketLabel, cacheHitRate, clockTime, exactMoney, formatMoney, formatPercent, formatTokens, niceScale, ratio, shortDate, tokenParts } from './usageFormat';
 import { saveShortcutHint, searchShortcutHint } from '../../lib/shortcut';
-import { Button, FilterChip, Segmented } from '../../components/ui';
+import { Button, FilterChip, Segmented, StatePanel } from '../../components/ui';
 import { DateRangeFilter, type RangeKey } from './DateRangeFilter';
 import i18n from '../../i18n';
 import styles from './UsageDashboard.module.css';
@@ -127,7 +127,7 @@ function TrendChart({ report, metric, now, average }: { report: UsageReport; met
   const align = active === null ? 'center' : active < buckets.length * 0.2 ? 'start' : active > buckets.length * 0.8 ? 'end' : 'center';
   return <div className={styles.chart} tabIndex={0} role="group" onKeyDown={onKey} onBlur={() => setActive(null)} onMouseLeave={() => setActive(null)}
     aria-label={i18n.t('records.usage.chartAria', { count: buckets.length, peak: peak !== null ? i18n.t('records.usage.chartPeak', { label: bucketLabel(buckets[peak], report.bucket, true, multiYear), value: format(value(buckets[peak].totals)) }) : '' })}>
-    <div className={styles.yAxis} aria-hidden="true">{ticks.map((tick) => <span key={tick} style={{ bottom: `${(tick / top) * 100}%` }}>{format(tick)}</span>)}</div>
+    <div className={styles.yAxis} style={{ minWidth: `max(34px, ${Math.max(...ticks.map((tick) => format(tick).length))}ch)` }} aria-hidden="true">{ticks.map((tick) => <span key={tick} style={{ bottom: `${(tick / top) * 100}%` }}>{format(tick)}</span>)}</div>
     <div className={styles.plot}>
       {average > 0 && <div className={styles.averageLine} aria-hidden="true" style={{ bottom: `${Math.min(100, Math.max(0, (average / top) * 100))}%` }} />}
       <div className={styles.grid} aria-hidden="true">{ticks.map((tick) => <i key={tick} style={{ bottom: `${(tick / top) * 100}%` }} />)}</div>
@@ -401,7 +401,7 @@ export function UsageDashboard({ search, onSearchChange, favoriteOnly, onClearSe
       <span className={styles.staleReadHint}>{t('records.usage.staleReadHint')}</span>
       <Button size="sm" onClick={() => setRetry((value) => value + 1)}>{t('records.usage.retry')}</Button>
     </div>}
-    {readError && !report ? <div className={styles.empty} role="alert"><span className="empty-symbol"><Icon name="alert" size={20} /></span><h3>{t('records.usage.readFailed')}</h3><p>{t('records.usage.readFailedHint')}</p><Button size="sm" onClick={() => setRetry((value) => value + 1)}>{t('records.usage.retry')}</Button></div>
+    {readError && !report ? <StatePanel state="error" title={t('records.usage.readFailed')} detail={t('records.usage.readFailedHint')} action={<Button size="sm" onClick={() => setRetry((value) => value + 1)}>{t('records.usage.retry')}</Button>} />
     : !report ? <div className={styles.skeleton} role="status" aria-label={t('records.usage.loading')}><span /><span /><span /></div> : empty ? <div className={styles.empty}>
       <span className="empty-symbol"><Icon name="clock" size={20} /></span>
       <h3>{range === 'all' ? t('records.usage.emptyAll') : t('records.usage.emptyRange')}</h3>

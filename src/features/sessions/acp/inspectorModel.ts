@@ -58,7 +58,12 @@ export type InspectorChangedFilesSection = {
 
 export const INSPECTOR_OVERVIEW_DEFAULT_WIDTH = 340;
 export const INSPECTOR_OVERVIEW_MIN_WIDTH = 280;
-export const INSPECTOR_OVERVIEW_MAX_WIDTH = 440;
+export const INSPECTOR_OVERVIEW_MAX_WIDTH = 560;
+/** A roomy conversation area gives the drawer more by default, up to this width. */
+export const INSPECTOR_OVERVIEW_DEFAULT_MAX_WIDTH = 480;
+export const INSPECTOR_OVERVIEW_TARGET_RATIO = 0.28;
+/** Below this the drawer uses short tab and scope labels. */
+export const INSPECTOR_COMPACT_LABELS_WIDTH = 420;
 export const INSPECTOR_DIFF_DEFAULT_WIDTH = 560;
 export const INSPECTOR_DIFF_MIN_WIDTH = 420;
 export const INSPECTOR_DIFF_MAX_RATIO = 0.68;
@@ -187,7 +192,10 @@ export function resolveInspectorDiffFiles(
 export function defaultInspectorWidth(mode: 'overview' | 'diff', containerWidth: number): number {
   if (mode === 'overview') {
     if (containerWidth > 0 && containerWidth < 960) return INSPECTOR_OVERVIEW_MIN_WIDTH;
-    return INSPECTOR_OVERVIEW_DEFAULT_WIDTH;
+    return Math.max(
+      INSPECTOR_OVERVIEW_DEFAULT_WIDTH,
+      Math.min(INSPECTOR_OVERVIEW_DEFAULT_MAX_WIDTH, Math.round(containerWidth * INSPECTOR_OVERVIEW_TARGET_RATIO)),
+    );
   }
   if (containerWidth <= 0) return INSPECTOR_DIFF_DEFAULT_WIDTH;
   const target = Math.round(containerWidth * INSPECTOR_DIFF_TARGET_RATIO);

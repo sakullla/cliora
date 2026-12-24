@@ -1,6 +1,7 @@
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -18,7 +19,6 @@ import { SearchField } from '../../../components/SearchField';
 import { Segmented } from '../../../components/ui';
 import type {
   AcpCheckpointList,
-  AcpDiffChange,
   AcpHunkRange,
   AcpHunkRevertResult,
   AcpReviewFileDiff,
@@ -34,6 +34,7 @@ import type {
 import type { AccessAnswer } from './AcpAccessCard';
 import { AcpDiffDrawer, type AcpDiffDrawerReview } from './AcpDiffDrawer';
 import type { ElicitationAction } from './AcpElicitationForm';
+import { AcpFileRow } from './AcpFileRow';
 import { AcpStepsInspector } from './AcpStepsInspector';
 import {
   extractLatestAgentEditedPath,
@@ -45,10 +46,9 @@ import {
   writeSessionFollowPref,
   type FollowModeState,
 } from './followModeModel';
-import { displayPath, fileChipParts } from './acpView';
+import { displayPath } from './acpView';
 import {
   createChangedFilesExtractor,
-  diffChangeLetter,
   extractChangedFiles,
   filterChangedFiles,
   summarizeChangedFiles,
@@ -59,12 +59,15 @@ import {
 } from './changedFilesModel';
 import {
   buildInspectorChangedFiles,
+  INSPECTOR_COMPACT_LABELS_WIDTH,
   clampInspectorWidth,
   defaultInspectorWidth,
   latestTurnTimelineSlice,
   resolveInspectorDiffFiles,
   shouldClearStaleDiff,
 } from './inspectorModel';
+import { setInspectorWidth, useInspectorWidth } from './inspectorWidthPreference';
+import { AcpRepositoryRootContext, changedFileLabel, changedFilePath } from './repositoryPath';
 import acpStyles from './acp.module.css';
 import styles from './AcpInspector.module.css';
 
@@ -83,18 +86,6 @@ export type AcpInspectorDiffState = {
   activePath: string | null;
 };
 
-function changeBadgeKey(change: AcpDiffChange): string {
-  switch (change) {
-    case 'add': return 'sessions.acpDiffChangeAdd';
-    case 'delete': return 'sessions.acpDiffChangeDelete';
-    case 'rename': return 'sessions.acpDiffChangeRename';
-    case 'copy': return 'sessions.acpDiffChangeCopy';
-    case 'binary': return 'sessions.acpDiffChangeBinary';
-    case 'patch': return 'sessions.acpDiffChangePatch';
-    default: return 'sessions.acpDiffChangeModify';
-  }
-}
-
 function worktreeUnavailableMessage(reason: AcpWorktreeChanges['reason'], isZh: boolean): string {
   switch (reason) {
     case 'not_git_repo':
@@ -109,73 +100,6 @@ function worktreeUnavailableMessage(reason: AcpWorktreeChanges['reason'], isZh: 
       return isZh ? '读取 Git 工作树变更失败，请稍后重试。' : 'Failed to read Git worktree changes. Try refreshing.';
   }
 }
-
-const InspectorFileRow = memo(function InspectorFileRow({
-  entry,
-  directory,
-  isZh,
-  untracked = false,
-  canRevert = false,
-  revertBusy = false,
-  onOpenDiff,
-  onRevertFile,
-}: {
-  entry: ChangedFileEntry;
-  directory?: string;
-  isZh: boolean;
-  untracked?: boolean;
-  canRevert?: boolean;
-  revertBusy?: boolean;
-  onOpenDiff: (path: string) => void;
-  onRevertFile?: (path: string) => void;
-}) {
-  const { t } = useTranslation();
-  const { name, folder } = fileChipParts(directory ?? '', entry.path);
-  const full = displayPath(directory ?? '', entry.path);
-  const letter = untracked ? '?' : diffChangeLetter(entry.change);
-  return (
-    <div className={styles.fileRow} data-acp-inspector-file-row={entry.path}>
-      <button
-        type="button"
-        className={styles.fileRowMain}
-        data-acp-inspector-file={entry.path}
-        title={full}
-        onClick={() => onOpenDiff(entry.path)}
-      >
-        <span
-          className={styles.fileBadge}
-          data-change={untracked ? 'untracked' : entry.change}
-          aria-label={t(changeBadgeKey(entry.change))}
-        >
-          {letter}
-        </span>
-        <span className={styles.filePath}>
-          <span className={styles.fileName}>{name}</span>
-          {folder && <span className={styles.fileDir}>{folder}</span>}
-        </span>
-        {(entry.added > 0 || entry.removed > 0) && (
-          <span className={styles.fileDelta}>
-            {entry.added > 0 && <span className={acpStyles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: entry.added })}</span>}
-            {entry.removed > 0 && <span className={acpStyles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: entry.removed })}</span>}
-          </span>
-        )}
-      </button>
-      {canRevert && onRevertFile && (
-        <button
-          type="button"
-          className={styles.fileRevertBtn}
-          data-acp-checkpoint-revert-file={entry.path}
-          disabled={revertBusy}
-          title={isZh ? '回退该文件至快照' : 'Revert file to checkpoint'}
-          aria-label={isZh ? '回退该文件至快照' : 'Revert file to checkpoint'}
-          onClick={() => onRevertFile(entry.path)}
-        >
-          <Icon name="records" size={11} />
-        </button>
-      )}
-    </div>
-  );
-});
 
 export type AcpInspectorProps = {
   snapshot: AcpSessionSnapshot;
@@ -292,8 +216,8 @@ export const AcpInspector = memo(function AcpInspector({
 
   const asideRef = useRef<HTMLElement | null>(null);
   const [parentWidth, setParentWidth] = useState(0);
-  const [overviewWidth, setOverviewWidth] = useState<number | null>(null);
-  const [diffWidth, setDiffWidth] = useState<number | null>(null);
+  const chosenWidth = useInspectorWidth();
+  const repositoryRoot = useContext(AcpRepositoryRootContext);
   const [resizing, setResizing] = useState(false);
 
   const [filesScope, setFilesScope] = useState<AcpFilesScope | null>(null);
@@ -393,9 +317,11 @@ export const AcpInspector = memo(function AcpInspector({
   const scopedSummary = useMemo(() => summarizeChangedFiles(scopedFiles), [scopedFiles]);
   const filteredFiles = useMemo(
     () => (scopedFiles.length > INSPECTOR_FILES_FILTER_THRESHOLD
-      ? filterChangedFiles(scopedFiles, filesFilter, snapshot.directory)
+      ? filterChangedFiles(scopedFiles, filesFilter, snapshot.directory, (path) => (
+        changedFileLabel(changedFilePath(snapshot.directory, repositoryRoot, path, effectiveFilesScope === 'worktree'))
+      ))
       : scopedFiles),
-    [scopedFiles, filesFilter, snapshot.directory],
+    [scopedFiles, filesFilter, snapshot.directory, repositoryRoot, effectiveFilesScope],
   );
 
   // Follow Mode auto-tracking when agent edits files while drawer is open on changes view.
@@ -495,12 +421,13 @@ export const AcpInspector = memo(function AcpInspector({
 
   const diffActive = Boolean(open && diffState && view === 'changes');
   const drawerMode: 'overview' | 'diff' = diffActive ? 'diff' : 'overview';
-  const storedWidth = drawerMode === 'diff' ? diffWidth : overviewWidth;
+  // Only the overview is resizable: a diff covers the whole conversation pane.
   const resolvedWidth = clampInspectorWidth(
-    storedWidth ?? defaultInspectorWidth(drawerMode, parentWidth),
-    drawerMode,
+    chosenWidth ?? defaultInspectorWidth('overview', parentWidth),
+    'overview',
     parentWidth,
   );
+  const compactLabels = layout === 'overlay' || resolvedWidth < INSPECTOR_COMPACT_LABELS_WIDTH;
 
   useEffect(() => {
     onDockedWidthChange?.(open && layout === 'docked' && !diffActive ? resolvedWidth : 0);
@@ -511,14 +438,15 @@ export const AcpInspector = memo(function AcpInspector({
     event.preventDefault();
     const startX = event.clientX;
     const startW = resolvedWidth;
+    let dragged: number | null = null;
     setResizing(true);
     const onMove = (e: PointerEvent) => {
-      const next = clampInspectorWidth(startW + (startX - e.clientX), drawerMode, parentWidth);
-      if (drawerMode === 'diff') setDiffWidth(next);
-      else setOverviewWidth(next);
+      dragged = clampInspectorWidth(startW + (startX - e.clientX), 'overview', parentWidth);
+      setInspectorWidth(dragged, false);
     };
     const onUp = () => {
       setResizing(false);
+      if (dragged !== null) setInspectorWidth(dragged);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -526,16 +454,18 @@ export const AcpInspector = memo(function AcpInspector({
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
-  }, [layout, diffActive, resolvedWidth, drawerMode, parentWidth]);
+  }, [layout, diffActive, resolvedWidth, parentWidth]);
 
   const resizeWithKeyboard = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    const next = event.key === 'ArrowLeft' ? resolvedWidth + 24
+      : event.key === 'ArrowRight' ? resolvedWidth - 24
+        : event.key === 'Home' ? 0
+          : event.key === 'End' ? Number.MAX_SAFE_INTEGER
+            : null;
+    if (next === null) return;
     event.preventDefault();
-    const delta = event.key === 'ArrowLeft' ? 24 : -24;
-    const next = clampInspectorWidth(resolvedWidth + delta, drawerMode, parentWidth);
-    if (drawerMode === 'diff') setDiffWidth(next);
-    else setOverviewWidth(next);
-  }, [resolvedWidth, drawerMode, parentWidth]);
+    setInspectorWidth(clampInspectorWidth(next, 'overview', parentWidth));
+  }, [resolvedWidth, parentWidth]);
 
   const turnBusy = live && (snapshot.state === 'running' || snapshot.state === 'stopping');
   const checkpointItems = checkpoints?.available ? checkpoints.items : [];
@@ -620,24 +550,33 @@ export const AcpInspector = memo(function AcpInspector({
 
   if (!open) return null;
 
-  const inspectorViewOptions: { value: AcpInspectorView; label: string }[] = [
-    { value: 'changes', label: t('sessions.acpChangesTab') },
-    { value: 'steps', label: t('sessions.acpInspectorStepsTab') },
+  // Narrow drawers show short labels whole; the full wording stays as the accessible name.
+  const labelled = <V extends string>(value: V, full: string, short: string) => (
+    compactLabels && short !== full
+      ? { value, label: short, ariaLabel: full, title: full }
+      : { value, label: full }
+  );
+  const inspectorViewOptions = [
+    labelled<AcpInspectorView>('changes', t('sessions.acpChangesTab'), t('sessions.acpChangesTabShort')),
+    labelled<AcpInspectorView>('steps', t('sessions.acpInspectorStepsTab'), t('sessions.acpInspectorStepsTabShort')),
   ];
 
-  const scopeOptions: { value: AcpFilesScope; label: string }[] = availableScopes.map((s) => ({
-    value: s,
-    label: s === 'turn'
-      ? (isZh ? `本轮 (${filesSection.currentTurn.length})` : `Turn (${filesSection.currentTurn.length})`)
-      : s === 'worktree'
-        ? (isZh ? `Git 工作树 (${worktreeEntries.length})` : `Git Worktree (${worktreeEntries.length})`)
-        : (isZh ? `全部 (${filesSection.all.length})` : `All (${filesSection.all.length})`),
-  }));
+  const scopeOptions = availableScopes.map((s) => {
+    if (s === 'worktree') {
+      const count = worktreeEntries.length;
+      return labelled<AcpFilesScope>(s, isZh ? `Git 工作树 (${count})` : `Git Worktree (${count})`, `Git (${count})`);
+    }
+    const count = s === 'turn' ? filesSection.currentTurn.length : filesSection.all.length;
+    const label = s === 'turn' ? (isZh ? '本轮' : 'Turn') : (isZh ? '全部' : 'All');
+    return { value: s, label: `${label} (${count})` };
+  });
 
   const followPausedBanner = followState.enabled && followState.paused && followState.pendingLatestPath ? (
     <div className={styles.followBanner} data-acp-follow-paused="">
       <Icon name="eye" size={12} />
-      <span>{displayPath(snapshot.directory, followState.pendingLatestPath)}</span>
+      <span className={styles.followBannerCopy} title={followState.pendingLatestPath}>
+        {changedFileLabel(changedFilePath(snapshot.directory, repositoryRoot, followState.pendingLatestPath))}
+      </span>
       <button
         type="button"
         className={styles.followResumeBtn}
@@ -689,17 +628,14 @@ export const AcpInspector = memo(function AcpInspector({
             data-acp-inspector-resizer=""
             role="separator"
             aria-orientation="vertical"
-            aria-label={t('sessions.acpDiffDrawerResize')}
-            aria-valuemin={clampInspectorWidth(0, drawerMode, parentWidth)}
-            aria-valuemax={clampInspectorWidth(1e6, drawerMode, parentWidth)}
+            aria-label={t('sessions.acpInspectorResize')}
+            aria-valuemin={clampInspectorWidth(0, 'overview', parentWidth)}
+            aria-valuemax={clampInspectorWidth(Number.MAX_SAFE_INTEGER, 'overview', parentWidth)}
             aria-valuenow={Math.round(resolvedWidth)}
             tabIndex={0}
             onPointerDown={startResize}
             onKeyDown={resizeWithKeyboard}
-            onDoubleClick={() => {
-              if (drawerMode === 'diff') setDiffWidth(null);
-              else setOverviewWidth(null);
-            }}
+            onDoubleClick={() => setInspectorWidth(null)}
           />
         )}
 
@@ -975,23 +911,31 @@ export const AcpInspector = memo(function AcpInspector({
                   ) : filteredFiles.length > 0 ? (
                     <div className={styles.fileList} data-acp-inspector-file-list="">
                       {filteredFiles.map((entry) => (
-                        <InspectorFileRow
+                        <AcpFileRow
                           key={entry.path}
                           entry={entry}
                           directory={snapshot.directory}
-                          isZh={isZh}
+                          owner="inspector"
+                          fromRoot={effectiveFilesScope === 'worktree'}
                           untracked={effectiveFilesScope === 'worktree' && untrackedPaths.has(entry.path)}
-                          canRevert={canRevert && effectiveFilesScope !== 'worktree'}
-                          revertBusy={Boolean(revertDialog?.reverting) || turnBusy}
-                          onOpenDiff={openFileDiff}
-                          onRevertFile={
-                            canRevert && effectiveFilesScope !== 'worktree'
-                              ? (path) => {
+                          onOpen={openFileDiff}
+                          action={canRevert && effectiveFilesScope !== 'worktree' ? (
+                            <button
+                              type="button"
+                              className={styles.fileRevertBtn}
+                              data-acp-checkpoint-revert-file={entry.path}
+                              data-file-part="action"
+                              disabled={Boolean(revertDialog?.reverting) || turnBusy}
+                              title={isZh ? '回退该文件至快照' : 'Revert file to checkpoint'}
+                              aria-label={isZh ? '回退该文件至快照' : 'Revert file to checkpoint'}
+                              onClick={() => {
                                 const turnId = effectiveFilesScope === 'turn' ? latestCheckpointTurnId : earliestCheckpointTurnId;
-                                if (turnId) openRevertPreview(turnId, path);
-                              }
-                              : undefined
-                          }
+                                if (turnId) openRevertPreview(turnId, entry.path);
+                              }}
+                            >
+                              <Icon name="records" size={12} />
+                            </button>
+                          ) : undefined}
                         />
                       ))}
                     </div>

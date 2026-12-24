@@ -39,7 +39,8 @@ time, [data-tabular] { font-variant-numeric: tabular-nums; }
 a { color: var(--accent); text-decoration: none; text-underline-offset: 2px; }
 a:hover { text-decoration: underline; }
 code, pre, kbd { font-family: var(--font-mono); }
-code { font-size: .92em; padding: 1px var(--space-1); border-radius: var(--radius-xs); background: color-mix(in srgb, var(--text) 6%, transparent); overflow-wrap: anywhere; }
+/* Inline code never drops below the smallest text token of the current density. */
+code { font-size: max(.92em, var(--fs-micro)); padding: 1px var(--space-1); border-radius: var(--radius-xs); background: color-mix(in srgb, var(--text) 6%, transparent); overflow-wrap: anywhere; }
 pre code { padding: 0; background: none; }
 kbd { display: inline-block; min-width: 19px; padding: 0 var(--space-1); border: 1px solid var(--line-strong); border-radius: var(--radius-xs); font-size: var(--fs-micro); line-height: 16px; text-align: center; color: var(--text-2); background: var(--surface-2); }
 
@@ -105,14 +106,14 @@ kbd { display: inline-block; min-width: 19px; padding: 0 var(--space-1); border:
 }
 :where(select) option { background: var(--surface); color: var(--text); }
 
-input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; flex: none; cursor: pointer; }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width: var(--check-size); height: var(--check-size); margin: 0; flex: none; cursor: pointer; }
 /* On/off preferences render as a switch; the native checkbox keeps its semantics and keyboard. */
 input[type="checkbox"][role="switch"] {
   appearance: none;
   -webkit-appearance: none;
   position: relative;
-  width: 36px;
-  height: 20px;
+  width: 32px;
+  height: 18px;
   border-radius: var(--radius-pill);
   background: var(--control-line-hover);
   box-shadow: var(--shadow-well-soft);
@@ -123,15 +124,15 @@ input[type="checkbox"][role="switch"]::after {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   background: var(--switch-thumb);
   box-shadow: var(--shadow-thumb);
   transition: transform var(--medium) var(--spring);
 }
 input[type="checkbox"][role="switch"]:checked { background-color: var(--accent); box-shadow: none; }
-input[type="checkbox"][role="switch"]:checked::after { transform: translateX(16px); }
+input[type="checkbox"][role="switch"]:checked::after { transform: translateX(14px); }
 :root[data-theme="dark"] input[type="checkbox"][role="switch"]:checked::after { background: var(--on-accent); }
 input[type="checkbox"][role="switch"]:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 input[type="date"]::-webkit-calendar-picker-indicator { opacity: .6; cursor: pointer; }

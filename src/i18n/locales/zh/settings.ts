@@ -677,7 +677,7 @@ export default {
   },
   interface: {
     title: '界面',
-    description: '主题和语言会立即生效。',
+    description: '主题、密度和语言会立即生效。',
   },
   appearance: {
     title: '外观',
@@ -692,6 +692,15 @@ export default {
     lightHint: '清爽中性的浅色界面',
     dark: '深色',
     darkHint: '柔和石墨，夜间低眩光',
+  },
+  density: {
+    label: '界面密度',
+    hint: '控件、行距和文字的大小。自动会按显示器的像素密度选择，终端字号和行距不受影响。',
+    autoNow: '当前为{{density}}。',
+    auto: '自动',
+    compact: '紧凑',
+    standard: '标准',
+    relaxed: '宽松',
   },
   language: {
     title: '语言',

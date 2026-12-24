@@ -189,7 +189,7 @@ export function GlobalInboxPanel({
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
       if (!target) return;
-      if (panelRef.current?.contains(target) || target.closest('[data-inbox-trigger]')) return;
+      if (panelRef.current?.contains(target) || target.closest('[data-inbox-trigger], [data-inbox-opener]')) return;
       onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {

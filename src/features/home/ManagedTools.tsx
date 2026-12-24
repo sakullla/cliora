@@ -4,12 +4,15 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
-import { nativeAvailable, onLaunchSettingsChange } from '../../lib/native';
-import type { LaunchSettings } from '../../types/launch';
-import { preferredLaunchMode, worktreeIntentForNewWorkbench } from '../../types/launch';
+import { nativeAvailable } from '../../lib/native';
+import { useToastContext } from '../../lib/toast';
+import type { LaunchRequest } from '../../types/launch';
+import { useLaunchSettings } from './useLaunchSettings';
+import { cappedLaunchMode, preferredLaunchMode, worktreeIntentForNewWorkbench } from '../../types/launch';
 import { preferredYoloAvailable, type AdapterDescriptor, type ApplyComparison, type RegisteredToolWorkspace, type ToolProbe } from '../../types/native';
 import type { RemoteCliProbe } from '../../types/remote';
 import type { WorkspaceOpenIntent } from '../tools/ToolWorkspace';
+import { useCliUpdate } from '../tools/cliUpdate';
 import { RowMenu } from '../../components/RowMenu';
 import { ConflictCompare } from '../../components/configuration/ConflictCompare';
 import { FilterSelect } from '../../components/FilterSelect';
@@ -142,7 +145,8 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
     const workspace = cached ?? null;
     return workspace ? [[tool.id, { workspace, error: null, busy: false, activity: null, notice: null }]] : [];
   })));
-  const [launchSettings, setLaunchSettings] = useState<LaunchSettings | null>(null);
+  const { settings: launchSettings, ready: launchSettingsReady } = useLaunchSettings();
+  const toasts = useToastContext();
   const [conflict, setConflict] = useState<{ toolId: string; toolName: string; profileName: string; comparison: ApplyComparison } | null>(null);
   const [conflictError, setConflictError] = useState('');
   const [conflictBusy, setConflictBusy] = useState(false);
@@ -226,15 +230,6 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
       });
     }, 5000));
   }
-
-  useEffect(() => {
-    if (!nativeAvailable) return;
-    let active = true;
-    const reload = () => void native.getLaunchSettings().then((value) => { if (active) setLaunchSettings(value); }).catch(() => {});
-    reload();
-    const off = onLaunchSettingsChange(reload);
-    return () => { active = false; off(); };
-  }, [native]);
 
   useEffect(() => {
     if (!nativeAvailable || remoteTargetId !== 'local') return;
@@ -355,6 +350,7 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
     const desktop = tool?.launchForm === 'desktop';
     let directory: string | null = null;
     let remoteProjectId: string | null = null;
+    let request: LaunchRequest | null = null;
     setStates((old) => ({ ...old, [toolId]: { ...previous, busy: true, activity: 'launch', error: null, notice: null } }));
     try {
       if (!desktop && isRemoteTarget) {
@@ -385,7 +381,13 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
           lastLaunchDirectory = picked;
         }
       }
-      const request = { toolId, projectId: remoteProjectId, sessionId: null, ...(remoteProjectId ? { remoteIntent: { kind: 'new' as const } } : {}), mode: preferredLaunchMode(launchSettings, 'cli', preferredYoloAvailable(tool, launchSettings, { remote: !!remoteProjectId })), directory, worktreeIntent: worktreeIntentForNewWorkbench(launchSettings, { desktop, remote: !!remoteProjectId }) };
+      const { settings, unread } = await launchSettingsReady();
+      // Without the settings: no YOLO, the stored worktree preference is left to the backend, and it is said.
+      if (unread) toasts?.showWarning(t('home.launcher.settingsUnread'));
+      const remote = !!remoteProjectId;
+      // `launchSettings` is what the row showed at the click.
+      const modeOf = (from: typeof settings) => preferredLaunchMode(from, 'cli', preferredYoloAvailable(tool, from, { remote }));
+      request = { toolId, projectId: remoteProjectId, sessionId: null, ...(remote ? { remoteIntent: { kind: 'new' as const } } : {}), mode: cappedLaunchMode(modeOf(launchSettings), modeOf(settings)), directory, worktreeIntent: unread && !desktop && !remote ? 'preference' : worktreeIntentForNewWorkbench(settings, { desktop, remote }) };
       const result = await native.launchCli(request);
       markRecent(toolId);
       const opened = workbenchSessionId(result);
@@ -394,8 +396,8 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
       setStates((old) => ({ ...old, [toolId]: settle(previous, notice) }));
       clearNoticeLater(toolId, notice);
     } catch (error) {
-      if (await failedInWorkbench(desktop)) {
-        onWorkbenchFailure?.({ detail: `${t('home.tools.launchFailed', { name: toolName })} ${message(error)}`, retry: { kind: 'launch', request: { toolId, projectId: remoteProjectId, sessionId: null, ...(remoteProjectId ? { remoteIntent: { kind: 'new' as const } } : {}), mode: preferredLaunchMode(launchSettings, 'cli', preferredYoloAvailable(tool, launchSettings, { remote: !!remoteProjectId })), directory: directory ?? null, worktreeIntent: worktreeIntentForNewWorkbench(launchSettings, { desktop, remote: !!remoteProjectId }) } } });
+      if (request && await failedInWorkbench(desktop)) {
+        onWorkbenchFailure?.({ detail: `${t('home.tools.launchFailed', { name: toolName })} ${message(error)}`, retry: { kind: 'launch', request } });
         setStates((old) => ({ ...old, [toolId]: settle(previous, null) }));
         return;
       }
@@ -414,8 +416,11 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
     });
   }
 
+  // Applying runs the CLI, which an update on this computer is replacing.
+  const update = useCliUpdate();
+  const updateBlocks = (toolId: string) => !isRemoteTarget && update?.tool === toolId ? t('tools.workspace.updateBlocks', { headline: update.headline }) : '';
   async function switchProfile(toolId: string, profileId: string) {
-    if (!profileId) return;
+    if (!profileId || updateBlocks(toolId)) return;
     const previous = states[toolId];
     if (!previous?.workspace || previous.busy || acting.current.has(toolId)) return;
     acting.current.add(toolId);
@@ -462,7 +467,7 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
   }
 
   async function useComparedFile() {
-    if (!conflict || conflictBusy) return;
+    if (!conflict || conflictBusy || updateBlocks(conflict.toolId)) return;
     const { toolId, toolName, comparison } = conflict;
     setConflictBusy(true);
     requests.current.set(toolId, (requests.current.get(toolId) ?? 0) + 1);
@@ -525,7 +530,8 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
       const launchMode = preferredLaunchMode(launchSettings, 'cli', preferredYoloAvailable(tool, launchSettings, { remote: isRemote }));
       const desktop = tool.launchForm === 'desktop';
       const rememberedDir = isRemote ? rememberedRemoteDir(remoteTargetId, tool.id) : launchDirectories.get(tool.id);
-      const switchTitle = !workspace ? undefined : !writable ? workspace.probe.nativeWrites.reason || t('home.tools.notWritable') : t('home.tools.switchHint');
+      const waits = updateBlocks(tool.id);
+      const switchTitle = waits ? waits : !workspace ? undefined : !writable ? workspace.probe.nativeWrites.reason || t('home.tools.notWritable') : t('home.tools.switchHint');
       const launchTitle = !installed && workspace ? t('home.tools.launchRelaunch')
         : desktop ? t('home.tools.launchDesktop')
         : [rememberedDir ? t('home.tools.launchInDir', { dir: displayPath(rememberedDir) }) : '', launchMode === 'yolo' ? t('home.tools.launchYolo') : launchSettings?.cliMode === 'yolo' ? t('home.tools.launchYoloFallback') : ''].filter(Boolean).join(t('home.tools.titleSeparator')) || undefined;
@@ -556,12 +562,12 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
         !recovery && <button key="config" type="button" role="menuitem" onClick={openConfig}><Icon name="sliders" size={14} /><span>{t('home.tools.editConfigItem')}</span></button>,
       ].filter(Boolean);
       return <div className={styles.row} data-tool-row key={tool.id}>
-        <div className={styles.name}><ToolIcon toolId={tool.id} size={24} /><strong title={tool.name}>{tool.name}</strong>{status}</div>
+        <div className={styles.name}><ToolIcon toolId={tool.id} size={24} /><strong title={version ? `${tool.name} · ${t('home.tools.versionTitle', { version })}` : tool.name}>{tool.name}</strong>{status}</div>
         <div className={styles.switch}>
           {loaded?.error ? null
             : !workspace ? (nativeAvailable ? <><span className="sr-only">{t('home.tools.loadingConfig')}</span><span className={styles.loadingBar} aria-hidden="true" /></> : <span className={styles.unset}>{t('home.tools.nativeOnly')}</span>)
-            : profiles.length > 4 ? <ProfileMenu label={t('home.tools.switchProfileLabel', { name: tool.name })} profiles={profiles} selected={selected} appliedCurrent={appliedCurrent} disabled={!!loaded?.busy || !writable} title={switchTitle} onSwitch={(profileId) => void switchProfile(tool.id, profileId)} />
-            : profiles.length ? <div role="radiogroup" aria-label={t('home.tools.switchProfileLabel', { name: tool.name })} title={switchTitle} onKeyDown={navigateChoices}>{profiles.map((item) => <button key={item.id} type="button" role="radio" aria-checked={item.id === selected?.id} tabIndex={item.id === selected?.id || (!selected && item === profiles[0]) ? 0 : -1} className={item.id === selected?.id ? styles.activeConfig : ''} disabled={loaded?.busy || !writable} title={profileLabel(item.name, item.connection)} onClick={() => { if (item.id !== selected?.id || !appliedCurrent) void switchProfile(tool.id, item.id); }}>{item.name}</button>)}</div>
+            : profiles.length > 4 ? <ProfileMenu label={t('home.tools.switchProfileLabel', { name: tool.name })} profiles={profiles} selected={selected} appliedCurrent={appliedCurrent} disabled={!!loaded?.busy || !writable || !!waits} title={switchTitle} onSwitch={(profileId) => void switchProfile(tool.id, profileId)} />
+            : profiles.length ? <div role="radiogroup" aria-label={t('home.tools.switchProfileLabel', { name: tool.name })} title={switchTitle} onKeyDown={navigateChoices}>{profiles.map((item) => <button key={item.id} type="button" role="radio" aria-checked={item.id === selected?.id} tabIndex={item.id === selected?.id || (!selected && item === profiles[0]) ? 0 : -1} className={item.id === selected?.id ? styles.activeConfig : ''} disabled={loaded?.busy || !writable || !!waits} title={waits || profileLabel(item.name, item.connection)} onClick={() => { if (item.id !== selected?.id || !appliedCurrent) void switchProfile(tool.id, item.id); }}>{item.name}</button>)}</div>
             : <span className={styles.unset} title={!writable ? switchTitle : undefined}>{t('home.tools.unconfigured')}</span>}
         </div>
         <div className={styles.rowActions}>
@@ -578,7 +584,7 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
     ])}
     {others.length > 0 && <div className={styles.more}><button type="button" aria-expanded={othersOpen} onClick={toggleOthers}><Icon name={othersOpen ? 'arrowUp' : 'more'} size={14} />{othersOpen ? t('home.tools.otherToolsLess') : t('home.tools.otherTools', { count: others.length })}</button></div>}
     <GuideDialog open={!!conflict} title={t('home.conflict.title')} hint={conflict ? t('home.conflict.hint', { tool: conflict.toolName, profile: conflict.profileName }) : undefined} onClose={() => { setConflict(null); setConflictError(''); }}>
-      {conflict && <div aria-label={t('home.conflict.label')}>{conflict.comparison.files.map((file, index) => <ConflictCompare key={file.role} title={file.role} banner={index === 0 ? t('home.conflict.banner') : undefined} currentContent={file.current} nextContent={file.proposedText ?? ''} format={file.format} actions={false} onKeepCurrent={() => { setConflict(null); setConflictError(''); }} onUseNext={() => void useComparedFile()} />)}{conflictError && <p role="alert">{conflictError}</p>}<div className="file-conflict-actions"><Button onClick={() => { setConflict(null); setConflictError(''); }}>{t('common.conflict.keepCurrent')}</Button><Button variant="primary" disabled={conflictBusy} onClick={() => void useComparedFile()}>{conflictBusy ? t('tools.workspace.applying') : t('common.conflict.useNext')}</Button></div></div>}
+      {conflict && <div aria-label={t('home.conflict.label')}>{conflict.comparison.files.map((file, index) => <ConflictCompare key={file.role} title={file.role} banner={index === 0 ? t('home.conflict.banner') : undefined} currentContent={file.current} nextContent={file.proposedText ?? ''} format={file.format} actions={false} onKeepCurrent={() => { setConflict(null); setConflictError(''); }} onUseNext={() => void useComparedFile()} />)}{conflictError && <p role="alert">{conflictError}</p>}{updateBlocks(conflict.toolId) && <p id="home-conflict-waits">{updateBlocks(conflict.toolId)}</p>}<div className="file-conflict-actions"><Button onClick={() => { setConflict(null); setConflictError(''); }}>{t('common.conflict.keepCurrent')}</Button><Button variant="primary" disabled={conflictBusy || !!updateBlocks(conflict.toolId)} aria-describedby={updateBlocks(conflict.toolId) ? 'home-conflict-waits' : undefined} onClick={() => void useComparedFile()}>{conflictBusy ? t('tools.workspace.applying') : t('common.conflict.useNext')}</Button></div></div>}
     </GuideDialog>
     {remotePicker.element}
   </div>;

@@ -599,3 +599,47 @@ test('multi-group settings pages never show a half group header while the next g
     await expect(modal).toHaveCount(0);
   }
 });
+
+for (const density of ['compact', 'standard', 'relaxed']) {
+  test(`every settings category fits from 720 to 2560px (${density})`, async ({ page }) => {
+    await page.addInitScript((value) => localStorage.setItem('cliora:interface-density', value), density);
+    await installConfigurationWorkspace(page, 'codex');
+    await page.goto('/');
+    await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
+    const modal = page.getByRole('dialog', { name: '设置' });
+    const tabs = modal.getByRole('tablist', { name: '设置分类' }).getByRole('tab');
+    const count = await tabs.count();
+    for (const width of [720, 1160, 1440, 1920, 2560]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (let index = 0; index < count; index += 1) {
+        await tabs.nth(index).click();
+        const label = `${await tabs.nth(index).getAttribute('aria-label')} ${width} ${density}`;
+        await expect(modal.getByRole('tabpanel').first()).toBeVisible();
+        const report = await modal.evaluate((node) => {
+          const box = node.getBoundingClientRect();
+          const panel = node.querySelector<HTMLElement>('#settings-panel')!;
+          const scroller = panel.parentElement!;
+          const edge = scroller.getBoundingClientRect().right;
+          const outside = [...panel.querySelectorAll<HTMLElement>('button, input, select, [role="switch"], strong, small')]
+            .filter((item) => item.offsetWidth && !item.closest('.sr-only') && item.getBoundingClientRect().right > edge + 1).map((item) => item.textContent || item.tagName);
+          return { inside: box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight, sideways: scroller.scrollWidth - scroller.clientWidth, outside };
+        });
+        expect(report, label).toEqual({ inside: true, sideways: 0, outside: [] });
+      }
+    }
+  });
+}
+
+test('rows of every settings category follow the density', async ({ page }) => {
+  await installConfigurationWorkspace(page, 'codex');
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
+  const row = page.getByRole('dialog', { name: '设置' }).locator('#settings-density');
+  const heights: number[] = [];
+  for (const name of ['紧凑', '标准', '宽松']) {
+    await row.getByRole('radio', { name }).click();
+    heights.push((await row.boundingBox())!.height);
+  }
+  expect(heights[0]).toBeLessThan(heights[1]);
+  expect(heights[1]).toBeLessThan(heights[2]);
+});

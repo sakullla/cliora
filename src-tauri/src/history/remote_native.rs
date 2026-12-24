@@ -615,12 +615,12 @@ fn sessions_from_home_report(
         let key = parsed.native_id.clone().unwrap_or(relative_key);
         // A remote record resumes where it ran, so it names a verifiable
         // native conversation or says why it cannot.
-        let resume_reason = parsed
+        let resume_block = parsed
             .native_id
             .as_deref()
             .filter(|id| super::valid_native_id(id))
             .is_none()
-            .then(|| "原始记录没有可验证的恢复 ID".to_owned());
+            .then_some(super::ResumeBlock::MissingId);
         let digest = crate::hex_lower(&Sha256::digest(format!("{}:{key}", adapter.id()).as_bytes()));
         let id = format!("remote-native:{target_id}:{}:{digest}", adapter.id());
         let message_count = parsed.messages.len();
@@ -647,7 +647,8 @@ fn sessions_from_home_report(
             messages: parsed.messages,
             usage: present_usage(parsed.usage),
             children: present_children(parsed.children),
-            resume_reason,
+            resume_reason: resume_block.map(super::ResumeBlock::reason),
+            resume_block,
             original_cwd_missing: false,
             effective_cwd,
             totals,

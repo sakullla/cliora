@@ -1,5 +1,10 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
 
+/** Moves focus to the visible page's title. Pages kept mounted behind it have headings of their own. */
+export function focusPageHeading() {
+  [...document.querySelectorAll<HTMLElement>('h1')].find((node) => node.getClientRects().length)?.focus({ preventScroll: true });
+}
+
 /** Only the shell scroller lives here; terminal and record readers own their own positions. */
 export function usePageScroll(key: string, intent: number) {
   const positions = useRef(new Map<string, number>());
@@ -10,7 +15,8 @@ export function usePageScroll(key: string, intent: number) {
 
   useLayoutEffect(() => {
     const main = document.querySelector<HTMLElement>('main.content');
-    const content = main?.firstElementChild;
+    // The desktop window puts a drag band first, so name the content instead of taking the first child.
+    const content = main?.querySelector<HTMLElement>(':scope > .content-inner');
     if (!main || !content) return;
     currentKey.current = key;
     const target = positions.current.get(key) ?? 0;

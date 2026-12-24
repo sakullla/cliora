@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useState, type ClipboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { isRemoteMcp, mcpCommandLine, mcpDraftIssues, mcpParseIssueTexts, mcpTransportBadge, parseMcpServerCollection, type KeyValueRow, type McpParsedServer } from '../../lib/mcp';
+import { isRemoteMcp, mcpCommandLine, mcpDraftIssues, mcpParseIssueTexts, mcpSummary, mcpTransportBadge, parseMcpServerCollection, type KeyValueRow, type McpParsedServer } from '../../lib/mcp';
 import { writeClipboard } from '../../lib/clipboard';
 import type { McpDraft, McpTransport } from '../../types/resources';
 import { Icon } from '../Icon';
@@ -58,9 +58,7 @@ export function McpFormFields({ draft, onChange, envRows, onEnvRowsChange, heade
   const cwd = draft.transport === 'stdio' ? (draft.cwd ?? '').trim() : '';
 
   function serverSummary(server: McpParsedServer) {
-    return isRemoteMcp(server.transport)
-      ? (server.url.trim() || t('library.resources.noUrl'))
-      : (mcpCommandLine(server.command, server.args) || t('library.resources.noCommand'));
+    return mcpSummary(server) || t(isRemoteMcp(server.transport) ? 'library.resources.noUrl' : 'library.resources.noCommand');
   }
 
   function applyParsed(parsed: McpParsedServer[], source: string) {

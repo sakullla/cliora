@@ -1092,6 +1092,7 @@ pub fn compare_registered_application(registry:&crate::adapters::Registry,db:&Da
 
 #[allow(clippy::too_many_arguments)]
 pub fn apply_compared_application(registry:&crate::adapters::Registry,db:&Database,credentials:&dyn CredentialStore,comparison:&ApplyComparison,home:&Path,scope:Scope,project:Option<&Path>,custom:Option<&Path>)->Result<ApplyOutcome,String> {
+    super::maintenance::ensure_not_replacing(registry,&comparison.profile.tool)?;
     let profile=profile::get_registered_profile(db,&comparison.profile.id)?;
     let _context = crate::accounts::selection::enter(crate::accounts::selection::for_profile(db, home, &profile)?);
     if crate::accounts::selection::current(&profile.tool).map(|ctx|ctx.id)!=comparison.context_id {return Err("账号上下文已变化，请重新比较".into());}
@@ -1184,6 +1185,7 @@ pub fn apply_registered_profile(
     custom_path: Option<&Path>,
     allow_takeover: bool,
 ) -> Result<ApplyOutcome, String> {
+    super::maintenance::ensure_not_replacing(registry, tool)?;
     let profile = profile::get_registered_profile(db, profile_id)?;
     crate::accounts::validate_reapply_profile(db,&profile,scope,project)?;
     let _context = crate::accounts::selection::enter(crate::accounts::selection::for_profile(db, home, &profile)?);

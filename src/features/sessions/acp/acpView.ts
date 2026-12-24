@@ -490,9 +490,14 @@ export function fileChipParts(directory: string, path: string): { name: string; 
     const root = segments(directory.replace(/^[\\/]+(?=[a-z]:)/i, ''));
     const target = segments(value.replace(/^[\\/]+(?=[a-z]:)/i, ''));
     if (root && target) parts = target.slice(root.length);
+  } else if (/^[\\/]/.test(value) && !/^[\\/]+[a-z]:/i.test(value)) {
+    // Outside the directory the whole source stays readable: `/etc/hosts`, `//server/share/a`.
+    const lead = /^[\\/]{2}[^\\/]/.test(value) ? '//' : '/';
+    return { name: parts[parts.length - 1] ?? value, folder: `${lead}${parts.slice(0, -1).join('/')}` };
   }
   const name = parts[parts.length - 1] ?? value;
-  return { name, folder: parts.slice(0, -1).join('/') };
+  const folder = parts.slice(0, -1).join('/');
+  return { name, folder: /^[a-z]:$/i.test(folder) ? `${folder}/` : folder };
 }
 
 /**
@@ -515,7 +520,7 @@ export function insideDirectory(directory: string, path: string): boolean {
   return root.every((part, index) => same(part, target[index]));
 }
 
-function decodeFileUrl(value: string): string | null {
+export function decodeFileUrl(value: string): string | null {
   try {
     const url = new URL(value);
     if (url.host) return null;

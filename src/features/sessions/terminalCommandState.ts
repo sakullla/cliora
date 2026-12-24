@@ -153,6 +153,17 @@ export function applyProgressReport(state: TerminalCommandState, update: Progres
   return { ...state, progress: update.progress };
 }
 
+/**
+ * A program can report `done` or `idle` between the steps of a turn it is still running. A screen
+ * the adapter positively reads as working outranks those two; a request or an error never yields.
+ */
+export function withScreenActivity(state: TerminalCommandState, screenActivity: boolean | null): TerminalCommandState {
+  const program = state.program;
+  if (screenActivity !== true || (program?.state !== 'done' && program?.state !== 'idle')) return state;
+  // The message belongs to the result that is being set aside.
+  return { ...state, program: { ...program, state: 'working', message: undefined } };
+}
+
 /** Identity of a state, so a repaint of the same bytes publishes nothing new. */
 export function commandStateKey(state: TerminalCommandState): string {
   const progress = state.progress ? `${state.progress.kind}:${state.progress.percent ?? ''}` : '';

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { antigravityTerminalActivity as agyActivity, antigravityTerminalSemantics as agySemantics } from '../../src/adapters/antigravity/terminalScreen.ts';
 import { codexTerminalActivity as activity } from '../../src/adapters/codex/terminalActivity.ts';
 import { codexTerminalSemantics as semantics } from '../../src/adapters/codex/terminalSemantics.ts';
 
@@ -59,4 +60,85 @@ test('an active turn accepts no input, and unnumbered prose is unknown rather th
   // An approval-shaped list without the question line is not enough evidence either.
   assert.equal(semantics({ title: '', lines: ['1. Yes', '2. No'] }), null);
   assert.equal(semantics({ title: '', lines: [] }), null);
+});
+
+// Antigravity layouts below are invented around wording the CLI ships; none is a captured screen.
+const agy = (...lines) => ({ title: '', lines });
+
+test('Antigravity reads its status line at the bottom, also under a custom one', () => {
+  assert.equal(agyActivity(agy('Running command... 18s', '> ', 'esc to cancel          Example Model')), true);
+  assert.equal(agyActivity(agy('> ', 'esc to cancel', 'custom status', '', '')), true);
+  assert.equal(agyActivity(agy('All done.', '│ > next task │', '? for shortcuts          Example Model')), false);
+  assert.equal(agyActivity(agy('> 1. a draft', '? for shortcuts')), false);
+  assert.equal(agySemantics(agy('> ', '? for shortcuts')), null);
+});
+
+test('Antigravity stays unknown for menus, uploads, prose, panels and background work', () => {
+  for (const screen of [
+    agy('Theme', '> 1. Dark', '  2. Light', 'esc to cancel'),
+    agy('Pick one', '↑/↓ navigate · enter select', 'esc to cancel'),
+    agy('enter confirm · esc to cancel'),
+    agy('Uploading (esc to cancel)'),
+    agy('esc to cancel', 'one', 'two', 'three'),
+    agy('The footer reads "? for shortcuts".'),
+    agy('> ', '? for shortcuts    2 subagents'),
+    agy(),
+  ]) {
+    assert.equal(agyActivity(screen), null, screen.lines.join(' / '));
+    assert.equal(agySemantics(screen), null, screen.lines.join(' / '));
+  }
+});
+
+test('Antigravity approvals, trust and questions need a person and never read as working', () => {
+  const approval = ['Run this command?', '  make example', '> 1. Yes, allow once', '  2. No, deny'];
+  const url = ['Allow access to this URL?', '  https://example.com', 'Yes, allow once', 'No, deny'];
+  const tool = ['Allow calling this tool?', 'Yes', 'No'];
+  const cut = ['  Yes, allow once', '  No, deny'];
+  const plan = ['> Approve', '  Request changes'];
+  const trust = ['Do you trust the contents of this project?', '> Yes, I trust this folder', '  No, exit'];
+  for (const lines of [approval, trust, url, tool, cut, plan]) for (const footer of ['', 'esc to cancel', '? for shortcuts']) {
+    assert.equal(agyActivity(agy(...lines, footer)), null);
+    assert.equal(agySemantics(agy(...lines, footer))?.attention, 'approval');
+    assert.equal(agySemantics(agy(...lines, footer))?.inputReady, false);
+  }
+  const ask = agy('Question 1/2: Which color?', '> 1. Blue', '  2. Green', 'esc to cancel');
+  assert.equal(agyActivity(ask), null);
+  assert.equal(agySemantics(ask)?.attention, 'question');
+  // Half a prompt is neither working nor a confirmed request.
+  assert.equal(agyActivity(agy('Yes, allow once', 'esc to cancel')), null);
+  assert.equal(agySemantics(agy('Yes, allow once', 'esc to cancel')), null);
+});
+
+test('a question with a cancel hint is never working, numbered or not', () => {
+  for (const lines of [
+    ['Question 1/2: Which color?', '  Blue', '  Green'],
+    ['Question 2/2', '> Blue', '  Green'],
+    ['Question 1/1: Name?', '  Write-in...', '> '],
+    ['  Green', '> Write-in...'],
+  ]) {
+    assert.equal(agyActivity(agy(...lines, 'esc to cancel')), null, lines.join(' / '));
+    assert.equal(agySemantics(agy(...lines, 'esc to cancel'))?.attention, 'question', lines.join(' / '));
+  }
+  // Traces that confirm nothing: rows of a long list whose selected row is out of view, for example.
+  for (const lines of [
+    Array.from({ length: 11 }, (_, index) => `  Option ${index + 5}`),
+    Array.from({ length: 11 }, (_, index) => `  ${index + 5}. Option`),
+    ['Which color?', '> '],
+    ['> Approve'],
+    ['Working...', '> Blue'],
+    ['Question 1/2: Which color?', 'Thinking... 12s', '> '],
+  ]) {
+    assert.equal(agyActivity(agy(...lines, 'esc to cancel')), null, lines.join(' / '));
+    assert.equal(agySemantics(agy(...lines, 'esc to cancel')), null, lines.join(' / '));
+  }
+});
+
+test('a running timer separates the transcript from the current turn', () => {
+  assert.equal(agyActivity(agy('> earlier prompt', '1. First', 'Shall we?', 'Thinking... 1m 12s', '> ', 'esc to cancel')), true);
+  assert.equal(agyActivity(agy('Generating...', 'esc to cancel')), true);
+});
+
+test('the lowest status hint wins over the same words in a reply', () => {
+  assert.equal(agyActivity(agy('esc to cancel', '> ', '? for shortcuts')), false);
+  assert.equal(agyActivity(agy('? for shortcuts', '> ', 'esc to cancel')), true);
 });

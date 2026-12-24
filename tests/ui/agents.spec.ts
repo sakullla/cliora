@@ -464,3 +464,27 @@ test('a saved remote agent keeps external changes safe until an explicit native 
   await expect.poll(() => page.evaluate(() => (window as any).agentsHarness.saves)).toBe(2);
   expect(await page.evaluate(() => (window as any).agentsHarness.attempts)).toEqual(['old', 'saved-1', 'external']);
 });
+
+test('a failed scan is an error with a retry, not an empty list', async ({ page }) => {
+  await setup(page);
+  await page.getByRole('tab', { name: '配置', exact: true }).click();
+  await page.evaluate(() => {
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const original = internals.invoke;
+    (window as any).failReads = true;
+    internals.invoke = async (command: string, args: Record<string, any> = {}) => {
+      if (command === 'scan_native_agents' && (window as any).failReads) throw { message: '定义目录无法读取' };
+      return original(command, args);
+    };
+  });
+  await page.getByRole('tab', { name: 'Agents', exact: true }).click();
+  const agents = page.getByRole('region', { name: '原生 Agent 定义管理' });
+  const failure = agents.getByRole('alert');
+  await expect(failure).toHaveCount(1);
+  await expect(failure).toHaveAttribute('data-state', 'error');
+  await expect(failure).toContainText('定义目录无法读取');
+  await page.evaluate(() => { (window as any).failReads = false; });
+  await failure.getByRole('button', { name: '重新读取' }).click();
+  await expect(page.getByText('reviewer', { exact: true })).toBeVisible();
+  await expect(agents.getByRole('alert')).toHaveCount(0);
+});

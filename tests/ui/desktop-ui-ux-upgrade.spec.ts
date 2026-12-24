@@ -526,7 +526,7 @@ test('R9 & R13: AcpEndpoints draft test avoids persistence on cancel, Settings s
   await settings.getByRole('tab', { name: 'CLI 工具', exact: true }).click();
   const customSection = settings.locator('#acp-custom-agents-settings');
   await expect(customSection).toBeVisible();
-  await customSection.getByRole('radio', { name: /ACP Registry/ }).click();
+  await customSection.getByRole('tab', { name: /ACP Registry/ }).click();
   const installTrigger = customSection.locator('[data-registry-entry-id="dark-demo-agent"] button');
   await installTrigger.click();
 

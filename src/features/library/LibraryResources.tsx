@@ -10,10 +10,10 @@ import { EmptyState } from '../../components/EmptyState';
 import { ScopeMarks, samePath, scopeLabel } from './CliMarks';
 import { confirmAction } from '../../lib/confirm';
 import { CliTargetGrid } from './CliTargetGrid';
-import { Badge, Button, Card } from '../../components/ui';
+import { Badge, Button, Card, InlineMeta, StatePanel } from '../../components/ui';
+import { LibraryDetail, LibrarySplit, useLibraryCurrent } from './LibrarySplit';
 import { RowMenu } from '../../components/RowMenu';
 import { StatusBanner } from '../../components/StatusBanner';
-import { SkeletonRows } from '../../components/Skeleton';
 import { extractRemoteAgentFailure } from '../../lib/feedback';
 import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { useFeedback } from '../../lib/toast';
@@ -64,7 +64,7 @@ function extractRemoteSkillStores(toolIds: string[], bundle: { stores?: Record<s
 }
 
 /** Skill library section. MCP lives in LibraryMcp. */
-export function LibraryResources({ active, tools, projects, createSignal = 0, onCountChange, remoteTargetId = null, spotlight = null, onOpenConnections }: { active: boolean; tools: AdapterDescriptor[]; projects: Project[]; createSignal?: number; onCountChange?: (count: number) => void; remoteTargetId?: string | null; spotlight?: LibrarySkillSpotlight | null; onOpenConnections?: () => void }) {
+export function LibraryResources({ split = false, active, tools, projects, createSignal = 0, onCountChange, remoteTargetId = null, spotlight = null, onOpenConnections }: { split?: boolean; active: boolean; tools: AdapterDescriptor[]; projects: Project[]; createSignal?: number; onCountChange?: (count: number) => void; remoteTargetId?: string | null; spotlight?: LibrarySkillSpotlight | null; onOpenConnections?: () => void }) {
   const { t, i18n } = useTranslation();
   const contextLabel = useAccountLabels(!!remoteTargetId);
   const remoteTools = tools.filter(tool => tool.remoteSkillDirectories ? tool.remoteSkillDirectories.length > 0 : tool.remoteResources ? !!tool.remoteResources.skillRoot : tool.management?.skills === true);
@@ -199,6 +199,7 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
     const item = packages.find(entry => entry.id === spotlight.id && entry.inLibrary !== false);
     if (!item) return;
     handledSpotlight.current = spotlight.token;
+    pickCurrent(item.id);
     requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-skill-id="' + CSS.escape(item.id) + '"]')?.scrollIntoView({ block: 'center' }));
   }, [active, spotlight?.id, spotlight?.token, packages, search]);
 
@@ -207,7 +208,11 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
     await loadSkills(true);
   }
   // The install-location banner already carries that failure and its retry; packages failures keep the alert.
-  function toastLoadFailure(value: unknown) { if (!(value as { installsOnly?: boolean } | null)?.installsOnly) setError(failure(value)); }
+  function toastLoadFailure(value: unknown) {
+    // A list that was never read already shows this failure in its place.
+    if (loadedContext.current !== skillContext || (value as { installsOnly?: boolean } | null)?.installsOnly) return;
+    setError(failure(value));
+  }
   function retryLoad() { void loadSkills(true).catch(toastLoadFailure); }
   function openSkill(item: SkillPackage) {
     // Distribution edits depend on where the package is installed; unknown locations are not "none".
@@ -420,6 +425,7 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
   const needle = search.trim().toLowerCase();
   const libraryPackages = packages.filter((item) => item.inLibrary !== false)
     .filter((item) => !needle || `${item.name} ${item.description ?? ''}`.toLowerCase().includes(needle));
+  const [current, pickCurrent] = useLibraryCurrent(libraryPackages);
 
   // Only rows of the current host render; a stale report never speaks for another host.
   const report = outcomes && outcomes.host === (remoteTargetId ?? null) ? outcomes : null;
@@ -441,14 +447,50 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
   const installsUnknown = loaded && !remoteTargetId && !installsKnown && !loading;
   // Before the first read commits (or while it runs) there is no outcome yet: wait, never show a failure.
   const emptyView = !loaded && (loading || !loadError)
-    ? <div role="status" aria-label={t('library.resources.skillLoading')}><SkeletonRows count={3} /></div>
+    ? <StatePanel state="loading" title={t('library.resources.skillLoading')} rows={6} twoLine />
     : !loaded
-      ? <EmptyState icon="alert" title={t('library.resources.skillLoadFailedTitle')} detail={loadError || t('library.resources.loadFailedDetail')} action={<Button variant="primary" icon={<Icon name="refresh" size={14} />} onClick={retryLoad}>{t('library.resources.retry')}</Button>} />
+      ? <EmptyState state="error" title={t('library.resources.skillLoadFailedTitle')} detail={loadError || t('library.resources.loadFailedDetail')} action={<Button variant="primary" icon={<Icon name="refresh" size={14} />} onClick={retryLoad}>{t('library.resources.retry')}</Button>} />
       : libraryPackages.length
         ? null
         : needle
-          ? <EmptyState icon="search" title={t('library.resources.noSkillMatch', { query: search.trim() })} action={<Button onClick={() => setSearch('')}>{t('library.resources.clearSearch')}</Button>} />
+          ? <StatePanel state="no-results" title={t('library.resources.noSkillMatch', { query: search.trim() })} action={<Button onClick={() => setSearch('')}>{t('library.resources.clearSearch')}</Button>} />
           : <EmptyState icon={null} title={t('library.resources.emptySkillTitle')} detail={t('library.resources.emptySkillDetail')} action={!remoteTargetId ? <Button icon={<Icon name="plus" size={14} />} disabled={busy} onClick={() => { setDialogError(''); setSkillOpen(true); }}>{t('tools.skills.add')}</Button> : undefined} />;
+  const editLocked = busy || !!remoteTargetId || !installsKnown;
+  const editReason = remoteTargetId ? t('library.page.remoteUnavailable') : !installsKnown ? t('library.resources.installsFailed') : undefined;
+  const marksOf = (item: SkillPackage) => <ScopeMarks contextLabel={contextLabel} accountContexts label={t('library.page.cliMarks', { title: item.name })} tools={remoteTargetId ? remoteWritableTools : tools} places={installations.filter((entry) => entry.packageId === item.id)} projects={projects} busy={busy || !installsKnown} unavailable={remoteTargetId ? toolId => installations.some(entry => entry.packageId === item.id && entry.toolId === toolId) ? t('library.resources.remoteSkillInstalled') : t('library.resources.remoteSkillDistributionUnavailable') : undefined} onToggle={(toolId, scope, projectPath, contextId) => void toggleSkill(item, toolId, scope, projectPath, contextId)} mark={(place) => {
+    if (!installsKnown) return { pressed: false, state: 'unavailable', status: t('library.resources.installsUnknown') };
+    if (!place) return { pressed: false, state: 'off', status: t('tools.skills.stateNotInstalled') };
+    if (place.state === 'current') return { pressed: true, state: 'current', status: t('library.page.markCurrent') };
+    if (place.state === 'conflict' || place.state === 'update_available') return { pressed: true, state: 'drifted', status: installStateLabel(place.state) };
+    return { pressed: true, state: 'unavailable', status: installStateLabel(place.state) };
+  }} />;
+  const editButton = (item: SkillPackage, variant: 'ghost' | 'secondary') => <Button variant={variant} size="sm" disabled={editLocked} title={editReason} icon={variant === 'secondary' ? <Icon name="pencil" size={14} /> : undefined} onClick={() => openSkill(item)}>{t('tools.workspace.edit')}</Button>;
+  const menuOf = (item: SkillPackage, inList = false) => <RowMenu label={t('library.resources.rowMenu', { name: item.name })}>{inList && <button type="button" role="menuitem" disabled={editLocked} title={editReason} onClick={() => openSkill(item)}><Icon name="pencil" size={14} /><span>{t('tools.workspace.edit')}</span></button>}<button type="button" role="menuitem" data-danger="true" disabled={busy || !packageWritable(item)} onClick={() => void removePackage(item)}><Icon name="trash" size={14} /><span>{t('tools.agents.delete')}</span></button></RowMenu>;
+  const locale = i18n.language === 'en' ? 'en-US' : 'zh-CN';
+  function splitView(item: SkillPackage) {
+    const placed = (entry: SkillPackage) => installations.filter((place) => place.packageId === entry.id).length;
+    return <LibrarySplit label={t('library.resources.skillListAria')} currentId={item.id} onPick={pickCurrent}
+      onEdit={(id) => { const entry = libraryPackages.find((candidate) => candidate.id === id); if (entry && !remoteTargetId) openSkill(entry); }}
+      rows={libraryPackages.map((entry) => ({
+        id: entry.id,
+        title: entry.name,
+        meta: <InlineMeta items={[{ content: sourceLabel(entry), keep: true }, { content: entry.description || t('library.resources.fullPackage'), shrink: true }]} />,
+        trailing: (entry.issues?.length ?? 0) > 0 ? <Badge tone="warning">{t('tools.skills.specIssues')}</Badge> : installsKnown && placed(entry) > 0 ? t('library.resources.placedCount', { count: placed(entry) }) : undefined,
+        actions: menuOf(entry, true),
+        data: { 'data-skill-id': entry.id, 'data-source': sourceOf(entry) },
+      }))}>
+      <LibraryDetail key={item.id} title={item.name} badges={(item.issues?.length ?? 0) > 0 && <Badge tone="warning">{t('tools.skills.specIssues')}</Badge>}
+        actions={<>{editButton(item, 'secondary')}{menuOf(item)}</>}
+        facts={[
+          packageWritable(item) && { label: t('library.detail.targets'), value: marksOf(item) },
+          { label: t('library.detail.source'), value: sourceLabel(item) },
+          { label: t('library.detail.files'), value: t('tools.skills.fileCount', { count: item.fileCount }) },
+          !!item.updatedAt && { label: t('library.detail.updated'), value: new Date(item.updatedAt * 1000).toLocaleString(locale) },
+        ]}>
+        <p className={styles.detailCopy}>{item.description || t('library.resources.fullPackage')}</p>
+      </LibraryDetail>
+    </LibrarySplit>;
+  }
   return <div className={styles.layout}>{!stale && <RemoteReadStatus state={remoteReads} />}<RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale && !stale} /><RemoteAgentRecovery error={agentError} onRetry={retryLoad} />
     <div className={styles.skillHead}>
       <div className={styles.skillToolbar}>
@@ -464,32 +506,26 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
       <ul className={styles.resultList}>{reportRows.map((row, index) => <li key={`${row.name}:${index}`} data-state={row.state}><Icon name={settled(row) ? 'check' : 'alert'} size={14} /><strong>{row.name}</strong><small>{row.detail}</small></li>)}</ul>
       {!!count('failed') && !!report?.packageId && <div className={styles.resultFoot}><Button size="sm" disabled={busy} onClick={() => void retrySkillImport()}>{t('library.resources.retryUnfinished')}</Button></div>}
     </section>}
-    <div className={styles.list} aria-label={t('library.resources.skillListAria')}>
+    {split && !emptyView && current ? splitView(current) : <div className={styles.list} aria-label={t('library.resources.skillListAria')}>
       {emptyView ?? libraryPackages.map((item) => {
         return <Card className={styles.card} interactive key={item.id} data-skill-id={item.id} data-source={sourceOf(item)} data-spotlight={spotlight?.id === item.id || undefined}>
           <div className={styles.cardHead}>
             <button className={styles.cardTitle} type="button" data-card-title onClick={() => openSkill(item)}>{item.name}</button>
             {(item.issues?.length ?? 0) > 0 && <Badge tone="warning">{t('tools.skills.specIssues')}</Badge>}
-            <div className={styles.cardActions} role="group" aria-label={t('library.page.itemActions', { title: item.name })}><Button variant="ghost" size="sm" disabled={busy || !!remoteTargetId || !installsKnown} title={remoteTargetId ? t('library.page.remoteUnavailable') : !installsKnown ? t('library.resources.installsFailed') : undefined} onClick={() => openSkill(item)}>{t('tools.workspace.edit')}</Button><RowMenu label={t('library.resources.rowMenu', { name: item.name })}><button type="button" role="menuitem" data-danger="true" disabled={busy || !packageWritable(item)} onClick={() => void removePackage(item)}><Icon name="trash" size={14} /><span>{t('tools.agents.delete')}</span></button></RowMenu></div>
+            <div className={styles.cardActions} role="group" aria-label={t('library.page.itemActions', { title: item.name })}>{editButton(item, 'ghost')}{menuOf(item)}</div>
           </div>
           <p className={styles.cardBody}>{item.description || t('library.resources.fullPackage')}</p>
           <div className={styles.cardMeta}>
-            <Badge className={styles.metaBadge} tone={sourceOf(item) === 'remoteReadOnly' ? 'warning' : sourceOf(item) === 'remote' ? 'info' : 'neutral'} dot>{sourceLabel(item)}</Badge>
-            <span>{t('tools.skills.fileCount', { count: item.fileCount })}</span>
+            {sourceOf(item) === 'remoteReadOnly' && <Badge className={styles.metaBadge} tone="warning" dot>{sourceLabel(item)}</Badge>}
+            <InlineMeta items={[sourceOf(item) !== 'remoteReadOnly' && sourceLabel(item), t('tools.skills.fileCount', { count: item.fileCount })]} />
             {!!item.updatedAt && <span className={styles.cardTime} title={new Date(item.updatedAt * 1000).toLocaleString(i18n.language === 'en' ? 'en-US' : 'zh-CN')}><Icon name="clock" size={12} />{new Date(item.updatedAt * 1000).toLocaleDateString(i18n.language === 'en' ? 'en-US' : 'zh-CN')}</span>}
           </div>
           {packageWritable(item) ? <div className={styles.cardFoot}>
-            <ScopeMarks contextLabel={contextLabel} accountContexts label={t('library.page.cliMarks', { title: item.name })} tools={remoteTargetId ? remoteWritableTools : tools} places={installations.filter((entry) => entry.packageId === item.id)} projects={projects} busy={busy || !installsKnown} unavailable={remoteTargetId ? toolId => installations.some(entry => entry.packageId === item.id && entry.toolId === toolId) ? t('library.resources.remoteSkillInstalled') : t('library.resources.remoteSkillDistributionUnavailable') : undefined} onToggle={(toolId, scope, projectPath, contextId) => void toggleSkill(item, toolId, scope, projectPath, contextId)} mark={(place) => {
-              if (!installsKnown) return { pressed: false, state: 'unavailable', status: t('library.resources.installsUnknown') };
-              if (!place) return { pressed: false, state: 'off', status: t('tools.skills.stateNotInstalled') };
-              if (place.state === 'current') return { pressed: true, state: 'current', status: t('library.page.markCurrent') };
-              if (place.state === 'conflict' || place.state === 'update_available') return { pressed: true, state: 'drifted', status: installStateLabel(place.state) };
-              return { pressed: true, state: 'unavailable', status: installStateLabel(place.state) };
-            }} />
+            {marksOf(item)}
           </div> : null}
         </Card>;
       })}
-    </div>
+    </div>}
     <GuideDialog open={skillOpen} title={t('tools.skills.add')} hint={t('library.resources.addSkillHint')} onClose={closeSkill}>
       <div className={styles.skillAdd}>
         {!archiveSelection && !pendingImport && <>

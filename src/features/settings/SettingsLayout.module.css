@@ -1,8 +1,9 @@
 /* Centered modal settings workspace: single-layer navigation, instant search, independent scrollable stage. */
 
 .modal {
-  width: min(1040px, calc(100vw - var(--space-10)));
-  height: min(760px, calc(100dvh - var(--space-10)));
+  /* Grows with a large window up to a readable row length. */
+  width: min(clamp(1040px, 64vw, 1240px), calc(100vw - var(--space-10)));
+  height: min(clamp(760px, 80dvh, 960px), calc(100dvh - var(--space-10)));
   max-width: none;
   max-height: none;
   margin: auto;
@@ -122,8 +123,8 @@
   width: 100%;
   min-width: 0;
   height: auto;
-  min-height: 0;
-  padding: var(--space-1_5) var(--space-2);
+  min-height: var(--row-h);
+  padding: var(--space-1) var(--space-2);
   border: 0;
   border-radius: var(--radius);
   background: transparent;
@@ -203,7 +204,7 @@
   justify-content: space-between;
   gap: var(--space-4);
   flex: none;
-  padding: var(--space-3_5) var(--space-5) var(--space-3);
+  padding: calc(var(--panel-pad) - var(--space-1)) var(--page-gutter);
   border-bottom: 1px solid var(--line);
   background: var(--surface);
 }
@@ -239,11 +240,11 @@
   overscroll-behavior: contain;
   /* Sticky children (group headers, editor action bars) offset by these to reach the scrollport edge:
      sticky insets are measured from the scroller's content box, not its padding edge. */
-  --settings-scroll-pad-top: var(--space-4);
+  --settings-scroll-pad-top: var(--panel-pad);
   --settings-scroll-pad-bottom: var(--space-6);
-  padding: var(--settings-scroll-pad-top) var(--space-5) var(--settings-scroll-pad-bottom);
+  padding: var(--settings-scroll-pad-top) var(--page-gutter) var(--settings-scroll-pad-bottom);
   /* Anchors and focused cards land below the stage header with their top edge visible. */
-  scroll-padding-top: var(--space-4);
+  scroll-padding-top: var(--panel-pad);
 }
 /* Keeps Home/End moving the caret in a field; see .guide-dialog-body in components.css. */
 .body:has(:is(input, textarea):focus) {
@@ -259,7 +260,7 @@
 .panel {
   display: grid;
   align-content: start;
-  gap: var(--space-3_5);
+  gap: var(--region-gap);
   min-width: 0;
 }
 
@@ -267,7 +268,7 @@
 .subView {
   display: grid;
   align-content: start;
-  gap: var(--space-3_5);
+  gap: var(--region-gap);
   min-width: 0;
 }
 .subHead {
@@ -386,38 +387,6 @@
   color: var(--accent-ink);
   font-weight: var(--fw-semibold);
   text-decoration: none;
-}
-
-.searchEmpty {
-  display: grid;
-  justify-items: center;
-  gap: var(--space-2);
-  padding: var(--space-10) var(--space-6);
-  border: 1px dashed var(--line-strong);
-  border-radius: var(--radius-xl);
-  background: var(--surface);
-  text-align: center;
-}
-.searchEmptyGlyph {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border-radius: var(--radius-lg);
-  background: var(--surface-2);
-  color: var(--text-3);
-}
-.searchEmpty strong {
-  font-size: var(--fs-title);
-  font-weight: var(--fw-semibold);
-  color: var(--text);
-}
-.searchEmpty p {
-  margin: 0;
-  max-width: 42ch;
-  color: var(--text-2);
-  font-size: var(--fs-control);
-  line-height: 1.55;
 }
 
 /* ---------- Narrow viewport: top search + horizontal pill tabs ---------- */

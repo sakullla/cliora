@@ -129,7 +129,7 @@ test('R16: custom ACP agent confirmation modal shows full command, version and s
   expect((await empty.boundingBox())!.height).toBeLessThanOrEqual(96);
 
   // Switch to ACP Registry tab and click Review & install.
-  await customSection.getByRole('radio', { name: /ACP Registry/ }).click();
+  await customSection.getByRole('tab', { name: /ACP Registry/ }).click();
   const entryRow = customSection.locator('[data-registry-entry-id="community-demo"]');
   await expect(entryRow).toBeVisible();
   await entryRow.getByRole('button').click();
@@ -211,7 +211,7 @@ test('R16: binary Registry install resolves absolute executable path, repairs le
   await expect(repairBtn).toHaveCount(0);
 
   // 2. Fresh binary Registry install downloads and saves resolved absolute path.
-  await customSection.getByRole('radio', { name: /ACP Registry/ }).click();
+  await customSection.getByRole('tab', { name: /ACP Registry/ }).click();
   const ampEntry = customSection.locator('[data-registry-entry-id="amp-acp"]');
   await expect(ampEntry).toBeVisible();
   await ampEntry.getByRole('button').click();

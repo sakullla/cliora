@@ -172,9 +172,11 @@ test('R1/R2/R3/R13 workbench contracts: single-track Cmd+K, single-source theme,
   assert.match(appSrc, /onOpenRecords=\{openRecordsPage\}/);
   assert.match(appSrc, /onOpenLibrary=\{openLibraryPage\}/);
   assert.match(appSrc, /mobile:\s*'smartphone'/);
-  assert.match(appSrc, /<Icon name="smartphone" size=\{14\} \/>/);
+  assert.match(appSrc, /<Icon name="smartphone" size=\{18\} \/>/);
   assert.match(appSrc, /onOpenConnections=\{\(toolId\) => \{ if \(toolId\) openTool\(toolId\); else void go\('connections'\); \}\}/);
-  assert.match(appSrc, /<RecentSessions[^>]*remoteTargetId=\{remoteTargetId\}/);
+  const homeSrc = readFileSync('src/features/home/HomePage.tsx', 'utf8');
+  assert.match(appSrc, /<HomePage\b[\s\S]*?remoteTargetId=\{remoteTargetId\}/);
+  assert.match(homeSrc, /<RecentSessions[^>]*remoteTargetId=\{remoteTargetId\}/);
 
   const wbSrc = readFileSync('src/features/sessions/SessionWorkbench.tsx', 'utf8');
   assert.doesNotMatch(wbSrc, /<WorkbenchCommandPalette\b/);
@@ -231,9 +233,8 @@ test('R1/R2/R3/R13 workbench contracts: single-track Cmd+K, single-source theme,
 
   // Remaining --accent-soft text contrast rules use --accent-ink
   const wbCss = readFileSync('src/features/sessions/SessionWorkbench.module.css', 'utf8');
-  assert.match(wbCss, /\.inspectorToggleBadge\s*\{[^}]*background:\s*var\(--accent-soft\);[^}]*color:\s*var\(--accent-ink\);/);
   assert.match(wbCss, /\.narrowSwitcherBtn\[aria-expanded='true'\]\s*\{[^}]*background:\s*var\(--accent-soft\);[^}]*color:\s*var\(--accent-ink\);/);
-  assert.match(wbCss, /\.stageChangesBtn\[data-active='true'\],\s*\.inspectorToggle\[data-active='true'\]\s*\{[^}]*background:\s*var\(--accent-soft\);[^}]*color:\s*var\(--accent-ink\);/);
+  assert.match(wbCss, /\.stageChangesBtn\[data-active='true'\]\s*\{[^}]*background:\s*var\(--accent-soft\);[^}]*color:\s*var\(--accent-ink\);/);
 
   const launcherCss = readFileSync('src/features/sessions/WorkbenchLauncher.module.css', 'utf8');
   assert.match(launcherCss, /\.advancedTrigger\[aria-expanded='true'\]\s*\{[^}]*background:\s*var\(--accent-soft\);[^}]*color:\s*var\(--accent-ink\);/);

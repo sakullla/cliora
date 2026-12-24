@@ -339,8 +339,8 @@ test('remote Agents and Plugins tabs preserve selection across page switches, av
   await expect(page.getByRole('button', { name: '网关', exact: true })).toBeVisible();
 
   // Agents tab: open an Agent document, leave Tools, advance past TTL, return and verify SWR + preserved selection.
-  await page.locator('#tools-agents-tab').click();
-  const agentsPanel = page.locator('#tools-agents-panel');
+  await page.locator('#tools-tab-agents').click();
+  const agentsPanel = page.locator('#tools-panel-agents');
   await expect(agentsPanel.getByRole('button', { name: /remote-reviewer/ })).toBeVisible();
   await agentsPanel.getByRole('button', { name: /remote-reviewer/ }).click();
   await expect(agentsPanel.getByRole('article', { name: 'remote-reviewer' })).toBeVisible();
@@ -368,8 +368,8 @@ test('remote Agents and Plugins tabs preserve selection across page switches, av
   await expect(agentsPanel.locator('[data-remote-revalidating="true"]')).toHaveCount(0);
 
   // Plugins tab: select a plugin, leave Tools, advance past TTL, return and verify SWR + preserved selection.
-  await page.locator('#tools-plugins-tab').click();
-  const pluginsPanel = page.locator('#tools-plugins-panel');
+  await page.locator('#tools-tab-plugins').click();
+  const pluginsPanel = page.locator('#tools-panel-plugins');
   await expect(pluginsPanel.getByRole('button', { name: /remote-kit/ })).toBeVisible();
   await pluginsPanel.getByRole('button', { name: /remote-kit/ }).click();
   await expect(pluginsPanel.getByRole('button', { name: /remote-kit/ })).toHaveAttribute('aria-current', 'true');
@@ -399,8 +399,8 @@ test('remote Claude plugins and native sign-in use the selected host', async ({ 
   await install(page);
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
-  await page.locator('#tools-plugins-tab').click();
-  const plugins = page.locator('#tools-plugins-panel');
+  await page.locator('#tools-tab-plugins').click();
+  const plugins = page.locator('#tools-panel-plugins');
   await expect(plugins.getByRole('button', { name: '安装插件' })).toBeEnabled();
   await plugins.getByRole('button', { name: /remote-kit/ }).click();
   const details = plugins.getByRole('article', { name: '插件详情' });
@@ -419,8 +419,8 @@ test('remote Claude plugins and native sign-in use the selected host', async ({ 
   await expect(page.getByRole('alert')).toContainText('远端命令失败');
   await expect(details.getByRole('button', { name: '启用', exact: true })).toBeEnabled();
 
-  await page.locator('#tools-accounts-tab').click();
-  await expect(page.locator('#tools-accounts-panel').getByText('remote@example.test')).toBeVisible();
+  await page.locator('#tools-tab-accounts').click();
+  await expect(page.locator('#tools-panel-accounts').getByText('remote@example.test')).toBeVisible();
   const calls = await page.evaluate(() => (window as any).__remoteConfigCalls);
   expect(calls.filter((call: any) => call.command === 'operate_remote_plugin')).toMatchObject([
     { args: { targetId: host.id, request: { target: { scope: 'global', contextId: null }, action: 'disable', source: 'remote-plugin@market', baseline: 'remote-enabled' } } },

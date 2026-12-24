@@ -4,6 +4,10 @@
 .quota .iconButton, .quota .refresh { flex: none; }
 .quota .iconButton:hover:not(:disabled), .quota .refresh:hover:not(:disabled) { color: var(--accent-ink); background: var(--accent-soft); }
 .quota[data-empty="true"]:empty { display: none; }
+/* The room of one line of readings, kept while they are on their way when their height is not known yet. */
+.quota { --reading-h: calc(var(--fs-body) * 1.4 + var(--space-1) + 6px + var(--space-0_75) + var(--fs-caption) * 1.45); }
+.expected { height: calc(var(--control-h-sm) + var(--space-1) + var(--reading-h)); }
+.query > .awaited { min-height: var(--reading-h); }
 .linked { color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-regular); }
 .heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0 var(--space-2); min-width: 0; }
 .actions { display: flex; align-items: center; gap: var(--space-1_5); flex-wrap: wrap; }
@@ -16,7 +20,7 @@
 .query + .query { margin-top: var(--space-0_5); border-top: 1px dashed var(--line); padding-top: var(--space-1_5); }
 .queryTitle { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); min-width: 0; }
 .queryTitle > span { color: var(--text-2); font-weight: var(--fw-semibold); overflow-wrap: anywhere; font-size: var(--fs-caption); }
-.queryTitle small { font-size: var(--fs-caption); font-weight: var(--fw-regular); color: var(--text-3); }
+.queryTitle small { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--fs-caption); font-weight: var(--fw-regular); color: var(--text-3); }
 .query[data-stale="true"] .queryTitle .updated { color: var(--warning); }
 .query[data-refreshing="true"] .summaryMetrics { opacity: .72; transition: opacity var(--fast) var(--ease); }
 .summaryMetrics { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); align-items: start; }
@@ -30,9 +34,13 @@
 .metricMeta > span { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .summaryMetric .depletion { display: flex; align-items: center; gap: var(--space-1); color: var(--warning); }
 .depletion > svg { flex: none; }
+/* The readings stand beside the bar when both fit at their full length. Otherwise they move below it as a
+   whole: the text decides, in every language and density, not the width of the window. */
 @container quota-metric (min-width: 460px) {
-  .summaryMetric:not([data-detail]) > .metricBody { grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: var(--space-3); }
-  .summaryMetric:not([data-detail]) .depletion { grid-column: 1 / -1; }
+  .summaryMetric:not([data-detail]) > .metricBody { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-3); }
+  .summaryMetric:not([data-detail]) > .metricBody > :first-child { flex: 1 1 auto; max-width: 100%; }
+  .summaryMetric:not([data-detail]) .metricMeta { flex: 0 1 auto; max-width: 100%; }
+  .summaryMetric:not([data-detail]) .depletion { flex: 1 0 100%; }
 }
 .summaryMetric small { overflow-wrap: anywhere; line-height: 1.45; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .burnDown { display: grid; gap: var(--space-1); margin: 0; }

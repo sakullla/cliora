@@ -851,7 +851,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
       {docErrors[row.key]
         ? <span className={doc.rowSummary} title={docErrors[row.key]}>{t('common.memory.entryReadFailed')}</span>
         : summary
-          ? <span className={doc.rowSummary}>{summary}</span>
+          ? <span className={doc.rowSummary} title={summary}>{summary}</span>
           : row.pending && <span className={doc.rowSummaryPending} aria-hidden="true" />}
       <span className={doc.rowMeta}>
         {row.parsed?.type && <Badge tone={typeTone(row.parsed.type)} data-type={row.parsed.type}>{typeLabel(row.parsed.type)}</Badge>}
@@ -916,16 +916,18 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     notices={<><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={agentError} onRetry={() => void reload(true)} />
       {missingDraft && <StatusBanner tone="warning">{t('common.memory.missingDraft')}</StatusBanner>}
       {Object.keys(docErrors).length > 0 && <StatusBanner tone="warning" action={<Button disabled={busy || refreshing} onClick={() => void reload()}>{t('common.memory.retryBodies')}</Button>}>{t('common.memory.partialBodies', { count: Object.keys(docErrors).length })} {Object.values(docErrors)[0]}</StatusBanner>}
-      {listFailure && !agentError && <StatusBanner tone="error" action={listFailure.retry ? <Button onClick={() => { const retry = listFailure.retry; setListFailure(null); void retry?.(); }}>{t('common.memory.retry')}</Button> : undefined}>{listFailure.message}</StatusBanner>}
+      {listFailure && !agentError && aggregate && <StatusBanner tone="error" action={listFailure.retry ? <Button onClick={() => { const retry = listFailure.retry; setListFailure(null); void retry?.(); }}>{t('common.memory.retry')}</Button> : undefined}>{listFailure.message}</StatusBanner>}
       {failure && !agentError && <StatusBanner tone="error" onDismiss={() => setFailure(null)} action={failure.retry ? <Button onClick={() => { const retry = failure.retry; setFailure(null); void retry?.(); }}>{t('common.memory.retry')}</Button> : undefined}>{failure.message}</StatusBanner>}
       {aggregate && aggregate.failedSources.length > 0 && <div className={styles.sourceFailures}>{aggregate.failedSources.map(item => <p key={item.label} role="status"><Icon name="alert" size={14} />{t('common.memory.sourceFailed', { label: item.label, reason: item.reason })}</p>)}</div>}
       {aggregate && canCreate && destinations.length === 0 && <p className={styles.hint}><Icon name="info" size={14} />{t('common.memory.createUnavailable', { tool })}</p>}
     </>}
-    list={!aggregate && !listFailure
+    list={!aggregate && listFailure
+      ? agentError ? null : <EmptyState state="error" title={t('common.state.error')} detail={listFailure.message} action={listFailure.retry ? <Button onClick={() => { const retry = listFailure.retry; setListFailure(null); void retry?.(); }}>{t('common.memory.retry')}</Button> : undefined} />
+      : !aggregate
       ? <div className={styles.loading} role="status" aria-label={t('common.memory.loading')}><span className="skeleton-block short" /><span className="skeleton-block" /><span className="skeleton-block tall" /></div>
       : aggregate && total === 0
         ? aggregate.failedSources.length
-          ? <EmptyState icon="alert" title={t('common.memory.noteTitle')} detail={t('common.memory.emptyFailed')} action={canCreate && destinations.length > 0 ? <Button variant="primary" disabled={busy} onClick={() => void startCompose()}><Icon name="plus" size={14} />{t('common.memory.create')}</Button> : undefined} />
+          ? <EmptyState state="error" title={t('common.state.error')} detail={t('common.memory.emptyFailed')} action={canCreate && destinations.length > 0 ? <Button variant="primary" disabled={busy} onClick={() => void startCompose()}><Icon name="plus" size={14} />{t('common.memory.create')}</Button> : undefined} />
           : backendStatus
             ? <EmptyState icon="lock" title={t('common.memory.noteTitle')} detail={backendStatus.detail} />
             : <EmptyState icon={null} title={t('common.memory.emptyTitle')} detail={t('common.memory.emptyAll')} action={canCreate && destinations.length > 0 ? <Button variant="primary" disabled={busy} onClick={() => void startCompose()}><Icon name="plus" size={14} />{t('common.memory.create')}</Button> : undefined} />

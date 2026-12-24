@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import {
-  browserLocale, captureLanguage, captureText, findOverflow, isMainModule, localeOut, localeSuffix, openCli, parseCaptureArgs, planTasks,
+  browserLocale, captureLanguage, captureText, captureViewport, findOverflow, isMainModule, localeOut, localeSuffix, openCli, parseCaptureArgs, planTasks,
   previousCaptureCleanup, resolveCaptureLocales, runPool, settleCapture, startPreview, writeGallery,
 } from './capture-ready.mjs';
 
@@ -127,7 +127,7 @@ export async function runMemoryCapture({ browser, url, out, themes = ['light', '
     const shot = { name: scene.name, file, theme, width, locale: language, state: scene.state, pageErrors: [], overflow: false, actionError: null };
     let page = null;
     try {
-      page = await browser.newPage({ viewport: { width, height: 940 }, locale: browserLocale(language), colorScheme: theme, reducedMotion: 'reduce' });
+      page = await browser.newPage({ viewport: captureViewport(width, 940), locale: browserLocale(language), colorScheme: theme, reducedMotion: 'reduce' });
       page.setDefaultTimeout(30000);
       page.on('pageerror', (error) => shot.pageErrors.push(error.message));
       await page.addInitScript(installMock, { fixtures, theme, ...(scene.seed ?? {}) });

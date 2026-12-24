@@ -749,12 +749,12 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     const specIssues = (item.issues?.filter(code => code !== 'duplicate_name').length ?? 0) > 0;
     const tone: Tone = item.state === 'managed' || loadedWithPlugin ? 'success' : item.state === 'unreadable' || item.state === 'read_only' || (entryOrigin === 'plugin' && !loadedWithPlugin) ? 'warning' : 'neutral';
     return <button type="button" key={item.path} className={doc.row} aria-current={current || undefined} title={displayPath(item.path)} onClick={() => void openNative(item)}>
-      <span className={doc.rowTitle}><strong>{item.name}</strong></span>
-      {summary && <span className={doc.rowSummary}>{summary}</span>}
+      <span className={doc.rowTitle}><strong title={item.name}>{item.name}</strong></span>
+      {summary && <span className={doc.rowSummary} title={summary}>{summary}</span>}
       <span className={doc.rowMeta}>
         <Badge tone={tone}>{skillBadge(item)}</Badge>
         {entryOrigin === 'plugin' && <Badge>{t('tools.skills.sourcePlugin')}</Badge>}
-        {entryOrigin === 'plugin' && item.pluginName && <span className={doc.rowNote}>{item.pluginName}</span>}
+        {entryOrigin === 'plugin' && item.pluginName && <span className={doc.rowNote} title={item.pluginName}>{item.pluginName}</span>}
         {duplicate && <Badge tone="warning" title={t('tools.skills.duplicateNote')}>{t('tools.skills.stateDuplicate')}</Badge>}
         {specIssues && <Badge tone="warning">{t('tools.skills.specIssues')}</Badge>}
       </span>
@@ -913,14 +913,14 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     </>}
     notices={<><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={agentError} onRetry={() => void loadNativeSkills().catch(() => {})} />{recovery || (scanError && !agentError) ? <>
       {recovery}
-      {scanError && !agentError && <p className={styles.error} role="status">{t('tools.skills.scanFailed', { detail: scanError })}</p>}
+      {scanError && !agentError && entries.length > 0 && <p className={styles.error} role="status">{t('tools.skills.scanFailed', { detail: scanError })}</p>}
     </> : null}</>}
     list={needsProject
       ? <div className={doc.noMatch}><Icon name="folder" size={20} /><p>{t('tools.mcp.pickProjectFirst')}</p></div>
       : listLoading && !entries.length
         ? <div className={styles.skeleton} role="status" aria-label={t('tools.skills.listLoading')}><SkeletonRows count={3} /></div>
         : scanError && !entries.length
-          ? null
+          ? agentError ? null : <EmptyState state="error" title={t('tools.skills.loadFailed')} detail={scanError} action={<Button onClick={() => void loadNativeSkills().catch(() => {})}>{t('tools.workspace.contextRetry')}</Button>} />
           : !entries.length
             ? <EmptyState icon={null} title={t('tools.skills.emptyTitle')} detail={t('tools.skills.emptyDetail')} action={!adding && (!remoteTargetId || remoteWritable) ? <Button variant="primary" disabled={busy} onClick={() => void openAdding()}><Icon name="plus" size={14} />{t('tools.skills.add')}</Button> : undefined} />
             : filtering && !visible.length

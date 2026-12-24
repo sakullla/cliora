@@ -20,7 +20,10 @@ export type CompareSummaryDrawerProps = {
   open: boolean;
   group: CompareGroup | null;
   sessionsById: ReadonlyMap<string, WorkbenchSession>;
-  snapshotsById: ReadonlyMap<string, AcpSessionSnapshot>;
+  /** The live conversation of a candidate, and how to hear about its changes: new steps alone do
+   *  not re-render the workbench, so the drawer listens itself while it is open. */
+  readSnapshot: (sessionId: string) => AcpSessionSnapshot | undefined;
+  subscribeSnapshot: (sessionId: string, listener: () => void) => () => void;
   onFetchChanges: (sessionId: string) => Promise<AcpWorktreeChanges | null>;
   /** Compares the same relative file path between two candidate worktree directories (Candidate A vs B, R3). */
   onCompareFileDiff?: (leftDirectory: string, rightDirectory: string, path: string) => Promise<AcpWorktreeFileDiff>;
@@ -51,7 +54,8 @@ export function CompareSummaryDrawer({
   open,
   group,
   sessionsById,
-  snapshotsById,
+  readSnapshot,
+  subscribeSnapshot,
   onFetchChanges,
   onCompareFileDiff,
   onInspectWorktreeCleanup,
@@ -99,6 +103,28 @@ export function CompareSummaryDrawer({
   const groupId = group?.id ?? null;
   const adoptedCandidateId = group?.adoptedCandidateId ?? null;
   const candidateKey = JSON.stringify(group?.candidates.map(item => [item.id, item.sessionId, item.worktreePath, item.cleanedUp]));
+
+  const [, setSnapshotRevision] = useState(0);
+  const sessionKey = JSON.stringify(group?.candidates.flatMap((item) => item.sessionId ?? []) ?? []);
+  useEffect(() => {
+    if (!open) return undefined;
+    let timer: number | null = null;
+    // A streaming candidate changes every frame; the figures only have to keep up with a reader.
+    const refresh = () => {
+      timer ??= window.setTimeout(() => { timer = null; setSnapshotRevision((value) => value + 1); }, 200);
+    };
+    const stops = (JSON.parse(sessionKey) as string[]).map((id) => subscribeSnapshot(id, refresh));
+    // Whatever arrived between this render and the subscription.
+    refresh();
+    return () => {
+      stops.forEach((stop) => stop());
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [open, sessionKey, subscribeSnapshot]);
+  const snapshotsById = new Map((open && group ? group.candidates : []).flatMap((item): Array<[string, AcpSessionSnapshot]> => {
+    const snapshot = item.sessionId ? readSnapshot(item.sessionId) : undefined;
+    return item.sessionId && snapshot ? [[item.sessionId, snapshot]] : [];
+  }));
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;

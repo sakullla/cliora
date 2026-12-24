@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { EmptyState } from '../../components/EmptyState';
 import { Icon } from '../../components/Icon';
 import { StatusBanner } from '../../components/StatusBanner';
-import { Badge, Button, IconButton, Segmented, Switch } from '../../components/ui';
+import { Badge, Button, IconButton, Segmented, StatePanel, Switch } from '../../components/ui';
 import { confirmAction } from '../../lib/confirm';
 import { mobileRemote, nativeAvailable, onMobileRemoteChanged } from '../../lib/native';
 import type { Tone } from '../../lib/statusTone';
@@ -1056,14 +1056,9 @@ export function RemoteControlSettings({
           </div>
           {auditError && <StatusBanner tone="error">{auditError}</StatusBanner>}
           {auditLoading && auditEntries.length === 0 ? (
-            <div className={styles.empty} role="status">
-              <strong>{t('settings.mobileRemote.auditLoading')}</strong>
-            </div>
+            <StatePanel state="loading" title={t('settings.mobileRemote.auditLoading')} rows={4} twoLine />
           ) : auditEntries.length === 0 ? (
-            <div className={styles.empty}>
-              <strong>{t('settings.mobileRemote.auditEmptyTitle')}</strong>
-              <p>{t('settings.mobileRemote.auditEmptyDetail')}</p>
-            </div>
+            <StatePanel layout="inline" state="empty" icon="smartphone" title={t('settings.mobileRemote.auditEmptyTitle')} detail={t('settings.mobileRemote.auditEmptyDetail')} />
           ) : (
             <ul className={styles.list}>
               {auditEntries.map((entry) => (
@@ -1093,20 +1088,13 @@ export function RemoteControlSettings({
   // --- Main View ---
   if (loading && !status) {
     return (
-      <div className={styles.empty} role="status">
-        <strong>{t('settings.mobileRemote.loading')}</strong>
-      </div>
+      <StatePanel state="loading" title={t('settings.mobileRemote.loading')} rows={4} twoLine />
     );
   }
 
   if (loadError && !status) {
     return (
-      <StatusBanner
-        tone="error"
-        action={<Button variant="secondary" size="sm" onClick={() => void reloadAll()}>{t('settings.mobileRemote.retry')}</Button>}
-      >
-        {loadError}
-      </StatusBanner>
+      <StatePanel state="error" title={loadError} action={<Button variant="secondary" size="sm" onClick={() => void reloadAll()}>{t('settings.mobileRemote.retry')}</Button>} />
     );
   }
 
@@ -1369,10 +1357,7 @@ export function RemoteControlSettings({
         )}
 
         {devices.length === 0 ? (
-          <div className={styles.empty}>
-            <strong>{t('settings.mobileRemote.devicesEmptyTitle')}</strong>
-            <p>{t('settings.mobileRemote.devicesEmptyDetail')}</p>
-          </div>
+          <StatePanel layout="inline" state="empty" icon="smartphone" title={t('settings.mobileRemote.devicesEmptyTitle')} detail={t('settings.mobileRemote.devicesEmptyDetail')} />
         ) : (
           <ul className={styles.list}>
             {devices.map((device) => {
@@ -2012,10 +1997,7 @@ export function RemoteControlSettings({
                 </form>
 
                 {channels.length === 0 ? (
-                  <div className={styles.empty}>
-                    <strong>{t('settings.mobileRemote.notifyEmptyTitle')}</strong>
-                    <p>{t('settings.mobileRemote.notifyEmptyDetail')}</p>
-                  </div>
+                  <StatePanel layout="inline" state="empty" icon="smartphone" title={t('settings.mobileRemote.notifyEmptyTitle')} detail={t('settings.mobileRemote.notifyEmptyDetail')} />
                 ) : (
                   <ul className={styles.list}>
                     {channels.map((channel) => {

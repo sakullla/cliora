@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { isRemoteMcp, isSensitiveKey, isValueReference, mcpCommandLine, mcpTransportBadge } from '../../lib/mcp';
+import { isRemoteMcp, isSecretEntry, maskMcpArgs, maskMcpCommand, maskMcpUrl, mcpSummary, mcpTransportBadge } from '../../lib/mcp';
 import type { McpDefinition, NativeMcpEntry } from '../../types/resources';
 import { Icon } from '../Icon';
 import styles from './McpDetails.module.css';
@@ -11,7 +11,7 @@ function Values({ label, values }: { label: string; values: Record<string, strin
   const entries = Object.entries(values).filter(([key]) => key.trim());
   if (!entries.length) return <p className={styles.none}>{t('tools.mcp.detailNoValues')}</p>;
   return <dl className={styles.values} aria-label={label}>{entries.map(([key, value]) => {
-    const sensitive = isSensitiveKey(key) && !!value && !isValueReference(value);
+    const sensitive = isSecretEntry(key, value);
     const shown = !sensitive || revealed.has(key);
     return <div className={styles.value} key={key}>
       <dt>{key}{sensitive && <Icon name="lock" size={11} />}</dt>
@@ -29,7 +29,7 @@ export function McpDetails({ item, children, statusInHeader = false }: { item: M
       {!statusInHeader && <span className={styles.transport} data-transport={item.transport}><Icon name={isRemoteMcp(item.transport) ? 'globe' : 'terminal'} size={15} />{mcpTransportBadge(item.transport)}</span>}
       {enabled !== null && !statusInHeader && <span className={styles.enabled} data-on={enabled || undefined}>{enabled ? t('tools.plugins.enabled') : t('tools.quota.disabled')}</span>}
       {'protectedValues' in item && item.protectedValues && <span className={styles.protected}><Icon name="lock" size={12} />{t('tools.mcp.detailProtected')}</span>}
-      <span className={styles.commandPreview} title={mcpCommandLine(item.command, item.args) || item.url || ''}><code>{isRemoteMcp(item.transport) ? item.url || '—' : mcpCommandLine(item.command, item.args) || '—'}</code></span>
+      <span className={styles.commandPreview} title={mcpSummary(item)}><code>{mcpSummary(item) || '—'}</code></span>
     </div>
     <section className={styles.section}>
       <h4>{t('library.resources.connectionSection')}</h4>
@@ -37,10 +37,10 @@ export function McpDetails({ item, children, statusInHeader = false }: { item: M
         <div><dt>{t('tools.mcp.name')}</dt><dd>{item.name}</dd></div>
         <div><dt>{t('tools.mcp.type')}</dt><dd>{t('tools.mcp.transportName.' + item.transport)}</dd></div>
         {item.transport === 'stdio' ? <>
-          <div><dt>{t('tools.mcp.command')}</dt><dd><code>{item.command || '—'}</code></dd></div>
-          <div><dt>{t('tools.mcp.args')}</dt><dd>{item.args.length ? <ol className={styles.args}>{item.args.map((arg, index) => <li key={index}><code>{arg}</code></li>)}</ol> : '—'}</dd></div>
+          <div><dt>{t('tools.mcp.command')}</dt><dd><code>{maskMcpCommand(item.command) || '—'}</code></dd></div>
+          <div><dt>{t('tools.mcp.args')}</dt><dd>{item.args.length ? <ol className={styles.args}>{maskMcpArgs(item.args).map((arg, index) => <li key={index}><code>{arg}</code></li>)}</ol> : '—'}</dd></div>
           <div><dt>{t('tools.mcp.cwd')}</dt><dd><code>{item.cwd?.trim() || '—'}</code></dd></div>
-        </> : <div><dt>{t('tools.mcp.urlAria')}</dt><dd><code>{item.url || '—'}</code></dd></div>}
+        </> : <div><dt>{t('tools.mcp.urlAria')}</dt><dd><code>{maskMcpUrl(item.url ?? '') || '—'}</code></dd></div>}
       </dl>
     </section>
     {children}

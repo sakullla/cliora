@@ -1,7 +1,7 @@
 import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixtures.mjs';
 import { type Locator, type Page } from '@playwright/test';
 import { expect, freshPage, test } from './sharedPage';
-import { cliSwitcher, openCli } from './cli-switcher';
+import { cliItem, openCli } from './cli-switcher';
 import { openHome } from './loadApp';
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(installPromptFixtureBridge); });
@@ -680,7 +680,7 @@ test('many profiles stay in one searchable menu', async ({ page }) => {
       } },
     });
   });
-  await page.setViewportSize({ width: 1360, height: 768 });
+  await page.setViewportSize({ width: 1160, height: 768 });
   await page.goto('/');
   await openHome(page);
   const tools = page.getByLabel('受管理工具');
@@ -690,8 +690,12 @@ test('many profiles stay in one searchable menu', async ({ page }) => {
   // One line: the model is in the tooltip and the open list, not under the name.
   await expect(menu).not.toContainText('m0');
   await expect(menu).toHaveAttribute('title', /日常 · m0/);
-  const rowHeight = await menu.evaluate((element) => element.closest('[data-tool-row]')?.getBoundingClientRect().height ?? 999);
-  expect(rowHeight).toBeLessThan(56);
+  const rowHeight = () => menu.evaluate((element) => element.closest('[data-tool-row]')?.getBoundingClientRect().height ?? 999);
+  expect(await rowHeight()).toBeLessThan(56);
+  // Beside the repositories on a wide page the switcher takes a second line, never more.
+  await page.setViewportSize({ width: 1360, height: 768 });
+  await expect.poll(rowHeight).toBeGreaterThan(56);
+  expect(await rowHeight()).toBeLessThanOrEqual(72);
   await menu.click();
   const list = page.getByRole('listbox', { name: '切换Codex的配置' });
   await expect(list.getByRole('option')).toHaveCount(20);
@@ -976,7 +980,7 @@ test('desktop tools launch directly and an uninstalled editor keeps official gui
   await cursor.getByRole('button', { name: '去安装 →', exact: true }).click();
   const workspace = page.getByRole('region', { name: '工具' });
   await expect(workspace.getByRole('heading', { level: 2, name: 'Cursor' })).toBeVisible();
-  await expect(cliSwitcher(page)).toHaveAccessibleName('Cursor，切换 CLI');
+  await expect(cliItem(page, 'Cursor')).toHaveAttribute('aria-current', 'true');
   const guide = workspace.getByRole('link', { name: '官方安装说明 ↗' });
   await expect(guide).toBeVisible();
   await expect(guide).toHaveAttribute('href', /cursor\.com/);
@@ -1578,6 +1582,12 @@ test('recent sessions expose empty and failed reads, then recover to a resumable
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
     await expect(recent.getByRole('button', { name: /继续会话「一段很长/ })).toBeVisible();
+    // Continue working sits beside the launcher on a wide page and leads it on a narrow one.
+    const [side, main] = [(await recent.boundingBox())!, (await page.getByRole('region', { name: '项目与启动' }).boundingBox())!];
+    if (width === 1360) {
+      expect(side.x).toBeGreaterThanOrEqual(main.x + main.width);
+      expect(Math.abs(side.y - main.y)).toBeLessThanOrEqual(1);
+    } else expect(side.y + side.height).toBeLessThanOrEqual(main.y);
   }
   await page.setViewportSize({ width: 1360, height: 900 });
   await recent.getByRole('button', { name: '在记录中查看「第二个最近会话」', exact: true }).click();
@@ -1650,7 +1660,7 @@ const details = (page: Page) => page.evaluate(() => (window as unknown as { __de
 
 test('remote project details are keyboard readable and copyable, and the same host keeps directories apart', async ({ page }) => {
   await installProjectDetails(page);
-  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.setViewportSize({ width: 1100, height: 900 });
   await page.goto('/');
   await openHome(page);
   const projects = page.getByRole('region', { name: '项目与启动' });
@@ -1695,6 +1705,8 @@ test('remote project details are keyboard readable and copyable, and the same ho
   const title = await long.locator('strong').first().evaluate((node) => ({ width: node.getBoundingClientRect().width, card: node.closest('[data-project-id]')!.getBoundingClientRect().width, lines: Math.round(node.getBoundingClientRect().height / parseFloat(getComputedStyle(node).lineHeight)), full: node.getAttribute('title') }));
   expect(title.width).toBeGreaterThan(title.card * 0.25);
   expect(title.lines).toBe(1);
+  // The width there is belongs to the name: it is not cut while its row still has room.
+  expect(await long.locator('strong').first().evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
   expect(title.full).toBe('栖点桌面工具远程开发环境主仓库与发布脚本');
   await long.getByRole('button', { name: /的更多操作$/ }).click();
   await page.getByRole('menuitem', { name: '项目信息', exact: true }).click();

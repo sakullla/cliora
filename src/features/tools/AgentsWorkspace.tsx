@@ -20,7 +20,7 @@ import { SkeletonRows } from '../../components/Skeleton';
 import { EmptyState } from '../../components/EmptyState';
 import { Icon } from '../../components/Icon';
 import { modLabel, saveShortcutHint, searchShortcutHint, withMod } from '../../lib/shortcut';
-import { Badge, Button, IconButton } from '../../components/ui';
+import { Badge, Button, IconButton, StatePanel } from '../../components/ui';
 
 function message(error: unknown) { return error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error); }
 function remoteAgentPath(toolId: string, scope: Scope, projectPath: string, name: string, format: string) {
@@ -287,9 +287,11 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     <details><summary>{t('tools.agents.lastFiles')}</summary>{last.changedPaths.map(path => <p key={path}>{path}</p>)}</details>
     <Button size="sm" disabled={busy || dirty} onClick={() => void operate('restore')}>{t('tools.agents.restoreLast')}</Button>
   </div> : null;
-  const notices = (busy && snapshot) || (error && !agentError) ? <>
+  // Nothing was read at all: the list itself says so, with the retry.
+  const loadFailed = !snapshot && !busy && !!error && !agentError;
+  const notices = (busy && snapshot) || (error && !agentError && !loadFailed) ? <>
     {busy && snapshot && <p className={styles.busy} role="status">{t('tools.agents.busy')}</p>}
-    {error && !agentError && <StatusBanner tone="error" onDismiss={() => setError('')}>{error}</StatusBanner>}
+    {error && !agentError && !loadFailed && <StatusBanner tone="error" onDismiss={() => setError('')}>{error}</StatusBanner>}
   </> : null;
   const account = accountLabel(contextId);
   const format = snapshot?.capability.format ?? 'text';
@@ -324,15 +326,15 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     list={!snapshot && busy
       ? <div className={styles.listWrap} role="status" aria-label={t('tools.agents.loading')}><SkeletonRows count={3} /></div>
       : !snapshot
-        ? <div className={styles.listWrap} />
+        ? <div className={styles.listWrap}>{loadFailed && <EmptyState state="error" title={t('tools.agents.loadFailed')} detail={error} action={<Button onClick={() => void refresh()}>{t('tools.workspace.contextRetry')}</Button>} />}</div>
         : <div className={styles.listWrap}>
-          {!supported && <EmptyState icon="alert" title={t('library.resources.installState.unavailable')} detail={[snapshot.capability.detail, snapshot.detail].filter(Boolean).join(' ')} />}
+          {!supported && <StatePanel state="offline" title={t('library.resources.installState.unavailable')} detail={[snapshot.capability.detail, snapshot.detail].filter(Boolean).join(' ')} />}
           {supported && !entries.length && <EmptyState icon={null} title={t('tools.agents.emptyTitle')} detail={t('tools.agents.empty')} action={<Button variant="primary" disabled={busy} onClick={() => void createNew()}>{t('tools.agents.create')}</Button>} />}
           {supported && entries.length > 0 && filtered.length === 0 && <div className={doc.noMatch}><Icon name="search" size={18} /><p>{t('tools.agents.noMatch')}</p><Button size="sm" onClick={() => { setSearch(''); setFilter('all'); }}>{t('tools.plugins.clearFilter')}</Button></div>}
           {supported && filtered.length > 0 && <ul className={doc.rows} aria-label={t('tools.agents.title')}>{filtered.map(entry => <li key={entry.id}>
             <button type="button" className={doc.row} aria-current={opened?.id === entry.id ? 'true' : undefined} data-disabled={!entry.enabled || undefined} disabled={busy} onClick={() => void openEntry(entry)}>
-              <span className={doc.rowTitle}><strong>{entry.name}</strong></span>
-              <span className={doc.rowSummary}>{entry.description || t('tools.agents.noDescription')}</span>
+              <span className={doc.rowTitle}><strong title={entry.name}>{entry.name}</strong></span>
+              <span className={doc.rowSummary} title={entry.description || undefined}>{entry.description || t('tools.agents.noDescription')}</span>
               <span className={doc.rowMeta}>
                 <Badge tone={entry.enabled ? 'success' : 'neutral'} title={t('tools.agents.badgeTitle')}>{statusText(entry)}</Badge>
                 {entry.launchable != null && <Badge>{entry.launchable ? t('tools.agents.mainAgentBadge') : t('tools.agents.subagentBadge')}</Badge>}

@@ -153,7 +153,7 @@ test('custom dates apply atomically, normalize reversed dates and support keyboa
   await page.clock.setFixedTime(new Date('2026-10-02T12:00:00'));
   const range = page.getByRole('group', { name: '会话筛选' }).getByRole('button', { name: '时间范围', exact: true });
   const pickCustom = async () => { await range.click(); await page.getByRole('listbox', { name: '时间范围' }).getByRole('option', { name: '自定义', exact: true }).click(); };
-  await page.getByRole('group', { name: '会话筛选' }).locator('summary').filter({ hasText: '更多筛选' }).click();
+  await page.getByRole('group', { name: '会话筛选' }).getByRole('button', { name: '更多筛选', exact: true }).click();
   await pickCustom();
   const dialog = page.getByRole('dialog', { name: '自定义时间范围' });
   await expect(dialog.locator('input[type="date"]')).toHaveCount(0);
@@ -194,20 +194,22 @@ test('the session filter bar applies favorite, time and model filters and shows 
   await favorite.click();
   await expect.poll(async () => (await lastFilter())?.favoriteOnly).toBe(false);
 
-  const more = bar.locator('summary').filter({ hasText: '更多筛选' });
+  const more = bar.getByRole('button', { name: /^更多筛选/ });
   await expect(bar.getByRole('button', { name: '时间范围', exact: true })).toBeHidden();
   await more.click();
   await expect(bar.getByRole('button', { name: '时间范围', exact: true })).toBeVisible();
   await bar.getByRole('button', { name: '时间范围', exact: true }).click();
   await page.getByRole('listbox', { name: '时间范围' }).getByRole('option', { name: '今天', exact: true }).click();
   await expect.poll(lastFilter).toMatchObject({ fromMs: new Date('2026-10-02T00:00:00').getTime(), toMs: new Date('2026-10-03T00:00:00').getTime() });
-  await expect(chips.getByRole('button', { name: '时间：今天' })).toBeVisible();
+  // The open row states its own conditions; closing it turns them into chips, never both.
+  await expect(chips).toHaveCount(0);
 
   await bar.getByRole('button', { name: '筛选模型', exact: true }).click();
   await page.getByRole('listbox', { name: '筛选模型' }).getByRole('option', { name: 'gpt-6-astra', exact: true }).click();
   await expect.poll(async () => (await lastFilter())?.model).toBe('gpt-6-astra');
-  await expect(chips.getByRole('button', { name: '模型：gpt-6-astra' })).toBeVisible();
   await expect(bar.getByRole('button', { name: '筛选项目', exact: true })).toBeVisible();
+  await more.click();
+  await expect(chips.getByRole('button', { name: '时间：今天' })).toBeVisible();
 
   await chips.getByRole('button', { name: '模型：gpt-6-astra' }).click();
   await expect.poll(async () => (await lastFilter())?.model).toBeNull();

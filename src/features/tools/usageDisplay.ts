@@ -12,6 +12,15 @@ export function usagePercent(metric: UsageMetric): number | null {
   const used = metric.used ?? (metric.remaining === null ? null : metric.total - metric.remaining);
   return used === null ? null : used / metric.total * 100;
 }
+/** `over`: past the limit. `spent`: exactly used up. `near`: at least 90% used. */
+export type UsageLevel = 'over' | 'spent' | 'near' | 'normal';
+export function usageLevel(metric: UsageMetric): UsageLevel {
+  if (metric.unlimited) return 'normal';
+  const percent = usagePercent(metric);
+  if (metric.remaining !== null && metric.remaining < 0 || percent !== null && percent > 100) return 'over';
+  if (percent !== null && percent >= 100 || metric.remaining === 0 && metric.total !== null && metric.total > 0) return 'spent';
+  return percent !== null && percent >= 90 ? 'near' : 'normal';
+}
 export function usageUnit(metric: UsageMetric): string {
   const unit = metric.unit;
   return unit.kind === 'currency' ? unit.code : unit.kind === 'custom' ? unit.label : { tokens: 'Token', requests: i18n.t('tools.usage.unitRequests'), credits: i18n.t('tools.usage.unitCredits') }[unit.kind];

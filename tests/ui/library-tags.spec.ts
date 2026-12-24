@@ -35,8 +35,8 @@ test('library category is edited and filtered as tags', async ({ page }) => {
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
   await page.getByRole('tab', { name: '长期规则' }).click();
   const firstCard = page.getByRole('article').filter({ has: page.getByRole('button', { name: '已有规则', exact: true }) });
-  await expect(firstCard.getByText('开发', { exact: true })).toBeVisible();
-  await expect(firstCard.getByText('写作', { exact: true })).toBeVisible();
+  await expect(firstCard.getByText('#开发', { exact: true })).toBeVisible();
+  await expect(firstCard.getByText('#写作', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '新建规则' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByLabel('标题')).toBeVisible();
@@ -63,7 +63,7 @@ test('library category is edited and filtered as tags', async ({ page }) => {
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole('button', { name: '发布检查' })).toBeVisible();
   const savedCard = page.getByRole('article').filter({ has: page.getByRole('button', { name: '发布检查', exact: true }) });
-  await expect(savedCard.getByText('文档', { exact: true })).toBeVisible();
+  await expect(savedCard.getByText('#文档', { exact: true })).toBeVisible();
   await expect(savedCard.getByRole('group', { name: '发布检查 的 CLI · 全局', exact: true })).toBeVisible();
   await expect(savedCard.getByRole('group', { name: '发布检查 的复用操作', exact: true })).toBeVisible();
   // The selected tab already names the section: no repeated description line under the tabs.
@@ -261,7 +261,7 @@ test('library rows lead with the title, name their source, and stay inside 640',
   for (const width of [1360, 900, 640]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(card.getByRole('button', { name: '启动会话' })).toBeVisible();
-    await expect(card.getByText('复盘', { exact: true })).toBeVisible();
+    await expect(card.getByText('#复盘', { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), String(width)).toBeLessThanOrEqual(0);
     expect(await card.evaluate((node) => node.scrollWidth - node.clientWidth), String(width)).toBeLessThanOrEqual(1);
   }
@@ -297,6 +297,7 @@ test('library lists keep first failure, confirmed empty, no match and failed ref
   // First failure: an error with an in-place retry, never the empty library or a zero count.
   await expect(library.getByRole('heading', { name: '暂时无法读取提示词' })).toBeVisible();
   await expect(library.getByText('library fixture read denied')).toBeVisible();
+  await expect(library.getByRole('alert').filter({ hasText: '暂时无法读取提示词' })).toHaveAttribute('data-state', 'error');
   await expect(library.getByText('还没有提示词')).toHaveCount(0);
   await expect(library.getByText(/命中 \d+ \/ 共/)).toHaveCount(0);
   await expect(promptTab.locator('[data-count-state="unknown"]')).toHaveText('?');
@@ -335,6 +336,7 @@ test('library lists keep first failure, confirmed empty, no match and failed ref
   await page.evaluate(() => { (window as any).__libraryControl.fail = true; });
   await library.getByRole('tab', { name: /长期规则/ }).click();
   await expect(library.getByRole('heading', { name: '暂时无法读取规则' })).toBeVisible();
+  await expect(library.getByRole('alert').filter({ hasText: '暂时无法读取规则' })).toHaveAttribute('data-state', 'error');
   await expect(library.getByRole('button', { name: 'release note', exact: true })).toHaveCount(0);
 });
 
@@ -413,7 +415,7 @@ test('the Skill section waits before its first read settles and never flashes th
   const { library, tabs } = await openCountLibrary(page);
   await page.evaluate(() => { (window as any).__libraryControl.holdSkills = true; });
   await tabs.getByRole('tab', { name: /Skill/ }).click();
-  await expect(library.getByRole('status', { name: '正在读取 Skill' })).toBeVisible();
+  await expect(library.getByRole('status').filter({ hasText: '正在读取 Skill' })).toBeVisible();
   await page.evaluate(() => (window as any).__libraryControl.releaseSkills?.());
   await expect(library.getByRole('button', { name: 'code-review', exact: true })).toBeVisible();
   expect(await page.evaluate(() => (window as any).__librarySeen.skillFailure)).toBe(false);
@@ -461,8 +463,8 @@ test('library prompt editor commits pending tag text on save and cards support d
   await dialog.getByRole('button', { name: '保存' }).click();
   await expect(dialog).toHaveCount(0);
   const createdCard = page.getByRole('article').filter({ has: page.getByRole('button', { name: '测试提示词', exact: true }) });
-  await expect(createdCard.getByText('测试', { exact: true })).toBeVisible();
-  await expect(createdCard.getByText('回归', { exact: true })).toBeVisible();
+  await expect(createdCard.getByText('#测试', { exact: true })).toBeVisible();
+  await expect(createdCard.getByText('#回归', { exact: true })).toBeVisible();
 
   // Duplicate and delete directly from the card's row menu.
   await createdCard.getByRole('button', { name: '更多操作', exact: true }).click();
@@ -759,4 +761,129 @@ test('a prompt form without known tags shows no suggestion list', async ({ page 
   await expect(options).toHaveCount(0);
   await expect(dialog.getByRole('listbox')).toHaveCount(0);
   await expect(field).toHaveAttribute('aria-expanded', 'false');
+});
+
+/** Prompts, rules, MCP and Skill with enough fictional rows to compare, or every read failing. */
+async function openFullLibrary(page: Page, { fail = false, density = '' } = {}) {
+  await page.addInitScript(({ fail, density }) => {
+    if (density) localStorage.setItem('cliora:interface-density', density);
+    const long = 'example-long-name-without-any-break-'.repeat(4);
+    const item = (kind: string, index: number) => ({ id: `${kind}-${index}`, kind, title: index === 1 ? `${kind} ${long}` : `${kind} item ${index}`, body: index === 1 ? `${long}\n`.repeat(60) : `${kind} body ${index}`, category: index === 1 ? `${long},beta` : 'alpha,beta', projectId: null, version: 1, updatedAt: 1790758800 });
+    const rows = ['prompt', 'rule'].flatMap((kind) => Array.from({ length: 12 }, (_, index) => item(kind, index)));
+    const mcp = Array.from({ length: 12 }, (_, index) => ({ id: `mcp-${index}`, name: index === 1 ? long : `mcp-item-${index}`, transport: 'stdio', command: 'example-server', args: index === 1 ? [long, long] : ['--port', '1'], cwd: '', url: '', env: { EXAMPLE_TOKEN: 'fixture-env-value' }, headers: {}, inLibrary: true, version: 1 }));
+    const skills = Array.from({ length: 12 }, (_, index) => ({ id: `skill-${index}`, name: index === 1 ? long : `skill-item-${index}`, description: `${long} description`, compatibility: null, source: '/work/example/skill', digest: 'd', fileCount: 2, updatedAt: 1790758800, inLibrary: true }));
+    const facet = { state: 'available', reason: '' };
+    const tools = Array.from({ length: 8 }, (_, index) => ({ id: `tool_${index}`, name: `Example CLI ${index}`, interfaceFormats: [], nativeConfig: facet, resources: facet, management: { accounts: false, mcp: true, skills: true, agents: false, plugins: false, projectPlugins: false, rules: { global: true, project: false, catalog: false, globalReason: '', projectReason: '' } } }));
+    Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: { transformCallback: () => 1, invoke: async (command: string, args: Record<string, any> = {}) => {
+      if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: tools.map((tool) => tool.id), theme: 'light' }, tools: tools.map(({ id, name }) => ({ id, name })) };
+      if (command === 'list_cli_adapters') return { registered: tools, managedIds: tools.map((tool) => tool.id), preservedUnknown: [] };
+      if (command === 'get_launch_settings') return { selected: 'auto', terminals: [] };
+      if (command === 'get_tray_status') return { available: false, error: null };
+      if (fail && ['list_library_items', 'list_mcp_definitions', 'list_skill_packages'].includes(command)) throw { message: 'example read denied' };
+      if (command === 'list_library_items') return rows.filter((row) => row.kind === args.kind);
+      if (command === 'list_mcp_definitions') return structuredClone(mcp);
+      if (command === 'list_skill_packages') return structuredClone(skills);
+      if (command.startsWith('list_')) return [];
+      return command.startsWith('plugin:event|') ? 1 : null;
+    } } });
+  }, { fail, density });
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
+  return page.getByRole('region', { name: '资料库内容' });
+}
+
+test('a first read that fails is one alert in the failure style in all four sections', async ({ page }) => {
+  const library = await openFullLibrary(page, { fail: true });
+  for (const [tab, title] of [['提示词', '暂时无法读取提示词'], ['长期规则', '暂时无法读取规则'], ['MCP', '暂时无法读取 MCP'], ['Skill', '暂时无法读取 Skill']]) {
+    await library.getByRole('tab', { name: tab, exact: true }).click();
+    const panel = library.getByRole('tabpanel', { name: tab, exact: true });
+    const alert = panel.getByRole('alert').filter({ hasText: title });
+    await expect(alert).toHaveAttribute('data-state', 'error');
+    await expect(alert.getByRole('button')).toBeVisible();
+    await expect(panel.locator('[data-state="empty"]')).toHaveCount(0);
+    const color = await alert.locator('.empty-symbol').evaluate((node) => {
+      const probe = document.body.appendChild(document.createElement('i'));
+      probe.style.color = 'var(--danger)';
+      const danger = getComputedStyle(probe).color;
+      probe.remove();
+      return getComputedStyle(node).color === danger;
+    });
+    expect(color, tab).toBe(true);
+  }
+  // The failure is said once: no toast repeats it.
+  await expect(page.locator('.toast').filter({ hasText: 'example read denied' })).toHaveCount(0);
+});
+
+for (const density of ['compact', 'standard', 'relaxed']) {
+  test(`library sections split only when wide and never overflow from 720 to 2560px (${density})`, async ({ page }) => {
+    const library = await openFullLibrary(page, { density });
+    for (const tab of ['提示词', '长期规则', 'MCP', 'Skill']) {
+      await library.getByRole('tab', { name: tab, exact: true }).click();
+      await expect(library.locator('[data-library-id], [data-mcp-id], [data-skill-id]')).toHaveCount(12);
+      for (const width of [720, 1160, 1440, 1920, 2560]) {
+        await page.setViewportSize({ width, height: 900 });
+        const label = `${tab} ${density} ${width}`;
+        await expect(library.locator('[data-library-split]'), label).toHaveCount(width >= 1440 ? 1 : 0);
+        // Clicking the current row again would open its editor.
+        const second = library.locator('[data-list-row] > button').nth(1);
+        if (width >= 1440 && await second.getAttribute('aria-current') !== 'true') await second.click();
+        const wide = await page.evaluate(() => {
+          const over = (node: Element) => node.scrollWidth - node.clientWidth;
+          const parts = [document.documentElement, ...document.querySelectorAll('main.content, [data-library-split], [data-library-detail], [data-library-detail-body]')];
+          return Math.max(...parts.map(over));
+        });
+        expect(wide, label).toBeLessThanOrEqual(1);
+        if (width < 1440) continue;
+        const boxes = await library.locator('[data-library-split]').evaluate((node) => {
+          const list = node.querySelector('ul')!.getBoundingClientRect();
+          const detail = node.querySelector('[data-library-detail]')!.getBoundingClientRect();
+          return { beside: detail.left >= list.right && Math.abs(detail.top - list.top) < 2, wider: detail.width > list.width, inView: detail.bottom <= innerHeight, right: detail.right <= innerWidth };
+        });
+        expect(boxes, label).toEqual({ beside: true, wider: true, inView: true, right: true });
+      }
+    }
+  });
+}
+
+test('the picked and the hovered item are tinted from edge to edge, and short facts stay whole beside long ones', async ({ page }) => {
+  const library = await openFullLibrary(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const tab of ['提示词', '长期规则', 'MCP', 'Skill']) {
+    await library.getByRole('tab', { name: tab, exact: true }).click();
+    const items = library.locator('[data-library-split] li:has(> [data-list-row])');
+    await expect(items).toHaveCount(12);
+    await expect(library.locator('[data-list-row][data-selected]')).toHaveCount(1);
+    const paint = (index: number) => items.nth(index).evaluate((node) => {
+      const probe = document.body.appendChild(document.createElement('i'));
+      const colour = (value: string) => { probe.style.background = value; return getComputedStyle(probe).backgroundColor; };
+      const names = { selected: colour('var(--accent-soft)'), hover: colour('var(--row-hover)'), none: colour('transparent') };
+      probe.remove();
+      const of = (el: Element) => { const own = getComputedStyle(el).backgroundColor; return Object.entries(names).find(([, value]) => value === own)?.[0] ?? own; };
+      return { item: of(node), row: of(node.querySelector('[data-list-row]')!) };
+    });
+    await page.mouse.move(2, 2);
+    await expect.poll(() => paint(0), { message: tab }).toEqual({ item: 'selected', row: 'none' });
+    // The free space before the row counts as the item too.
+    const box = (await items.nth(3).boundingBox())!;
+    await page.mouse.move(box.x + 3, box.y + box.height / 2);
+    await expect.poll(() => paint(3), { message: tab }).toEqual({ item: 'hover', row: 'none' });
+    const cut = await library.locator('[data-list-row] [data-keep]').evaluateAll((nodes) => ({ count: nodes.length, cut: nodes.filter((node) => node.scrollWidth > node.clientWidth).map((node) => node.textContent) }));
+    expect(cut.count, tab).toBeGreaterThanOrEqual(12);
+    expect(cut.cut, tab).toEqual([]);
+  }
+});
+
+test('a prompt row starts its title and its text on the same line at every density', async ({ page }) => {
+  const library = await openFullLibrary(page);
+  await expect(library.locator('[data-library-id]')).toHaveCount(12);
+  for (const density of ['compact', 'standard', 'relaxed']) for (const width of [720, 1160]) {
+    await page.setViewportSize({ width, height: 900 });
+    const offsets = await page.evaluate((value) => new Promise<number[]>((resolve) => {
+      document.documentElement.dataset.density = value;
+      const left = (node: Element) => { const range = document.createRange(); range.selectNodeContents(node); return range.getClientRects()[0].left; };
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve([...document.querySelectorAll('article[data-library-id]')].map((row) => left(row.querySelector('[data-prompt-preview]')!) - left(row.querySelector('[data-card-title]')!)))));
+    }), density);
+    expect(offsets).toHaveLength(12);
+    expect(Math.max(...offsets.map(Math.abs)), `${density} ${width}`).toBeLessThanOrEqual(.5);
+  }
 });

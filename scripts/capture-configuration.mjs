@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { chromium } from '@playwright/test';
 import {
-  browserLocale, captureLanguage, captureText, findOverflow, isMainModule, localeOut, localeSuffix, openCli, parseCaptureArgs, planTasks,
+  browserLocale, captureLanguage, captureText, captureViewport, findOverflow, isMainModule, localeOut, localeSuffix, openCli, parseCaptureArgs, planTasks,
   previousCaptureCleanup, resolveCaptureLocales, runPool, settleCapture, startPreview, writeGallery,
 } from './capture-ready.mjs';
 
@@ -159,7 +159,7 @@ export async function runConfigurationCapture({ browser, url, out, themes = ['li
     const shot = { name: scene.name, title: scene.title, file, theme, width, locale: language, state: scene.state, pageErrors: [], overflow: false, actionError: null };
     let page = null;
     try {
-      page = await browser.newPage({ baseURL: url, viewport: { width, height: 1000 }, locale: browserLocale(language), colorScheme: theme, reducedMotion: 'reduce' });
+      page = await browser.newPage({ baseURL: url, viewport: captureViewport(width, 1000), locale: browserLocale(language), colorScheme: theme, reducedMotion: 'reduce' });
       page.setDefaultTimeout(30000);
       page.on('pageerror', (error) => shot.pageErrors.push(error.message));
       await installConfigurationWorkspace(page, scene.tool, true, false);

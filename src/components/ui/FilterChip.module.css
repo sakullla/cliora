@@ -3,7 +3,7 @@
   align-items: center;
   justify-content: center;
   gap: var(--space-1_5);
-  min-height: 28px;
+  min-height: var(--control-h-sm);
   max-width: 100%;
   padding: 0 var(--space-2_5);
   border: 1px solid var(--line);
@@ -18,7 +18,7 @@
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .chip[data-size="sm"] {
-  min-height: 24px;
+  min-height: var(--control-h-xs);
   padding: 0 var(--space-2);
   gap: var(--space-1);
   font-size: var(--fs-micro);

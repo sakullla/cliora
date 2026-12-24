@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   INSPECTOR_DIFF_MIN_WIDTH,
   INSPECTOR_OVERVIEW_DEFAULT_WIDTH,
+  INSPECTOR_OVERVIEW_MAX_WIDTH,
   INSPECTOR_OVERVIEW_MIN_WIDTH,
   clampInspectorWidth,
   defaultInspectorWidth,
@@ -14,6 +15,8 @@ import {
   resolveInspectorOpen,
   shouldClearStaleDiff,
 } from '../../src/features/sessions/acp/inspectorModel.ts';
+import { displayPath } from '../../src/features/sessions/acp/acpView.ts';
+import { changedFileLabel, changedFilePath, repositoryRootOf, splitFolder } from '../../src/features/sessions/acp/repositoryPath.ts';
 
 function baseSnapshot(overrides = {}) {
   return {
@@ -149,12 +152,16 @@ test('resolveInspectorDiffFiles and shouldClearStaleDiff keep embedded diff draw
 });
 
 test('inspector width defaults and clamping keep comfortable drawer bounds at 720px and 1360px', () => {
-  assert.equal(defaultInspectorWidth('overview', 1360), INSPECTOR_OVERVIEW_DEFAULT_WIDTH);
+  assert.equal(defaultInspectorWidth('overview', 1000), INSPECTOR_OVERVIEW_DEFAULT_WIDTH);
+  assert.ok(defaultInspectorWidth('overview', 1600) > defaultInspectorWidth('overview', 1000));
+  assert.ok(defaultInspectorWidth('overview', 4000) <= INSPECTOR_OVERVIEW_MAX_WIDTH);
   assert.equal(defaultInspectorWidth('overview', 720), INSPECTOR_OVERVIEW_MIN_WIDTH);
   assert.ok(defaultInspectorWidth('diff', 1360) >= 520);
 
   assert.equal(clampInspectorWidth(120, 'overview', 1360), INSPECTOR_OVERVIEW_MIN_WIDTH);
-  assert.equal(clampInspectorWidth(900, 'overview', 1360), 440);
+  assert.equal(INSPECTOR_OVERVIEW_MAX_WIDTH, 560);
+  assert.equal(clampInspectorWidth(900, 'overview', 1360), INSPECTOR_OVERVIEW_MAX_WIDTH);
+  assert.equal(clampInspectorWidth(900, 'overview', 1000), 440, 'the drawer never takes more than 44% of the pane');
   assert.equal(clampInspectorWidth(200, 'diff', 1360), INSPECTOR_DIFF_MIN_WIDTH);
 });
 
@@ -178,4 +185,47 @@ test('AcpInspector component stays focused on 2 clean views (Changes & Diff + St
   assert.match(launcherSrc, /sessions\.acpPresetSaveFailed/);
   assert.match(launcherSrc, /sessions\.acpPresetDeleteFailed/);
   assert.doesNotMatch(convCss, /62vh/);
+});
+
+test('changed files read relative to the repository root and keep the whole source outside it', () => {
+  const label = (...args) => changedFileLabel(changedFilePath(...args));
+  // A session in a subfolder: agent paths and Git worktree paths name the same file the same way.
+  assert.equal(label('/repo/app', '/repo', '/repo/app/src/a.ts'), 'app/src/a.ts');
+  assert.equal(label('/repo/app', '/repo', 'src/a.ts'), 'app/src/a.ts');
+  assert.equal(label('/repo/app', '/repo', 'app/src/a.ts', true), 'app/src/a.ts');
+  assert.equal(label('/repo/app', '/repo', '/repo/lib/b.ts'), 'lib/b.ts');
+  assert.equal(changedFilePath('/repo/app', '/repo', 'app/src/a.ts', true).full, '/repo/app/src/a.ts');
+  assert.equal(changedFilePath('/repo/app', '/repo', 'src/a.ts').full, '/repo/app/src/a.ts');
+  // Without a known root the session directory is the base, and no full path is invented.
+  assert.equal(label('/repo/app', null, '/repo/app/src/a.ts'), 'src/a.ts');
+  assert.equal(changedFilePath('/repo/app', null, 'app/src/a.ts', true).full, 'app/src/a.ts');
+  // Outside: leading slash, drive letter and share host stay.
+  assert.deepEqual(changedFilePath('/repo', '/repo', '/etc/nginx/nginx.conf'), { name: 'nginx.conf', folder: '/etc/nginx', full: '/etc/nginx/nginx.conf' });
+  assert.equal(label('/repo', '/repo', '/hosts'), '/hosts');
+  assert.equal(label('C:/work', 'C:/work', 'D:\\other\\x.ts'), 'D:/other/x.ts');
+  assert.equal(label('C:/work', 'C:/work', 'D:/x.ts'), 'D:/x.ts');
+  assert.equal(label('C:/work', 'C:/work', 'file:///D:/other/x.ts'), 'D:/other/x.ts');
+  assert.equal(label('C:/work', 'C:/work', '\\\\server\\share\\x.ts'), '//server/share/x.ts');
+});
+
+test('the repository root comes from the resolved checkout and is never guessed', () => {
+  assert.equal(repositoryRootOf('/repo/app', { mainCheckout: '/repo' }), '/repo');
+  assert.equal(repositoryRootOf('/link/app', { mainCheckout: '/repo' }), null);
+  const linked = { mainCheckout: '/repo', worktree: 'feat', isWorktree: true };
+  assert.equal(repositoryRootOf('/trees/feat/app', linked), '/trees/feat');
+  assert.equal(repositoryRootOf('/trees/feat/app/feat', linked), null);
+  assert.equal(repositoryRootOf('/trees/other', linked), null);
+  assert.equal(repositoryRootOf('/repo', null), null);
+});
+
+test('a folder splits so its middle is cut, and displayPath keeps the output the phone relies on', () => {
+  assert.deepEqual(splitFolder('src/features/sessions/acp'), { head: 'src/features', tail: '/sessions/acp' });
+  assert.deepEqual(splitFolder('src'), { head: '', tail: 'src' });
+  assert.deepEqual(splitFolder('/etc'), { head: '', tail: '/etc' });
+  assert.deepEqual(splitFolder('a/a-very-long-folder-name-indeed'), { head: 'a', tail: '/a-very-long-folder-name-indeed' });
+  assert.equal(displayPath('/repo', '/repo/src/a.ts'), 'src/a.ts');
+  assert.equal(displayPath('/repo', '/etc/hosts'), '/etc/hosts');
+  assert.equal(displayPath('C:/work', 'c:\\work\\src\\a.ts'), 'src/a.ts');
+  assert.equal(displayPath('C:/work', 'D:\\x\\a.ts'), 'D:\\x\\a.ts');
+  assert.equal(displayPath('/repo', 'src/a.ts'), 'src/a.ts');
 });

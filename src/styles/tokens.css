@@ -146,14 +146,15 @@
   --on-caption-close: #ffffff;
   --tool-logo-pale: #f6f7f9;
 
-  /* Whole-pixel typography scale keeps CJK and Latin glyphs crisp on desktop displays. */
+  /* Whole-pixel typography scale keeps CJK and Latin glyphs crisp on desktop displays.
+     Sizes here are the standard density; the density blocks below restate them. */
   --fs-micro: 11px;
   --fs-caption: 12px;
   --fs-control: 13px;
   --fs-body: 14px;
   --fs-title: 15px;
-  --fs-heading: 17px;
-  --fs-page: 24px;
+  --fs-heading: 16px;
+  --fs-page: 20px;
 
   --fw-regular: 400;
   --fw-medium: 500;
@@ -176,8 +177,6 @@
   --radius-2xl: 16px;
   --radius-pill: 999px;
   --radius-logo: 22%;
-  --canvas-gap: 6px;
-  --canvas-radius: 10px;
   --dialog-radius: var(--radius-xl);
   --dialog-backdrop-blur: 4px;
 
@@ -240,12 +239,26 @@
   --z-popover: 70;
   --z-toast: 80;
 
-  --control-h: 36px;
-  --control-h-sm: 32px;
-  --segmented-h: 30px;
-  --segmented-h-sm: 26px;
-  --row-h: 40px;
+  /* Control metrics. xs is the smallest hit area (inline icon buttons), tag-h the height of
+     badges. A segmented track adds 6px to its segments, which makes it as tall as --control-h.
+     region-gap separates the areas of a page, panel-pad is the inset of one area, page-gutter the
+     space at a page's sides, nav-item-h an entry of the navigation column. */
+  --control-h: 32px;
+  --control-h-sm: 28px;
+  --check-size: 15px;
+  --control-h-xs: 24px;
+  --segmented-h: 26px;
+  --segmented-h-sm: 22px;
+  --row-h: 36px;
   --row-h-compact: 32px;
+  --menu-item-h: 28px;
+  --tag-h: 20px;
+  --control-icon: 14px;
+  --control-icon-lg: 16px;
+  --region-gap: 16px;
+  --panel-pad: 16px;
+  --page-gutter: 24px;
+  --nav-item-h: 46px;
   --ease: cubic-bezier(.16, 1, .3, 1);
   --spring: cubic-bezier(.2, .8, .2, 1);
   --fast: 130ms;
@@ -254,6 +267,63 @@
 
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%233b4252' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23565e6d' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
+}
+
+/* Interface density (src/lib/interfaceDensity.ts writes html[data-density]; its metrics mirror these
+   values and tests/native/interface-density.test.mjs keeps the two in step). :root is the standard
+   density. Compact serves low pixel densities, where 11px glyphs blur, so its floor is 12px. */
+:root[data-density="compact"] {
+  --fs-micro: 12px;
+  --fs-caption: 12px;
+  --fs-control: 13px;
+  --fs-body: 13px;
+  --fs-title: 14px;
+  --fs-heading: 15px;
+  --fs-page: 18px;
+  --control-h: 28px;
+  --control-h-sm: 24px;
+  --control-h-xs: 24px;
+  --segmented-h: 22px;
+  --segmented-h-sm: 18px;
+  --row-h: 32px;
+  --row-h-compact: 28px;
+  --menu-item-h: 26px;
+  --tag-h: 20px;
+  --control-icon: 14px;
+  --control-icon-lg: 15px;
+  --region-gap: 12px;
+  --panel-pad: 12px;
+  --page-gutter: 20px;
+  --nav-item-h: 42px;
+}
+
+:root[data-density="relaxed"] {
+  --fs-micro: 12px;
+  --fs-caption: 13px;
+  --fs-control: 14px;
+  --fs-body: 14px;
+  --fs-title: 15px;
+  --fs-heading: 17px;
+  --fs-page: 22px;
+  --control-h: 36px;
+  --control-h-sm: 32px;
+  --control-h-xs: 28px;
+  --segmented-h: 30px;
+  --segmented-h-sm: 26px;
+  --row-h: 40px;
+  --row-h-compact: 36px;
+  --menu-item-h: 32px;
+  --tag-h: 22px;
+  --control-icon: 16px;
+  --control-icon-lg: 18px;
+  --region-gap: 20px;
+  --panel-pad: 20px;
+  --page-gutter: 28px;
+  --nav-item-h: 50px;
+}
+
+@media (max-width: 760px) {
+  :root, :root[data-density] { --page-gutter: 16px; }
 }
 
 :root[data-theme="dark"] {

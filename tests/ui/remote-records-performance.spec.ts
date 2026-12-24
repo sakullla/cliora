@@ -63,7 +63,7 @@ type Probe = { availableSources?: string[]; hold: boolean; fail: boolean; agentF
 declare global { interface Window { __remoteRecords: Probe } }
 
 test('remote loading can be cancelled and retried without showing zero sessions or local usage', async ({ page }, testInfo) => {
-  await expect(page.getByRole('heading', { name: '正在加载会话…' })).toBeVisible();
+  await expect(page.getByLabel('会话列表').getByRole('status').filter({ hasText: '正在加载会话…' })).toBeVisible();
   await expect(page.getByRole('tab', { name: /^会话/ })).toHaveText('会话');
   await expect(page.getByRole('tab', { name: '用量', exact: true })).toHaveCount(0);
   await expect(page.getByText('正在读取本机记录。', { exact: true })).toHaveCount(0);
@@ -149,7 +149,7 @@ test('remote records SWR reuses expired snapshot on revisit and surfaces inline 
   await nav.getByRole('button', { name: '记录', exact: true }).click();
   await expect(page.getByText('远程会话示例', { exact: true }).first()).toBeVisible();
   await expect(page.locator('[data-remote-revalidating="true"]')).toBeVisible();
-  await expect(page.getByRole('heading', { name: '正在加载会话…' })).toHaveCount(0);
+  await expect(page.getByLabel('会话列表').getByText('正在加载会话…')).toHaveCount(0);
 
   await page.evaluate(() => { window.__remoteRecords.hold = false; window.__remoteRecords.releases.splice(0).forEach(release => release()); });
   await expect(page.getByText('远程会话示例 v2', { exact: true }).first()).toBeVisible();

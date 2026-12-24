@@ -181,6 +181,7 @@ test('tokens.css omits removed legacy tokens and base.css avoids global control 
   }
   assert.match(tokensCss, /--dialog-radius\s*:/, 'unified --dialog-radius token must be declared');
   assert.match(tokensCss, /--segmented-h\s*:/, 'unified --segmented-h token must be declared');
+  for (const density of ['compact', 'relaxed']) assert.ok(tokensCss.includes(`:root[data-density="${density}"] {`), `${density} density block`);
 
   // base.css must not force 32px bordered buttons, search-icon backgrounds, or leaked feature selectors.
   assert.doesNotMatch(baseCss, /:where\(button[^)]*\)\s*\{[^}]*(min-height|border:\s*1px|background:\s*var\(--surface\))/);

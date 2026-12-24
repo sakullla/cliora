@@ -1,6 +1,14 @@
-/* Home: start new work, resume recent work, then manage tools. */
-.home-band { display: flex; flex-direction: column; gap: var(--space-5); min-width: 0; }
+/* Home: continue recent work, start in a project or repository, then manage tools. A wide page keeps
+   the first and the last beside the repositories instead of stretching every row across it. */
+.home-band { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--region-gap); min-width: 0; }
 .home-band > * { min-width: 0; }
+.home-band .section-heading { min-height: var(--control-h-sm); margin-bottom: var(--space-1_5); }
+@container page (min-width: 1200px) {
+  .home-band { grid-template-columns: minmax(0, 1fr) clamp(340px, 22%, 420px); grid-template-rows: auto 1fr; column-gap: var(--space-5); }
+  .home-band > :is(.home-launcher, .home-secondary) { grid-area: 1 / 1 / span 2; }
+  .home-band > .home-recent { grid-area: 1 / 2; }
+  .home-band > .home-tools { grid-column: 2; }
+}
 .home-tools { min-width: 0; container-type: inline-size; }
 .home-secondary { display: flex; flex-direction: column; align-self: stretch; }
 .home-secondary .subtle-panel { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-2); min-height: 156px; padding: var(--space-5); text-align: center; }

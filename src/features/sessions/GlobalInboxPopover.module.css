@@ -51,6 +51,12 @@
   background: color-mix(in srgb, var(--warning) 10%, transparent);
 }
 
+/* In the session panel the line below already calls out what needs someone, so here only the count is lit. */
+.trigger[data-compact][data-urgent]:not(:hover) {
+  border-color: transparent;
+  background: transparent;
+}
+
 .triggerText {
   white-space: nowrap;
 }

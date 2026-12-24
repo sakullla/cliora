@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { duplicateKeys, isSensitiveKey, isValueReference, parseKeyValueLines, type KeyValueRow } from '../../lib/mcp';
+import { duplicateKeys, isSecretEntry, parseKeyValueLines, type KeyValueRow } from '../../lib/mcp';
 import { Icon } from '../Icon';
 import styles from './KeyValueRows.module.css';
 
@@ -24,7 +24,7 @@ export function KeyValueRows({ label, rows, onChange, single = false, maskSensit
   const duplicates = single ? [] : duplicateKeys(rows);
   const filled = rows.filter((row) => (single ? row.value : row.key).trim()).length;
   const masking = maskSensitive && !single;
-  const secret = (row: KeyValueRow) => masking && isSensitiveKey(row.key) && !!row.value && !isValueReference(row.value);
+  const secret = (row: KeyValueRow) => masking && isSecretEntry(row.key, row.value);
   const hasSecret = rows.some(secret);
 
   // A newly added row takes focus so the user types straight into it.

@@ -1,6 +1,7 @@
 import { expect, test } from './sharedPage';
 import { agentMessage, installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
-import { installPlatformFixture, openWorkbench as openTerminalWorkbench } from './workbenchMock';
+import { installPlatformFixture, installWorkbenchMock, openWorkbench as openTerminalWorkbench } from './workbenchMock';
+import { expectReadable } from './text-fit';
 
 function tasks() {
   return [
@@ -338,4 +339,332 @@ test('Minimal 2-tier SessionRail stays clean without filter-bar clutter across d
   await page.locator('[data-narrow-session-trigger]').click();
   await expect(page.locator('[data-rail-utility]')).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+const APPROVAL = {
+  requestId: 'ask-1', subject: 'make harvest', description: '', outcome: null,
+  options: [{ optionId: 'yes', name: '允许', kind: 'allow_once' }, { optionId: 'no', name: '拒绝', kind: 'reject_once' }],
+};
+/** Twelve invented conversations in four invented folders, with every state among them. */
+function mixedSessions() {
+  const folders = ['C:/demo/orchard', 'C:/demo/lantern', 'C:/demo/harbor', 'C:/demo/meadow'];
+  const states: Record<number, Record<string, unknown>> = {
+    1: { state: 'running', foreground: { state: 'running', stopReason: null, insertion: { state: 'none', messageId: null, idempotencyKey: null } } },
+    4: { state: 'waiting_permission', pending: ['ask-1'], timeline: [toolItem('c1', { title: 'make harvest', toolKind: 'execute', status: 'pending', permission: APPROVAL })] },
+    7: { state: 'waiting_permission', pending: ['ask-1'], timeline: [toolItem('c1', { title: 'make harvest', toolKind: 'execute', status: 'pending', permission: APPROVAL })] },
+    10: { state: 'closed', endReason: 'closed' },
+    11: { state: 'failed', endReason: 'agent_exited' },
+  };
+  return Array.from({ length: 12 }, (_, index) => snapshot({
+    id: `m${index}`, directory: folders[index % 4], timeline: [agentMessage(`t${index}`, `Reply ${index}`)],
+    info: { title: `Prune orchard row ${index}`, updatedAt: null, usage: null }, ...states[index],
+  } as never));
+}
+
+test('twelve mixed sessions tell their states apart once each, and the ones that wait can be found', async ({ page }) => {
+  await installAcpMock(page, { conversations: mixedSessions() });
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await openWorkbench(page);
+  const row = (index: number) => page.locator(`[data-drag-id="m${index}"]`);
+  await expect(row(4)).toHaveAttribute('data-task', 'needsYou');
+  await expect(row(1)).toHaveAttribute('data-task', 'working');
+
+  // One icon per row, and a shape of its own for every state.
+  const shape = (index: number) => row(index).locator('[data-rail-icon] svg').getAttribute('data-shape');
+  expect(await Promise.all([4, 1, 0, 10, 11].map(shape))).toEqual(['bell', 'live', 'idle', 'ended', 'error']);
+  await expect(page.locator('[data-drag-id] [data-activity-slot="rail"]')).toHaveCount(12);
+  // Words only where the icon cannot say it: which request waits, why it stopped.
+  const words = (index: number) => row(index).locator('[class*="sessionMeta"]').innerText();
+  expect((await words(4)).trim()).not.toBe('');
+  for (const index of [0, 1, 10]) expect((await words(index)).trim()).toBe('');
+
+  // The title has its line to itself, above the tool and the folder.
+  const title = await row(4).evaluate((node) => {
+    const strong = node.querySelector('strong')!;
+    const meta = node.querySelector('[class*="sessionMeta"]')!.getBoundingClientRect();
+    return { whole: strong.scrollWidth <= strong.clientWidth, above: strong.getBoundingClientRect().bottom <= meta.top + 1 };
+  });
+  expect(title).toEqual({ whole: true, above: true });
+
+  // Counted at the top and on the group, and still there when the group is folded.
+  const needs = page.locator('[data-rail-needs]');
+  await expect(needs).toHaveText('需要处理 2');
+  const group = page.locator('[data-group]').filter({ has: row(4) });
+  await expect(group.locator('[data-group-needs]')).toHaveAttribute('data-group-needs', '1');
+  await row(1).getByRole('tab').click();
+  await group.locator('button[aria-expanded]').click();
+  await expect(row(0)).toHaveCount(0);
+  await expect(row(4)).toBeVisible();
+  // Locating walks through them and comes round again.
+  await needs.click();
+  await expect(page.locator('[role="tab"][aria-selected="true"]')).toHaveAttribute('data-session-id', /^m[47]$/);
+  const first = await page.locator('[role="tab"][aria-selected="true"]').getAttribute('data-session-id');
+  await needs.click();
+  await expect(page.locator('[role="tab"][aria-selected="true"]')).toHaveAttribute('data-session-id', first === 'm4' ? 'm7' : 'm4');
+  await needs.click();
+  await expect(page.locator('[role="tab"][aria-selected="true"]')).toHaveAttribute('data-session-id', first!);
+});
+
+test('a session that starts and stops waiting moves no row', async ({ page }) => {
+  await page.addInitScript(() => Object.assign(window, { __twoSessions: true }));
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await openTerminalWorkbench(page);
+  const tops = () => page.locator('[data-drag-id]').evaluateAll((nodes) => nodes.map((node) => [(node as HTMLElement).dataset.dragId, Math.round(node.getBoundingClientRect().top)]));
+  const output = (text: string) => page.evaluate((value) => (window as unknown as { __output: (text: string, id: string) => void }).__output(value, 's2'), text);
+  const before = await tops();
+  await expect(page.locator('[data-rail-needs]')).toBeDisabled();
+  await output('step\r\n');
+  await expect(page.locator('[data-drag-id="s2"]')).toHaveAttribute('data-task', 'working');
+  expect(await tops()).toEqual(before);
+  await output('\u0007');
+  await expect(page.locator('[data-rail-needs]')).toHaveText('需要处理 1');
+  expect(await tops()).toEqual(before);
+  await page.locator('[data-rail-needs]').click();
+  await expect(page.locator('[data-rail-needs]')).toBeDisabled();
+  expect(await tops()).toEqual(before);
+});
+
+// The line at the top speaks for every session of this host; the bell beside it for all hosts.
+const needsLine = (page: import('@playwright/test').Page) => page.locator('[data-rail-needs]');
+const NOTHING = '没有需要处理的会话';
+
+test('a search that matches other sessions hides no waiting session from the count, and locating clears it', async ({ page }) => {
+  await installAcpMock(page, { conversations: mixedSessions() });
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await openWorkbench(page);
+  const search = page.locator('aside input[type="search"]').first();
+  const tab = (id: string) => page.locator(`[role="tab"][data-session-id="${id}"]`);
+  await expect(needsLine(page)).toHaveText('需要处理 2');
+  await expect(page.locator('[data-rail-summary]')).toContainText('正在输出 1');
+  await search.fill('orchard row 9');
+  await expect(tab('m9')).toBeVisible();
+  await expect(tab('m4')).toHaveCount(0);
+  await expect(needsLine(page)).toHaveText('需要处理 2');
+  await expect(page.locator('[data-rail-summary]')).toContainText('正在输出 1');
+  // Same number as the bell, so both say what they count.
+  await expect(page.locator('[data-inbox-count]').first()).toHaveAttribute('data-inbox-count', '2');
+  await expect(needsLine(page)).toHaveAccessibleName(/此主机需要处理 2 /);
+  await expect(needsLine(page)).toHaveAttribute('title', /此主机.*不受搜索/);
+  await expect(page.locator('[data-inbox-trigger]').first()).toHaveAccessibleName(/所有主机.*2 项/);
+  await expect(page.locator('[data-inbox-trigger]').first()).toHaveAttribute('title', /已完成未看.*待审阅/);
+
+  await needsLine(page).click();
+  await expect(search).toHaveValue('');
+  const open = page.locator('[role="tab"][aria-selected="true"]');
+  await expect(open).toHaveAttribute('data-session-id', /^m[47]$/);
+  await expect(open).toBeInViewport({ ratio: 1 });
+  const id = await open.getAttribute('data-session-id');
+  // An open request never takes the keyboard, so it stays on the row that was found.
+  await expect(open).toBeFocused();
+
+  // A search that already shows the next one stays.
+  const other = id === 'm4' ? 'm7' : 'm4';
+  await search.fill(`orchard row ${other.slice(1)}`);
+  await expect(tab(other)).toBeVisible();
+  await needsLine(page).click();
+  await expect(tab(other)).toHaveAttribute('aria-selected', 'true');
+  await expect(search).toHaveValue(`orchard row ${other.slice(1)}`);
+});
+
+test('a session waiting on another host is never reported as nothing to handle, and is one step away', async ({ page }) => {
+  await installAcpMock(page, { remoteHost: true, conversations: [
+    snapshot({ id: 'here', projectId: 'remote:folder', directory: '/srv/repo', info: { title: 'Prune remote row', updatedAt: null, usage: null }, timeline: [agentMessage('h1', 'Reply')] } as never),
+    ...mixedSessions().filter((item) => item.id === 'm4'),
+  ] });
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await openWorkbench(page);
+  await expect(page.locator('[role="tab"][data-session-id="here"]')).toBeVisible();
+  await expect(page.locator('[role="tab"][data-session-id="m4"]')).toHaveCount(0);
+  await expect(needsLine(page)).toHaveText('此主机需要处理 0 · 全局待办 1');
+  await expect(needsLine(page).locator('[data-icon="check"]')).toHaveCount(0);
+  await expect(page.getByText(NOTHING)).toHaveCount(0);
+  await needsLine(page).click();
+  const inbox = page.locator('[data-global-inbox]');
+  await expect(inbox.locator('[data-inbox-item="m4"]')).toBeVisible();
+  // The same button closes it again, and Escape gives the keyboard back to it.
+  await needsLine(page).click();
+  await expect(inbox).toHaveCount(0);
+  await needsLine(page).click();
+  await expect(inbox).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(inbox).toHaveCount(0);
+  await expect(needsLine(page)).toBeFocused();
+});
+
+test('a finished session nobody has looked at points to the inbox, and nothing is said only when both are empty', async ({ page }) => {
+  await page.addInitScript(() => Object.assign(window, { __twoSessions: true }));
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await openTerminalWorkbench(page);
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  await expect(needsLine(page)).toHaveText(NOTHING);
+  await expect(needsLine(page)).toBeDisabled();
+  await page.evaluate(() => (window as unknown as { __exit: (code: number, id: string) => void }).__exit(0, 's2'));
+  await expect(page.locator('[data-inbox-count]').first()).toHaveAttribute('data-inbox-count', '1');
+  await expect(needsLine(page)).toHaveText('此主机需要处理 0 · 全局待办 1');
+  await needsLine(page).click();
+  await page.locator('[data-global-inbox] [data-inbox-mark-all]').click();
+  await expect(needsLine(page)).toHaveText(NOTHING);
+  await expect(needsLine(page)).toBeDisabled();
+});
+
+for (const locale of ['zh', 'en'] as const) {
+  test(`the inbox count stays in the line of a narrow list while another session is writing (${locale})`, async ({ page }) => {
+    await page.addInitScript((locale) => {
+      localStorage.setItem('cliora:language', locale);
+      Object.assign(window, { __moreSessions: Array.from({ length: 14 }, (_, index) => ({ id: `more-${index}`, toolId: 'codex', projectId: null, directory: `C:/work/row-${index}`, mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 30_000 })) });
+    }, locale);
+    await installWorkbenchMock(page);
+    await page.addInitScript((locale) => {
+      const app = window as any;
+      const invoke = app.__TAURI_INTERNALS__.invoke;
+      app.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+        const value = await invoke(command, args);
+        return command === 'get_bootstrap' ? { ...value, preferences: { ...value.preferences, language: locale } } : value;
+      };
+    }, locale);
+    await page.setViewportSize({ width: 1160, height: 780 });
+    await page.goto('/');
+    await expect(page.locator('[data-session-id="more-13"]')).toBeAttached();
+    // Twelve finished unseen: a two-digit count, and nothing on this host waits for an answer.
+    await page.evaluate(() => { for (let index = 0; index < 12; index++) (window as any).__exit(0, `more-${index}`); });
+    const count = page.locator('[data-rail-inbox-count]');
+    await expect(count).toHaveText(locale === 'zh' ? '全局待办 12' : 'Inbox 12');
+    await expect(needsLine(page)).toHaveAttribute('data-rail-needs', '0');
+    await expect(needsLine(page)).toHaveAccessibleName(locale === 'zh' ? '此主机需要处理 0 · 全局待办 12' : '0 to handle here · Inbox 12');
+    const summary = page.locator('[data-rail-summary]');
+    // Keeps the last one writing while the line is measured.
+    await page.evaluate(() => { const write = () => (window as any).__output('step\r\n', 'more-13'); write(); (window as any).__writing = setInterval(write, 300); });
+    await expect(summary).toContainText(locale === 'zh' ? '正在输出 1' : '1 working');
+    for (const density of ['compact', 'standard', 'relaxed']) for (const width of [216, 248, 288]) {
+      await page.evaluate(([density, width]) => new Promise((resolve) => {
+        document.documentElement.dataset.density = density as string;
+        document.querySelector<HTMLElement>('.shell')!.style.setProperty('--rail-w', `${width}px`);
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+      }), [density, width]);
+      const where = `${density} ${width}`;
+      const line = await summary.evaluate((node) => {
+        const outer = node.getBoundingClientRect();
+        const within = (el: Element) => { const box = el.getBoundingClientRect(); const button = node.querySelector('button')!.getBoundingClientRect(); return box.width > 0 && box.left >= button.left && box.right <= button.right + .5 && box.top >= outer.top - 1 && box.bottom <= outer.bottom + 1; };
+        return { width: Math.round(outer.width), count: within(node.querySelector('[data-rail-inbox-count]')!), overflow: node.scrollWidth - node.clientWidth };
+      });
+      expect(line.width, where).toBeLessThanOrEqual(width);
+      expect(line, where).toMatchObject({ count: true, overflow: 0 });
+      await expectReadable(summary, where);
+    }
+  });
+}
+
+test('a search keeps hidden sessions in the tray and badge, and their finished turn is notified once', async ({ page }) => {
+  await installAcpMock(page, { conversations: mixedSessions() });
+  await page.addInitScript(() => {
+    const app = window as any;
+    const invoke = app.__TAURI_INTERNALS__.invoke;
+    app.__hub = [];
+    app.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (command === 'sync_attention_snapshot' || command === 'notify_turn_completed') { app.__hub.push({ command, args: structuredClone(args) }); return null; }
+      const value = await invoke(command, args);
+      return command === 'get_bootstrap' ? { ...value, preferences: { ...value.preferences, notifications: { ...value.preferences.notifications, enabled: true, completed: true } } } : value;
+    };
+  });
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await openWorkbench(page);
+  const waiting = () => page.evaluate(() => {
+    const last = (window as any).__hub.filter((call: any) => call.command === 'sync_attention_snapshot').at(-1);
+    return (last?.args.snapshot.sessions ?? []).filter((item: any) => item.reason).map((item: any) => [item.sessionId, item.sinceMs]).sort();
+  });
+  const finished = () => page.evaluate(() => (window as any).__hub.filter((call: any) => call.command === 'notify_turn_completed').map((call: any) => call.args.sessionId));
+  await expect.poll(async () => (await waiting()).map(([id]: [string]) => id)).toEqual(expect.arrayContaining(['m4', 'm7']));
+  const before = await waiting();
+
+  const search = page.locator('aside input[type="search"]').first();
+  await search.fill('orchard row 9');
+  await expect(page.locator('[role="tab"][data-session-id="m1"]')).toHaveCount(0);
+  // The turn of a hidden session ends; the sync it causes still carries the hidden requests.
+  const synced = await page.evaluate(() => (window as any).__hub.length);
+  await page.evaluate(() => (window as any).__acpSessionState('m1', { state: 'ready', foreground: { state: 'idle', stopReason: 'end_turn', insertion: { state: 'none', messageId: null, idempotencyKey: null } } }));
+  await expect.poll(finished).toEqual(['m1']);
+  await expect.poll(() => page.evaluate(() => (window as any).__hub.length)).toBeGreaterThan(synced);
+  expect(await waiting()).toEqual(before);
+  // A new start time would make the native side announce the same request again.
+  await search.fill('');
+  await expect(page.locator('[role="tab"][data-session-id="m1"]')).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  expect(await waiting()).toEqual(before);
+  expect(await finished()).toEqual(['m1']);
+});
+
+test('an archived session that waits counts here as it does in the inbox', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('cliora:workbench-archived-sessions', JSON.stringify(['m4'])));
+  await installAcpMock(page, { conversations: mixedSessions() });
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await openWorkbench(page);
+  await expect(page.locator('[data-group="archived"]')).toBeVisible();
+  await expect(page.locator('[role="tab"][data-session-id="m4"]')).toHaveCount(0);
+  await expect(page.locator('[data-inbox-count]').first()).toHaveAttribute('data-inbox-count', '2');
+  await expect(needsLine(page)).toHaveText('需要处理 2');
+  await expect(page.locator('[data-group="archived"] [data-group-needs]')).toHaveAttribute('data-group-needs', '1');
+  await needsLine(page).click();
+  await needsLine(page).click();
+  await expect(page.locator('[role="tab"][data-session-id="m4"]')).toBeVisible();
+});
+
+test('an unseen failure stays filled in the folded list, and its exit code and unread state are spoken', async ({ page }) => {
+  await page.addInitScript(() => Object.assign(window, { __twoSessions: true }));
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await openTerminalWorkbench(page);
+  const row = page.locator('[data-drag-id="s2"]');
+  const tab = row.getByRole('tab');
+  await page.evaluate(() => (window as unknown as { __exit: (code: number, id: string) => void }).__exit(7, 's2'));
+  await expect(row).toHaveAttribute('data-task', 'error');
+  await expect(tab).toHaveAccessibleName(/异常.*退出码 7.*有新输出/);
+  await expect(tab).toHaveAttribute('title', /退出码 7/);
+
+  const mark = () => row.evaluate((node) => {
+    const icon = node.querySelector<HTMLElement>('[data-rail-icon]')!;
+    const dot = icon.querySelector<HTMLElement>('[data-activity-icon]')!;
+    const probe = document.body.appendChild(document.createElement('i'));
+    probe.style.color = 'var(--danger)';
+    const danger = getComputedStyle(probe).color;
+    probe.remove();
+    return { filled: getComputedStyle(dot).backgroundColor === danger, grey: getComputedStyle(icon).filter !== 'none' };
+  });
+  await page.getByRole('button', { name: '折叠会话面板', exact: true }).click();
+  await expect(page.locator('aside[data-slim]')).toBeVisible();
+  await expect.poll(mark).toEqual({ filled: true, grey: false });
+  await expect(tab).toHaveAccessibleName(/退出码 7/);
+  await tab.click();
+  await page.locator('[role="tab"][data-session-id="s1"]').click();
+  await expect(tab).toHaveAttribute('aria-selected', 'false');
+  await expect.poll(mark).toEqual({ filled: false, grey: true });
+  await expect(tab).toHaveAccessibleName(/退出码 7/);
+  await expect(tab).not.toHaveAccessibleName(/有新输出/);
+});
+
+for (const density of ['compact', 'standard', 'relaxed'] as const) test(`title, conversation and composer share one line, with the list and the inspector beside them (${density})`, async ({ page }) => {
+  await installAcpMock(page, { conversations: mixedSessions() });
+  await page.addInitScript((value) => localStorage.setItem('cliora:interface-density', value), density);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await openWorkbench(page);
+  await expect(page.locator('html')).toHaveAttribute('data-density', density);
+  await page.locator('[data-drag-id="m0"]').getByRole('tab').click();
+  const box = async (selector: string) => (await page.locator(selector).filter({ visible: true }).first().boundingBox())!;
+  const lefts = async () => {
+    const [icon, message, composer] = [await box('[data-stage-icon]'), await box('[data-acp-body="m0"] [data-item-id="t0"]'), await box('[data-acp-body="m0"] [data-acp-composer-card]')];
+    return Math.max(Math.abs(icon.x - message.x), Math.abs(icon.x - composer.x));
+  };
+  await expect.poll(lefts).toBeLessThanOrEqual(2);
+  await page.locator('[data-tool="inspector"]').click();
+  await expect(page.locator('[data-acp-inspector]')).toBeVisible();
+  await expect.poll(lefts).toBeLessThanOrEqual(2);
+  const list = await box('aside[aria-label="会话列表"]');
+  const message = await box('[data-acp-body="m0"] [data-acp-composer-card]');
+  const inspector = await box('[data-acp-inspector]');
+  expect(list.x + list.width).toBeLessThanOrEqual(message.x);
+  expect(message.x + message.width).toBeLessThanOrEqual(inspector.x);
+  expect(message.width).toBeGreaterThan(700);
+  for (const width of [1160, 720]) {
+    await page.setViewportSize({ width, height: 780 });
+    await expect(page.locator('[data-acp-body="m0"] [data-acp-composer-card]')).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
 });

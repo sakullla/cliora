@@ -165,6 +165,7 @@ export function CompanionTerminalDrawer({
     bell: () => {},
     title: () => {},
     outputActive: () => {},
+    inView: () => true,
     semantics: () => {},
     command: () => {},
     outputWritten: () => {},

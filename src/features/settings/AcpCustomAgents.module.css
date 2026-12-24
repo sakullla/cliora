@@ -7,37 +7,6 @@
   gap: var(--space-2);
 }
 
-/* Compact empty state: one row instead of the full-height shared EmptyState. */
-.empty {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border: 1px dashed var(--line-strong);
-  border-radius: var(--radius-xl);
-  background: var(--surface);
-}
-
-.emptyCopy {
-  display: grid;
-  flex: 1 1 240px;
-  gap: var(--space-0_5);
-  min-width: 0;
-}
-
-.emptyCopy strong {
-  font-size: var(--fs-body);
-  font-weight: var(--fw-semibold);
-}
-
-.emptyCopy p {
-  margin: 0;
-  color: var(--text-2);
-  font-size: var(--fs-control);
-  line-height: 1.5;
-}
-
 .sourceForm {
   display: flex;
   flex-wrap: wrap;
@@ -169,10 +138,6 @@
   flex: 1 1 160px;
   width: auto;
   min-width: 0;
-}
-
-.skeletonWrap {
-  padding: var(--space-2) 0;
 }
 
 @media (max-width: 760px) {

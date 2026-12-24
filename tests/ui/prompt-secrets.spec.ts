@@ -264,7 +264,7 @@ test('a remote library context never reads or creates a device secret', async ({
   await install(page, true);
   const panel = await library(page);
   await panel.getByRole('button', { name: '远端审查', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '编辑提示词' });
+  const dialog = page.getByRole('dialog', { name: '修改提示词' });
   const secrets = secretPanel(dialog);
   await expect(secrets).toHaveAttribute('data-secret-local', 'false');
   await expect(secrets.locator('[data-secret-local-only]')).toBeVisible();

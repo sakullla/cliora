@@ -1,6 +1,7 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { openCli } from './cli-switcher';
+import { expectReadable } from './text-fit';
 
 type MemoryTargetArgs = { toolId?: string; scope?: string; projectPath?: string | null; contextId?: string | null; storeDirectory?: string };
 type MemoryCall = { command: string; args: { toolId?: string; target?: MemoryTargetArgs; request?: { target?: MemoryTargetArgs; id?: string | null; text?: string; baseline?: string; confirmExternal?: boolean; enabled?: boolean }; id?: string; requests?: { target: MemoryTargetArgs; id: string }[]; groupId?: string; enabled?: boolean } };
@@ -896,5 +897,39 @@ test('memory rows align dates on the right, keep one chip per meaning and never 
     const count = page.getByRole('region', { name: '记忆' }).getByText('7 条 · 3 个来源', { exact: true });
     await expect(count).toBeVisible();
     expect(await count.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  }
+});
+
+test('a memory list that cannot be read is an error with a retry, not an empty list', async ({ page }) => {
+  await install(page);
+  await openWorkspace(page);
+  await page.evaluate(() => {
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const original = internals.invoke;
+    (window as any).failReads = true;
+    internals.invoke = async (command: string, args: Record<string, any> = {}) => {
+      if (command === 'list_all_memories' && (window as any).failReads) throw { message: '记忆目录无法读取' };
+      return original(command, args);
+    };
+  });
+  await page.getByRole('tab', { name: '记忆', exact: true }).click();
+  const memory = page.getByRole('region', { name: '记忆' });
+  const failure = memory.getByRole('alert');
+  await expect(failure).toHaveCount(1);
+  await expect(failure).toHaveAttribute('data-state', 'error');
+  await expect(failure).toContainText('记忆目录无法读取');
+  await page.evaluate(() => { (window as any).failReads = false; });
+  await failure.getByRole('button', { name: '重试' }).click();
+  await expect(entryButton(page, 'a-note')).toBeVisible();
+  await expect(memory.getByRole('alert')).toHaveCount(0);
+});
+
+test('long memory titles and summaries stay readable in the list and the reader', async ({ page }) => {
+  await install(page, { copies: 4 });
+  await openMemory(page);
+  await entryButton(page, 'copy-0').click();
+  for (const width of [720, 900, 1160]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expectReadable(page.locator('[data-tools-page]'), `${width}px`, { ignore: '.cm-editor, pre, code' });
   }
 });

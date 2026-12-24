@@ -117,7 +117,7 @@ export function HostSwitcher({ targets, value, onChange, onManage, variant = 'si
       onKeyDown={(event) => { if (!open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) { event.preventDefault(); show(); } }}
     >
       {glyph(current)}
-      <span className="host-switcher-copy"><strong>{current.name}</strong>{variant === 'sidebar' && <small>{current.detail}</small>}</span>
+      <span className="host-switcher-copy"><strong>{variant === 'sidebar' && !current.remote ? t('common.host.localShort') : current.name}</strong>{variant === 'sidebar' && <small>{current.detail}</small>}</span>
       <Icon name="chevronsUpDown" size={14} className="host-switcher-caret" />
     </button>
     {open && box && createPortal(<div ref={panel} id={menuId} className="host-switcher-menu" role="menu" aria-label={accessibleLabel} style={{ top: box.top, bottom: box.bottom, left: box.left, width: box.width }} onKeyDown={onPanelKey}>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { hasMcpIssues, isRemoteMcp, keptMcpArgs, mcpCwdOf, mcpDraftIssues, mcpTransportBadge } from '../../lib/mcp';
+import { hasMcpIssues, isRemoteMcp, keptMcpArgs, maskMcpArgs, maskMcpCommand, maskMcpUrl, mcpCwdOf, mcpDraftIssues, mcpTransportBadge } from '../../lib/mcp';
 import type { McpCommitResult, McpDraft, McpDraftPreview } from '../../types/resources';
 import { ConflictCompare } from '../configuration/ConflictCompare';
 import { Icon } from '../Icon';
@@ -169,9 +169,9 @@ export function McpBatchImport({ items, reservedNames = [], targetPicker, target
         </label>}
         <dl className={styles.review} aria-label={t('tools.mcp.batchReview')}>
           <div><dt>{t('library.mcpBatch.typeReadOnly')}</dt><dd>{t('tools.mcp.transportName.' + row.draft.transport)}</dd></div>
-          {remote ? <div><dt>{t('tools.mcp.urlAria')}</dt><dd><code>{row.draft.url.trim() || '—'}</code></dd></div> : <>
-            <div><dt>{t('tools.mcp.command')}</dt><dd><code>{row.draft.command.trim() || '—'}</code></dd></div>
-            <div><dt>{t('library.mcpBatch.argsReadOnly')}</dt><dd>{args.length ? <ol>{args.map((arg, argIndex) => <li key={argIndex}><code>{arg}</code></li>)}</ol> : '—'}</dd></div>
+          {remote ? <div><dt>{t('tools.mcp.urlAria')}</dt><dd><code>{maskMcpUrl(row.draft.url.trim()) || '—'}</code></dd></div> : <>
+            <div><dt>{t('tools.mcp.command')}</dt><dd><code>{maskMcpCommand(row.draft.command.trim()) || '—'}</code></dd></div>
+            <div><dt>{t('library.mcpBatch.argsReadOnly')}</dt><dd>{args.length ? <ol>{maskMcpArgs(args).map((arg, argIndex) => <li key={argIndex}><code>{arg}</code></li>)}</ol> : '—'}</dd></div>
             <div><dt>{t('tools.mcp.cwd')}</dt><dd><code>{cwd || '—'}</code></dd></div>
           </>}
         </dl>

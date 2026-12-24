@@ -32,7 +32,7 @@
 .detailsInner[data-narrow] .detailsHeading { display: none; }
 .detailsInner[data-narrow] .detailsTop { padding: 0 0 var(--space-4); border-bottom: 0; background: none; }
 .detailsInner[data-narrow] .detailsBody { padding: var(--space-4) 0 0; }
-.iconButton { display: inline-grid; place-items: center; flex: none; width: 32px; min-height: 32px; padding: 0; border-color: transparent; background: transparent; box-shadow: none; color: var(--text-2); }
+.iconButton { display: inline-grid; place-items: center; flex: none; width: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0; border-color: transparent; background: transparent; box-shadow: none; color: var(--text-2); }
 .iconButton:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
 @media (max-width: 1000px) { .body[data-has-details="true"] { grid-template-columns: minmax(250px, .8fr) minmax(330px, 1.2fr); } }
 @media (max-width: 760px) {

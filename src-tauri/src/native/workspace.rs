@@ -1268,6 +1268,8 @@ impl DraftSessions {
         draft: ConfigurationDraft,
         fresh_files: &[NativeFile],
     ) -> Result<ConfigurationSaveResult, String> {
+        // Before the draft session is touched: a refusal keeps it as it is.
+        super::maintenance::ensure_current_files_writable(registry, &draft.profile.tool)?;
         let mut records = self.records.lock().map_err(|_| "草稿会话暂不可用")?;
         let record = Self::checked(&mut records, &draft)?;
         if draft.subject != Some(ConfigurationSubject::Current) || !draft.issues.is_empty() {

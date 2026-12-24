@@ -5,7 +5,7 @@ import { highlightRuns } from '../../components/CommandPalette';
 import { Icon, type IconName } from '../../components/Icon';
 import { ToastHost } from '../../components/Toast';
 import { ToolIcon } from '../../components/ToolIcon';
-import { Badge, Button, IconButton, SearchField } from '../../components/ui';
+import { Badge, Button, IconButton, SearchField, StatePanel } from '../../components/ui';
 import { containDialogScroll } from '../../lib/dialogScroll';
 import { isEditableTarget, searchShortcutHint, withMod } from '../../lib/shortcut';
 import type { ApiError } from '../../types/domain';
@@ -611,12 +611,12 @@ export function SettingsModal<T extends string>({
                   </span>
                 </button>
               </li>)}
-            </ul> : <div className={styles.searchEmpty} role="status">
-              <span className={styles.searchEmptyGlyph} aria-hidden="true"><Icon name="search" size={20} /></span>
-              <strong>{t('settings.search.noMatchTitle')}</strong>
-              <p>{t('settings.search.noMatchDetail', { query: trimmedQuery })}</p>
-              <Button size="sm" onClick={() => { setQuery(''); setActiveIndex(0); searchRef.current?.focus(); }}>{t('common.search.clear')}</Button>
-            </div>}
+            </ul> : <StatePanel
+              state="no-results"
+              title={t('settings.search.noMatchTitle')}
+              detail={t('settings.search.noMatchDetail', { query: trimmedQuery })}
+              action={<Button size="sm" onClick={() => { setQuery(''); setActiveIndex(0); searchRef.current?.focus(); }}>{t('common.search.clear')}</Button>}
+            />}
           </div>}
 
           <section

@@ -95,6 +95,8 @@ export type LauncherQuickProject = {
   preferredTool?: string | null;
   toolName?: string;
   interaction?: 'acp' | 'terminal';
+  /** The mode this row starts in, named on it when it is YOLO. */
+  mode?: LaunchMode;
   unavailable?: boolean;
   isRemote?: boolean;
 };
@@ -136,6 +138,8 @@ export type WorkbenchLauncherProps = {
   onClearQuickError?: () => void;
   onQuickLaunchProject?: (project: LauncherQuickProject) => void;
   onQuickResumeSession?: (session: HistorySession) => void;
+  /** The mode a recent session continues in, named on its row. */
+  quickSessionMode?: (session: HistorySession) => LaunchMode;
 
   // Launch lifecycle & errors
   launching: boolean;
@@ -283,6 +287,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     onClearQuickError,
     onQuickLaunchProject,
     onQuickResumeSession,
+    quickSessionMode,
     launching,
     dialogError,
     dialogErrorStage = null,
@@ -1850,7 +1855,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                       <div className={styles.quickList}>
                         {recentProjects.map((project) => {
                           const busyItem = quickBusyId === `project:${project.id}`;
-                          const target = [project.toolName, t(project.interaction === 'acp' ? 'sessions.acpModeChat' : 'sessions.acpModeTerminal')].filter(Boolean).join(' · ');
+                          const target = [project.toolName, t(project.interaction === 'acp' ? 'sessions.acpModeChat' : 'sessions.acpModeTerminal'), project.mode === 'yolo' ? t('sessions.modeYolo') : ''].filter(Boolean).join(' · ');
                           return (
                             <button
                               key={`${project.isRemote ? 'remote:' : 'local:'}${project.id}`}
@@ -1917,7 +1922,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                               <span className={styles.quickCopy}>
                                 <strong>{title}</strong>
                                 <small>
-                                  {[toolLabelText, time, session.cwd ? shortPath(displayPath(session.cwd)) : ''].filter(Boolean).join(' · ')}
+                                  {[toolLabelText, quickSessionMode?.(session) === 'yolo' ? t('sessions.modeYolo') : '', time, session.cwd ? shortPath(displayPath(session.cwd)) : ''].filter(Boolean).join(' · ')}
                                 </small>
                               </span>
                               <span className={styles.quickAction} aria-hidden="true">

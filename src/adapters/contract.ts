@@ -41,6 +41,11 @@ export type ToolUiAdapter = {
   /** Native TUI evidence after escape sequences are parsed. null means unknown;
       shared terminal activity then falls back to changing screen content. */
   terminalActivity?: (view: { title: string; lines: readonly string[] }) => boolean | null;
+  /**
+   * How long a screen read as working may stand completely still before it is doubted. For rules that were
+   * not checked against real screens; without it the reading holds, since a silent tool draws nothing.
+   */
+  terminalStillMs?: number;
   /** Optional screen semantics for the shared task state: whether this interface waits for a
       person and whether it accepts typed input. Registered per CLI; shared code never parses. */
   terminalSemantics?: (view: { title: string; lines: readonly string[] }) => TerminalSemantics | null;

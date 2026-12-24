@@ -6,6 +6,7 @@ import { acpCardAnswerable } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
 import { AcpDuration } from './AcpDuration';
 import { AcpElicitationForm, type ElicitationAction } from './AcpElicitationForm';
+import { AcpFileRow } from './AcpFileRow';
 import { AcpMessage } from './AcpMessage';
 import { AcpPermissionCard } from './AcpPermissionCard';
 import { AcpPlan } from './AcpPlan';
@@ -17,14 +18,13 @@ import {
   elicitationDecisionKey,
   elicitationResolvedSummary,
   elicitationResolvedTitleKey,
-  fileChipParts,
   formatTokens,
   previewText,
   resolveSubagentOutcome,
   subagentOutcomeLabelKey,
   visibleControls,
 } from './acpView';
-import { diffChangeLetter, extractChangedFiles, type ChangedFileEntry } from './changedFilesModel';
+import { extractChangedFiles, type ChangedFileEntry } from './changedFilesModel';
 import { SubagentRawSummary } from './AcpSubagentCard';
 import { subagentSummaryParts, subagentTitle } from './subagentGroupModel';
 import { findSubagentInTree, type SubagentSegment } from './timelineModel';
@@ -523,33 +523,13 @@ export const AcpSubagentInspector = memo(function AcpSubagentInspector({
         <span>{t('sessions.acpSubagentChangedFilesHeading', { count: changedFiles.length })}</span>
       </div>
       <div className={styles.fileList}>
-        {changedFiles.map((entry) => {
-          const { name, folder } = fileChipParts(snapshot.directory, entry.path);
-          const statusLetter = diffChangeLetter(entry.change, false);
-          return <div key={entry.path} className={styles.fileRow} data-acp-subagent-file={entry.path}>
-            <button
-              type="button"
-              className={styles.fileMainBtn}
-              title={entry.path}
-              onClick={() => onOpenDiff?.(changedFiles, entry.path, selected.id)}
-            >
-              <span className={styles.diffStatusMark} data-change={entry.change} aria-hidden="true">
-                <span className={styles.fileDot} data-change={entry.change} />
-                <span className={styles.diffStatusLetter}>{statusLetter}</span>
-              </span>
-              <span className={styles.fileCopy}>
-                <span className={styles.fileName}>{name}</span>
-                {folder && <span className={styles.fileFolder}>{folder}</span>}
-              </span>
-              {(entry.added > 0 || entry.removed > 0) && (
-                <span className={styles.fileDelta}>
-                  {entry.added > 0 && <span className={acpStyles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: entry.added })}</span>}
-                  {entry.removed > 0 && <span className={acpStyles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: entry.removed })}</span>}
-                </span>
-              )}
-            </button>
-          </div>;
-        })}
+        {changedFiles.map((entry) => <AcpFileRow
+          key={entry.path}
+          entry={entry}
+          directory={snapshot.directory}
+          owner="subagent"
+          onOpen={(path) => onOpenDiff?.(changedFiles, path, selected.id)}
+        />)}
       </div>
     </div>}
 

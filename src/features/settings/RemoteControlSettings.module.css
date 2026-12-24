@@ -1,6 +1,6 @@
 .panel {
   display: grid;
-  gap: var(--space-4);
+  gap: var(--region-gap);
 }
 
 .section {
@@ -74,7 +74,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3) var(--space-4);
-  padding: var(--space-3_5) var(--space-4);
+  padding: var(--setting-pad-y) var(--setting-pad-x);
   min-width: 0;
 }
 
@@ -117,7 +117,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-3);
-  padding: var(--space-2_5) var(--space-4);
+  padding: var(--space-2) var(--setting-pad-x);
   border-top: 1px solid var(--line);
   background: var(--surface-2);
 }
@@ -270,7 +270,7 @@
 .tierCard {
   display: grid;
   gap: var(--space-2_5);
-  padding: var(--space-3_5) var(--space-4);
+  padding: var(--setting-pad-y) var(--setting-pad-x);
   border: 1px solid var(--line);
   border-radius: var(--radius-xl);
   background: var(--surface);
@@ -350,7 +350,7 @@
   justify-content: space-between;
   gap: var(--space-3);
   width: 100%;
-  padding: var(--space-3) var(--space-4);
+  padding: var(--setting-pad-y) var(--setting-pad-x);
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -391,7 +391,7 @@
 .subCard {
   display: grid;
   gap: var(--space-3);
-  padding: var(--space-3_5) var(--space-4);
+  padding: var(--setting-pad-y) var(--setting-pad-x);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
@@ -428,7 +428,7 @@
 .diagCard {
   display: grid;
   gap: var(--space-2_5);
-  padding: var(--space-3_5) var(--space-4);
+  padding: var(--setting-pad-y) var(--setting-pad-x);
   border: 1px solid var(--line);
   border-radius: var(--radius-xl);
   background: var(--surface);
@@ -473,21 +473,12 @@
   line-height: 1.45;
 }
 
-.diagUrl {
-  padding: 0;
-  background: none;
-  color: var(--text-2);
-  font-family: var(--font-mono);
-  font-size: var(--fs-caption);
-  overflow-wrap: anywhere;
-}
-
 /* Red-line security callout */
 .redlineCard {
   display: flex;
   align-items: flex-start;
   gap: var(--space-3);
-  padding: var(--space-3_5) var(--space-4);
+  padding: var(--setting-pad-y) var(--setting-pad-x);
   border: 1px solid var(--warning-line, var(--line-strong));
   border-radius: var(--radius-xl);
   background: var(--warning-soft);
@@ -524,31 +515,6 @@
   line-height: 1.55;
 }
 
-/* Empty states */
-.empty {
-  display: grid;
-  justify-items: center;
-  gap: var(--space-1_5);
-  padding: var(--space-6) var(--space-5);
-  border: 1px dashed var(--line-strong);
-  border-radius: var(--radius-xl);
-  background: var(--surface);
-  text-align: center;
-}
-
-.empty strong {
-  font-size: var(--fs-body);
-  font-weight: var(--fw-semibold);
-}
-
-.empty p {
-  margin: 0;
-  max-width: 50ch;
-  color: var(--text-2);
-  font-size: var(--fs-caption);
-  line-height: 1.55;
-}
-
 /* Device & Channel lists */
 .list {
   display: grid;
@@ -571,7 +537,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: var(--space-3_5) var(--space-4);
+  padding: var(--setting-pad-y) var(--setting-pad-x);
   min-width: 0;
 }
 

@@ -3,7 +3,7 @@
   align-items: center;
   gap: var(--space-0_5);
   max-width: 100%;
-  padding: var(--space-0_75);
+  padding: var(--space-0_5);
   overflow-x: auto;
   overflow-y: hidden;
   border: 1px solid var(--line);

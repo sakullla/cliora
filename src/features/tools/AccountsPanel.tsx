@@ -1,5 +1,5 @@
 import { useRemoteReads } from '../../lib/remoteReads';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { native, nativeAvailable } from '../../lib/native';
 import { uiAdapterFor } from '../../adapters';
@@ -7,6 +7,7 @@ import { confirmAction } from '../../lib/confirm';
 import { EmptyState } from '../../components/EmptyState';
 import type { AccountCapability, AccountImpact, AccountImpactContextKind, AccountImpactScope, AuthAccount, NativeLoginSnapshot } from '../../types/accounts';
 import { useFillHeight } from '../../lib/fillHeight';
+import { useCliUpdate } from './cliUpdate';
 import styles from './ManagementPanel.module.css';
 import accountStyles from './AccountsPanel.module.css';
 import i18n from '../../i18n';
@@ -229,14 +230,18 @@ function useAccountImpact({ account, active, remote, refreshAccounts }: { accoun
 function AccountImpactView({ account, controller, remote = false, onOpenProfile, onOpenUsage }: { account: AuthAccount; controller: AccountImpactController; remote?: boolean } & AccountNavigation) {
   const { t } = useTranslation();
   const { impact, loading, busy, error, notice, refreshWithAccounts, reapply } = controller;
+  // Applying again runs this CLI, which an update is replacing.
+  const update = useCliUpdate();
+  const waits = !remote && update?.tool === account.toolId ? t('tools.accounts.updateBlocks', { headline: update.headline }) : '';
+  const waitsId = useId();
   return <section className={accountStyles.impact} aria-label={t('tools.accounts.impactAria', { label: account.label })}>
     <div className={accountStyles.impactHeader}><strong>{t('tools.accounts.impactTitle')}</strong><Button variant="ghost" size="sm" disabled={loading || busy} onClick={() => void refreshWithAccounts()}>{t('tools.accounts.refreshImpact')}</Button></div>
     {remote && <p>{t('tools.accounts.remoteImpact')}</p>}
-    {loading && !impact && !remote && <p role="status">{t('tools.accounts.loadingImpact')}</p>}{error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
+    {loading && !impact && !remote && <p role="status">{t('tools.accounts.loadingImpact')}</p>}{error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}{waits && impact?.scopes.some(scope => scope.needsReapply && scope.canReapply) && <p id={waitsId}>{waits}</p>}
     {impact && <><h4>{t('tools.accounts.profilesTitle')}</h4><ul>{impact.profiles.map(profile => <li key={profile.id}><div className={styles.actions}><span>{profile.name}</span>{onOpenProfile && <Button size="sm" disabled={busy} onClick={() => onOpenProfile(profile.id)}>{t('tools.accounts.editProfile')}</Button>}</div></li>)}</ul>{!impact.profiles.length && <p>{t('tools.accounts.noProfiles')}</p>}
       <h4>{t('tools.accounts.scopesTitle')}</h4><ul>{impact.scopes.map(scope => <li key={scope.bindingId}>
         <strong>{scope.profileName ?? t('tools.accounts.deletedProfile')} · {scopeName(scope)}</strong><p>{scope.active ? t('tools.accounts.scopeActive') : t('tools.accounts.scopeHistory')} · {contextName(scope.contextKind)}{scope.needsReapply ? t('tools.accounts.needsReapply') : ''}</p>
-        {scope.reason && <p>{scope.reason}</p>}<div className={styles.actions}>{scope.active && scope.canReapply && scope.needsReapply && scope.reapplyRequest && <Button variant="primary" disabled={busy || loading} onClick={() => void reapply(scope)}>{t('tools.accounts.reapply')}</Button>}{scope.profileName && onOpenProfile && <Button size="sm" disabled={busy} onClick={() => onOpenProfile(scope.profileId, scope)}>{t('tools.accounts.openScope')}</Button>}</div>
+        {scope.reason && <p>{scope.reason}</p>}<div className={styles.actions}>{scope.active && scope.canReapply && scope.needsReapply && scope.reapplyRequest && <Button variant="primary" disabled={busy || loading || !!waits} title={waits || undefined} aria-describedby={waits ? waitsId : undefined} onClick={() => void reapply(scope)}>{t('tools.accounts.reapply')}</Button>}{scope.profileName && onOpenProfile && <Button size="sm" disabled={busy} onClick={() => onOpenProfile(scope.profileId, scope)}>{t('tools.accounts.openScope')}</Button>}</div>
       </li>)}</ul>{!impact.scopes.length && <p>{t('tools.accounts.noScopes')}</p>}
       <h4>{t('tools.accounts.usageTitle')}</h4><ul>{impact.usageReferences.map(query => <li key={query.id}><div className={styles.actions}><span>{query.label}{query.needsRebind ? t('tools.accounts.needsRebind') : ''}</span>{onOpenUsage && <Button size="sm" disabled={busy} onClick={() => onOpenUsage(query.id)}>{t('tools.accounts.openUsage')}</Button>}</div><p>{contextName(query.contextKind)} · {query.enabled ? t('tools.accounts.enabled') : t('tools.accounts.disabled')}</p></li>)}</ul>{!impact.usageReferences.length && <p>{t('tools.accounts.noUsage')}</p>}
       <h4>{t('tools.accounts.contextsTitle')}</h4>
@@ -443,14 +448,13 @@ export function AccountsPanel({ toolId, state, onOpenProfile, onOpenUsage }: { t
             {nativeLogins.nativeQuota && <div className={accountStyles.quotaList}>
               {nativeLogins.nativeQuota.map(({ label: metricLabel, remaining, resetAt }, index) => {
                 const pct = Number((Math.min(1, Math.max(0, remaining)) * 100).toFixed(1));
-                const warning = pct <= 10;
                 return (
                   <div className={accountStyles.quotaItem} key={index}>
                     <QuotaBar
                       label={metricLabel}
                       percent={pct}
                       valueText={t('tools.accounts.quotaRemaining', { percent: pct })}
-                      warning={warning}
+                      level={pct <= 0 ? 'spent' : pct <= 10 ? 'near' : 'normal'}
                       ariaLabel={t('tools.accounts.quotaAria', { label: metricLabel })}
                     />
                     {resetAt != null && <small className={accountStyles.quotaReset}>{t('tools.accounts.quotaResets', { time: new Date(resetAt).toLocaleString(i18n.language) })}</small>}

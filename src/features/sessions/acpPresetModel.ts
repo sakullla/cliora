@@ -447,7 +447,7 @@ export function summarizeAdvancedConfig(input: {
 
 /**
  * Compute compact overview badges and non-default override count for the
- * collapsed "Advanced settings" trigger in NewSessionDialog.
+ * collapsed "Advanced settings" trigger in the new-session form.
  */
 export function summarizeLaunchOverview(input: LaunchOverviewInput): LaunchOverviewSummary {
   const inner = summarizeAdvancedConfig({

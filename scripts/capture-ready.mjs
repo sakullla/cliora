@@ -34,6 +34,14 @@ export function previousCaptureCleanup(directory, manifestName) {
   };
 }
 
+/** Real screens a requested width stands for: at these widths the viewport takes the screen's own height. */
+export const SCREEN_HEIGHTS = { 1920: 1080, 2560: 1440 };
+
+/** Viewport of a capture: 1920 and 2560 are whole 1080p / 2K screens, other widths keep the area's own height. */
+export function captureViewport(width, height) {
+  return { width, height: SCREEN_HEIGHTS[width] ?? height };
+}
+
 /** Wait for paint/font work after a scenario has reached its observable UI state. */
 export async function settleCapture(page) {
   await page.evaluate(async () => {
@@ -89,8 +97,9 @@ export function findOverflow({ allow = [
   };
   if (occlusion) {
     // Open layers cover what lies under them on purpose; so does a drawer laid out as an overlay
-    // (the narrow-window Inspector) over the conversation it slides across.
-    const layers = 'dialog[open],[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"],[role="tooltip"],[popover],[data-layout="overlay"]';
+    // (the narrow-window Inspector) over the conversation it slides across, and the composer's
+    // completion menu, whose tab strip sits outside its listbox.
+    const layers = 'dialog[open],[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"],[role="tooltip"],[popover],[data-layout="overlay"],[data-acp-menu]';
     const shown = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
     const range = document.createRange();
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -292,13 +301,40 @@ export async function openCli(page, name, t = null) {
   const anyCli = t.pattern('{{name}}，切换 CLI');
   const thisCli = t('{{name}}，切换 CLI', { name });
   const matches = (label) => typeof thisCli === 'string' ? label === thisCli : thisCli.test(label);
+  // A wide page lists the CLIs beside the open one; a narrow one has a dropdown; a single CLI has neither.
+  const list = region.getByRole('navigation', { name: t('工具列表') });
   const picker = title.getByRole('button', { name: anyCli });
-  if (await picker.count() && !matches(await picker.getAttribute('aria-label'))) {
+  if (await list.count()) {
+    const item = list.getByRole('button').filter({ has: page.getByText(name, { exact: true }) });
+    if (!await item.count()) throw new Error(`The tools list has no "${name}".`);
+    await item.click();
+  }
+  else if (await picker.count() && !matches(await picker.getAttribute('aria-label'))) {
     await picker.click();
     await page.getByRole('listbox', { name: anyCli }).getByRole('option').filter({ has: page.getByText(name, { exact: true }) }).click();
   }
   const headings = [escapeRegExp(name), typeof thisCli === 'string' ? escapeRegExp(thisCli) : thisCli.source.replace(/^\^|\$$/g, '')];
-  await region.getByRole('heading', { level: 2, name: new RegExp(`^(?:${headings.join('|')})$`) }).waitFor();
+  await region.getByRole('heading', { level: 2, name: new RegExp(`^(?:${headings.join('|')})$`) }).waitFor().catch(async (error) => {
+    throw new Error(`The tools page shows "${(await title.textContent())?.trim()}" instead of "${name}".`, { cause: error });
+  });
+}
+
+export const captureDensities = ['compact', 'standard', 'relaxed'];
+/** `--density` fixes the interface density of every page; without it each page follows its own pixel ratio. */
+export function resolveCaptureDensity(argv) {
+  const density = readOption(argv, '--density', '');
+  if (density && !captureDensities.includes(density)) throw new Error(`Invalid --density; use ${captureDensities.join(', ')}`);
+  return density;
+}
+export function fixDensity(browser, density) {
+  if (!density) return browser;
+  const newPage = browser.newPage.bind(browser);
+  browser.newPage = async (options) => {
+    const page = await newPage(options);
+    await page.addInitScript((value) => localStorage.setItem('cliora:interface-density', value), density);
+    return page;
+  };
+  return browser;
 }
 
 export function resolveJobs(fallback = 3) {

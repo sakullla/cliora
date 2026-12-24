@@ -13,7 +13,7 @@
 .prose blockquote { margin: var(--space-3) 0; padding: var(--space-2) calc(var(--space-3) + var(--space-0_5)); border-left: 3px solid var(--accent-line); border-radius: 0 var(--radius-xs) var(--radius-xs) 0; background: var(--surface-2); color: var(--text-2); }
 .prose blockquote > p:last-child { margin: 0; }
 .prose hr { margin: var(--space-5) 0; border: 0; border-top: 1px solid var(--line); }
-.prose :not(pre) > code { padding: 1px var(--space-1); border-radius: var(--radius-xs); background: var(--surface-2); color: var(--text-2); font-family: var(--font-mono); font-size: .86em; box-shadow: inset 0 0 0 1px var(--line); }
+.prose :not(pre) > code { padding: 1px var(--space-1); border-radius: var(--radius-xs); background: var(--surface-2); color: var(--text-2); font-family: var(--font-mono); font-size: max(.86em, var(--fs-micro)); box-shadow: inset 0 0 0 1px var(--line); }
 .prose strong { font-weight: var(--fw-semibold); }
 .prose input[type="checkbox"] { margin-right: var(--space-1_5); vertical-align: -2px; }
 
@@ -95,7 +95,7 @@
   background: var(--acp-code-bg);
   color: var(--text);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 82%, transparent);
-  font-size: .87em;
+  font-size: max(.87em, var(--fs-micro));
 }
 .prose[data-tone='chat'] .codeBlock,
 .prose[data-tone='terminal'] .codeBlock {

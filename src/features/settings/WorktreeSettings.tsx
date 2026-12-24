@@ -5,10 +5,8 @@ import { confirmAction } from '../../lib/confirm';
 import { displayPath, shortPath } from '../../lib/paths';
 import { searchShortcutHint } from '../../lib/shortcut';
 import { navigateChoices } from '../../lib/choiceNavigation';
-import { EmptyState } from '../../components/EmptyState';
 import { Icon } from '../../components/Icon';
-import { SkeletonRows } from '../../components/Skeleton';
-import { Button, IconButton, SearchField } from '../../components/ui';
+import { Button, IconButton, SearchField, StatePanel } from '../../components/ui';
 import type { LaunchSettings, Project, WorkbenchSession, WorktreeLaunchMode, WorktreeLedgerEntry } from '../../types/launch';
 import styles from './WorktreeSettings.module.css';
 
@@ -221,9 +219,9 @@ export function WorktreeSettings() {
         <div><h2 id="worktree-prepare-title">{t('settings.worktrees.prepareTitle')}</h2><p>{t('settings.worktrees.prepareDescription')}</p></div>
       </div>
       {(projects?.length ?? 0) >= FILTER_MIN && <div className={styles.filterWrap}><SearchField size="sm" type="search" pageSearch title={searchShortcutHint()} value={query} placeholder={t('settings.worktrees.prepareFilter')} label={t('settings.worktrees.prepareFilter')} onChange={setQuery} /></div>}
-      {projects === null ? <div className={styles.skeletonWrap} role="status" aria-label={t('settings.worktrees.loading')}><SkeletonRows count={2} /></div>
-        : !projects.length ? <EmptyState icon="folder" title={t('settings.worktrees.prepareEmpty')} />
-        : !shownProjects.length ? <EmptyState icon="search" title={t('settings.worktrees.prepareNoMatch', { query: query.trim() })} />
+      {projects === null ? <div className={styles.stateWrap}><StatePanel state="loading" title={t('settings.worktrees.loading')} rows={3} twoLine /></div>
+        : !projects.length ? <div className={styles.stateWrap}><StatePanel layout="inline" state="empty" icon="folder" title={t('settings.worktrees.prepareEmpty')} /></div>
+        : !shownProjects.length ? <div className={styles.stateWrap}><StatePanel layout="inline" state="no-results" title={t('settings.worktrees.prepareNoMatch', { query: query.trim() })} /></div>
         : <ul className={styles.list} aria-label={t('settings.worktrees.prepareTitle')}>{shownProjects.map((item) => {
           const saving = savingId === item.id;
           const field = (kind: RepoField) => {
@@ -266,8 +264,8 @@ export function WorktreeSettings() {
         </span>
       </div>
       {(cleanError || ledgerError) && <p className={styles.error} role="alert"><Icon name="alert" size={14} />{cleanError || ledgerError}</p>}
-      {ledger === null ? <div className={styles.skeletonWrap} role="status" aria-label={t('settings.worktrees.loading')}><SkeletonRows count={2} /></div>
-        : !ledger.length ? <EmptyState icon="gitWorktree" title={t('settings.worktrees.ledgerEmpty')} />
+      {ledger === null ? <div className={styles.stateWrap}><StatePanel state="loading" title={t('settings.worktrees.loading')} rows={3} twoLine /></div>
+        : !ledger.length ? <div className={styles.stateWrap}><StatePanel layout="inline" state="empty" icon="gitWorktree" title={t('settings.worktrees.ledgerEmpty')} /></div>
         : <ul className={styles.list} aria-label={t('settings.worktrees.ledgerTitle')}>{groups.map(([repository, rows]) => <li key={repository} className={styles.group}>
           <p className={styles.groupHead} title={displayPath(repository)}><Icon name="folder" size={12} /><strong>{folderName(repository)}</strong><code>{shortPath(displayPath(repository))}</code><em>{rows.length}</em></p>
           <ul>{rows.map((row) => {
