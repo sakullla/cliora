@@ -1252,7 +1252,10 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
                   {(item.partial || item.stale) && <span className={styles.rowIssue} role="img" title={rowIssue(item)} aria-label={rowIssue(item)}><Icon name="alert" size={12} /></span>}
                   <span title={[folderName(item) ?? t('records.page.noProject'), item.cwd].filter(Boolean).join('\n')}>{folderName(item) ?? t('records.page.noProject')}</span>
                 </span>
-                <span className={styles.rowCount}>{t('records.reader.messageCount', { count: (item.messageCount ?? 0).toLocaleString() })}</span>
+                <span className={styles.rowCount} title={t('records.reader.messageCount', { count: (item.messageCount ?? 0).toLocaleString() })}>
+                  <span>{t('records.reader.messageCount', { count: (item.messageCount ?? 0).toLocaleString() })}</span>
+                  <span aria-hidden="true"><Icon name="chat" size={11} />{(item.messageCount ?? 0).toLocaleString()}</span>
+                </span>
                 <time title={day(item.updatedAt)}>{rowTime(item.updatedAt, sort === 'recent' ? group : 'earlier')}</time>
               </span>
             </button>

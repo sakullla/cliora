@@ -1,3 +1,5 @@
+import { FEEDBACK_NOW, installFeedbackOverrides, RECORDS_QUERY, redesignRecords } from '../../scripts/capture-feedback-fixtures.mjs';
+import { mock as uiMock } from '../../scripts/capture-ui-mock.mjs';
 import { qoderHistoryFixtures } from '../../scripts/capture-workflow-fixtures.mjs';
 import { expect, freshPage, test } from './sharedPage';
 import { cliItem } from './cli-switcher';
@@ -2334,6 +2336,48 @@ test('rows keep their height and their columns while the way to continue appears
   await expect(page.locator('[data-row-resume="orchard-0"]')).toHaveCSS('opacity', '1');
   const ends = await page.locator('[data-session-id] time').evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().right)));
   expect(new Set(ends).size).toBe(1);
+});
+
+for (const language of ['zh', 'en'] as const) test(`a long result list keeps roomy rows, whole project names and its first screen (${language})`, freshPage('page.clock'), async ({ page }) => {
+  await page.clock.setFixedTime(new Date(FEEDBACK_NOW));
+  await page.addInitScript(uiMock, 'light');
+  await page.addInitScript(installFeedbackOverrides, { kind: 'records', data: redesignRecords(), language, storage: { 'cliora:sidebar-collapsed': 'false', 'cliora:interface-density': 'standard' } });
+  await page.goto('/');
+  await page.getByRole('navigation').getByRole('button', { name: language === 'zh' ? /^记录/ : /^Records/ }).click();
+  const rows = page.locator('[data-session-id]');
+  await expect(rows.first()).toBeVisible();
+  await page.locator('input[data-page-search]').fill(RECORDS_QUERY);
+  await expect(page.locator('[data-session-id^="row"]')).toHaveCount(0);
+  await expect(page.locator('[data-session-id="hit4"]')).toBeVisible();
+  // Rows whole on the first screen in the reported windows, as before the rows got their room back.
+  for (const [width, height, first] of [[1160, 780, 8], [1366, 780, 8], [1920, 1080, 14]] as const) {
+    await page.setViewportSize({ width, height });
+    const seen = await rows.evaluateAll((nodes) => {
+      const list = nodes[0].closest<HTMLElement>('[aria-label][class]:not(button)')!.getBoundingClientRect();
+      // Rows further down are not drawn, so only those on screen have a size.
+      const shown = nodes.filter((node) => node.getBoundingClientRect().bottom <= list.bottom);
+      const boxes = shown.map((node) => node.getBoundingClientRect());
+      return {
+        shown: shown.length,
+        height: Math.min(...boxes.map((box) => box.height)),
+        gap: Math.min(...boxes.slice(1).map((box, index) => box.top - boxes[index].bottom)),
+        cut: shown.map((node) => node.querySelector<HTMLElement>('span:has(+ span time), span[title*="/"]')!).filter((node) => node.scrollWidth > node.clientWidth).map((node) => node.textContent),
+      };
+    });
+    expect(seen.height, `${width}`).toBeGreaterThanOrEqual(52);
+    expect(seen.gap, `${width}`).toBeGreaterThanOrEqual(4);
+    expect(seen.shown, `${width}`).toBeGreaterThanOrEqual(first);
+    expect(seen.cut, `${width}`).toEqual([]);
+  }
+  // Its count is read out whole although a narrow column shows an icon and a number.
+  await page.setViewportSize({ width: 1160, height: 780 });
+  const row = page.locator('[data-session-id="hit1"]');
+  await expect(row).toHaveAccessibleName(language === 'zh' ? /43 条消息/ : /43 messages/);
+  // A longer name gets the room before the count does.
+  const name = row.locator('span[title*="/"]').last();
+  const room = await name.evaluate((node) => { node.textContent = 'cliora-desktop-companion-console'; return { shown: node.clientWidth, full: node.scrollWidth }; });
+  expect(room.full).toBeGreaterThan(room.shown);
+  expect(room.shown).toBeGreaterThanOrEqual(120);
 });
 
 test('the way to continue stays clear of a two-line title and level with the time', async ({ page }) => {

@@ -742,6 +742,17 @@ test('unsupported project organization and scoped prompts remain local and the r
   await expect(exporting.getByText('目录配置', { exact: false }).first()).toBeVisible();
 });
 
+test('the conflicts line up at the left edge of their list', async ({ page }) => {
+  const version = { localPresent: true, localDigest: 'aa', remoteVersions: 1, remoteDeleted: false, versions: [{ id: 'v1', digest: 'bb', deleted: false }] };
+  await install(page, { configured: true, conflicts: [{ key: 'profile:1', label: '短', ...version }, { key: 'profile:2', label: '跨境电商项目的备用网关', ...version }, { key: 'profile:3', label: '面向跨境电商项目的长期稳定备用网关配置，超出列表宽度', ...version }] });
+  await openMigration(page);
+  await page.getByRole('region', { name: 'WebDAV 同步' }).getByRole('button', { name: '选择版本', exact: true }).first().click();
+  const items = page.getByRole('dialog', { name: '处理冲突' }).getByRole('complementary').getByRole('listitem').getByRole('button');
+  await expect(items).toHaveCount(3);
+  const insets = await items.evaluateAll(nodes => nodes.map(node => Math.round(Math.abs(node.firstElementChild!.getBoundingClientRect().left - node.getBoundingClientRect().left - parseFloat(getComputedStyle(node).paddingLeft) - node.clientLeft))));
+  expect(insets).toEqual([0, 0, 0]);
+});
+
 test('a chosen deletion keeps its warning look under the pointer', async ({ page }) => {
   await install(page, {
     configured: true,

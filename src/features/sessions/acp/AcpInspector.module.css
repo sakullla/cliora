@@ -1970,6 +1970,10 @@
 .turnSelect [data-select-trigger] span:has(> small) > span { min-width: 0; }
 .turnNumber { color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .turnNumber > [aria-hidden] { display: none; }
+/* Steps and failures as an icon and a number, in the narrow drawer only. */
+.turnCounts { display: none; }
+.turnCounts > span { display: inline-flex; align-items: center; gap: var(--space-0_5); }
+.turnCounts > [data-count="failed"] { color: var(--danger); }
 
 .stepsSubagentJump {
   flex: none;
@@ -1993,16 +1997,18 @@
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 1px;
+  gap: var(--row-pad-y);
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
   padding: var(--space-1_5) var(--space-2);
 }
 
+/* As high as a row of the density (--row-h): the step and an even edge around it. */
 .stepsItemCard {
   position: relative;
   min-width: 0;
+  padding-block: var(--space-0_5);
   border-radius: var(--radius);
 }
 .stepsItemCard:hover { background: var(--row-hover); }
@@ -2011,7 +2017,7 @@
    the state and the time beside it stay whole. */
 .stepsLocateBtn {
   position: absolute;
-  top: 2px;
+  top: 4px;
   right: 2px;
   display: inline-grid;
   place-items: center;
@@ -2044,7 +2050,7 @@
 .turnLatest > button { border-color: var(--line-strong); border-radius: var(--radius-pill); background: var(--surface-raised); box-shadow: var(--shadow-md); font-size: var(--fs-caption); pointer-events: auto; }
 
 .stepsSubagentRow {
-  min-height: var(--control-h-sm);
+  min-height: var(--row-h);
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -2068,4 +2074,25 @@
   .turnNumber > :not([aria-hidden]) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .turnNumber > [aria-hidden] { display: inline; }
   .stepsToolbar[data-turns] .stepsSubagentJumpLabel { display: none; }
+}
+
+/* The question keeps a readable part: a step count with failures becomes icons and numbers at its end. */
+@container acp-inspector (max-width: 520px) {
+  .stepsToolbar[data-turns] { padding-inline: var(--space-1); }
+  .stepsToolbar .turnPicker { gap: 0; }
+  .stepsToolbar .turnPicker > button { width: 24px; min-width: 24px; padding: 0; }
+  /* Three classes and more: the control's own hover puts its arrow back where it was. */
+  .stepsToolbar .turnSelect.turnSelect [data-select-trigger] { gap: var(--space-1); padding-right: calc(var(--space-4) + var(--space-0_5)); padding-left: var(--space-1_5); background-position: right 4px center; }
+  .turnSelect [data-select-trigger] > span:first-child { display: contents; }
+  .turnSelect [data-select-trigger] > span:has(> small) { flex: 1 1 0; }
+  .turnSelect [data-select-trigger] small { font-size: var(--fs-micro); }
+  .turnSelect [data-select-trigger]:has(.turnCounts) small { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .turnCounts { display: inline-flex; flex: none; order: 1; align-items: center; gap: var(--space-1_25); color: var(--text-3); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; }
+}
+/* Beside the subagents the question would be cut to a few letters: they take the next line. */
+@container acp-inspector (max-width: 340px) {
+  .stepsToolbar[data-turns]:has(> .stepsSubagentJump) { flex-wrap: wrap; row-gap: var(--space-1); }
+  .stepsToolbar[data-turns]:has(> .stepsSubagentJump) > .turnPicker { flex-basis: 100%; }
+  .stepsToolbar[data-turns] > .stepsSubagentJump { margin-left: auto; }
+  .stepsToolbar[data-turns] .stepsSubagentJumpLabel { display: inline; }
 }

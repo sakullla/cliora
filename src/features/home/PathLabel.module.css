@@ -1,0 +1,6 @@
+/* The folder is laid out first, from the right, and the parent before it as long as about seven letters
+   of it fit; otherwise the parent wraps below the one visible line. */
+.path { display: flex; flex-flow: row-reverse wrap; justify-content: flex-end; height: 1.4em; height: 1lh; min-width: 0; overflow: hidden; white-space: nowrap; }
+.folder { flex: 0 1 auto; order: -1; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.parent { display: flex; flex: 1 1 7ch; min-width: 0; max-width: max-content; }
+.parent > span:first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

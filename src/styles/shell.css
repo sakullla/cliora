@@ -192,7 +192,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
 /* What a row says at its end: a shortcut or the value in use. */
 .nav-hint { flex: none; margin-left: auto; padding: 0; border: 0; background: none; box-shadow: none; color: var(--text-3); font-family: inherit; font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 /* Sessions, counted at the end of the workbench row: waiting is a filled amber count, running a plain
-   one behind a ring. Folded, only the shapes stay and the tooltip has the numbers. */
+   one behind a ring. Folded, the two stand above and below the icon. */
 .nav-wait-pill, .nav-live-pill { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; line-height: 18px; }
 .nav-wait-pill { justify-content: center; min-width: 18px; margin-left: auto; padding: 0 var(--space-1_25); border-radius: var(--radius-pill); background: var(--warning); color: var(--on-warning); font-weight: var(--fw-semibold); }
 .nav-live-pill { color: var(--text-3); font-weight: var(--fw-medium); }
@@ -269,9 +269,11 @@ main.content:focus, main.content:focus-visible { outline: none; }
   .shell[data-sidebar-collapsed="true"] .nav button { justify-content: center; gap: 0; width: 36px; padding: 0; }
   .shell[data-sidebar-collapsed="true"] .nav { align-items: center; }
   .shell[data-sidebar-collapsed="true"] .nav :is(.nav-text, .nav-hint, .host-switcher-copy, .host-switcher-caret) { display: none; }
-  .shell[data-sidebar-collapsed="true"] :is(.nav-wait-pill, .nav-live-pill) { position: absolute; right: 3px; gap: 0; min-width: 0; margin: 0; padding: 0; font-size: 0; line-height: 0; }
-  .shell[data-sidebar-collapsed="true"] .nav-wait-pill { top: 3px; width: 9px; height: 9px; border-radius: var(--radius-2xs); }
-  .shell[data-sidebar-collapsed="true"] .nav-live-pill { bottom: 3px; }
+  /* The counts stand above and below the icon, so three characters fit without touching it. */
+  .shell[data-sidebar-collapsed="true"] .nav button:has(> :is(.nav-wait-pill, .nav-live-pill)) { flex-direction: column; gap: var(--space-0_5); height: auto; min-height: var(--nav-row-h); padding: var(--space-1) 0; }
+  .shell[data-sidebar-collapsed="true"] :is(.nav-wait-pill, .nav-live-pill) { margin: 0; font-size: var(--fs-micro); line-height: 16px; }
+  .shell[data-sidebar-collapsed="true"] .nav-wait-pill { order: -1; }
+  .shell[data-sidebar-collapsed="true"] .nav-live-pill { gap: var(--space-0_75); }
 
   /* The workbench: the list has the height, the navigation is one row of icons below it. */
   .shell[data-context="workbench"] .nav { flex: none; }

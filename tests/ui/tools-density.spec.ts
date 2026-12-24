@@ -489,6 +489,121 @@ for (const locale of ['zh', 'en'] as const) for (const fileState of ['match', 'u
   });
 }
 
+// ---------- The height of a row depends on the page, never on its state ----------
+
+const rowStates = ['active', 'external', 'unconfirmed', 'pending', 'saved'] as const;
+const ordinary = { ageMinutes: 600, names: ['日常开发', 'Backup plan', 'Review only'], models: ['claude-opus-5-5', 'claude-sonnet-4-5-20250929', 'claude-opus-5-5'], host: 'https://relay.example.test' };
+/** Widths at which the wording of a button used to change the lines of a quota, and the usual windows. With
+ *  CLIORA_LAYOUT_SCAN set, every 8px from 720 to 2560. */
+const stateWidths = process.env.CLIORA_LAYOUT_SCAN ? Array.from({ length: 231 }, (_, index) => 720 + index * 8)
+  : [720, 768, 800, 860, 1000, 1080, 1160, 1248, 1366, 1440, 1464, 1480, 1552, 1600, 1656, 1680, 1752, 1920];
+const foldSidebar = async (page: Page, folded: boolean) => {
+  if (folded) await page.keyboard.press('ControlOrMeta+\\');
+  await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', String(folded));
+};
+
+for (const locale of ['zh', 'en'] as const) for (const folded of [false, true]) test(`a configuration is as tall in every state (${locale}, sidebar ${folded ? 'folded' : 'open'})`, async ({ page }) => {
+  test.setTimeout(process.env.CLIORA_LAYOUT_SCAN ? 900_000 : 90_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setup(page, { ...ordinary, locale });
+  await foldSidebar(page, folded);
+  const seen: Record<string, Record<string, number[]>> = {};
+  for (const state of rowStates) {
+    await page.evaluate(async (state) => {
+      const harness = (window as any).densityHarness;
+      if (state === 'saved') await (window as any).__TAURI_INTERNALS__.invoke('apply_registered_native_profile', { toolId: 'claude_code', profileId: 'p2' });
+      harness.fileState = state === 'external' ? 'changed' : state === 'unconfirmed' ? 'unknown' : 'match';
+      harness.profiles[0].version = state === 'pending' ? 2 : 1;
+      window.dispatchEvent(new Event('focus'));
+    }, state);
+    await expect(page.locator('[data-profile-id="p1"]')).toHaveAttribute('data-profile-state', state);
+    for (const width of stateWidths) {
+      await page.setViewportSize({ width, height: 900 });
+      const heights = await page.evaluate(async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const old = document.documentElement.dataset.density!;
+        const result: Record<string, number[]> = {};
+        for (const density of ['compact', 'standard', 'relaxed']) {
+          document.documentElement.dataset.density = density;
+          result[density] = [...document.querySelectorAll('[data-profile-id]')].map(row => row.getBoundingClientRect().height);
+        }
+        document.documentElement.dataset.density = old;
+        return result;
+      });
+      for (const [density, rows] of Object.entries(heights)) (seen[`${width}px ${density}`] ??= {})[state] = rows;
+    }
+  }
+  const uneven = Object.entries(seen).flatMap(([where, states]) => {
+    const spread = states.active.map((_, row) => { const all = Object.values(states).map(rows => rows[row]); return Math.max(...all) - Math.min(...all); });
+    return spread.some(value => value > .5) ? [`${where}: ${spread.map(value => value.toFixed(1)).join(', ')}`] : [];
+  });
+  expect(uneven).toEqual([]);
+});
+
+for (const [locale, width, density, folded, fileState] of [
+  ['zh', 1656, 'standard', false, 'match'], ['zh', 1752, 'relaxed', false, 'match'], ['zh', 860, 'relaxed', false, 'match'], ['en', 1480, 'relaxed', true, 'match'], ['en', 1680, 'relaxed', false, 'match'],
+  ['en', 1552, 'standard', true, 'unknown'], ['en', 1744, 'standard', false, 'changed'], ['en', 1920, 'standard', false, 'unknown'],
+] as const) test(`using or applying again moves no other row (${locale}, ${width}px, ${density}, file ${fileState})`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 1000 });
+  await setup(page, { ...ordinary, locale, density, fileState });
+  await foldSidebar(page, folded);
+  const places = () => page.locator('[data-profile-id]').evaluateAll(nodes => nodes.map((node) => { const box = node.getBoundingClientRect(); return [box.top, box.height]; }));
+  const target = fileState === 'match' ? 'p2' : 'p1';
+  const button = page.locator(`[data-profile-id="${target}"]`).getByRole('button', { name: fileState === 'match' ? (locale === 'en' ? 'Use' : '使用') : locale === 'en' ? 'Apply again' : '重新应用', exact: true });
+  await button.hover();
+  const before = await places();
+  await button.click();
+  await expect(page.locator(`[data-profile-id="${target}"]`)).toHaveAttribute('data-profile-state', 'active');
+  const after = await places();
+  const moved = after.map(([top, height], row) => Math.max(Math.abs(top - before[row][0]), Math.abs(height - before[row][1])));
+  expect(Math.max(...moved), JSON.stringify(moved)).toBeLessThanOrEqual(1);
+});
+
+test('an outdated reading stays on one line and keeps its time in the tooltip', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 780 });
+  await setup(page, { ...ordinary, locale: 'en', density: 'standard', fileState: 'unknown' });
+  const notes = page.locator('[data-quota-summary] small[title*="out of date"]');
+  await expect(notes).toHaveCount(2);
+  /** What can be read of it: the whole text, the short one, or nothing whole. */
+  const reads = () => notes.evaluateAll(nodes => nodes.map((node) => {
+    const box = node.getBoundingClientRect();
+    const [short, full] = node.querySelectorAll<HTMLElement>('span > span');
+    if (!full) return `${Math.round(box.height)}px high`;
+    const line = full.parentElement!.getBoundingClientRect();
+    const whole = full.getBoundingClientRect();
+    if (box.height > 20) return `${Math.round(box.height)}px high`;
+    if (whole.top < line.bottom - 1) return whole.right <= line.right + 1 ? 'full' : 'cut';
+    return short.scrollWidth <= short.clientWidth ? getComputedStyle(short, '::before').content.replaceAll('"', '') : 'cut';
+  }));
+  await expect.poll(reads).toEqual(['Out of date', 'Out of date']);
+  await expect(notes.first()).toHaveAttribute('title', /^Updated at \d+\/\d+\/\d{4}, \d+:\d+:\d+ [AP]M · out of date$/);
+  await page.setViewportSize({ width: 1920, height: 780 });
+  await expect.poll(reads).toEqual(['full', 'full']);
+});
+
+// The name had 124px and "Status unconfirmed" 52 of its 122px in the first of them.
+for (const [width, density, folded, readable] of [[780, 'relaxed', false, 124], [780, 'relaxed', true, 0], [744, 'relaxed', false, 0], [1160, 'standard', false, 0], [1440, 'standard', false, 0]] as const) for (const fileState of ['unknown', 'changed'] as const) test(`a long name leaves its warning a wording that is whole (${width}px, ${density}, ${folded ? 'folded' : 'open'}, ${fileState})`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 780 });
+  await setup(page, { ...ordinary, names: [longNames.en, 'Backup plan', 'Review only'], locale: 'en', density, fileState });
+  await foldSidebar(page, folded);
+  const row = page.locator('[data-profile-id="p1"]');
+  const badges = row.locator('[class*="profileTitle"] [data-tone="warning"]');
+  const problems = () => badges.evaluateAll((nodes) => {
+    const shown = nodes.filter((node) => {
+      const clip = node.closest('[class*="profileTitle"] > *')!.getBoundingClientRect();
+      const box = node.getBoundingClientRect();
+      return box.width > 1 && box.top < clip.bottom - 1 && Math.min(box.right, node.parentElement!.getBoundingClientRect().right) - box.left > 1;
+    });
+    if (shown.length !== 1) return [`${shown.length} wordings`];
+    const label = shown[0].querySelector<HTMLElement>('[class*="label"]')!;
+    return label.clientWidth < label.scrollWidth ? [`${label.clientWidth} of ${label.scrollWidth}px`] : [];
+  });
+  await expect.poll(problems).toEqual([]);
+  await expect(row.locator('[class*="profileTitle"] [title*="again"]')).toHaveAttribute('title', fileState === 'unknown' ? /^Status unconfirmed\n/ : /^Native file changed outside Cliora\n/);
+  const name = await row.getByRole('button', { name: longNames.en, exact: true }).evaluate(node => node.clientWidth);
+  if (fileState === 'unknown') expect(name).toBeGreaterThanOrEqual(readable);
+});
+
 // ---------- A folded quota line: name, bar and number first ----------
 
 /** Names of quotas of which less is visible than the whole name or a readable part of it. */

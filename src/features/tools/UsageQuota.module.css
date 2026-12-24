@@ -20,11 +20,17 @@
 .query[data-refreshing="true"] .queryTitle { max-width: calc(100% - var(--space-16) - var(--space-16) - var(--space-16)); }
 .queryTitle > span:first-child { min-width: 0; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
 .queryTitle > small { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); color: var(--text-3); white-space: nowrap; }
-.queryTitle > .updated { color: var(--warning); }
-/* The time gives way before the name of the plan; its tooltip has all of it. */
+/* One line always. The time gives way before the name of the plan: where the whole text does not fit it wraps
+   out of sight, and the short one, which has no width of its own, grows into the line instead. */
+.quota .queryTitle > small { white-space: nowrap !important; }
 .queryTitle:has(> .updated) > span:first-child { flex: none; max-width: 60%; }
-.queryTitle > .updated { display: block; flex: 0 1 auto; min-width: 0; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; }
-.updated > svg { margin-right: var(--space-1); vertical-align: -1px; }
+.queryTitle > .updated { flex: 0 1 auto; min-width: 0; color: var(--warning); line-height: 1.4; }
+.updated > svg { flex: none; }
+/* The ellipsis draws nothing here: it tells the capture check that the hidden line is meant to be hidden. */
+.updatedFit { display: flex; flex-wrap: wrap; height: 1.4em; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.updatedShort { flex: 1 1 0; width: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.updatedShort::before { content: attr(data-label); }
+.updatedFull { flex: 99999 0 auto; }
 .noReading { color: var(--text-2); }
 .noReading[data-awaited] { min-height: var(--reading-h); }
 /* Quiet until it is wanted: the row under the pointer or the keyboard, an outdated or missing reading, a running refresh. */
@@ -36,8 +42,8 @@
 @media (hover: none) { .refreshActions { opacity: 1; } }
 .query[data-refreshing="true"] .summaryMetrics { opacity: .72; transition: opacity var(--fast) var(--ease); }
 .summaryMetrics { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); align-items: start; }
-@container (min-width: 480px) {
-  .summaryMetrics { grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: var(--space-2) var(--space-6); }
+@container (min-width: 432px) {
+  .summaryMetrics { grid-template-columns: repeat(auto-fit, minmax(min(204px, 100%), 1fr)); gap: var(--space-2) var(--space-6); }
 }
 .summaryMetric { display: grid; gap: var(--space-0_75); align-content: start; min-width: 0; }
 .summaryMetric small { overflow-wrap: anywhere; line-height: 1.45; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }

@@ -388,7 +388,10 @@ export const AcpProcess = memo(function AcpProcess({
     const scroller = bodyRef.current?.closest<HTMLElement>('[role="log"]');
     if (!node || !scroller) return;
     scroller.scrollTop += node.getBoundingClientRect().top - pending.top;
-  }, [start]);
+    // The timeline holds the place it knew when the button was pressed, and would take this move back
+    // as a jump the new rows caused: this is the place to hold from here on.
+    suspendFollow();
+  }, [start, suspendFollow]);
 
   useLayoutEffect(() => {
     if (open || !pendingCollapseAnchor.current) return;

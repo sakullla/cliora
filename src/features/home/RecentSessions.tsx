@@ -9,6 +9,7 @@ import { shortPath, displayPath } from '../../lib/paths';
 import type { HistorySession } from '../../types/history';
 import type { AdapterDescriptor } from '../../types/native';
 import { homeMemory } from './homeMemory';
+import { PathLabel, sharedFolders } from './PathLabel';
 import { relativeTime } from './relativeTime';
 import styles from './RecentSessions.module.css';
 
@@ -55,6 +56,7 @@ export function RecentSessions({ tools, active, remoteTargetId = 'local', onResu
   }, [active, isRemote, toolKey, reload]);
 
   if (!nativeAvailable) return null;
+  const shared = sharedFolders(sessions.flatMap((session) => session.cwd ? [session.cwd] : []));
   const when = (stamp: number | null) => !stamp ? null
     : Math.abs(stamp - Date.now()) < 30_000 ? t('home.recent.justNow') : relativeTime(stamp, i18n.language);
 
@@ -97,7 +99,7 @@ export function RecentSessions({ tools, active, remoteTargetId = 'local', onResu
             leading={<span title={tool}><ToolIcon toolId={session.toolId} size={20} /></span>}
             meta={<InlineMeta items={[
               { content: when(session.updatedAt), keep: true },
-              session.cwd && { content: shortPath(session.cwd), title: displayPath(session.cwd), mono: true, shrink: true },
+              session.cwd && { content: <PathLabel path={session.cwd} label={shortPath(session.cwd)} shared={shared} />, title: displayPath(session.cwd), mono: true, shrink: true },
             ]} />}
             onOpen={onOpenSession && (() => onOpenSession(session))}
             openLabel={t('home.recent.openAria', { title })}

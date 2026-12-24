@@ -19,6 +19,7 @@
 .railItem {
   display: flex;
   align-items: flex-start;
+  justify-content: flex-start;
   gap: var(--space-2_5);
   width: 100%;
   min-width: 0;

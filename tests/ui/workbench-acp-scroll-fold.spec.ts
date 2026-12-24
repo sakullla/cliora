@@ -502,6 +502,91 @@ test('a scroll that follows a step opening is not taken back', async ({ page }) 
   expect(Math.abs(kept - wanted)).toBeLessThanOrEqual(1);
 });
 
+for (const { name, steps, running, atEnd, streaming, clicks } of [
+  { name: 'at the end of a running turn', steps: 60, running: true, atEnd: true, streaming: false, clicks: 2 },
+  { name: 'at the end while output streams', steps: 60, running: true, atEnd: true, streaming: true, clicks: 2 },
+  { name: 'in the middle of an ended turn', steps: 60, running: false, atEnd: false, streaming: false, clicks: 1 },
+  { name: 'three times over while output streams further down', steps: 130, running: false, atEnd: false, streaming: true, clicks: 3 },
+]) test(`opening earlier steps keeps the first shown step in place: ${name}`, async ({ page }) => {
+  const talk = (key: string, count: number) => Array.from({ length: count }, (_, idx) => ([
+    { kind: 'message' as const, id: `${key}-u-${idx}`, role: 'user' as const, text: `提问 ${idx + 1}`, truncated: false, turnId: `${key}-${idx}`, subagent: null },
+    agentMessage(`${key}-a-${idx}`, `回答 ${idx + 1}：` + '足够长的正文让时间线可以滚动。'.repeat(8), { turnId: `${key}-${idx}` }),
+  ])).flat();
+  const work = Array.from({ length: steps }, (_, idx) => (idx % 7 === 3
+    ? { kind: 'message' as const, id: `think-${idx}`, role: 'thought' as const, text: '核对滚动位置。'.repeat(12), truncated: false, turnId: 'work', subagent: null }
+    : toolItem(`step-${idx}`, { title: `检查模块 ${idx + 1}`, toolKind: 'read', status: 'completed', turnId: 'work' })));
+  await installAcpMock(page, { conversations: [snapshot({ id: 'a1', state: running || streaming ? 'running' : 'ready', timeline: [
+    ...talk('before', 8),
+    { kind: 'message' as const, id: 'work-u', role: 'user' as const, text: '检查模块', truncated: false, turnId: 'work', subagent: null },
+    ...work,
+    ...(running ? [] : [{ kind: 'turn' as const, id: 'work-end', turnId: 'work', reason: 'end_turn' as const }, ...talk('after', 6)]),
+  ] })] });
+  await openWorkbench(page);
+  const log = page.locator('[data-acp-body="a1"]').getByRole('log');
+  const process = log.locator('[data-acp-process]').last();
+  await process.locator('button[aria-expanded]').first().click();
+  const earlier = process.locator('[data-acp-process-earlier]');
+  await expect(earlier).toBeAttached();
+  const latest = page.locator('[data-acp-jump-latest]');
+  if (atEnd) {
+    if (await latest.isVisible()) await latest.click();
+    await expect(latest).toHaveCount(0);
+    await expect.poll(() => log.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThanOrEqual(1);
+  } else {
+    await earlier.evaluate((node) => {
+      const scroller = node.closest<HTMLElement>('[role="log"]')!;
+      scroller.scrollTop += node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 150;
+    });
+    await expect(latest).toBeVisible();
+  }
+
+  const seen = await process.evaluate(async (section, args) => {
+    const scroller = section.closest<HTMLElement>('[role="log"]')!;
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    const step = (id: string) => [...section.querySelectorAll<HTMLElement>('[data-item-id]')].find((node) => node.dataset.itemId === id)!;
+    const host = window as any;
+    let seq = 20;
+    const stream = () => {
+      if (!args.streaming) return;
+      seq += 1;
+      const { timeline } = host.__acpTest.conversations.find((item: any) => item.id === 'a1');
+      host.__acpSessionState('a1', { seq, timeline: [...timeline.filter((item: any) => item.id !== 'late'), {
+        kind: 'message', id: 'late', role: 'agent', text: '新的输出。\n\n'.repeat(seq - 18), truncated: false, turnId: args.running ? 'work' : 'late', subagent: null,
+      }] });
+    };
+    const rounds: { added: number; drift: number }[] = [];
+    for (let click = 0; click < args.clicks; click += 1) {
+      await frame(); await frame();
+      const button = section.querySelector<HTMLElement>('[data-acp-process-earlier]')!;
+      const first = button.nextElementSibling as HTMLElement;
+      const id = (first.dataset.itemId ?? first.querySelector<HTMLElement>('[data-item-id]')?.dataset.itemId)!;
+      const top = step(id).getBoundingClientRect().top;
+      const count = section.querySelectorAll('[data-item-id]').length;
+      stream();
+      button.click();
+      let drift = 0;
+      for (let turn = 0; turn < 8; turn += 1) {
+        await frame();
+        drift = Math.max(drift, Math.abs(step(id).getBoundingClientRect().top - top));
+        stream();
+      }
+      rounds.push({ added: section.querySelectorAll('[data-item-id]').length - count, drift });
+    }
+    // The place that is held now is the new one: a scroll nothing announces stays where it went.
+    scroller.scrollTop -= 120;
+    const wanted = scroller.scrollTop;
+    for (let turn = 0; turn < 4; turn += 1) { stream(); await frame(); }
+    return { rounds, moved: Math.abs(scroller.scrollTop - wanted) };
+  }, { running, streaming, clicks });
+  expect(seen.rounds).toHaveLength(clicks);
+  for (const round of seen.rounds) {
+    expect(round.added).toBeGreaterThan(8);
+    expect(round.drift).toBeLessThanOrEqual(2);
+  }
+  expect(seen.moved).toBeLessThanOrEqual(2);
+  await expect(latest).toBeVisible();
+});
+
 test('the button after content points down to open and up to fold, and a row disclosure turns right to down', async ({ page }) => {
   const lines = (count: number, word: string) => Array.from({ length: count }, (_, index) => `${word} ${index + 1}`).join('\n');
   await installAcpMock(page, { conversations: [snapshot({

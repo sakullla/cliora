@@ -158,7 +158,15 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
     label: entry.prompt || t('sessions.acpTurnNoPrompt'),
     detail: [t('sessions.acpSubagentSteps', { count: entry.steps }), entry.failed > 0 ? t('sessions.acpTurnStepsFailed', { total: entry.failed }) : ''].filter(Boolean).join(' · '),
     keywords: `${t('sessions.acpTurnNumber', { index: entry.index })} #${entry.index}`,
-    icon: <span className={styles.turnNumber}><span>{t('sessions.acpTurnNumber', { index: entry.index })}</span><span aria-hidden="true">#{entry.index}</span></span>,
+    icon: <>
+      <span className={styles.turnNumber}><span>{t('sessions.acpTurnNumber', { index: entry.index })}</span><span aria-hidden="true">#{entry.index}</span></span>
+      {/* Two counts in words leave the question no room in a narrow drawer, where these stand in
+          for them; the button's name says them whole. Steps alone are short enough as words. */}
+      {entry.failed > 0 && <span className={styles.turnCounts} data-acp-turn-counts="" aria-hidden="true">
+        <span data-count="steps"><Icon name="list" size={11} />{entry.steps}</span>
+        <span data-count="failed"><Icon name="alert" size={11} />{entry.failed}</span>
+      </span>}
+    </>,
   })), [turns, t]);
 
   const shownOption = turn ? turnOptions[turn.index - 1] : undefined;

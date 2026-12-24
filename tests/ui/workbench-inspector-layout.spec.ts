@@ -488,6 +488,94 @@ test('38 turns take one row at 280px: step, search, stay on an older turn and re
   await expect(select).toHaveAttribute('data-value', '40');
 });
 
+for (const language of ['zh', 'en'] as const) test(`the question of a turn stays readable at every drawer width, beside counts and subagents (${language})`, async ({ page }) => {
+  const question = language === 'zh' ? '把筛选条件写进地址栏，刷新后仍能恢复到同一结果，并补充说明' : 'Write the filters into the address bar so a reload restores the same result';
+  const agent = { kind: 'subagent', id: 'sub:child', sessionId: 'child', parent: null, title: '核对', description: null, state: 'completed', stopReason: 'end_turn', summary: '', cwd: null, additionalDirectories: null, capabilities: [], plan: [], config: [], usage: null, turnId: 't38' };
+  const last = [
+    { kind: 'message', id: 'u38', role: 'user', text: question, truncated: false, turnId: 't38', subagent: null },
+    ...Array.from({ length: 17 }, (_, step) => toolItem(`t38-${step}`, { title: `读取 file-${step}.ts`, toolKind: 'read', status: step === 3 || step === 9 ? 'failed' : 'completed', turnId: 't38' })),
+  ];
+  const before = [...turns(36), { ...turnItems(37)[0], text: question }, ...turnItems(37, 28).slice(1)];
+  const end = [agentMessage('r38', '完成', { turnId: 't38' }), { kind: 'turn', id: 'end38', turnId: 't38', reason: 'end_turn' }];
+  await page.addInitScript((value) => localStorage.setItem('cliora:language', value), language);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await installAcpMock(page, { conversations: [snapshot({ id: 'a1', directory: 'C:/work', timeline: [...before, ...last, ...end] as never })] });
+  await page.goto('/');
+  await page.getByRole('navigation').getByRole('button', { name: language === 'zh' ? '工作台' : 'Workbench', exact: true }).click();
+  await page.locator('[data-tool="inspector"]').click();
+  const inspector = page.locator('[data-acp-inspector]');
+  await inspector.getByRole('tab').nth(1).click();
+  const picker = inspector.locator('[data-acp-turn-picker]');
+  const select = picker.locator('[data-select-trigger]');
+  const words = language === 'zh' ? ['第 38 轮', '17 步 · 2 失败'] : ['Turn 38', '17 steps · 2 failed'];
+  await expect(select).toHaveAccessibleName(new RegExp(`${words[0]} · .+ · ${words[1]}`));
+  const measure = () => select.evaluate((node) => {
+    const label = node.querySelector('span:has(> small) > span')!;
+    const written = node.querySelector<HTMLElement>('small')!;
+    const icons = node.querySelector<HTMLElement>('[data-acp-turn-counts]');
+    const counts = icons && icons.getBoundingClientRect().width > 0 ? icons : written;
+    const edge = node.getBoundingClientRect();
+    const box = counts.getBoundingClientRect();
+    return { label: label.clientWidth, cut: label.scrollWidth > label.clientWidth, counts: counts.innerText.replace(/\s+/g, ' ').trim(),
+      clear: counts.scrollWidth <= counts.clientWidth && box.left >= label.getBoundingClientRect().right && box.right <= edge.right - 16 };
+  });
+  const splitter = page.locator('[data-acp-inspector-resizer]');
+  for (const subagents of [false, true]) {
+    if (subagents) {
+      await page.evaluate((timeline) => (window as any).__acpSessionState('a1', { timeline, seq: 5 }), [...before, ...last, agent, ...end]);
+      await expect(inspector.locator('[data-acp-steps-subagents-btn]')).toBeVisible();
+    }
+    for (const density of ['compact', 'standard', 'relaxed']) {
+      await page.evaluate((value) => { document.documentElement.dataset.density = value; }, density);
+      // The widest drawer, both sides of each width where the row changes its form, and the narrowest.
+      const box = (await splitter.boundingBox())!;
+      const right = box.x + box.width / 2 + await widthOf(inspector);
+      for (const width of density === 'standard' ? [560, 524, 516, 464, 456, 344, 336, 280] : [524, 344, 280]) {
+        const from = (await splitter.boundingBox())!;
+        await page.mouse.move(from.x + from.width / 2, 400);
+        await page.mouse.down();
+        await page.mouse.move(right - width, 400);
+        await page.mouse.up();
+        await expect.poll(async () => Math.abs(await widthOf(inspector) - width)).toBeLessThanOrEqual(2);
+        const seen = await measure();
+        const where = `${density} ${width}px${subagents ? ' with subagents' : ''}`;
+        expect(!seen.cut || seen.label >= 110, `${where}: ${JSON.stringify(seen)}`).toBe(true);
+        expect(seen.clear, where).toBe(true);
+        if (width === 280) expect(seen.counts, where).toBe('17 2');
+        await expectNoSideScroll(inspector);
+      }
+      // A turn without failures keeps its count in words.
+      if (!subagents) {
+        await inspector.locator('[data-acp-turn-previous]').click();
+        const plain = await measure();
+        expect(plain, density).toMatchObject({ counts: language === 'zh' ? '28 步' : '28 steps', clear: true });
+        expect(plain.label, density).toBeGreaterThanOrEqual(110);
+        await inspector.locator('[data-acp-turn-next]').click();
+      }
+    }
+  }
+});
+
+test('step rows are no lower or closer than they were, in every density', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await installAcpMock(page, { conversations: [snapshot({ id: 'a1', directory: 'C:/work', timeline: turns(38) as never })] });
+  const inspector = await openInspector(page);
+  await narrowTo280(page, inspector);
+  await inspector.getByRole('tab').nth(1).click();
+  const rows = inspector.locator('[data-acp-steps-list] > *');
+  await expect(rows).toHaveCount(3);
+  // 0.4.290 had 38px rows 6px apart whatever the density.
+  for (const [density, height, gap] of [['compact', 32, 4], ['standard', 38, 6], ['relaxed', 42, 8]] as const) {
+    await page.evaluate((value) => { document.documentElement.dataset.density = value; }, density);
+    const boxes = await rows.evaluateAll((nodes) => nodes.map((node) => { const { top, bottom } = node.getBoundingClientRect(); return { top, bottom }; }));
+    boxes.forEach((box, index) => {
+      expect(box.bottom - box.top, density).toBeGreaterThanOrEqual(height);
+      if (index) expect(box.top - boxes[index - 1].bottom, density).toBeGreaterThanOrEqual(gap);
+    });
+    await expect(rows.first()).toBeInViewport({ ratio: 1 });
+  }
+});
+
 test('a single turn has no switcher, and details in the conversation leave the subagent view', async ({ page }) => {
   const subagent = {
     kind: 'subagent', id: 'sub:child', sessionId: 'child', parent: null, title: '样式子任务', description: null, state: 'completed', stopReason: 'end_turn',

@@ -2,6 +2,7 @@ import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixture
 import { type Locator, type Page } from '@playwright/test';
 import { expect, freshPage, test } from './sharedPage';
 import { cliItem, openCli } from './cli-switcher';
+import { expectReadable } from './text-fit';
 import { openHome } from './loadApp';
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(installPromptFixtureBridge); });
@@ -1787,4 +1788,68 @@ test('remote project rows keep stable columns and state the YOLO default once', 
   expect(new Set(geometry.map((row) => Math.round(row.host.width))).size).toBe(1);
   expect(new Set(geometry.map((row) => Math.round(row.path))).size).toBe(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+});
+
+test('a path without room for all of it keeps its folder, and same-named folders keep what tells them apart', async ({ page }) => {
+  await page.addInitScript(() => {
+    const now = Date.now();
+    const paths = ['/Users/demo/work/platform-0/checkout-api', '/Users/demo/work/platform-1/billing', '/Users/demo/work/platform-2/inventory', '/Users/demo/north/services/shared', '/Users/demo/south/services/shared'];
+    const tool = (id: string, name: string) => ({ id, name, interfaceFormats: [], launchForm: 'terminal', resume: { state: 'available', reason: '' }, history: { state: 'available', reason: '' } });
+    Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: { invoke: async (command: string) => {
+      if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'light' }, tools: [{ id: 'codex', name: 'Codex' }] };
+      if (command === 'list_cli_adapters') return { registered: [tool('codex', 'Codex')], managedIds: ['codex'], preservedUnknown: [] };
+      if (command === 'get_launch_settings') return { selected: 'auto', terminals: [], cliMode: 'normal', projectMode: 'normal' };
+      if (command === 'get_tray_status') return { available: false, error: null };
+      if (command === 'list_projects') return paths.map((path, index) => ({ id: `p${index}`, name: `Project ${index}`, path, available: true, preferredTool: 'codex', lastOpened: Math.floor(now / 1000) - index * 7200, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {} }));
+      if (command === 'list_history_sessions') return paths.map((cwd, index) => ({ id: `h${index}`, nativeId: `n${index}`, toolId: 'codex', title: `Session ${index}`, cwd, updatedAt: now - (index + 1) * 3_600_000, projectId: null }));
+      if (command.startsWith('list_') || command.startsWith('plugin:event|')) return [];
+      return null;
+    } } });
+  });
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto('/');
+  await openHome(page);
+  const recent = page.locator('[data-home-section="recent"]');
+  await expect(recent.getByRole('listitem')).toHaveCount(5);
+  // The accessible text and the tooltip stay whole, whatever is drawn.
+  const paths = recent.locator('[data-mono]');
+  await expect(paths.first()).toHaveText('…/platform-0/checkout-api');
+  await expect(paths.first()).toHaveAttribute('title', '/Users/demo/work/platform-0/checkout-api');
+  // Which characters of a path can be seen: on its one line, and not beyond a box that cuts them.
+  const read = () => page.locator('main.content').evaluate((root) => [...root.querySelectorAll<HTMLElement>('[data-home-section="recent"] [data-mono], [class*="cardPath"]')].filter((node) => node.checkVisibility()).map((node) => {
+    const line = node.getBoundingClientRect();
+    let seen = '';
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (let part = walker.nextNode() as Text | null; part; part = walker.nextNode() as Text | null) {
+      let right = line.right;
+      for (let at = part.parentElement!; at !== node; at = at.parentElement!) right = Math.min(right, at.getBoundingClientRect().right);
+      for (let index = 0; index < part.data.length; index++) {
+        const range = document.createRange();
+        range.setStart(part, index); range.setEnd(part, index + 1);
+        const box = range.getBoundingClientRect();
+        if (box.top < line.bottom - 3 && box.right <= right + .5) seen += part.data[index];
+      }
+    }
+    return { text: node.textContent ?? '', seen, height: line.height };
+  }));
+  let dropped = 0;
+  for (const width of [720, 1160, 1366, 1440, 1600, 1920]) for (const density of ['compact', 'standard', 'relaxed']) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate((value) => new Promise((resolve) => { document.documentElement.dataset.density = value; requestAnimationFrame(() => requestAnimationFrame(resolve)); }), density);
+    const lines = await read();
+    expect(lines.length, `${width} ${density}`).toBeGreaterThan(5);
+    for (const { text, seen, height } of lines) {
+      const where = `${width} ${density} ${text}: ${seen}`;
+      const folder = text.split('/').at(-1)!;
+      expect(height, where).toBeLessThanOrEqual(20);
+      // Two folders named alike are told apart by the part before them, which is what stays there.
+      expect(seen.startsWith('…/') && folder === 'shared' || seen.endsWith(folder), where).toBe(true);
+      if (seen === folder) dropped += 1;
+    }
+  }
+  // The narrow places were really narrow.
+  expect(dropped).toBeGreaterThan(0);
+  await page.setViewportSize({ width: 1160, height: 900 });
+  await expect.poll(async () => (await read()).every((line) => line.seen === line.text)).toBe(true);
+  await expectReadable(page.locator('main.content'));
 });

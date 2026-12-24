@@ -57,7 +57,7 @@ test('another page shows how many sessions wait, apart from the running count, u
   expect(waiting.color).not.toBe(running.color);
   expect(waiting.box.right).toBeLessThanOrEqual(running.box.left);
 
-  // Folded, two shapes in two corners replace the numbers, clear of the glyph; the words keep them.
+  // Folded, the numbers stand above and below the glyph, clear of it.
   await page.getByRole('button', { name: '折叠侧栏', exact: true }).click();
   await expect(entry(page)).toHaveAccessibleDescription(/3 个会话待查看.*个会话运行中/);
   const marks = await entry(page).evaluate((button) => {
@@ -87,6 +87,51 @@ test('another page shows how many sessions wait, apart from the running count, u
   await nav.getByRole('button', { name: '首页', exact: true }).click();
   await expect(entry(page)).toHaveAccessibleDescription(/个会话运行中/);
   await expect(pill(page)).toHaveCount(0);
+});
+
+for (const chrome of ['macos', 'windows'] as const) test(`the folded sidebar shows both counts as numbers clear of the icon, their neighbours and the window buttons (${chrome})`, async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await page.addInitScript((chrome) => {
+    localStorage.setItem('cliora:sidebar-collapsed', 'true');
+    const agent = { macos: 'Macintosh; Intel Mac OS X 10_15_7', windows: 'Windows NT 10.0; Win64; x64' }[chrome];
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: `Mozilla/5.0 (${agent}) AppleWebKit/537.36 Chrome/140 Safari/537.36` });
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: { macos: 'MacIntel', windows: 'Win32' }[chrome] });
+    (window as any).__shellVariant = { locale: 'zh', chrome };
+  }, chrome);
+  await open(page, 105);
+  await expect(page.locator('html')).toHaveAttribute('data-native', chrome);
+  await page.keyboard.press('ControlOrMeta+2');
+  await expect(page.locator('.shell')).not.toHaveAttribute('data-page', 'sessions');
+  await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', 'true');
+  const live = page.locator('.nav-live-pill');
+  await expect(live).toHaveText('99+');
+  await finish(page, 's-bg');
+  await expect(pill(page)).toHaveText('1');
+  for (const waiting of ['1', '12', '99+']) for (const density of ['compact', 'standard', 'relaxed']) {
+    // The widest the marker gets.
+    await pill(page).evaluate((node, text) => { node.textContent = text; }, waiting);
+    await page.evaluate((value) => new Promise((resolve) => { document.documentElement.dataset.density = value; requestAnimationFrame(() => requestAnimationFrame(resolve)); }), density);
+    const seen = await entry(page).evaluate((button) => {
+      const cross = (a: DOMRect, b: DOMRect) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > .5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > .5;
+      const frame = button.getBoundingClientRect();
+      const others = [button.querySelector('.nav-glyph svg')!, button.nextElementSibling!, document.querySelector('.sidebar-toggle')!, ...document.querySelectorAll('.window-control')].map((node) => node.getBoundingClientRect());
+      const marks = ['.nav-wait-pill', '.nav-live-pill'].map((name) => button.querySelector(name)!);
+      return marks.map((node, index) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const text = range.getBoundingClientRect();
+        const box = node.getBoundingClientRect();
+        return {
+          size: parseFloat(getComputedStyle(node).fontSize), number: text.width >= 6 && text.height >= 10,
+          inside: box.left >= frame.left && box.right <= frame.right && box.top >= frame.top && box.bottom <= frame.bottom && text.left >= box.left - .5 && text.right <= box.right + .5,
+          clear: ![...others, marks[1 - index].getBoundingClientRect()].some((other) => cross(box, other)),
+          filled: getComputedStyle(node).backgroundColor !== 'rgba(0, 0, 0, 0)',
+        };
+      });
+    });
+    const where = `${waiting} ${density}`;
+    expect(seen, where).toEqual([{ size: 12, number: true, inside: true, clear: true, filled: true }, { size: 12, number: true, inside: true, clear: true, filled: false }]);
+  }
 });
 
 test('the folded workbench menu names the host whose connection broke, until it answers again', async ({ page }) => {

@@ -26,6 +26,7 @@ import { useToastContext } from '../../lib/toast';
 import { failedInWorkbench, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
 import { ProjectInfoDialog, type ProjectInfoRow } from './ProjectInfoDialog';
 import { homeMemory } from './homeMemory';
+import { PathLabel, sharedFolders } from './PathLabel';
 import { beginReveal, type Reveal } from './reveal';
 import { useLaunchSettings } from './useLaunchSettings';
 import { lastOpenedMs, relativeTime } from './relativeTime';
@@ -628,7 +629,9 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
   const scopeReadFailed = remoteScope ? remoteUnread && remoteFailed : listFailed;
   const scopeLoading = (listLoading && !totalProjects) || (remoteUnread && remoteLoading && !scopedRemoteProjects.length) || (remoteUnread && remoteRead.state === 'idle' && remoteSshEnabled);
   const remoteHostLabel = scopeTarget?.name || t('home.remote.currentHost');
-  const pathLabels = distinctPaths(remoteScope ? scopedRemoteProjects.map((project) => project.path) : scopedProjects.flatMap((project) => project.path ? [project.path] : []));
+  const scopedPaths = remoteScope ? scopedRemoteProjects.map((project) => project.path) : scopedProjects.flatMap((project) => project.path ? [project.path] : []);
+  const pathLabels = distinctPaths(scopedPaths);
+  const shared = sharedFolders(scopedPaths);
   const toolOf = (project: Project) => managed.some((tool) => tool.id === project.preferredTool) ? project.preferredTool! : '';
   // A directory needs a look when it cannot launch as is: moved, no tool, or a chosen profile not yet applied.
   const needsAttention = (project: Project) => {
@@ -715,7 +718,7 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
         <div className={styles.identity}>
           <div className={styles.projectTitle}><span className={styles.projectIcon}><ToolIcon toolId={toolId} size={20} /></span><strong title={project.name}>{project.name}</strong>{!project.available && <Badge tone="warning" className={styles.stateBadge} title={t('home.launcher.dirUnavailable')}>{t('home.launcher.dirMissing')}</Badge>}</div>
           <div className={styles.contextLine}><span className={styles.contextTool} data-missing={!toolId || undefined} title={toolId ? undefined : t(project.preferredTool ? 'home.launcher.toolUnmanaged' : 'home.launcher.toolMissing')}>{descriptor?.name ?? t('home.launcher.pickTool')}</span>{profileId && <span className={styles.contextProfile} title={profileHint} aria-label={profileHint} data-profile-name={profileName ? 'resolved' : 'unavailable'}>{profileName ? t('home.launcher.currentProfile', { id: profileName }) : t('home.launcher.profileNameFallback', { id: profileId })}</span>}</div>
-          <div className={styles.metaLine}><span className={styles.cardPath} title={project.path ? displayPath(project.path) : ''}>{project.path ? pathLabels.get(project.path) ?? shortPath(project.path) : t('home.launcher.noDirectory')}</span>{fallbackBadge(toolId, projectMode)}{used && <span className={styles.lastUsed}>{t('home.continue.lastUsed', { when: used })}</span>}</div>
+          <div className={styles.metaLine}><span className={styles.cardPath} title={project.path ? displayPath(project.path) : ''}>{project.path ? <PathLabel path={project.path} label={pathLabels.get(project.path) ?? shortPath(project.path)} shared={shared} /> : t('home.launcher.noDirectory')}</span>{fallbackBadge(toolId, projectMode)}{used && <span className={styles.lastUsed}>{t('home.continue.lastUsed', { when: used })}</span>}</div>
         </div>
         <div className={styles.controls}>
           <div className={styles.actions}>
@@ -795,7 +798,7 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
           <div className={styles.identity}>
             <div className={styles.projectTitle}><span className={styles.projectIcon}><Icon name="globe" size={18} /></span><strong title={project.name}>{project.name}</strong></div>
             <div className={styles.contextLine}><span className={styles.badges}><Badge tone="accent">{t('home.remote.badge')}</Badge></span><span className={styles.contextTool} title={descriptor?.name}>{descriptor?.name ?? t('home.launcher.pickTool')}</span>{target && <span className={styles.contextHost} title={remoteAddress(target)}>{remoteAddress(target)}</span>}</div>
-            <div className={styles.metaLine}><span className={styles.cardPath} title={displayPath(project.path)}>{pathLabels.get(project.path) ?? shortPath(project.path)}</span>{fallbackBadge(toolId, projectMode)}</div>
+            <div className={styles.metaLine}><span className={styles.cardPath} title={displayPath(project.path)}><PathLabel path={project.path} label={pathLabels.get(project.path) ?? shortPath(project.path)} shared={shared} /></span>{fallbackBadge(toolId, projectMode)}</div>
           </div>
           <div className={styles.controls}>
             <FilterSelect className={styles.toolSelect} label={t('home.launcher.toolFor', { name: project.name })} value={toolId} options={[{ value: '', label: t('home.launcher.pickTool') }, ...toolOptions(managed)]} placeholder={t('home.launcher.pickTool')} disabled={!!busy || !managed.length} searchLabel={t('home.launcher.searchTool')} onChange={(value) => setRemoteProjects((items) => items.map((item) => item.id === project.id ? { ...item, preferredTool: value || null } : item))} />

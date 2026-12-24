@@ -287,7 +287,7 @@ export function ProfileQuota({ profileId, profileVersion, profileAccountId, tool
               <span title={label}>{label}</span>
               <span className="sr-only">{t('tools.quota.detail')}</span>
               {more > 0 && <small>{t('tools.quota.more', { count: more })}</small>}
-              {!q.config.enabled ? <small>{t('tools.quota.disabled')}</small> : stale && snapshot?.measuredAt && <small className={styles.updated} title={date(snapshot.measuredAt)}><Icon name="clock" size={12} />{t('tools.quota.updatedExpired', { time: shortDate(snapshot.measuredAt, now) })}</small>}
+              {!q.config.enabled ? <small>{t('tools.quota.disabled')}</small> : stale && snapshot?.measuredAt && <small className={styles.updated} title={t('tools.quota.updatedExpired', { time: date(snapshot.measuredAt) })}><Icon name="clock" size={12} /><span className={styles.updatedFit}><span className={styles.updatedShort} data-label={t('tools.quota.expired')} aria-hidden="true" /><span className={styles.updatedFull}>{t('tools.quota.updatedExpired', { time: shortDate(snapshot.measuredAt, now) })}</span></span></small>}
             </span>
             {snapshot ? <div className={styles.summaryMetrics}>{primary.map(metric => <QuotaMetric key={metric.id} metric={metric} label={usageMetricLabel(q.config.program, metric)} now={now} samples={state.samples[q.id] ?? []} />)}</div> : <small className={styles.noReading} data-awaited={!cache?.errors.length && !cache?.authPaused && q.config.enabled || undefined}>{cache?.refreshing ? t('tools.quota.querying') : !q.config.enabled ? t('tools.quota.enableFirst') : t('tools.quota.noData')}</small>}
           </summary>
