@@ -108,6 +108,8 @@ pub enum HistoryMessageKind {
     Conversation,
     ProjectContext,
     EnvironmentContext,
+    /// Result of another agent that the CLI injected as a user message.
+    AgentNotification,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

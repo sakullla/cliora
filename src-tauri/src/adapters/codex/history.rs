@@ -77,7 +77,7 @@ fn discover_sources(home: &Path, cancelled: &dyn Fn() -> bool, metadata: bool) -
         let id = source.path.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.get(stem.len().saturating_sub(36)..));
         source.native_title = id.and_then(|id| titles.get(id)).cloned();
         let title_hash = crate::hex_lower(&Sha256::digest(source.native_title.as_deref().unwrap_or("").as_bytes()));
-        source.fingerprint = format!("codex-context-v2|{title_hash}|{}", source.fingerprint);
+        source.fingerprint = format!("codex-context-v3|{title_hash}|{}", source.fingerprint);
     }
     Ok(sources)
 }
@@ -162,6 +162,14 @@ fn environment_context(text: &str) -> bool {
         .is_some_and(|(_, tail)| tail.trim().is_empty())
 }
 
+/// The JSON must span everything between the outer tags, so a damaged payload,
+/// surrounding text or a second block stays an ordinary message.
+fn agent_notification(text: &str) -> bool {
+    text.strip_prefix("<subagent_notification>")
+        .and_then(|rest| rest.strip_suffix("</subagent_notification>"))
+        .is_some_and(|body| serde_json::from_str::<serde_json::Map<String, Value>>(body).is_ok())
+}
+
 fn message_kind(role: &str, text: &str) -> HistoryMessageKind {
     if role != "user" {
         return HistoryMessageKind::Conversation;
@@ -169,6 +177,9 @@ fn message_kind(role: &str, text: &str) -> HistoryMessageKind {
     let text = text.trim();
     if environment_context(text) {
         return HistoryMessageKind::EnvironmentContext;
+    }
+    if agent_notification(text) {
+        return HistoryMessageKind::AgentNotification;
     }
     if let Some(rest) = text.strip_prefix("# AGENTS.md instructions for ") {
         if let Some((path, body)) = rest.split_once('\n') {
@@ -473,6 +484,51 @@ mod tests {
         assert_eq!(light.cwd.as_deref(), Some("/fixture/project"));
     }
 
+    #[test]
+    fn only_a_whole_parseable_notification_is_classified() {
+        let notice = r#"<subagent_notification>{"agent_path":"/root/demo","status":{"completed":"done"}}</subagent_notification>"#;
+        let accepted = [
+            notice.to_owned(),
+            format!("\n  {notice}\n"),
+            // The report may quote its own closing tag.
+            r#"<subagent_notification>{"status":{"completed":"see </subagent_notification> here"}}</subagent_notification>"#.into(),
+        ];
+        for text in &accepted {
+            assert_eq!(message_kind("user", text), HistoryMessageKind::AgentNotification, "{text}");
+            assert_eq!(message_kind("assistant", text), HistoryMessageKind::Conversation, "{text}");
+        }
+        let rejected = [
+            r#"<subagent_notification>{"agent_path":"/root/demo","status":</subagent_notification>"#.to_owned(),
+            "<subagent_notification></subagent_notification>".into(),
+            "<subagent_notification>\"text\"</subagent_notification>".into(),
+            r#"<subagent_notification>{"agent_path":"/root/demo"}"#.into(),
+            format!("请解释 {notice}"),
+            format!("{notice}\n请继续"),
+            format!("{notice}\n{notice}"),
+            "<subagent_notification> 是什么？".into(),
+        ];
+        for text in &rejected {
+            assert_eq!(message_kind("user", text), HistoryMessageKind::Conversation, "{text}");
+        }
+    }
+
+    #[test]
+    fn notification_titles_agree_between_recovery_and_full_parse() {
+        let fixture = include_str!("../../../../tests/fixtures/history/codex-subagent-notification.jsonl");
+        // Whole file, then only the notification with no question to fall back to.
+        let only_notice = fixture.lines().take(2).collect::<Vec<_>>().join("\n") + "\n";
+        for (text, title) in [(fixture, "请核对示例模块"), (only_notice.as_str(), "未命名会话")] {
+            let home = tempfile::tempdir().unwrap();
+            let dir = home.path().join(".codex/sessions");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("rollout-notification.jsonl"), text).unwrap();
+            let found = sources(home.path()).unwrap();
+            let light = identity(&found[0]).unwrap();
+            assert_eq!(SessionIdentity::from_parsed(parse(&found[0]).unwrap()), light);
+            assert_eq!(light.title, title);
+        }
+    }
+
     /// The full parse stops recording messages at the cap, so the light path
     /// must stop counting their timestamps at the same row.
     #[test]
@@ -538,7 +594,7 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let found = sources(home.path()).unwrap();
         assert_eq!(found.len(), 1, "未核对字段不新增会话源");
-        assert!(found[0].fingerprint.starts_with("codex-context-v2|"));
+        assert!(found[0].fingerprint.starts_with("codex-context-v3|"));
         let parsed = parse(&found[0]).unwrap();
         assert_eq!(parsed.native_id.as_deref(), Some("11111111-1111-4111-8111-111111111111"));
         assert!(parsed.messages.iter().any(|message| message.text == "父会话仍可读"));

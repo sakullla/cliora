@@ -115,6 +115,62 @@ fn codex_context_is_classified_in_adapter_and_old_indexes_are_rebuilt() {
 }
 
 #[test]
+fn codex_agent_notifications_are_reclassified_once_and_keep_user_links() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = fs::read_to_string(fixtures().join("codex-subagent-notification.jsonl")).unwrap();
+    let root = temp.path().join(".codex/sessions");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("rollout-notification.jsonl");
+    fs::write(&path, &fixture).unwrap();
+    let claude_root = temp.path().join(".claude/projects/fixture");
+    fs::create_dir_all(&claude_root).unwrap();
+    let claude_path = claude_root.join("22222222-2222-4222-8222-222222222222.jsonl");
+    fs::copy(fixtures().join("claude-2.1.jsonl"), &claude_path).unwrap();
+    let db = Database::open(&temp.path().join("index.db")).unwrap();
+    let registry = Registry::with_adapters(vec![&CODEX, &crate::adapters::CLAUDE]).unwrap();
+    refresh(&db, &registry, temp.path()).unwrap();
+    let (id, claude_id) = (indexed_id(&db, &path), indexed_id(&db, &claude_path));
+    let expected = [
+        HistoryMessageKind::AgentNotification,
+        HistoryMessageKind::Conversation,
+        HistoryMessageKind::Conversation,
+        HistoryMessageKind::Conversation,
+        HistoryMessageKind::Conversation,
+        HistoryMessageKind::Conversation,
+    ];
+    let kinds = |detail: &HistoryDetail| detail.messages.iter().map(|item| item.kind).collect::<Vec<_>>();
+    let first = detail(&db, &id).unwrap();
+    assert_eq!(kinds(&first), expected);
+    assert_eq!(first.session.title, "请核对示例模块");
+    let originals: Vec<String> = fixture.lines().skip(1)
+        .map(|line| text_content(&serde_json::from_str::<Value>(line).unwrap()["payload"]["content"])).collect();
+    assert_eq!(first.messages.iter().map(|item| item.text.clone()).collect::<Vec<_>>(), originals, "text is stored verbatim");
+    assert_eq!(serde_json::to_value(HistoryMessageKind::AgentNotification).unwrap(), "agent_notification");
+
+    // An index written by the previous parser, with the user's own links.
+    db.with_connection(|conn| {
+        conn.execute_batch("INSERT INTO projects(id,name,path) VALUES ('linked-project','Linked','/fixture/elsewhere');
+            UPDATE history_sessions SET project_id='linked-project', favorite=1, title='indexed before';
+            UPDATE history_sessions SET source_fingerprint=replace(source_fingerprint,'codex-context-v3|','codex-context-v2|'),
+                messages_json=replace(messages_json,'agent_notification','conversation') WHERE tool='codex';")
+            .map_err(|error| error.to_string())
+    }).unwrap();
+    refresh(&db, &registry, temp.path()).unwrap();
+    let reread = detail(&db, &id).unwrap();
+    assert_eq!(kinds(&reread), expected);
+    assert_eq!(reread.session.title, "请核对示例模块");
+    assert!(reread.session.favorite);
+    assert_eq!(reread.session.project_id.as_deref(), Some("linked-project"));
+    assert_eq!(detail(&db, &claude_id).unwrap().session.title, "indexed before", "other adapters keep their index");
+
+    // The new fingerprint is settled: the next scan leaves the row alone.
+    db.with_connection(|conn| conn.execute("UPDATE history_sessions SET title='not reread'", [])
+        .map(|_| ()).map_err(|error| error.to_string())).unwrap();
+    refresh(&db, &registry, temp.path()).unwrap();
+    assert_eq!(detail(&db, &id).unwrap().session.title, "not reread");
+}
+
+#[test]
 fn five_versioned_sources_extract_visible_messages_and_distinct_usage() {
     let codex = codex::parse(&file("codex-0.158.jsonl")).unwrap();
     assert_eq!(

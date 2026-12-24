@@ -1,0 +1,7 @@
+{"timestamp":"2026-09-29T08:00:00Z","type":"session_meta","payload":{"id":"66666666-6666-4666-8666-666666666666","cwd":"/fixture/project","cli_version":"0.165.0"}}
+{"timestamp":"2026-09-29T08:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<subagent_notification>\n{\"agent_path\": \"/root/demo_reviewer\", \"status\": {\"completed\": \"## 示例结论\\n\\n- 模块可用\\n- 无遗留问题\"}}\n</subagent_notification>"}]}}
+{"timestamp":"2026-09-29T08:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"请核对示例模块"}]}}
+{"timestamp":"2026-09-29T08:00:03Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"已收到子代理结果。"}]}}
+{"timestamp":"2026-09-29T08:00:04Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<subagent_notification>\n{\"agent_path\":\"/root/demo_reviewer\",\"status\":\n</subagent_notification>"}]}}
+{"timestamp":"2026-09-29T08:00:05Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<subagent_notification>\n{\"agent_path\": \"/root/demo_reviewer\", \"status\": {\"completed\": \"## 示例结论\\n\\n- 模块可用\\n- 无遗留问题\"}}\n</subagent_notification>\n请继续处理"}]}}
+{"timestamp":"2026-09-29T08:00:06Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"请解释 <subagent_notification> 标签的用途"}]}}

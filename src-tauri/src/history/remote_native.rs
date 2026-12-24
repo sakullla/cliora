@@ -1299,6 +1299,26 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_codex_tree_classifies_agent_notifications_like_local_history() {
+        let home = tempfile::tempdir().unwrap();
+        let sessions = home.path().join(".codex/sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::write(
+            sessions.join("rollout-notification.jsonl"),
+            include_str!("../../../tests/fixtures/history/codex-subagent-notification.jsonl"),
+        )
+        .unwrap();
+        let details = sessions_from_home(&crate::adapters::CODEX, home.path(), "target-1").unwrap();
+        assert_eq!(details.len(), 1);
+        assert_eq!(details[0].session.title, "请核对示例模块");
+        let notices = details[0].messages.iter()
+            .filter(|message| message.kind == crate::history::HistoryMessageKind::AgentNotification)
+            .count();
+        assert_eq!(notices, 1);
+        assert_eq!(details[0].messages[0].kind, crate::history::HistoryMessageKind::AgentNotification);
+    }
+
+    #[test]
     fn mirrored_claude_tree_keeps_the_transcript_and_child_log() {
         let home = tempfile::tempdir().unwrap();
         let id = "22222222-2222-4222-8222-222222222222";

@@ -1,6 +1,6 @@
 import type { LaunchMode, LaunchResult } from './launch';
 
-export type HistoryMessage = { id: string; role: string; text: string; timestamp: number | null; timestampSource?: 'native' | 'turn' | 'session' | 'unknown'; kind?: 'conversation' | 'project_context' | 'environment_context' };
+export type HistoryMessage = { id: string; role: string; text: string; timestamp: number | null; timestampSource?: 'native' | 'turn' | 'session' | 'unknown'; kind?: 'conversation' | 'project_context' | 'environment_context' | 'agent_notification' };
 export type NativeUsage = { unit: string; value: number; originalValue: number | null; billable: boolean | null };
 export type NativeUsageTotal = NativeUsage & { records: number; unknownOriginalRecords: number };
 export type AgentKind = 'main' | 'subagent' | 'unknown';
