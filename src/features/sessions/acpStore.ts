@@ -43,8 +43,9 @@ export type AcpStore = {
   has: (sessionId: string) => boolean;
   /** Held, or a snapshot of it is waiting in the buffer. */
   known: (sessionId: string) => boolean;
-  /** Registers a native snapshot at once. A held conversation with a newer sequence is kept:
-   *  an older read must not undo output that already arrived. */
+  /** Registers a native snapshot at once, with the events that arrived before it and are
+   *  not in it. A held conversation with a newer sequence is kept: an older read must not
+   *  undo output that already arrived. */
   register: (snapshot: AcpSessionSnapshot | null | undefined) => void;
   /** The seq each conversation is held at. One whose events could not be applied is left
    *  out, so the next read brings it whole. */
@@ -123,6 +124,10 @@ export const FOLD_SLICE_EVENTS = 400;
 /** Nor does one frame fold for longer than this, however cheap the events are. */
 export const FOLD_SLICE_MS = 8;
 
+/** Events kept for a conversation whose first snapshot is still being read: it may be older
+ *  than what arrived meanwhile. What is dropped beyond this is read again. */
+const EARLY_EVENTS = 4_096;
+
 export type AcpInboxRequest = {
   kind: 'approval' | 'question' | 'login';
   id?: string;
@@ -183,7 +188,8 @@ export function createAcpStore(options: {
   const schedule = options.schedule ?? frameScheduler;
   const reportFoldError = options.onFoldError ?? consoleReporter;
   let failures = 0;
-  const damaged = new Set<string>();
+  /** Conversations that lost events, by the last seq they lost. */
+  const damaged = new Map<string, number>();
   const conversations = new Map<string, AcpConversation>();
   const buffer = new Map<string, AcpEvent[]>();
   const retiredIds = new Set<string>();
@@ -192,6 +198,15 @@ export function createAcpStore(options: {
   let summaryMap: ReadonlyMap<string, AcpSummary> = new Map();
   const requestKeys = new Map<string, string>();
   let cancelScheduled: (() => void) | null = null;
+
+  function lose(id: string, events: readonly AcpEvent[]) {
+    let last = damaged.get(id) ?? 0;
+    for (const event of events) {
+      // The event that cannot be applied may not even be readable.
+      try { if (event.seq > last) last = event.seq; } catch { /* any newer read replaces it */ }
+    }
+    damaged.set(id, last);
+  }
 
   function storeConversation(id: string, next: AcpConversation, previous: AcpConversation | undefined, replacedTimeline: boolean) {
     if (replacedTimeline && previous && next.snapshot.timeline !== previous.snapshot.timeline) {
@@ -248,6 +263,10 @@ export function createAcpStore(options: {
       }
     }
     const current = conversations.get(id);
+    if (!current && !events.some((event) => event.kind === 'snapshot')) {
+      if (events.length > EARLY_EVENTS) lose(id, events.splice(0, events.length - EARLY_EVENTS));
+      return { folded: false, rest: false };
+    }
     let updated: AcpConversation | null = current ?? null;
     let replacedTimeline = false;
     const done = (rest: boolean) => {
@@ -299,7 +318,7 @@ export function createAcpStore(options: {
         }
       } catch (error) {
         failures += 1;
-        damaged.add(id);
+        lose(id, [...batch, ...events]);
         try { reportFoldError(id, error); } catch { /* a failing reporter must not stop the frame */ }
         buffer.delete(id);
         return { folded: false, rest: false };
@@ -348,8 +367,10 @@ export function createAcpStore(options: {
         if (folded) commit([id]);
         return;
       }
-      damaged.delete(id);
+      if (snapshot.seq >= (damaged.get(id) ?? 0)) damaged.delete(id);
       storeConversation(id, { snapshot }, existing, true);
+      // What arrived before the first snapshot waited for it; the part it holds is skipped.
+      fold(id, true);
       commit([id]);
     },
     held: () => Object.fromEntries([...conversations].filter(([id]) => !damaged.has(id)).map(([id, { snapshot }]) => [id, snapshot.seq])),

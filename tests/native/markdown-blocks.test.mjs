@@ -3,11 +3,13 @@ import test from 'node:test';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfm } from 'micromark-extension-gfm';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
+import { math } from 'micromark-extension-math';
+import { mathFromMarkdown } from 'mdast-util-math';
 import { literalPieces, MAX_PARAGRAPH_DELIMITERS, splitMarkdown } from '../../src/lib/markdownBlocks.ts';
 
 const parse = (text) => {
   const strip = (node) => { delete node.position; node.children?.forEach(strip); return node; };
-  return strip(fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] })).children;
+  return strip(fromMarkdown(text, { extensions: [gfm(), math()], mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()] })).children;
 };
 const filler = (seed) => `${`说明 ${seed} with **bold** and \`code\`. `.repeat(40)}\n\n`;
 const shapes = [
@@ -24,6 +26,68 @@ test('the parts of a document parse to the same blocks as the whole', () => {
   assert.equal(parts.map((part) => part.text).join(''), text);
   assert.ok(parts.every((part) => !part.literal));
   assert.deepEqual(parts.flatMap((part) => parse(part.text)), parse(text));
+});
+
+const samePartsAsWhole = (text, note) => {
+  const parts = splitMarkdown(text);
+  assert.equal(parts.map((part) => part.text).join(''), text);
+  assert.deepEqual(parts.flatMap((part) => parse(part.text)), parse(text), note);
+  return parts;
+};
+
+test('a definition in a quote or a list still serves the text before it', () => {
+  for (const definition of ['> [ref]: https://example.com', '- [ref]: https://example.com', '1. item\n\n   > [ref]: https://example.com', '- item\n\n    [ref]: https://example.com', '> - [ref]: https://example.com', '[ref\n]: https://example.com', '> [^1]: note', '- [^1]: note', '- one\nlazy\n\n  [ref]: https://example.com']) {
+    const text = `See [the page][ref] and [ref] and [^1].\n\n${filler(1).repeat(12)}${definition}\n\n${filler(2).repeat(12)}`;
+    assert.equal(samePartsAsWhole(text, definition).length, 1, definition);
+  }
+});
+
+test('what only looks like a definition or a raw block inside code does not keep a long text whole', () => {
+  for (const code of ["[key]: 'value',", '  [name]: value,', '<!DOCTYPE html>', '<script>']) {
+    for (const [open, close] of [['```ts', '```'], ['- ```ts', '  ```'], ['1. text\n\n   ~~~', '   ~~~']]) {
+      const indent = open.startsWith('```') ? '' : close.slice(0, -3);
+      const text = `${filler(1).repeat(12)}${open}\n${indent}${code}\n\n${indent}more\n${close}\n\n${filler(2).repeat(12)}`;
+      assert.ok(samePartsAsWhole(text, `${open} ${code}`).length > 1);
+    }
+  }
+});
+
+test('code and display math end where the parser ends them', () => {
+  const long = filler(3).repeat(3);
+  for (const block of [
+    '```\n    ```\n\nstill code\n\n```', '~~~\n     ~~~\n\nstill code\n\n~~~', '````\n```\n\nstill code\n\n````',
+    '$$$\na\n$$\n\nstill math\n\n$$$', '$$\na\n    $$\n\nstill math\n\n$$', '$$\na$$\n\nstill math\n\n$$', '$$ meta\na\n\nstill math\n$$$',
+    '$$ x $$ and\n\ntext', 'text $$\n\ntext', '- ```js\n  code\n\n  code\n  ```', '1. ```sh\n   a\n\n   b\n   ```\n2. two',
+    '- a\n\n  ```\n  not closed\n\n```\nat the margin\n\nstill code\n```', '- $$\n  a\n\n  b\n  $$', '> ```\n> quoted\n\nplain',
+  ]) samePartsAsWhole(`${filler(1).repeat(12)}${block}\n\n${long}\`\`\`\nafter\n\n${long}\n\`\`\`\n\n${long}`, block);
+});
+
+test('random documents parse to the same blocks in parts as whole', () => {
+  const lines = ['- a', '  - b', '1. one', '2. two', '-', '-\tx', '10. ten', '+ p', '* q', '> quote', '> ```', '- > ```', '- ```js', '  1. ~~~', '```', '```ts', '````', '~~~', '  ```', '   ```', '    ```', '      ```',
+    '$$', '$$$', '  $$', '    $$', '- $$', '$$ x', 'a$$', '$$ x $$', 'plain', '  text', '    four', '      six', '\ttab', '# h', '===', '---', '* * *', '| a | b |', '| - | - |', '<div>', '</div>', '<b>x</b> y', '**bold** x', '`` a ``', 'see [r]', '> [r]: /u', '    [r]: /u', '[^1]: n', ''];
+  let state = 20_261_226;
+  const roll = (sides) => { state ^= state << 13; state ^= state >>> 17; state ^= state << 5; return (state >>> 0) % sides; };
+  const paragraph = '说明 with **bold** words. '.repeat(60);
+  let split = 0;
+  for (let round = 0; round < 300; round += 1) {
+    const body = [];
+    for (let count = 4 + roll(14); count > 0; count -= 1) {
+      body.push(lines[roll(3) ? roll(lines.length - 3) : lines.length - 1]);
+      if (!roll(4)) body.push('', paragraph, '');
+    }
+    // The last three refer across parts: rare, or no round would be split.
+    if (!roll(5)) body.push(lines[lines.length - 2 - roll(3)]);
+    if (samePartsAsWhole(`${'x '.repeat(6_100)}\n\n${body.join('\n')}\n`, JSON.stringify(body)).length > 1) split += 1;
+  }
+  assert.ok(split > 100, `${split}`);
+});
+
+test('no line makes splitting slow', () => {
+  for (const text of [`${'$'.repeat(200_000)}a$`, `${'`'.repeat(200_000)}a\``, '['.repeat(200_000), '\\['.repeat(100_000), '- '.repeat(100_000), '1. '.repeat(60_000), '> '.repeat(100_000), '[a\n'.repeat(50_000)]) {
+    const started = performance.now();
+    splitMarkdown(text);
+    assert.ok(performance.now() - started < 1_000, text.slice(0, 10));
+  }
 });
 
 test('text that is still arriving only changes the last parts', () => {

@@ -135,7 +135,11 @@ function ProfileMenu({ label, profiles, selected, appliedCurrent, disabled, titl
   </div>;
 }
 
-export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', onOpenTool, onWorkbenchSession, onWorkbenchFailure }: { tools: AdapterDescriptor[]; visible?: boolean; remoteTargetId?: string; onOpenTool: (toolId: string, intent?: WorkspaceOpenIntent) => void; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void }) {
+/** What is known about each CLI here. One whose check failed or has not answered is left out;
+ *  `rechecking` was missing when it was last read. */
+export type ToolInstalls = Record<string, 'installed' | 'missing' | 'rechecking'>;
+
+export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', onInstalls, onOpenTool, onWorkbenchSession, onWorkbenchFailure }: { tools: AdapterDescriptor[]; visible?: boolean; remoteTargetId?: string; onInstalls?: (installs: ToolInstalls) => void; onOpenTool: (toolId: string, intent?: WorkspaceOpenIntent) => void; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void }) {
   const { t } = useTranslation();
   const remoteReads = useRemoteReads(remoteTargetId, tools.map(item => item.id).join('|'), visible);
   const native = remoteReads.native;
@@ -214,6 +218,18 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
     const timers = noticeTimers.current;
     return () => { timers.forEach((timer) => clearTimeout(timer)); timers.clear(); };
   }, []);
+
+  const installs = JSON.stringify(Object.fromEntries(tools.flatMap(({ id }): Array<[string, ToolInstalls[string]]> => {
+    const loaded = states[id];
+    const remote = remoteStates[id];
+    const probe = loaded?.workspace?.probe;
+    if (isRemoteTarget ? remote?.installed : probe?.selectedPath) return [[id, 'installed']];
+    const missing = isRemoteTarget ? !!remote && !remote.detail : !!probe && !loaded.error && !probe.installations.some((item) => item.status === 'probe_failed');
+    return missing ? [[id, checking.has(id) || remoteChecking.has(id) ? 'rechecking' : 'missing']] : [];
+  })));
+  const reportInstalls = useRef(onInstalls);
+  reportInstalls.current = onInstalls;
+  useEffect(() => { reportInstalls.current?.(JSON.parse(installs)); }, [installs]);
 
   function clearNoticeLater(toolId: string, notice: Notice) {
     const timers = noticeTimers.current;

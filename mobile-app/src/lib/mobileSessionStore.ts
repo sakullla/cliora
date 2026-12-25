@@ -66,7 +66,18 @@ const DEFAULT_HISTORY_PAGINATION: AcpHistoryPagination = Object.freeze({
   totalItems: null,
 });
 const MAX_PTY_CHUNKS_PER_SESSION = 200;
-const MAX_BUFFERED_UNHYDRATED_EVENTS = 256;
+const MAX_BUFFERED_UNHYDRATED_EVENTS = 2_048;
+/** Events remembered per open session, for a snapshot that was read before some of them. */
+const MAX_RECENT_EVENTS = 1_024;
+const MAX_RECENT_CHARS = 2_000_000;
+
+/** Roughly the text one event keeps alive. A tool update carries its whole output. */
+function eventChars(event: AcpEvent): number {
+  if (event.kind === 'chunk' || event.kind === 'terminalOutput') return event.text?.length ?? 0;
+  if (event.kind !== 'tool') return 256;
+  const { content = [], output } = event.call ?? {};
+  return content.reduce((sum, part) => sum + (part.type === 'text' ? part.text.length : part.type === 'diff' ? (part.oldText?.length ?? 0) + part.newText.length : 64), output?.text.length ?? 0);
+}
 
 function normalizePagination(
   input: AcpHistoryPaginationInput | null | undefined,
@@ -328,6 +339,8 @@ export class MobileSessionStore {
   private pendingAcpEvents: PendingAcpEvent[] = [];
   private pendingPtyChunks: PendingPtyChunk[] = [];
   private unhydratedBuffers = new Map<string, AcpEvent[]>();
+  /** What each hydrated session heard since the snapshot at `since`, while all of it is kept. */
+  private recentEvents = new Map<string, { events: AcpEvent[]; chars: number; since: number }>();
   private flushScheduled = false;
   private rafId: number | null = null;
   private fallbackTimerId: ReturnType<typeof setTimeout> | null = null;
@@ -336,6 +349,50 @@ export class MobileSessionStore {
 
   private sessionKey(hostId: string, sessionId: string): string {
     return `${hostId}\0${sessionId}`;
+  }
+
+  /** `since` is where the held conversation stands when nothing is remembered yet. */
+  private rememberEvents(key: string, events: readonly AcpEvent[], since: number): void {
+    const recent = this.recentEvents.get(key) ?? { events: [], chars: 0, since };
+    this.recentEvents.set(key, recent);
+    for (const event of events) {
+      if (event.kind === 'snapshot') Object.assign(recent, { events: [], chars: 0, since: event.seq });
+      else if (event.seq > recent.since) {
+        recent.events.push(event);
+        recent.chars += eventChars(event);
+      }
+    }
+    if (recent.events.length <= MAX_RECENT_EVENTS && recent.chars <= MAX_RECENT_CHARS) return;
+    // The older half goes at once, so a long stream does not shift the list for every event.
+    for (const event of recent.events.splice(0, Math.ceil(recent.events.length / 2))) {
+      recent.chars -= eventChars(event);
+      recent.since = Math.max(recent.since, event.seq);
+    }
+  }
+
+  /** The held conversation now starts from the snapshot at `seq`. */
+  private startRecentEvents(key: string, seq: number): void {
+    const events = (this.recentEvents.get(key)?.events ?? []).filter((event) => event.seq > seq);
+    this.recentEvents.set(key, { events, chars: events.reduce((sum, event) => sum + eventChars(event), 0), since: seq });
+  }
+
+  /**
+   * A snapshot older than what is held, brought up to date with the events heard since. The held
+   * conversation may lack what went by while another one was open or the stream lagged; the
+   * snapshot does not. Null when an event past it is no longer remembered.
+   */
+  private replayRecentEvents(
+    hostId: string,
+    existing: AcpSessionSnapshot | undefined,
+    received: AcpSessionSnapshot,
+  ): AcpSessionSnapshot | null {
+    if (!existing || existing.seq <= received.seq) return null;
+    const recent = this.recentEvents.get(this.sessionKey(hostId, received.id));
+    if (!recent || recent.since > received.seq) return null;
+    const newer = recent.events.filter((event) => event.seq > received.seq).sort((a, b) => a.seq - b.seq);
+    const replayed = applyAcpEvents({ snapshot: received }, newer)?.snapshot;
+    // Whatever else moved the held conversation forward is not known here.
+    return replayed && replayed.seq >= existing.seq ? replayed : null;
   }
 
   private bufferUnhydratedEvents(hostId: string, sessionId: string, events: readonly AcpEvent[]): void {
@@ -360,6 +417,7 @@ export class MobileSessionStore {
     const buffered = this.unhydratedBuffers.get(key);
     if (!buffered || buffered.length === 0) return baseSnap;
     this.unhydratedBuffers.delete(key);
+    this.rememberEvents(key, buffered, baseSnap.seq);
     const newer = buffered
       .filter((ev) => typeof ev.seq === 'number' && ev.seq > baseSnap.seq)
       .sort((a, b) => a.seq - b.seq);
@@ -370,14 +428,13 @@ export class MobileSessionStore {
 
   private clearUnhydratedBuffer(hostId: string, sessionId: string): void {
     this.unhydratedBuffers.delete(this.sessionKey(hostId, sessionId));
+    this.recentEvents.delete(this.sessionKey(hostId, sessionId));
   }
 
   private clearHostUnhydratedBuffers(hostId: string): void {
     const prefix = `${hostId}\0`;
-    for (const key of Array.from(this.unhydratedBuffers.keys())) {
-      if (key.startsWith(prefix)) {
-        this.unhydratedBuffers.delete(key);
-      }
+    for (const buffers of [this.unhydratedBuffers, this.recentEvents]) {
+      for (const key of Array.from(buffers.keys())) if (key.startsWith(prefix)) buffers.delete(key);
     }
   }
 
@@ -530,6 +587,7 @@ export class MobileSessionStore {
           ? applyAcpEvent(undefined, slice[0])
           : applyAcpEvents(undefined, slice);
       if (!folded) return { changed: false, metaChanged: false };
+      this.rememberEvents(this.sessionKey(hostId, sessionId), slice, 0);
       const nextSnap = this.replayAndClearUnhydratedBuffer(hostId, sessionId, folded.snapshot);
       cache.acpSessions[sessionId] = nextSnap;
       cache.acpHydrated[sessionId] = true;
@@ -545,6 +603,7 @@ export class MobileSessionStore {
       return { changed: true, metaChanged: true };
     }
 
+    this.rememberEvents(this.sessionKey(hostId, sessionId), events, existing?.seq ?? 0);
     const prevSig = existing ? acpMetaSignature(existing) : null;
     const folded =
       events.length === 1
@@ -662,15 +721,17 @@ export class MobileSessionStore {
 
   setAcpSnapshot(
     hostId: string,
-    received: AcpSessionSnapshot,
+    snapshot: AcpSessionSnapshot,
     pagination?: AcpHistoryPaginationInput | null,
   ): AcpSessionSnapshot {
     this.flushNow();
+    let received = snapshot;
     const cache = this.getOrCreateCache(hostId);
     const existing = cache.acpSessions[received.id];
     const prevHistory = cache.acpHistory[received.id];
     const prevSig = existing ? acpMetaSignature(existing) : null;
     const wasHydrated = Boolean(cache.acpHydrated[received.id]);
+    if (wasHydrated) received = this.replayRecentEvents(hostId, existing, received) ?? received;
     const preferred = wasHydrated ? preferRecentSnapshot(existing, received) : received;
 
     let baseSnap = preferred;
@@ -729,6 +790,7 @@ export class MobileSessionStore {
     }
 
     const snap = this.replayAndClearUnhydratedBuffer(hostId, baseSnap.id, baseSnap);
+    if (preferred === received) this.startRecentEvents(this.sessionKey(hostId, snap.id), snapshot.seq);
     if (nextPagination.totalItems != null && snap.timeline.length > nextPagination.totalItems) {
       nextPagination = { ...nextPagination, totalItems: snap.timeline.length };
     }
@@ -887,13 +949,14 @@ export class MobileSessionStore {
     const changedIds = new Set<string>(Object.keys(cache.acpSessions));
 
     for (const s of snap.acp_sessions ?? []) {
+      const existing = cache.acpSessions[s.id];
       const merged = cache.acpHydrated[s.id]
-        ? preferRecentSnapshot(cache.acpSessions[s.id], s)
+        ? this.replayRecentEvents(hostId, existing, s) ?? preferRecentSnapshot(existing, s)
         : s;
       const replayed = this.replayAndClearUnhydratedBuffer(hostId, s.id, merged);
       nextAcp[s.id] = replayed;
       nextHydrated[s.id] = true;
-      if (merged === s) {
+      if (merged !== existing) {
         this.setHistoryPagination(cache, hostId, s.id, {
           hasMoreHistory: false,
           oldestSeq: null,

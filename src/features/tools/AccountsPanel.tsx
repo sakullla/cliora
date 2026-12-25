@@ -7,7 +7,7 @@ import { confirmAction } from '../../lib/confirm';
 import { EmptyState } from '../../components/EmptyState';
 import type { AccountCapability, AccountImpact, AccountImpactContextKind, AccountImpactScope, AuthAccount, NativeLoginSnapshot } from '../../types/accounts';
 import { RowMenu } from '../../components/RowMenu';
-import { keepNativeLogins, readNativeLogins } from './nativeLogins';
+import { keepNativeLogins, readNativeLogins, withKnownQuota } from './nativeLogins';
 import { useCliUpdate } from './cliUpdate';
 import styles from './ManagementPanel.module.css';
 import accountStyles from './AccountsPanel.module.css';
@@ -397,9 +397,7 @@ export function AccountsPanel({ toolId, state, onOpenProfile, onOpenUsage }: { t
         : includeQuota ? await native.discoverNativeLogins(toolId, true) : await readNativeLogins(toolId);
       if (!state.remoteTargetId && includeQuota) keepNativeLogins(value, true);
       if (live.current && discoverySequence.current === sequence) {
-        setNativeLogins(previous => (!includeQuota && previous?.toolId === value.toolId && previous.nativeQuota && !value.nativeQuota
-          ? { ...value, nativeQuota: previous.nativeQuota }
-          : value));
+        setNativeLogins(previous => includeQuota ? value : withKnownQuota(value, previous));
       }
     }
     catch (value) { if (live.current && discoverySequence.current === sequence) setNativeError(errorText(value, t('tools.accounts.nativeReadFailed'))); }

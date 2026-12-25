@@ -12,6 +12,7 @@ import { readLastLaunchTool, readProjectChoice, type LauncherPrefillRequest } fr
 import { repositoryPlaces } from '../workspaces/WorkspaceBrowser';
 import { homeMemory } from './homeMemory';
 import { composerPlaces, recentPlace, type LaunchTargets } from './launchTargets';
+import type { ToolInstalls } from './ManagedTools';
 import { useLaunchSettings } from './useLaunchSettings';
 import styles from './HomeComposer.module.css';
 
@@ -23,10 +24,14 @@ const LINES = 8;
  * Type a task, see where and with what it runs, start. The workbench launcher does the launching: this only
  * says what it should start with, so checks, attachments, errors and retries exist once.
  */
-export function HomeComposer({ tools, targets, remoteTargetId, onLaunch }: {
+export function HomeComposer({ tools, targets, remoteTargetId, installs, onInstall, onLaunch }: {
   tools: AdapterDescriptor[];
   targets: LaunchTargets;
   remoteTargetId: string;
+  /** What the tool list of this page found. A CLI it says nothing about is not taken for missing. */
+  installs: ToolInstalls;
+  /** Opens the page where the CLI is installed. */
+  onInstall: (toolId: string) => void;
   onLaunch: (request: LauncherPrefillRequest) => void;
 }) {
   const { t } = useTranslation();
@@ -61,7 +66,12 @@ export function HomeComposer({ tools, targets, remoteTargetId, onLaunch }: {
   const workspaceValue = place.kind === 'project' ? `project:${place.project.id}` : place.kind === 'repository' ? `custom:${place.path}` : place.kind === 'remote' ? `remote:${place.project.id}` : '';
   const saved = readProjectChoice(remoteTargetId, workspaceValue);
   const preferred = place.kind === 'project' || place.kind === 'remote' ? place.project.preferredTool : null;
-  const toolId = [pickedTool, saved?.tool, preferred, readLastLaunchTool()].find((id) => launchable.some((tool) => tool.id === id)) ?? launchable[0]?.id ?? '';
+  // One that is not installed is only taken when it was picked here, or when there is no other.
+  const ready = launchable.filter((tool) => !installs[tool.id] || installs[tool.id] === 'installed');
+  const toolId = (launchable.some((tool) => tool.id === pickedTool) ? pickedTool : '')
+    || [saved?.tool, preferred, readLastLaunchTool()].find((id) => ready.some((tool) => tool.id === id))
+    || (ready.find((tool) => installs[tool.id] === 'installed') ?? ready[0] ?? launchable[0])?.id || '';
+  const missing = installs[toolId] === 'missing';
   const tool = launchable.find((item) => item.id === toolId);
   const yolo = preferredLaunchMode(settings, place.kind === 'home' ? 'cli' : 'project', preferredYoloAvailable(tool, settings, { remote })) === 'yolo';
 
@@ -134,11 +144,13 @@ export function HomeComposer({ tools, targets, remoteTargetId, onLaunch }: {
       ...(place.kind === 'repository' || branchTouched ? { place: worktree ? 'worktree' as const : 'direct' as const } : {}),
       ...(base ? { base } : {}),
       ...(text.trim() ? { initialPrompt: text } : {}),
-      ...(submit ? { submit } : {}),
+      ...(submit ? { submit, shownMode: yolo ? 'yolo' as const : 'normal' as const } : {}),
     };
   }
   function start(submit: boolean) {
     if (!toolId) return;
+    // The task stays here for when the user comes back.
+    if (submit && missing) { onInstall(toolId); return; }
     started.current = true;
     onLaunch(request(submit));
   }
@@ -153,15 +165,17 @@ export function HomeComposer({ tools, targets, remoteTargetId, onLaunch }: {
     <textarea ref={field} rows={1} className={styles.input} value={text} aria-label={t('home.composer.task')} placeholder={t('home.composer.placeholder')} onChange={(event) => setText(event.target.value)} onKeyDown={onKey} />
     <div className={styles.bar}>
       <FilterSelect className={styles.chip} triggerDetail={false} label={t('home.composer.place')} searchLabel={t('sessions.searchWorkspace')} value={placeValue} options={placeOptions} onChange={(value) => { setPickedPlace(value); setPickedBranch(''); setPickedTool(''); }} />
-      <FilterSelect className={styles.chip} triggerDetail={false} label={t('home.composer.tool')} searchLabel={t('home.launcher.searchTool')} value={toolId} options={toolOptions(launchable)} placeholder={t('home.launcher.pickTool')} onChange={setPickedTool} />
+      <FilterSelect className={styles.chip} triggerDetail={false} label={t('home.composer.tool')} searchLabel={t('home.launcher.searchTool')} value={toolId} options={toolOptions(launchable).map((option) => installs[option.value] === 'missing' ? { ...option, note: t('home.composer.notInstalled') } : option)} placeholder={t('home.launcher.pickTool')} onChange={setPickedTool} />
       {directory && (branchOptions.length > 1
         ? <span className={styles.branch} onPointerEnter={readBases} onFocus={readBases}><FilterSelect className={styles.chip} triggerDetail={false} label={t('home.composer.branch')} value={branchValue} options={branchOptions} onChange={setPickedBranch} /></span>
         : null)}
       <Button size="sm" variant="ghost" className={styles.more} icon={<Icon name="sliders" size={14} />} disabled={!toolId} title={t('home.composer.moreHint')} onClick={() => start(false)}>{t('home.composer.more')}</Button>
       <span className={styles.end}>
-        {yolo && <Badge tone="warning" title={t('home.composer.yoloHint')} data-composer-mode="yolo">YOLO</Badge>}
-        <IconButton variant="primary" className={styles.send} disabled={!toolId} aria-label={t('home.composer.start')} title={t('home.composer.startHint')} icon={<Icon name="arrowUp" size={16} />} onClick={() => start(true)} />
+        {yolo && !missing && <Badge tone="warning" title={t('home.composer.yoloHint')} data-composer-mode="yolo">YOLO</Badge>}
+        {missing ? <Button size="sm" variant="primary" onClick={() => start(true)}>{t('home.tools.goInstall')}</Button>
+          : <IconButton variant="primary" className={styles.send} disabled={!toolId} aria-label={t('home.composer.start')} title={t('home.composer.startHint')} icon={<Icon name="arrowUp" size={16} />} onClick={() => start(true)} />}
       </span>
     </div>
+    <p className={styles.missing} role="status">{missing && t('home.composer.missing', { name: tool?.name })}</p>
   </section>;
 }

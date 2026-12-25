@@ -149,3 +149,66 @@ fn a_window_only_reads_the_conversations_it_does_not_hold() {
     for id in &ids { close(id).unwrap(); }
     for agent in agents { agent.join().unwrap(); }
 }
+
+#[test]
+fn a_snapshot_of_a_streaming_conversation_is_not_joined_with_what_follows_it() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        agent.handshake(false);
+        agent.stay_connected();
+    });
+    let id = open(spec(directory.path()), io).unwrap().id;
+    let session = lookup(&id).unwrap();
+    let say = |text: &str| session.append_chunk("agent", &json!({ "messageId": "reply", "content": { "type": "text", "text": text } }), None);
+    let text = |snapshot: &AcpSessionSnapshot| super::tests::messages(snapshot).iter().map(|message| message.text.clone()).collect::<String>();
+    say("1;");
+    say("2;");
+    let read = snapshot(&id).unwrap();
+    assert_eq!(text(&read), "1;2;");
+    say("3;");
+    // Read again by the list: the boundary of the first snapshot still holds.
+    let listed = list().into_iter().find(|item| item.id == id).unwrap();
+    say("4;");
+    let events = guard(&OUTBOX).join(super::tests::events_of(&id));
+    for held in [&read, &listed] {
+        let mut seen = text(held);
+        for event in events.iter().filter(|event| event.seq > held.seq) {
+            if let AcpUpdate::Chunk { text, .. } = &event.update {
+                seen.push_str(text);
+            }
+        }
+        assert_eq!(seen, "1;2;3;4;");
+    }
+    close(&id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn snapshots_updates_and_the_outbox_do_not_wait_for_each_other_forever() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        agent.handshake(false);
+        agent.stay_connected();
+    });
+    let id = open(spec(directory.path()), io).unwrap().id;
+    let session = lookup(&id).unwrap();
+    returns_within(Duration::from_secs(30), "并发读取快照与输出", move || {
+        std::thread::scope(|scope| {
+            scope.spawn(|| (0..200).for_each(|_| session.append_chunk("agent", &json!({ "messageId": "reply", "content": { "type": "text", "text": "x" } }), None)));
+            scope.spawn(|| (0..200).for_each(|_| drop(session.snapshot())));
+            scope.spawn(|| (0..200).for_each(|_| session.publish()));
+            scope.spawn(|| (0..200).for_each(|_| drop(list_changed(&HashMap::from([(session.id.clone(), 0)])))));
+            scope.spawn(|| {
+                (0..200).for_each(|turn| {
+                    let joined = guard(&OUTBOX).join(Vec::new());
+                    guard(&OUTBOX).add(joined);
+                    confirm_events(turn);
+                });
+            });
+        });
+    });
+    close(&id).unwrap();
+    worker.join().unwrap();
+}

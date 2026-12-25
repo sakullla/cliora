@@ -47,6 +47,8 @@ export default {
     moreHint: '带着已填的内容打开完整的启动页：附件、权限、模型、工作树与多个 CLI 对比',
     start: '开始',
     startHint: '开始（Enter）；Shift+Enter 换行',
+    notInstalled: '未安装',
+    missing: '{{name}} 未安装，安装后才能开始；已输入的内容会保留。',
     yoloHint: '按你的默认设置以 YOLO 模式启动，会跳过审批',
   },
   repos: {

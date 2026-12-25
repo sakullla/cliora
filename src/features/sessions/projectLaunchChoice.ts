@@ -1,3 +1,4 @@
+import type { LaunchMode } from '../../types/launch';
 import type { WorkspaceSelection } from '../../types/workspaces';
 
 export type ProjectLaunchChoice = { tool: string; interaction: 'acp' | 'terminal' };
@@ -53,6 +54,8 @@ export type LauncherPrefillRequest = {
   /** The branch a new worktree starts from; the repository's default when absent. */
   base?: string;
   initialPrompt?: string;
+  /** The mode the other page showed. The settings read by now may only make a start at once stricter. */
+  shownMode?: LaunchMode;
   /** Start at once. The launcher stays open with everything in it when that fails. */
   submit?: boolean;
 };

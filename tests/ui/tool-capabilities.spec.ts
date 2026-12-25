@@ -21,7 +21,7 @@ async function setup(page: Page, selectedVersion = "") {
       if (command === 'get_registered_tool_workspace') return { probe: { tool: args.toolId, selectedPath: '/fixture/cli', installations: version ? [{ path: '/fixture/cli', status: 'available', source: 'fixture', version }] : [], nativeFiles: [], nativeWrites: { state: 'supported', reason: '' }, interfaceFormats: ['openai_responses'], providerPresets: [], dependencies: [] }, profiles: [{ id: `${scope}-config`, tool: args.toolId, name: scope === 'project' ? '项目配置项' : '全局配置项', version: 1, revision: `${scope}-1`, inheritCommon: false, files: {}, suppressed: {}, nativeCredentials: {}, connection: null }], binding: null, common: null, snapshots: [], recoveryNeeded: [], customPath: null };
       if (command === 'discover_native_logins') return {
         toolId: args.toolId, nativeQuotaAvailable: true, checkedAt: 1782000000,
-        logins: [{ state: 'signed_in', authKind: 'oauth', provider: 'Mock', detail: 'Native login' }],
+        logins: [{ state: 'signed_in', authKind: 'oauth', provider: 'Mock', detail: 'Native login', identity: { subject: (window as any).nativeSubject ?? 'one', email: null, plan: null, source: 'fixture' }, managedAccountId: null }],
         nativeQuota: args.includeQuota ? [{ label: 'Daily', remaining: 0.625, resetAt: 1782100000000 }] : undefined,
       };
       if (command === 'account_capabilities') return [{ toolId: 'supported', managedLogin: true, methods: ['browser'], reason: 'fixture' }];
@@ -126,6 +126,21 @@ test('tool diagnostics opens the right account and only reads live quota on requ
   await expect(quota).toHaveCount(0);
   await openDiagnostics(page);
   await expect(dialog.getByRole('button', { name: '检查账号' })).toHaveCount(0);
+});
+
+test('the quota of one account is not shown under another that signed in since', async ({ page }) => {
+  await setup(page);
+  await page.getByRole('tab', { name: '账号', exact: true }).click();
+  await page.getByRole('button', { name: '查询额度' }).click();
+  await expect(page.getByText('剩余 62.5%')).toBeVisible();
+  const again = page.getByRole('button', { name: '检查原生登录', exact: true });
+  await again.click();
+  await expect(page.locator('[data-native-login]')).toContainText('one');
+  await expect(page.getByText('剩余 62.5%')).toBeVisible();
+  await page.evaluate(() => { (window as any).nativeSubject = 'two'; });
+  await again.click();
+  await expect(page.locator('[data-native-login]')).toContainText('two');
+  await expect(page.getByText('剩余 62.5%')).toHaveCount(0);
 });
 
 for (const version of ['1.3.1', '1.6.0']) {

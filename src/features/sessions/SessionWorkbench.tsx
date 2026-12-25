@@ -1227,6 +1227,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [launchMode, setLaunchMode] = useState<LaunchMode>('normal');
   // The dialog's mode follows the saved default until the user picks one for this launch.
   const launchModeTouched = useRef(false);
+  /** The mode the page that opened the launcher showed: the saved preference starts no more than that. */
+  const launchModeShown = useRef<LaunchMode>('yolo');
   const launchModeBasis = useRef<{ target: 'cli' | 'project'; toolId: string }>({ target: 'cli', toolId: '' });
   const [resumeLatest, setResumeLatest] = useState(false);
   // Advanced options start folded on every opening; the drafts they hold are dialog state.
@@ -4225,7 +4227,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     launchModeBasis.current = { target, toolId };
     const tool = terminalTools.find((item) => item.id === toolId);
     const interaction = settings?.interactionError ? 'terminal' : settings?.interaction === 'acp' ? 'acp' : 'terminal';
-    setLaunchMode(preferredLaunchMode(settings, target, launchYoloSupport(tool, interaction).available));
+    setLaunchMode(cappedLaunchMode(launchModeShown.current, preferredLaunchMode(settings, target, launchYoloSupport(tool, interaction).available)));
   }
 
   /**
@@ -4286,6 +4288,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setEndpointId('');
     launcherGeneration.current++;
     dialogPrefillDraftOnly.current = !!prefill?.prefillDraftOnly;
+    launchModeShown.current = prefill?.shownMode ?? 'yolo';
     setCompareMode(Boolean(prefill?.compare));
     setInitialPrompt(prefill?.initialPrompt ?? '');
     setInitialAttachments([]);

@@ -11,7 +11,7 @@ import type { AdapterDescriptor } from '../../types/native';
 import { HomeComposer } from './HomeComposer';
 import { homeMemory } from './homeMemory';
 import type { LaunchTargets } from './launchTargets';
-import { ManagedTools } from './ManagedTools';
+import { ManagedTools, type ToolInstalls } from './ManagedTools';
 import { OnboardingCard } from './OnboardingCard';
 import { ProjectLauncher } from './ProjectLauncher';
 import { RecentSessions } from './RecentSessions';
@@ -71,6 +71,8 @@ export function HomePage({
   const today = new Intl.DateTimeFormat(i18n.language?.startsWith('en') ? 'en-US' : 'zh-CN', { month: 'long', day: 'numeric', weekday: 'short' }).format(new Date());
 
   const [targets, setTargets] = useState<LaunchTargets>(() => ({ projects: homeMemory.projects ?? [], workspaces: homeMemory.workspaces ?? [], remoteProjects: homeMemory.remoteProjects ?? [] }));
+  /** Of the host they were read on: another one starts with nothing known. */
+  const [installs, setInstalls] = useState<{ host: string; tools: ToolInstalls }>({ host: '', tools: {} });
   const [resumeOpen, setResumeOpen] = useState(false);
   const [resumeSlot, setResumeSlot] = useState<HTMLElement | null>(null);
   const canStart = nativeAvailable && !!onNewSession;
@@ -84,7 +86,7 @@ export function HomePage({
       </div>
     </header>
     {onboarding && <OnboardingCard {...onboarding} onGoLaunch={revealLaunchArea} />}
-    {canStart && <HomeComposer key={remoteIdentity} tools={tools} targets={targets} remoteTargetId={remoteTargetId} onLaunch={(request) => onOpenLauncherPrefill?.(request)} />}
+    {canStart && <HomeComposer key={remoteIdentity} tools={tools} targets={targets} remoteTargetId={remoteTargetId} installs={installs.host === remoteIdentity ? installs.tools : {}} onInstall={(toolId) => onOpenTool(toolId, { resource: 'config' })} onLaunch={(request) => onOpenLauncherPrefill?.(request)} />}
     {nativeAvailable && <RecentSessions
       tools={tools} active remoteTargetId={remoteTargetId} onResume={onResumeSession} onOpenSession={onOpenSessionRecord} onOpenLive={onWorkbenchSession} onOpenRecords={onOpenRecords}
       actions={previewTools.length > 0 && <Button size="sm" variant="ghost" aria-expanded={resumeOpen} aria-controls={resumeOpen ? 'home-resume-by-id' : undefined} title={t('home.launcher.resumeHint')} onClick={() => setResumeOpen(!resumeOpen)}>{t('home.launcher.resumeTitle')}</Button>}
@@ -98,7 +100,7 @@ export function HomePage({
       {!previewTools.length
         ? <EmptyState title={t('home.empty.title')} detail={t('home.empty.detail')} action={<Button variant="primary" size="sm" className="empty-state-action" onClick={onManageTools}>{t('common.goSettings')}</Button>} />
         : nativeAvailable
-          ? <ManagedTools key={remoteIdentity} visible tools={tools} remoteTargetId={remoteTargetId} onOpenTool={onOpenTool} onWorkbenchSession={onWorkbenchSession} onWorkbenchFailure={onWorkbenchFailure} />
+          ? <ManagedTools key={remoteIdentity} visible tools={tools} remoteTargetId={remoteTargetId} onInstalls={(found) => setInstalls({ host: remoteIdentity, tools: found })} onOpenTool={onOpenTool} onWorkbenchSession={onWorkbenchSession} onWorkbenchFailure={onWorkbenchFailure} />
           : <div className="tool-table">
             <div className="table-head"><span>{t('home.preview.tool')}</span><span>{t('home.preview.state')}</span><span>{t('home.preview.actions')}</span></div>
             {previewTools.map((item) => <div className="tool-row" key={item.id}>

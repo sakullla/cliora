@@ -47,6 +47,8 @@ export default {
     moreHint: 'Open the full launcher with what you entered: attachments, permissions, model, worktree and comparing several CLIs',
     start: 'Start',
     startHint: 'Start (Enter); Shift+Enter for a new line',
+    notInstalled: 'Not installed',
+    missing: '{{name}} is not installed. Install it to start; what you typed stays here.',
     yoloHint: 'Your default starts this in YOLO mode, which skips approvals',
   },
   repos: {

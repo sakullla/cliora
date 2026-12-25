@@ -1671,7 +1671,10 @@ impl Session {
     }
 
     /// The whole state, read under the publication order: every change whose
-    /// event has been numbered is in it, none whose event has not.
+    /// event has been numbered is in it, none whose event has not. Its seq is
+    /// left with the outbox under that same order, so no later event is joined
+    /// with one that is already in it. The outbox lock is taken last here and
+    /// nothing else is ever locked while it is held.
     fn snapshot(&self) -> AcpSessionSnapshot {
         let _order = self.order();
         // One lock for both: a second guard in the literal below would wait on the first.
@@ -1691,6 +1694,8 @@ impl Session {
         let pending = self.pending_ids();
         let agent = guard(&self.agent).clone();
         let queue = self.queue_view_for(agent.session_capabilities.steer, !pending.is_empty() || state == "waiting_permission");
+        let seq = self.seq.load(Ordering::SeqCst);
+        guard(&OUTBOX).snapshot_read(&self.id, seq);
         AcpSessionSnapshot {
             id: self.id.clone(),
             has_ssh_owner: self.ssh_owner.is_some(),
@@ -1721,7 +1726,7 @@ impl Session {
             diagnostics: guard(&self.diagnostics).clone(),
             last_turn_reason: *guard(&self.last_turn_reason),
             end_reason: *guard(&self.end_reason),
-            seq: self.seq.load(Ordering::SeqCst),
+            seq,
             // What this host may do for the agent here, and how the session is
             // carried: two statements the view shows before the user acts.
             services: self.services(),
@@ -6530,7 +6535,6 @@ pub fn turn_reason_text(reason: &str) -> &'static str {
 struct EmitPump {
     queue: Mutex<VecDeque<AcpEvent>>,
     wake: Condvar,
-    outbox: Mutex<delivery::Outbox>,
     /// The window confirmed a batch since the pump last looked.
     confirmed: AtomicBool,
 }
@@ -6543,12 +6547,13 @@ struct AcpEventBatch<'a> {
 }
 
 static EMIT_PUMP: OnceLock<Arc<EmitPump>> = OnceLock::new();
+/// A leaf lock: snapshots take it while they hold their session's `order()`.
+static OUTBOX: LazyLock<Mutex<delivery::Outbox>> = LazyLock::new(|| Mutex::new(delivery::Outbox::new(Instant::now())));
 
 fn start_emit_pump(app: AppHandle) -> Arc<EmitPump> {
     let pump = Arc::new(EmitPump {
         queue: Mutex::new(VecDeque::new()),
         wake: Condvar::new(),
-        outbox: Mutex::new(delivery::Outbox::new(Instant::now())),
         confirmed: AtomicBool::new(false),
     });
     let worker = Arc::clone(&pump);
@@ -6557,7 +6562,7 @@ fn start_emit_pump(app: AppHandle) -> Arc<EmitPump> {
         .spawn(move || {
             let mut last_drain = Instant::now() - EMIT_COALESCE_WINDOW;
             loop {
-                let due = guard(&worker.outbox).due_in(Instant::now());
+                let due = guard(&OUTBOX).due_in(Instant::now());
                 let raw: Vec<AcpEvent> = {
                     let mut queue = guard(&worker.queue);
                     let idle = |queue: &mut VecDeque<AcpEvent>| queue.is_empty() && !worker.confirmed.load(Ordering::SeqCst);
@@ -6581,15 +6586,15 @@ fn start_emit_pump(app: AppHandle) -> Arc<EmitPump> {
                 };
                 if !raw.is_empty() {
                     last_drain = Instant::now();
-                    let events = coalesce_events(raw);
+                    let events = guard(&OUTBOX).join(raw);
                     // A phone does not wait for this window.
                     for event in &events {
                         crate::mobile_remote::events::publish_acp_event(event);
                     }
                     enqueue_observed_configs(&app, &events);
-                    guard(&worker.outbox).add(events);
+                    guard(&OUTBOX).add(events);
                 }
-                let next = guard(&worker.outbox).take(Instant::now());
+                let next = guard(&OUTBOX).take(Instant::now());
                 // Always emit on the single ordered batch channel so a 1-event
                 // update on EVENT can never overtake a multi-event batch (such
                 // as TurnEnd + Status: ready) on EVENT_BATCH.
@@ -6605,7 +6610,7 @@ fn start_emit_pump(app: AppHandle) -> Arc<EmitPump> {
 /// The window took this batch of events: the next one may leave.
 pub fn confirm_events(batch: u64) {
     let Some(pump) = EMIT_PUMP.get() else { return };
-    guard(&pump.outbox).confirm(batch);
+    guard(&OUTBOX).confirm(batch);
     // Under the queue lock, so a pump about to wait does not miss it.
     let _queue = guard(&pump.queue);
     pump.confirmed.store(true, Ordering::SeqCst);
@@ -6709,7 +6714,10 @@ fn enqueue_observed_configs(app: &AppHandle, batch: &[AcpEvent]) {
 ///   to the newest copy at the newest seq (preserving an earlier first occurrence only
 ///   when a `Chunk`/`Item` appeared after it, so brand-new tool creation order never flips);
 /// - interleaved `AcpUpdate::Status` updates for the same session keep only the newest copy.
-fn coalesce_events(events: Vec<AcpEvent>) -> Vec<AcpEvent> {
+///
+/// Appended text never joins across a snapshot in `reads`: its reader could not
+/// take only the part it lacks. The other updates carry whole states.
+fn coalesce_events(events: Vec<AcpEvent>, reads: &delivery::Reads) -> Vec<AcpEvent> {
     let mut out: Vec<AcpEvent> = Vec::with_capacity(events.len());
     for event in events {
         if matches!(event.update, AcpUpdate::Snapshot { .. }) {
@@ -6720,7 +6728,7 @@ fn coalesce_events(events: Vec<AcpEvent>) -> Vec<AcpEvent> {
         match &event.update {
             AcpUpdate::Chunk { message_id, role, text, truncated, turn_id, subagent } => {
                 let last_pos = out.iter().rposition(|prior| prior.session_id == event.session_id);
-                if let Some(pos) = last_pos {
+                if let Some(pos) = last_pos.filter(|pos| !reads.between(&event.session_id, out[*pos].seq, event.seq)) {
                     if let AcpUpdate::Chunk {
                         message_id: prev_id,
                         role: prev_role,
@@ -6772,7 +6780,7 @@ fn coalesce_events(events: Vec<AcpEvent>) -> Vec<AcpEvent> {
                         later.session_id == event.session_id
                             && matches!(&later.update, AcpUpdate::Terminal { terminal } if terminal.terminal_id == *terminal_id)
                     });
-                    if is_plain_prev && !has_intervening_terminal_snapshot {
+                    if is_plain_prev && !has_intervening_terminal_snapshot && !reads.between(&event.session_id, out[pos].seq, event.seq) {
                         let mut merged_event = out.remove(pos);
                         if let AcpUpdate::TerminalOutput { text: prev_text, .. } = &mut merged_event.update {
                             prev_text.push_str(text);
@@ -6978,7 +6986,7 @@ pub fn list_changed(known: &HashMap<String, u64>) -> Vec<AcpSessionSnapshot> {
     let mut handles: Vec<Arc<Session>> = sessions().values().cloned().collect();
     handles.retain(|session| {
         known.get(&session.id).is_none_or(|held| {
-            let received = EMIT_PUMP.get().and_then(|pump| guard(&pump.outbox).received(&session.id));
+            let received = guard(&OUTBOX).received(&session.id);
             *held < received.unwrap_or_else(|| session.seq.load(Ordering::SeqCst))
         })
     });
@@ -7707,9 +7715,7 @@ pub(crate) fn detach(id: &str) {
     // A silenced attempt publishes no final state; the hold must not wait for it.
     crate::power::forget(id);
     crate::mobile_remote::events::forget_acp_session(id);
-    if let Some(pump) = EMIT_PUMP.get() {
-        guard(&pump.outbox).forget(id);
-    }
+    guard(&OUTBOX).forget(id);
 }
 
 pub fn close(id: &str) -> Result<(), String> {
@@ -11619,7 +11625,7 @@ mod refinement_tests {
                 update: AcpUpdate::Status { status: status("ready") },
             },
         ];
-        let out = coalesce_events(batch);
+        let out = coalesce_events(batch, &delivery::Reads::default());
         assert_eq!(out.len(), 4);
         assert_eq!(out[0].session_id, "s1");
         assert_eq!(out[0].seq, 3);
@@ -11695,7 +11701,7 @@ mod refinement_tests {
                 }),
             },
         });
-        let snapped = coalesce_events(with_snap);
+        let snapped = coalesce_events(with_snap, &delivery::Reads::default());
         assert_eq!(snapped.len(), 2);
         assert_eq!(snapped[0].session_id, "s2");
         assert_eq!(snapped[1].session_id, "s1");
@@ -14213,7 +14219,7 @@ mod refinement_tests {
             make_tool(7, "c1", "v3"),
             make_tool(8, "c2", "a3"),
             make_tool(9, "c1", "v4"),
-        ]);
+        ], &delivery::Reads::default());
         // Creation anchors (c1 @ 1, c2 @ 2) stay in order, terminal outputs merge (@ 6),
         // and all intermediate updates collapse to final c2 (@ 8) and c1 (@ 9).
         assert_eq!(batch.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2, 6, 8, 9]);
@@ -14246,7 +14252,7 @@ mod refinement_tests {
             },
             make_term(22, "after-snapshot\n"),
             make_term(23, "more-after\n"),
-        ]);
+        ], &delivery::Reads::default());
         assert_eq!(batch_with_term_snapshot.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![20, 21, 23]);
         assert!(matches!(&batch_with_term_snapshot[0].update, AcpUpdate::TerminalOutput { text, .. } if text == "before-snapshot\n"));
         assert!(matches!(&batch_with_term_snapshot[1].update, AcpUpdate::Terminal { .. }));
@@ -14269,7 +14275,7 @@ mod refinement_tests {
             },
             make_tool(12, "c1", "mid"),
             make_tool(13, "c1", "done"),
-        ]);
+        ], &delivery::Reads::default());
         assert_eq!(batch_with_chunk.len(), 3);
         assert_eq!(batch_with_chunk.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![10, 11, 13]);
         assert!(matches!(&batch_with_chunk[0].update, AcpUpdate::Tool { call } if call.title == "start"));

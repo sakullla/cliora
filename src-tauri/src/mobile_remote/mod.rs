@@ -180,11 +180,6 @@ fn apply_lock() -> &'static tokio::sync::Mutex<()> {
     APPLY_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-/// Initialize the Mobile Remote Control subsystem at desktop startup (R1, R3, R8, R10).
-///
-/// Always wires the Prompt Secrets read-only observer and backend-authoritative Attention worker
-/// (even when remote control is disabled, so toggling it on later works seamlessly).
-/// Only binds network sockets and acquires keep-awake when `config.enabled == true`.
 /// Runs database, credential store and subprocess work off the async workers. All remote
 /// sockets and every IPC reply share those few threads.
 async fn off_runtime<T: Send + 'static>(
@@ -222,6 +217,11 @@ async fn coordinate(
     .unwrap_or_default()
 }
 
+/// Initialize the Mobile Remote Control subsystem at desktop startup (R1, R3, R8, R10).
+///
+/// Always wires the Prompt Secrets read-only observer and backend-authoritative Attention worker
+/// (even when remote control is disabled, so toggling it on later works seamlessly).
+/// Only binds network sockets and acquires keep-awake when `config.enabled == true`.
 pub fn install(app: AppHandle) {
     if let Ok(mut slot) = runtime().lock() {
         slot.app = Some(app.clone());
