@@ -137,15 +137,17 @@ test('profile quota preserves overage, missing values, expiry and last success a
   await expect(page.getByText('比例未知')).toBeVisible();
   await expect(page.getByText('无限额', { exact: true })).toBeVisible();
   await expect(page.getByText('永不过期')).toBeVisible();
-  await expect(page.getByText(/滚动恢复时间已到，待刷新/)).toBeVisible();
+  // The row says that the reading is old; its tooltip and the details say what is due.
+  await expect(page.getByTitle(/滚动恢复时间已到，待刷新/).first()).toBeVisible();
   await expect(page.getByText(/有效期至/)).not.toBeVisible();
   await openDetails(page);
+  await expect(page.getByText(/滚动恢复时间已到，待刷新/)).toBeVisible();
   await expect(page.getByText(/有效期至/)).toBeVisible();
   await page.getByRole('button', { name: '刷新额度' }).click();
   await expect(page.getByText('请求受限，请稍后刷新')).toBeVisible();
   // 展开额度详情后折叠摘要不再重复展示；超额度百分比仍要在详情里可见。
   await expect(page.getByText('已用 125%').filter({ visible: true })).toBeVisible();
-  await expect(page.getByText(/^更新于 .+ · 已过期$/)).toHaveCount(1);
+  await expect(page.locator('[data-quota-summary]')).toHaveAttribute('title', /更新于 .+ · 已过期$/);
   await expect(page.getByText(/最近成功：/)).toBeVisible();
   await expect(page.getByRole('button', { name: /秒后可刷新/ })).toBeDisabled();
 });
@@ -201,11 +203,12 @@ test('a limit known only by what is used and its total keeps the used amount in 
 
 test('cached supplier labels stay readable and unknown recovery never claims a reset', async ({ page }) => {
   await setup(page);
-  await change(page, `(() => { window.quotaHarness.queries[0].config.program.provider = 'minimax'; const result = window.quotaHarness.cache[0].success.result; result.metrics[0].label = 'general · 5 小时'; result.metrics[0].window = { recovery: 'unknown', durationSeconds: null, resetsAt: '2028-01-01T00:00:00Z' }; result.metrics[1].label = 'video'; })()`);
+  await change(page, `(() => { window.quotaHarness.queries[0].config.program.provider = 'minimax'; window.quotaHarness.cache[0].success.measuredAt = new Date().toISOString(); const result = window.quotaHarness.cache[0].success.result; result.metrics[0].label = 'general · 5 小时'; result.metrics[0].window = { recovery: 'unknown', durationSeconds: null, resetsAt: '2028-01-01T00:00:00Z' }; result.metrics[1].label = 'video'; })()`);
   await expect(page.getByText('文本套餐 · 5 小时', { exact: true })).toBeVisible();
   await expect(page.getByText('视频额度', { exact: true })).toBeVisible();
-  await expect(page.getByText(/^窗口结束：/)).toBeVisible();
-  await expect(page.getByText(/^重置：/)).toHaveCount(0);
+  await expect(page.getByTitle(/ · 窗口结束：/)).toBeVisible();
+  await expect(page.getByText(/后(重置|恢复)/)).toHaveCount(0);
+  await expect(page.getByText(/重置/)).toHaveCount(0);
 });
 
 test('editing or closing during reservation cancels late id before draft starts', async ({ page }) => {
@@ -319,22 +322,24 @@ test('quota summary keeps a long remaining count and reset whole, so neither wra
     const metric = window.quotaHarness.cache[0].success.result.metrics[0];
     const soon = new Date(Date.now() + (27 * 24 + 5) * 3600 * 1000).toISOString();
     const base = { ...metric, remaining: 3929, used: 71, total: 4000, sourcePercent: 1.8, unit: { kind: 'requests' }, window: { durationSeconds: null, resetsAt: soon, recovery: 'unknown' } };
+    // A fresh reading: an old one says so in the place of its first reset.
+    window.quotaHarness.cache[0].success.measuredAt = new Date().toISOString();
     window.quotaHarness.cache[0].success.result.metrics = [
       { ...base, id: 'mcp', label: 'MCP 调用额度' },
       { ...base, id: 'plan', label: 'Coding Plan 额度', remaining: null, used: 40, total: 100, sourcePercent: 40 },
       { ...base, id: 'hour', label: 'Coding Plan · 5 小时动态恢复', remaining: null, used: 1, total: 100, sourcePercent: 1, window: { durationSeconds: 18000, resetsAt: new Date(Date.now() + (4 * 60 + 55) * 60 * 1000).toISOString(), recovery: 'rolling' } },
     ];
   })()`);
-  const reset = page.getByText(/^窗口结束：/).first();
+  const reset = page.locator('[data-quota-metric] [title*="窗口结束："]').first();
   await expect(reset).toBeVisible();
   await expect(page.getByText('剩余 3,929 次', { exact: true })).toBeVisible();
-  // The amount leads the name's line and the reset stands under the bar.
+  // The amount and the reset end the line of the quota.
   const lines = await reset.evaluate(node => [node.closest('[data-quota-metric]')!.querySelector('strong')!, node].map(item => {
     const style = getComputedStyle(item);
     const rect = item.getBoundingClientRect();
     return { text: item.textContent ?? '', whiteSpace: style.whiteSpace, singleLine: rect.height > 0 && rect.height < parseFloat(style.fontSize) * 2, whole: item.scrollWidth <= item.clientWidth + 1 || style.display === 'inline' };
   }));
-  expect(lines.map(line => line.text)).toEqual(['剩余 3,929 次', expect.stringMatching(/^窗口结束：/)]);
+  expect(lines.map(line => line.text)).toEqual(['剩余 3,929 次', '27 天 5 小时后结束']);
   for (const line of lines) {
     expect(line.whiteSpace).toBe('nowrap');
     expect(line.singleLine).toBe(true);

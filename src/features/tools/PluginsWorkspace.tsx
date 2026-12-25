@@ -59,7 +59,6 @@ function origin(entry: PluginEntry) {
   if (at > 0 && !/[\\/]/.test(entry.id)) return entry.id.slice(at + 1);
   return displayPath(entry.source);
 }
-function initials(name: string) { return (name.match(/[A-Za-z0-9\u4e00-\u9fff]/)?.[0] ?? '?').toUpperCase(); }
 function codeFormat(format: string): CodeFormat { return (['json', 'toml', 'yaml', 'markdown', 'javascript'].includes(format) ? format : 'text') as CodeFormat; }
 
 type Operation = {
@@ -541,10 +540,10 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
     count={countText}
     actions={<>
       <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.plugins.rescan')} title={t('tools.plugins.rescan')} disabled={busy || working || doctorBusy} data-spinning={(busy && !!snapshot) || undefined} onClick={() => void refresh()} icon={<Icon name="refresh" size={15} />} />
-      {offersInstall && <IconButton size="sm" variant="primary" aria-label={t('tools.plugins.installTitle')} title={t('tools.plugins.installTitle')} disabled={!canInstall} onClick={openInstall} icon={<Icon name="plus" size={16} />} />}
+      {offersInstall && <IconButton size="sm" variant={entries.length ? 'primary' : 'secondary'} aria-label={t('tools.plugins.installTitle')} title={t('tools.plugins.installTitle')} disabled={!canInstall} onClick={openInstall} icon={<Icon name="plus" size={16} />} />}
     </>}
     search={snapshot ? <SearchField type="search" pageSearch title={searchShortcutHint()} label={t('tools.plugins.searchLabel')} placeholder={t('tools.plugins.searchPlaceholder')} value={search} onChange={setSearch} /> : undefined}
-    filters={snapshot ? <select className={panel.filter} aria-label={t('tools.plugins.filterLabel')} value={filter} onChange={event => setFilter(event.target.value)}><option value="all">{t('tools.plugins.filterAll')}</option><option value="enabled">{t('tools.plugins.enabled')}</option><option value="disabled">{t('tools.plugins.disabled')}</option><option value="readonly">{t('tools.plugins.filterReadonly')}</option></select> : undefined}
+    filters={snapshot ? <select className={panel.filter} aria-label={t('tools.plugins.filterLabel')} value={filter} onChange={event => setFilter(event.target.value)}><option value="all">{t('tools.plugins.filterAll')}</option><option value="enabled">{t('tools.plugins.enabled')} {entries.filter(entry => entry.enabled === true).length}</option><option value="disabled">{t('tools.plugins.disabled')} {entries.filter(entry => entry.enabled === false).length}</option><option value="readonly">{t('tools.plugins.filterReadonly')}</option></select> : undefined}
     notices={<><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={agentError} onRetry={() => void refresh(true)} />
       {busy && snapshot && <p className={panel.progress} role="status">{snapshot.baseline ? t('tools.plugins.refreshing') : t('tools.plugins.verifying')}</p>}
       {stale && snapshot?.baseline && <div className={panel.staleNotice} role="status"><strong>{t('tools.plugins.staleTitle')}</strong><span>{t('tools.plugins.staleDetail')}</span><Button size="sm" disabled={busy || working} onClick={() => void refresh()}>{t('tools.plugins.rescan')}</Button></div>}
@@ -568,31 +567,18 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
         const key = pluginKey(entry);
         const pendingOperation = operationFor(entry);
         const kinds = sortedKinds(entry.resources.map(resource => resource.kind));
-        return <li key={key}><button type="button" className={`${doc.row} ${styles.row}`} data-plugin-key={key} data-status={statusTone(entry)} aria-current={opened && pluginKey(opened) === key ? 'true' : undefined} onClick={() => setSelectedKey(key)}>
-          <span className={styles.monogram} aria-hidden="true">{initials(entry.name)}</span>
-          <span className={styles.rowCopy}>
-            <span className={styles.rowTitle}><strong title={entry.name}>{entry.name}</strong>{entry.version && <small>{entry.version}</small>}</span>
-            <span className={doc.rowSummary} title={`${displayPath(entry.source)} · ${scopeLabel(entry.scope)}`}>{`${displayPath(entry.source)} · ${scopeLabel(entry.scope)}`}</span>
-            <span className={styles.rowMeta}>
-              <span className={styles.status} data-status={statusTone(entry)}>{statusLabel(entry)}</span>
-              {kinds.length > 0 && <span className={styles.kindMarks} title={kinds.map(kindLabel).join(' · ')}>{kinds.slice(0, 5).map(kind => <Icon key={kind} name={kindIcon(kind)} size={13} />)}<span className="sr-only">{kinds.map(kindLabel).join(' · ')}</span></span>}
-              {entry.readOnly && <span className={styles.lock} title={snapshot?.baseline ? t('tools.plugins.readonly') : t('tools.plugins.pendingReview')}><Icon name="lock" size={12} />{snapshot?.baseline ? t('tools.plugins.readonly') : t('tools.plugins.pendingReview')}</span>}
-              {pendingOperation && <Badge tone="warning">{t(`tools.plugins.operationState.${pendingOperation.status}`)}</Badge>}
-            </span>
+        return <li key={key}><button type="button" className={doc.row} data-plugin-key={key} data-status={statusTone(entry)} aria-current={opened && pluginKey(opened) === key ? 'true' : undefined} onClick={() => setSelectedKey(key)}>
+          <span className={doc.rowTitle}><strong title={entry.name}>{entry.name}</strong>{entry.version && <small>{entry.version}</small>}</span>
+          <span className={doc.rowSummary} title={`${displayPath(entry.source)} · ${scopeLabel(entry.scope)}`}>{`${displayPath(entry.source)} · ${scopeLabel(entry.scope)}`}</span>
+          <span className={doc.rowMeta}>
+            {kinds.length > 0 && <span className={styles.kindMarks} data-minor title={kinds.map(kindLabel).join(' · ')}>{kinds.slice(0, 5).map(kind => <Icon key={kind} name={kindIcon(kind)} size={13} />)}<span className="sr-only">{kinds.map(kindLabel).join(' · ')}</span></span>}
+            {entry.readOnly && <span className={styles.lock} title={snapshot?.baseline ? t('tools.plugins.readonly') : t('tools.plugins.pendingReview')}><Icon name="lock" size={12} />{snapshot?.baseline ? t('tools.plugins.readonly') : t('tools.plugins.pendingReview')}</span>}
+            {pendingOperation && <Badge tone="warning">{t(`tools.plugins.operationState.${pendingOperation.status}`)}</Badge>}
+            <span className={styles.status} data-status={statusTone(entry)}>{statusLabel(entry)}</span>
           </span>
         </button></li>;
       })}</ul>}
     </div>}
-    placeholder={snapshot && entries.length > 0 && !opened ? <div className={styles.placeholder}>
-      <strong>{t('tools.plugins.selectHint')}</strong>
-      <p>{t('tools.plugins.selectDetail')}</p>
-      <dl className={styles.overview}>
-        <div><dt>{t('tools.plugins.overviewInstalled')}</dt><dd>{installedCount}</dd></div>
-        <div><dt>{t('tools.plugins.enabled')}</dt><dd>{entries.filter(entry => entry.enabled === true).length}</dd></div>
-        <div><dt>{t('tools.plugins.disabled')}</dt><dd>{entries.filter(entry => entry.enabled === false).length}</dd></div>
-      </dl>
-      {offersInstall && <Button variant="primary" icon={<Icon name="plus" size={14} />} disabled={!canInstall} onClick={openInstall}>{installLabel}</Button>}
-    </div> : null}
     document={opened ? <article className={doc.doc} aria-label={t('tools.plugins.detailsLabel')}>
       <DocumentHeader
         title={opened.name}

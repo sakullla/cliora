@@ -6,14 +6,13 @@
   justify-content: flex-start;
   padding: 0 var(--space-8) 0 var(--space-2_5);
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius);
   background-color: var(--surface);
   background-image: var(--chevron);
   background-repeat: no-repeat;
   background-position: right 10px center;
   box-shadow: none;
   color: var(--text);
-  font-family: var(--font-mono);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
   text-align: left;
@@ -47,7 +46,6 @@
   box-shadow: none;
   background: transparent;
   color: var(--text);
-  font-family: var(--font-mono);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
 }

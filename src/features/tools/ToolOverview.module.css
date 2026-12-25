@@ -1,0 +1,14 @@
+/* One line of places under the configurations. A fill, no frame: the frame belongs to the choice above. */
+.overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: var(--space-2); min-width: 0; margin-top: var(--space-3); }
+.native { display: grid; min-width: 0; }
+.cell, .cell:hover:not(:disabled) { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2_5); min-width: 0; min-height: var(--row-h-config); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-lg); background: var(--surface-2); box-shadow: none; color: var(--text); text-align: left; }
+.cell:hover:not(:disabled) { background: var(--surface-3); }
+.cell:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+.cell > svg { flex: none; color: var(--text-3); }
+.cell > svg:last-child { opacity: 0; transition: opacity var(--fast) var(--ease); }
+.cell:is(:hover, :focus-visible) > svg:last-child { opacity: 1; }
+@media (hover: none) { .cell > svg:last-child { opacity: 1; } }
+.copy { display: grid; flex: 1 1 auto; min-width: 0; line-height: 1.4; }
+.copy > strong, .copy > small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.copy > strong { font-size: var(--fs-control); font-weight: var(--fw-medium); }
+.copy > small { color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }

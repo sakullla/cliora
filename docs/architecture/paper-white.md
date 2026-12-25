@@ -29,3 +29,11 @@ Sizes above are the standard density. Compact and relaxed restate the same token
 The session list belongs to the workbench. Other pages have the narrow bar of icons and names and use all the width beside it. A page draws no sidebar of its own.
 
 The title bar of a session shows, in this order: icon, name, project and branch, YOLO; at the end the inbox when something waits, changes with their count, split, More. Everything else is in More. A new conversation keeps its words and the input together above the middle until the first message.
+
+## The tools page
+
+From top to bottom: the title with the version and the one update entry, the managed CLIs as cards, one line with the tabs, the scope and the actions, then the open tab. More than ten CLIs become one-line cards with a search; a narrow page with more than four has the switcher in the title. Below the configurations stand facts already known about the other tabs; signing in is only looked up on the accounts tab.
+
+The bar of a quota shows what is left. On a row a quota is one line that ends with one note: a warning, that the reading is old, or when it resets; the tooltip has the rest. MCP, Skills, Agents, Plugins and memory share `DocumentWorkspace`: without an open document the list has the whole width and is as high as its rows.
+
+`node scripts/capture-tools-page.mjs` draws every tab and state with synthetic data and records row heights and visible rows.

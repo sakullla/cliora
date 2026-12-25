@@ -21,6 +21,14 @@ export default {
     windowEnded: 'Window ended. Refresh pending.',
     duePending: '{{kind}} time reached. Refresh pending.',
     resetIn: '{{kind}}: in {{duration}}',
+    shortDays: '{{days}} d',
+    shortDaysHours: '{{days}} d {{hours}} h',
+    shortHours: '{{hours}} h',
+    shortHoursMinutes: '{{hours}} h {{rest}} m',
+    shortMinutes: '{{minutes}} min',
+    shortReset: 'resets in {{duration}}',
+    shortRecovery: 'recovers in {{duration}}',
+    shortEnd: 'ends in {{duration}}',
     durationDays: '{{days}} days',
     durationDaysHours: '{{days}} days {{hours}} hours',
     durationHours: '{{hours}} hours',
@@ -200,6 +208,8 @@ export default {
     createLogin: 'Sign in a new account',
     capabilitySummary: 'Sign-in support',
   },
+  overview: {
+    seeAccounts: 'See sign-in and accounts', label: 'More of this CLI', none: 'None yet', noAccount: 'Not signed in', managedAccounts: '{{count}} managed accounts', mcp: '{{count}} · {{on}} enabled', skills: '{{count}} installed' },
   list: {
     label: 'Tool list',
     attention: 'Needs attention',

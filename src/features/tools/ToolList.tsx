@@ -1,16 +1,15 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import type { FilterSelectOption } from '../../components/FilterSelect';
 import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { FilterChip, SearchField } from '../../components/ui';
-import { navigateList } from '../../lib/choiceNavigation';
 import type { AdapterDescriptor } from '../../types/native';
 import { MANY_TOOLS, needsAttention, toolGroups, type ToolStatus } from './toolStatusModel';
 import styles from './ToolList.module.css';
 
-/** The same rows for the narrow header dropdown: the mark as text, the ones not installed last. */
+/** The same tools for the narrow header dropdown: the mark as text, the ones not installed last. */
 export function toolPickerOptions(tools: AdapterDescriptor[], statuses: Readonly<Record<string, ToolStatus>>, missing: ReadonlySet<string>, t: TFunction): FilterSelectOption[] {
   const groups = toolGroups(tools, { missing, statuses, current: '' });
   return [...groups.installed, ...groups.missing].map(tool => {
@@ -19,7 +18,26 @@ export function toolPickerOptions(tools: AdapterDescriptor[], statuses: Readonly
   });
 }
 
-/** The managed CLIs beside the open one: one click, or arrows and Enter, switches. */
+/** One Tab stop. ←/→ go through the cards in order, ↑/↓ to the nearest card of the next line; none of them opens one. */
+function navigateCards(event: KeyboardEvent<HTMLElement>) {
+  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+  const cards = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-tool-id]')];
+  const current = cards.indexOf(event.target as HTMLButtonElement);
+  if (current < 0) return;
+  event.preventDefault();
+  let next = event.key === 'Home' ? 0 : event.key === 'End' ? cards.length - 1 : current;
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') next = (current + (event.key === 'ArrowRight' ? 1 : -1) + cards.length) % cards.length;
+  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+    const from = cards[current].getBoundingClientRect();
+    const down = event.key === 'ArrowDown';
+    const places = cards.map((card, index) => ({ index, box: card.getBoundingClientRect() })).filter(({ box }) => down ? box.top > from.top + 1 : box.top < from.top - 1);
+    const line = down ? Math.min(...places.map(({ box }) => box.top)) : Math.max(...places.map(({ box }) => box.top));
+    next = places.filter(({ box }) => Math.abs(box.top - line) < 1).sort((a, b) => Math.abs(a.box.left - from.left) - Math.abs(b.box.left - from.left))[0]?.index ?? current;
+  }
+  cards[next].focus();
+}
+
+/** The managed CLIs above the open one: one click, or arrows and Enter, switches. Many of them take one line each and get a search. */
 export function ToolList({ tools, statuses, missing, value, onPick }: {
   tools: AdapterDescriptor[];
   statuses: Readonly<Record<string, ToolStatus>>;
@@ -38,45 +56,43 @@ export function ToolList({ tools, statuses, missing, value, onPick }: {
   const shown = [...groups.installed, ...groups.missing];
   // One Tab stop: the open tool, or the first match while a search hides it.
   const stop = shown.some(tool => tool.id === value) ? value : shown[0]?.id;
-  // Only this list scrolls to the open tool; scrollIntoView would move the page as well.
+  // Only the cards scroll to the open tool; scrollIntoView would move the page as well.
   useLayoutEffect(() => {
     const box = list.current;
-    const row = box?.querySelector<HTMLElement>('[aria-current="true"]');
-    if (!box || !row) return;
-    const top = row.offsetTop - box.offsetTop;
+    const card = box?.querySelector<HTMLElement>('[aria-current="true"]');
+    if (!box || !card) return;
+    const top = card.offsetTop - box.offsetTop;
     if (top < box.scrollTop) box.scrollTop = top;
-    else if (top + row.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = top + row.offsetHeight - box.clientHeight;
+    else if (top + card.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = top + card.offsetHeight - box.clientHeight;
   }, [value, query, attentionOnly, missing]);
 
-  const row = (tool: AdapterDescriptor) => {
+  const card = (tool: AdapterDescriptor) => {
     const status = statuses[tool.id];
     const state = status?.state ?? 'checking';
     const label = t(`tools.list.state.${state}`);
-    return <button key={tool.id} type="button" className={styles.row} data-tool-id={tool.id} data-state={state} aria-current={tool.id === value || undefined} tabIndex={tool.id === stop ? 0 : -1} title={[tool.name, status?.version, label].filter(Boolean).join(' · ')} onClick={() => { if (tool.id !== value) onPick(tool.id); }}>
-      <ToolIcon toolId={tool.id} size={20} />
+    return <button key={tool.id} type="button" className={styles.card} data-tool-id={tool.id} data-state={state} aria-current={tool.id === value || undefined} tabIndex={tool.id === stop ? 0 : -1} title={[tool.name, status?.version, label].filter(Boolean).join(' · ')} onClick={() => { if (tool.id !== value) onPick(tool.id); }}>
+      <ToolIcon toolId={tool.id} size={many ? 16 : 22} />
       <span className={styles.copy}>
         <span className={styles.name}>{tool.name}</span>
-        {/* The version, and a state in words or a dot only when it is not simply installed. The name says every state. */}
-        <span className={styles.detail} aria-hidden="true">{state === 'problem' && <Icon name="alert" size={12} />}{state === 'problem' || state === 'unknown' || state === 'missing' ? label : status?.version || '–'}{state === 'update' && <i className={styles.dot} />}</span>
+        {!many && <span className={styles.version} aria-hidden="true">{status?.version || (state === 'missing' || state === 'checking' ? '–' : label)}</span>}
       </span>
+      {/* Only a state that asks for something is written on the card; its name says every state. */}
+      {(state === 'update' || state === 'problem' || state === 'missing') && <span className={styles.state} aria-hidden="true">{many && state === 'missing' ? <Icon name="arrowDown" size={12} /> : many && state === 'problem' ? <Icon name="alert" size={12} /> : many && state === 'update' ? <i className={styles.dot} /> : label}</span>}
       <span className="sr-only">{` ${label}`}</span>
     </button>;
   };
-  return <nav className={styles.list} aria-label={t('tools.list.label')} data-tool-list>
+  return <nav className={styles.list} aria-label={t('tools.list.label')} data-tool-list data-many={many || undefined} style={{ '--tools': Math.max(shown.length, 1) } as CSSProperties}>
     {many && <div className={styles.tools}>
-      <SearchField size="sm" label={t('tools.workspace.searchTool')} placeholder={t('tools.workspace.searchTool')} value={query} onChange={setQuery} onKeyDown={event => {
+      <SearchField size="sm" className={styles.search} label={t('tools.workspace.searchTool')} placeholder={t('tools.workspace.searchTool')} value={query} onChange={setQuery} onKeyDown={event => {
         if (event.nativeEvent.isComposing) return;
         if (event.key === 'ArrowDown') { event.preventDefault(); list.current?.querySelector<HTMLButtonElement>('button')?.focus(); }
         else if (event.key === 'Enter' && query.trim() && shown[0]) { event.preventDefault(); if (shown[0].id !== value) onPick(shown[0].id); }
       }} />
       <FilterChip active={attentionOnly} disabled={!attention && !attentionOnly} count={attention} onClick={() => setAttentionOnly(on => !on)}>{t('tools.list.attention')}</FilterChip>
     </div>}
-    <div ref={list} className={styles.rows} onKeyDown={navigateList}>
-      {groups.installed.map(row)}
-      {groups.missing.length > 0 && <div className={styles.group} role="group" aria-label={t('tools.list.state.missing')} data-tool-group="missing">
-        <span className={styles.groupLabel} aria-hidden="true">{t('tools.list.state.missing')} {groups.missing.length}</span>
-        {groups.missing.map(row)}
-      </div>}
+    <div ref={list} className={styles.cards} onKeyDown={navigateCards}>
+      {groups.installed.map(card)}
+      {groups.missing.length > 0 && <div className={styles.group} role="group" aria-label={t('tools.list.state.missing')} data-tool-group="missing">{groups.missing.map(card)}</div>}
       {!shown.length && <p className={styles.empty} role="status">{t('tools.list.noMatch')}</p>}
     </div>
   </nav>;

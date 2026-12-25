@@ -752,11 +752,11 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
       <span className={doc.rowTitle}><strong title={item.name}>{item.name}</strong></span>
       {summary && <span className={doc.rowSummary} title={summary}>{summary}</span>}
       <span className={doc.rowMeta}>
-        <Badge tone={tone}>{skillBadge(item)}</Badge>
         {entryOrigin === 'plugin' && <Badge>{t('tools.skills.sourcePlugin')}</Badge>}
         {entryOrigin === 'plugin' && item.pluginName && <span className={doc.rowNote} title={item.pluginName}>{item.pluginName}</span>}
         {duplicate && <Badge tone="warning" title={t('tools.skills.duplicateNote')}>{t('tools.skills.stateDuplicate')}</Badge>}
         {specIssues && <Badge tone="warning">{t('tools.skills.specIssues')}</Badge>}
+        <Badge tone={tone}>{skillBadge(item)}</Badge>
       </span>
     </button>;
   }
@@ -892,7 +892,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     count={needsProject || !entries.length ? undefined : t('tools.skills.count', { filtered: visible.length, total: entries.length })}
     actions={needsProject ? undefined : <>
       {onOpenLibrary && <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.skills.openLibraryAll')} title={t('tools.skills.openLibraryAll')} onClick={() => onOpenLibrary()} icon={<Icon name="library" size={15} />} />}
-      {(!remoteTargetId || remoteWritable) && <IconButton variant="primary" size="sm" aria-label={t('tools.skills.add')} title={t('tools.skills.add')} disabled={busy} onClick={() => void openAdding()} icon={<Icon name="plus" size={16} />} />}
+      {(!remoteTargetId || remoteWritable) && <IconButton variant={entries.length ? 'primary' : 'secondary'} size="sm" aria-label={t('tools.skills.add')} title={t('tools.skills.add')} disabled={busy} onClick={() => void openAdding()} icon={<Icon name="plus" size={16} />} />}
     </>}
     search={needsProject || !entries.length ? undefined : <SearchField type="search" pageSearch title={searchShortcutHint()} label={t('tools.skills.searchLabel')} placeholder={t('tools.skills.searchPlaceholder')} value={query} onChange={setQuery} />}
     filters={needsProject || !entries.length ? undefined : <>
@@ -926,7 +926,6 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
             : filtering && !visible.length
               ? <div className={doc.noMatch}><Icon name="search" size={18} /><p>{needle ? t('tools.skills.noMatchQuery', { query: query.trim() }) : t('tools.skills.noMatch')}</p><Button size="sm" onClick={clearFilters}>{t('tools.skills.clearFilters')}</Button></div>
               : <nav className={doc.rows} aria-label={t('tools.skills.listLabel')}>{visible.map(entryButton)}</nav>}
-    placeholder={entries.length > 0 && !documentOpen ? <div className={doc.placeholder}><strong>{t('tools.skills.selectHint')}</strong><p>{t('tools.skills.selectDetail')}</p></div> : null}
     document={adding || archiveSelection ? addForm : reading ? article : null}
   />;
 }

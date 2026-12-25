@@ -307,7 +307,7 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     actions={<>
       <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.agents.rescan')} title={t('tools.agents.rescan')} disabled={busy} data-spinning={(busy && !!snapshot) || undefined} onClick={() => void refresh()} icon={<Icon name="refresh" size={15} />} />
       <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.agents.import')} title={t('tools.agents.import')} disabled={busy || !supported} onClick={() => importInput.current?.click()} icon={<Icon name="upload" size={15} />} />
-      <IconButton variant="primary" size="sm" aria-label={t('tools.agents.create')} title={t('tools.agents.create')} disabled={busy || !supported} onClick={() => void createNew()} icon={<Icon name="plus" size={16} />} />
+      <IconButton variant={entries.length ? 'primary' : 'secondary'} size="sm" aria-label={t('tools.agents.create')} title={t('tools.agents.create')} disabled={busy || !supported} onClick={() => void createNew()} icon={<Icon name="plus" size={16} />} />
       <input ref={importInput} hidden aria-label={t('tools.agents.importAria')} type="file" accept={format === 'toml' ? '.toml' : '.md'} disabled={busy || !supported} onChange={event => { void importFile(event.target.files?.[0]); event.target.value = ''; }} />
     </>}
     search={supported ? <SearchField type="search" pageSearch title={searchShortcutHint()} label={t('tools.agents.searchLabel')} placeholder={t('tools.agents.searchPlaceholder')} value={search} onChange={setSearch} /> : undefined}
@@ -336,18 +336,14 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
               <span className={doc.rowTitle}><strong title={entry.name}>{entry.name}</strong></span>
               <span className={doc.rowSummary} title={entry.description || undefined}>{entry.description || t('tools.agents.noDescription')}</span>
               <span className={doc.rowMeta}>
-                <Badge tone={entry.enabled ? 'success' : 'neutral'} title={t('tools.agents.badgeTitle')}>{statusText(entry)}</Badge>
                 {entry.launchable != null && <Badge>{entry.launchable ? t('tools.agents.mainAgentBadge') : t('tools.agents.subagentBadge')}</Badge>}
                 {entry.readOnly && <Badge><Icon name="lock" size={10} />{t('tools.plugins.readonly')}</Badge>}
+                <Badge tone={entry.enabled ? 'success' : 'neutral'} title={t('tools.agents.badgeTitle')}>{statusText(entry)}</Badge>
               </span>
             </button>
           </li>)}</ul>}
           {!creating && !opened && restoreNode}
         </div>}
-    placeholder={!creating && !opened && entries.length > 0 ? <div className={doc.placeholder}>
-      <strong>{t('tools.agents.selectHint')}</strong>
-      <p>{t('tools.agents.description')}</p>
-    </div> : null}
     document={creating ? <article className={doc.doc} aria-label={t('tools.agents.createTitle')}>
       <DocumentHeader title={t('tools.agents.createTitle')} meta={t('tools.agents.editorNote')} />
       <div className={doc.form}>

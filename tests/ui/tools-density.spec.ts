@@ -1,6 +1,6 @@
 import { type Page } from '@playwright/test';
 import { mock } from '../../scripts/capture-ui-mock.mjs';
-import { cliItem, cliSwitcher } from './cli-switcher';
+import { cliItem } from './cli-switcher';
 import { expect, test } from './sharedPage';
 import { expectReadable, textProblems } from './text-fit';
 import { installConfigurationProtocol } from './configuration-workspace-fixture';
@@ -179,9 +179,10 @@ test('two dual-quota configurations fit the first screen of the reported windows
     await resize(page, width, height);
     const screen = await firstScreen(page);
     expect(screen, where).toMatchObject({ configurations: 2, metrics: 4 });
-    expect(screen.firstCardTop, where).toBeLessThanOrEqual(140);
+    // One line of CLI cards stands above the tabs, instead of a second sidebar.
+    expect(screen.firstCardTop, where).toBeLessThanOrEqual(width === 1160 ? 175 : 210);
     expect(await page.evaluate(() => document.getElementById('main')!.scrollTop), where).toBe(0);
-    // The name with its state, the model with its source below, and both quotas of a plan side by side.
+    // The name with its state, the model with its source below, and both quotas of a plan under each other in one row.
     const middle = async (text: string) => { const box = (await row.getByText(text, { exact: true }).first().boundingBox())!; return box.y + box.height / 2; };
     const [name, model] = [await middle('主力订阅'), await middle('glm-5.3')];
     expect(Math.abs(await middle('正在使用') - name), where).toBeLessThanOrEqual(4);
@@ -189,8 +190,13 @@ test('two dual-quota configurations fit the first screen of the reported windows
     expect(model - name, where).toBeGreaterThan(12);
     expect(model - name, where).toBeLessThanOrEqual(30);
     const [hour, week] = await Promise.all(['hour', 'week'].map(id => row.locator(`[data-quota-metric="${id}"]`).boundingBox()));
-    expect(hour!.y, where).toBe(week!.y);
-    expect(week!.x, where).toBeGreaterThan(hour!.x + hour!.width);
+    expect(week!.x, where).toBe(hour!.x);
+    expect(week!.y, where).toBeGreaterThanOrEqual(hour!.y + hour!.height - 1);
+    // Beside the name and not below it, so a row with two quotas is as high as one without.
+    if (width === 1160) {
+      expect((await row.boundingBox())!.height, where).toBeLessThanOrEqual(54);
+      expect(hour!.x, where).toBeGreaterThan((await row.getByRole('button', { name: '主力订阅', exact: true }).boundingBox())!.x + 200);
+    }
   }
 });
 
@@ -206,7 +212,7 @@ test('the header is short and folds the secondary list actions into a menu when 
   await expect(toolbar.getByRole('button', { name: '配置范围' })).toHaveAttribute('title', '对这台电脑上所有没有单独设置的项目生效');
   for (const width of [1360, 1160, 940, 720]) {
     await page.setViewportSize({ width, height: 800 });
-    await expect.poll(async () => (await chrome.boundingBox())!.height, { message: `${width}px` }).toBeLessThanOrEqual(width === 720 ? 110 : 80);
+    await expect.poll(async () => (await chrome.boundingBox())!.height, { message: `${width}px` }).toBeLessThanOrEqual(width === 720 ? 110 : 92);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
     await expect(toolbar.getByRole('button', { name: '新建配置', exact: true })).toBeInViewport({ ratio: 1 });
     await expect(toolbar.getByRole('button', { name: '配置范围' })).toBeInViewport({ ratio: 1 });
@@ -305,7 +311,7 @@ test('a newer version without a way to update is still named on the header line'
 test('an outdated reading is stated once, claims no failure and leaves no bare reset', async ({ page }) => {
   await setup(page, { ageMinutes: 600, noReset: true });
   const row = page.locator('[data-profile-id="p1"]');
-  await expect(row.getByText(/^更新于 .+ · 已过期$/)).toHaveCount(1);
+  await expect(row.getByTitle(/^更新于 .+ · 已过期$/)).toHaveCount(1);
   await expect(row.getByText(/过期/)).toHaveCount(1);
   await expect(row).not.toContainText('没有更新');
   await expect(row.getByRole('alert')).toHaveCount(0);
@@ -361,7 +367,7 @@ test('running maintenance leaves the configurations uncovered and follows a swit
   await expect(cli).toBeHidden();
   const during = await firstScreen(page);
   expect(during.firstCardTop).toBeLessThan(before.firstCardTop);
-  expect(during.firstCardTop).toBeLessThanOrEqual(140);
+  expect(during.firstCardTop).toBeLessThanOrEqual(175);
   await expect(progress.getByRole('button', { name: '取消安装' })).toBeInViewport({ ratio: 1 });
   await expect(progress.getByRole('button', { name: '查看日志' })).toBeInViewport({ ratio: 1 });
   expect(await firstScreen(page)).toMatchObject({ configurations: 2, metrics: 4 });
@@ -383,7 +389,7 @@ test('running maintenance leaves the configurations uncovered and follows a swit
 test('the English page keeps the same header without overflow', async ({ page }) => {
   await page.setViewportSize({ width: 720, height: 780 });
   await setup(page, { locale: 'en', ageMinutes: 600, draining: true });
-  await expect(page.getByText(/^Updated at .+ · out of date$/)).toHaveCount(2);
+  await expect(page.getByTitle(/^Updated at .+ · out of date$/)).toHaveCount(2);
   await expect(page.locator('[data-quota-depletion]').first()).toHaveText(/before the reset$/);
   expect((await page.locator('[data-workspace-chrome]').boundingBox())!.height).toBeLessThanOrEqual(110);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
@@ -455,14 +461,19 @@ test('the row for a typed value keeps its divider and shows the keyboard cursor 
   }
 });
 
-test('a wide page puts the other configurations in two columns', async ({ page }) => {
+test('a wide page keeps one configuration a line, with the quotas under each other', async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await setup(page, { used: 'none' });
-  const [first, second] = await Promise.all(['p1', 'p2'].map(id => page.locator(`[data-profile-id="${id}"]`).boundingBox()));
-  expect(second!.y).toBe(first!.y);
-  expect(second!.x).toBeGreaterThan(first!.x + first!.width);
-  await page.setViewportSize({ width: 1160, height: 780 });
-  await expect.poll(async () => (await page.locator('[data-profile-id="p2"]').boundingBox())!.x).toBe((await page.locator('[data-profile-id="p1"]').boundingBox())!.x);
+  for (const [width, height] of [[1920, 1080], [2560, 1440], [1160, 780]]) {
+    await resize(page, width, height);
+    const [first, second] = await Promise.all(['p1', 'p2'].map(id => page.locator(`[data-profile-id="${id}"]`).boundingBox()));
+    expect(second!.x, `${width}px`).toBe(first!.x);
+    expect(second!.y, `${width}px`).toBe(first!.y + first!.height);
+    expect(first!.width, `${width}px`).toBeLessThanOrEqual(1360);
+    const bars = await page.locator('[data-profile-id] [role="progressbar"]').evaluateAll(nodes => nodes.map((node) => { const box = node.getBoundingClientRect(); return [Math.round(box.left), Math.round(box.right)].join('-'); }));
+    expect(bars, `${width}px`).toHaveLength(4);
+    expect(new Set(bars).size, `${width}px`).toBe(1);
+  }
 });
 
 const ordinary = { ageMinutes: 600, names: ['日常开发', 'Backup plan', 'Review only'], models: ['claude-opus-5-5', 'claude-sonnet-4-5-20250929', 'claude-opus-5-5'], host: 'https://relay.example.test' };
@@ -585,23 +596,18 @@ for (const [locale, width, density, folded, fileState] of [
 test('an outdated reading stays on one line and keeps its time in the tooltip', async ({ page }) => {
   await page.setViewportSize({ width: 1260, height: 780 });
   await setup(page, { ...ordinary, locale: 'en', density: 'standard', fileState: 'unknown' });
-  const notes = page.locator('[data-quota-summary] small[title*="out of date"]');
+  const notes = page.locator('[data-quota-summary] [title*="out of date"]:not(summary)');
   await expect(notes).toHaveCount(2);
-  /** What can be read of it: the whole text, the short one, or nothing whole. */
-  const reads = () => notes.evaluateAll(nodes => nodes.map((node) => {
-    const box = node.getBoundingClientRect();
-    const [short, full] = node.querySelectorAll<HTMLElement>('span > span');
-    if (!full) return `${Math.round(box.height)}px high`;
-    const line = full.parentElement!.getBoundingClientRect();
-    const whole = full.getBoundingClientRect();
-    if (box.height > 20) return `${Math.round(box.height)}px high`;
-    if (whole.top < line.bottom - 1) return whole.right <= line.right + 1 ? 'full' : 'cut';
-    return short.scrollWidth <= short.clientWidth ? getComputedStyle(short, '::before').content.replaceAll('"', '') : 'cut';
-  }));
-  await expect.poll(reads).toEqual(['Out of date', 'Out of date']);
+  for (const width of [1260, 720, 1920]) {
+    await resize(page, width, 780);
+    // Short enough to be whole at any width: one line, and nothing of it cut by the column.
+    expect(await notes.evaluateAll(nodes => nodes.map((node) => {
+      const box = node.getBoundingClientRect();
+      const column = node.closest('[class*="note"]')!.getBoundingClientRect();
+      return [node.textContent, box.height <= 20, box.right <= column.right + 1];
+    })), `${width}px`).toEqual([['Out of date', true, true], ['Out of date', true, true]]);
+  }
   await expect(notes.first()).toHaveAttribute('title', /^Updated at \d+\/\d+\/\d{4}, \d+:\d+:\d+ [AP]M · out of date$/);
-  await page.setViewportSize({ width: 1920, height: 780 });
-  await expect.poll(reads).toEqual(['full', 'full']);
 });
 
 // The name had 124px and "Status unconfirmed" 52 of its 122px in the first of them.
@@ -687,23 +693,27 @@ test('used-up, nearly used-up and exceeded quotas each say so', async ({ page })
   expect(new Set([await color('p1', 'hour'), await color('p1', 'week'), await color('p2', 'week')]).size).toBe(3);
 });
 
-test('the number of an exceeded quota ends where the others end, also below a wrapped name', async ({ page }) => {
+test('the number of an exceeded quota ends where the others end, however long the name is', async ({ page }) => {
   await page.setViewportSize({ width: 1160, height: 900 });
   await page.addInitScript(() => { (window as any).usedOverride = { p1: [1003, 930], p2: [1000, 500] }; });
   await setup(page, { longQuotas: true });
   for (const width of [720, 1160, 1920]) {
     await resize(page, width, 900);
-    const gaps = await page.locator('[data-quota-metric]').evaluateAll(nodes => nodes.map((node) => {
-      const bar = node.querySelector('[role="progressbar"]')!;
-      const value = bar.previousElementSibling!.lastElementChild!;
-      return { level: (node as HTMLElement).dataset.level, profile: node.closest<HTMLElement>('[data-profile-id]')!.dataset.profileId, top: node.getBoundingClientRect().top, bar: bar.getBoundingClientRect().top, wrapped: value.getBoundingClientRect().top >= node.querySelector('[title]')!.getBoundingClientRect().bottom - 1, gap: Math.round(bar.getBoundingClientRect().right - value.getBoundingClientRect().right) };
+    const lines = await page.locator('[data-quota-metric]').evaluateAll(nodes => nodes.map((node) => {
+      const bar = node.querySelector('[role="progressbar"]')!.getBoundingClientRect();
+      const value = node.querySelector('strong')!.getBoundingClientRect();
+      const line = node.getBoundingClientRect();
+      return { level: (node as HTMLElement).dataset.level, profile: node.closest<HTMLElement>('[data-profile-id]')!.dataset.profileId!, bar: [bar.left, bar.right].map(Math.round).join('-'), end: Math.round(value.right), height: Math.round(line.height) };
     }));
-    expect(new Set(gaps.map(item => item.level)), `${width}px`).toEqual(new Set(['over', 'near', 'spent', 'normal']));
-    expect(gaps.filter(item => item.gap !== 0), `${width}px`).toEqual([]);
-    // Side by side, and broken into lines alike, their numbers and bars are also level.
-    const uneven = gaps.flatMap(a => gaps.filter(b => a.profile === b.profile && a.top === b.top && a.wrapped === b.wrapped && Math.abs(a.bar - b.bar) >= 1).map(b => `${a.level} ${a.bar}, ${b.level} ${b.bar}`));
-    expect(uneven, `${width}px`).toEqual([]);
-    if (width === 1160) expect(gaps.some(item => item.wrapped && item.level === 'over')).toBe(true);
+    expect(new Set(lines.map(item => item.level)), `${width}px`).toEqual(new Set(['over', 'near', 'spent', 'normal']));
+    // One line each; the bars and numbers of one plan stand under each other.
+    expect(lines.filter(item => item.height > 22), `${width}px`).toEqual([]);
+    for (const profile of ['p1', 'p2']) {
+      const own = lines.filter(item => item.profile === profile);
+      expect(own, `${width}px`).toHaveLength(3);
+      expect(new Set(own.map(item => item.bar)).size, `${width}px ${profile}`).toBe(1);
+      expect(new Set(own.map(item => item.end)).size, `${width}px ${profile}`).toBe(1);
+    }
   }
 });
 
@@ -896,7 +906,8 @@ for (const [locale, bridge] of [['zh', false], ['en', false], ['en', true]] as c
     await resize(page, width, 780);
     const where = `${width}px ${density}`;
     await expectReadable(page.locator('[data-workspace-chrome]'), where);
-    await expect(status.getByText('2.1.300', { exact: true }), where).toBeInViewport({ ratio: 1 });
+    // The open card has the version; the line above it has the update.
+    await expect(page.locator('[data-tool-id="claude_code"]').getByText('2.1.300', { exact: true }), where).toBeInViewport({ ratio: 1 });
     expect(await status.evaluate(node => node.scrollWidth - node.clientWidth), where).toBeLessThanOrEqual(0);
     // The update and the arrow that opens the rows are one entry, and there is no other.
     await expect(entry.getByRole('button'), where).toHaveCount(2);
@@ -998,7 +1009,8 @@ test('the narrow page keeps a long CLI name, its versions and the scope readable
   await setup(page, { toolName: longNames.en, bridge: true });
   for (const width of [720, 780, 800]) {
     await page.setViewportSize({ width, height: 780 });
-    await expect(cliSwitcher(page)).toBeVisible();
+    await expect(page.locator('[data-tool-id="claude_code"]')).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('[data-tool-id="claude_code"]')).toHaveAttribute('title', new RegExp(`^${longNames.en}`));
     await expectReadable(page.locator('[data-workspace-chrome]'), `${width}px`);
   }
 });
@@ -1563,4 +1575,74 @@ test('a page that is scrolled and rendered again at once stays where it was scro
     return seen;
   });
   expect(places.filter(([to, at]) => to !== at)).toEqual([]);
+});
+
+// ---------- The page as a whole: cards, one line of tabs, rows, and what stands below them ----------
+
+test('the page has no second sidebar, and a short list leaves no empty panel', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setup(page);
+  const places = await page.evaluate(() => {
+    const box = (selector: string) => { const { left, right, top, bottom } = document.querySelector(selector)!.getBoundingClientRect(); return { left: Math.round(left), right: Math.round(right), top, bottom }; };
+    return { cards: box('[data-tool-list]'), bar: box('[data-tools-taskbar]'), tools: box('[data-tools-toolbar]'), board: box('[data-tools-board]'), last: box('[data-profile-id="p2"]'), below: box('[data-tools-overview]') };
+  });
+  // Cards, tabs and rows share both edges and follow each other.
+  for (const part of [places.bar, places.board, places.below]) expect(part.left).toBe(places.cards.left);
+  for (const part of [places.tools, places.board, places.below]) expect(Math.abs(part.right - places.cards.right)).toBeLessThanOrEqual(1);
+  expect(places.bar.top).toBeGreaterThanOrEqual(places.cards.bottom);
+  expect(places.board.top).toBeGreaterThanOrEqual(places.bar.bottom);
+  // What follows the rows stands right below the last of them.
+  expect(places.below.top - places.last.bottom).toBeLessThanOrEqual(24);
+});
+
+test('the places below the configurations open their tabs and the file', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await setup(page, { editor: true });
+  const below = page.locator('[data-tools-overview]');
+  await below.getByRole('button', { name: 'MCP', exact: true }).click();
+  await expect(page.getByRole('tab', { name: 'MCP', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('tab', { name: '配置', exact: true }).click();
+  await below.getByRole('button', { name: '正在使用的文件', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+});
+
+test('what a row shows under the pointer is reached by keyboard, and one row changes nothing of another', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await setup(page, { names: threeNames });
+  const row = page.locator('[data-profile-id="p2"]');
+  const use = row.getByRole('button', { name: '使用', exact: true });
+  const shown = () => use.evaluate(node => Number(getComputedStyle(node).opacity));
+  await page.mouse.move(2, 2);
+  await expect.poll(shown).toBe(0);
+  const tops = await rowTops(page);
+  await use.focus();
+  await expect.poll(shown).toBe(1);
+  expect(await rowTops(page)).toEqual(tops);
+  await page.keyboard.press('Enter');
+  await expect.poll(() => appliedIds(page)).toEqual(['p2']);
+  // The menu of the row has the same action.
+  await page.locator('[data-profile-id="p3"]').getByRole('button', { name: /更多操作$/ }).click();
+  await page.getByRole('menuitem', { name: '使用', exact: true }).click();
+  await expect.poll(() => appliedIds(page)).toEqual(['p2', 'p3']);
+});
+
+test('the parts of the tools page never overlap at any width', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 780 });
+  for (const locale of ['zh', 'en']) {
+    await setup(page, { locale, names: threeNames, ageMinutes: 600 });
+    for (const width of [720, 800, 960, 1080, 1160, 1440, 2560]) {
+      await resize(page, width, 780);
+      const problems = await page.evaluate(() => {
+        const wrong: string[] = [];
+        const hit = (a: DOMRect, b: DOMRect) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+        const apart = (name: string, nodes: Element[]) => { const boxes = nodes.map(node => node.getBoundingClientRect()).filter(box => box.width > 1 && box.height > 1); boxes.forEach((a, index) => boxes.slice(index + 1).forEach((b) => { if (hit(a, b)) wrong.push(`${name}: ${Math.round(a.left)},${Math.round(a.top)} and ${Math.round(b.left)},${Math.round(b.top)}`); })); };
+        apart('page', ['[data-tools-chrome-head]', '[data-tool-list]', '[data-tools-taskbar]', '[data-tools-toolbar]', '[data-tools-board]'].map(selector => document.querySelector(selector)!));
+        apart('cards', [...document.querySelectorAll('[data-tool-id]')]);
+        for (const row of document.querySelectorAll('[data-profile-id]')) apart(`row ${(row as HTMLElement).dataset.profileId}`, [row.querySelector('[class*="profileTitle"]')!, row.querySelector('[data-quota-summary]')!, ...row.querySelectorAll('[data-tools-row-actions]')].filter(Boolean));
+        if (document.documentElement.scrollWidth > innerWidth) wrong.push('scrolls sideways');
+        return wrong;
+      });
+      expect(problems, `${locale} ${width}px`).toEqual([]);
+    }
+  }
 });

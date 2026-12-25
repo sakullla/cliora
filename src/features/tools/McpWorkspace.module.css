@@ -19,8 +19,8 @@
 .linkedNote svg { flex: none; margin-top: var(--space-1); color: var(--text-3); }
 
 /* Where the save goes and how, beside the form; it stays in view while the form scrolls. */
-.side { display: grid; flex: 0 1 280px; gap: var(--space-2_5); min-width: 0; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); }
-.target { display: grid; gap: var(--space-2); padding-bottom: var(--space-3); border-bottom: 1px solid var(--line); }
+.side { display: grid; flex: 0 1 280px; gap: var(--space-2_5); min-width: 0; padding: var(--space-3) var(--space-4); border-radius: var(--radius-lg); background: var(--surface-2); }
+.target { display: grid; gap: var(--space-2); }
 .sideLabel { color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); letter-spacing: .02em; }
 .targetPlace { display: flex; align-items: center; gap: var(--space-2_5); min-width: 0; }
 .targetPlace > span { display: grid; min-width: 0; }
@@ -37,8 +37,8 @@
 /* ---------- Confirming the write ---------- */
 
 .review { display: grid; gap: var(--space-3); min-width: 0; }
-.preview { display: grid; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); }
-.preview[data-conflict] { border-color: var(--warning-line); background: var(--warning-soft); }
+.preview { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-radius: var(--radius-lg); background: var(--surface-2); }
+.preview[data-conflict] { background: var(--warning-soft); }
 .preview > strong { display: flex; align-items: center; gap: var(--space-2); color: var(--text); }
 .preview > strong svg { flex: none; color: var(--text-3); }
 .preview[data-conflict] > strong svg { color: var(--warning); }
@@ -47,8 +47,8 @@
 .diff { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--space-2); margin-top: var(--space-2_5); }
 /* Each side names itself ("on this device" / "to be written"); long values wrap inside the
    column, and a wrapped line hangs under its own indentation instead of the left edge. */
-.conflictColumn { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; margin: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
-.conflictColumn > figcaption { padding: var(--space-1_5) var(--space-3); border-bottom: 1px solid var(--line); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
+.conflictColumn { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; margin: 0; overflow: hidden; border-radius: var(--radius); background: var(--surface); }
+.conflictColumn > figcaption { padding: var(--space-2) var(--space-3) 0; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
 .conflictColumn > pre { max-height: 320px; min-width: 0; margin: 0; padding: var(--space-2_5) var(--space-3); overflow: auto; color: var(--text); font-family: var(--font-mono); font-size: var(--fs-caption); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .conflictColumn > pre:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .conflictColumn > pre > span { display: block; }

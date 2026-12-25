@@ -21,9 +21,8 @@
   min-width: 0;
   padding: var(--space-2) var(--space-3);
   overflow: hidden;
-  border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--surface-2) 58%, var(--surface));
+  background: var(--surface-2);
 }
 .commandPreview code { display: block; overflow: hidden; padding: 0; background: none; color: var(--text-2); font-family: var(--font-mono); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
 .section { display: grid; gap: var(--space-2_5); min-width: 0; }
@@ -32,16 +31,13 @@
   align-items: center;
   gap: var(--space-2);
   margin: 0;
-  color: var(--text-3);
+  color: var(--text-2);
   font-family: var(--font-sans);
-  font-size: var(--fs-micro);
+  font-size: var(--fs-control);
   font-weight: var(--fw-semibold);
-  letter-spacing: .1em;
-  text-transform: uppercase;
 }
-.section > h4::after { content: ''; flex: 1; height: 1px; background: var(--line); }
-.fields { display: grid; gap: 1px; margin: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--line); }
-.fields > div { display: grid; grid-template-columns: minmax(92px, .3fr) minmax(0, 1fr); gap: var(--space-4); padding: var(--space-3) var(--space-3); background: var(--surface); }
+.fields { display: grid; gap: var(--space-1_5); margin: 0; }
+.fields > div { display: grid; grid-template-columns: minmax(92px, .3fr) minmax(0, 1fr); gap: var(--space-4); }
 .fields dt, .value dt { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
 .fields dd, .value dd { min-width: 0; margin: 0; color: var(--text); overflow-wrap: anywhere; }
 .fields dd > code { padding: 1px var(--space-1_5); border-radius: var(--radius-xs); background: var(--surface-2); font-size: var(--fs-control); }
@@ -49,13 +45,12 @@ code { font-family: var(--font-mono); font-size: var(--fs-control); white-space:
 .args { display: grid; gap: var(--space-1_5); margin: 0; padding-left: var(--space-5); }
 .args li::marker { color: var(--text-3); font-variant-numeric: tabular-nums; }
 .args code { padding: 1px var(--space-1_5); border-radius: var(--radius-xs); background: var(--surface-2); font-size: var(--fs-caption); }
-.values { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-lg); }
-.value { display: grid; grid-template-columns: minmax(96px, .36fr) minmax(0, 1fr); gap: var(--space-4); padding: var(--space-2_5) var(--space-3); background: color-mix(in srgb, var(--surface-2) 46%, var(--surface)); }
-.value + .value { border-top: 1px solid var(--line); }
+.values { overflow: hidden; border-radius: var(--radius); background: var(--surface-2); }
+.value { display: grid; grid-template-columns: minmax(96px, .36fr) minmax(0, 1fr); gap: var(--space-4); padding: var(--space-1) var(--space-3); }
 .value dt { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; overflow-wrap: anywhere; }
 .value dd { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .value dd > code { padding: 0; background: none; }
 .reveal { flex: none; width: var(--control-h-sm); min-width: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--text-3); }
 .reveal:hover { background: var(--surface-3); color: var(--text); box-shadow: none; }
-.none { margin: 0; padding: var(--space-3); border: 1px dashed var(--line); border-radius: var(--radius); color: var(--text-3); font-size: var(--fs-caption); }
+.none { margin: 0; color: var(--text-3); font-size: var(--fs-caption); }
 @media (max-width: 520px) { .fields > div, .value { grid-template-columns: minmax(0, 1fr); gap: var(--space-1_5); } }

@@ -1,4 +1,4 @@
-import { Children, createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { Children, createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type MouseEvent as ReactMouseEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { writeClipboard } from '../../lib/clipboard';
@@ -15,15 +15,15 @@ export type DocumentWorkspaceProps = {
   label: string;
   /** Accessible name of the list header group (title, actions, search and filters). */
   toolbarLabel?: string;
-  /** Short list title shown at the top of the list column. Not a heading. */
+  /** Name of the list. The tab above says it already, so it is for assistive technology only. Not a heading. */
   heading?: ReactNode;
-  /** Quiet responsibility caption shown directly under the list title. */
+  /** What the list is responsible for; the tooltip of the count. */
   subtitle?: ReactNode;
-  /** Count or summary beside the list title. */
+  /** Count or summary at the end of the filters. */
   count?: ReactNode;
   /** Create, import and refresh actions; compact icon buttons fit best. */
   actions?: ReactNode;
-  /** Search field under the list title. */
+  /** Search field, first in the list header. */
   search?: ReactNode;
   /** Filter controls under the search field. */
   filters?: ReactNode;
@@ -35,11 +35,10 @@ export type DocumentWorkspaceProps = {
   notices?: ReactNode;
   /** List column. The direct child must scroll itself (`min-height: 0`, `overflow: auto`). */
   list?: ReactNode;
-  /** Document column. Null keeps the list, and on a wide page shows `placeholder`. */
+  /** Document column. Null gives the list the whole width; an empty half beside it would say nothing. */
   document?: ReactNode | null;
   /** Identity of the open document. A change starts the new one at the top instead of keeping the old scroll. */
   documentKey?: string | null;
-  placeholder?: ReactNode;
   /** Narrow pages show this above the document. Wide pages hide it. */
   backLabel?: string;
   onBack?: () => void;
@@ -69,11 +68,12 @@ function storedFocus() {
  * One framed surface: the list column carries its own title, actions, search
  * and filters; the document column reads and edits. The divider resizes the
  * list, and focus mode hides it so a long document gets the full width.
+ * Without an open document the list has the whole width and is as high as its rows.
  * At 760px and under only one column is visible.
  * Page height is the content area left after the chrome, so the outer page
  * never scrolls the reader away.
  */
-export function DocumentWorkspace({ label, toolbarLabel, heading, subtitle, count, actions, search, filters, listFooter, listFooterLabel, notices, list, document, documentKey, placeholder, backLabel, onBack, closeLabel, onKeyDown }: DocumentWorkspaceProps) {
+export function DocumentWorkspace({ label, toolbarLabel, heading, subtitle, count, actions, search, filters, listFooter, listFooterLabel, notices, list, document, documentKey, backLabel, onBack, closeLabel, onKeyDown }: DocumentWorkspaceProps) {
   const { t } = useTranslation();
   const root = useRef<HTMLElement>(null);
   const split = useRef<HTMLDivElement>(null);
@@ -137,6 +137,22 @@ export function DocumentWorkspace({ label, toolbarLabel, heading, subtitle, coun
     rows[next].click();
   };
 
+  // The first click of a double click opens the document, and the list makes room for it. The second one belongs
+  // to the same row: it must not press whatever came under the pointer.
+  const pressed = useRef<{ row: HTMLElement; x: number; y: number; at: number } | null>(null);
+  const onClickCapture = (event: ReactMouseEvent<HTMLElement>) => {
+    if (!event.detail) return; // From the keyboard.
+    const first = pressed.current;
+    const target = event.target as HTMLElement;
+    const row = target.closest<HTMLElement>(`.${styles.row}`);
+    pressed.current = row ? { row, x: event.clientX, y: event.clientY, at: event.timeStamp } : null;
+    if (!first || first.row === row || event.timeStamp - first.at > 500 || Math.abs(event.clientX - first.x) > 4 || Math.abs(event.clientY - first.y) > 4) return;
+    event.preventDefault();
+    event.stopPropagation();
+    pressed.current = null;
+    if (first.row.isConnected) first.row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+  };
+
   // Leaving a document puts focus back on its row, so the keyboard user keeps
   // their place instead of landing on <body> when the document unmounts.
   const lastRow = useRef<HTMLButtonElement | null>(null);
@@ -166,24 +182,20 @@ export function DocumentWorkspace({ label, toolbarLabel, heading, subtitle, coun
 
   const close = document && onBack ? { label: closeLabel ?? t('common.dialog.close'), run: closeDocument } : null;
   const view = document ? 'document' : 'list';
-  const single = !document && !placeholder;
+  const single = !document;
   const hasHead = heading || subtitle || count || actions || search || filters;
   return <ShellContext value={{ focused: focused && !!document, toggleFocus, close }}>
-    <section ref={root} className={styles.page} aria-label={label} data-view={view} data-focus={(focused && !!document) || undefined} data-document-shell="" onKeyDown={onKeyDown}>
+    <section ref={root} className={styles.page} aria-label={label} data-view={view} data-focus={(focused && !!document) || undefined} data-document-shell="" onKeyDown={onKeyDown} onClickCapture={onClickCapture}>
       {Children.count(notices) > 0 && <div className={styles.notices}>{notices}</div>}
       <div ref={split} className={styles.split} data-single={single || undefined} style={{ '--list-width': `${width}px` } as CSSProperties}>
         <div className={styles.listPane}>
           {hasHead && <div className={styles.listHead} role="group" aria-label={toolbarLabel}>
-            {(heading || count || actions) && <div className={styles.listTitle}>
-              {(heading || count) && <span className={styles.listName}>
-                {heading && <strong>{heading}</strong>}
-                {count && <span className={styles.count}>{count}</span>}
-              </span>}
-              {actions && <span className={styles.listActions}>{actions}</span>}
-            </div>}
-            {subtitle && <p className={styles.listSubtitle}>{subtitle}</p>}
+            {heading && <strong className="sr-only">{heading}</strong>}
+            {subtitle && <span className="sr-only">{subtitle}</span>}
             {search && <div className={styles.listSearch}>{search}</div>}
             {filters && <div className={styles.listFilters}>{filters}</div>}
+            {count && <span className={styles.count} title={typeof subtitle === 'string' ? subtitle : undefined}>{count}</span>}
+            {actions && <span className={styles.listActions}>{actions}</span>}
           </div>}
           <div className={styles.listBody} onKeyDown={onListKey} onFocus={onListFocus}>{list}</div>
           {listFooter && <div className={styles.listFoot} role="group" aria-label={listFooterLabel}>{listFooter}</div>}
@@ -193,7 +205,7 @@ export function DocumentWorkspace({ label, toolbarLabel, heading, subtitle, coun
           {document ? <>
             {onBack && <Button variant="ghost" size="sm" className={styles.back} icon={<Icon name="arrowLeft" size={14} />} onClick={closeDocument}>{backLabel}</Button>}
             <div className={styles.documentBody}>{document}</div>
-          </> : placeholder}
+          </> : null}
         </div>}
       </div>
     </section>

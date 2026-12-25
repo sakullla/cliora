@@ -427,14 +427,15 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
     const remote = isRemoteMcp(item.transport);
     return <li key={item.name}>
       <button type="button" className={doc.row} aria-current={!creating && selected?.name === item.name ? 'true' : undefined} data-disabled={!item.enabled || undefined} aria-label={t('tools.mcp.rowOpen', { name: item.name })} title={t('tools.mcp.doubleClickHint')} disabled={busy} onClick={() => void openEntry(item)} onDoubleClick={() => void openEntry(item, true)}>
-        <span className={doc.rowTitle}><Icon name={remote ? 'globe' : 'terminal'} size={14} /><strong title={item.name}>{item.name}</strong>{inLibrary && <Badge tone="info">{t('tools.mcp.inLibrary')}</Badge>}</span>
+        <span className={doc.rowTitle}><strong title={item.name}>{item.name}</strong></span>
         <span className={doc.rowSummary} title={summary || undefined}>{summary || t(remote ? 'library.resources.noUrl' : 'library.resources.noCommand')}</span>
         <span className={doc.rowMeta}>
-          <Badge>{mcpTransportBadge(item.transport)}</Badge>
+          {inLibrary && <Badge data-minor="">{t('tools.mcp.inLibrary')}</Badge>}
+          {item.protectedValues && <Badge data-minor=""><Icon name="lock" size={10} />{t('tools.mcp.detailProtected')}</Badge>}
+          <Badge data-minor="">{mcpTransportBadge(item.transport)}</Badge>
           {item.source && <Badge><Icon name="lock" size={10} />{item.source}</Badge>}
           {item.issue && <Badge tone="warning">{item.issue}</Badge>}
           <Badge tone={item.enabled ? 'success' : 'neutral'} dot>{item.enabled ? t('tools.plugins.enabled') : t('tools.quota.disabled')}</Badge>
-          {item.protectedValues && <Badge><Icon name="lock" size={10} />{t('tools.mcp.detailProtected')}</Badge>}
         </span>
       </button>
     </li>;
@@ -540,7 +541,7 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
       count={entries.length > 0 ? needle ? t('tools.mcp.countFiltered', { filtered: shown.length, total: entries.length }) : t('tools.mcp.activeCount', { count: entries.length }) : undefined}
       actions={<>
         <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.plugins.rescan')} title={t('tools.plugins.rescan')} disabled={listLoading || busy} data-spinning={listLoading || undefined} onClick={() => void refreshNative()} icon={<Icon name="refresh" size={15} />} />
-        <IconButton variant="primary" size="sm" aria-label={t('tools.mcp.add')} title={t('tools.mcp.add')} disabled={!canAdd} onClick={() => void startNew()} icon={<Icon name="plus" size={16} />} />
+        <IconButton variant={entries.length ? 'primary' : 'secondary'} size="sm" aria-label={t('tools.mcp.add')} title={t('tools.mcp.add')} disabled={!canAdd} onClick={() => void startNew()} icon={<Icon name="plus" size={16} />} />
       </>}
       search={<SearchField type="search" pageSearch title={searchShortcutHint()} label={t('tools.mcp.searchLabel')} placeholder={t('tools.mcp.searchPlaceholder')} value={search} onChange={setSearch} />}
       notices={<>
@@ -557,10 +558,6 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
         key={JSON.stringify([toolId, scope, project, contextId])} toolId={toolId} scope={scope} projectPath={project} contextId={contextId}
         onConfigurationChanged={() => { void refreshNative(); }}
       />}
-      placeholder={!opened && entries.length > 0 ? <div className={doc.placeholder}>
-        <strong>{t('tools.mcp.selectHint')}</strong>
-        <p>{t('tools.mcp.selectDetail')}</p>
-      </div> : null}
       document={document}
       backLabel={t('common.dialog.back')}
       onBack={() => { void closeDocument(); }}

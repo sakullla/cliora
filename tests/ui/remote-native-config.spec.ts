@@ -403,7 +403,7 @@ test('remote Claude plugins and native sign-in use the selected host', async ({ 
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
   await page.locator('#tools-tab-plugins').click();
   const plugins = page.locator('#tools-panel-plugins');
-  await expect(plugins.getByRole('button', { name: '安装插件' })).toBeEnabled();
+  await expect(plugins.getByRole('button', { name: '安装新插件' })).toBeEnabled();
   await plugins.getByRole('button', { name: /remote-kit/ }).click();
   const details = plugins.getByRole('article', { name: '插件详情' });
   await expect(details.getByText('远端插件说明')).toBeVisible();

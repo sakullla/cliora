@@ -1190,15 +1190,14 @@ test('Skill scan failure replaces an existing list instead of keeping it as comp
     const win = window as any;
     win.__resourceSkillPackages.push({ id: 'pkg-1', name: 'kept', description: 'Managed copy', fileCount: 1, digest: 'new', source: 'library', compatibility: null, inLibrary: true });
     win.__resourceNativeSkills.push({ name: 'kept', path: '/tmp/skills/kept', digest: 'old', state: 'managed', detail: '', packageId: 'pkg-1', source: 'writable', pluginName: null, pluginEnabled: null });
-    win.__skillScans = 0;
     const original = win.__TAURI_INTERNALS__.invoke;
     win.__TAURI_INTERNALS__.invoke = async (command: string, args: Record<string, any> = {}) => {
       if (command === 'scan_native_skills') {
-        win.__skillScans += 1;
-        if (win.__skillScans > 1) throw { message: '插件清单无法读取' };
+        // Reads fail from the moment the Skill was switched, however many there were before.
+        if (win.__skillSwitched) throw { message: '插件清单无法读取' };
         return win.__resourceNativeSkills;
       }
-      if (command === 'set_skill_enabled') return null;
+      if (command === 'set_skill_enabled') { win.__skillSwitched = true; return null; }
       if (command === 'get_skill_enabled') return true;
       if (command === 'list_skill_installations') return [{ packageId: 'pkg-1', toolId: 'codex', scope: 'global', projectPath: null, contextId: null, targetPath: '/tmp/skills/kept', state: 'current', digest: 'old' }];
       if (command === 'read_native_skill') return { name: 'kept', path: args.directory, content: '# kept' };

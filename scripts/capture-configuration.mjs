@@ -88,7 +88,8 @@ async function driveConfigurationScene(page, scene, t) {
     await page.getByRole('heading', { name: t('账号与登录') }).waitFor();
     await page.getByText(t('CLI 已登录'), { exact: true }).waitFor();
     if (action === 'impact') {
-      await page.getByText(t('管理与关联'), { exact: true }).first().click();
+      // A narrow row has its actions in the menu; the keyboard reaches the button at every width.
+      await page.getByRole('button', { name: t('管理与关联'), exact: true }).first().press('Enter');
       await page.getByText(t('官方额度查询'), { exact: true }).waitFor();
     }
     return;

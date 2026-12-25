@@ -129,7 +129,13 @@ test('managed row leads with identity and state, keeps its current action visibl
     expect(await work.evaluate((node) => node.scrollWidth - node.clientWidth), String(width)).toBeLessThanOrEqual(1);
   }
   // The opened management region keeps the same widths: links, scopes, quota and danger actions.
-  await work.getByRole('button', { name: '管理与关联', exact: true }).click();
+  // The keyboard still reaches the actions themselves, and never one that cannot be seen.
+  await work.getByRole('button', { name: '检查状态', exact: true }).focus();
+  await page.keyboard.press('Tab');
+  await expect.poll(async () => (await work.getByRole('button', { name: '重命名', exact: true }).boundingBox())!.width).toBeGreaterThan(30);
+  // Where the actions do not fit beside the name, the menu of the row has them.
+  await work.getByRole('button', { name: /更多操作$/ }).click();
+  await page.getByRole('menuitem', { name: '管理与关联', exact: true }).click();
   await expect(work.getByRole('region', { name: /的管理与关联$/ })).toBeVisible();
   await expect(work.getByRole('region', { name: '危险操作' })).toBeVisible();
   for (const width of [900, 640]) {

@@ -176,8 +176,8 @@ for (const count of [0, 1, 2, 30]) test(`${count} managed CLIs get a complete la
   await expect(cliHeading(page, 'Demo 01')).toBeVisible();
   for (const width of [720, 1024, 1160, 1920, 2560]) {
     await page.setViewportSize({ width, height: 780 });
-    await expect(cliList(page)).toHaveCount(count > 1 && width > 1000 ? 1 : 0);
-    await expect(cliSwitcher(page)).toHaveCount(count > 1 && width < 1000 ? 1 : 0);
+    await expect(cliList(page)).toHaveCount(count > 1 && (width > 1000 || count <= 4) ? 1 : 0);
+    await expect(cliSwitcher(page)).toHaveCount(count > 4 && width < 1000 ? 1 : 0);
     // The way to add or remove CLIs is there for every number of them.
     await expect(page.getByRole('main').getByRole('button', { name: '管理工具' })).toBeInViewport({ ratio: 1 });
     expect(await overflow(page), `${width}px`).toBeLessThanOrEqual(0);
@@ -186,9 +186,10 @@ for (const count of [0, 1, 2, 30]) test(`${count} managed CLIs get a complete la
   const list = cliList(page);
   await expect(list.getByRole('textbox', { name: '搜索 CLI' })).toHaveCount(count > 10 ? 1 : 0);
   await expect(list.getByRole('button', { name: /^需要处理/ })).toHaveCount(count > 10 ? 1 : 0);
-  // A long name is cut with its full text in the title, and nothing beside the list moves on a switch.
+  // A long name is cut with its full text in the title, and nothing around the cards moves on a switch. (The name of
+  // the open CLI ends at the update entry, so only its start follows its length.)
   await page.setViewportSize({ width: 1160, height: 780 });
-  const place = () => page.evaluate(() => ['[data-workspace-chrome]', '[data-workspace-chrome] h2', '[role="tablist"]', '[role="tab"]', '[data-tools-scope]'].map((selector) => { const box = document.querySelector(selector)!.getBoundingClientRect(); return [Math.round(box.x), Math.round(box.y)]; }));
+  const place = () => page.evaluate(() => ['[data-workspace-chrome]', '[data-update-entry]', '[role="tablist"]', '[role="tab"]', '[data-tools-scope]'].map((selector) => { const box = document.querySelector(selector)!.getBoundingClientRect(); return [Math.round(box.x), Math.round(box.y)]; }));
   const before = await place();
   const long = list.locator('[data-tool-id="demo_2"]');
   await expect(long).toHaveAttribute('title', /^Demo Tool With A Deliberately Very Long Product Name For Truncation · /);
@@ -198,7 +199,7 @@ for (const count of [0, 1, 2, 30]) test(`${count} managed CLIs get a complete la
   await expect(page.getByText('安装与更新', { exact: true })).toBeInViewport({ ratio: 1 });
   expect(await place()).toEqual(before);
   await page.setViewportSize({ width: 720, height: 780 });
-  await expect(cliSwitcher(page)).toBeInViewport({ ratio: 1 });
+  await expect(count > 4 ? cliSwitcher(page) : list.locator('[data-tool-id="demo_2"]')).toBeInViewport({ ratio: 1 });
   await expect(page.getByText('安装与更新', { exact: true })).toBeInViewport({ ratio: 1 });
   expect(await overflow(page)).toBeLessThanOrEqual(0);
 });

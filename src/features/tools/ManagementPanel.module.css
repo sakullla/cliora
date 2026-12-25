@@ -1,20 +1,20 @@
 /* Accounts board: the same framed surface as the other capability tabs. The header
    carries the title and the add action; sections inside are tinted, not bordered. */
-.panel { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-card); }
-.panel > .header { flex: none; align-items: center; padding: var(--space-1_5) var(--space-2) var(--space-1_5) var(--space-3_5); border-bottom: 1px solid var(--line); }
-.body { display: grid; flex: 1 1 auto; align-content: start; gap: var(--space-2_5); min-width: 0; padding: var(--space-3); }
+.panel { display: flex; flex-direction: column; min-width: 0; gap: var(--space-2_5); }
+.panel > .header { flex: none; align-items: center; min-height: var(--control-h-sm); }
+.body { display: grid; flex: 1 1 auto; align-content: start; gap: var(--space-2_5); min-width: 0; }
 .panel h2, .panel h3, .panel p { margin: 0; }
 .panel h2 { font-size: var(--fs-title); font-weight: var(--fw-semibold); letter-spacing: -.01em; }
 .panel h3 { font-size: var(--fs-body); }
 .sectionTitle { display: flex; align-items: center; gap: var(--space-2); }
 .sectionTitle > span { color: var(--text-2); font-size: var(--fs-caption); }
-.panel p { color: var(--text-2); font-size: var(--fs-body); line-height: 1.6; overflow-wrap: anywhere; }
+.panel p { color: var(--text-3); font-size: var(--fs-control); line-height: 1.6; overflow-wrap: anywhere; }
 .header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
 .header > div:first-child { display: grid; gap: var(--space-0_5); flex: 1 1 280px; }
 .header > .actions { display: flex; flex: 0 1 auto; }
 .context { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); color: var(--text-2); font-size: var(--fs-caption); }
 .context > span { max-width: 100%; }
-.create { display: flex; gap: var(--space-3); align-items: end; flex-wrap: wrap; padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); }
+.create { display: flex; gap: var(--space-3); align-items: end; flex-wrap: wrap; padding: var(--space-3) var(--space-4); border-radius: var(--radius-lg); background: var(--surface-2); }
 .create label { display: grid; gap: var(--space-2); color: var(--text); font-size: var(--fs-body); flex: 1 1 200px; min-width: 0; }
 .create input, .create select { width: 100%; box-sizing: border-box; }
 .create > button { min-height: var(--control-h); }
@@ -23,13 +23,14 @@
 .trust { display: flex; gap: var(--space-2_5); align-items: flex-start; color: var(--text-2); font-size: var(--fs-body); line-height: 1.6; }
 .trust input { flex: none; margin-top: var(--space-1); }
 .compatibility { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-3) var(--space-4); font-size: var(--fs-caption); color: var(--text-2); }
-.body > .compatibility { padding: var(--space-3) 0 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; }
+.body > .compatibility { padding: 0 var(--space-1); border: 0; }
 .compatibility summary { cursor: pointer; font-size: var(--fs-body); }
 .compatibility p { margin: var(--space-2) 0 0; line-height: 1.6; overflow-wrap: anywhere; }
-.list { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-1_5); }
-.list > li { display: grid; gap: var(--space-1); border: 0; border-radius: var(--radius-lg); padding: var(--space-2) var(--space-3); background: color-mix(in srgb, var(--surface-2) 55%, var(--surface)); min-width: 0; transition: background-color var(--fast) var(--ease); }
-.list > li:hover { background: color-mix(in srgb, var(--surface-2) 85%, var(--surface)); }
-.list > li > div:first-child { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+/* The one framed list of the tab, as high as its rows. */
+.list { display: grid; margin: 0; padding: var(--space-1); border-radius: var(--radius-lg); box-shadow: inset 0 0 0 1px var(--line); list-style: none; }
+.list:empty { display: none; }
+.list > li { display: grid; min-width: 0; padding: 0 var(--space-2) 0 var(--space-3); border-radius: var(--radius); }
+.list > li:hover { background: var(--row-hover); }
 .list > li > p { margin: 0; color: var(--text-2); font-size: var(--fs-control); overflow-wrap: anywhere; }
 .list > li > details:not([open]) { margin-top: var(--space-0_5); }
 .list details { font-size: var(--fs-body); color: var(--text-2); overflow-wrap: anywhere; }
@@ -38,7 +39,7 @@
 .panel [role="alert"] { padding: var(--space-3); border: 1px solid var(--danger-line); border-radius: var(--radius); background: var(--danger-soft); color: var(--danger); }
 .panel [role="status"]:not(:has(:global(.skeleton-page))) { padding: var(--space-3) var(--space-3); border-radius: var(--radius); background: var(--surface-2); }
 .panel :global(.status-banner) > [role] { padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font-size: inherit; }
-.empty { padding: var(--space-8) var(--space-5); text-align: center; border: 1px dashed var(--line); border-radius: var(--radius-lg); color: var(--text-2); }
+.empty { padding: var(--space-3) var(--space-4); border-radius: var(--radius-lg); box-shadow: inset 0 0 0 1px var(--line); }
 
 /* Plugin workspace: the shared shell owns list/detail layout; these are domain surfaces. */
 .fieldError { margin: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.6; }
@@ -50,16 +51,15 @@
 .progress { margin: 0; padding: var(--space-2_5) var(--space-3); border-radius: var(--radius); background: var(--surface-2); color: var(--text-2); }
 .staleNotice { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); padding: var(--space-3) var(--space-3); border: 1px solid var(--warning-line); border-radius: var(--radius); background: var(--warning-soft); color: var(--warning); font-size: var(--fs-caption); }
 .staleNotice span { flex: 1 1 240px; }
-.queue { display: grid; gap: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
-.queueTitle { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: var(--space-1_5); padding: var(--space-3) var(--space-3); background: var(--surface-2); }
+.queue { display: grid; gap: 0; overflow: hidden; padding: var(--space-1) 0; border-radius: var(--radius-lg); background: var(--surface-2); }
+.queueTitle { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: var(--space-1_5); padding: var(--space-1) var(--space-3); }
 .queueTitle span { color: var(--text-3); font-size: var(--fs-caption); }
-.queueRow { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); padding: var(--space-2_5) var(--space-3); border-top: 1px solid var(--line); font-size: var(--fs-caption); }
+.queueRow { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); min-height: var(--row-h); padding: var(--space-0_5) var(--space-3); font-size: var(--fs-caption); }
 .queueRow > span:first-child { display: grid; gap: var(--space-1); flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 .queueRow small { color: var(--text-2); overflow-wrap: anywhere; }
 .queueRow[data-state="failed"] .queueState { color: var(--danger); }
 .queueRow[data-state="succeeded"] .queueState { color: var(--text-2); }
 .queueRow[data-state="queued"] .queueState, .queueRow[data-state="running"] .queueState { color: var(--warning); }
-.noMatch { display: grid; justify-items: center; gap: var(--space-2); padding: var(--space-8) var(--space-5); border: 1px dashed var(--line); border-radius: var(--radius-lg); text-align: center; }
+.noMatch { display: grid; justify-items: center; gap: var(--space-2); padding: var(--space-8) var(--space-5); text-align: center; }
 .noMatch p { margin: 0; color: var(--text-2); }
-@media (max-width: 760px) { .body { padding: var(--space-3); } .create { align-items: stretch; } .create > button { flex: 1 1 auto; align-self: flex-end; } }
-@media (prefers-reduced-motion: reduce) { .list > li { transition: none; } }
+@media (max-width: 760px) { .create { align-items: stretch; } .create > button { flex: 1 1 auto; align-self: flex-end; } }

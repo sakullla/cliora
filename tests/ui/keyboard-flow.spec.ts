@@ -10,7 +10,8 @@ import { setupConfigurationWorkspace } from './configuration-workspace-fixture';
 
 async function install(page: Page) {
   await page.addInitScript(() => {
-    const names: Record<string, string> = { codex: 'Codex', grok: 'Grok' };
+    // More CLIs than a narrow page shows as cards, so its header has the switcher.
+    const names: Record<string, string> = { codex: 'Codex', grok: 'Grok', pi: 'Pi', kiro: 'Kiro', cline: 'Cline' };
     const ids = Object.keys(names);
     let preferred = 'codex';
     const project = () => ({ id: 'demo', name: 'Demo', path: 'C:/demo', available: true, preferredTool: preferred, lastOpened: 1, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {} });

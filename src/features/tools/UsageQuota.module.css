@@ -1,55 +1,50 @@
-.quota { width: 100%; min-width: 0; display: grid; gap: var(--space-2_5); font-size: var(--fs-caption); container-type: inline-size; }
+/* The quotas of one configuration: a line each, two lines as tall as its name and model. */
+.quota { --quota-line: calc(var(--fs-caption) * 1.5); --quota-label: max(100px, calc(var(--fs-caption) * 8.2)); --quota-note: calc(var(--fs-caption) * 9.8); width: 100%; min-width: 0; display: grid; gap: var(--space-1); font-size: var(--fs-caption); container-type: inline-size; }
+.quota:lang(en) { --quota-note: calc(var(--fs-caption) * 13); }
+@container tools-row (max-width: 480px) { .quota { --quota-note: 84px; } }
 .quota[data-empty="true"]:empty { display: none; }
-/* The room of one line of readings, kept while they are on their way when their height is not known yet. */
-.quota { --quota-title-h: var(--control-h-xs); --reading-h: calc(var(--fs-control) * 1.4 + var(--space-1) + 6px + var(--space-0_75) + var(--fs-caption) * 1.45); }
-.expected { height: calc(var(--quota-title-h) + var(--space-0_5) + var(--reading-h)); }
+/* The room of two lines, kept while the readings are on their way when their height is not known yet. */
+.expected { height: calc(var(--quota-line) * 2); }
 .linked { color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-regular); }
 .actions { display: flex; align-items: center; gap: var(--space-1_5); flex-wrap: wrap; }
-/* The readings are one press target; the refresh stands over the end of their first line. */
 .query { position: relative; min-width: 0; display: grid; gap: var(--space-1); }
-.query + .query { border-top: 1px solid var(--line); padding-top: var(--space-1_5); }
 .quotaDetails { min-width: 0; color: var(--text-2); font-size: var(--fs-caption); }
-.quotaDetails > summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-0_5) var(--space-1_5); min-width: 0; }
-.quotaDetails > summary > * { flex: 1 0 100%; min-width: 0; }
-.quotaDetails > summary::before { order: 1; margin: 0; opacity: .7; }
-.quotaDetails > summary > .queryTitle { flex: 0 1 auto; }
-.quotaDetails > summary > :not(.queryTitle) { order: 2; }
-.quotaDetails > summary:hover > .queryTitle > span:first-child { color: var(--text); }
-.quotaDetails > summary:focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
-.queryTitle { display: flex; align-items: center; gap: var(--space-2); max-width: calc(100% - var(--space-16) - var(--space-12) - var(--space-4)); min-height: var(--quota-title-h); }
-.query[data-refreshing="true"] .queryTitle { max-width: calc(100% - var(--space-16) - var(--space-16) - var(--space-16)); }
-.queryTitle > span:first-child { min-width: 0; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
-.queryTitle > small { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); color: var(--text-3); white-space: nowrap; }
-/* One line always. The time gives way before the name of the plan: where the whole text does not fit it wraps
-   out of sight, and the short one, which has no width of its own, grows into the line instead. */
-.quota .queryTitle > small { white-space: nowrap !important; }
-.queryTitle:has(> .updated) > span:first-child { flex: none; max-width: 60%; }
-.queryTitle > .updated { flex: 0 1 auto; min-width: 0; color: var(--warning); line-height: 1.4; }
-.updated > svg { flex: none; }
-/* The ellipsis draws nothing here: it tells the capture check that the hidden line is meant to be hidden. */
-.updatedFit { display: flex; flex-wrap: wrap; height: 1.4em; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.updatedShort { flex: 1 1 0; width: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.updatedShort::before { content: attr(data-label); }
-.updatedFull { flex: 99999 0 auto; }
-.noReading { color: var(--text-2); }
-.noReading[data-awaited] { min-height: var(--reading-h); }
-/* Quiet until it is wanted: the row under the pointer or the keyboard, an outdated or missing reading, a running refresh. */
-.refreshActions { position: absolute; top: 0; right: 0; display: flex; align-items: center; gap: var(--space-0_5); opacity: 0; transition: opacity var(--fast) var(--ease); }
-.query + .query > .refreshActions { top: var(--space-1_5); }
-.refreshActions > button[data-size] { min-height: var(--quota-title-h); padding: 0 var(--space-2); font-size: var(--fs-caption); }
+/* The lines are one press target; the refresh beside them is another. */
+.quotaDetails > summary { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; min-width: 0; min-height: calc(var(--quota-line) * 2); padding-right: calc(var(--control-h-xs) + var(--space-1)); border-radius: var(--radius-xs); }
+.quotaDetails > summary::before { display: none; }
+.quotaDetails > summary:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+.queryName { min-width: 0; overflow: hidden; color: var(--text-3); line-height: var(--quota-line); text-overflow: ellipsis; white-space: nowrap; }
+.quotaDetails:not([open]) .queryName[data-implied] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+/* Open, the details below have every reading; the line keeps the name to close them again. */
+.quotaDetails[open] > summary > .lines { display: none; }
+.lines { display: grid; grid-template-columns: minmax(min(100px, 24cqw), var(--quota-label)) minmax(48px, 1fr) minmax(80px, max-content) minmax(min(calc(var(--fs-caption) * 9), 28cqw), var(--quota-note)); align-items: center; gap: 0 var(--space-2); min-width: 0; }
+.metricLine { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; min-width: 0; }
+.more { grid-column: 1 / -1; color: var(--text-3); line-height: var(--quota-line); }
+.reset, .depletion > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.updated, .depletion { display: flex; flex: 0 1 auto; align-items: center; gap: var(--space-1); min-width: 0; color: var(--warning); }
+.updated, .outdated { flex: none; }
+.outdated { display: inline-flex; align-items: center; min-height: var(--quota-line); }
+/* Beside a warning the age is only its clock; the words are in the tooltip and for a screen reader. */
+.outdated[data-short] .updated > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+:is(.updated, .depletion) > svg { flex: none; }
+.noReading { min-width: 0; color: var(--text-3); }
+/* Its place at the end of the lines is always kept. */
+.refreshActions { position: absolute; top: 0; right: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-1); height: calc(var(--quota-line) * 2); opacity: 0; transition: opacity var(--fast) var(--ease); }
+.query[data-named] > .refreshActions { height: calc(var(--quota-line) * 3); }
+.quotaDetails[open] ~ .refreshActions, .query[data-named] > .quotaDetails[open] ~ .refreshActions { height: calc(var(--quota-line) * 2); }
+.refreshActions > .refresh { width: var(--control-h-xs); min-height: var(--control-h-xs); }
+.refreshActions > button:not(.refresh) { min-height: var(--control-h-xs); padding: 0 var(--space-1_5); background: var(--surface-raised); font-size: var(--fs-caption); }
+.refreshing { padding: 0 var(--space-1_5); background: var(--surface-raised); color: var(--text-2); line-height: var(--control-h-xs); }
 :is([data-profile-id]:hover, [data-profile-id]:focus-within) .refreshActions,
-.query:is([data-stale], [data-refreshing]) > .refreshActions { opacity: 1; }
+.query:is([data-refreshing], [data-unread]) > .refreshActions { opacity: 1; }
 @media (hover: none) { .refreshActions { opacity: 1; } }
-.query[data-refreshing="true"] .summaryMetrics { opacity: .72; transition: opacity var(--fast) var(--ease); }
+.query[data-refreshing="true"] .lines { opacity: .72; transition: opacity var(--fast) var(--ease); }
 .summaryMetrics { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); align-items: start; }
 @container (min-width: 432px) {
   .summaryMetrics { grid-template-columns: repeat(auto-fit, minmax(min(204px, 100%), 1fr)); gap: var(--space-2) var(--space-6); }
 }
 .summaryMetric { display: grid; gap: var(--space-0_75); align-content: start; min-width: 0; }
 .summaryMetric small { overflow-wrap: anywhere; line-height: 1.45; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
-.summaryMetric .reset { overflow: hidden; text-overflow: ellipsis; white-space: nowrap !important; }
-.summaryMetric .depletion { display: flex; align-items: center; gap: var(--space-1); color: var(--warning); }
-.depletion > svg { flex: none; }
 .burnDown { display: grid; gap: var(--space-1); margin: 0; }
 .burnDownPlot { position: relative; height: 36px; margin-top: var(--space-1); color: var(--accent); border-bottom: 1px solid var(--line); }
 .burnDownPlot svg { display: block; width: 100%; height: 100%; overflow: visible; }
@@ -59,12 +54,10 @@
 .burnDownPlot > div > span { position: absolute; width: 4px; height: 4px; border-radius: 50%; background: currentColor; transform: translate(-50%, -50%); }
 .burnDownPlot > div > span.burnDownLast { width: 7px; height: 7px; }
 .burnDown figcaption small { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
-/* The exact readings take the place of the rounded ones. */
-.quotaDetails[open] > summary > .summaryMetrics { display: none; }
 .metadata { display: flex; flex-wrap: wrap; gap: var(--space-0_5) var(--space-4); padding-top: var(--space-2_5); color: var(--text-3); overflow-wrap: anywhere; }
 .metadata small { font-size: var(--fs-caption); font-weight: var(--fw-regular); color: var(--text-3); }
 /* Expanded details reuse the summary layout; only the readings below the bar differ. */
-.quotaDetails > .summaryMetrics { padding-top: var(--space-1_5); color: var(--text); }
+.quotaDetails > .summaryMetrics { padding-top: var(--space-2); color: var(--text); }
 .values { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
 .error { color: var(--danger); font-size: var(--fs-body); font-weight: var(--fw-regular); white-space: pre-wrap; margin: var(--space-1) 0; }
 .query > .error { margin: 0; font-size: var(--fs-caption); overflow-wrap: anywhere; }
@@ -76,10 +69,14 @@
 .editor small, .quota small { color: var(--text-2); white-space: normal !important; }
 .editor small { font-size: var(--fs-body); font-weight: var(--fw-regular); }
 .editor p { font-size: var(--fs-body); font-weight: var(--fw-regular); }
-section.quota > small,
-.quota .query > small { font-size: var(--fs-caption); font-weight: var(--fw-regular); }
+section.quota > small { font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .editor pre { overflow: auto; max-height: 260px; white-space: pre-wrap; }
 .editor > details { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-3) var(--space-4); }
 .editor > details > summary { cursor: pointer; color: var(--text-2); font-size: var(--fs-body); font-weight: var(--fw-regular); }
 .editorActions { position: sticky; bottom: -1px; padding: var(--space-3) 0; background: var(--surface); border-top: 1px solid var(--line); z-index: 2; }
 .credential, .target { display: grid; gap: var(--space-2); padding: var(--space-3); margin: var(--space-2) 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+
+/* Beside the name the label belongs to its bar, and the bars of all rows still start at one place. */
+@container tools-row (min-width: 820px) { .metricLine [class*="label"] { text-align: right; } }
+/* Under the name, the lines stand directly below it; what is kept for a second quota separates the rows. */
+@container tools-row (max-width: 819.98px) { .quotaDetails > summary { align-content: start; } }

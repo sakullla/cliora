@@ -929,11 +929,6 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
         : aggregate && filtering && visible.length === 0
           ? <div className={doc.noMatch}><Icon name="search" size={18} /><p>{needle ? t('common.memory.noMatch', { query: query.trim() }) : t('common.memory.noMatchFilter')}</p><Button onClick={clearFilters}>{t('common.memory.clearFilters')}</Button></div>
           : aggregate ? <nav ref={listRef} className={doc.rows} aria-label={t('common.memory.listLabel')} onKeyDown={onListKey}>{ordered.map(entryButton)}</nav> : null}
-    placeholder={aggregate && total > 0 && !current && !compose ? <div className={doc.placeholder}>
-      <strong>{t('common.memory.selectHint')}</strong>
-      <p>{t('common.memory.selectDetail')}</p>
-      <span className={doc.keys}><kbd>↑</kbd><kbd>↓</kbd>{t('common.memory.keysHint')}</span>
-    </div> : null}
     document={compose ? <form className={doc.doc} aria-label={t('common.memory.createTitle')} onSubmit={event => { event.preventDefault(); void createMemory(false); }}>
       <DocumentHeader title={compose.id.trim() ? parseMemory(compose.id.trim(), compose.text).title : t('common.memory.untitled')} meta={composeDestination ? t('common.memory.writeLocation', { target: composeDestination.detail ?? composeDestination.label }) : undefined} />
       <div className={doc.form}>

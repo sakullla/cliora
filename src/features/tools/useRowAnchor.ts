@@ -50,7 +50,8 @@ export function useRowAnchor(list: RefObject<HTMLElement | null>, row: string, v
     const measured = () => { scroll = main.scrollTop; if (anchor.current) anchor.current.top = top(anchor.current.row); };
     /** Gives back the room that is out of sight: nothing on screen moves. */
     const trim = () => {
-      if (room.below) setBelow(room.below - Math.max(0, Math.floor(end() - main.scrollTop)));
+      // At the top of the page the room after the list holds nothing.
+      if (room.below) setBelow(main.scrollTop < 1 ? 0 : room.below - Math.max(0, Math.floor(end() - main.scrollTop)));
       const over = Math.min(room.above, Math.floor(main.scrollTop));
       if (over > 0) { const at = main.scrollTop; setAbove(room.above - over); main.scrollTop = at - over; }
     };
@@ -70,7 +71,11 @@ export function useRowAnchor(list: RefObject<HTMLElement | null>, row: string, v
       if (Math.abs(moved) >= 1) {
         const target = main.scrollTop + moved;
         const missing = target - end();
-        if (missing > 0) setBelow(room.below + Math.ceil(missing));
+        if (missing > 0) {
+          setBelow(room.below + Math.ceil(missing));
+          // A page shorter than the window fills its blank end first and still cannot scroll: that takes more room.
+          if (end() < target) { setBelow(room.below + main.clientHeight); setBelow(room.below - Math.max(0, Math.floor(end() - target))); }
+        }
         if (missing > 0) wait();
         main.scrollTop = target;
         const left = held.top - top(held.row);
