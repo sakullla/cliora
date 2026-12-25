@@ -388,6 +388,12 @@ function worktreeChangesEqual(a: AcpWorktreeChanges | null, b: AcpWorktreeChange
   return true;
 }
 
+/** A quick return to a conversation finds it as it was; a longer absence gives its rows back. */
+const HIDDEN_TIMELINE_RELEASE_MS = 10_000;
+/** Only the conversation left last stays that long. The one before it goes once the switch is painted. */
+const PREVIOUS_TIMELINE_RELEASE_MS = 400;
+let yieldWarmTimeline: (() => void) | null = null;
+
 /**
  * The mounted conversation of one session. It subscribes to that session alone in the
  * workbench's store, so a chunk streaming into another conversation never renders it,
@@ -695,6 +701,32 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   // Build each virtual timeline and attach its observers only when first shown.
   const [timelineVisited, setTimelineVisited] = useState(viewActive);
   if (viewActive && !timelineVisited) setTimelineVisited(true);
+  // A hidden timeline keeps thousands of nodes. Once it stayed hidden for a while its rows go; the
+  // snapshot, the open/fold choices and the reading place live outside it, so it mounts as it was.
+  // It stays while something only its components hold is in use: an answerable card, find (also while it waits for this pane) or a selection.
+  const timelineInUse = snapshot.pending.length > 0 || !!searchState.query || searchState.suspended !== null;
+  useEffect(() => {
+    if (viewActive || !timelineVisited || timelineInUse) return undefined;
+    let timer = 0;
+    const releaseAfter = (delay: number) => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const selection = document.getSelection();
+        const selected = !!selection && !selection.isCollapsed && !!selection.anchorNode && !!bodyRef.current?.contains(selection.anchorNode);
+        if (selected) releaseAfter(HIDDEN_TIMELINE_RELEASE_MS);
+        else setTimelineVisited(false);
+      }, delay);
+    };
+    // Going through many conversations must not keep them all: the one left before this one goes first.
+    const yieldRows = () => releaseAfter(PREVIOUS_TIMELINE_RELEASE_MS);
+    yieldWarmTimeline?.();
+    yieldWarmTimeline = yieldRows;
+    releaseAfter(HIDDEN_TIMELINE_RELEASE_MS);
+    return () => {
+      window.clearTimeout(timer);
+      if (yieldWarmTimeline === yieldRows) yieldWarmTimeline = null;
+    };
+  }, [viewActive, timelineVisited, timelineInUse]);
   const composerRef = useRef<AcpComposerHandle | null>(null);
   const lastLocated = useRef('');
   const [activity, setActivity] = useState<ProcessActivity | null>(null);

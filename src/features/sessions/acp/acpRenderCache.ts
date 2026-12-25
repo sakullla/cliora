@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react';
+import { createContext, useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { AcpSessionSnapshot, AcpTerminal, AcpToolCall } from '../../../types/acp';
 import { acpIsLive, acpTerminal } from '../acpSession.ts';
 import type { HighlightRun } from './acpHighlight';
@@ -363,6 +363,7 @@ export function toolBodyPropsEqual<P extends { call: AcpToolCall; snapshot: AcpT
 /**
  * A piece of view state that outlives the component showing it: the value starts from
  * what this session's view remembered under `key` and every change is remembered.
+ * An empty `key` keeps the value in the component alone.
  */
 /**
  * Whether a find or locate reveal opens a folded view on this render; call it during
@@ -387,11 +388,11 @@ export function useRevealOnce(key: string, forceKey: string, revisioned: boolean
   return !!forceKey;
 }
 
-export function useViewMemory<T>(key: string, fallback: T): [T, (value: T) => void] {
+export function useViewMemory<T>(key: string, fallback: T): [T, (value: T | ((current: T) => T)) => void] {
   const sessionId = useContext(AcpSessionContext);
   const epoch = useContext(ViewMemoryEpochContext);
   const remembered = () => {
-    const value = readViewMemory<T>(sessionId, key);
+    const value = key ? readViewMemory<T>(sessionId, key) : undefined;
     return value === undefined ? fallback : value;
   };
   const [state, setState] = useState<{ epoch: number; value: T }>(() => ({ epoch, value: remembered() }));
@@ -401,9 +402,13 @@ export function useViewMemory<T>(key: string, fallback: T): [T, (value: T) => vo
     value = remembered();
     setState({ epoch, value });
   }
-  const set = useCallback((next: T) => {
-    writeViewMemory(sessionId, key, next);
-    setState((current) => ({ epoch: current.epoch, value: next }));
+  const latest = useRef(value);
+  latest.current = value;
+  const set = useCallback((next: T | ((current: T) => T)) => {
+    const resolved = typeof next === 'function' ? (next as (current: T) => T)(latest.current) : next;
+    latest.current = resolved;
+    if (key) writeViewMemory(sessionId, key, resolved);
+    setState((current) => ({ epoch: current.epoch, value: resolved }));
   }, [sessionId, key]);
   return [value, set];
 }

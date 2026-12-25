@@ -203,24 +203,30 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   const [choice, setChoice] = useViewMemory<boolean | null>(`subagent:${item.id}`, null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
-  const [loadedItems, setLoadedItems] = useState<AcpTimelineItem[]>([]);
-  const [loadedTotal, setLoadedTotal] = useState(0);
-  const [nextOffset, setNextOffset] = useState<number | null>(null);
-  const [historyTruncated, setHistoryTruncated] = useState(false);
-  const [historyState, setHistoryState] = useState<'idle' | 'loading' | 'loading_more' | 'loaded' | 'error'>('idle');
+  // Pages already read come back with the row when a hidden conversation mounts again.
+  const historyKey = `subagent-history:${item.id}`;
+  const [loadedItems, setLoadedItems] = useViewMemory<AcpTimelineItem[]>(`${historyKey}:items`, []);
+  const [loadedTotal, setLoadedTotal] = useViewMemory(`${historyKey}:total`, 0);
+  const [nextOffset, setNextOffset] = useViewMemory<number | null>(`${historyKey}:next`, null);
+  const [historyTruncated, setHistoryTruncated] = useViewMemory(`${historyKey}:truncated`, false);
+  const [historyState, setHistoryState] = useState<'idle' | 'loading' | 'loading_more' | 'loaded' | 'error'>(() => (loadedItems.length ? 'loaded' : 'idle'));
   const [historyError, setHistoryError] = useState('');
   const historySeqRef = useRef(0);
   const referenceSessionId = (item.referenceSessionId ?? '').trim() || null;
 
+  const historyOwner = useRef(`${snapshot.id}:${referenceSessionId}`);
   useEffect(() => {
     historySeqRef.current += 1;
+    const owner = `${snapshot.id}:${referenceSessionId}`;
+    if (historyOwner.current === owner) return;
+    historyOwner.current = owner;
     setLoadedItems([]);
     setLoadedTotal(0);
     setNextOffset(null);
     setHistoryTruncated(false);
     setHistoryState('idle');
     setHistoryError('');
-  }, [referenceSessionId, snapshot.id]);
+  }, [referenceSessionId, snapshot.id, setLoadedItems, setLoadedTotal, setNextOffset, setHistoryTruncated]);
 
   const revisioned = revealRevision !== undefined;
   const forceKey = forceOpen ? (revisioned ? `${revealRevision}:locate:${locateNonce}` : `open:${locateNonce}`) : '';

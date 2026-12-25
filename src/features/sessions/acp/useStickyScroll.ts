@@ -16,9 +16,14 @@ const DOWN_INTENT_WINDOW_MS = 350;
 /** Maximum number of session scroll states kept in memory across pane switches. */
 const SCROLL_MEMORY_LIMIT = 80;
 
+/** The row at the top edge and the distance scrolled into it. It names the reader's place even
+ *  when the timeline was unmounted meanwhile and the rows above it are not mounted yet. */
+export type StickyScrollPlace = { row: string; offset: number };
+
 export type StickyScrollSnapshot = {
   pinned: boolean;
   scrollTop: number;
+  place?: StickyScrollPlace | null;
 };
 
 const scrollMemory = new Map<string, StickyScrollSnapshot>();
@@ -34,6 +39,29 @@ export function writeStickyScrollMemory(sessionId: string, state: StickyScrollSn
     const oldest = scrollMemory.keys().next().value;
     if (oldest !== undefined) scrollMemory.delete(oldest);
   }
+}
+
+/** Rows are in document order, so the first one crossing the top edge is a binary search. */
+export function readScrollPlace(scroller: HTMLElement): StickyScrollPlace | null {
+  const rows = scroller.querySelectorAll<HTMLElement>('[data-acp-row]');
+  const top = scroller.getBoundingClientRect().top;
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (rows[middle].getBoundingClientRect().bottom <= top + 1) low = middle + 1;
+    else high = middle;
+  }
+  const row = rows[low];
+  return row?.dataset.acpRow ? { row: row.dataset.acpRow, offset: top - row.getBoundingClientRect().top } : null;
+}
+
+/** The scroll position that shows `place` again, or null when its row is gone. */
+function placeTop(scroller: HTMLElement, place: StickyScrollPlace | null | undefined): number | null {
+  if (!place) return null;
+  const row = scroller.querySelector(`[data-acp-row="${CSS.escape(place.row)}"]`);
+  if (!row) return null;
+  return scroller.scrollTop + row.getBoundingClientRect().top - scroller.getBoundingClientRect().top + place.offset;
 }
 
 export function clearStickyScrollMemory(sessionId?: string): void {
@@ -271,7 +299,7 @@ export function useStickyScroll({
         scrollTop: scroller.scrollTop,
         scrollHeight: scroller.scrollHeight,
       };
-      writeStickyScrollMemory(sessionId, { pinned: false, scrollTop: scroller.scrollTop });
+      writeStickyScrollMemory(sessionId, { pinned: false, scrollTop: scroller.scrollTop, place: readScrollPlace(scroller) });
       return true;
     }
     readingAnchorRef.current = {
@@ -305,7 +333,7 @@ export function useStickyScroll({
       prevTopRef.current = node.scrollTop;
       prevHeightRef.current = node.scrollHeight;
       readingAnchorRef.current = captureReadingAnchor(node, contentRef.current);
-      writeStickyScrollMemory(sessionId, { pinned: false, scrollTop: node.scrollTop });
+      writeStickyScrollMemory(sessionId, { pinned: false, scrollTop: node.scrollTop, place: readScrollPlace(node) });
     }
   }, [commitPinned, contentRef, scrollRef, sessionId]);
 
@@ -384,7 +412,7 @@ export function useStickyScroll({
       } else {
         commitPinned(false);
         const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
-        const restoredTop = Math.max(0, Math.min(memory.scrollTop, maxTop));
+        const restoredTop = Math.max(0, Math.min(placeTop(node, memory.place) ?? memory.scrollTop, maxTop));
         programmaticTargetRef.current = null;
         node.scrollTop = restoredTop;
         prevTopRef.current = node.scrollTop;
@@ -452,7 +480,7 @@ export function useStickyScroll({
       programmaticTargetRef.current = null;
       if (pinnedRef.current) {
         commitPinned(false);
-        writeStickyScrollMemory(sessionId, { pinned: false, scrollTop: event.currentTarget.scrollTop });
+        writeStickyScrollMemory(sessionId, { pinned: false, scrollTop: event.currentTarget.scrollTop, place: readScrollPlace(event.currentTarget) });
       }
     } else {
       upIntentRef.current = false;
@@ -572,7 +600,7 @@ export function useStickyScroll({
 
     commitPinned(next.pinned);
     readingAnchorRef.current = next.pinned ? null : captureReadingAnchor(node, contentRef.current);
-    writeStickyScrollMemory(sessionId, { pinned: next.pinned, scrollTop: clampedTop });
+    writeStickyScrollMemory(sessionId, { pinned: next.pinned, scrollTop: clampedTop, place: next.pinned ? null : readScrollPlace(node) });
   }, [active, commitPinned, contentRef, sessionId]);
 
   return {

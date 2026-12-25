@@ -1,5 +1,5 @@
 import { forwardRef, memo, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ToolIcon } from '../../../components/ToolIcon';
@@ -23,7 +23,7 @@ import { AcpSubagentCard } from './AcpSubagentCard';
 import { AcpSubagentGroup } from './AcpSubagentGroup';
 import { AcpSessionContext, AcpToolContext } from './acpImageCache';
 import { carriesInboundImage } from './acpMediaModel';
-import { AcpTerminalLookupContext, createAcpTerminalRegistry, TimelineFollowContext, type AcpTerminalRegistry, type AcpTimelineRowState } from './acpRenderCache';
+import { AcpTerminalLookupContext, createAcpTerminalRegistry, readViewSetting, TimelineFollowContext, writeViewSetting, type AcpTerminalRegistry, type AcpTimelineRowState } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { acpRegenerateTarget, acpRetryTarget, type AcpRegenerateTarget, type AcpRetryTarget } from './acpSummary';
 import {
@@ -36,7 +36,7 @@ import {
 } from './acpView';
 import type { ChangedFileEntry } from './changedFilesModel';
 import { agentHeadIds, createSegmentBuilder, groupIdByItem, isAutoApprovalCode, segmentKey, segmentOptions, type ProcessActivity, type SubagentSegment, type TimelineSegment } from './timelineModel';
-import { useStickyScroll } from './useStickyScroll';
+import { readScrollPlace, readStickyScrollMemory, useStickyScroll } from './useStickyScroll';
 import styles from './acp.module.css';
 
 export { acpRetryTarget, type AcpRetryTarget };
@@ -46,6 +46,11 @@ const LOCATE_HIGHLIGHT_MS = 1400;
 /** Number of recent segments rendered initially for very long conversations; older turns expand on demand. */
 export const FULL_RENDER_MAX_SEGMENTS = 140;
 const EARLIER_BATCH_SIZE = 60;
+/** A timeline that mounts shows these rows around the reader at once and the rest over the next frames. */
+const FIRST_ROWS = 12;
+const FILL_ROWS = 12;
+const LIMIT_SETTING = 'timeline:limit';
+const UNREAD_SETTING = 'timeline:unread';
 
 let revealScopes = 0;
 
@@ -889,8 +894,15 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
   const locateTimerRef = useRef<number | undefined>(undefined);
   const [revealScope] = useState(() => ++revealScopes);
   const [fallbackDiff, setFallbackDiff] = useState<{ files: readonly ChangedFileEntry[]; activePath: string } | null>(null);
-  const [visibleLimit, setVisibleLimit] = useState<number>(FULL_RENDER_MAX_SEGMENTS);
-  const [unreadAnchor, setUnreadAnchor] = useState<{ id: string; textLength: number } | null>(null);
+  // A hidden conversation gives up its rows (AcpConversation); these two come back with them.
+  const [visibleLimit, setVisibleLimit] = useState<number>(() => readViewSetting<number>(sessionId, LIMIT_SETTING) ?? FULL_RENDER_MAX_SEGMENTS);
+  const [unreadAnchor, setUnreadAnchor] = useState<{ id: string; textLength: number } | null>(() => readViewSetting<{ id: string; textLength: number }>(sessionId, UNREAD_SETTING) ?? null);
+  useEffect(() => {
+    if (readViewSetting(sessionId, LIMIT_SETTING) !== visibleLimit) writeViewSetting(sessionId, LIMIT_SETTING, visibleLimit);
+  }, [sessionId, visibleLimit]);
+  useEffect(() => {
+    if ((readViewSetting(sessionId, UNREAD_SETTING) ?? null) !== unreadAnchor) writeViewSetting(sessionId, UNREAD_SETTING, unreadAnchor);
+  }, [sessionId, unreadAnchor]);
 
   const timeline = snapshot.timeline;
   const last = timeline[timeline.length - 1];
@@ -1029,7 +1041,43 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
     ? segments.length - activeFindIndex + 10
     : visibleLimit;
   const hiddenSegmentCount = Math.max(0, segments.length - effectiveVisibleLimit);
-  const visibleSegments = hiddenSegmentCount > 0 ? segments.slice(hiddenSegmentCount) : segments;
+  // Rows of the window not mounted yet, above and below the ones that are. Null once all are.
+  const [unfilled, setUnfilled] = useState<{ above: number; below: number } | null>(() => {
+    const total = segments.length - hiddenSegmentCount;
+    if (total <= FIRST_ROWS * 2) return null;
+    const memory = readStickyScrollMemory(sessionId);
+    if (!memory || memory.pinned) return { above: total - FIRST_ROWS, below: 0 };
+    const row = memory.place ? segments.findIndex((segment) => segmentKey(segment) === memory.place!.row) - hiddenSegmentCount : -1;
+    return row < 0 ? null : { above: Math.max(0, row - 2), below: Math.max(0, total - row - FIRST_ROWS) };
+  });
+  const filling = lookingUp ? null : unfilled;
+  const firstRow = Math.min(segments.length, hiddenSegmentCount + (filling?.above ?? 0));
+  const visibleSegments = firstRow > 0 || filling?.below ? segments.slice(firstRow, Math.max(firstRow, segments.length - (filling?.below ?? 0))) : segments;
+  /** Mounts more rows without moving what the reader sees: rows above it are measured and
+   *  scrolled past in the same task, before anything is painted. */
+  const mountRows = useCallback((next: { above: number; below: number } | null) => {
+    const log = logRef.current;
+    const place = log && log.clientHeight > 0 ? readScrollPlace(log) : null;
+    flushSync(() => setUnfilled(next));
+    const row = place && log?.querySelector(`[data-acp-row="${CSS.escape(place.row)}"]`);
+    if (!log || !row) return;
+    const moved = row.getBoundingClientRect().top - log.getBoundingClientRect().top + place.offset;
+    if (Math.abs(moved) > 0.5) log.scrollTop += moved;
+  }, []);
+  useEffect(() => {
+    if (!active || !unfilled) return undefined;
+    let timer = 0;
+    // One batch per painted frame. Below comes first: its end must not look like the latest output.
+    const frame = window.requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        const next = unfilled.below > 0
+          ? { above: unfilled.above, below: Math.max(0, unfilled.below - FILL_ROWS) }
+          : { above: Math.max(0, unfilled.above - FILL_ROWS), below: 0 };
+        mountRows(next.above || next.below ? next : null);
+      }, 0);
+    });
+    return () => { window.cancelAnimationFrame(frame); window.clearTimeout(timer); };
+  }, [active, unfilled, mountRows]);
 
   // Apply `[data-find-current]` to the exact active `<mark>` occurrence inside the active match row.
   useLayoutEffect(() => {
@@ -1062,6 +1110,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
   }, [active, activeFindItemId, activeFindOccurrence, searchQuery, searchCase, findRevealRevision, visibleSegments.length, turnKeyByNoticeId]);
 
   const revealEarlierSegments = useCallback(() => {
+    setUnfilled(null);
     const log = logRef.current;
     const prevScrollHeight = log?.scrollHeight ?? 0;
     const prevScrollTop = log?.scrollTop ?? 0;
@@ -1078,6 +1127,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
   const scrollToItem = useCallback((targetId: string, options?: { focus?: boolean; groupId?: string; align?: 'center' | 'start' }) => {
     const mappedId = turnKeyByNoticeId.get(targetId) ?? targetId;
     const targetIndex = segments.findIndex((seg) => segmentContainsItem(seg, mappedId) || segmentKey(seg) === mappedId);
+    setUnfilled(null);
     if (targetIndex >= 0 && targetIndex < hiddenSegmentCount) {
       setVisibleLimit(segments.length - targetIndex + 10);
     }
@@ -1132,6 +1182,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
 
   const jumpTurn = useCallback((delta: -1 | 1): boolean => {
     if (userTurns.length < 2) return false;
+    if (unfilled) mountRows(null);
     const log = logRef.current;
     if (!log) return false;
     const logTop = log.getBoundingClientRect().top + 16;
@@ -1149,7 +1200,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
     if (nextIndex === currentIndex && delta < 0 && currentIndex === 0) return false;
     scrollToItem(userTurns[nextIndex].id, { align: 'start' });
     return true;
-  }, [userTurns, scrollToItem]);
+  }, [userTurns, scrollToItem, unfilled, mountRows]);
 
   useImperativeHandle(ref, () => ({
     scrollToItem,
@@ -1179,7 +1230,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
       onPendingVisibility(visible);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [onPendingVisibility, active, pendingWatch, sticky.pinned, segments.length]);
+  }, [onPendingVisibility, active, pendingWatch, sticky.pinned, visibleSegments.length]);
 
   // Selection quote/copy floating bar.
   useEffect(() => {
@@ -1363,7 +1414,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
       ref={logRef}
       className={styles.timeline}
       role="log"
-      aria-live={sticky.pinned ? 'polite' : 'off'}
+      aria-live={sticky.pinned && !filling ? 'polite' : 'off'}
+      aria-busy={!!filling || undefined}
       aria-label={t('sessions.acpLog', { tool: toolName })}
       tabIndex={0}
       onMouseUp={(event) => {
@@ -1408,7 +1460,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
         data-acp-rows={visibleSegments.length}
       >
         {!timeline.length && renderEmptyState()}
-        {hiddenSegmentCount > 0 && (
+        {hiddenSegmentCount > 0 && !filling?.above && (
           <div className={styles.earlierTurnsBar}>
             <button
               type="button"
@@ -1424,7 +1476,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
         <TimelineFollowContext.Provider value={sticky.unpin}>
           <AcpTerminalLookupContext.Provider value={terminalRegistryRef.current}>
             {visibleSegments.map((segment, localIndex) => {
-              const globalIndex = hiddenSegmentCount + localIndex;
+              const globalIndex = firstRow + localIndex;
               const key = segmentKey(segment);
               const forced = segment.kind !== 'item' && (resolvedFindGroupId === key || locatedGroupId === key);
               const rowStreamingId = streamingId && segmentContainsItem(segment, streamingId) ? streamingId : null;

@@ -4,7 +4,7 @@ import { Icon } from '../../../components/Icon';
 import { FoldButton } from '../../../components/ui';
 import { writeClipboard } from '../../../lib/clipboard';
 import type { AcpToolCall, AcpToolContent } from '../../../types/acp';
-import { useAcpCallSnapshot, type AcpTimelineRowState } from './acpRenderCache';
+import { useAcpCallSnapshot, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { acpIsLive, acpTerminal } from '../acpSession';
 import { AcpCopyButton } from './AcpCopyButton';
 import { useAcpContextTarget } from './acpContextTarget';
@@ -86,7 +86,8 @@ export function rawInputFields(text: string): Array<{ key: string; value: string
   return entries.map(([key, value]) => ({ key, value: typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? String(value) }));
 }
 
-function RawInput({ text, searchQuery = '', searchCase = false, forceExpand = false }: {
+function RawInput({ memoryKey, text, searchQuery = '', searchCase = false, forceExpand = false }: {
+  memoryKey: string;
   text: string;
   searchQuery?: string;
   searchCase?: boolean;
@@ -94,7 +95,7 @@ function RawInput({ text, searchQuery = '', searchCase = false, forceExpand = fa
 }) {
   const { t } = useTranslation();
   const bodyId = useId();
-  const [all, setAll] = useState(false);
+  const [all, setAll] = useViewMemory(`${memoryKey}:all`, false);
   useEffect(() => {
     const trimmed = searchQuery.trim();
     if (!forceExpand || !trimmed) return;
@@ -144,7 +145,8 @@ export function renderRuns(text: string, query: string, caseSensitive: boolean) 
 
 /** Structured mini-console card for shell execution text output: parses exit code /
  *  duration metadata, separates output surface, disables ligatures, and offers wrap + copy. */
-function CommandOutputCard({ text, command, truncated, status, searchQuery = '', searchCase = false, forceExpand = false }: {
+function CommandOutputCard({ memoryKey, text, command, truncated, status, searchQuery = '', searchCase = false, forceExpand = false }: {
+  memoryKey: string;
   text: string;
   /** The command the call ran, for the context menu's "copy command". */
   command?: string;
@@ -155,8 +157,8 @@ function CommandOutputCard({ text, command, truncated, status, searchQuery = '',
   forceExpand?: boolean;
 }) {
   const { t } = useTranslation();
-  const [all, setAll] = useState(false);
-  const [wrap, setWrap] = useState(true);
+  const [all, setAll] = useViewMemory(`${memoryKey}:all`, false);
+  const [wrap, setWrap] = useViewMemory(`${memoryKey}:wrap`, true);
   const parsed = parseCommandOutput(text);
   const displayBody = parsed.body;
   const copyText = parsed.body || parsed.raw;
@@ -229,7 +231,8 @@ function CommandOutputCard({ text, command, truncated, status, searchQuery = '',
 }
 
 /** Plain tool text: shown whole when short, folded with a toggle when long. */
-function FoldedText({ text, truncated, label, searchQuery = '', searchCase = false, forceExpand = false }: {
+function FoldedText({ memoryKey, text, truncated, label, searchQuery = '', searchCase = false, forceExpand = false }: {
+  memoryKey: string;
   text: string;
   truncated: boolean;
   label?: string;
@@ -238,7 +241,7 @@ function FoldedText({ text, truncated, label, searchQuery = '', searchCase = fal
   forceExpand?: boolean;
 }) {
   const { t } = useTranslation();
-  const [all, setAll] = useState(false);
+  const [all, setAll] = useViewMemory(`${memoryKey}:all`, false);
   const cleaned = stripOuterCodeFence(text);
   const long = isLong(cleaned);
 
@@ -335,7 +338,7 @@ export function AcpToolBody({
   const snapshot = useAcpCallSnapshot(call, rawSnapshot);
   const { t } = useTranslation();
   const [openError, setOpenError] = useState('');
-  const [allLocations, setAllLocations] = useState(false);
+  const [allLocations, setAllLocations] = useViewMemory(`tool:${call.id}:locations`, false);
   const live = acpIsLive(snapshot);
   const firstImage = call.content.findIndex((content) => content.type === 'image');
   let totalDiffs = 0;
@@ -368,8 +371,8 @@ export function AcpToolBody({
       case 'text': {
         const split = splitImageSources(content.text);
         const renderText = (body: string) => (call.toolKind === 'execute'
-          ? <CommandOutputCard text={body} command={detail.text || undefined} truncated={content.truncated} status={call.status} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />
-          : <FoldedText text={body} truncated={content.truncated} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />);
+          ? <CommandOutputCard memoryKey={`tool:${call.id}:${index}`} text={body} command={detail.text || undefined} truncated={content.truncated} status={call.status} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />
+          : <FoldedText memoryKey={`tool:${call.id}:${index}`} text={body} truncated={content.truncated} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />);
         if (!split.sources.length) return <div key={index} className={styles.toolTextGroup}>{renderText(content.text)}</div>;
         return <div key={index} className={styles.toolTextGroup}>
           {split.text && renderText(split.text)}
@@ -386,6 +389,7 @@ export function AcpToolBody({
         return <div key={index} className={styles.diffBlock} data-diff-change={content.change}>
           {label && <p className={styles.fieldLabel} data-diff-label="">{t(label, { path: content.path, old: content.oldPath ?? '' })}</p>}
           {!content.isBinary && <AcpDiff
+            memoryKey={`tool:${call.id}:${index}`}
             path={content.path}
             oldText={content.oldText}
             newText={content.newText}
@@ -493,10 +497,10 @@ export function AcpToolBody({
     {/* A result reported only in rawOutput (an MCP call's result) shows when the call has no
         text or terminal of its own: otherwise the content already says what it returned. */}
     {call.output && !call.content.some((content) => content.type === 'text' || content.type === 'terminal') && <div className={styles.toolOutput} data-acp-tool-output="" data-error={call.output.error || undefined}>
-      <FoldedText text={call.output.text} truncated={false} label={t(call.output.error ? 'sessions.acpToolOutputError' : 'sessions.acpToolOutput')} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />
+      <FoldedText memoryKey={`tool:${call.id}:output`} text={call.output.text} truncated={false} label={t(call.output.error ? 'sessions.acpToolOutputError' : 'sessions.acpToolOutput')} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />
       {call.output.truncated && <span className={styles.truncated}>{t('sessions.acpToolOutputTruncated')}</span>}
     </div>}
-    {call.rawInput && <RawInput text={call.rawInput} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />}
+    {call.rawInput && <RawInput memoryKey={`tool:${call.id}:input`} text={call.rawInput} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />}
     {openError && <p className={styles.error} role="alert">{openError}</p>}
   </div>;
 }

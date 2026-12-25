@@ -31,7 +31,7 @@ import { AcpCopyButton } from './AcpCopyButton';
 import { useImeGuard } from './useImeGuard';
 import type { HighlightRun } from './acpHighlight';
 import { AcpSessionContext } from './acpImageCache';
-import { readHighlight, writeHighlight } from './acpRenderCache';
+import { readHighlight, useViewMemory, writeHighlight } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { displayPath, insideDirectory, visibleControls } from './acpView';
 import {
@@ -386,6 +386,7 @@ export function AcpDiff({
   twiglaneBusy = false,
   searchQuery = '',
   searchCase = false,
+  memoryKey = '',
   defaultViewMode,
   hunkReview,
   commentsEnabled = false,
@@ -423,6 +424,8 @@ export function AcpDiff({
   twiglaneBusy?: boolean;
   searchQuery?: string;
   searchCase?: boolean;
+  /** Remembers what the reader opened under this key when the card can unmount with its timeline. */
+  memoryKey?: string;
   /** Optional initial view mode override when no persisted preference exists. */
   defaultViewMode?: AcpDiffViewMode;
   /** Hunk reject/keep actions for a checkpoint-net diff; absent everywhere else. */
@@ -441,19 +444,19 @@ export function AcpDiff({
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const bodyId = useId();
-  const [expanded, setExpanded] = useState(open || forceOpen);
-  const [prevForceOpen, setPrevForceOpen] = useState(forceOpen);
+  const [expanded, setExpanded] = useViewMemory(memoryKey && `${memoryKey}:open`, open || forceOpen);
+  const [prevForceOpen, setPrevForceOpen] = useState(false);
   if (forceOpen !== prevForceOpen) {
     setPrevForceOpen(forceOpen);
     if (forceOpen) setExpanded(true);
   }
-  const [rowLimit, setRowLimit] = useState(ROW_LIMIT);
-  const [expandedSkips, setExpandedSkips] = useState<Record<string, number>>({});
+  const [rowLimit, setRowLimit] = useViewMemory(memoryKey && `${memoryKey}:rows`, ROW_LIMIT);
+  const [expandedSkips, setExpandedSkips] = useViewMemory<Record<string, number>>(memoryKey && `${memoryKey}:skips`, {});
   const [activeHunkIndex, setActiveHunkIndex] = useState(0);
   const [highlightedHunkIndex, setHighlightedHunkIndex] = useState<number | null>(null);
   const [pendingScrollHunk, setPendingScrollHunk] = useState<{ index: number; nonce: number } | null>(null);
   const lastScrolledNonceRef = useRef(-1);
-  const [wrap, setWrap] = useState(true);
+  const [wrap, setWrap] = useViewMemory(memoryKey && `${memoryKey}:wrap`, true);
   const [revealedKept, setRevealedKept] = useState<ReadonlySet<string>>(() => new Set());
   const [draftTarget, setDraftTarget] = useState<CommentDraftTarget | null>(null);
   const [draftBody, setDraftBody] = useState('');
@@ -509,14 +512,19 @@ export function AcpDiff({
     [expanded, oldText, newText],
   );
 
+  const shownContent = useRef({ path, oldText, newText });
   useEffect(() => {
+    // Only other content starts over: a card mounted again keeps the rows its reader opened.
+    const shown = shownContent.current;
+    if (shown.path === path && shown.oldText === oldText && shown.newText === newText) return;
+    shownContent.current = { path, oldText, newText };
     setRowLimit(ROW_LIMIT);
     setExpandedSkips({});
     setActiveHunkIndex(0);
     setHighlightedHunkIndex(null);
     setPendingScrollHunk(null);
     lastScrolledNonceRef.current = -1;
-  }, [path, oldText, newText]);
+  }, [path, oldText, newText, setRowLimit, setExpandedSkips]);
 
   useLayoutEffect(() => {
     setRevealedKept(new Set());

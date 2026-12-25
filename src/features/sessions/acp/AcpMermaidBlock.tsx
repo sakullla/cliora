@@ -7,6 +7,7 @@ import { sanitizeMermaidSvg } from '../../../lib/mathGuard';
 import { AcpCopyButton } from './AcpCopyButton';
 import { splitMatchRuns } from './acpSearch';
 import { visibleControls } from './acpView';
+import { useViewMemory } from './acpRenderCache';
 import styles from './AcpMermaidBlock.module.css';
 
 const MAX_MERMAID_SOURCE_LENGTH = 30_000;
@@ -309,7 +310,7 @@ export const AcpMermaidBlock = memo(function AcpMermaidBlock({
   const cacheKey = `${isDark ? 'dark' : 'light'}\0${trimmed}`;
   const cachedSvg = trimmed && trimmed.length <= MAX_MERMAID_SOURCE_LENGTH ? readCache(cacheKey) : null;
 
-  const [mode, setMode] = useState<'diagram' | 'source'>('diagram');
+  const [mode, setMode] = useViewMemory<'diagram' | 'source'>(`mermaid-mode:${trimmed.slice(0, 200)}`, 'diagram');
   // When search highlights source, allow the user to toggle back to Diagram freely (R2).
   const [searchOverride, setSearchOverride] = useState<{ query: string; mode: 'diagram' | 'source' } | null>(null);
   const [lightboxOpen, setLightboxOpen] = useState(false);

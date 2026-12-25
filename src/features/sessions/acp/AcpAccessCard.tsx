@@ -321,6 +321,7 @@ export function AcpAccessCard({
     {wrote && recordPathShown && <code className={styles.accessPath} title={access.path}>{renderRuns(access.path, searchQuery, searchCase)}</code>}
     {access.detail && <code className={styles.accessDetail}>{renderRuns(access.detail, searchQuery, searchCase)}</code>}
     {wrote && access.diff && <AcpDiff
+      memoryKey={`access:${access.id}`}
       path={access.diff.path}
       oldText={access.diff.oldText}
       newText={access.diff.newText}

@@ -7,6 +7,7 @@ import { AcpCopyButton } from './AcpCopyButton';
 import { useAcpContextTarget } from './acpContextTarget';
 import { splitMatchRuns } from './acpSearch';
 import { terminalText, visibleControls } from './acpView';
+import { useViewMemory } from './acpRenderCache';
 import styles from './acp.module.css';
 
 function renderRuns(text: string, query: string, caseSensitive: boolean) {
@@ -62,8 +63,8 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [wrap, setWrap] = useState(true);
-  const [expanded, setExpanded] = useState(false);
+  const [wrap, setWrap] = useViewMemory(`terminal:${terminalId}:wrap`, true);
+  const [expanded, setExpanded] = useViewMemory(`terminal:${terminalId}:all`, false);
   // Every arriving line is drawn in the frame it arrives (R24): the text is read once per
   // output value, so a growing command costs a string read and a text update, not a rescan.
   const output = terminal?.output ?? '';

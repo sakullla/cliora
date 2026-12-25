@@ -69,6 +69,57 @@ struct Container {
     ciphertext: String,
 }
 
+/// Argon2's working memory as a mapping of its own. The macOS allocator keeps a freed 64 MiB block
+/// resident for the life of the process, so one sync unlock would cost that much from then on.
+/// Unmapping returns it at once, together with the password-derived contents.
+#[cfg(target_os = "macos")]
+struct KdfMemory {
+    start: std::ptr::NonNull<argon2::Block>,
+    blocks: usize,
+}
+
+#[cfg(target_os = "macos")]
+impl KdfMemory {
+    fn new(blocks: usize) -> Option<Self> {
+        let bytes = blocks.checked_mul(argon2::Block::SIZE).filter(|bytes| *bytes > 0)?;
+        // SAFETY: a new private anonymous mapping; no existing memory is touched.
+        let start = unsafe {
+            libc::mmap(std::ptr::null_mut(), bytes, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0)
+        };
+        if start == libc::MAP_FAILED {
+            return None;
+        }
+        std::ptr::NonNull::new(start.cast()).map(|start| Self { start, blocks })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl AsMut<[argon2::Block]> for KdfMemory {
+    fn as_mut(&mut self) -> &mut [argon2::Block] {
+        // SAFETY: the mapping is page-aligned (`Block` needs 64 bytes), holds `blocks` blocks and is
+        // owned by `self`. It starts zeroed, and every bit pattern is a valid `Block` of integers.
+        unsafe { std::slice::from_raw_parts_mut(self.start.as_ptr(), self.blocks) }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for KdfMemory {
+    fn drop(&mut self) {
+        // SAFETY: exactly the range `new` mapped, and no borrow of it outlives `self`.
+        unsafe { libc::munmap(self.start.as_ptr().cast(), self.blocks * argon2::Block::SIZE) };
+    }
+}
+
+fn derive_key(argon: &argon2::Argon2, password: &str, salt: &[u8], key: &mut [u8]) -> Result<(), argon2::Error> {
+    #[cfg(target_os = "macos")]
+    {
+        let memory = KdfMemory::new(argon.params().block_count()).ok_or(argon2::Error::OutOfMemory)?;
+        argon.hash_password_into_with_memory(password.as_bytes(), salt, key, memory)
+    }
+    #[cfg(not(target_os = "macos"))]
+    argon.hash_password_into(password.as_bytes(), salt, key)
+}
+
 fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0u8; N];
     rand::rng().fill(&mut bytes);
@@ -119,8 +170,7 @@ fn wrapping_key(password: &str, header: &Header) -> Result<[u8; 32], String> {
         .map_err(|_| "配置包密钥派生参数无效".to_string())?;
     let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
     let mut key = [0u8; 32];
-    argon
-        .hash_password_into(password.as_bytes(), &salt, &mut key)
+    derive_key(&argon, password, &salt, &mut key)
         .map_err(|_| "无法解锁配置包".to_string())?;
     #[cfg(test)]
     if !bypass {
@@ -302,8 +352,8 @@ fn sync_wrapping_key(password: &str, salt: &[u8; 16]) -> Result<[u8; 32], String
     let params = argon2::Params::new(MEMORY_KIB, ITERATIONS, LANES, Some(32))
         .map_err(|_| "同步密钥参数无效".to_string())?;
     let mut key = [0u8; 32];
-    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
-        .hash_password_into(password.as_bytes(), salt, &mut key)
+    let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+    derive_key(&argon, password, salt, &mut key)
         .map_err(|_| "同步密钥无法生成".to_string())?;
     #[cfg(test)]
     if !bypass {
@@ -524,4 +574,48 @@ pub fn open_sync(key: &[u8; 32], space_id: &str, bytes: &[u8]) -> Result<Vec<u8>
             },
         )
         .map_err(|_| "同步口令错误或远端资料已损坏".to_string())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod kdf_memory_tests {
+    /// Memory the kernel charges to this process, as Activity Monitor shows it.
+    fn footprint() -> u64 {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+        // SAFETY: the buffer has the size RUSAGE_INFO_V2 writes, for this process.
+        let status = unsafe { libc::proc_pid_rusage(std::process::id() as i32, libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast()) };
+        assert_eq!(status, 0);
+        // SAFETY: filled by the successful call above; all-zero is valid as well.
+        unsafe { usage.assume_init() }.ri_phys_footprint
+    }
+
+    #[test]
+    fn own_memory_derives_the_same_key() {
+        let params = argon2::Params::new(8 * 1024, 1, 4, Some(32)).unwrap();
+        let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+        let (mut own, mut allocated) = ([0u8; 32], [0u8; 32]);
+        super::derive_key(&argon, "synthetic password", &[7; 16], &mut own).unwrap();
+        argon.hash_password_into(b"synthetic password", &[7; 16], &mut allocated).unwrap();
+        assert_eq!(own, allocated);
+    }
+
+    /// Runs alone in a process of its own: other tests allocate at the same time.
+    #[test]
+    fn unlocking_returns_its_working_memory() {
+        const CHILD: &str = "CLIORA_KDF_FOOTPRINT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "portable::crypto::kdf_memory_tests::unlocking_returns_its_working_memory", "--test-threads=1"])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let params = argon2::Params::new(super::MEMORY_KIB, 1, super::LANES, Some(32)).unwrap();
+        let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+        let before = footprint();
+        super::derive_key(&argon, "synthetic password", &[7; 16], &mut [0u8; 32]).unwrap();
+        let kept = footprint().saturating_sub(before);
+        assert!(kept < 16 * 1024 * 1024, "{kept} bytes stayed resident after the key was derived");
+    }
 }
