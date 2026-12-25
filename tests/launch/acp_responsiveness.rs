@@ -1,5 +1,7 @@
 //! An agent that stops answering must not take the rest of the window with it.
-use super::tests::{pair, spec, temp_dir, wait_for};
+#[cfg(unix)]
+use super::tests::wait_for;
+use super::tests::{pair, spec, temp_dir};
 use super::*;
 use std::sync::mpsc::channel;
 

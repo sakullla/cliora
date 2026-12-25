@@ -73,11 +73,15 @@ export function textProblems(target: Locator, { lead = 2, ignore = '', full = tr
         const clipsX = style.overflowX !== 'visible' && style.display !== 'inline';
         const clipsY = style.overflowY !== 'visible' && style.display !== 'inline';
         if (clipsX || clipsY) {
-          const inner = { left: rect.left + at.clientLeft, top: rect.top + at.clientTop, right: rect.left + at.clientLeft + at.clientWidth, bottom: rect.top + at.clientTop + at.clientHeight };
+          // Exact, not from the rounded clientWidth: boxes that end on one line would otherwise seem to cut each other.
+          const border = parseFloat(style.borderRightWidth);
+          const bar = at instanceof HTMLElement ? Math.max(0, at.offsetWidth - at.clientWidth - at.clientLeft - Math.round(border)) : 0;
+          const edge = border + bar;
+          const inner = { left: rect.left + at.clientLeft, top: rect.top + at.clientTop, right: rect.right - edge, bottom: rect.top + at.clientTop + at.clientHeight };
           const scrolls = (value: string) => value === 'auto' || value === 'scroll';
           if (scrolls(style.overflowX) && at.scrollWidth > at.clientWidth + 1 && (lines[0].left < inner.left - 1 || lines[0].right > inner.right + 1)) { skip = true; break; }
           if (clipsX) {
-            if (inner.right < clip.right) { cutter = at; cutterDirect = direct; }
+            if (inner.right < clip.right - .01) { cutter = at; cutterDirect = direct; }
             clip.left = Math.max(clip.left, inner.left); clip.right = Math.min(clip.right, inner.right);
           }
           if (clipsY) {
