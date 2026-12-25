@@ -564,7 +564,7 @@ test('Android release keeps reflectively instantiated ML Kit registrars across p
   assert.equal(result.rulesPath, path.join(app, 'cliora-mlkit.pro'));
   const rules = fs.readFileSync(result.rulesPath, 'utf8');
   assert.match(rules, /-keep class com\.google\.mlkit\.\*\* implements com\.google\.firebase\.components\.ComponentRegistrar \{ public <init>\(\); \}/);
-  assert.equal(patchAndroidProject(root).changed, false);
+  // That a second run changes nothing is checked with the icons in mobile-icons.test.mjs.
   fs.unlinkSync(result.rulesPath);
   assert.equal(patchAndroidProject(root).changed, true);
   assert.equal(fs.readFileSync(result.rulesPath, 'utf8'), rules);

@@ -143,6 +143,7 @@ test('pending sign-in shows its waiting state and allowed actions, then the real
     const account = (window as any).oauthHarness.accounts.find((item: any) => item.id === 'a');
     account.state = 'signed_in'; account.version++; account.pendingLogin = null;
     account.identity = { subject: 'a', email: 'verified@example.test', plan: 'Plus', source: 'mock' };
+    window.dispatchEvent(new Event('focus')); // Read now, as a return to the window does, not at the next poll.
   });
   await expect(work.locator('[data-state="signed_in"]')).toHaveText('已登录', { timeout: 10_000 });
   await expect(work.getByText('verified@example.test · Plus')).toBeVisible({ timeout: 10_000 });
@@ -318,8 +319,8 @@ test('project without explicit binding edits and queries using its inherited eff
   expect(await page.evaluate(() => (window as any).oauthHarness.binding)).toBeNull();
 });
 
-let pickerHarness: string;
-test.beforeAll(async () => {
+let pickerHarness: Promise<string> | undefined;
+async function buildPicker() {
   const entry = 'virtual:account-picker-test';
   const source = `
     import React from 'react';
@@ -341,8 +342,8 @@ test.beforeAll(async () => {
   const output = (Array.isArray(result) ? result[0] : result) as { output: { type: string; code?: string; source?: string | Uint8Array }[] };
   const code = output.output.filter(item => item.type === 'chunk').map(item => item.code).join('\n');
   const css = output.output.filter(item => item.type === 'asset' && typeof item.source === 'string').map(item => item.source).join('\n');
-  pickerHarness = `<html><head><meta charset="utf-8"><style>${css}</style></head><body><div id="root"></div><script type="module">${code.replace(/<\/script/gi, '<\\/script')}</script></body></html>`;
-});
+  return `<html><head><meta charset="utf-8"><style>${css}</style></head><body><div id="root"></div><script type="module">${code.replace(/<\/script/gi, '<\\/script')}</script></body></html>`;
+}
 
 async function mountPicker(page: Page, toolId = 'codex', managedLogin = true, identityRequired?: boolean, omitIdentity = false) {
   await page.addInitScript(({ toolId, managedLogin, identityRequired, omitIdentity }) => {
@@ -375,7 +376,9 @@ async function mountPicker(page: Page, toolId = 'codex', managedLogin = true, id
       return null;
     } } });
   }, { toolId, managedLogin, identityRequired, omitIdentity });
-  await page.route('**/__account_picker_test', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: pickerHarness }));
+  // Built once per worker, and only by those that run a picker test.
+  const harness = await (pickerHarness ??= buildPicker());
+  await page.route('**/__account_picker_test', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: harness }));
   await page.goto('/__account_picker_test');
   await page.getByLabel('配置名称').fill('保留的配置草稿');
   await page.getByRole('button', { name: '选择账号', exact: true }).click();
@@ -449,6 +452,7 @@ test('picker login supports retry, cancellation and late identity suppression wi
   await page.evaluate(() => {
     const value = (window as any).pickerFixture.accounts.find((account: any) => account.id === 'new');
     value.state = 'signed_in'; value.version++; value.identity = { subject: 'late', email: 'late@example.test' }; value.context = { id: 'ctx-late' };
+    window.dispatchEvent(new Event('focus')); // Read now, as a return to the window does, not at the next poll.
   });
   await expect(added.getByText('late@example.test')).toBeVisible();
   await expect(added.getByRole('button', { name: '选择并返回' })).toBeDisabled();
@@ -457,6 +461,7 @@ test('picker login supports retry, cancellation and late identity suppression wi
   await page.evaluate(() => {
     const value = (window as any).pickerFixture.accounts.find((account: any) => account.id === 'new');
     value.state = 'signed_in'; value.version++; value.pendingLogin = null; value.identity = { subject: 'verified', email: 'verified@example.test' }; value.context = { id: 'ctx-verified' };
+    window.dispatchEvent(new Event('focus')); // Read now, as a return to the window does, not at the next poll.
   });
   await expect(added.getByText('verified@example.test')).toBeVisible();
   expect(await page.evaluate(() => (window as any).pickerFixture.selections)).toEqual([]);

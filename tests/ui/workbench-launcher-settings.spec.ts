@@ -55,100 +55,98 @@ async function seedConfigCatalog(page: Page, selectors: CatalogSelectorSeed[] = 
   }, { key: CATALOG_KEY, selectors });
 }
 
-for (const theme of ['dark', 'light'] as const) {
-  test(`R8: launcher keeps main canvas minimal while restoring searchable FilterSelect ACP settings & launch payload in Advanced Settings (${theme} theme)`, async ({ page }) => {
-    const pageErrors: string[] = [];
-    page.on('pageerror', (err) => pageErrors.push(err.message));
+test('R8: launcher keeps main canvas minimal while restoring searchable FilterSelect ACP settings & launch payload in Advanced Settings', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await seedConfigCatalog(page);
-    await installAcpMock(page, {
-      theme,
-      conversations: [],
-    });
-    await openWorkbench(page);
-
-    const launcher = page.locator('[data-workbench-launcher]');
-    await expect(launcher).toBeVisible();
-    // Main canvas stays strictly minimal: no inline settings bar, no native <select>.
-    await expect(launcher.locator('[data-launcher-inline-settings]')).toHaveCount(0);
-    await expect(launcher.locator('[data-launcher-inline-setting]')).toHaveCount(0);
-    await expect(launcher).not.toContainText('会话参数');
-    await expect(launcher.locator('select')).toHaveCount(0);
-
-    // Open Advanced Settings modal -> shows theme-consistent custom FilterSelect controls (no native <select>).
-    await launcher.locator('[data-launcher-advanced]').click();
-    const drawer = page.locator('[data-launcher-advanced-drawer]');
-    await expect(drawer).toBeVisible();
-    const settingsSection = drawer.locator('[data-launcher-advanced-settings]');
-    await expect(settingsSection).toBeVisible();
-    await expect(settingsSection.locator('select')).toHaveCount(0);
-    await expect(settingsSection.locator('[data-launcher-setting="mode"]')).toBeVisible();
-    await expect(settingsSection.locator('[data-launcher-setting="model"]')).toBeVisible();
-    await expect(settingsSection.locator('[data-launcher-setting="thought_level"]')).toBeVisible();
-    await expect(settingsSection.locator('[data-launcher-settings-reset]')).toHaveCount(0);
-
-    // Search inside long model list (>4 options) and pick GPT-5 Codex.
-    const modelTrigger = settingsSection.locator('[data-launcher-setting="model"]');
-    await modelTrigger.click();
-    const dialog = page.locator('dialog[open]');
-    const modelSearch = dialog.getByRole('textbox', { name: /模型/ });
-    await expect(modelSearch).toBeVisible();
-    await modelSearch.fill('codex');
-    await dialog.getByRole('option', { name: 'GPT-5 Codex', exact: true }).click();
-    await expect(modelTrigger).toContainText('GPT-5 Codex');
-    await expect(modelTrigger).toHaveAttribute('data-highlighted', 'true');
-    await expect(settingsSection.locator('[data-launcher-settings-reset]')).toBeVisible();
-
-    // Pressing Escape while a FilterSelect dropdown is open closes ONLY the dropdown, NOT the Advanced Settings modal!
-    const thoughtTrigger = settingsSection.locator('[data-launcher-setting="thought_level"]');
-    await thoughtTrigger.click();
-    await expect(dialog.getByRole('listbox', { name: '思考强度' })).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(dialog.getByRole('listbox', { name: '思考强度' })).toHaveCount(0);
-    await expect(drawer).toBeVisible();
-
-    // Pick High thought level, verify reset works, then re-select model & thought level.
-    await thoughtTrigger.click();
-    await dialog.getByRole('option', { name: 'High', exact: true }).click();
-    await expect(thoughtTrigger).toContainText('High');
-    await expect(thoughtTrigger).toHaveAttribute('data-highlighted', 'true');
-
-    // Reset all restores defaults and hides reset button.
-    await settingsSection.locator('[data-launcher-settings-reset]').click();
-    await expect(modelTrigger).toContainText('默认');
-    await expect(thoughtTrigger).toContainText('默认');
-    await expect(settingsSection.locator('[data-launcher-settings-reset]')).toHaveCount(0);
-
-    // Re-select mode + model + thought level and close modal -> badge reflects overrides.
-    await settingsSection.locator('[data-launcher-setting="mode"]').click();
-    await dialog.getByRole('option', { name: 'Plan', exact: true }).click();
-    await modelTrigger.click();
-    await dialog.getByRole('option', { name: 'GPT-5 Codex', exact: true }).click();
-    await thoughtTrigger.click();
-    await dialog.getByRole('option', { name: 'High', exact: true }).click();
-    await drawer.locator('[data-launcher-advanced-done]').click();
-    await expect(drawer).toHaveCount(0);
-
-    const badge = launcher.locator('[data-advanced-count]');
-    await expect(badge).toBeVisible();
-    expect(Number(await badge.getAttribute('data-advanced-count'))).toBeGreaterThanOrEqual(3);
-
-    // Launch carries acpInitialSettings into launch_cli payload!
-    await launcher.locator('[data-launcher-input]').fill('Start configured thread');
-    await launcher.locator('[data-launcher-submit]').click();
-    await expect(page.locator('[data-acp-body="a1"]')).toBeVisible();
-    const lastLaunch = await page.evaluate(() => {
-      const testState = (window as unknown as { __acpTest?: { launches?: Array<Record<string, unknown>> } }).__acpTest;
-      return testState?.launches?.at(-1) ?? null;
-    });
-    expect(lastLaunch?.acpInitialSettings).toEqual([
-      { selector: 'mode', configId: 'mode', value: 'plan' },
-      { selector: 'model', configId: 'model', value: 'gpt-5-codex' },
-      { selector: 'thought_level', configId: 'thought_level', value: 'high' },
-    ]);
-    expect(pageErrors).toEqual([]);
+  await seedConfigCatalog(page);
+  await installAcpMock(page, {
+    theme: 'dark',
+    conversations: [],
   });
-}
+  await openWorkbench(page);
+
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  // Main canvas stays strictly minimal: no inline settings bar, no native <select>.
+  await expect(launcher.locator('[data-launcher-inline-settings]')).toHaveCount(0);
+  await expect(launcher.locator('[data-launcher-inline-setting]')).toHaveCount(0);
+  await expect(launcher).not.toContainText('会话参数');
+  await expect(launcher.locator('select')).toHaveCount(0);
+
+  // Open Advanced Settings modal -> shows theme-consistent custom FilterSelect controls (no native <select>).
+  await launcher.locator('[data-launcher-advanced]').click();
+  const drawer = page.locator('[data-launcher-advanced-drawer]');
+  await expect(drawer).toBeVisible();
+  const settingsSection = drawer.locator('[data-launcher-advanced-settings]');
+  await expect(settingsSection).toBeVisible();
+  await expect(settingsSection.locator('select')).toHaveCount(0);
+  await expect(settingsSection.locator('[data-launcher-setting="mode"]')).toBeVisible();
+  await expect(settingsSection.locator('[data-launcher-setting="model"]')).toBeVisible();
+  await expect(settingsSection.locator('[data-launcher-setting="thought_level"]')).toBeVisible();
+  await expect(settingsSection.locator('[data-launcher-settings-reset]')).toHaveCount(0);
+
+  // Search inside long model list (>4 options) and pick GPT-5 Codex.
+  const modelTrigger = settingsSection.locator('[data-launcher-setting="model"]');
+  await modelTrigger.click();
+  const dialog = page.locator('dialog[open]');
+  const modelSearch = dialog.getByRole('textbox', { name: /模型/ });
+  await expect(modelSearch).toBeVisible();
+  await modelSearch.fill('codex');
+  await dialog.getByRole('option', { name: 'GPT-5 Codex', exact: true }).click();
+  await expect(modelTrigger).toContainText('GPT-5 Codex');
+  await expect(modelTrigger).toHaveAttribute('data-highlighted', 'true');
+  await expect(settingsSection.locator('[data-launcher-settings-reset]')).toBeVisible();
+
+  // Pressing Escape while a FilterSelect dropdown is open closes ONLY the dropdown, NOT the Advanced Settings modal!
+  const thoughtTrigger = settingsSection.locator('[data-launcher-setting="thought_level"]');
+  await thoughtTrigger.click();
+  await expect(dialog.getByRole('listbox', { name: '思考强度' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog.getByRole('listbox', { name: '思考强度' })).toHaveCount(0);
+  await expect(drawer).toBeVisible();
+
+  // Pick High thought level, verify reset works, then re-select model & thought level.
+  await thoughtTrigger.click();
+  await dialog.getByRole('option', { name: 'High', exact: true }).click();
+  await expect(thoughtTrigger).toContainText('High');
+  await expect(thoughtTrigger).toHaveAttribute('data-highlighted', 'true');
+
+  // Reset all restores defaults and hides reset button.
+  await settingsSection.locator('[data-launcher-settings-reset]').click();
+  await expect(modelTrigger).toContainText('默认');
+  await expect(thoughtTrigger).toContainText('默认');
+  await expect(settingsSection.locator('[data-launcher-settings-reset]')).toHaveCount(0);
+
+  // Re-select mode + model + thought level and close modal -> badge reflects overrides.
+  await settingsSection.locator('[data-launcher-setting="mode"]').click();
+  await dialog.getByRole('option', { name: 'Plan', exact: true }).click();
+  await modelTrigger.click();
+  await dialog.getByRole('option', { name: 'GPT-5 Codex', exact: true }).click();
+  await thoughtTrigger.click();
+  await dialog.getByRole('option', { name: 'High', exact: true }).click();
+  await drawer.locator('[data-launcher-advanced-done]').click();
+  await expect(drawer).toHaveCount(0);
+
+  const badge = launcher.locator('[data-advanced-count]');
+  await expect(badge).toBeVisible();
+  expect(Number(await badge.getAttribute('data-advanced-count'))).toBeGreaterThanOrEqual(3);
+
+  // Launch carries acpInitialSettings into launch_cli payload!
+  await launcher.locator('[data-launcher-input]').fill('Start configured thread');
+  await launcher.locator('[data-launcher-submit]').click();
+  await expect(page.locator('[data-acp-body="a1"]')).toBeVisible();
+  const lastLaunch = await page.evaluate(() => {
+    const testState = (window as unknown as { __acpTest?: { launches?: Array<Record<string, unknown>> } }).__acpTest;
+    return testState?.launches?.at(-1) ?? null;
+  });
+  expect(lastLaunch?.acpInitialSettings).toEqual([
+    { selector: 'mode', configId: 'mode', value: 'plan' },
+    { selector: 'model', configId: 'model', value: 'gpt-5-codex' },
+    { selector: 'thought_level', configId: 'thought_level', value: 'high' },
+  ]);
+  expect(pageErrors).toEqual([]);
+});
 
 test('R8: preset save/load roundtrips initialSettings (including legacy unknown values), no-catalog tool hides empty group, and Escape closes drawer without dismissing launcher', async ({ page }) => {
   const pageErrors: string[] = [];

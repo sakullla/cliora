@@ -66,11 +66,14 @@ async function fromRowMenu(page: Page, name: string) {
   await page.getByRole('menuitem', { name, exact: true }).click();
 }
 const harness = (page: Page, action: string) => page.evaluate(action);
+/** Changes what the backend holds and reads it at once, as a return to the window does, instead of at the next poll. */
+const change = async (page: Page, action: string) => { await harness(page, action); await page.evaluate(() => { window.dispatchEvent(new Event('focus')); }); };
 
 test('quota polling joins slow reads, skips unchanged histories and stops when hidden', freshPage('page.clock'), async ({ page }) => {
+  // Before the page loads, so that its first timer is on this clock as well.
+  await page.clock.install();
   await setup(page);
   await expect(page.getByText('已用 125%')).toBeVisible();
-  await page.clock.install();
   await page.evaluate(() => {
     const w = window as any;
     const invoke = w.__TAURI_INTERNALS__.invoke;
@@ -107,17 +110,25 @@ test('quota polling joins slow reads, skips unchanged histories and stops when h
   expect(await harness(page, 'window.pollProbe.queries')).toBe(count);
 });
 /** Seed usage samples as [hoursAgo, remaining] pairs (ascending time) for the primary metric. */
-const seedSamples = (page: Page, readings: Array<[number, number]>) => page.evaluate((readings) => {
-  const harness = (window as any).quotaHarness;
-  const metric = harness.cache[0].success.result.metrics[0];
-  const now = Math.floor(Date.now() / 1000);
-  harness.samples = readings.map(([hoursAgo, remaining]) => {
-    const at = now - hoursAgo * 3600;
-    return { queryId: 'q1', measuredAt: at, snapshot: { execution: { kind: 'saved', queryId: 'q1', generation: 1, identity: harness.queries[0].config.identity }, source: 'builtin:glm:1', attemptedAt: new Date(at * 1000).toISOString(), measuredAt: new Date(at * 1000).toISOString(), result: { schemaVersion: 1, status: 'success', metrics: [{ ...metric, used: 100 - remaining, remaining }], errors: [] } } };
-  });
-  // A persisted sample accompanies a new successful reading in the native store.
-  harness.cache[0].success.measuredAt = new Date().toISOString();
-}, readings);
+const seedSamples = async (page: Page, readings: Array<[number, number]>) => {
+  const histories = () => harness(page, `window.quotaHarness.calls.filter(c => c.command === 'list_usage_samples').length`);
+  const before = await histories();
+  await page.evaluate((readings) => {
+    const harness = (window as any).quotaHarness;
+    const metric = harness.cache[0].success.result.metrics[0];
+    const now = Math.floor(Date.now() / 1000);
+    harness.samples = readings.map(([hoursAgo, remaining]) => {
+      const at = now - hoursAgo * 3600;
+      return { queryId: 'q1', measuredAt: at, snapshot: { execution: { kind: 'saved', queryId: 'q1', generation: 1, identity: harness.queries[0].config.identity }, source: 'builtin:glm:1', attemptedAt: new Date(at * 1000).toISOString(), measuredAt: new Date(at * 1000).toISOString(), result: { schemaVersion: 1, status: 'success', metrics: [{ ...metric, used: 100 - remaining, remaining }], errors: [] } } };
+    });
+    // A persisted sample accompanies a new successful reading in the native store.
+    harness.cache[0].success.measuredAt = new Date().toISOString();
+    window.dispatchEvent(new Event('focus'));
+  }, readings);
+  // What is checked next must be about these readings, not about the ones before them.
+  await expect.poll(histories).toBeGreaterThan(before);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+};
 
 test('profile quota preserves overage, missing values, expiry and last success after rate limit', async ({ page }) => {
   await setup(page);
@@ -165,7 +176,7 @@ test('preset and script editor test current draft without saving or refreshing, 
 
 test('compact quota rounds percentages and keeps extra windows and exact values in details', async ({ page }) => {
   await setup(page);
-  await harness(page, `(() => { const result = window.quotaHarness.cache[0].success.result; result.metrics[0].sourcePercent = 49.6096; result.metrics.push({ ...result.metrics[1], id: 'bonus', label: '额外积分', subject: 'extra', remaining: 18.5, missingReason: null }); result.errors = [{ message: '周额度暂不可用' }]; })()`);
+  await change(page, `(() => { const result = window.quotaHarness.cache[0].success.result; result.metrics[0].sourcePercent = 49.6096; result.metrics.push({ ...result.metrics[1], id: 'bonus', label: '额外积分', subject: 'extra', remaining: 18.5, missingReason: null }); result.errors = [{ message: '周额度暂不可用' }]; })()`);
   await expect(page.getByText('已用 49.6%', { exact: true })).toBeVisible();
   await expect(page.getByText('已用 49.6096%', { exact: true })).toHaveCount(0);
   await expect(page.getByText('额外积分', { exact: true })).toHaveCount(0);
@@ -179,7 +190,7 @@ test('compact quota rounds percentages and keeps extra windows and exact values 
 
 test('a limit known only by what is used and its total keeps the used amount in details', async ({ page }) => {
   await setup(page);
-  await harness(page, `(() => { const result = window.quotaHarness.cache[0].success.result; result.metrics = [{ ...result.metrics[0], id: 'individual', label: '个人消费限额', used: 620, remaining: null, total: 1000 }]; })()`);
+  await change(page, `(() => { const result = window.quotaHarness.cache[0].success.result; result.metrics = [{ ...result.metrics[0], id: 'individual', label: '个人消费限额', used: 620, remaining: null, total: 1000 }]; })()`);
   await expect(page.getByText('剩余 38%', { exact: true })).toBeVisible();
   await openDetails(page);
   const details = page.locator('[data-quota-metric="individual"][data-detail]');
@@ -190,7 +201,7 @@ test('a limit known only by what is used and its total keeps the used amount in 
 
 test('cached supplier labels stay readable and unknown recovery never claims a reset', async ({ page }) => {
   await setup(page);
-  await harness(page, `(() => { window.quotaHarness.queries[0].config.program.provider = 'minimax'; const result = window.quotaHarness.cache[0].success.result; result.metrics[0].label = 'general · 5 小时'; result.metrics[0].window = { recovery: 'unknown', durationSeconds: null, resetsAt: '2028-01-01T00:00:00Z' }; result.metrics[1].label = 'video'; })()`);
+  await change(page, `(() => { window.quotaHarness.queries[0].config.program.provider = 'minimax'; const result = window.quotaHarness.cache[0].success.result; result.metrics[0].label = 'general · 5 小时'; result.metrics[0].window = { recovery: 'unknown', durationSeconds: null, resetsAt: '2028-01-01T00:00:00Z' }; result.metrics[1].label = 'video'; })()`);
   await expect(page.getByText('文本套餐 · 5 小时', { exact: true })).toBeVisible();
   await expect(page.getByText('视频额度', { exact: true })).toBeVisible();
   await expect(page.getByText(/^窗口结束：/)).toBeVisible();
@@ -237,7 +248,7 @@ test('editing cancels in-flight draft and rejects late result; multiple query pr
 
 test('active saved refresh can be stopped while preserving the previous metrics', async ({ page }) => {
   await setup(page);
-  await harness(page, 'window.quotaHarness.cache[0].refreshing = true');
+  await change(page, 'window.quotaHarness.cache[0].refreshing = true');
   await expect(page.getByRole('button', { name: '停止刷新' })).toBeVisible();
   await page.getByRole('button', { name: '停止刷新' }).click();
   await expect(page.getByText('额度刷新已取消')).toBeVisible();
@@ -304,7 +315,7 @@ test('burn-down curve shows sampled history and a linear depletion estimate', as
 test('quota summary keeps a long remaining count and reset whole, so neither wraps mid-phrase', async ({ page }) => {
   await page.setViewportSize({ width: 1180, height: 800 });
   await setup(page);
-  await harness(page, `(() => {
+  await change(page, `(() => {
     const metric = window.quotaHarness.cache[0].success.result.metrics[0];
     const soon = new Date(Date.now() + (27 * 24 + 5) * 3600 * 1000).toISOString();
     const base = { ...metric, remaining: 3929, used: 71, total: 4000, sourcePercent: 1.8, unit: { kind: 'requests' }, window: { durationSeconds: null, resetsAt: soon, recovery: 'unknown' } };

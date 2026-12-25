@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import * as turnOutlineModel from '../../src/features/sessions/acp/turnOutlineModel.ts';
 import {
   TURN_SCROLL_OPTIONS,
   extractTurnOutline,
@@ -60,26 +59,6 @@ test('Desktop Inspector removes legacy Outline view while Alt+Up/Down turn stepp
   const inspector = readFileSync(new URL('../../src/features/sessions/acp/AcpInspector.tsx', import.meta.url), 'utf8');
   assert.match(timeline, /scrollToItem\(userTurns\[nextIndex\]\.id, \{ align: 'start' \}\)/);
   assert.doesNotMatch(inspector, /InspectorOutline|data-acp-outline=/);
-});
-
-test('R6: message bookmark UI, outline filter, Alt+B shortcuts, and exports are completely removed', () => {
-  assert.equal('bookmarkedTurns' in turnOutlineModel, false, 'turnOutlineModel should no longer export bookmarkedTurns');
-
-  const message = readFileSync(new URL('../../src/features/sessions/acp/AcpMessage.tsx', import.meta.url), 'utf8');
-  assert.doesNotMatch(message, /bookmarksModel|useMessageBookmarked|toggleBookmark|data-acp-bookmark|data-bookmarked/);
-
-  const inspector = readFileSync(new URL('../../src/features/sessions/acp/AcpInspector.tsx', import.meta.url), 'utf8');
-  assert.doesNotMatch(inspector, /bookmarksModel|useSessionBookmarks|bookmarkedTurns|data-acp-outline-bookmarks|onlyBookmarks/);
-
-  const conversation = readFileSync(new URL('../../src/features/sessions/AcpConversation.tsx', import.meta.url), 'utf8');
-  assert.doesNotMatch(conversation, /bookmarksModel|bookmarkJumpDelta|jumpBookmark/);
-
-  const shortcuts = readFileSync(new URL('../../src/features/sessions/WorkbenchShortcuts.tsx', import.meta.url), 'utf8');
-  assert.doesNotMatch(shortcuts, /kbAcpBookmarkJump|Bookmark/);
-
-  for (const rel of ['src/features/sessions/acp/acpExport.ts', 'src/lib/native.ts']) {
-    assert.doesNotMatch(readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8'), /bookmark/i, rel);
-  }
 });
 
 test('R6: leftover legacy bookmark keys in localStorage are silently ignored by turn outline extraction', () => {

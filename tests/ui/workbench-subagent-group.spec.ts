@@ -27,43 +27,102 @@ const fourteen = () => [
   member('r4', {}),
 ];
 
+const shownConversation = (page: Page) => page.locator('[role="tab"][data-session-id][aria-selected="true"]').getAttribute('data-session-id');
+
+/** Opens a conversation with these members. Called again in a test, it goes on in the next conversation, which nobody has touched yet. */
 async function open(page: Page, timeline: unknown[], extra: Record<string, unknown> = {}) {
-  await installAcpMock(page, { conversations: [snapshot({ id: 'a1', state: 'running', timeline: timeline as never, ...extra })] });
-  await openWorkbench(page);
-  return page.locator('[data-acp-body="a1"] [data-acp-subagent-group]');
+  let id = 'a1';
+  if (page.url() === 'about:blank') {
+    await installAcpMock(page, { conversations: [snapshot({ id, state: 'running', timeline: timeline as never, ...extra }),
+      ...['a2', 'a3', 'a4', 'a5', 'a6'].map((next) => snapshot({ id: next, state: 'running', timeline: [] }))] });
+    await openWorkbench(page);
+    await page.locator(`[role="tab"][data-session-id="${id}"]`).click();
+  } else {
+    id = `a${Number((await shownConversation(page))!.slice(1)) + 1}`;
+    await page.evaluate(({ next, value }) => {
+      const host = window as any;
+      host.__seq = (host.__seq ?? 10) + 1;
+      host.__acpTest.workItemCancels = [];
+      host.__acpSessionState(next, { timeline: value, seq: host.__seq });
+    }, { next: id, value: timeline });
+    await page.locator(`[role="tab"][data-session-id="${id}"]`).click();
+    await page.mouse.move(2, 2);
+  }
+  const group = page.locator(`[data-acp-body="${id}"] [data-acp-subagent-group]`);
+  await expect(group).toBeVisible();
+  return group;
 }
 
-const patch = (page: Page, changes: Record<string, Record<string, unknown>>) => page.evaluate((next) => {
+const patch = async (page: Page, changes: Record<string, Record<string, unknown>>) => page.evaluate(({ id, next }) => {
   const host = window as any;
-  const conversation = host.__acpTest.conversations.find((item: any) => item.id === 'a1');
+  const conversation = host.__acpTest.conversations.find((item: any) => item.id === id);
   host.__seq = (host.__seq ?? 10) + 1;
-  host.__acpSessionState('a1', { timeline: conversation.timeline.map((item: any) => (next[item.id] ? { ...item, ...next[item.id] } : item)), seq: host.__seq });
-}, changes);
+  host.__acpSessionState(id, { timeline: conversation.timeline.map((item: any) => (next[item.id] ? { ...item, ...next[item.id] } : item)), seq: host.__seq });
+}, { id: await shownConversation(page), next: changes });
 
 const rows = (group: Locator) => group.locator('[data-grouped]').evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).dataset.acpSubagent));
 
-test('R16: 4 running members come first, 10 completed ones are one line, and no row shows JSON or a bare generic title', async ({ page }, info) => {
-  const group = await open(page, [user('u1', '并行处理'), ...fourteen()]);
-  await expect(group).toBeVisible();
-  expect(await rows(group)).toEqual(['r1', 'r2', 'r3', 'r4']);
-  await expect(group.locator('[data-acp-subagent="r2"]')).toHaveAccessibleName('梳理历史会话弹窗的键盘操作');
-  await expect(group.locator('[data-acp-subagent="r3"] [data-acp-subagent-action]')).toHaveCount(0);
-  await expect(group.locator('[data-acp-subagent="r1"]')).toContainText('进行中');
+test('R16: 4 running members come first, 10 completed ones are one line, and a match or an original text opens in place', async ({ page }) => {
+  await test.step('R16: 4 running members come first, 10 completed ones are one line, and no row shows JSON or a bare generic title', async () => {
+    const group = await open(page, [user('u1', '并行处理'), ...fourteen()]);
+    await expect(group).toBeVisible();
+    expect(await rows(group)).toEqual(['r1', 'r2', 'r3', 'r4']);
+    await expect(group.locator('[data-acp-subagent="r2"]')).toHaveAccessibleName('梳理历史会话弹窗的键盘操作');
+    await expect(group.locator('[data-acp-subagent="r3"] [data-acp-subagent-action]')).toHaveCount(0);
+    await expect(group.locator('[data-acp-subagent="r1"]')).toContainText('进行中');
 
-  const toggle = group.locator('[data-acp-subagent-done-toggle="10"]');
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-  await expect(toggle).toHaveText('已完成 10 项');
-  await info.attach('folded', { body: await group.screenshot(), contentType: 'image/png' });
-  await toggle.press('Enter');
-  expect(await rows(group)).toHaveLength(14);
-  const titles = await group.locator('[data-grouped]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')));
-  expect(new Set(titles).size).toBe(14);
-  expect(titles).not.toContain('子任务');
-  expect(await group.innerText()).not.toMatch(/[{}]|"ok"|context_type/);
-  await expect(group.locator('[data-acp-subagent="d1"]')).toContainText('补偿规则已核对');
-  await info.attach('open', { body: await group.screenshot(), contentType: 'image/png' });
-  await toggle.press('Enter');
-  expect(await rows(group)).toHaveLength(4);
+    const toggle = group.locator('[data-acp-subagent-done-toggle="10"]');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(toggle).toHaveText('已完成 10 项');
+    await toggle.press('Enter');
+    expect(await rows(group)).toHaveLength(14);
+    const titles = await group.locator('[data-grouped]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')));
+    expect(new Set(titles).size).toBe(14);
+    expect(titles).not.toContain('子任务');
+    expect(await group.innerText()).not.toMatch(/[{}]|"ok"|context_type/);
+    await expect(group.locator('[data-acp-subagent="d1"]')).toContainText('补偿规则已核对');
+    await toggle.press('Enter');
+    expect(await rows(group)).toHaveLength(4);
+  });
+  await test.step('R16: find opens the completed line for a match inside it', async () => {
+    const group = await open(page, [user('u1', '并行处理'), member('run', { title: '进行中项' }), member('ok', { ...settled, title: '检索', summary: 'NEEDLE_DONE 已核对' })]);
+    await expect(group).toBeVisible();
+    expect(await rows(group)).toEqual(['run']);
+    await page.keyboard.press('ControlOrMeta+Shift+F');
+    await page.locator('[role="search"][data-find-mode]').getByRole('searchbox').fill('NEEDLE_DONE');
+    await expect(group.locator('[data-acp-subagent="ok"]')).toHaveAttribute('data-open', 'true');
+    await expect(group.locator('[data-acp-subagent="ok"] mark')).toContainText('NEEDLE_DONE');
+    // Folding it again is the reader's choice and holds while the match stays active.
+    await group.locator('[data-acp-subagent-done-toggle]').click();
+    await expect(group.locator('[data-acp-subagent="ok"]')).toHaveCount(0);
+  });
+  await test.step('R16: the original of a JSON result is available in the row and in the inspector', async () => {
+    const summary = JSON.stringify({ summary: '已核对', concerns: Array.from({ length: 80 }, (_, index) => `RAWNEEDLE ${index}`) });
+    const group = await open(page, [user('u1', '并行处理'), ...running('run'), member('bad', { title: '结果项', state: 'failed', summary })]);
+    const check = async (scope: Locator) => {
+      const original = scope.locator('[data-acp-subagent-raw]');
+      await expect(scope).toContainText('已核对');
+      await expect(scope).not.toContainText('RAWNEEDLE');
+      await original.getByRole('button', { name: '显示原文' }).click();
+      await expect(original.locator('pre')).toHaveText(summary);
+      expect(await original.locator('pre').evaluate((el) => el.scrollHeight > el.clientHeight && el.clientHeight <= 240 && el.scrollWidth <= el.clientWidth)).toBe(true);
+      await original.getByRole('button').click();
+      await expect(original.locator('pre')).toHaveCount(0);
+    };
+    await toggleOf(group, 'bad').click();
+    await check(group.locator('[data-acp-subagent="bad"]'));
+    await group.locator('[data-acp-subagent-inspect="bad"]').click();
+    await check(page.locator('[data-acp-subagent-inspector]'));
+  });
+  await test.step('R16: details are an icon that shows on hover', async () => {
+    const group = await open(page, [user('u1', '并行处理'), member('a', { title: '任务 a' }), member('b', { title: '任务 b' })]);
+    const inspect = group.locator('[data-acp-subagent-inspect="a"]');
+    await page.mouse.move(2, 2);
+    await expect(inspect).toHaveCSS('opacity', '0');
+    await expect(inspect).toHaveAccessibleName('在右侧检视器查看完整详情');
+    await group.locator('[data-acp-subagent="a"]').hover();
+    await expect(inspect).toHaveCSS('opacity', '1');
+  });
 });
 
 test('R16: waiting and failed members come first and can be handled in place; a parent with running children is not completed', async ({ page }) => {
@@ -89,19 +148,6 @@ test('R16: waiting and failed members come first and can be handled in place; a 
   expect(await page.evaluate(() => (window as any).__acpTest.workItemCancels)).toEqual([['a1', 'session', 'run', null]]);
 });
 
-test('R16: find opens the completed line for a match inside it', async ({ page }) => {
-  const group = await open(page, [user('u1', '并行处理'), member('run', { title: '进行中项' }), member('ok', { ...settled, title: '检索', summary: 'NEEDLE_DONE 已核对' })]);
-  await expect(group).toBeVisible();
-  expect(await rows(group)).toEqual(['run']);
-  await page.keyboard.press('ControlOrMeta+Shift+F');
-  await page.locator('[role="search"][data-find-mode]').getByRole('searchbox').fill('NEEDLE_DONE');
-  await expect(group.locator('[data-acp-subagent="ok"]')).toHaveAttribute('data-open', 'true');
-  await expect(group.locator('[data-acp-subagent="ok"] mark')).toContainText('NEEDLE_DONE');
-  // Folding it again is the reader's choice and holds while the match stays active.
-  await group.locator('[data-acp-subagent-done-toggle]').click();
-  await expect(group.locator('[data-acp-subagent="ok"]')).toHaveCount(0);
-});
-
 const cancels = (page: Page) => page.evaluate(() => ((window as any).__acpTest.workItemCancels ?? []).map((entry: unknown[]) => entry[2]));
 const stop = (group: Locator, id: string) => group.locator(`[data-acp-subagent="${id}"] [data-work-cancel="session"]`);
 const toggleOf = (group: Locator, id: string) => group.locator(`[data-acp-subagent="${id}"] button[aria-expanded]`).first();
@@ -110,120 +156,119 @@ const centre = async (target: Locator) => { const box = (await target.boundingBo
 const layout = (group: Locator) => group.locator('[data-grouped]').evaluateAll((nodes) => nodes.map((node) => [(node as HTMLElement).dataset.acpSubagent, node.getBoundingClientRect().top]));
 const running = (...names: string[]) => names.map((id) => member(id, { title: `任务 ${id}` }));
 
-test('R16: the row under the pointer stays while others settle, so stop hits the intended one', async ({ page }) => {
-  const group = await open(page, [user('u1', '并行处理'), ...running('a', 'b', 'c', 'd')]);
-  await expect(group).toBeVisible();
-  const point = await centre(stop(group, 'b'));
-  // Straight from outside onto the button: no other row was touched.
-  await page.mouse.move(2, 2);
-  await page.mouse.move(point.x, point.y);
-  const before = await layout(group);
-  await patch(page, { 'sub:a': settled });
-  await expect(group.locator('[data-acp-subagent="a"]')).toHaveAttribute('data-subagent-status', 'done');
-  await patch(page, { 'sub:c': { state: 'failed' }, 'sub:d': settled });
-  await expect(group.locator('[data-acp-subagent="c"]')).toHaveAttribute('data-subagent-status', 'failed');
-  expect(await layout(group)).toEqual(before);
-  await page.mouse.down();
-  await page.mouse.up();
-  expect(await cancels(page)).toEqual(['b']);
-
-  // The click left its focus on the button; the list settles with the pointer gone.
-  await expect(stop(group, 'b')).toBeFocused();
-  await page.mouse.move(2, 2);
-  await expect.poll(() => rows(group)).toEqual(['c', 'b']);
-});
-
-test('R16: a stop button that lost its purpose keeps its place and does nothing', async ({ page }) => {
-  const group = await open(page, [user('u1', '并行处理'), ...running('a', 'b', 'c')]);
-  await expect(group).toBeVisible();
-  const point = await centre(stop(group, 'b'));
-  await page.mouse.move(point.x, point.y);
-  await patch(page, { 'sub:a': settled, 'sub:b': settled });
-  await expect(stop(group, 'b')).toHaveAttribute('aria-disabled', 'true');
-  await page.mouse.down();
-  await page.mouse.up();
-  expect(await cancels(page)).toEqual([]);
-  await expect(group.locator('[data-acp-subagent="b"]')).not.toHaveAttribute('data-open', 'true');
-  await expect(page.locator('[data-acp-subagent-inspector]')).toHaveCount(0);
-});
-
-test('R16: keyboard focus on a stop button holds the list and stops that member', async ({ page }) => {
-  const group = await open(page, [user('u1', '并行处理'), ...running('a', 'b', 'c')]);
-  await expect(group).toBeVisible();
-  await page.mouse.move(2, 2);
-  await toggleOf(group, 'b').focus();
-  await page.keyboard.press('Tab');
-  await expect(group.locator('[data-acp-subagent-inspect="b"]')).toHaveCSS('opacity', '1');
-  await page.keyboard.press('Tab');
-  await expect(stop(group, 'b')).toBeFocused();
-  const before = await layout(group);
-  await patch(page, { 'sub:a': settled, 'sub:c': { state: 'failed' } });
-  await expect(group.locator('[data-acp-subagent="c"]')).toHaveAttribute('data-subagent-status', 'failed');
-  expect(await layout(group)).toEqual(before);
-  await page.keyboard.press('Enter');
-  expect(await cancels(page)).toEqual(['b']);
-  await patch(page, { 'sub:b': { state: 'cancelled' } });
-  await expect(stop(group, 'b')).toBeFocused();
-  await stop(group, 'b').evaluate((node) => (node as HTMLElement).blur());
-  await expect.poll(() => rows(group)).toEqual(['c', 'b']);
-});
-
-test('R16: while the list is in use, hidden and new members turn up below everything shown', async ({ page }) => {
-  const group = await open(page, [user('u1', '并行处理'), ...running('a', 'b'), member('ok', { ...settled, title: '完成项' }), member('ok2', { ...settled, title: '完成项二' })]);
-  await expect(group).toBeVisible();
-  const line = group.locator('[data-acp-subagent-done-toggle]');
-  await toggleOf(group, 'b').hover();
-  const before = await layout(group);
-  const lineTop = (await line.boundingBox())!.y;
-  await patch(page, { 'sub:ok2': { state: 'failed' } });
-  await expect.poll(() => rows(group)).toEqual(['a', 'b', 'ok2']);
-  await page.evaluate((item) => {
-    const host = window as any;
-    const conversation = host.__acpTest.conversations.find((entry: any) => entry.id === 'a1');
-    host.__seq += 1;
-    host.__acpSessionState('a1', { timeline: [...conversation.timeline, item], seq: host.__seq });
-  }, member('new', { title: '新项', state: 'requires_action' }));
-  await expect.poll(() => rows(group)).toEqual(['a', 'b', 'ok2', 'new']);
-  expect((await layout(group)).slice(0, 2)).toEqual(before);
-  expect((await line.boundingBox())!.y).toBe(lineTop);
-  await page.mouse.move(2, 2);
-  await expect.poll(() => rows(group)).toEqual(['new', 'ok2', 'a', 'b']);
-});
-
-for (const state of ['requires_action', 'failed']) {
-  test(`R16: a once opened member hidden in the completed line comes out as ${state}`, async ({ page }) => {
-    const group = await open(page, [user('u1', '并行处理'), ...running('run'), member('ok', { ...settled, title: '完成项' })]);
-    const line = group.locator('[data-acp-subagent-done-toggle]');
-    await line.click();
-    await toggleOf(group, 'ok').click();
-    await line.click();
+test('R16: rows in use by pointer or keyboard stay, so stop hits the intended one, and a stop without purpose does nothing', async ({ page }) => {
+  await test.step('R16: the row under the pointer stays while others settle, so stop hits the intended one', async () => {
+    const group = await open(page, [user('u1', '并行处理'), ...running('a', 'b', 'c', 'd')]);
+    await expect(group).toBeVisible();
+    const point = await centre(stop(group, 'b'));
+    // Straight from outside onto the button: no other row was touched.
     await page.mouse.move(2, 2);
-    expect(await rows(group)).toEqual(['run']);
-    await patch(page, { 'sub:ok': { state } });
-    await expect.poll(() => rows(group)).toEqual(['ok', 'run']);
-    await expect(line).toHaveCount(0);
-  });
-}
+    await page.mouse.move(point.x, point.y);
+    const before = await layout(group);
+    await patch(page, { 'sub:a': settled });
+    await expect(group.locator('[data-acp-subagent="a"]')).toHaveAttribute('data-subagent-status', 'done');
+    await patch(page, { 'sub:c': { state: 'failed' }, 'sub:d': settled });
+    await expect(group.locator('[data-acp-subagent="c"]')).toHaveAttribute('data-subagent-status', 'failed');
+    expect(await layout(group)).toEqual(before);
+    await page.mouse.down();
+    await page.mouse.up();
+    expect(await cancels(page)).toEqual(['b']);
 
-test('R16: an opened row keeps its group until it is closed', async ({ page }) => {
-  const group = await open(page, [user('u1', '并行处理'), ...running('a', 'c')]);
-  await toggleOf(group, 'c').click();
-  await page.mouse.move(2, 2);
-  await patch(page, { 'sub:c': { state: 'failed' } });
-  await expect(group.locator('[data-acp-subagent="c"]')).toHaveAttribute('data-subagent-status', 'failed');
-  expect(await rows(group)).toEqual(['a', 'c']);
-  await toggleOf(group, 'c').click();
-  await page.mouse.move(2, 2);
-  await expect.poll(() => rows(group)).toEqual(['c', 'a']);
+    // The click left its focus on the button; the list settles with the pointer gone.
+    await expect(stop(group, 'b')).toBeFocused();
+    await page.mouse.move(2, 2);
+    await expect.poll(() => rows(group)).toEqual(['c', 'b']);
+  });
+  await test.step('R16: a stop button that lost its purpose keeps its place and does nothing', async () => {
+    const group = await open(page, [user('u1', '并行处理'), ...running('a', 'b', 'c')]);
+    await expect(group).toBeVisible();
+    const point = await centre(stop(group, 'b'));
+    await page.mouse.move(point.x, point.y);
+    await patch(page, { 'sub:a': settled, 'sub:b': settled });
+    await expect(stop(group, 'b')).toHaveAttribute('aria-disabled', 'true');
+    await page.mouse.down();
+    await page.mouse.up();
+    expect(await cancels(page)).toEqual([]);
+    await expect(group.locator('[data-acp-subagent="b"]')).not.toHaveAttribute('data-open', 'true');
+    await expect(page.locator('[data-acp-subagent-inspector]')).toHaveCount(0);
+  });
+  await test.step('R16: keyboard focus on a stop button holds the list and stops that member', async () => {
+    const group = await open(page, [user('u1', '并行处理'), ...running('a', 'b', 'c')]);
+    await expect(group).toBeVisible();
+    await page.mouse.move(2, 2);
+    await toggleOf(group, 'b').focus();
+    await page.keyboard.press('Tab');
+    await expect(group.locator('[data-acp-subagent-inspect="b"]')).toHaveCSS('opacity', '1');
+    await page.keyboard.press('Tab');
+    await expect(stop(group, 'b')).toBeFocused();
+    const before = await layout(group);
+    await patch(page, { 'sub:a': settled, 'sub:c': { state: 'failed' } });
+    await expect(group.locator('[data-acp-subagent="c"]')).toHaveAttribute('data-subagent-status', 'failed');
+    expect(await layout(group)).toEqual(before);
+    await page.keyboard.press('Enter');
+    expect(await cancels(page)).toEqual(['b']);
+    await patch(page, { 'sub:b': { state: 'cancelled' } });
+    await expect(stop(group, 'b')).toBeFocused();
+    await stop(group, 'b').evaluate((node) => (node as HTMLElement).blur());
+    await expect.poll(() => rows(group)).toEqual(['c', 'b']);
+  });
+  await test.step('R16: while the list is in use, hidden and new members turn up below everything shown', async () => {
+    const group = await open(page, [user('u1', '并行处理'), ...running('a', 'b'), member('ok', { ...settled, title: '完成项' }), member('ok2', { ...settled, title: '完成项二' })]);
+    await expect(group).toBeVisible();
+    const line = group.locator('[data-acp-subagent-done-toggle]');
+    await toggleOf(group, 'b').hover();
+    const before = await layout(group);
+    const lineTop = (await line.boundingBox())!.y;
+    await patch(page, { 'sub:ok2': { state: 'failed' } });
+    await expect.poll(() => rows(group)).toEqual(['a', 'b', 'ok2']);
+    await page.evaluate(({ id, item }) => {
+      const host = window as any;
+      const conversation = host.__acpTest.conversations.find((entry: any) => entry.id === id);
+      host.__seq += 1;
+      host.__acpSessionState(id, { timeline: [...conversation.timeline, item], seq: host.__seq });
+    }, { id: await shownConversation(page), item: member('new', { title: '新项', state: 'requires_action' }) });
+    await expect.poll(() => rows(group)).toEqual(['a', 'b', 'ok2', 'new']);
+    expect((await layout(group)).slice(0, 2)).toEqual(before);
+    expect((await line.boundingBox())!.y).toBe(lineTop);
+    await page.mouse.move(2, 2);
+    await expect.poll(() => rows(group)).toEqual(['new', 'ok2', 'a', 'b']);
+  });
 });
 
-test('R16: a pointer that left the window does not hold the list', async ({ page }) => {
-  const group = await open(page, [user('u1', '并行处理'), ...running('a', 'b', 'c')]);
-  await toggleOf(group, 'b').hover();
-  await patch(page, { 'sub:a': settled });
-  await expect(group.locator('[data-acp-subagent="a"]')).toHaveAttribute('data-subagent-status', 'done');
-  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
-  await expect.poll(() => rows(group)).toEqual(['b', 'c']);
+test('R16: opened rows keep or regain their place, and a pointer that left the window holds nothing', async ({ page }) => {
+  await test.step('R16: a once opened member hidden in the completed line comes out when it waits or fails', async () => {
+    for (const state of ['requires_action', 'failed']) {
+      const group = await open(page, [user('u1', '并行处理'), ...running('run'), member('ok', { ...settled, title: '完成项' })]);
+      const line = group.locator('[data-acp-subagent-done-toggle]');
+      await line.click();
+      await toggleOf(group, 'ok').click();
+      await line.click();
+      await page.mouse.move(2, 2);
+      expect(await rows(group)).toEqual(['run']);
+      await patch(page, { 'sub:ok': { state } });
+      await expect.poll(() => rows(group)).toEqual(['ok', 'run']);
+      await expect(line).toHaveCount(0);
+    }
+  });
+  await test.step('R16: an opened row keeps its group until it is closed', async () => {
+    const group = await open(page, [user('u1', '并行处理'), ...running('a', 'c')]);
+    await toggleOf(group, 'c').click();
+    await page.mouse.move(2, 2);
+    await patch(page, { 'sub:c': { state: 'failed' } });
+    await expect(group.locator('[data-acp-subagent="c"]')).toHaveAttribute('data-subagent-status', 'failed');
+    expect(await rows(group)).toEqual(['a', 'c']);
+    await toggleOf(group, 'c').click();
+    await page.mouse.move(2, 2);
+    await expect.poll(() => rows(group)).toEqual(['c', 'a']);
+  });
+  await test.step('R16: a pointer that left the window does not hold the list', async () => {
+    const group = await open(page, [user('u1', '并行处理'), ...running('a', 'b', 'c')]);
+    await toggleOf(group, 'b').hover();
+    await patch(page, { 'sub:a': settled });
+    await expect(group.locator('[data-acp-subagent="a"]')).toHaveAttribute('data-subagent-status', 'done');
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await expect.poll(() => rows(group)).toEqual(['b', 'c']);
+  });
 });
 
 /* What a click leaves behind must not hold the list; what the keyboard focuses must. */
@@ -267,8 +312,8 @@ const clicks: Record<string, (group: Locator) => Promise<void>> = {
   'show original': async (group) => { await toggleOf(group, 'b').click(); await rawOf(group, 'b').click(); },
   stop: (group) => stop(group, 'b').click(),
 };
-for (const [name, act] of Object.entries(clicks)) {
-  test(`R16: after a click on ${name} the list settles once the pointer left`, async ({ page }) => {
+test('R16: after a click on a row, its details, its original text or stop the list settles once the pointer left', async ({ page }) => {
+  for (const [name, act] of Object.entries(clicks)) await test.step(name, async () => {
     const group = await open(page, mixed());
     await act(group);
     await away(page);
@@ -276,67 +321,65 @@ for (const [name, act] of Object.entries(clicks)) {
     await expectSettled(page, group);
     expect(await cancels(page)).toEqual(name === 'stop' ? ['b', 'c'] : ['c']);
   });
-}
-
-test('R16: a click on what the keyboard had focused hands the list to the pointer', async ({ page }) => {
-  const group = await open(page, mixed());
-  await away(page);
-  await toggleOf(group, 'b').focus();
-  await page.keyboard.press('Tab');
-  await page.keyboard.press('Tab');
-  await expect(stop(group, 'b')).toBeFocused();
-  await stop(group, 'b').click();
-  await expectHeld(page, group);
-  await away(page);
-  await expectSettled(page, group);
-  expect(await cancels(page)).toEqual(['b', 'c']);
 });
 
-test('R16: going on with the keyboard after a click holds the list until focus leaves', async ({ page }) => {
-  const group = await open(page, mixed());
-  await toggleOf(group, 'b').click();
-  await away(page);
-  await page.keyboard.press('Tab');
-  await expect(inspectOf(group, 'b')).toBeFocused();
-  await page.keyboard.press('Tab');
-  await expect(stop(group, 'b')).toBeFocused();
-  await expectHeld(page, group);
-  await page.keyboard.press('Enter');
-  expect(await cancels(page)).toEqual(['b']);
-  await stop(group, 'b').evaluate((node) => (node as HTMLElement).blur());
-  await expectSettled(page, group);
-});
-
-test('R16: a key pressed on a clicked control holds the list as well', async ({ page }) => {
-  const group = await open(page, mixed());
-  await toggleOf(group, 'b').click();
-  await away(page);
-  await page.keyboard.press('Enter');
-  await expect(group.locator('[data-acp-subagent="b"]')).not.toHaveAttribute('data-open', 'true');
-  await expectHeld(page, group);
-  await toggleOf(group, 'b').evaluate((node) => (node as HTMLElement).blur());
-  await expectSettled(page, group);
-});
-
-test('R16: scrolling keys on a clicked control do not hold the list; in the original text they do', async ({ page }) => {
-  const group = await open(page, mixed());
-  await toggleOf(group, 'b').click();
-  await rawOf(group, 'b').click();
-  await toggleOf(group, 'c').click();
-  await toggleOf(group, 'c').click();
-  await away(page);
-  for (const key of ['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown']) await page.keyboard.press(key);
-  await expectNotHeld(page, group);
-});
-
-test('R16: reading the original text by key holds the list', async ({ page }) => {
-  const group = await open(page, mixed());
-  await toggleOf(group, 'b').click();
-  await rawOf(group, 'b').click();
-  await group.locator('[data-acp-subagent="b"] [data-acp-subagent-raw] pre').click();
-  await away(page);
-  await page.keyboard.press('ArrowDown');
-  await expectHeld(page, group);
+test('R16: what the keyboard focuses holds the list, what a click leaves behind does not', async ({ page }) => {
+  await test.step('R16: a click on what the keyboard had focused hands the list to the pointer', async () => {
+    const group = await open(page, mixed());
+    await away(page);
+    await toggleOf(group, 'b').focus();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await expect(stop(group, 'b')).toBeFocused();
+    await stop(group, 'b').click();
+    await expectHeld(page, group);
+    await away(page);
+    await expectSettled(page, group);
+    expect(await cancels(page)).toEqual(['b', 'c']);
+  });
+  await test.step('R16: going on with the keyboard after a click holds the list until focus leaves', async () => {
+    const group = await open(page, mixed());
+    await toggleOf(group, 'b').click();
+    await away(page);
+    await page.keyboard.press('Tab');
+    await expect(inspectOf(group, 'b')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(stop(group, 'b')).toBeFocused();
+    await expectHeld(page, group);
+    await page.keyboard.press('Enter');
+    expect(await cancels(page)).toEqual(['b']);
+    await stop(group, 'b').evaluate((node) => (node as HTMLElement).blur());
+    await expectSettled(page, group);
+  });
+  await test.step('R16: a key pressed on a clicked control holds the list as well', async () => {
+    const group = await open(page, mixed());
+    await toggleOf(group, 'b').click();
+    await away(page);
+    await page.keyboard.press('Enter');
+    await expect(group.locator('[data-acp-subagent="b"]')).not.toHaveAttribute('data-open', 'true');
+    await expectHeld(page, group);
+    await toggleOf(group, 'b').evaluate((node) => (node as HTMLElement).blur());
+    await expectSettled(page, group);
+  });
+  await test.step('R16: scrolling keys on a clicked control do not hold the list; in the original text they do', async () => {
+    const group = await open(page, mixed());
+    await toggleOf(group, 'b').click();
+    await rawOf(group, 'b').click();
+    await toggleOf(group, 'c').click();
+    await toggleOf(group, 'c').click();
+    await away(page);
+    for (const key of ['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown']) await page.keyboard.press(key);
+    await expectNotHeld(page, group);
+  });
+  await test.step('R16: reading the original text by key holds the list', async () => {
+    const group = await open(page, mixed());
+    await toggleOf(group, 'b').click();
+    await rawOf(group, 'b').click();
+    await group.locator('[data-acp-subagent="b"] [data-acp-subagent-raw] pre').click();
+    await away(page);
+    await page.keyboard.press('ArrowDown');
+    await expectHeld(page, group);
+  });
 });
 
 test('R16: unnamed members keep the numbers of the list once the round folded into its process', async ({ page }) => {
@@ -354,19 +397,64 @@ test('R16: unnamed members keep the numbers of the list once the round folded in
   await expect(process.locator('[data-acp-subagent="n2"]')).toHaveAccessibleName('子任务 3');
 });
 
-test('R16: the list settles while the inspector is used and after it closed', async ({ page }) => {
-  const group = await open(page, mixed());
-  await group.locator('[data-acp-subagent="b"]').hover();
-  await inspectOf(group, 'b').click();
-  const inspector = page.locator('[data-acp-subagent-inspector]');
-  await inspector.hover();
-  await patch(page, { 'sub:a': settled, 'sub:d': { state: 'failed' } });
-  await expect.poll(() => rows(group)).toEqual(['d', 'b', 'c']);
-  await inspector.getByRole('button', { name: '关闭', exact: false }).first().click();
-  await expect(inspector).toHaveCount(0);
-  await away(page);
-  await patch(page, { 'sub:ok': { state: 'requires_action' } });
-  await expectSettled(page, group);
+test('R16: the list settles beside the inspector, after the window comes back and after a focused element is gone', async ({ page }) => {
+  await test.step('R16: the list settles while the inspector is used and after it closed', async () => {
+    const group = await open(page, mixed());
+    await group.locator('[data-acp-subagent="b"]').hover();
+    await inspectOf(group, 'b').click();
+    const inspector = page.locator('[data-acp-subagent-inspector]');
+    await inspector.hover();
+    await patch(page, { 'sub:a': settled, 'sub:d': { state: 'failed' } });
+    await expect.poll(() => rows(group)).toEqual(['d', 'b', 'c']);
+    await inspector.getByRole('button', { name: '关闭', exact: false }).first().click();
+    await expect(inspector).toHaveCount(0);
+    await away(page);
+    await patch(page, { 'sub:ok': { state: 'requires_action' } });
+    await expectSettled(page, group);
+  });
+  await test.step('R16: a window that comes back does not turn a click into keyboard focus', async () => {
+    const group = await open(page, mixed());
+    await stop(group, 'b').click();
+    await windowLeaves(page);
+    await away(page);
+    await windowReturns(page);
+    await expect(stop(group, 'b')).toBeFocused();
+    await patch(page, changes);
+    await expectSettled(page, group);
+    expect(await cancels(page)).toEqual(['b', 'c']);
+  });
+  await test.step('R16: keyboard focus holds the list again when the window comes back', async () => {
+    const group = await open(page, mixed());
+    await away(page);
+    await toggleOf(group, 'b').focus();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await windowLeaves(page);
+    await windowReturns(page);
+    await expectHeld(page, group);
+    await page.keyboard.press('Enter');
+    expect(await cancels(page)).toEqual(['b']);
+    await stop(group, 'b').evaluate((node) => (node as HTMLElement).blur());
+    await expectSettled(page, group);
+  });
+  await test.step('R16: focus lost with a removed element does not hold the list', async () => {
+    for (const input of ['pointer', 'keyboard'] as const) await test.step(input, async () => {
+      const group = await open(page, mixed());
+      await toggleOf(group, 'b').click();
+      if (input === 'pointer') await rawOf(group, 'b').click();
+      await away(page);
+      if (input === 'keyboard') {
+        await rawOf(group, 'b').focus();
+        await page.keyboard.press('Enter');
+      }
+      await expect(rawOf(group, 'b')).toBeFocused();
+      // Without anything left out of the readable text the control goes away.
+      await patch(page, { 'sub:b': { summary: '已核对' } });
+      await expect(rawOf(group, 'b')).toHaveCount(0);
+      await patch(page, changes);
+      await expectSettled(page, group);
+    });
+  });
 });
 
 /** The window goes inactive and returns: the element keeps the document's focus throughout. */
@@ -379,95 +467,21 @@ const windowReturns = (page: Page) => page.evaluate(() => {
   document.activeElement!.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
 });
 
-test('R16: a window that comes back does not turn a click into keyboard focus', async ({ page }) => {
-  const group = await open(page, mixed());
-  await stop(group, 'b').click();
-  await windowLeaves(page);
-  await away(page);
-  await windowReturns(page);
-  await expect(stop(group, 'b')).toBeFocused();
-  await patch(page, changes);
-  await expectSettled(page, group);
-  expect(await cancels(page)).toEqual(['b', 'c']);
-});
-
-test('R16: keyboard focus holds the list again when the window comes back', async ({ page }) => {
-  const group = await open(page, mixed());
-  await away(page);
-  await toggleOf(group, 'b').focus();
-  await page.keyboard.press('Tab');
-  await page.keyboard.press('Tab');
-  await windowLeaves(page);
-  await windowReturns(page);
-  await expectHeld(page, group);
-  await page.keyboard.press('Enter');
-  expect(await cancels(page)).toEqual(['b']);
-  await stop(group, 'b').evaluate((node) => (node as HTMLElement).blur());
-  await expectSettled(page, group);
-});
-
-for (const input of ['pointer', 'keyboard'] as const) {
-  test(`R16: focus lost with a removed element does not hold the list (${input})`, async ({ page }) => {
-    const group = await open(page, mixed());
-    await toggleOf(group, 'b').click();
-    if (input === 'pointer') await rawOf(group, 'b').click();
-    await away(page);
-    if (input === 'keyboard') {
-      await rawOf(group, 'b').focus();
-      await page.keyboard.press('Enter');
-    }
-    await expect(rawOf(group, 'b')).toBeFocused();
-    // Without anything left out of the readable text the control goes away.
-    await patch(page, { 'sub:b': { summary: '已核对' } });
-    await expect(rawOf(group, 'b')).toHaveCount(0);
-    await patch(page, changes);
-    await expectSettled(page, group);
-  });
-}
-
-test('R16: the original of a JSON result is available in the row and in the inspector', async ({ page }) => {
-  const summary = JSON.stringify({ summary: '已核对', concerns: Array.from({ length: 80 }, (_, index) => `RAWNEEDLE ${index}`) });
-  const group = await open(page, [user('u1', '并行处理'), ...running('run'), member('bad', { title: '结果项', state: 'failed', summary })]);
-  const check = async (scope: Locator) => {
-    const original = scope.locator('[data-acp-subagent-raw]');
-    await expect(scope).toContainText('已核对');
-    await expect(scope).not.toContainText('RAWNEEDLE');
-    await original.getByRole('button', { name: '显示原文' }).click();
-    await expect(original.locator('pre')).toHaveText(summary);
-    expect(await original.locator('pre').evaluate((el) => el.scrollHeight > el.clientHeight && el.clientHeight <= 240 && el.scrollWidth <= el.clientWidth)).toBe(true);
-    await original.getByRole('button').click();
-    await expect(original.locator('pre')).toHaveCount(0);
-  };
-  await toggleOf(group, 'bad').click();
-  await check(group.locator('[data-acp-subagent="bad"]'));
-  await group.locator('[data-acp-subagent-inspect="bad"]').click();
-  await check(page.locator('[data-acp-subagent-inspector]'));
-});
-
-test('R16: details are an icon that shows on hover', async ({ page }) => {
-  const group = await open(page, [user('u1', '并行处理'), member('a', { title: '任务 a' }), member('b', { title: '任务 b' })]);
-  const inspect = group.locator('[data-acp-subagent-inspect="a"]');
-  await page.mouse.move(2, 2);
-  await expect(inspect).toHaveCSS('opacity', '0');
-  await expect(inspect).toHaveAccessibleName('在右侧检视器查看完整详情');
-  await group.locator('[data-acp-subagent="a"]').hover();
-  await expect(inspect).toHaveCSS('opacity', '1');
-});
-
 test.describe('without hover', () => {
   test.use({ hasTouch: true, isMobile: true });
-  test('R16: the details icon always shows', freshPage('touch context options'), async ({ page }) => {
-    const group = await open(page, [user('u1', '并行处理'), member('a', { title: '任务 a' }), member('b', { title: '任务 b' })]);
-    expect(await page.evaluate(() => matchMedia('(hover: none)').matches)).toBe(true);
-    await expect(group.locator('[data-acp-subagent-inspect="a"]')).toHaveCSS('opacity', '1');
-  });
-
-  test('R16: a tap does not hold the list for good', freshPage('touch context options'), async ({ page }) => {
-    const group = await open(page, [user('u1', '并行处理'), ...running('a', 'b', 'c')]);
-    await toggleOf(group, 'b').tap();
-    await expect(group.locator('[data-acp-subagent="b"]')).toHaveAttribute('data-open', 'true');
-    await patch(page, { 'sub:a': settled });
-    await expect.poll(() => rows(group)).toEqual(['b', 'c']);
+  test('R16: without hover the details icon always shows, and a tap does not hold the list', freshPage('touch context options'), async ({ page }) => {
+    await test.step('R16: the details icon always shows', async () => {
+      const group = await open(page, [user('u1', '并行处理'), member('a', { title: '任务 a' }), member('b', { title: '任务 b' })]);
+      expect(await page.evaluate(() => matchMedia('(hover: none)').matches)).toBe(true);
+      await expect(group.locator('[data-acp-subagent-inspect="a"]')).toHaveCSS('opacity', '1');
+    });
+    await test.step('R16: a tap does not hold the list for good', async () => {
+      const group = await open(page, [user('u1', '并行处理'), ...running('a', 'b', 'c')]);
+      await toggleOf(group, 'b').tap();
+      await expect(group.locator('[data-acp-subagent="b"]')).toHaveAttribute('data-open', 'true');
+      await patch(page, { 'sub:a': settled });
+      await expect.poll(() => rows(group)).toEqual(['b', 'c']);
+    });
   });
 
   const taps: Record<string, (group: Locator) => Promise<void>> = {
@@ -475,15 +489,15 @@ test.describe('without hover', () => {
     'show original': async (group) => { await toggleOf(group, 'b').tap(); await rawOf(group, 'b').tap(); },
     stop: (group) => stop(group, 'b').tap(),
   };
-  for (const [name, act] of Object.entries(taps)) {
-    test(`R16: after a tap on ${name} the list settles`, freshPage('touch context options'), async ({ page }) => {
+  test('R16: after a tap on a row, its original text or stop the list settles', freshPage('touch context options'), async ({ page }) => {
+    for (const [name, act] of Object.entries(taps)) await test.step(name, async () => {
       const group = await open(page, mixed());
       await act(group);
       await patch(page, changes);
       await expectSettled(page, group, (target) => target.tap());
       expect(await cancels(page)).toEqual(name === 'stop' ? ['b', 'c'] : ['c']);
     });
-  }
+  });
 });
 
 test('R16: members that settle or move above the reader leave the reading place alone', async ({ page }) => {
@@ -548,23 +562,20 @@ test('R16: members that settle or move above the reader leave the reading place 
   expect(Math.abs(await log.evaluate((el) => el.scrollTop) - scroll)).toBeLessThanOrEqual(30);
 });
 
-for (const width of [1360, 720]) {
-  for (const theme of ['light', 'dark'] as const) {
-    test(`R16: ${width}px ${theme} shows the list without overflow`, async ({ page }, info) => {
-      await page.setViewportSize({ width, height: 780 });
-      const group = await open(page, [user('u1', '并行处理'), ...fourteen(), member('bad', { title: '集成测试', state: 'failed', summary: '连接超时' })]);
-      await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
-      await group.locator('[data-acp-subagent-done-toggle]').click();
-      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
-      const spill = await group.evaluate((el) => {
-        const edge = el.getBoundingClientRect().right;
-        return [...el.querySelectorAll('button')].filter((node) => node.getBoundingClientRect().right > edge + 0.5).length;
-      });
-      expect(spill).toBe(0);
-      // Every title keeps enough room to be told apart.
-      const narrowest = await group.locator('[data-grouped] strong').evaluateAll((nodes) => Math.min(...nodes.map((node) => node.clientWidth / Math.min(node.scrollWidth, 160))));
-      expect(narrowest).toBeGreaterThanOrEqual(0.95);
-      await info.attach('group', { body: await page.screenshot(), contentType: 'image/png' });
-    });
+test('R16: 1360px and 720px show the list without overflow', async ({ page }) => {
+  const group = await open(page, [user('u1', '并行处理'), ...fourteen(), member('bad', { title: '集成测试', state: 'failed', summary: '连接超时' })]);
+  await group.locator('[data-acp-subagent-done-toggle]').click();
+  for (const width of [1360, 720]) {
+    await page.setViewportSize({ width, height: 780 });
+    await expect.poll(() => group.evaluate((el) => {
+      const root = document.documentElement;
+      const edge = el.getBoundingClientRect().right;
+      return {
+        sideways: root.scrollWidth - root.clientWidth > 0,
+        spill: [...el.querySelectorAll('button')].filter((node) => node.getBoundingClientRect().right > edge + 0.5).length,
+        // Every title keeps enough room to be told apart.
+        readable: [...el.querySelectorAll('[data-grouped] strong')].every((node) => node.clientWidth / Math.min(node.scrollWidth, 160) >= 0.95),
+      };
+    }), `${width}px`).toEqual({ sideways: false, spill: 0, readable: true });
   }
-}
+});

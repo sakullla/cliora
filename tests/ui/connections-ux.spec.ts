@@ -77,7 +77,7 @@ test('the configuration board states the applied profile of the current scope', 
   await expect(live).toHaveCount(0);
 });
 
-test('a stale binding is reported as no longer in effect, never as in effect', async ({ page }) => {
+test('a stale binding is reported as no longer in effect, never as in effect, and can be applied again', async ({ page }) => {
   await mockWorkspace(page, 3, { stale: true });
   const live = page.getByRole('region', { name: '工具' }).locator('[data-tools-live]');
   await expect(live).toHaveAttribute('data-live-tone', 'warning');
@@ -103,12 +103,6 @@ test('a stale binding is reported as no longer in effect, never as in effect', a
     probe.remove();
     return value;
   }));
-});
-
-test('a stale binding offers to apply the same configuration again from the live strip', async ({ page }) => {
-  await mockWorkspace(page, 3, { stale: true });
-  const live = page.getByRole('region', { name: '工具' }).locator('[data-tools-live]');
-  await expect(live).toHaveAttribute('data-live-state', 'invalid');
   await live.getByRole('button', { name: '重新应用', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __applyCalls?: string[] }).__applyCalls ?? [])).toEqual(['p0']);
 });

@@ -822,8 +822,8 @@ test('sidebar capsule & workbench handoff entries are hidden when off, appear wh
   expect(pageErrors).toEqual([]);
 });
 
-for (const locale of ['zh', 'en'] as const) test(`the host keeps its name beside the phone in the narrowest and the default sidebar (${locale})`, async ({ page }) => {
-  await page.addInitScript((value) => localStorage.setItem('cliora:language', value), locale);
+test('the host keeps its name beside the phone in the narrowest and the default sidebar', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('cliora:language', 'en'));
   await installAcpMock(page, { remoteHost: true, conversations: [snapshot({ id: 'a1', projectId: 'remote:folder', directory: '/srv/repo', timeline: [agentMessage('m1', 'ready')] } as never)] });
   await installMobileRemoteHarness(page, { enabled: true, remoteSshEnabled: true });
   await page.addInitScript(() => {
@@ -853,7 +853,7 @@ for (const locale of ['zh', 'en'] as const) test(`the host keeps its name beside
       };
     }, { message: `${width}` }).toEqual({ cut: false, small: true, apart: true, inside: true });
   }
-  await expect(phone).toHaveAccessibleName(locale === 'zh' ? /^手机远程 · / : /^Mobile · /);
+  await expect(phone).toHaveAccessibleName(/^Mobile · /);
 });
 
 test('sidebar capsule & handoff dialog surface listenError with working Retry restart and port fix action', async ({ page }) => {
@@ -1630,6 +1630,7 @@ test('desktop Workbench live-syncs externally created PTY sessions and PTY width
 
   // Resizing desktop viewport while mobile owns width does NOT push resize_workbench_session.
   await page.setViewportSize({ width: 1180, height: 760 });
+  // Deliberate window: the desktop may not push its own size.
   await page.waitForTimeout(150);
   expect((await getCalls(page)).resizeCalls.length).toBe(resizesBefore);
 
@@ -1872,51 +1873,50 @@ test('R6 regression: disabling mobile remote auto-closes handoff dialog, resets 
   expect(pageErrors).toEqual([]);
 });
 
-for (const width of [1160, 720]) for (const theme of ['light', 'dark'] as const) {
-  test(`groups are separated by one line each, all of the same length (${width}px, ${theme})`, async ({ page }, info) => {
-    await page.setViewportSize({ width, height: 2600 });
-    await page.emulateMedia({ colorScheme: theme });
-    await installAcpMock(page);
-    await installMobileRemoteHarness(page, { enabled: true, hasTailscale: true, quickTunnelAvailable: true });
-    await page.goto('/');
-    const modal = await openMobileRemoteSettings(page);
-    await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
-    const panel = modal.locator('[data-mobile-remote-settings]');
-    await expect(panel.locator('[data-paired-device]').first()).toBeVisible();
-    /** Every line drawn across the panel, from top to bottom. */
-    const lines = () => panel.evaluate((root) => {
-      const found = [...root.querySelectorAll<HTMLElement>('section, section div, section ul, section li')].flatMap((node) => {
-        const style = getComputedStyle(node);
-        const box = node.getBoundingClientRect();
-        // A framed box is no separator, and a filled one keeps its own lines inside.
-        if (!box.height || Number.parseFloat(style.borderLeftWidth)) return [];
-        for (let outer = node.parentElement; outer && outer !== root; outer = outer.parentElement) if (Number.parseFloat(getComputedStyle(outer).borderTopLeftRadius)) return [];
-        const span = { left: Math.round(box.left), right: Math.round(box.right) };
-        return [
-          ...(Number.parseFloat(style.borderTopWidth) ? [{ ...span, y: Math.round(box.top) }] : []),
-          ...(Number.parseFloat(style.borderBottomWidth) ? [{ ...span, y: Math.round(box.bottom) }] : []),
-        ];
-      });
-      return found.sort((a, b) => a.y - b.y);
+test('groups are separated by one line each, all of the same length', async ({ page }) => {
+  await installAcpMock(page);
+  await installMobileRemoteHarness(page, { enabled: true, hasTailscale: true, quickTunnelAvailable: true });
+  await page.setViewportSize({ width: 1160, height: 2600 });
+  await page.goto('/');
+  const modal = await openMobileRemoteSettings(page);
+  const panel = modal.locator('[data-mobile-remote-settings]');
+  await expect(panel.locator('[data-paired-device]').first()).toBeVisible();
+  /** Every line drawn across the panel, from top to bottom. */
+  const lines = () => panel.evaluate((root) => {
+    const found = [...root.querySelectorAll<HTMLElement>('section, section div, section ul, section li')].flatMap((node) => {
+      const style = getComputedStyle(node);
+      const box = node.getBoundingClientRect();
+      // A framed box is no separator, and a filled one keeps its own lines inside.
+      if (!box.height || Number.parseFloat(style.borderLeftWidth)) return [];
+      for (let outer = node.parentElement; outer && outer !== root; outer = outer.parentElement) if (Number.parseFloat(getComputedStyle(outer).borderTopLeftRadius)) return [];
+      const span = { left: Math.round(box.left), right: Math.round(box.right) };
+      return [
+        ...(Number.parseFloat(style.borderTopWidth) ? [{ ...span, y: Math.round(box.top) }] : []),
+        ...(Number.parseFloat(style.borderBottomWidth) ? [{ ...span, y: Math.round(box.bottom) }] : []),
+      ];
     });
-    const check = async () => {
-      const all = await lines();
-      expect(all.length).toBeGreaterThan(5);
-      expect(new Set(all.map((line) => `${line.left}-${line.right}`)).size).toBe(1);
-      // The shortest thing between two lines is a row; anything less is a doubled line.
-      const near = all.slice(1).filter((line, index) => line.y - all[index].y < 32).map((line) => line.y);
-      expect(near).toEqual([]);
-    };
-    await check();
-    await info.attach('folded', { body: await modal.screenshot(), contentType: 'image/png' });
+    return found.sort((a, b) => a.y - b.y);
+  });
+  const check = async (where: string) => {
+    const all = await lines();
+    expect(all.length, where).toBeGreaterThan(5);
+    expect(new Set(all.map((line) => `${line.left}-${line.right}`)).size, where).toBe(1);
+    // The shortest thing between two lines is a row; anything less is a doubled line.
+    const near = all.slice(1).filter((line, index) => line.y - all[index].y < 32).map((line) => line.y);
+    expect(near, where).toEqual([]);
+  };
+  for (const [width, theme] of [[1160, 'light'], [720, 'dark']] as const) {
+    await page.setViewportSize({ width, height: 2600 });
+    await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+    await check(`${width} ${theme} folded`);
     for (const name of ['network', 'notify', 'security']) {
       const item = panel.locator(`[data-collapsible="${name}"]`);
       const trigger = item.locator('button[aria-expanded]').first();
       if (await trigger.getAttribute('aria-expanded') === 'false') await trigger.click();
       await expect(trigger).toHaveAttribute('aria-expanded', 'true');
-      await info.attach(name, { body: await modal.screenshot(), contentType: 'image/png' });
-      await check();
+      await check(`${width} ${theme} ${name}`);
       await trigger.click();
+      await expect(trigger).toHaveAttribute('aria-expanded', 'false');
     }
-  });
-}
+  }
+});

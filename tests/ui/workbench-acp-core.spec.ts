@@ -1101,7 +1101,7 @@ test('R2/R3/R4 regressions: subagent inline expand keeps summary & find highligh
   await expect(body.locator('[data-acp-status="output"] [data-acp-activity="running"]')).toContainText('npm run build:verify');
 });
 
-for (const width of [1160, 1920]) test(`a failed step in the conversation keeps its title, reason and place readable at ${width}px`, async ({ page }) => {
+test('a failed step in the conversation keeps its title, reason and place readable at 1160px and 1920px', async ({ page }) => {
   const LONG = 'npm run harvest -- --orchard=north --reporter=line --rows="one two three four five six seven" --workers=4 --retries=0 --timeout=90000 --output=build/harvest/report';
   const place = 'C:/work/packages/orchard/application/services/irrigation/northern-terrace/schedule.ts';
   const failed = (id: string, title: string, reason: string) => toolItem(id, {
@@ -1113,7 +1113,7 @@ for (const width of [1160, 1920]) test(`a failed step in the conversation keeps 
     failed('short', 'make water', 'Error: valve is closed'), failed('long', LONG, 'Error: pump is offline'),
     agentMessage('m1', 'Stopped'), { kind: 'turn', id: 'end-1', reason: 'end_turn', turnId: 'turn-1' },
   ] as never })] });
-  await page.setViewportSize({ width, height: 900 });
+  await page.setViewportSize({ width: 1160, height: 900 });
   await openWorkbench(page);
   await page.locator('[data-tool="inspector"]').click();
   await expect(page.locator('[data-acp-inspector]')).toBeVisible();
@@ -1132,10 +1132,13 @@ for (const width of [1160, 1920]) test(`a failed step in the conversation keeps 
       pathWidth: path.clientWidth, beside: Math.abs(path.getBoundingClientRect().top - hint.getBoundingClientRect().top) < 2, inside: [hint, title, path].every((node) => node.getBoundingClientRect().right <= edge + 0.5),
     };
   });
-  const [short, long] = [await read(0), await read(1)];
-  expect(short).toMatchObject({ titleWhole: true, reasonWhole: true, reason: 'Error: valve is closed', beside: true, inside: true });
-  expect(long).toMatchObject({ titleWhole: false, reasonWhole: true, reason: 'Error: pump is offline', beside: true, inside: true });
-  expect(long.titleWidth).toBeGreaterThan(200);
-  for (const step of [short, long]) expect(step.pathWidth).toBeGreaterThanOrEqual(80);
+  for (const width of [1160, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => read(0), `${width}px`).toMatchObject({ titleWhole: true, reasonWhole: true, reason: 'Error: valve is closed', beside: true, inside: true });
+    const [short, long] = [await read(0), await read(1)];
+    expect(long, `${width}px`).toMatchObject({ titleWhole: false, reasonWhole: true, reason: 'Error: pump is offline', beside: true, inside: true });
+    expect(long.titleWidth, `${width}px`).toBeGreaterThan(200);
+    for (const step of [short, long]) expect(step.pathWidth, `${width}px`).toBeGreaterThanOrEqual(80);
+  }
   await expect(steps.nth(1)).toContainText('退出码 7');
 });

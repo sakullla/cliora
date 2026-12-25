@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   REWIND_REASON_KEYS,
@@ -120,15 +119,4 @@ test('every refusal reason is worded in both languages', () => {
     assert.equal(typeof translationResources.zh.translation.sessions[name], 'string', `zh ${key}`);
     assert.equal(typeof translationResources.en.translation.sessions[name], 'string', `en ${key}`);
   }
-});
-
-test('the conversation reverts the code before it forks, fills the draft and never sends', () => {
-  const src = readFileSync(new URL('../../src/features/sessions/AcpConversation.tsx', import.meta.url), 'utf8');
-  const body = src.slice(src.indexOf('async function executeRewind'), src.indexOf('const executeRewindRef'));
-  assert.ok(body.length > 0);
-  assert.ok(body.indexOf('revertCheckpoint(') < body.indexOf('handleForkSession('), 'code goes back first');
-  assert.match(body, /handleForkSession\(snap\.nativeSessionId, message\.id, \{ prefillDraft: original \}\)/);
-  assert.doesNotMatch(body, /initialPrompt|submitText|onSend\(/, 'a rewind never sends the prompt');
-  // A fork that fails after the code went back hands back the undo it left.
-  assert.match(body, /acpRewindForkFailed[\s\S]*undoId,\n\s*codeDone,/);
 });

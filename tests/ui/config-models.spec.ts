@@ -6,6 +6,8 @@ import path from 'node:path';
 // Registered editor harness: projections/actions match each Rust adapter's
 // describe/read/edit_inherited contract. It does not establish native loading.
 let harness: string;
+// One worker runs this file, so the editor page is built once and not again in every worker.
+test.describe.configure({ mode: 'default' });
 test.beforeAll(async () => {
   const entry = 'virtual:multi-model-editor-test';
   const source = `

@@ -344,12 +344,7 @@ test('endpoint reconnect resumes once, keeps the failed recovery visible and ret
     timeline: [agentMessage('original', 'Original history')],
   })] });
   await openWorkbench(page);
-  const tab = page.locator('[role="tab"][data-session-id="endpoint"]');
-  if (!(await tab.isVisible())) {
-    const ended = page.getByRole('complementary', { name: '会话列表' }).getByRole('button', { name: /已结束/ });
-    if (await ended.isVisible()) await ended.click();
-  }
-  if (await tab.isVisible()) await tab.click();
+  await page.locator('[role="tab"][data-session-id="endpoint"]').click();
   const resume = page.locator('[data-acp-ended-resume-history]');
   await expect(resume).toHaveAttribute('data-variant', 'primary');
   await page.evaluate(() => {

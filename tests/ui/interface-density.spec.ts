@@ -254,25 +254,29 @@ test('shared components keep one shape per density in both themes, with reachabl
   await page.route('**/__density-gallery.js', (route) => route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: script }));
   await page.route('**/__density-gallery.css', (route) => route.fulfill({ contentType: 'text/css; charset=utf-8', body: style }));
   await page.goto('/__density-gallery');
+  await expect(page.locator('[data-list-row]')).toHaveCount(3);
 
-  const height = (selector: string) => page.locator(selector).first().evaluate((node) => node.getBoundingClientRect().height);
   const measured: Record<string, Record<string, number>> = {};
   for (const density of densities) for (const theme of ['light', 'dark']) {
     await page.evaluate(([d, t]) => { document.documentElement.dataset.density = d; document.documentElement.dataset.theme = t; }, [density, theme]);
     const label = `${density} ${theme}`;
-    measured[label] = {
-      button: await height('[data-part="buttons"] button'),
-      small: await height('[data-part="buttons"] button[data-size="sm"]'),
-      search: await height('[data-part="fields"] .search-field'),
-      segmented: await height('[data-part="fields"] [role="radiogroup"]'),
-      segmentedSmall: await height('[data-part="fields"] [role="radiogroup"][aria-label="排序"]'),
-      badge: await height('[data-part="tags"] > span'),
-      row: await height('[data-list-row]:last-child'),
-      cardPad: await page.locator('[data-card]').first().evaluate((node) => parseFloat(getComputedStyle(node).paddingLeft)),
-      rowPad: await page.locator('[data-list-row]').first().evaluate((node) => parseFloat(getComputedStyle(node.firstElementChild!).paddingLeft)),
-      twoLine: await height('[data-list-row][data-two-line]'),
-      skeleton: await height('.skeleton-line'),
-    };
+    measured[label] = await page.evaluate(() => {
+      const height = (selector: string) => document.querySelector(selector)!.getBoundingClientRect().height;
+      const pad = (node: Element) => parseFloat(getComputedStyle(node).paddingLeft);
+      return {
+        button: height('[data-part="buttons"] button'),
+        small: height('[data-part="buttons"] button[data-size="sm"]'),
+        search: height('[data-part="fields"] .search-field'),
+        segmented: height('[data-part="fields"] [role="radiogroup"]'),
+        segmentedSmall: height('[data-part="fields"] [role="radiogroup"][aria-label="排序"]'),
+        badge: height('[data-part="tags"] > span'),
+        row: height('[data-list-row]:last-child'),
+        cardPad: pad(document.querySelector('[data-card]')!),
+        rowPad: pad(document.querySelector('[data-list-row]')!.firstElementChild!),
+        twoLine: height('[data-list-row][data-two-line]'),
+        skeleton: height('.skeleton-line'),
+      };
+    });
     const sizes = measured[label];
     const wanted = sizesOf[density];
     expect(sizes.button, label).toBe(wanted.control);

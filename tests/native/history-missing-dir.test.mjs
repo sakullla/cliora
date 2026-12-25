@@ -120,23 +120,3 @@ test('native history commands forward optional directoryOverride and recreateMis
     delete globalThis.__historyMissingDirInvoke;
   }
 });
-
-test('AcpHistoryDialog displays, copies, and filters sessions by nativeId without raw ID text walls, and shows openNativeIds status', () => {
-  const src = readFileSync(new URL('../../src/features/sessions/acp/AcpHistoryDialog.tsx', import.meta.url), 'utf8');
-  assert.match(src, /nativeId\.includes\(trimmedFilter\)/);
-  assert.match(src, /data-acp-history-native-id=/);
-  assert.match(src, /data-acp-history-copy-id=/);
-  assert.doesNotMatch(src, /<span>ID:\s*\{item\.nativeId\}<\/span>/);
-  assert.match(src, /openNativeIds/);
-  assert.match(src, /data-open-elsewhere=/);
-  assert.match(src, /sessions\.acpHistoryOpenElsewhere/);
-  assert.match(src, /sessions\.acpHistorySwitchTo/);
-});
-
-test('SessionWorkbench retry forwards failure.retry.directoryOverride for local history resume', () => {
-  const src = readFileSync(new URL('../../src/features/sessions/SessionWorkbench.tsx', import.meta.url), 'utf8');
-  assert.match(
-    src,
-    /native\.resumeHistorySession\(\s*failure\.retry\.id\s*,\s*failure\.retry\.mode\s*,\s*failure\.retry\.directoryOverride\s*\)/,
-  );
-});

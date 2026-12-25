@@ -124,6 +124,7 @@ test('a recent saved scan index skips the opening scan', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
   await expect(page.getByRole('button', { name: /Indexed session/ })).toBeVisible();
+  // Deliberate window: no scan may start behind the index.
   await page.waitForTimeout(400);
   expect(await page.evaluate(() => (window as unknown as { __scanProbe: { scans: number } }).__scanProbe.scans)).toBe(0);
 });
@@ -1309,7 +1310,8 @@ test('returning to a conversation restores find, reading options, match and plac
     const message = document.querySelector('[data-message-id="m20"]')!;
     box.scrollTop += message.getBoundingClientRect().top - box.getBoundingClientRect().top + 37;
   });
-  await page.waitForTimeout(50);
+  // The scroll event, and with it the remembered place, comes with the next frame.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const place = await messageTop(page, 'm20');
   expect(place).toBeLessThan(0);
   const expectRestored = async () => {
@@ -1376,7 +1378,8 @@ test('narrow records return to the list row and keep the reading place of the op
     const message = document.querySelector('[data-message-id="m12"]')!;
     box.scrollTop += message.getBoundingClientRect().top - box.getBoundingClientRect().top + 20;
   });
-  await page.waitForTimeout(50);
+  // The scroll event, and with it the remembered place, comes with the next frame.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const place = await messageTop(page, 'm12');
   await nav.getByRole('button', { name: '首页' }).click();
   await nav.getByRole('button', { name: '记录' }).click();
@@ -1898,46 +1901,45 @@ const sidewaysOverflow = (page: import('@playwright/test').Page) => page.evaluat
   return found;
 });
 
-for (const [language, title] of [['Chinese', LONG_ZH], ['unspaced English', LONG_EN]] as const) {
-  for (const [state, fixture, control] of [
-    ['ready', {}, '在工作台继续'],
-    ['refused', { planError: { message: LONG_EN, launch_stage: 'tool' } }, '前往工具页'],
-    ['directory missing', { resumeReason: '原项目目录不存在，请先关联有效目录', resumeBlock: 'missing_directory', detail: { originalCwdMissing: true, effectiveCwd: null } }, '重建原目录并恢复'],
-  ] as const) {
-    test(`long ${language} data keeps every header control in view: ${state}`, async ({ page }) => {
-      await installResume(page, { ...fixture, question: LONG_EN, projects: LONG_PROJECT, session: { title, model: LONG_EN, cwd: `/work/${LONG_EN}`, nativeId: LONG_ID, projectId: 'orchard' } } as ResumeFixture);
-      await page.goto('/');
-      await openRecords(page);
-      const heading = page.locator('main h2').filter({ hasText: title });
-      const main = page.locator('main');
-      for (const width of [720, 800, 1040, 1160, 1920]) {
-        await page.setViewportSize({ width, height: 780 });
-        if (!await heading.isVisible()) await page.locator('[data-session-id="orchard-0"]').click();
-        for (const density of ['compact', 'standard', 'relaxed']) {
-          await page.evaluate((value) => { document.documentElement.dataset.density = value; }, density);
-          const where = `${width} ${density}`;
-          await expect(main.getByRole('button', { name: control, exact: true }), where).toBeInViewport({ ratio: 1 });
-          await expect(page.getByRole('button', { name: '收藏会话', exact: true }), where).toBeInViewport({ ratio: 1 });
-          await expect(page.locator('summary', { hasText: '会话选项' }), where).toBeInViewport({ ratio: 1 });
-          await expect.poll(() => sidewaysOverflow(page), where).toEqual([]);
-          // One line, cut with an ellipsis, with the whole title on hover.
-          const line = await heading.evaluate((node) => ({ height: node.getBoundingClientRect().height, line: Number.parseFloat(getComputedStyle(node).lineHeight), cut: node.scrollWidth > node.clientWidth, overflow: getComputedStyle(node).textOverflow, title: node.getAttribute('title') }));
-          expect(line.height, where).toBeLessThanOrEqual(line.line + 1);
-          expect(line, where).toMatchObject({ overflow: 'ellipsis', title });
-          if (title === LONG_EN) expect(line.cut, where).toBe(true);
-        }
-        // The menus hold the same long values.
-        for (const name of width < 1900 ? ['会话选项', '提问目录'] : ['会话选项']) {
-          await main.locator('summary', { hasText: name }).click();
-          const panel = main.getByRole('region', { name, exact: true }).or(main.locator('details[open] > div')).first();
-          await expect(panel, `${name} ${width}`).toBeVisible();
-          expect(await panel.evaluate((node) => { const box = node.getBoundingClientRect(); return node.scrollWidth <= node.clientWidth + 1 && box.left >= 0 && box.right <= innerWidth; }), `${name} ${width}`).toBe(true);
-          await page.keyboard.press('Escape');
-          await expect(main.locator('details[open]')).toHaveCount(0);
-        }
+// The title is one cut line in either language, so each state takes one of them.
+for (const [language, title, state, fixture, control] of [
+  ['Chinese', LONG_ZH, 'ready', {}, '在工作台继续'],
+  ['unspaced English', LONG_EN, 'refused', { planError: { message: LONG_EN, launch_stage: 'tool' } }, '前往工具页'],
+  ['unspaced English', LONG_EN, 'directory missing', { resumeReason: '原项目目录不存在，请先关联有效目录', resumeBlock: 'missing_directory', detail: { originalCwdMissing: true, effectiveCwd: null } }, '重建原目录并恢复'],
+] as const) {
+  test(`long ${language} data keeps every header control in view: ${state}`, async ({ page }) => {
+    await installResume(page, { ...fixture, question: LONG_EN, projects: LONG_PROJECT, session: { title, model: LONG_EN, cwd: `/work/${LONG_EN}`, nativeId: LONG_ID, projectId: 'orchard' } } as ResumeFixture);
+    await page.goto('/');
+    await openRecords(page);
+    const heading = page.locator('main h2').filter({ hasText: title });
+    const main = page.locator('main');
+    for (const width of [720, 1040, 1160, 1920]) {
+      await page.setViewportSize({ width, height: 780 });
+      if (!await heading.isVisible()) await page.locator('[data-session-id="orchard-0"]').click();
+      for (const density of ['compact', 'standard', 'relaxed']) {
+        await page.evaluate((value) => { document.documentElement.dataset.density = value; }, density);
+        const where = `${width} ${density}`;
+        await expect(main.getByRole('button', { name: control, exact: true }), where).toBeInViewport({ ratio: 1 });
+        await expect(page.getByRole('button', { name: '收藏会话', exact: true }), where).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('summary', { hasText: '会话选项' }), where).toBeInViewport({ ratio: 1 });
+        await expect.poll(() => sidewaysOverflow(page), where).toEqual([]);
+        // One line, cut with an ellipsis, with the whole title on hover.
+        const line = await heading.evaluate((node) => ({ height: node.getBoundingClientRect().height, line: Number.parseFloat(getComputedStyle(node).lineHeight), cut: node.scrollWidth > node.clientWidth, overflow: getComputedStyle(node).textOverflow, title: node.getAttribute('title') }));
+        expect(line.height, where).toBeLessThanOrEqual(line.line + 1);
+        expect(line, where).toMatchObject({ overflow: 'ellipsis', title });
+        if (title === LONG_EN) expect(line.cut, where).toBe(true);
       }
-    });
-  }
+      // The menus hold the same long values.
+      for (const name of width < 1900 ? ['会话选项', '提问目录'] : ['会话选项']) {
+        await main.locator('summary', { hasText: name }).click();
+        const panel = main.getByRole('region', { name, exact: true }).or(main.locator('details[open] > div')).first();
+        await expect(panel, `${name} ${width}`).toBeVisible();
+        expect(await panel.evaluate((node) => { const box = node.getBoundingClientRect(); return node.scrollWidth <= node.clientWidth + 1 && box.left >= 0 && box.right <= innerWidth; }), `${name} ${width}`).toBe(true);
+        await page.keyboard.press('Escape');
+        await expect(main.locator('details[open]')).toHaveCount(0);
+      }
+    }
+  });
 }
 
 test('long child session names wrap the path instead of widening the reader', async ({ page }) => {
@@ -2296,11 +2298,10 @@ test('one speaker is named once for five minutes; time and copy stay in reach of
 test('the title, the way to continue and the reading tools stay in view anywhere in the conversation', async ({ page }) => {
   await installResume(page, {});
   await page.goto('/');
-  for (const folded of ['false', 'true']) {
-    await page.evaluate((value) => localStorage.setItem('cliora:sidebar-collapsed', value), folded);
-    await page.reload();
-    await openRecords(page);
-    for (const width of [720, 900, 1160, 1440, 1920]) {
+  await openRecords(page);
+  for (const [folded, widths] of [[false, [720, 1160, 1440, 1920]], [true, [1160]]] as const) {
+    if (folded) await page.getByRole('button', { name: '折叠侧栏', exact: true }).click();
+    for (const width of widths) {
       await page.setViewportSize({ width, height: 780 });
       await expect(page.locator('[data-reader-root] [data-message-id]').first()).toBeAttached();
       if (await page.locator('[data-session-id="orchard-0"]').isVisible()) await page.locator('[data-session-id="orchard-0"]').click();
@@ -2338,12 +2339,13 @@ test('rows keep their height and their columns while the way to continue appears
   expect(new Set(ends).size).toBe(1);
 });
 
-for (const language of ['zh', 'en'] as const) test(`a long result list keeps roomy rows, whole project names and its first screen (${language})`, freshPage('page.clock'), async ({ page }) => {
+// English has the longer times and counts beside a project name.
+test('a long result list keeps roomy rows, whole project names and its first screen', freshPage('page.clock'), async ({ page }) => {
   await page.clock.setFixedTime(new Date(FEEDBACK_NOW));
   await page.addInitScript(uiMock, 'light');
-  await page.addInitScript(installFeedbackOverrides, { kind: 'records', data: redesignRecords(), language, storage: { 'cliora:sidebar-collapsed': 'false', 'cliora:interface-density': 'standard' } });
+  await page.addInitScript(installFeedbackOverrides, { kind: 'records', data: redesignRecords(), language: 'en', storage: { 'cliora:sidebar-collapsed': 'false', 'cliora:interface-density': 'standard' } });
   await page.goto('/');
-  await page.getByRole('navigation').getByRole('button', { name: language === 'zh' ? /^记录/ : /^Records/ }).click();
+  await page.getByRole('navigation').getByRole('button', { name: /^Records/ }).click();
   const rows = page.locator('[data-session-id]');
   await expect(rows.first()).toBeVisible();
   await page.locator('input[data-page-search]').fill(RECORDS_QUERY);
@@ -2372,7 +2374,7 @@ for (const language of ['zh', 'en'] as const) test(`a long result list keeps roo
   // Its count is read out whole although a narrow column shows an icon and a number.
   await page.setViewportSize({ width: 1160, height: 780 });
   const row = page.locator('[data-session-id="hit1"]');
-  await expect(row).toHaveAccessibleName(language === 'zh' ? /43 条消息/ : /43 messages/);
+  await expect(row).toHaveAccessibleName(/43 messages/);
   // A longer name gets the room before the count does.
   const name = row.locator('span[title*="/"]').last();
   const room = await name.evaluate((node) => { node.textContent = 'cliora-desktop-companion-console'; return { shown: node.clientWidth, full: node.scrollWidth }; });
@@ -2384,10 +2386,14 @@ test('the way to continue stays clear of a two-line title and level with the tim
   await page.setViewportSize({ width: 1160, height: 780 });
   await installResume(page, { session: { title: 'Prune the orchard map, then label every seed tray and write the water schedule for the north rows' } });
   await page.goto('/');
+  await openRecords(page);
   for (const density of ['compact', 'standard', 'relaxed']) {
-    await page.evaluate((value) => localStorage.setItem('cliora:interface-density', value), density);
-    await page.reload();
-    await openRecords(page);
+    // What a change in another window delivers.
+    await page.evaluate((value) => {
+      localStorage.setItem('cliora:interface-density', value);
+      window.dispatchEvent(new StorageEvent('storage', { key: 'cliora:interface-density', newValue: value }));
+    }, density);
+    await expect(page.locator('html')).toHaveAttribute('data-density', density);
     await expect(page.locator('[data-row-resume="orchard-0"]')).toHaveCSS('opacity', '1');
     const place = await page.locator('[data-session-id="orchard-0"]').evaluate((row) => {
       const title = row.querySelector('strong')!;

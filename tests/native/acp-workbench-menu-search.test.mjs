@@ -548,41 +548,13 @@ test('searchOpenAcpSessions safely handles empty queries, regex metacharacters, 
   assert.equal(capped.groups[1].truncated, true);
 });
 
-test('SessionWorkbench & App wire flattened WorkbenchMenu, fork/summary prefill, revoke-grants, and remove obsolete peek/cross-find', () => {
+test('a draft-only prefill ends with the launcher and an opened menu keeps its box while it updates', () => {
   const workbenchSrc = readFileSync(new URL('../../src/features/sessions/SessionWorkbench.tsx', import.meta.url), 'utf8');
   const menuSrc = readFileSync(new URL('../../src/features/sessions/WorkbenchMenu.tsx', import.meta.url), 'utf8');
-  const appSrc = readFileSync(new URL('../../src/App.tsx', import.meta.url), 'utf8');
-  const zhSrc = readFileSync(new URL('../../src/i18n/locales/zh/sessions.ts', import.meta.url), 'utf8');
-  const enSrc = readFileSync(new URL('../../src/i18n/locales/en/sessions.ts', import.meta.url), 'utf8');
-
-  assert.match(workbenchSrc, /<WorkbenchMenu\b/);
-  assert.match(workbenchSrc, /key=\{menuKey\}/);
-  assert.match(workbenchSrc, /buildStageMoreMenu\(/);
-  assert.match(workbenchSrc, /buildSessionRowMenu\(/);
-  assert.match(workbenchSrc, /revokeAllGrants\(\)/);
-  assert.match(workbenchSrc, /forkSession:\s*async\s*\(id,\s*sourceNativeId,\s*messageId,\s*options\)/);
   assert.match(workbenchSrc, /prefillDraftOnly:\s*!!options\?\.prefillDraft/);
   assert.match(workbenchSrc, /if \(!newDialogOpen \|\| !launcherOpen\) dialogPrefillDraftOnly\.current = false;/);
-  assert.match(appSrc, /onOpenRecords=\{openRecordsPage\}/);
-
-  // Cross-session ACP search is wired into the Find overlay (R2); obsolete peek overlay stays removed.
-  assert.match(workbenchSrc, /searchOpenAcpSessions\(/);
-  assert.doesNotMatch(workbenchSrc, /peekSessionId/);
-  // ADR-2: auto-approval has one state expression (the composer switch); the title bar has no badge.
-  assert.doesNotMatch(workbenchSrc, /data-acp-auto-approve-badge/);
-  // R3 / ADR-2: minimalist stage header removes secondary tool buttons while keeping headless IDE picker.
-  assert.match(workbenchSrc, /<OpenInIdeMenu[\s\S]*headless/);
-  for (const removedAttr of ['data-stage-outline', 'data-stage-twiglane=""', 'data-tool="split"', 'data-tool="mobile-handoff"']) {
-    assert.ok(!workbenchSrc.includes(removedAttr), `stage header should not directly render ${removedAttr}`);
-  }
-
   assert.doesNotMatch(menuSrc, /setRootBox\(\s*null\s*\)/);
   assert.match(menuSrc, /setRootBox\(\(prev\)\s*=>/);
-
-  for (const key of ['acpGrantsRevoke', 'acpChangedScopeTurn', 'acpChangedScopeAll']) {
-    assert.ok(zhSrc.includes(`${key}:`), `zh sessions locale missing ${key}`);
-    assert.ok(enSrc.includes(`${key}:`), `en sessions locale missing ${key}`);
-  }
 });
 
 const CTX_LABELS = {

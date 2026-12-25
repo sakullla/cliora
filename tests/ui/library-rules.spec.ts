@@ -74,14 +74,15 @@ async function openRuleEditor(page: Page) {
   return page.getByRole('dialog');
 }
 
-for (const width of [1360, 720]) {
-  test(`the rule editor title takes the full row and the group heading outranks field labels at ${width}px`, async ({ page }) => {
-    await installRules(page);
+test('the rule editor title takes the full row and the group heading outranks field labels in a wide and a narrow window', async ({ page }) => {
+  await installRules(page);
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await page.goto('/');
+  const dialog = await openRuleEditor(page);
+  const title = dialog.getByRole('textbox', { name: '标题', exact: true });
+  await expect(title).toHaveValue(longTitle);
+  for (const width of [1360, 720]) {
     await page.setViewportSize({ width, height: 900 });
-    await page.goto('/');
-    const dialog = await openRuleEditor(page);
-    const title = dialog.getByRole('textbox', { name: '标题', exact: true });
-    await expect(title).toHaveValue(longTitle);
     const metrics = await title.evaluate((input) => {
       const field = input.closest('label')!;
       const section = field.parentElement!;
@@ -96,14 +97,14 @@ for (const width of [1360, 720]) {
       };
     });
     // The title spans both columns: as wide as the section, wider than the project field beside the tags.
-    expect(metrics.input).toBeGreaterThanOrEqual(metrics.section - 1);
-    if (width >= 1000) expect(metrics.input).toBeGreaterThan(metrics.project * 1.5);
+    expect(metrics.input, `${width}`).toBeGreaterThanOrEqual(metrics.section - 1);
+    if (width >= 1000) expect(metrics.input, `${width}`).toBeGreaterThan(metrics.project * 1.5);
     // The group heading is one step above its field labels.
-    expect(metrics.heading).toBeGreaterThan(metrics.label);
-    expect(metrics.headingWeight).toBeGreaterThanOrEqual(metrics.labelWeight);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
-  });
-}
+    expect(metrics.heading, `${width}`).toBeGreaterThan(metrics.label);
+    expect(metrics.headingWeight, `${width}`).toBeGreaterThanOrEqual(metrics.labelWeight);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `${width}`).toBeLessThanOrEqual(0);
+  }
+});
 
 test('a rule written to every target with an unread placement state is neutral pending, and paths wrap at separators', async ({ page }) => {
   await installRules(page);

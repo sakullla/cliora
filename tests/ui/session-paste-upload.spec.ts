@@ -139,6 +139,11 @@ const writesFor = (page: Page, sessionId: string) => page.evaluate(
   sessionId => (window as unknown as { __writes: Array<{ sessionId: string; text: string }> }).__writes.filter(item => item.sessionId === sessionId).map(item => item.text),
   sessionId);
 const uploadCalls = (page: Page) => page.evaluate(() => (window as unknown as { __uploadCalls: Array<Record<string, unknown>> }).__uploadCalls.slice());
+/** The next step of a test: nothing typed, uploaded or copied so far. */
+const forgetCalls = (page: Page) => page.evaluate(() => {
+  const host = window as unknown as Record<'__writes' | '__uploadCalls' | '__clipboardWrites', unknown[]>;
+  for (const name of ['__writes', '__uploadCalls', '__clipboardWrites'] as const) host[name].length = 0;
+});
 const pasteName = /^cliora-paste-\d{8}-\d{6}-\d{3}\.png$/;
 
 // Exercise both single-image wire formats. The multi-image case below covers
@@ -158,55 +163,6 @@ for (const [tool, prefix] of [
     expect(text).not.toMatch(/[\r\n]/);
   });
 }
-
-test('multiple pasted files keep their names and bytes in a single transfer', async ({ page }) => {
-  await installPasteDesktop(page);
-  await openWorkbench(page);
-  await page.locator('.xterm-helper-textarea:visible').evaluate(node => {
-    const data = new DataTransfer();
-    data.items.add(new File([new Uint8Array([0, 255, 1, 2])], 'binary.dat', { type: 'application/octet-stream' }));
-    data.items.add(new File(['中文资料'], '说明.txt', { type: 'text/plain' }));
-    node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-  });
-  await expect.poll(async () => (await writesFor(page, 'rs1')).length).toBe(1);
-  const calls = await uploadCalls(page);
-  expect(calls).toHaveLength(1);
-  expect(calls[0].inlineFiles).toEqual([
-    { name: 'binary.dat', bytesBase64: 'AP8BAg==' },
-    { name: '说明.txt', bytesBase64: Buffer.from('中文资料').toString('base64') },
-  ]);
-});
-
-test('the paste menu uploads PNG bytes without recompression', async ({ page }) => {
-  await installPasteDesktop(page);
-  await openWorkbench(page);
-  const expectedBytes = await page.evaluate(async () => {
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 2;
-    const original = await new Promise<Blob>(resolve => canvas.toBlob(value => resolve(value!), 'image/png'));
-    // Trailing bytes distinguish original PNG reuse from canvas recompression.
-    const blob = new Blob([original, 'preserve-original-bytes'], { type: 'image/png' });
-    Object.defineProperty(navigator.clipboard, 'read', { value: async () => [new ClipboardItem({ 'image/png': blob })] });
-    return btoa(String.fromCharCode(...new Uint8Array(await blob.arrayBuffer())));
-  });
-  await page.locator('[data-pane-session="rs1"] .xterm-screen').click({ button: 'right' });
-  await page.getByRole('menuitem', { name: /^粘贴/ }).click();
-  await expect.poll(async () => (await writesFor(page, 'rs1')).length).toBe(1);
-  expect((await uploadCalls(page))[0].inlineFiles).toEqual([{ name: expect.stringMatching(pasteName), bytesBase64: expectedBytes }]);
-});
-
-test('the paste menu can read text when the rich clipboard API is denied', async ({ page }) => {
-  await installPasteDesktop(page);
-  await openWorkbench(page);
-  await page.evaluate(() => {
-    Object.defineProperty(navigator.clipboard, 'read', { value: async () => { throw new Error('unsupported'); } });
-    Object.defineProperty(navigator.clipboard, 'readText', { value: async () => '菜单粘贴文本' });
-  });
-  await page.locator('[data-pane-session="rs1"] .xterm-screen').click({ button: 'right' });
-  await page.getByRole('menuitem', { name: /^粘贴/ }).click();
-  await expect.poll(() => writesFor(page, 'rs1')).toEqual(['菜单粘贴文本']);
-  expect(await uploadCalls(page)).toEqual([]);
-});
 
 test('two images remain separate Codex paste frames after one upload batch', async ({ page }) => {
   await installPasteDesktop(page, 'remote', 'codex', true);
@@ -280,78 +236,119 @@ test('a failed paste upload types no path, reports the error and retries to the 
   expect(retry).toBe(first);
 });
 
-test('an image that fails to decode or re-encode reports the failure and never calls the upload IPC', async ({ page }) => {
+test('a remote pane pastes text, files with their names and original bytes, and reports an image it cannot read', async ({ page }) => {
   await installPasteDesktop(page, 'remote');
   await openWorkbench(page);
-  const pane = page.locator('[data-pane-session="rs1"]');
-  await expect(pane).toBeVisible();
-  await pasteOnPane(page, pane, { junk: true });
-  const alert = page.getByRole('alert').filter({ hasText: '文件上传失败' });
-  await expect(alert).toBeVisible();
-  await expect(alert).toContainText('剪贴板图片转 PNG 失败');
-  await expect(page.getByRole('button', { name: '重试上传', exact: true })).toBeVisible();
-  expect(await writesFor(page, 'rs1')).toEqual([]);
-  expect(await uploadCalls(page)).toEqual([]);
-});
-
-test('a clipboard with text still pastes as text on a remote pane and uploads nothing', async ({ page }) => {
-  await installPasteDesktop(page, 'remote');
-  await openWorkbench(page);
-  const pane = page.locator('[data-pane-session="rs1"]');
-  await expect(pane).toBeVisible();
-  // Text wins even when a file item rides along.
-  await pasteOnPane(page, pane, { text: '粘贴的远端文本', png: true });
-  await expect.poll(() => writesFor(page, 'rs1')).toEqual(['粘贴的远端文本']);
-  expect(await uploadCalls(page)).toEqual([]);
-  await expect(page.getByRole('alert')).toHaveCount(0);
-  await expect(page.getByRole('status', { name: '正在上传文件到远程会话' })).toHaveCount(0);
-});
-
-test('a local pane stages image bytes and pastes their path without a simulated shortcut', async ({ page }) => {
-  await installPasteDesktop(page, 'local');
-  await openWorkbench(page);
-  const pane = page.locator('[data-pane-session="local-1"]');
-  await expect(pane).toBeVisible();
-  await pasteOnPane(page, pane, { png: true });
-  await expect.poll(() => writesFor(page, 'local-1')).toEqual([expect.stringMatching(/^C:\/fixture\/cliora-paste-.*\.png$/)]);
-  expect(await uploadCalls(page)).toEqual([]);
-});
-
-test('pasting an image inside the quick composer stages and inserts its path into the session', async ({ page }) => {
-  await installPasteDesktop(page, 'local');
-  await openWorkbench(page);
-  await page.getByRole('button', { name: '快捷输入', exact: true }).click();
-  const composer = page.getByRole('region', { name: '多行输入与提示词' }).getByRole('textbox');
-  await expect(composer).toBeVisible();
-  await composer.evaluate((node) => {
-    const data = new DataTransfer();
-    const canvas = document.createElement('canvas');
-    canvas.width = 6;
-    canvas.height = 4;
-    const context = canvas.getContext('2d')!;
-    context.fillStyle = '#225544';
-    context.fillRect(0, 0, 6, 4);
-    const url = canvas.toDataURL('image/png');
-    const binary = atob(url.slice(url.indexOf(',') + 1));
-    const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
-    data.items.add(new File([bytes], 'composer-shot.png', { type: 'image/png' }));
-    node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  await test.step('a clipboard with text still pastes as text on a remote pane and uploads nothing', async () => {
+    const pane = page.locator('[data-pane-session="rs1"]');
+    await expect(pane).toBeVisible();
+    // Text wins even when a file item rides along.
+    await pasteOnPane(page, pane, { text: '粘贴的远端文本', png: true });
+    await expect.poll(() => writesFor(page, 'rs1')).toEqual(['粘贴的远端文本']);
+    expect(await uploadCalls(page)).toEqual([]);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(page.getByRole('status', { name: '正在上传文件到远程会话' })).toHaveCount(0);
   });
-  await expect.poll(() => writesFor(page, 'local-1')).toEqual([expect.stringMatching(/^C:\/fixture\/cliora-paste-.*\.png$/)]);
+  await test.step('multiple pasted files keep their names and bytes in a single transfer', async () => {
+    await forgetCalls(page);
+    await page.locator('.xterm-helper-textarea:visible').evaluate(node => {
+      const data = new DataTransfer();
+      data.items.add(new File([new Uint8Array([0, 255, 1, 2])], 'binary.dat', { type: 'application/octet-stream' }));
+      data.items.add(new File(['中文资料'], '说明.txt', { type: 'text/plain' }));
+      node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await expect.poll(async () => (await writesFor(page, 'rs1')).length).toBe(1);
+    const calls = await uploadCalls(page);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].inlineFiles).toEqual([
+      { name: 'binary.dat', bytesBase64: 'AP8BAg==' },
+      { name: '说明.txt', bytesBase64: Buffer.from('中文资料').toString('base64') },
+    ]);
+  });
+  await test.step('the paste menu uploads PNG bytes without recompression', async () => {
+    await forgetCalls(page);
+    const expectedBytes = await page.evaluate(async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 2;
+      const original = await new Promise<Blob>(resolve => canvas.toBlob(value => resolve(value!), 'image/png'));
+      // Trailing bytes distinguish original PNG reuse from canvas recompression.
+      const blob = new Blob([original, 'preserve-original-bytes'], { type: 'image/png' });
+      Object.defineProperty(navigator.clipboard, 'read', { configurable: true, value: async () => [new ClipboardItem({ 'image/png': blob })] });
+      return btoa(String.fromCharCode(...new Uint8Array(await blob.arrayBuffer())));
+    });
+    await page.locator('[data-pane-session="rs1"] .xterm-screen').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: /^粘贴/ }).click();
+    await expect.poll(async () => (await writesFor(page, 'rs1')).length).toBe(1);
+    expect((await uploadCalls(page))[0].inlineFiles).toEqual([{ name: expect.stringMatching(pasteName), bytesBase64: expectedBytes }]);
+  });
+  await test.step('the paste menu can read text when the rich clipboard API is denied', async () => {
+    await forgetCalls(page);
+    await page.evaluate(() => {
+      Object.defineProperty(navigator.clipboard, 'read', { value: async () => { throw new Error('unsupported'); } });
+      Object.defineProperty(navigator.clipboard, 'readText', { value: async () => '菜单粘贴文本' });
+    });
+    await page.locator('[data-pane-session="rs1"] .xterm-screen').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: /^粘贴/ }).click();
+    await expect.poll(() => writesFor(page, 'rs1')).toEqual(['菜单粘贴文本']);
+    expect(await uploadCalls(page)).toEqual([]);
+  });
+  await test.step('OSC 52 keeps its write-only behaviour: writes land in the clipboard, queries are ignored, nothing is sent back', async () => {
+    await forgetCalls(page);
+    const pane = page.locator('[data-pane-session="rs1"]');
+    await expect(pane).toBeVisible();
+    const encoded = btoa('osc52-copy');
+    await page.evaluate(text => (window as unknown as { __output: (text: string) => void }).__output(text), `\x1b]52;c;${encoded}\x07`);
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __clipboardWrites: string[] }).__clipboardWrites)).toEqual(['osc52-copy']);
+    // A query and an empty payload stay ignored: no clipboard write, no PTY input.
+    await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\x1b]52;c;?\x07'));
+    await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\x1b]52;c;\x07'));
+    await page.waitForTimeout(150);
+    expect(await page.evaluate(() => (window as unknown as { __clipboardWrites: string[] }).__clipboardWrites)).toEqual(['osc52-copy']);
+    expect(await writesFor(page, 'rs1')).toEqual([]);
+  });
+  await test.step('an image that fails to decode or re-encode reports the failure and never calls the upload IPC', async () => {
+    await forgetCalls(page);
+    const pane = page.locator('[data-pane-session="rs1"]');
+    await expect(pane).toBeVisible();
+    await pasteOnPane(page, pane, { junk: true });
+    const alert = page.getByRole('alert').filter({ hasText: '文件上传失败' });
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText('剪贴板图片转 PNG 失败');
+    await expect(page.getByRole('button', { name: '重试上传', exact: true })).toBeVisible();
+    expect(await writesFor(page, 'rs1')).toEqual([]);
+    expect(await uploadCalls(page)).toEqual([]);
+  });
 });
 
-test('OSC 52 keeps its write-only behaviour: writes land in the clipboard, queries are ignored, nothing is sent back', async ({ page }) => {
-  await installPasteDesktop(page, 'remote');
+test('a local pane and its quick composer stage a pasted image and paste its path without a simulated shortcut', async ({ page }) => {
+  await installPasteDesktop(page, 'local');
   await openWorkbench(page);
-  const pane = page.locator('[data-pane-session="rs1"]');
-  await expect(pane).toBeVisible();
-  const encoded = btoa('osc52-copy');
-  await page.evaluate(text => (window as unknown as { __output: (text: string) => void }).__output(text), `\x1b]52;c;${encoded}\x07`);
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __clipboardWrites: string[] }).__clipboardWrites)).toEqual(['osc52-copy']);
-  // A query and an empty payload stay ignored: no clipboard write, no PTY input.
-  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\x1b]52;c;?\x07'));
-  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\x1b]52;c;\x07'));
-  await page.waitForTimeout(150);
-  expect(await page.evaluate(() => (window as unknown as { __clipboardWrites: string[] }).__clipboardWrites)).toEqual(['osc52-copy']);
-  expect(await writesFor(page, 'rs1')).toEqual([]);
+  await test.step('a local pane stages image bytes and pastes their path without a simulated shortcut', async () => {
+    const pane = page.locator('[data-pane-session="local-1"]');
+    await expect(pane).toBeVisible();
+    await pasteOnPane(page, pane, { png: true });
+    await expect.poll(() => writesFor(page, 'local-1')).toEqual([expect.stringMatching(/^C:\/fixture\/cliora-paste-.*\.png$/)]);
+    expect(await uploadCalls(page)).toEqual([]);
+  });
+  await test.step('pasting an image inside the quick composer stages and inserts its path into the session', async () => {
+    await forgetCalls(page);
+    await page.getByRole('button', { name: '快捷输入', exact: true }).click();
+    const composer = page.getByRole('region', { name: '多行输入与提示词' }).getByRole('textbox');
+    await expect(composer).toBeVisible();
+    await composer.evaluate((node) => {
+      const data = new DataTransfer();
+      const canvas = document.createElement('canvas');
+      canvas.width = 6;
+      canvas.height = 4;
+      const context = canvas.getContext('2d')!;
+      context.fillStyle = '#225544';
+      context.fillRect(0, 0, 6, 4);
+      const url = canvas.toDataURL('image/png');
+      const binary = atob(url.slice(url.indexOf(',') + 1));
+      const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+      data.items.add(new File([bytes], 'composer-shot.png', { type: 'image/png' }));
+      node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await expect.poll(() => writesFor(page, 'local-1')).toEqual([expect.stringMatching(/^C:\/fixture\/cliora-paste-.*\.png$/)]);
+  });
 });

@@ -149,93 +149,90 @@ test('main plan stays isolated at fixed anchor while subagent plan lives inside 
   await expect(mainAnchorPlan).toHaveCount(1);
 });
 
-for (const theme of ['dark', 'light'] as const) {
-  test(`AcpPlan starts compactly collapsed, ignores progress ticks without popping open, expands on click, and auto-folds on completion (${theme} theme)`, async ({ page }) => {
-    const timelinePlan = planItem('p-compact', FIVE_STEP_PLAN, { turnId: 'turn-1', subagent: null });
-    await installAcpMock(page, {
-      theme,
-      conversations: [
-        snapshot({
-          id: 'a1',
-          state: 'running',
-          plans: [timelinePlan],
-          plan: FIVE_STEP_PLAN,
-          timeline: [
-            { kind: 'message', id: 'u1', role: 'user', text: 'Run all five stages', truncated: false, turnId: 'turn-1', subagent: null },
-            timelinePlan,
-          ],
-        }),
-      ],
-    });
-    await openWorkbench(page);
-
-    const body = page.locator('[data-acp-body="a1"]');
-    const plan = body.locator('[data-acp-plan-anchor] > [data-acp-plan]');
-    await expect(plan).toHaveCount(1);
-    await expect(plan).toBeVisible();
-    // Default collapsed as a compact single-line capsule.
-    await expect(plan).toHaveJSProperty('open', false);
-    const currentLine = plan.locator('[data-acp-plan-current]');
-    await expect(currentLine).toBeVisible();
-    await expect(currentLine).toContainText('Diagnose stats error and UI regressions');
-
-    const progress = plan.locator('[role="progressbar"]');
-    await expect(progress).toHaveAttribute('aria-valuemin', '0');
-    await expect(progress).toHaveAttribute('aria-valuemax', '5');
-    await expect(progress).toHaveAttribute('aria-valuenow', '0');
-
-    // Progress tick updates folded active step summary without popping open.
-    const tickEntries = FIVE_STEP_PLAN.map((entry, idx) => (
-      idx === 0 ? { ...entry, status: 'completed' as const }
-        : idx === 1 ? { ...entry, status: 'in_progress' as const }
-          : entry
-    ));
-    await page.evaluate((item) => {
-      (window as any).__acpEvent({ sessionId: 'a1', seq: 2, kind: 'item', item });
-    }, { ...timelinePlan, entries: tickEntries });
-    await expect(plan).toHaveJSProperty('open', false);
-    await expect(currentLine).toContainText('Fix backend stats and URL/state bugs');
-    await expect(progress).toHaveAttribute('aria-valuenow', '1');
-
-    // Manual expand shows all 5 rows with compact rhythm and zero horizontal clipping.
-    await plan.locator('summary').click();
-    await expect(plan).toHaveJSProperty('open', true);
-    await expect(currentLine).toHaveCount(0);
-
-    const metrics = await plan.evaluate((el) => {
-      const box = el.getBoundingClientRect();
-      const rows = Array.from(el.querySelectorAll('ol > li'), (li) => li.getBoundingClientRect().height);
-      return {
-        height: box.height,
-        scrollWidth: el.scrollWidth,
-        clientWidth: el.clientWidth,
-        rows,
-      };
-    });
-    expect(metrics.height).toBeGreaterThanOrEqual(110);
-    expect(metrics.height).toBeLessThanOrEqual(210);
-    expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1);
-    expect(metrics.rows).toHaveLength(5);
-    for (const rowHeight of metrics.rows) {
-      expect(rowHeight).toBeGreaterThanOrEqual(18);
-      expect(rowHeight).toBeLessThanOrEqual(34);
-    }
-
-    // Completing every step auto-folds the card and reports 5/5 completion.
-    const finishedEntries = FIVE_STEP_PLAN.map((entry) => ({ ...entry, status: 'completed' as const }));
-    await page.evaluate((item) => {
-      (window as any).__acpEvent({ sessionId: 'a1', seq: 3, kind: 'item', item });
-    }, { ...timelinePlan, entries: finishedEntries });
-    await expect(plan).toHaveJSProperty('open', false);
-    await expect(plan).toHaveAttribute('data-finished', 'true');
-    await expect(plan).toContainText('计划 · 5/5');
-    await expect(progress).toHaveAttribute('aria-valuenow', '5');
-
-    // Reader can still expand a finished plan on demand.
-    await plan.locator('summary').click();
-    await expect(plan).toHaveJSProperty('open', true);
+test('AcpPlan starts compactly collapsed, ignores progress ticks without popping open, expands on click, and auto-folds on completion', async ({ page }) => {
+  const timelinePlan = planItem('p-compact', FIVE_STEP_PLAN, { turnId: 'turn-1', subagent: null });
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({
+        id: 'a1',
+        state: 'running',
+        plans: [timelinePlan],
+        plan: FIVE_STEP_PLAN,
+        timeline: [
+          { kind: 'message', id: 'u1', role: 'user', text: 'Run all five stages', truncated: false, turnId: 'turn-1', subagent: null },
+          timelinePlan,
+        ],
+      }),
+    ],
   });
-}
+  await openWorkbench(page);
+
+  const body = page.locator('[data-acp-body="a1"]');
+  const plan = body.locator('[data-acp-plan-anchor] > [data-acp-plan]');
+  await expect(plan).toHaveCount(1);
+  await expect(plan).toBeVisible();
+  // Default collapsed as a compact single-line capsule.
+  await expect(plan).toHaveJSProperty('open', false);
+  const currentLine = plan.locator('[data-acp-plan-current]');
+  await expect(currentLine).toBeVisible();
+  await expect(currentLine).toContainText('Diagnose stats error and UI regressions');
+
+  const progress = plan.locator('[role="progressbar"]');
+  await expect(progress).toHaveAttribute('aria-valuemin', '0');
+  await expect(progress).toHaveAttribute('aria-valuemax', '5');
+  await expect(progress).toHaveAttribute('aria-valuenow', '0');
+
+  // Progress tick updates folded active step summary without popping open.
+  const tickEntries = FIVE_STEP_PLAN.map((entry, idx) => (
+    idx === 0 ? { ...entry, status: 'completed' as const }
+      : idx === 1 ? { ...entry, status: 'in_progress' as const }
+        : entry
+  ));
+  await page.evaluate((item) => {
+    (window as any).__acpEvent({ sessionId: 'a1', seq: 2, kind: 'item', item });
+  }, { ...timelinePlan, entries: tickEntries });
+  await expect(plan).toHaveJSProperty('open', false);
+  await expect(currentLine).toContainText('Fix backend stats and URL/state bugs');
+  await expect(progress).toHaveAttribute('aria-valuenow', '1');
+
+  // Manual expand shows all 5 rows with compact rhythm and zero horizontal clipping.
+  await plan.locator('summary').click();
+  await expect(plan).toHaveJSProperty('open', true);
+  await expect(currentLine).toHaveCount(0);
+
+  const metrics = await plan.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const rows = Array.from(el.querySelectorAll('ol > li'), (li) => li.getBoundingClientRect().height);
+    return {
+      height: box.height,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      rows,
+    };
+  });
+  expect(metrics.height).toBeGreaterThanOrEqual(110);
+  expect(metrics.height).toBeLessThanOrEqual(210);
+  expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1);
+  expect(metrics.rows).toHaveLength(5);
+  for (const rowHeight of metrics.rows) {
+    expect(rowHeight).toBeGreaterThanOrEqual(18);
+    expect(rowHeight).toBeLessThanOrEqual(34);
+  }
+
+  // Completing every step auto-folds the card and reports 5/5 completion.
+  const finishedEntries = FIVE_STEP_PLAN.map((entry) => ({ ...entry, status: 'completed' as const }));
+  await page.evaluate((item) => {
+    (window as any).__acpEvent({ sessionId: 'a1', seq: 3, kind: 'item', item });
+  }, { ...timelinePlan, entries: finishedEntries });
+  await expect(plan).toHaveJSProperty('open', false);
+  await expect(plan).toHaveAttribute('data-finished', 'true');
+  await expect(plan).toContainText('计划 · 5/5');
+  await expect(progress).toHaveAttribute('aria-valuenow', '5');
+
+  // Reader can still expand a finished plan on demand.
+  await plan.locator('summary').click();
+  await expect(plan).toHaveJSProperty('open', true);
+});
 
 test('R4: AcpBackgroundBar stays absent when snapshot.background is empty and surfaces running/done items with capability-gated stop controls', async ({ page }) => {
   await installAcpMock(page, {

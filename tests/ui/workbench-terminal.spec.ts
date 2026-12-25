@@ -35,6 +35,27 @@ async function toggleSplitViaStageMenu(page: Page) {
   await page.locator(`[data-grid-topology-option="${active ? '1' : '2h'}"]`).click();
 }
 
+/**
+ * Puts one terminal back to a fresh screen between the steps of a test: RIS drops history, mouse modes,
+ * the alternate screen and the selection, and the recorded input, links and paths start empty.
+ */
+async function resetTerminal(page: Page, sessionId = 's1') {
+  // xterm ignores a mousemove onto the cell it saw last, so leave from the last row.
+  const box = (await page.locator(`[data-pane-session="${sessionId}"] .xterm-screen`).boundingBox())!;
+  await page.mouse.move(box.x + box.width - 12, box.y + box.height - 6);
+  await page.mouse.move(8, 8);
+  await page.evaluate((id) => (window as unknown as { __output: (text: string, id: string) => void }).__output('\x1bcfresh-screen\r\n', id), sessionId);
+  const pane = page.locator(`[data-pane-session="${sessionId}"]`);
+  await expect(pane.locator('.xterm-rows > div').first()).toContainText('fresh-screen');
+  await expect.poll(async () => (await readScroll(pane.locator('.xterm-scrollable-element'))).max).toBe(0);
+  await expect(page.getByRole('button', { name: '回到最新输出' })).toHaveCount(0);
+  await page.evaluate(() => {
+    const host = window as unknown as Record<'__writes' | '__writeLog' | '__opened' | '__pathOpens', unknown[]>;
+    for (const name of ['__writes', '__writeLog', '__opened', '__pathOpens'] as const) host[name].length = 0;
+  });
+  await page.locator('.xterm-helper-textarea:visible').first().focus();
+}
+
 test('terminal code loads on demand and an opening request survives the first module load', async ({ page }) => {
   await installWorkbenchMock(page);
   let loads = 0;
@@ -63,17 +84,6 @@ test('CLI output and terminal replies do not wait for project, host or settings 
   await page.evaluate(() => (window as unknown as { __exit: (code: number) => void }).__exit(0));
   await page.evaluate(() => (window as unknown as { __releaseStartup: () => void }).__releaseStartup());
   await expect(page.getByRole('region', { name: '当前会话' })).toContainText('此会话进程已结束');
-});
-
-test('shell current-directory metadata updates the visible path without parsing ordinary output', async ({ page }) => {
-  await installWorkbenchMock(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await expect(page.getByRole('region', { name: '当前会话' })).toContainText('C:/work');
-  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\x1b]7;file:///C:/cliora%20project\x07'));
-  await expect(page.getByRole('region', { name: '当前会话' })).toContainText('C:\\cliora project');
-  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('ordinary text C:/ignored'));
-  await expect(page.getByRole('region', { name: '当前会话' })).toContainText('C:\\cliora project');
 });
 
 test('terminal and quick input preserve session order while another session stays independent', async ({ page }) => {
@@ -157,29 +167,58 @@ async function pointForTerminalText(page: Page, text: string, last = false) {
   return (await locate())!;
 }
 
-test('Codex completion, idle redraws and protocol traffic do not masquerade as active turns', async ({ page }) => {
+test('a Codex screen reads as working only while it says so, and its row stays in its group', async ({ page }) => {
   await openWorkbench(page);
-  const status = page.locator('[data-stage-icon]');
-  const output = (text: string) => page.evaluate((text) => (window as unknown as { __output: (text: string) => void }).__output(text), text);
-  // Use the bottom of the current screen, just as the native TUI does.
-  const footer = '\u001b[999;1H\r\n› Ask Codex to do anything\r\n\r\ngpt-6 · project\r\n? for shortcuts';
-  await output('\u001b[2J\u001b[HWorked for 9m 1s' + footer);
-  await expect(status).toHaveAttribute('data-tone', 'idle');
-  for (let frame = 0; frame < 4; frame++) {
-    await output('\u001b[HWelcome ' + frame + footer);
+  await test.step('Codex completion, idle redraws and protocol traffic do not masquerade as active turns', async () => {
+    const status = page.locator('[data-stage-icon]');
+    const output = (text: string) => page.evaluate((text) => (window as unknown as { __output: (text: string) => void }).__output(text), text);
+    // Use the bottom of the current screen, just as the native TUI does.
+    const footer = '\u001b[999;1H\r\n› Ask Codex to do anything\r\n\r\ngpt-6 · project\r\n? for shortcuts';
+    await output('\u001b[2J\u001b[HWorked for 9m 1s' + footer);
+    await expect(status).toHaveAttribute('data-tone', 'idle');
+    for (let frame = 0; frame < 4; frame++) {
+      await output('\u001b[HWelcome ' + frame + footer);
+      await page.waitForTimeout(120);
+      await expect(status).toHaveAttribute('data-tone', 'idle');
+    }
+    await output('\u001b[2J\u001b[H\u001b[999;1H\r\n• Working (esc to interrupt)\r\n› \r\n? for shortcuts');
+    await expect(status).toHaveAttribute('data-tone', 'live');
+    // A silent tool outlasts the old 1.5 second byte timeout.
+    await page.waitForTimeout(350);
+    await expect(status).toHaveAttribute('data-tone', 'live');
+    await output('\u001b[2J\u001b[HComplete' + footer);
+    await expect(status).toHaveAttribute('data-tone', 'idle');
+    await output('\u001b[?25h\u001b[6n\u001b]2;project\u0007');
     await page.waitForTimeout(120);
     await expect(status).toHaveAttribute('data-tone', 'idle');
-  }
-  await output('\u001b[2J\u001b[H\u001b[999;1H\r\n• Working (esc to interrupt)\r\n› \r\n? for shortcuts');
-  await expect(status).toHaveAttribute('data-tone', 'live');
-  // A silent tool outlasts the old 1.5 second byte timeout.
-  await page.waitForTimeout(350);
-  await expect(status).toHaveAttribute('data-tone', 'live');
-  await output('\u001b[2J\u001b[HComplete' + footer);
-  await expect(status).toHaveAttribute('data-tone', 'idle');
-  await output('\u001b[?25h\u001b[6n\u001b]2;project\u0007');
-  await page.waitForTimeout(120);
-  await expect(status).toHaveAttribute('data-tone', 'idle');
+  });
+  await test.step('an idle Codex prompt is unknown instead of a finished round', async () => {
+    await writeScreen(page, ['Worked for 1m 20s', '', '\u203a Ask Codex to do anything', '', 'gpt-6 \u00b7 cliora', '  ? for shortcuts'].join('\r\n'));
+    const rail = page.getByRole('complementary', { name: '会话列表' });
+    const row = rail.locator('[data-drag-id="s1"]');
+    // The composer is recognized, so the row is not working; no delivery exists, so it is not a review.
+    await expect(row).toHaveAttribute('data-task', 'unknown');
+    await expect(row).toHaveAttribute('data-bucket', 'unknown');
+    await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  });
+  await test.step('a running row stays anchored in its project group while its output starts and pauses', async () => {
+    await resetTerminal(page);
+    const rail = page.getByRole('complementary', { name: '会话列表' });
+    const activeGroup = rail.locator('[data-group]:not([data-group="collapsed"]):not([data-group="ended"])');
+    const inRunning = activeGroup.locator('[data-drag-id="s1"]');
+    await expect(inRunning).toHaveCount(1);
+    const initialGroup = await inRunning.getAttribute('data-drag-group');
+    expect(initialGroup).toBeTruthy();
+    for (let round = 0; round < 2; round += 1) {
+      await page.evaluate((index) => (window as unknown as { __output: (text: string, id?: string) => void }).__output(`tick ${index}\r\n`, 's1'), round);
+      await expect(inRunning).toHaveCount(1);
+      // The live mark clears after a quiet pause; the row stays anchored in its project group.
+      const tone = inRunning.locator('[data-rail-icon]');
+      await expect(tone).toHaveAttribute('data-tone', 'live');
+      await expect(tone).not.toHaveAttribute('data-tone', 'live');
+      await expect(inRunning).toHaveAttribute('data-drag-group', initialGroup!);
+    }
+  });
 });
 
 test('live output and idle waiting keep distinct activity icons in every workbench slot', async ({ page }) => {
@@ -273,97 +312,75 @@ test('live output and idle waiting keep distinct activity icons in every workben
   await expect(stageIcon).toHaveAttribute('title', /已结束/);
 });
 
-for (const width of [1280]) {
-  test(`English activity states preserve status and title geometry at ${width}px`, async ({ page }) => {
-    await page.addInitScript(() => { localStorage.setItem('cliora:language', 'en'); });
-    await page.setViewportSize({ width, height: 800 });
-    await openWorkbench(page, true);
-    const root = workbenchRoot(page);
-    const stage = page.getByRole('region', { name: 'Current session' });
-    const stageIcon = stage.locator('[data-stage-icon]');
-    const title = stage.getByRole('heading', { level: 2 });
-    const longTitle = 'A deliberately long session title that must remain truncated while output activity changes';
-    const readLayout = () => page.evaluate(() => {
-      const box = (element: Element) => {
-        const rect = element.getBoundingClientRect();
-        return { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
-      };
-      const icon = document.querySelector('[data-stage-icon]')!;
-      const heading = icon.parentElement!.querySelector('h2')!;
-      return {
-        icon: box(icon),
-        title: box(heading),
-      };
-    });
-    const setLongTitle = async () => {
-      await page.evaluate((value) => {
-        (window as unknown as { __output: (text: string) => void }).__output('\u001b]2;' + value + '\u0007');
-      }, longTitle);
-      await expect(title).toContainText('A deliberately long session title');
+test('English activity states preserve status and title geometry at 1280px', async ({ page }) => {
+  await page.addInitScript(() => { localStorage.setItem('cliora:language', 'en'); });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openWorkbench(page, true);
+  const root = workbenchRoot(page);
+  const stage = page.getByRole('region', { name: 'Current session' });
+  const stageIcon = stage.locator('[data-stage-icon]');
+  const title = stage.getByRole('heading', { level: 2 });
+  const longTitle = 'A deliberately long session title that must remain truncated while output activity changes';
+  const readLayout = () => page.evaluate(() => {
+    const box = (element: Element) => {
+      const rect = element.getBoundingClientRect();
+      return { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
     };
-    const expectStableState = async (tone: string, layout: { icon: { x: number; y: number; width: number; height: number }; title: { x: number; y: number; width: number; height: number } }) => {
-      await expect(stageIcon).toHaveAttribute('data-tone', tone);
-      await expect.poll(readLayout).toEqual(layout);
+    const icon = document.querySelector('[data-stage-icon]')!;
+    const heading = icon.parentElement!.querySelector('h2')!;
+    return {
+      icon: box(icon),
+      title: box(heading),
     };
-
-    await setLongTitle();
-    await expect(title).toContainText('A deliberately long session title');
-    await expect(stageIcon).toHaveAttribute('data-tone', 'idle');
-    if (width <= 720) {
-      expect(await title.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
-    } else {
-      await expect(title).toContainText('…');
-    }
-    const idleLayout = await readLayout();
-
-    await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('current output\r\n'));
-    await expectStableState('live', idleLayout);
-    await expectStableState('idle', idleLayout);
-    await page.evaluate(() => {
-      document.hasFocus = () => false;
-      (window as unknown as { __output: (text: string) => void }).__output('\u0007');
-    });
-    await expectStableState('bell', idleLayout);
-    await page.evaluate(() => { document.hasFocus = () => true; });
-    await page.evaluate(() => (window as unknown as { __exit: (code: number) => void }).__exit(1));
-    await expectStableState('error', idleLayout);
-
-    await page.reload();
-    await page.getByRole('navigation', { name: 'Pages' }).getByRole('button', { name: 'Workbench', exact: true }).click();
-    await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('codex-ready');
-    await setLongTitle();
-    await expectStableState('idle', idleLayout);
-    await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('final output\r\n'));
-    await expectStableState('live', idleLayout);
-    await page.evaluate(() => (window as unknown as { __exit: (code: number) => void }).__exit(0));
-    await expectStableState('ended', idleLayout);
-
-    for (const nextWidth of [720]) {
-      await page.setViewportSize({ width: nextWidth, height: 800 });
-      if (nextWidth <= 720) await expect(root).toHaveAttribute('data-narrow', 'true');
-      if (nextWidth <= 620) await expect(root).toHaveAttribute('data-compact', 'true');
-      await expect(stage.locator('footer')).toHaveCount(0);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
-    }
   });
-}
+  const setLongTitle = async () => {
+    await page.evaluate((value) => {
+      (window as unknown as { __output: (text: string) => void }).__output('\u001b]2;' + value + '\u0007');
+    }, longTitle);
+    await expect(title).toContainText('A deliberately long session title');
+  };
+  const expectStableState = async (tone: string, layout: { icon: { x: number; y: number; width: number; height: number }; title: { x: number; y: number; width: number; height: number } }) => {
+    await expect(stageIcon).toHaveAttribute('data-tone', tone);
+    await expect.poll(readLayout).toEqual(layout);
+  };
 
-test('session actions are available from the rail card', async ({ page }) => {
-  await openWorkbench(page);
-  await page.getByRole('tab', { name: /Codex/ }).hover();
-  await page.getByRole('button', { name: 'Codex 会话操作', exact: true }).click();
-  const menu = page.getByRole('menu', { name: 'Codex 会话操作', exact: true });
-  await expect(menu.getByRole('menuitem', { name: '置顶', exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(menu).toHaveCount(0);
-  await expect(page.getByRole('tab', { name: /Codex/ })).toBeFocused();
+  await setLongTitle();
+  await expect(title).toContainText('A deliberately long session title');
+  await expect(stageIcon).toHaveAttribute('data-tone', 'idle');
+  await expect(title).toContainText('…');
+  const idleLayout = await readLayout();
+
+  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('current output\r\n'));
+  await expectStableState('live', idleLayout);
+  await expectStableState('idle', idleLayout);
+  await page.evaluate(() => {
+    document.hasFocus = () => false;
+    (window as unknown as { __output: (text: string) => void }).__output('\u0007');
+  });
+  await expectStableState('bell', idleLayout);
+  await page.evaluate(() => { document.hasFocus = () => true; });
+  await page.evaluate(() => (window as unknown as { __exit: (code: number) => void }).__exit(1));
+  await expectStableState('error', idleLayout);
+
+  await page.reload();
+  await page.getByRole('navigation', { name: 'Pages' }).getByRole('button', { name: 'Workbench', exact: true }).click();
+  await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('codex-ready');
+  await setLongTitle();
+  await expectStableState('idle', idleLayout);
+  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('final output\r\n'));
+  await expectStableState('live', idleLayout);
+  await page.evaluate(() => (window as unknown as { __exit: (code: number) => void }).__exit(0));
+  await expectStableState('ended', idleLayout);
+
+  await page.setViewportSize({ width: 720, height: 800 });
+  await expect(root).toHaveAttribute('data-narrow', 'true');
+  await expect(stage.locator('footer')).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
-for (const split of [false]) {
-test(`the session rail moves through sessions with vertical arrow keys${split ? ' in split view' : ''}`, async ({ page }) => {
+test('the session rail moves through sessions with vertical arrow keys', async ({ page }) => {
   await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
   await openWorkbench(page);
-  if (split) await toggleSplitViaStageMenu(page);
   const codex = page.getByRole('tab', { name: /Codex/ });
   const claude = page.getByRole('tab', { name: /Claude Code/ });
   await codex.focus();
@@ -394,283 +411,275 @@ test(`the session rail moves through sessions with vertical arrow keys${split ? 
   await claude.click();
   await expect(page.locator('[data-pane-session="s2"] .xterm-helper-textarea')).toBeFocused();
 });
-}
 
-test('Shift+Enter sends a line feed and Enter still submits', async ({ page }) => {
+test('keys, copy, paste and the context menus of one terminal act on what is selected and focused', async ({ page }) => {
   await openWorkbench(page);
-  await page.keyboard.type('a');
-  await page.keyboard.press('Shift+Enter');
-  await page.keyboard.press('Enter');
-  await expect.poll(() => writes(page)).toEqual(['a', '\n', '\r']);
-});
-
-test('Ctrl+V pastes text and an invalid image reports an error without sending a shortcut', async ({ page }) => {
-  const input = await openWorkbench(page);
-  await page.keyboard.press('Control+v');
-  await page.waitForTimeout(100);
-  expect(await writes(page)).not.toContain('\u0016');
-  await input.evaluate((node) => {
-    const data = new DataTransfer();
-    data.setData('text/plain', '粘贴的文本');
-    node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  await test.step('Shift+Enter sends a line feed and Enter still submits', async () => {
+    await page.keyboard.type('a');
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.press('Enter');
+    await expect.poll(() => writes(page)).toEqual(['a', '\n', '\r']);
   });
-  await expect.poll(() => writes(page)).toEqual(['粘贴的文本']);
-  await resetWrites(page);
-  await input.evaluate((node) => {
-    const data = new DataTransfer();
-    data.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' }));
-    node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  await test.step('Ctrl+C copies a selection instead of interrupting, and interrupts without one', async () => {
+    await resetTerminal(page);
+    const canvas = page.getByRole('region', { name: '当前会话' }).locator('.xterm-screen');
+    await canvas.click({ button: 'right' });
+    const menu = page.getByRole('menu', { name: '终端操作' });
+    await menu.getByRole('menuitem', { name: /全选/ }).click();
+    await page.locator('.xterm-helper-textarea:visible').focus();
+    await page.keyboard.press('Control+c');
+    await page.waitForTimeout(100);
+    expect(await writes(page)).toEqual([]);
+    await page.keyboard.press('Control+c');
+    await expect.poll(() => writes(page)).toEqual(['\u0003']);
+
+    // The Win32 fixture's host-gesture filter must also keep Control+right menus.
+    await page.keyboard.down('Control');
+    await canvas.click({ button: 'right' });
+    await page.keyboard.up('Control');
+    await expect(menu).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    // An application-dispatched event with the same modifier/button shape is
+    // not the trusted host gesture and must still reach the product menu.
+    const dispatched = await canvas.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 0, buttons: 1, ctrlKey: true, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 });
+      node.dispatchEvent(event);
+      return { constructor: event.constructor.name, trusted: event.isTrusted, button: event.button, buttons: event.buttons, ctrl: event.ctrlKey, clientX: event.clientX, clientY: event.clientY, pageX: event.pageX, pageY: event.pageY };
+    });
+    await expect(menu).toBeVisible();
+    await test.info().attach('synthetic-contextmenu', { body: JSON.stringify({ event: dispatched, menu: await menu.boundingBox() }), contentType: 'application/json' });
+    await menu.getByRole('menuitem', { name: /全选/ }).click();
   });
-  await expect(page.getByRole('alert').filter({ hasText: '剪贴板图片转 PNG 失败' })).toBeVisible();
-  expect(await writes(page)).toEqual([]);
-});
-
-test('Ctrl+C copies a selection instead of interrupting, and interrupts without one', async ({ page }) => {
-  await openWorkbench(page);
-  const canvas = page.getByRole('region', { name: '当前会话' }).locator('.xterm-screen');
-  await canvas.click({ button: 'right' });
-  const menu = page.getByRole('menu', { name: '终端操作' });
-  await menu.getByRole('menuitem', { name: /全选/ }).click();
-  await page.locator('.xterm-helper-textarea:visible').focus();
-  await page.keyboard.press('Control+c');
-  await page.waitForTimeout(100);
-  expect(await writes(page)).toEqual([]);
-  await page.keyboard.press('Control+c');
-  await expect.poll(() => writes(page)).toEqual(['\u0003']);
-
-  // The Win32 fixture's host-gesture filter must also keep Control+right menus.
-  await page.keyboard.down('Control');
-  await canvas.click({ button: 'right' });
-  await page.keyboard.up('Control');
-  await expect(menu).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(menu).toHaveCount(0);
-  // An application-dispatched event with the same modifier/button shape is
-  // not the trusted host gesture and must still reach the product menu.
-  const dispatched = await canvas.evaluate((node) => {
-    const box = node.getBoundingClientRect();
-    const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 0, buttons: 1, ctrlKey: true, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 });
-    node.dispatchEvent(event);
-    return { constructor: event.constructor.name, trusted: event.isTrusted, button: event.button, buttons: event.buttons, ctrl: event.ctrlKey, clientX: event.clientX, clientY: event.clientY, pageX: event.pageX, pageY: event.pageY };
+  await test.step('right-clicking the terminal offers text actions only, and session actions sit one step away', async () => {
+    await resetTerminal(page);
+    const canvas = page.getByRole('region', { name: '当前会话' }).locator('.xterm-screen');
+    const menu = page.getByRole('menu', { name: '终端操作' });
+    await canvas.click({ button: 'right' });
+    // Nothing on right-click ends, restarts or re-files the session.
+    for (const name of ['结束此会话', '再开一个', '标记待审阅', '收起为后台']) {
+      await expect(menu.getByRole('menuitem', { name, exact: true })).toHaveCount(0);
+    }
+    await expect(menu.getByRole('menuitem', { name: /发送中断/ })).toHaveCount(0);
+    await menu.getByRole('menuitem', { name: /全选/ }).click();
+    // With a selection the first actions are about that text.
+    await canvas.click({ button: 'right' });
+    await expect(menu.getByRole('menuitem').first()).toContainText('复制');
+    await expect(menu.getByRole('menuitem', { name: /^查找“/ })).toBeVisible();
+    await expect(menu.getByRole('menuitem', { name: /全选/ })).toHaveCount(0);
+    await menu.getByRole('menuitem', { name: '会话操作…' }).click();
+    await expect(menu.getByRole('menuitem', { name: '结束此会话', exact: true })).toBeVisible();
+    // Text-only actions stay on the terminal surface right-click menu.
+    await expect(menu.getByRole('menuitem', { name: '复制输出', exact: true })).toHaveCount(0);
+    await menu.locator('[data-workbench-menu-more]').click();
+    const subMenu = page.locator('[data-workbench-menu="submenu"]');
+    await expect(subMenu.getByRole('menuitem', { name: '任务用量与费用', exact: true })).toHaveCount(0);
+    await expect(subMenu.getByRole('menuitem', { name: '阅读与终端外观', exact: true })).toBeVisible();
+    await expect(subMenu.getByRole('menuitem', { name: '键盘快捷键', exact: true })).toBeVisible();
+    await expect(subMenu.getByRole('menuitem', { name: '在 Twiglane 中查看改动', exact: true })).toHaveCount(0);
   });
-  await expect(menu).toBeVisible();
-  await test.info().attach('synthetic-contextmenu', { body: JSON.stringify({ event: dispatched, menu: await menu.boundingBox() }), contentType: 'application/json' });
-  await menu.getByRole('menuitem', { name: /全选/ }).click();
-});
-
-test('right-clicking the terminal offers text actions only, and session actions sit one step away', async ({ page }) => {
-  await openWorkbench(page);
-  const canvas = page.getByRole('region', { name: '当前会话' }).locator('.xterm-screen');
-  const menu = page.getByRole('menu', { name: '终端操作' });
-  await canvas.click({ button: 'right' });
-  // Nothing on right-click ends, restarts or re-files the session.
-  for (const name of ['结束此会话', '再开一个', '标记待审阅', '收起为后台']) {
-    await expect(menu.getByRole('menuitem', { name, exact: true })).toHaveCount(0);
-  }
-  await expect(menu.getByRole('menuitem', { name: /发送中断/ })).toHaveCount(0);
-  await menu.getByRole('menuitem', { name: /全选/ }).click();
-  // With a selection the first actions are about that text.
-  await canvas.click({ button: 'right' });
-  await expect(menu.getByRole('menuitem').first()).toContainText('复制');
-  await expect(menu.getByRole('menuitem', { name: /^查找“/ })).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: /全选/ })).toHaveCount(0);
-  await menu.getByRole('menuitem', { name: '会话操作…' }).click();
-  await expect(menu.getByRole('menuitem', { name: '结束此会话', exact: true })).toBeVisible();
-  // Text-only actions stay on the terminal surface right-click menu.
-  await expect(menu.getByRole('menuitem', { name: '复制输出', exact: true })).toHaveCount(0);
-  await menu.locator('[data-workbench-menu-more]').click();
-  const subMenu = page.locator('[data-workbench-menu="submenu"]');
-  await expect(subMenu.getByRole('menuitem', { name: '任务用量与费用', exact: true })).toHaveCount(0);
-  await expect(subMenu.getByRole('menuitem', { name: '阅读与终端外观', exact: true })).toBeVisible();
-  await expect(subMenu.getByRole('menuitem', { name: '键盘快捷键', exact: true })).toBeVisible();
-  await expect(subMenu.getByRole('menuitem', { name: '在 Twiglane 中查看改动', exact: true })).toHaveCount(0);
-});
-
-test('the mouse wheel on the alternate screen never turns into arrow keys', async ({ page }) => {
-  await openWorkbench(page);
-  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\u001b[?1049h\u001b[Halt-screen'));
-  await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('alt-screen');
-  const screen = page.getByRole('region', { name: '当前会话' }).locator('.xterm-screen');
-  const box = await screen.boundingBox();
-  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
-  await page.mouse.wheel(0, -400);
-  await page.mouse.wheel(0, 400);
-  await page.waitForTimeout(150);
-  expect(await writes(page)).toEqual([]);
-});
-
-test('a mouse-tracking CLI receives the wheel, and Shift+wheel reads normal scrollback', async ({ page }) => {
-  await openWorkbench(page);
-  // Grok enables wheel reporting and scrolls its own transcript. The unmodified wheel must
-  // reach the CLI. Moving the xterm viewport instead opens a blank gap above the TUI.
-  // Shift+wheel still reads normal-buffer scrollback for a CLI that ignores those reports.
-  await page.evaluate(() => {
-    const lines = Array.from({ length: 200 }, (_, index) => `line-${String(index).padStart(3, '0')}`).join('\r\n');
-    (window as unknown as { __output: (text: string) => void }).__output('\u001b[?1002h' + lines + '\r\n');
+  await test.step('session actions are available from the rail card', async () => {
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[data-workbench-menu]')).toHaveCount(0);
+    await page.getByRole('tab', { name: /Codex/ }).hover();
+    await page.getByRole('button', { name: 'Codex 会话操作', exact: true }).click();
+    const menu = page.getByRole('menu', { name: 'Codex 会话操作', exact: true });
+    await expect(menu.getByRole('menuitem', { name: '置顶', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: /Codex/ })).toBeFocused();
   });
-  const viewport = page.locator('.xterm-scrollable-element');
-  const remaining = async () => (await readScroll(viewport)).remaining;
-  await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('line-199');
-  await expect.poll(async () => (await readScroll(viewport)).max).toBeGreaterThan(0);
-  await expect.poll(remaining).toBeLessThan(3);
-  const scrollTop = async () => (await readScroll(viewport)).top;
-  const screen = page.getByRole('region', { name: '当前会话' }).locator('.xterm-screen');
-  const box = await screen.boundingBox();
-  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
-  await resetWrites(page);
-  const start = await scrollTop();
-  await page.mouse.wheel(0, -600);
-  await expect.poll(remaining).toBeLessThan(3);
-  expect(await scrollTop()).toBe(start);
-  expect((await writes(page)).some((item) => item.includes('\u001b[M'))).toBe(true);
-  await expect(page.getByRole('button', { name: '回到最新输出' })).toHaveCount(0);
-
-  await page.keyboard.down('Shift');
-  await page.mouse.wheel(0, -600);
-  await page.keyboard.up('Shift');
-  await expect.poll(scrollTop).toBeLessThan(start);
-  const up = await scrollTop();
-  await page.mouse.wheel(0, 600);
-  await expect.poll(scrollTop).toBeGreaterThan(up);
-  const down = await scrollTop();
-  await page.keyboard.down('Shift');
-  await page.mouse.wheel(0, -900);
-  await page.keyboard.up('Shift');
-  await expect.poll(scrollTop).toBeLessThan(down);
+  await test.step('Ctrl+V pastes text and an invalid image reports an error without sending a shortcut', async () => {
+    await resetTerminal(page);
+    const input = page.locator('.xterm-helper-textarea:visible');
+    await page.keyboard.press('Control+v');
+    await page.waitForTimeout(100);
+    expect(await writes(page)).not.toContain('\u0016');
+    await input.evaluate((node) => {
+      const data = new DataTransfer();
+      data.setData('text/plain', '粘贴的文本');
+      node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await expect.poll(() => writes(page)).toEqual(['粘贴的文本']);
+    await resetWrites(page);
+    await input.evaluate((node) => {
+      const data = new DataTransfer();
+      data.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' }));
+      node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await expect(page.getByRole('alert').filter({ hasText: '剪贴板图片转 PNG 失败' })).toBeVisible();
+    expect(await writes(page)).toEqual([]);
+  });
 });
 
-test('the wheel on a fullscreen TUI scrolls the CLI instead of the xterm viewport', async ({ page }) => {
+test('the wheel scrolls history, or goes to a CLI that tracks the mouse, and never turns into arrow keys', async ({ page }) => {
   await openWorkbench(page);
-  await page.evaluate(() => {
-    const lines = Array.from({ length: 40 }, (_, index) => `history-${index}`).join('\r\n');
-    (window as unknown as { __output: (text: string) => void }).__output(`${lines}\r\n\u001b[?1049h\u001b[?1000h\u001b[Hgrok-transcript`);
+  await test.step('the mouse wheel scrolls the native viewport when the CLI does not track the mouse', async () => {
+    await page.evaluate(() => {
+      const lines = Array.from({ length: 200 }, (_, index) => `line-${String(index).padStart(3, '0')}`).join('\r\n');
+      (window as unknown as { __output: (text: string) => void }).__output(lines + '\r\n');
+    });
+    const viewport = page.locator('.xterm-scrollable-element');
+    // remaining === 0 also matches the initial empty buffer. Wait for the final
+    // output row and a positive range before recording the wheel's baseline.
+    await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('line-199');
+    await expect.poll(async () => (await readScroll(viewport)).max).toBeGreaterThan(0);
+    await expect.poll(async () => (await readScroll(viewport)).remaining).toBe(0);
+    const scrollTop = async () => (await readScroll(viewport)).top;
+    const box = await page.getByRole('region', { name: '当前会话' }).locator('.xterm-screen').boundingBox();
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    await resetWrites(page);
+    const start = await scrollTop();
+    await page.mouse.wheel(0, -600);
+    await expect.poll(scrollTop).toBeLessThan(start);
+    const up = await scrollTop();
+    await page.mouse.wheel(0, 600);
+    await expect.poll(scrollTop).toBeGreaterThan(up);
+    expect(await writes(page)).toEqual([]);
   });
-  await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('grok-transcript');
-  const viewport = page.locator('.xterm-scrollable-element:visible');
-  const scrollTop = async () => (await readScroll(viewport)).top;
-  const screen = page.getByRole('region', { name: '当前会话' }).locator('.xterm-screen');
-  const box = await screen.boundingBox();
-  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
-  await resetWrites(page);
-  const start = await scrollTop();
-  await page.mouse.wheel(0, -700);
-  await page.mouse.wheel(0, -700);
-  expect(await scrollTop()).toBe(start);
-  expect((await writes(page)).some((item) => item.includes('\u001b[M'))).toBe(true);
-  await expect(page.getByRole('button', { name: '回到最新输出' })).toHaveCount(0);
-});
+  await test.step('a mouse-tracking CLI receives the wheel, and Shift+wheel reads normal scrollback', async () => {
+    await resetTerminal(page);
+    // Grok enables wheel reporting and scrolls its own transcript. The unmodified wheel must
+    // reach the CLI. Moving the xterm viewport instead opens a blank gap above the TUI.
+    // Shift+wheel still reads normal-buffer scrollback for a CLI that ignores those reports.
+    await page.evaluate(() => {
+      const lines = Array.from({ length: 200 }, (_, index) => `line-${String(index).padStart(3, '0')}`).join('\r\n');
+      (window as unknown as { __output: (text: string) => void }).__output('\u001b[?1002h' + lines + '\r\n');
+    });
+    const viewport = page.locator('.xterm-scrollable-element');
+    const remaining = async () => (await readScroll(viewport)).remaining;
+    await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('line-199');
+    await expect.poll(async () => (await readScroll(viewport)).max).toBeGreaterThan(0);
+    await expect.poll(remaining).toBeLessThan(3);
+    const scrollTop = async () => (await readScroll(viewport)).top;
+    const screen = page.getByRole('region', { name: '当前会话' }).locator('.xterm-screen');
+    const box = await screen.boundingBox();
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    await resetWrites(page);
+    const start = await scrollTop();
+    await page.mouse.wheel(0, -600);
+    await expect.poll(remaining).toBeLessThan(3);
+    expect(await scrollTop()).toBe(start);
+    expect((await writes(page)).some((item) => item.includes('\u001b[M'))).toBe(true);
+    await expect(page.getByRole('button', { name: '回到最新输出' })).toHaveCount(0);
 
-test('the mouse wheel scrolls the native viewport when the CLI does not track the mouse', async ({ page }) => {
-  await openWorkbench(page);
-  await page.evaluate(() => {
-    const lines = Array.from({ length: 200 }, (_, index) => `line-${String(index).padStart(3, '0')}`).join('\r\n');
-    (window as unknown as { __output: (text: string) => void }).__output(lines + '\r\n');
+    await page.keyboard.down('Shift');
+    await page.mouse.wheel(0, -600);
+    await page.keyboard.up('Shift');
+    await expect.poll(scrollTop).toBeLessThan(start);
+    const up = await scrollTop();
+    await page.mouse.wheel(0, 600);
+    await expect.poll(scrollTop).toBeGreaterThan(up);
+    const down = await scrollTop();
+    await page.keyboard.down('Shift');
+    await page.mouse.wheel(0, -900);
+    await page.keyboard.up('Shift');
+    await expect.poll(scrollTop).toBeLessThan(down);
   });
-  const viewport = page.locator('.xterm-scrollable-element');
-  // remaining === 0 also matches the initial empty buffer. Wait for the final
-  // output row and a positive range before recording the wheel's baseline.
-  await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('line-199');
-  await expect.poll(async () => (await readScroll(viewport)).max).toBeGreaterThan(0);
-  await expect.poll(async () => (await readScroll(viewport)).remaining).toBe(0);
-  const scrollTop = async () => (await readScroll(viewport)).top;
-  const box = await page.getByRole('region', { name: '当前会话' }).locator('.xterm-screen').boundingBox();
-  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
-  await resetWrites(page);
-  const start = await scrollTop();
-  await page.mouse.wheel(0, -600);
-  await expect.poll(scrollTop).toBeLessThan(start);
-  const up = await scrollTop();
-  await page.mouse.wheel(0, 600);
-  await expect.poll(scrollTop).toBeGreaterThan(up);
-  expect(await writes(page)).toEqual([]);
-});
-
-test('after a session switch a one-row wheel step survives the next TUI redraw', async ({ page }) => {
-  await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
-  await openWorkbench(page);
-  const pane = page.locator('[data-pane-session="s1"]');
-  const viewport = pane.locator('.xterm-scrollable-element');
-  const output = (text: string) => page.evaluate(value => {
-    (window as unknown as { __output: (s: string) => void }).__output(value);
-  }, text);
-  await output('history\r\n'.repeat(160));
-  await expect.poll(async () => (await readScroll(viewport)).max).toBeGreaterThan(80);
-  await page.locator('[role="tab"][data-session-id="s2"]').click();
-  await page.locator('[role="tab"][data-session-id="s1"]').click();
-  await expect(viewport).toBeVisible();
-  const scroll = pane.getByRole('scrollbar');
-  // A small trackpad gesture in scrollback mode moves exactly one row.
-  const screen = pane.locator('.xterm-screen');
-  const top = await scroll.getAttribute('aria-valuenow');
-  await screen.evaluate(node => {
-    const rows = node.querySelectorAll('.xterm-rows > div').length;
-    node.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, shiftKey: true,
-      deltaY: -Math.ceil(node.clientHeight / rows / 2) }));
+  await test.step('mouse-tracking terminal clicks are forwarded to the CLI', async () => {
+    await resetTerminal(page);
+    await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\u001b[?1000hclick-target'));
+    await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('click-target');
+    const screen = page.getByRole('region', { name: '当前会话' }).locator('.xterm-screen');
+    const box = await screen.boundingBox();
+    await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    await expect.poll(async () => (await writes(page)).some((item) => item.includes('\u001b[M'))).toBe(true);
   });
-  await expect.poll(async () => (await readScroll(viewport)).remaining).toBe(1);
-  await output('\rstatus update\x1b[5n');
-  await expect.poll(async () => (await writes(page)).join('')).toContain('\x1b[0n');
-  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  await expect.poll(async () => (await readScroll(viewport)).remaining).toBe(1);
-  expect(await scroll.getAttribute('aria-valuenow')).not.toBe(top);
-});
-
-test('tmux-style SGR wheel reports stay with the hovered alternate-screen session', async ({ page }) => {
-  await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
-  await openWorkbench(page);
-  const stage = page.getByRole('region', { name: '当前会话' });
-  await toggleSplitViaStageMenu(page);
-  await expect(stage.locator('[data-pane-session="s2"]')).toContainText('claude-ready');
-  await page.evaluate(() => {
-    const output = (window as unknown as { __output: (text: string, id: string) => void }).__output;
-    for (const id of ['s1', 's2']) output(`\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[Hmux-${id}`, id);
+  await test.step('the wheel on a fullscreen TUI scrolls the CLI instead of the xterm viewport', async () => {
+    await resetTerminal(page);
+    await page.evaluate(() => {
+      const lines = Array.from({ length: 40 }, (_, index) => `history-${index}`).join('\r\n');
+      (window as unknown as { __output: (text: string) => void }).__output(`${lines}\r\n\u001b[?1049h\u001b[?1000h\u001b[Hgrok-transcript`);
+    });
+    await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('grok-transcript');
+    const viewport = page.locator('.xterm-scrollable-element:visible');
+    const scrollTop = async () => (await readScroll(viewport)).top;
+    const screen = page.getByRole('region', { name: '当前会话' }).locator('.xterm-screen');
+    const box = await screen.boundingBox();
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    await resetWrites(page);
+    const start = await scrollTop();
+    await page.mouse.wheel(0, -700);
+    await page.mouse.wheel(0, -700);
+    expect(await scrollTop()).toBe(start);
+    expect((await writes(page)).some((item) => item.includes('\u001b[M'))).toBe(true);
+    await expect(page.getByRole('button', { name: '回到最新输出' })).toHaveCount(0);
   });
-  for (const id of ['s1', 's2']) await expect(stage.locator(`[data-pane-session="${id}"]`)).toContainText(`mux-${id}`);
-  // Keep keyboard focus on the other pane: mouse ownership follows the pane
-  // receiving the event, even when both tmux clients request SGR tracking.
-  for (const [id, other] of [['s1', 's2'], ['s2', 's1']]) {
-    await stage.locator(`[data-pane-session="${other}"] .xterm-helper-textarea`).focus();
-    const pane = stage.locator(`[data-pane-session="${id}"]`);
-    const box = (await pane.locator('.xterm-screen').boundingBox())!;
+  await test.step('the mouse wheel on the alternate screen never turns into arrow keys', async () => {
+    await resetTerminal(page);
+    await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\u001b[?1049h\u001b[Halt-screen'));
+    await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('alt-screen');
+    const screen = page.getByRole('region', { name: '当前会话' }).locator('.xterm-screen');
+    const box = await screen.boundingBox();
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    await page.mouse.wheel(0, -400);
+    await page.mouse.wheel(0, 400);
+    await page.waitForTimeout(150);
+    expect(await writes(page)).toEqual([]);
+  });
+  await test.step('mouse-tracking TUI accelerates wheel scrolling into multiple atomic SGR reports', async () => {
+    await resetTerminal(page);
+    await page.evaluate(() => {
+      (window as unknown as { __output: (text: string) => void }).__output('\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[Hcodex-tui');
+    });
+    await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('codex-tui');
+    const screen = page.getByRole('region', { name: '当前会话' }).locator('.xterm-screen');
+    const box = (await screen.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.evaluate(() => { (window as unknown as { __writeLog: unknown[] }).__writeLog.length = 0; });
-    await page.mouse.wheel(0, -400);
-    await expect.poll(async () => (await writeLog(page)).some(item => item.sessionId === id && /^\x1b\[<64;\d+;\d+M$/.test(item.text))).toBe(true);
-    await page.mouse.wheel(0, 400);
-    await expect.poll(async () => (await writeLog(page)).some(item => item.sessionId === id && /^\x1b\[<65;\d+;\d+M$/.test(item.text))).toBe(true);
+    await page.mouse.wheel(0, -120);
+    await expect.poll(async () => (await writeLog(page)).length).toBeGreaterThanOrEqual(2);
     const reports = await writeLog(page);
-    expect(reports.every(item => item.sessionId === id && /^\x1b\[<6[45];\d+;\d+M$/.test(item.text))).toBe(true);
-    expect((await readScroll(pane.locator('.xterm-scrollable-element'))).top).toBe(0);
-  }
+    expect(reports.every((item) => /^\x1b\[<64;\d+;\d+M$/.test(item.text))).toBe(true);
+  });
 });
 
-test('the terminal margin continues to deliver the wheel after a pane change', async ({ page }) => {
+test('in a split the wheel reaches the hovered pane, on its margin too', async ({ page }) => {
   await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
   await openWorkbench(page);
   await toggleSplitViaStageMenu(page);
-  const pane = page.locator('[data-pane-session="s2"]');
-  await expect(pane).toContainText('claude-ready');
-  await page.evaluate(() => (window as unknown as { __output: (data: string, id: string) => void })
-    .__output('\x1b[?1049h\x1b[?1000h\x1b[?1006hmargin-ready', 's2'));
-  await expect(pane).toContainText('margin-ready');
-  const viewport = pane.locator('.xterm-screen');
-  await viewport.hover();
-  const box = (await viewport.boundingBox())!;
-  await page.mouse.move(box.x - 3, box.y + 30);
-  await resetWrites(page);
-  await page.mouse.wheel(0, -120);
-  await expect.poll(async () => (await writeLog(page)).some(item =>
-    item.sessionId === 's2' && /^\x1b\[<64;1;\d+M$/.test(item.text))).toBe(true);
-});
-
-test('mouse-tracking terminal clicks are forwarded to the CLI', async ({ page }) => {
-  await openWorkbench(page);
-  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\u001b[?1000hclick-target'));
-  await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('click-target');
-  const screen = page.getByRole('region', { name: '当前会话' }).locator('.xterm-screen');
-  const box = await screen.boundingBox();
-  await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
-  await expect.poll(async () => (await writes(page)).some((item) => item.includes('\u001b[M'))).toBe(true);
+  await test.step('tmux-style SGR wheel reports stay with the hovered alternate-screen session', async () => {
+    const stage = page.getByRole('region', { name: '当前会话' });
+    await expect(stage.locator('[data-pane-session="s2"]')).toContainText('claude-ready');
+    await page.evaluate(() => {
+      const output = (window as unknown as { __output: (text: string, id: string) => void }).__output;
+      for (const id of ['s1', 's2']) output(`\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[Hmux-${id}`, id);
+    });
+    for (const id of ['s1', 's2']) await expect(stage.locator(`[data-pane-session="${id}"]`)).toContainText(`mux-${id}`);
+    // Keep keyboard focus on the other pane: mouse ownership follows the pane
+    // receiving the event, even when both tmux clients request SGR tracking.
+    for (const [id, other] of [['s1', 's2'], ['s2', 's1']]) {
+      await stage.locator(`[data-pane-session="${other}"] .xterm-helper-textarea`).focus();
+      const pane = stage.locator(`[data-pane-session="${id}"]`);
+      const box = (await pane.locator('.xterm-screen').boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.evaluate(() => { (window as unknown as { __writeLog: unknown[] }).__writeLog.length = 0; });
+      await page.mouse.wheel(0, -400);
+      await expect.poll(async () => (await writeLog(page)).some(item => item.sessionId === id && /^\x1b\[<64;\d+;\d+M$/.test(item.text))).toBe(true);
+      await page.mouse.wheel(0, 400);
+      await expect.poll(async () => (await writeLog(page)).some(item => item.sessionId === id && /^\x1b\[<65;\d+;\d+M$/.test(item.text))).toBe(true);
+      const reports = await writeLog(page);
+      expect(reports.every(item => item.sessionId === id && /^\x1b\[<6[45];\d+;\d+M$/.test(item.text))).toBe(true);
+      expect((await readScroll(pane.locator('.xterm-scrollable-element'))).top).toBe(0);
+    }
+  });
+  await test.step('the terminal margin continues to deliver the wheel after a pane change', async () => {
+    const pane = page.locator('[data-pane-session="s2"]');
+    await expect(pane).toContainText('claude-ready');
+    await page.evaluate(() => (window as unknown as { __output: (data: string, id: string) => void })
+      .__output('\x1b[?1049h\x1b[?1000h\x1b[?1006hmargin-ready', 's2'));
+    await expect(pane).toContainText('margin-ready');
+    const viewport = pane.locator('.xterm-screen');
+    await viewport.hover();
+    const box = (await viewport.boundingBox())!;
+    await page.mouse.move(box.x - 3, box.y + 30);
+    await resetWrites(page);
+    await page.mouse.wheel(0, -120);
+    await expect.poll(async () => (await writeLog(page)).some(item =>
+      item.sessionId === 's2' && /^\x1b\[<64;1;\d+M$/.test(item.text))).toBe(true);
+  });
 });
 
 test('a mouse report past column 95 keeps its raw column byte', async ({ page }) => {
@@ -708,13 +717,6 @@ test('OSC 52 from the CLI copies text and a query does not', freshPage('clipboar
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('复制一段');
   await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\u001b]52;c;?\u0007'));
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('复制一段');
-});
-
-test('terminal cursor-position replies are forwarded through the binary input channel', async ({ page }) => {
-  await openWorkbench(page);
-  await resetWrites(page);
-  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\u001b[6n'));
-  await expect.poll(async () => (await writes(page)).some((item) => /\u001b\[\d+;\d+R/.test(item))).toBe(true);
 });
 
 test('initial replay waits for the workbench to receive layout space', async ({ page }) => {
@@ -821,6 +823,7 @@ test('find opens over the terminal without resizing the PTY canvas', async ({ pa
     return stable;
   }, { intervals: [150] }).toBe(true);
   const before = await screen.boundingBox();
+  expect(before!.height / (await stage.boundingBox())!.height, 'the terminal takes most of the stage').toBeGreaterThan(0.65);
   await page.keyboard.press('Control+Shift+F');
   const search = stage.getByRole('searchbox', { name: '在终端输出中查找…' });
   await expect(search).toBeFocused();
@@ -840,36 +843,6 @@ test('find opens over the terminal without resizing the PTY canvas', async ({ pa
   expect(after!.height).toBe(before!.height);
 });
 
-test('terminal content dominates quiet, opaque find and composer surfaces', async ({ page }) => {
-  await openWorkbench(page);
-  const stage = page.getByRole('region', { name: '当前会话' });
-  const share = await stage.evaluate((element) => {
-    const screen = element.querySelector('.xterm-screen');
-    if (!screen) return 0;
-    return screen.getBoundingClientRect().height / element.getBoundingClientRect().height;
-  });
-  expect(share).toBeGreaterThan(0.65);
-
-  await openFindViaStageMenu(page);
-  const findStyle = await stage.getByRole('search').evaluate((element) => {
-    const style = getComputedStyle(element);
-    return { backdrop: style.backdropFilter, background: style.backgroundImage };
-  });
-  expect(findStyle).toEqual({ backdrop: 'none', background: 'none' });
-  await page.keyboard.press('Escape');
-
-  await stage.getByRole('button', { name: '快捷输入', exact: true }).click();
-  const composer = stage.getByRole('region', { name: '多行输入与提示词投递' });
-  const input = composer.getByRole('textbox');
-  await expect(input).toBeFocused();
-  // The accent ring is the intentional focus state; the resting card itself stays flat.
-  expect(await composer.locator(':scope > div').evaluate((element) => getComputedStyle(element).boxShadow)).not.toBe('none');
-  await input.evaluate((element) => element.blur());
-  await expect.poll(() => composer.locator(':scope > div').evaluate((element) => getComputedStyle(element).boxShadow)).toBe('none');
-  expect(await composer.evaluate((element) => getComputedStyle(element).backgroundImage)).toBe('none');
-  expect(await writes(page)).toEqual([]);
-});
-
 test('the empty workbench renders the direct-chat launcher cleanly at wide and narrow widths', async ({ page }) => {
   await page.addInitScript(() => { Object.assign(window, { __emptySessions: true }); });
   await installWorkbenchMock(page);
@@ -881,54 +854,81 @@ test('the empty workbench renders the direct-chat launcher cleanly at wide and n
   await expect(launcher.getByRole('button', { name: 'CLI 工具' })).toBeVisible();
   await expect(launcher.getByRole('button', { name: '工作目录 / 项目' })).toBeVisible();
   await expect(launcher.locator('[data-launcher-submit]')).toBeVisible();
+  // No saved record: no restore prompt, and no restore call at all.
+  await expect(page.getByLabel('待恢复的会话')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __restoreCalls?: number }).__restoreCalls ?? 0)).toBe(0);
   await page.setViewportSize({ width: 640, height: 760 });
   await expect(launcher.locator('[data-launcher-submit]')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
-test('font zoom, terminal colours, and a page that never scrolls sideways', async ({ page }) => {
+test('font zoom, terminal colours, the font stepper and scroll speed, and a page that never scrolls sideways', async ({ page }) => {
   await openWorkbench(page);
-  const stage = page.getByRole('region', { name: '当前会话' });
-  const storedFont = () => page.evaluate(() => localStorage.getItem('cliora:workbench-font-size'));
-  await page.keyboard.press('Control+=');
-  await expect.poll(storedFont).toBe('15');
-  await page.keyboard.press('Control+0');
-  await expect.poll(storedFont).toBe('14');
-  expect(await writes(page)).toEqual([]);
+  await test.step('font zoom, terminal colours, and a page that never scrolls sideways', async () => {
+    const stage = page.getByRole('region', { name: '当前会话' });
+    const storedFont = () => page.evaluate(() => localStorage.getItem('cliora:workbench-font-size'));
+    await page.keyboard.press('Control+=');
+    await expect.poll(storedFont).toBe('15');
+    await page.keyboard.press('Control+0');
+    await expect.poll(storedFont).toBe('14');
+    expect(await writes(page)).toEqual([]);
 
-  const term = activeTerminalTheme(page);
-  await expect(term).toHaveAttribute('data-term-theme', 'light');
-  const appearance = await openAppearanceDialog(page);
-  await appearance.getByRole('button', { name: '深色终端', exact: true }).click();
-  await expect(term).toHaveAttribute('data-term-theme', 'dark');
-  await page.keyboard.press('Escape');
-  await expect(appearance).toHaveCount(0);
+    const term = activeTerminalTheme(page);
+    await expect(term).toHaveAttribute('data-term-theme', 'light');
+    const appearance = await openAppearanceDialog(page);
+    await appearance.getByRole('button', { name: '深色终端', exact: true }).click();
+    await expect(term).toHaveAttribute('data-term-theme', 'dark');
+    await page.keyboard.press('Escape');
+    await expect(appearance).toHaveCount(0);
 
-  await page.keyboard.press('Control+Shift+F');
-  const find = stage.getByRole('searchbox', { name: '在终端输出中查找…' });
-  await expect(find).toBeFocused();
-  await find.fill('codex-ready');
-  await expect(stage).toContainText('1 / 1');
-  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\r\ncodex-ready\r\n> '));
-  await expect(stage).toContainText('1 / 2');
-  await page.keyboard.press('Escape');
+    await page.keyboard.press('Control+Shift+F');
+    const find = stage.getByRole('searchbox', { name: '在终端输出中查找…' });
+    await expect(find).toBeFocused();
+    await find.fill('codex-ready');
+    await expect(stage).toContainText('1 / 1');
+    await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\r\ncodex-ready\r\n> '));
+    await expect(stage).toContainText('1 / 2');
+    await page.keyboard.press('Escape');
 
-  // An IME caret near the right edge used to scroll every ancestor and slide the window left.
-  const shifted = await page.evaluate(async () => {
-    const main = document.querySelector('main')!;
-    main.scrollLeft = 80;
-    document.documentElement.scrollLeft = 80;
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    return main.scrollLeft + document.documentElement.scrollLeft;
+    // An IME caret near the right edge used to scroll every ancestor and slide the window left.
+    const shifted = await page.evaluate(async () => {
+      const main = document.querySelector('main')!;
+      main.scrollLeft = 80;
+      document.documentElement.scrollLeft = 80;
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return main.scrollLeft + document.documentElement.scrollLeft;
+    });
+    expect(shifted).toBe(0);
+
+    // Indicator light reflects active output vs idle standby once output stops.
+    const dot = page.getByRole('tab', { name: /Codex/ }).locator('[data-tone]').first();
+    await expect(dot).toHaveAttribute('data-tone', 'idle');
+    await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('streaming...'));
+    await expect(dot).toHaveAttribute('data-tone', 'live');
+    await expect(dot).toHaveAttribute('data-tone', 'idle', { timeout: 3000 });
   });
-  expect(shifted).toBe(0);
+  await test.step('terminal appearance font stepper centers value and px on one line and updates scroll speed', async () => {
+    const appearance = await openAppearanceDialog(page);
+    const fontReset = appearance.getByRole('button', { name: '重置默认字号（14px）' });
+    await expect(fontReset).toHaveText('14px');
+    const metrics = await fontReset.evaluate((button) => {
+      const small = button.querySelector('small')!;
+      const btnRect = button.getBoundingClientRect();
+      const smallRect = small.getBoundingClientRect();
+      return {
+        overflowY: button.scrollHeight > button.clientHeight + 1,
+        smallInside: smallRect.top >= btnRect.top && smallRect.bottom <= btnRect.bottom + 0.5,
+        smallVisible: smallRect.width > 0 && smallRect.height > 0,
+      };
+    });
+    expect(metrics).toEqual({ overflowY: false, smallInside: true, smallVisible: true });
 
-  // Indicator light reflects active output vs idle standby once output stops.
-  const dot = page.getByRole('tab', { name: /Codex/ }).locator('[data-tone]').first();
-  await expect(dot).toHaveAttribute('data-tone', 'idle');
-  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('streaming...'));
-  await expect(dot).toHaveAttribute('data-tone', 'live');
-  await expect(dot).toHaveAttribute('data-tone', 'idle', { timeout: 3000 });
+    const speedGroup = appearance.getByRole('radiogroup', { name: '滚动速度' });
+    await expect(speedGroup.getByRole('radio', { name: '标准', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await speedGroup.getByRole('radio', { name: '快速', exact: true }).click();
+    await expect(speedGroup.getByRole('radio', { name: '快速', exact: true })).toHaveAttribute('aria-checked', 'true');
+    expect(await page.evaluate(() => localStorage.getItem('cliora:workbench-scroll-speed'))).toBe('fast');
+  });
 });
 
 test('long task titles, metadata, and toolbar actions keep their own space at every width', async ({ page }) => {
@@ -1071,42 +1071,138 @@ test('a live agent footer redraw does not bounce the viewport', async ({ page })
   expect(result.remaining).toBeLessThan(3);
 });
 
-test('terminal URLs require Ctrl+left click and preserve their complete target', async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
+test('terminal links and paths open whole, only with Ctrl+click, and never from a stale line', async ({ page }) => {
   await openWorkbench(page);
-  const url = 'https://example.test/actions/runs/42?tab=tests#result';
-  const unicode = 'https://example.test/文档';
-  const balanced = 'https://example.test/a_(b)';
-  await page.evaluate(({ url, unicode, balanced }) => {
-    (window as unknown as { __output: (text: string) => void }).__output(`\r\nRelease (${url}).\r\n文档 ${unicode} ${balanced}\r\n`);
-  }, { url, unicode, balanced });
-  await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('Release');
-  const point = await pointForTerminalText(page, url);
-  const tooltip = page.getByRole('tooltip');
-  await page.mouse.move(point.x, point.y);
-  await expect(tooltip).toBeVisible();
-  await expect(tooltip).toContainText(url);
-  await expect(tooltip).toContainText('Ctrl + 点击打开');
-  await expect(page.locator('.xterm-cursor-pointer')).toHaveCount(0);
-  await page.mouse.click(point.x, point.y);
-  await page.waitForTimeout(80);
-  expect(await openedUrls(page)).toEqual([]);
+  await test.step('terminal URLs require Ctrl+left click and preserve their complete target', async () => {
+    const url = 'https://example.test/actions/runs/42?tab=tests#result';
+    const unicode = 'https://example.test/文档';
+    const balanced = 'https://example.test/a_(b)';
+    await page.evaluate(({ url, unicode, balanced }) => {
+      (window as unknown as { __output: (text: string) => void }).__output(`\r\nRelease (${url}).\r\n文档 ${unicode} ${balanced}\r\n`);
+    }, { url, unicode, balanced });
+    await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('Release');
+    const point = await pointForTerminalText(page, url);
+    const tooltip = page.getByRole('tooltip');
+    await page.mouse.move(point.x, point.y);
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText(url);
+    await expect(tooltip).toContainText('Ctrl + 点击打开');
+    await expect(page.locator('.xterm-cursor-pointer')).toHaveCount(0);
+    await page.mouse.click(point.x, point.y);
+    await page.waitForTimeout(80);
+    expect(await openedUrls(page)).toEqual([]);
 
-  await page.keyboard.down('Control');
-  await expect(page.locator('.xterm-cursor-pointer')).toHaveCount(1);
-  await page.mouse.click(point.x, point.y, { button: 'middle' });
-  expect(await openedUrls(page)).toEqual([]);
-  await page.mouse.click(point.x, point.y);
-  await page.keyboard.up('Control');
-  await expect.poll(() => openedUrls(page)).toEqual([url]);
-
-  for (const target of [unicode, balanced]) {
-    const next = await pointForTerminalText(page, target);
     await page.keyboard.down('Control');
-    await page.mouse.click(next.x, next.y);
+    await expect(page.locator('.xterm-cursor-pointer')).toHaveCount(1);
+    await page.mouse.click(point.x, point.y, { button: 'middle' });
+    expect(await openedUrls(page)).toEqual([]);
+    await page.mouse.click(point.x, point.y);
     await page.keyboard.up('Control');
-  }
-  await expect.poll(() => openedUrls(page)).toEqual([url, unicode, balanced]);
+    await expect.poll(() => openedUrls(page)).toEqual([url]);
+
+    for (const target of [unicode, balanced]) {
+      const next = await pointForTerminalText(page, target);
+      await page.keyboard.down('Control');
+      await page.mouse.click(next.x, next.y);
+      await page.keyboard.up('Control');
+    }
+    await expect.poll(() => openedUrls(page)).toEqual([url, unicode, balanced]);
+  });
+  await test.step('the terminal opens only the parenthesized path before Chinese prose', async () => {
+    await resetTerminal(page);
+    const path = 'docs/sakullla-workflow/2026-12-21-chat-acp-mobile-relay/02-technical-solution.md';
+    await page.evaluate((path) => (window as unknown as { __output: (text: string) => void })
+      .__output(`\r\n工作流已创建，技术方案 (${path})已保存。\r\n`), path);
+    const point = await pointForTerminalText(page, 'docs/');
+    await page.mouse.move(point.x, point.y);
+    await expect(page.getByRole('tooltip').locator('code')).toHaveText(path);
+    await page.keyboard.down('Control');
+    await page.mouse.click(point.x, point.y);
+    await page.keyboard.up('Control');
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __pathOpens: Array<{ path: string }> })
+      .__pathOpens.map(item => item.path))).toEqual([path]);
+  });
+  await test.step('a path split by a TUI row wrap opens whole from either painted row', async () => {
+    await resetTerminal(page);
+    const path = 'docs/requirements/2026-11-12-通用工作流可靠性与重复执行优化.md';
+    const cut = path.indexOf('复');
+    await page.evaluate(({ first, second }) => {
+      (window as unknown as { __output: (text: string) => void }).__output(`\x1b[2;3H已生成并检查（${first}\x1b[3;5H${second}）。`);
+    }, { first: path.slice(0, cut), second: path.slice(cut) });
+    await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('复执行优化.md');
+    const requests = () => page.evaluate(() => (window as unknown as { __pathOpens: Array<{ path: string }> }).__pathOpens.map(item => item.path));
+    // The TUI painted two independent rows, not an xterm auto-wrap. Hovering either row's
+    // visible fragment must reveal the whole path and send that whole path to the native layer.
+    for (const label of ['与重', '复执行优化.md']) {
+      const point = await pointForTerminalText(page, label);
+      await page.mouse.move(point.x, point.y);
+      await expect(page.getByRole('tooltip').locator('code')).toHaveText(path);
+      await page.keyboard.down('Control');
+      await page.mouse.click(point.x, point.y);
+      await page.keyboard.up('Control');
+      await page.mouse.move(8, 8);
+    }
+    await expect.poll(requests).toEqual([path, path]);
+  });
+  await test.step('a redrawn terminal line uses the new path instead of a cached target', async () => {
+    await resetTerminal(page);
+    await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\r\nsrc/old.ts'));
+    let point = await pointForTerminalText(page, 'src/old.ts');
+    await page.mouse.move(point.x, point.y);
+    await expect(page.getByRole('tooltip')).toContainText('src/old.ts');
+    await page.mouse.move(8, 8);
+    await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\r\x1b[2Ksrc/new.ts'));
+    point = await pointForTerminalText(page, 'src/new.ts');
+    // xterm ignores a mousemove that returns to exactly its previous buffer cell.
+    await page.mouse.move(point.x + 24, point.y);
+    await page.mouse.move(point.x, point.y);
+    await expect(page.getByRole('tooltip')).toContainText('src/new.ts');
+    await page.keyboard.down('Control');
+    await page.mouse.click(point.x, point.y);
+    await page.keyboard.up('Control');
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __pathOpens: Array<{ path: string }> }).__pathOpens.map(item => item.path))).toEqual(['src/new.ts']);
+  });
+  await test.step('long output does not probe files and overlong logical lines keep the terminal responsive', async () => {
+    await resetTerminal(page);
+    await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\r\n' + 'src/file.ts\r\n'.repeat(1000) + './' + 'a'.repeat(20_000) + '/last.txt\r\n'));
+    // The final filename may straddle two physical rows; hover within the same
+    // oversized logical line without depending on where the font wraps its tail.
+    const point = await pointForTerminalText(page, 'aaaaaaaa', true);
+    await page.mouse.move(point.x, point.y);
+    await expect(page.getByRole('tooltip')).toHaveCount(0);
+    expect(await page.evaluate(() => (window as unknown as { __pathOpens: unknown[] }).__pathOpens)).toEqual([]);
+    await resetWrites(page);
+    await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\x1b[6n'));
+    await expect.poll(() => writes(page)).toContainEqual(expect.stringMatching(/^\x1b\[\d+;\d+R$/));
+  });
+  await test.step('OSC 8 links reveal their destination and report browser failures', async () => {
+    await resetTerminal(page);
+    const dialogs: string[] = [];
+    page.on('dialog', (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
+    const url = 'https://example.test/releases/v0.4.52';
+    await page.evaluate((url) => {
+      (window as unknown as { __output: (text: string) => void }).__output(`\r\n\u001b]8;;${url}\u001b\\发布说明\u001b]8;;\u001b\\\r\n`);
+    }, url);
+    await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('发布说明');
+    const point = await pointForTerminalText(page, '发布说明');
+    await page.mouse.move(point.x, point.y);
+    await expect(page.getByRole('tooltip')).toContainText(url);
+    await page.mouse.click(point.x, point.y);
+    await page.waitForTimeout(80);
+    expect(await openedUrls(page)).toEqual([]);
+    await page.keyboard.down('Control');
+    await page.mouse.click(point.x, point.y);
+    await page.keyboard.up('Control');
+    await expect.poll(() => openedUrls(page)).toEqual([url]);
+
+    await page.evaluate(() => { (window as unknown as { __failOpen: boolean }).__failOpen = true; });
+    await page.keyboard.down('Control');
+    await page.mouse.click(point.x, point.y);
+    await page.keyboard.up('Control');
+    await expect(page.getByRole('alert')).toContainText('浏览器不可用');
+    await expect(page.getByRole('alert')).not.toContainText('输入没有送进当前会话');
+    expect(dialogs).toEqual([]);
+  });
 });
 
 test('a link hint stays up while a TUI keeps redrawing the line under a still pointer', async ({ page }) => {
@@ -1206,6 +1302,9 @@ test('terminal paths use modifier clicks, the owning session and its latest cwd 
   expect(await requests()).toEqual([]);
   await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\x1b]7;file:///C:/changed%20cwd\x07'));
   await expect(page.getByRole('region', { name: '当前会话' })).toContainText('C:\\changed cwd');
+  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('ordinary text C:/ignored\r\n'));
+  await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('ordinary text C:/ignored');
+  await expect(page.getByRole('region', { name: '当前会话' })).toContainText('C:\\changed cwd');
   for (const path of paths) {
     const point = await pointForTerminalText(page, path);
     await page.keyboard.down('Control');
@@ -1223,208 +1322,104 @@ test('terminal paths use modifier clicks, the owning session and its latest cwd 
   await expect.poll(async () => (await requests()).at(-1)).toEqual({ sessionId: 's2', path: './second.txt', cwd: 'D:/a-long-project-directory/for-the-second-session' });
 });
 
-test('wrapped paths, quoted spaces and OSC file links open intact and surface missing files', async ({ page }) => {
+test('links and paths wrapped by a narrow dark terminal keep their target and their hint in view', async ({ page }) => {
   await page.setViewportSize({ width: 640, height: 720 });
   await openWorkbench(page);
   await page.locator('.theme-cycle').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  const path = './src/' + 'segment/'.repeat(12) + '中文文件.ts:18';
-  const quoted = 'C:\\work space\\中文 file.txt';
-  const uri = 'file:///C:/work/a%20b.txt';
-  await page.evaluate(({ path, quoted, uri }) => (window as unknown as { __output: (text: string) => void }).__output(`\r\n${path}\r\n"${quoted}"\r\n\x1b]8;;${uri}\x1b\\本地文件\x1b]8;;\x1b\\\r\n`), { path, quoted, uri });
-  const requests = () => page.evaluate(() => (window as unknown as { __pathOpens: Array<{ path: string }> }).__pathOpens.map(item => item.path));
-  for (const [label, expected] of [['中文文件.ts:18', path], [quoted, quoted], ['本地文件', uri]]) {
-    const point = await pointForTerminalText(page, label);
+  await test.step('terminal link hint stays within a narrow dark viewport', async () => {
+    await expect(activeTerminalTheme(page)).toHaveAttribute('data-term-theme', 'dark');
+    const url = 'https://example.test/releases/v0.4.52';
+    const marker = 'https://';
+    // Column count follows the font and the rail. A fixed 60-column pad splits the marker when the row is narrower.
+    await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output(`\r\n${'x'.repeat(240)}\r\n`));
+    await expect.poll(() => page.evaluate(() => {
+      const rows = [...document.querySelectorAll<HTMLElement>('.xterm-rows > div')].filter((row) => row.getClientRects().length);
+      return Math.max(0, ...rows.map((row) => (row.textContent ?? '').match(/x+/)?.[0].length ?? 0));
+    })).toBeGreaterThan(24);
+    const cols = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll<HTMLElement>('.xterm-rows > div')].filter((row) => row.getClientRects().length);
+      return Math.max(0, ...rows.map((row) => (row.textContent ?? '').match(/x+/)?.[0].length ?? 0));
+    });
+    const lead = cols - marker.length;
+    expect((lead + 0.5) / cols).toBeGreaterThan(0.7);
+    await page.evaluate(({ lead, url }) => (window as unknown as { __output: (text: string) => void }).__output(`\r\n${'y'.repeat(lead)}${url}\r\n`), { lead, url });
+    await expect(page.locator('.xterm-accessibility-tree').first()).toContainText(url);
+    const point = await pointForTerminalText(page, marker);
+    const screen = await page.locator('.xterm-screen:visible').boundingBox();
+    expect(point.x).toBeGreaterThan(screen!.x + screen!.width * 0.7);
     await page.mouse.move(point.x, point.y);
-    await expect(page.getByRole('tooltip')).toContainText(expected);
+    const tooltip = page.getByRole('tooltip');
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText(url);
     await page.keyboard.down('Control');
-    await page.mouse.click(point.x, point.y);
+    await expect(page.locator('.xterm-cursor-pointer')).toHaveCount(1);
+    const bounds = await tooltip.boundingBox();
+    expect(bounds!.x).toBeGreaterThanOrEqual(0);
+    expect(bounds!.y).toBeGreaterThanOrEqual(0);
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(640);
+    expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(720);
     await page.keyboard.up('Control');
-  }
-  await expect.poll(requests).toEqual([path, quoted, uri]);
-  await page.evaluate(() => { Object.assign(window, { __failPathOpen: true }); });
-  const point = await pointForTerminalText(page, quoted);
-  await page.mouse.move(point.x, point.y);
-  await expect(page.getByRole('tooltip')).toContainText(quoted);
-  await page.keyboard.down('Control');
-  await page.mouse.click(point.x, point.y);
-  await page.keyboard.up('Control');
-  await expect(page.getByRole('alert')).toContainText('文件或文件夹不存在');
-});
-
-test('the terminal opens only the parenthesized path before Chinese prose', async ({ page }) => {
-  await openWorkbench(page);
-  const path = 'docs/sakullla-workflow/2026-12-21-chat-acp-mobile-relay/02-technical-solution.md';
-  await page.evaluate((path) => (window as unknown as { __output: (text: string) => void })
-    .__output(`\r\n工作流已创建，技术方案 (${path})已保存。\r\n`), path);
-  const point = await pointForTerminalText(page, 'docs/');
-  await page.mouse.move(point.x, point.y);
-  await expect(page.getByRole('tooltip').locator('code')).toHaveText(path);
-  await page.keyboard.down('Control');
-  await page.mouse.click(point.x, point.y);
-  await page.keyboard.up('Control');
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __pathOpens: Array<{ path: string }> })
-    .__pathOpens.map(item => item.path))).toEqual([path]);
-});
-
-test('a wide character wrapped at the last column keeps the file path whole', async ({ page }) => {
-  await page.setViewportSize({ width: 640, height: 720 });
-  await openWorkbench(page);
-  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output(`\r\n${'x'.repeat(240)}\r\n`));
-  const columnCount = () => page.evaluate(() => {
-    const rows = [...document.querySelectorAll<HTMLElement>('.xterm-rows > div')].filter((row) => row.getClientRects().length);
-    return Math.max(0, ...rows.map((row) => (row.textContent ?? '').match(/x+/)?.[0].length ?? 0));
+    await expect(page.locator('.xterm-cursor-pointer')).toHaveCount(0);
   });
-  await expect.poll(columnCount).toBeGreaterThan(24);
-  const cols = await columnCount();
-  const prefix = '/C:/work/docs/';
-  const beforeWidth = 2 + prefix.length;
-  expect(cols).toBeGreaterThan(beforeWidth + 1);
-  const path = `${prefix}${'a'.repeat(cols - 1 - beforeWidth)}通用工作流运行时约束与性能优化.md`;
-  await page.evaluate((path) => (window as unknown as { __output: (text: string) => void }).__output(`\r\n（${path}）。\r\n`), path);
-  await expect.poll(() => page.evaluate((prefix) => {
-    const rows = [...document.querySelectorAll<HTMLElement>('.xterm-rows > div')].filter((row) => row.getClientRects().length);
-    const index = rows.findIndex((row) => (row.textContent ?? '').includes(prefix));
-    const first = rows[index]?.textContent ?? '';
-    const next = (rows[index + 1]?.textContent ?? '').replace(/\s/g, '');
-    return index >= 0 && !first.includes('通') && next.startsWith('通');
-  }, prefix)).toBe(true);
-  const requests = () => page.evaluate(() => (window as unknown as { __pathOpens: Array<{ path: string }> }).__pathOpens.map(item => item.path));
-  for (const label of [prefix, '优化.md']) {
-    const point = await pointForTerminalText(page, label);
-    await page.mouse.move(point.x, point.y);
-    await expect(page.getByRole('tooltip').locator('code')).toHaveText(path);
-    await page.keyboard.down('Control');
-    await page.mouse.click(point.x, point.y);
-    await page.keyboard.up('Control');
-    await page.mouse.move(8, 8);
-  }
-  await expect.poll(requests).toEqual([path, path]);
-});
-
-test('a path split by a TUI row wrap opens whole from either painted row', async ({ page }) => {
-  await openWorkbench(page);
-  const path = 'docs/requirements/2026-11-12-通用工作流可靠性与重复执行优化.md';
-  const cut = path.indexOf('复');
-  await page.evaluate(({ first, second }) => {
-    (window as unknown as { __output: (text: string) => void }).__output(`\x1b[2;3H已生成并检查（${first}\x1b[3;5H${second}）。`);
-  }, { first: path.slice(0, cut), second: path.slice(cut) });
-  await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('复执行优化.md');
-  const requests = () => page.evaluate(() => (window as unknown as { __pathOpens: Array<{ path: string }> }).__pathOpens.map(item => item.path));
-  // The TUI painted two independent rows, not an xterm auto-wrap. Hovering either row's
-  // visible fragment must reveal the whole path and send that whole path to the native layer.
-  for (const label of ['与重', '复执行优化.md']) {
-    const point = await pointForTerminalText(page, label);
-    await page.mouse.move(point.x, point.y);
-    await expect(page.getByRole('tooltip').locator('code')).toHaveText(path);
-    await page.keyboard.down('Control');
-    await page.mouse.click(point.x, point.y);
-    await page.keyboard.up('Control');
-    await page.mouse.move(8, 8);
-  }
-  await expect.poll(requests).toEqual([path, path]);
-});
-
-test('long output does not probe files and overlong logical lines keep the terminal responsive', async ({ page }) => {
-  await openWorkbench(page);
-  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\r\n' + 'src/file.ts\r\n'.repeat(1000) + './' + 'a'.repeat(20_000) + '/last.txt\r\n'));
-  // The final filename may straddle two physical rows; hover within the same
-  // oversized logical line without depending on where the font wraps its tail.
-  const point = await pointForTerminalText(page, 'aaaaaaaa', true);
-  await page.mouse.move(point.x, point.y);
-  await expect(page.getByRole('tooltip')).toHaveCount(0);
-  expect(await page.evaluate(() => (window as unknown as { __pathOpens: unknown[] }).__pathOpens)).toEqual([]);
-  await resetWrites(page);
-  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\x1b[6n'));
-  await expect.poll(() => writes(page)).toContainEqual(expect.stringMatching(/^\x1b\[\d+;\d+R$/));
-});
-
-test('a redrawn terminal line uses the new path instead of a cached target', async ({ page }) => {
-  await openWorkbench(page);
-  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\r\nsrc/old.ts'));
-  let point = await pointForTerminalText(page, 'src/old.ts');
-  await page.mouse.move(point.x, point.y);
-  await expect(page.getByRole('tooltip')).toContainText('src/old.ts');
-  await page.mouse.move(8, 8);
-  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\r\x1b[2Ksrc/new.ts'));
-  point = await pointForTerminalText(page, 'src/new.ts');
-  // xterm ignores a mousemove that returns to exactly its previous buffer cell.
-  await page.mouse.move(point.x + 24, point.y);
-  await page.mouse.move(point.x, point.y);
-  await expect(page.getByRole('tooltip')).toContainText('src/new.ts');
-  await page.keyboard.down('Control');
-  await page.mouse.click(point.x, point.y);
-  await page.keyboard.up('Control');
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __pathOpens: Array<{ path: string }> }).__pathOpens.map(item => item.path))).toEqual(['src/new.ts']);
-});
-
-test('OSC 8 links reveal their destination and report browser failures', async ({ page }) => {
-  const dialogs: string[] = [];
-  page.on('dialog', (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
-  await openWorkbench(page);
-  const url = 'https://example.test/releases/v0.4.52';
-  await page.evaluate((url) => {
-    (window as unknown as { __output: (text: string) => void }).__output(`\r\n\u001b]8;;${url}\u001b\\发布说明\u001b]8;;\u001b\\\r\n`);
-  }, url);
-  await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('发布说明');
-  const point = await pointForTerminalText(page, '发布说明');
-  await page.mouse.move(point.x, point.y);
-  await expect(page.getByRole('tooltip')).toContainText(url);
-  await page.mouse.click(point.x, point.y);
-  await page.waitForTimeout(80);
-  expect(await openedUrls(page)).toEqual([]);
-  await page.keyboard.down('Control');
-  await page.mouse.click(point.x, point.y);
-  await page.keyboard.up('Control');
-  await expect.poll(() => openedUrls(page)).toEqual([url]);
-
-  await page.evaluate(() => { (window as unknown as { __failOpen: boolean }).__failOpen = true; });
-  await page.keyboard.down('Control');
-  await page.mouse.click(point.x, point.y);
-  await page.keyboard.up('Control');
-  await expect(page.getByRole('alert')).toContainText('浏览器不可用');
-  await expect(page.getByRole('alert')).not.toContainText('输入没有送进当前会话');
-  expect(dialogs).toEqual([]);
-});
-
-test('terminal link hint stays within a narrow dark viewport', async ({ page }) => {
-  await page.setViewportSize({ width: 640, height: 720 });
-  await openWorkbench(page);
-  await page.locator('.theme-cycle').click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await expect(activeTerminalTheme(page)).toHaveAttribute('data-term-theme', 'dark');
-  const url = 'https://example.test/releases/v0.4.52';
-  const marker = 'https://';
-  // Column count follows the font and the rail. A fixed 60-column pad splits the marker when the row is narrower.
-  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output(`\r\n${'x'.repeat(240)}\r\n`));
-  await expect.poll(() => page.evaluate(() => {
-    const rows = [...document.querySelectorAll<HTMLElement>('.xterm-rows > div')].filter((row) => row.getClientRects().length);
-    return Math.max(0, ...rows.map((row) => (row.textContent ?? '').match(/x+/)?.[0].length ?? 0));
-  })).toBeGreaterThan(24);
-  const cols = await page.evaluate(() => {
-    const rows = [...document.querySelectorAll<HTMLElement>('.xterm-rows > div')].filter((row) => row.getClientRects().length);
-    return Math.max(0, ...rows.map((row) => (row.textContent ?? '').match(/x+/)?.[0].length ?? 0));
+  await test.step('a wide character wrapped at the last column keeps the file path whole', async () => {
+    await resetTerminal(page);
+    await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output(`\r\n${'x'.repeat(240)}\r\n`));
+    const columnCount = () => page.evaluate(() => {
+      const rows = [...document.querySelectorAll<HTMLElement>('.xterm-rows > div')].filter((row) => row.getClientRects().length);
+      return Math.max(0, ...rows.map((row) => (row.textContent ?? '').match(/x+/)?.[0].length ?? 0));
+    });
+    await expect.poll(columnCount).toBeGreaterThan(24);
+    const cols = await columnCount();
+    const prefix = '/C:/work/docs/';
+    const beforeWidth = 2 + prefix.length;
+    expect(cols).toBeGreaterThan(beforeWidth + 1);
+    const path = `${prefix}${'a'.repeat(cols - 1 - beforeWidth)}通用工作流运行时约束与性能优化.md`;
+    await page.evaluate((path) => (window as unknown as { __output: (text: string) => void }).__output(`\r\n（${path}）。\r\n`), path);
+    await expect.poll(() => page.evaluate((prefix) => {
+      const rows = [...document.querySelectorAll<HTMLElement>('.xterm-rows > div')].filter((row) => row.getClientRects().length);
+      const index = rows.findIndex((row) => (row.textContent ?? '').includes(prefix));
+      const first = rows[index]?.textContent ?? '';
+      const next = (rows[index + 1]?.textContent ?? '').replace(/\s/g, '');
+      return index >= 0 && !first.includes('通') && next.startsWith('通');
+    }, prefix)).toBe(true);
+    const requests = () => page.evaluate(() => (window as unknown as { __pathOpens: Array<{ path: string }> }).__pathOpens.map(item => item.path));
+    for (const label of [prefix, '优化.md']) {
+      const point = await pointForTerminalText(page, label);
+      await page.mouse.move(point.x, point.y);
+      await expect(page.getByRole('tooltip').locator('code')).toHaveText(path);
+      await page.keyboard.down('Control');
+      await page.mouse.click(point.x, point.y);
+      await page.keyboard.up('Control');
+      await page.mouse.move(8, 8);
+    }
+    await expect.poll(requests).toEqual([path, path]);
   });
-  const lead = cols - marker.length;
-  expect((lead + 0.5) / cols).toBeGreaterThan(0.7);
-  await page.evaluate(({ lead, url }) => (window as unknown as { __output: (text: string) => void }).__output(`\r\n${'y'.repeat(lead)}${url}\r\n`), { lead, url });
-  await expect(page.locator('.xterm-accessibility-tree').first()).toContainText(url);
-  const point = await pointForTerminalText(page, marker);
-  const screen = await page.locator('.xterm-screen:visible').boundingBox();
-  expect(point.x).toBeGreaterThan(screen!.x + screen!.width * 0.7);
-  await page.mouse.move(point.x, point.y);
-  const tooltip = page.getByRole('tooltip');
-  await expect(tooltip).toBeVisible();
-  await expect(tooltip).toContainText(url);
-  await page.keyboard.down('Control');
-  await expect(page.locator('.xterm-cursor-pointer')).toHaveCount(1);
-  const bounds = await tooltip.boundingBox();
-  expect(bounds!.x).toBeGreaterThanOrEqual(0);
-  expect(bounds!.y).toBeGreaterThanOrEqual(0);
-  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(640);
-  expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(720);
-  await page.keyboard.up('Control');
-  await expect(page.locator('.xterm-cursor-pointer')).toHaveCount(0);
+  await test.step('wrapped paths, quoted spaces and OSC file links open intact and surface missing files', async () => {
+    await resetTerminal(page);
+    const path = './src/' + 'segment/'.repeat(12) + '中文文件.ts:18';
+    const quoted = 'C:\\work space\\中文 file.txt';
+    const uri = 'file:///C:/work/a%20b.txt';
+    await page.evaluate(({ path, quoted, uri }) => (window as unknown as { __output: (text: string) => void }).__output(`\r\n${path}\r\n"${quoted}"\r\n\x1b]8;;${uri}\x1b\\本地文件\x1b]8;;\x1b\\\r\n`), { path, quoted, uri });
+    const requests = () => page.evaluate(() => (window as unknown as { __pathOpens: Array<{ path: string }> }).__pathOpens.map(item => item.path));
+    for (const [label, expected] of [['中文文件.ts:18', path], [quoted, quoted], ['本地文件', uri]]) {
+      const point = await pointForTerminalText(page, label);
+      await page.mouse.move(point.x, point.y);
+      await expect(page.getByRole('tooltip')).toContainText(expected);
+      await page.keyboard.down('Control');
+      await page.mouse.click(point.x, point.y);
+      await page.keyboard.up('Control');
+    }
+    await expect.poll(requests).toEqual([path, quoted, uri]);
+    await page.evaluate(() => { Object.assign(window, { __failPathOpen: true }); });
+    const point = await pointForTerminalText(page, quoted);
+    await page.mouse.move(point.x, point.y);
+    await expect(page.getByRole('tooltip')).toContainText(quoted);
+    await page.keyboard.down('Control');
+    await page.mouse.click(point.x, point.y);
+    await page.keyboard.up('Control');
+    await expect(page.getByRole('alert')).toContainText('文件或文件夹不存在');
+  });
 });
 
 test('split view shows two sessions side by side and keyboard input follows the focused pane', async ({ page }) => {
@@ -1472,83 +1467,96 @@ test('split view shows two sessions side by side and keyboard input follows the 
   await expect(page.getByRole('tab', { name: /Codex/ })).toHaveAttribute('aria-selected', 'true');
 });
 
-test('Ctrl+Tab cycles sessions and background output marks a card unread', async ({ page }) => {
+test('switching sessions keeps focus, grid, unread marks and the reading position', async ({ page }) => {
   await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
   await openWorkbench(page);
-  const codex = page.getByRole('tab', { name: /Codex/ });
-  const claude = page.getByRole('tab', { name: /Claude Code/ });
-  await page.evaluate(() => (window as unknown as { __output: (text: string, id: string) => void }).__output('background work\r\n', 's2'));
-  await expect(claude.locator('[class*="unreadDot"]')).toBeVisible();
-  await expect(claude).toHaveAccessibleName(/有新输出/);
-  await expect(codex.getByLabel('有新输出')).toHaveCount(0);
-  await page.locator('.xterm-helper-textarea:visible').focus();
-  await resetWrites(page);
-  await page.keyboard.press('Control+Tab');
-  await expect(claude).toHaveAttribute('aria-selected', 'true');
-  await expect(claude.getByLabel('有新输出')).toHaveCount(0);
-  await page.locator('.xterm-helper-textarea:visible').focus();
-  await page.keyboard.press('Control+Shift+Tab');
-  await expect(codex).toHaveAttribute('aria-selected', 'true');
-  expect(await writes(page)).toEqual([]);
-});
-
-test('switching back to a session does not resend its unchanged grid', async ({ page }) => {
-  await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
-  await openWorkbench(page);
-  const codex = page.getByRole('tab', { name: /Codex/ });
-  const claude = page.getByRole('tab', { name: /Claude Code/ });
-  const resizes = (id: string) => page.evaluate((sessionId) => (window as unknown as { __resizes: Array<{ sessionId: string }> }).__resizes.filter((item) => item.sessionId === sessionId).length, id);
-  await expect.poll(() => resizes('s1')).toBeGreaterThan(0);
-  await page.waitForTimeout(300);
-  const settled = await resizes('s1');
-  // Every resize makes an inline TUI repaint its live region; a repeat stacks the status lines.
-  for (let round = 0; round < 3; round += 1) {
-    await claude.click();
+  await test.step('switching back to a session does not resend its unchanged grid', async () => {
+    const codex = page.getByRole('tab', { name: /Codex/ });
+    const claude = page.getByRole('tab', { name: /Claude Code/ });
+    const resizes = (id: string) => page.evaluate((sessionId) => (window as unknown as { __resizes: Array<{ sessionId: string }> }).__resizes.filter((item) => item.sessionId === sessionId).length, id);
+    await expect.poll(() => resizes('s1')).toBeGreaterThan(0);
+    await page.waitForTimeout(300);
+    const settled = await resizes('s1');
+    // Every resize makes an inline TUI repaint its live region; a repeat stacks the status lines.
+    for (let round = 0; round < 3; round += 1) {
+      await claude.click();
+      await expect(claude).toHaveAttribute('aria-selected', 'true');
+      await codex.click();
+      await expect(codex).toHaveAttribute('aria-selected', 'true');
+    }
+    await page.waitForTimeout(300);
+    expect(await resizes('s1')).toBe(settled);
+  });
+  await test.step('Ctrl+Tab cycles sessions and background output marks a card unread', async () => {
+    const codex = page.getByRole('tab', { name: /Codex/ });
+    const claude = page.getByRole('tab', { name: /Claude Code/ });
+    await page.evaluate(() => (window as unknown as { __output: (text: string, id: string) => void }).__output('background work\r\n', 's2'));
+    await expect(claude.locator('[class*="unreadDot"]')).toBeVisible();
+    await expect(claude).toHaveAccessibleName(/有新输出/);
+    await expect(codex.getByLabel('有新输出')).toHaveCount(0);
+    await page.locator('.xterm-helper-textarea:visible').focus();
+    await resetWrites(page);
+    await page.keyboard.press('Control+Tab');
     await expect(claude).toHaveAttribute('aria-selected', 'true');
-    await codex.click();
+    await expect(claude.getByLabel('有新输出')).toHaveCount(0);
+    await page.locator('.xterm-helper-textarea:visible').focus();
+    await page.keyboard.press('Control+Shift+Tab');
     await expect(codex).toHaveAttribute('aria-selected', 'true');
-  }
-  await page.waitForTimeout(300);
-  expect(await resizes('s1')).toBe(settled);
-});
-
-test('hidden live terminals answer cursor queries without accepting keyboard input', async ({ page }) => {
-  await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
-  await openWorkbench(page);
-  await page.getByRole('tab', { name: /Claude Code/ }).click();
-  await resetWrites(page);
-  await page.evaluate(() => (window as unknown as { __output: (text: string, id: string) => void }).__output('\x1b[6n', 's1'));
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __writeLog: Array<{ sessionId: string; text: string }> }).__writeLog.filter(item => item.sessionId === 's1').map(item => item.text))).toContainEqual(expect.stringMatching(/^\x1b\[\d+;\d+R$/));
-  await expect(page.locator('[data-pane-session="s1"] textarea')).toBeDisabled();
-  await expect(page.locator('[data-pane-session="s2"] textarea')).toBeEnabled();
-});
-
-test('switching sessions preserves a reading position while background output keeps arriving', async ({ page }) => {
-  await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
-  await openWorkbench(page);
-  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output(Array.from({ length: 240 }, (_, index) => `reading-row-${index}`).join('\r\n') + '\r\n'));
-  const viewport = page.locator('[data-pane-session="s1"] .xterm-scrollable-element');
-  await expect(page.locator('[data-pane-session="s1"] .xterm-accessibility-tree')).toContainText('reading-row-239');
-  await expect.poll(async () => (await readScroll(viewport)).max).toBeGreaterThan(0);
-  await expect.poll(async () => (await readScroll(viewport)).remaining).toBe(0);
-  const scrollbar = page.getByRole('scrollbar', { name: '终端滚动条', exact: true });
-  await scrollbar.focus();
-  await page.keyboard.press('Home');
-  await expect.poll(async () => (await readScroll(viewport)).top).toBe(0);
-  await expect(page.getByRole('button', { name: '回到最新输出', exact: true })).toBeVisible();
-  await page.getByRole('tab', { name: /Claude Code/ }).click();
-  for (let index = 0; index < 12; index++) {
-    await page.evaluate(index => (window as unknown as { __output: (text: string, id: string) => void }).__output(`background-ordered-${index}\r\n`, 's1'), index);
-  }
-  await page.getByRole('tab', { name: /Codex/ }).click();
-  await expect(viewport).toBeVisible();
-  await expect.poll(async () => (await readScroll(viewport)).top).toBeLessThanOrEqual(1);
-  await expect(page.getByRole('button', { name: '回到最新输出', exact: true })).toBeVisible();
-  const terminalTree = page.locator('[data-pane-session="s1"] .xterm-accessibility-tree');
-  // Explicitly returning to live output remains available after preserving history.
-  await page.getByRole('button', { name: '回到最新输出', exact: true }).click();
-  await expect(terminalTree).toContainText('background-ordered-11');
-  await expect.poll(async () => (await readScroll(viewport)).remaining).toBe(0);
+    expect(await writes(page)).toEqual([]);
+  });
+  await test.step('switching sessions preserves a reading position while background output keeps arriving', async () => {
+    await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output(Array.from({ length: 240 }, (_, index) => `reading-row-${index}`).join('\r\n') + '\r\n'));
+    const viewport = page.locator('[data-pane-session="s1"] .xterm-scrollable-element');
+    await expect(page.locator('[data-pane-session="s1"] .xterm-accessibility-tree')).toContainText('reading-row-239');
+    await expect.poll(async () => (await readScroll(viewport)).max).toBeGreaterThan(0);
+    await expect.poll(async () => (await readScroll(viewport)).remaining).toBe(0);
+    const scrollbar = page.getByRole('scrollbar', { name: '终端滚动条', exact: true });
+    await scrollbar.focus();
+    await page.keyboard.press('Home');
+    await expect.poll(async () => (await readScroll(viewport)).top).toBe(0);
+    await expect(page.getByRole('button', { name: '回到最新输出', exact: true })).toBeVisible();
+    await page.getByRole('tab', { name: /Claude Code/ }).click();
+    for (let index = 0; index < 12; index++) {
+      await page.evaluate(index => (window as unknown as { __output: (text: string, id: string) => void }).__output(`background-ordered-${index}\r\n`, 's1'), index);
+    }
+    await page.getByRole('tab', { name: /Codex/ }).click();
+    await expect(viewport).toBeVisible();
+    await expect.poll(async () => (await readScroll(viewport)).top).toBeLessThanOrEqual(1);
+    await expect(page.getByRole('button', { name: '回到最新输出', exact: true })).toBeVisible();
+    const terminalTree = page.locator('[data-pane-session="s1"] .xterm-accessibility-tree');
+    // Explicitly returning to live output remains available after preserving history.
+    await page.getByRole('button', { name: '回到最新输出', exact: true }).click();
+    await expect(terminalTree).toContainText('background-ordered-11');
+    await expect.poll(async () => (await readScroll(viewport)).remaining).toBe(0);
+  });
+  await test.step('after a session switch a one-row wheel step survives the next TUI redraw', async () => {
+    await resetTerminal(page);
+    const pane = page.locator('[data-pane-session="s1"]');
+    const viewport = pane.locator('.xterm-scrollable-element');
+    const output = (text: string) => page.evaluate(value => {
+      (window as unknown as { __output: (s: string) => void }).__output(value);
+    }, text);
+    await output('history\r\n'.repeat(160));
+    await expect.poll(async () => (await readScroll(viewport)).max).toBeGreaterThan(80);
+    await page.locator('[role="tab"][data-session-id="s2"]').click();
+    await page.locator('[role="tab"][data-session-id="s1"]').click();
+    await expect(viewport).toBeVisible();
+    const scroll = pane.getByRole('scrollbar');
+    // A small trackpad gesture in scrollback mode moves exactly one row.
+    const screen = pane.locator('.xterm-screen');
+    const top = await scroll.getAttribute('aria-valuenow');
+    await screen.evaluate(node => {
+      const rows = node.querySelectorAll('.xterm-rows > div').length;
+      node.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, shiftKey: true,
+        deltaY: -Math.ceil(node.clientHeight / rows / 2) }));
+    });
+    await expect.poll(async () => (await readScroll(viewport)).remaining).toBe(1);
+    await output('\rstatus update\x1b[5n');
+    await expect.poll(async () => (await writes(page)).join('')).toContain('\x1b[0n');
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect.poll(async () => (await readScroll(viewport)).remaining).toBe(1);
+    expect(await scroll.getAttribute('aria-valuenow')).not.toBe(top);
+  });
 });
 
 test('a hidden pane parses heavy output and answers DSR/DA without redrawing rows, then draws it once revealed', async ({ page }) => {
@@ -1570,6 +1578,8 @@ test('a hidden pane parses heavy output and answers DSR/DA without redrawing row
   await page.evaluate(() => { (window as unknown as { __writeLog: unknown[] }).__writeLog.length = 0; });
   await output(Array.from({ length: 1200 }, (_, index) => `hidden-row-${index}`).join('\r\n') + '\r\n\x1b[6n\x1b[c');
   await expect.poll(async () => (await writeLog(page)).filter(entry => entry.sessionId === 's1').map(entry => entry.text).join('')).toMatch(/\x1b\[\d+;\d+R[\s\S]*\x1b\[\?[\d;]+c/);
+  await expect(pane.locator('textarea')).toBeDisabled();
+  await expect(page.locator('[data-pane-session="s2"] textarea')).toBeEnabled();
   // Each scrolled line used to queue a full redraw of the display:none rows.
   expect(await rows.evaluate(node => node.textContent)).toBe(hiddenRows);
   await page.getByRole('tab', { name: /Codex/ }).click();
@@ -2004,17 +2014,6 @@ test('a completed record does not take a selection the user made afterwards', as
   await expect(page.locator('[data-session-id="fast-2"]')).toHaveAttribute('aria-selected', 'false');
 });
 
-test('no saved records shows the original empty workbench instead of a restore prompt', async ({ page }) => {
-  await page.addInitScript(() => Object.assign(window, { __emptySessions: true }));
-  await installWorkbenchMock(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await expect(page.locator('[data-workbench-launcher]')).toBeVisible();
-  await expect(page.getByLabel('待恢复的会话')).toHaveCount(0);
-  // No saved record means no restore call at all.
-  expect(await page.evaluate(() => (window as unknown as { __restoreCalls?: number }).__restoreCalls ?? 0)).toBe(0);
-});
-
 test('replay uses the native grid before interpreting cursor-addressed output', async ({ page }) => {
   await page.addInitScript(() => {
     Object.assign(window, { __twoSessions: true, __replayOverride: { dataBase64: btoa('codex-ready\x1b[1;100HX\x1b[6n'), endOffset: 27, cols: 120, rows: 30 } });
@@ -2447,7 +2446,7 @@ test('an unrecognized worktree preference is shown and is not rewritten', async 
   expect(await page.evaluate(() => (window as unknown as { __worktreeSaves?: string[] }).__worktreeSaves ?? [])).toEqual([]);
 });
 
-test('an unprepared worktree carries no environment mark, and only ledger worktrees can be removed', async ({ page }) => {
+test('worktree management offers only ledger worktrees, and one a running session uses names the session', async ({ page }) => {
   await page.addInitScript(() => {
     Object.assign(window, {
       __twoSessions: true,
@@ -2462,19 +2461,33 @@ test('an unprepared worktree carries no environment mark, and only ledger worktr
   await installWorkbenchMock(page);
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  const stage = page.getByRole('region', { name: '当前会话' });
-  await expect(stage).toBeVisible();
-  await expect(stage).not.toContainText('环境未准备');
-  // R13: Worktree management lives in the directory/branch capsule (and Cmd+K), not duplicated in Stage More menu.
-  const setup = await openWorktreeSetup(page);
-  await expect(setup.getByRole('button', { name: /清理 feat-hello/ })).toBeVisible();
-  await expect(setup.getByRole('button', { name: /清理 main/ })).toHaveCount(0);
-  await expect(setup.getByRole('button', { name: /清理 external/ })).toHaveCount(0);
-  await expect(setup.getByRole('button', { name: /清理 repo/ })).toHaveCount(0);
-  // The session's repository setup command is offered in the same dialog.
-  await expect(setup.getByRole('textbox', { name: '准备命令' })).toBeVisible();
-  await expect(setup.getByRole('radiogroup', { name: '启动偏好' })).toHaveCount(0);
-  await expect(setup).not.toContainText('环境未准备');
+  await test.step('an unprepared worktree carries no environment mark, and only ledger worktrees can be removed', async () => {
+    const stage = page.getByRole('region', { name: '当前会话' });
+    await expect(stage).toBeVisible();
+    await expect(stage).not.toContainText('环境未准备');
+    // R13: Worktree management lives in the directory/branch capsule (and Cmd+K), not duplicated in Stage More menu.
+    const setup = await openWorktreeSetup(page);
+    await expect(setup.getByRole('button', { name: /清理 feat-hello/ })).toBeVisible();
+    await expect(setup.getByRole('button', { name: /清理 main/ })).toHaveCount(0);
+    await expect(setup.getByRole('button', { name: /清理 external/ })).toHaveCount(0);
+    await expect(setup.getByRole('button', { name: /清理 repo/ })).toHaveCount(0);
+    // The session's repository setup command is offered in the same dialog.
+    await expect(setup.getByRole('textbox', { name: '准备命令' })).toBeVisible();
+    await expect(setup.getByRole('radiogroup', { name: '启动偏好' })).toHaveCount(0);
+    await expect(setup).not.toContainText('环境未准备');
+  });
+  await test.step('removing a worktree that a running session still uses names the session', async () => {
+    const setup = page.getByRole('dialog', { name: '管理工作树' });
+    // The row says who holds the checkout before anything is attempted.
+    await expect(setup.getByText('使用中：Codex')).toBeVisible();
+    await setup.getByRole('button', { name: /清理 feat-hello/ }).click();
+    await expect(setup.getByRole('alert')).toContainText('运行中的会话 Codex');
+    await expect(page.getByRole('dialog', { name: '清理这个工作树？' })).toHaveCount(0);
+    expect(await page.evaluate(() => (window as unknown as { __cleanups?: unknown[] }).__cleanups ?? [])).toEqual([]);
+    // The way out is one click: close the dialog on the session that holds the checkout.
+    await setup.getByRole('button', { name: '转到会话', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: '管理工作树' })).toHaveCount(0);
+  });
 });
 
 /** Worktree management (cleanup, setup command) opens as a dialog from the directory/branch capsule or Cmd+K (R13). */
@@ -2497,36 +2510,7 @@ async function openWorktreeSetup(page: Page) {
   return setup;
 }
 
-test('removing a dirty worktree waits for confirmation and can be cancelled', async ({ page }) => {
-  await page.addInitScript(() => {
-    Object.assign(window, {
-      __ledger: [{ mainCheckout: 'C:/work', worktreePath: 'C:/work-task', branch: 'feat-hello', environment: 'prepared' }],
-      __cleanupNeedsConfirm: true,
-      __cleanupDetail: '将丢弃未提交的改动：\n?? note.txt',
-    });
-  });
-  await installWorkbenchMock(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await expect(page.getByRole('region', { name: '当前会话' })).not.toContainText('环境未准备');
-  const setup = await openWorktreeSetup(page);
-  await setup.getByRole('button', { name: /清理 feat-hello/ }).click();
-  const confirm = page.getByRole('dialog', { name: '清理这个工作树？' });
-  await expect(confirm).toContainText('note.txt');
-  await confirm.getByRole('button', { name: '取消' }).click();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __cleanups: Array<{ confirm: boolean }> }).__cleanups)).toEqual([{ path: 'C:/work-task', confirm: false }]);
-  // Cancelling keeps the management dialog open on the same list.
-  await expect(setup).toBeVisible();
-  await setup.getByRole('button', { name: /清理 feat-hello/ }).click();
-  await page.getByRole('dialog', { name: '清理这个工作树？' }).getByRole('button', { name: '丢弃并清理' }).click();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __cleanups: Array<{ confirm: boolean }> }).__cleanups)).toEqual([
-    { path: 'C:/work-task', confirm: false },
-    { path: 'C:/work-task', confirm: false },
-    { path: 'C:/work-task', confirm: true },
-  ]);
-});
-
-test('a worktree another tool deleted is marked and can be forgotten, one or all at once', async ({ page }) => {
+test('removing worktrees: stale records at once, a git failure keeps its reason, a dirty one waits for confirmation', async ({ page }) => {
   await page.addInitScript(() => {
     Object.assign(window, {
       __ledger: [
@@ -2541,38 +2525,47 @@ test('a worktree another tool deleted is marked and can be forgotten, one or all
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   const setup = await openWorktreeSetup(page);
-  await expect(setup.getByText('目录已不存在')).toHaveCount(3);
-  // A missing folder is never reported as an error that blocks removal.
-  await expect(setup.getByRole('alert')).toHaveCount(0);
-  const goneA = setup.getByRole('button', { name: /清理 gone-a/ });
-  await expect(goneA).toHaveText('移除');
-  await expect(setup.getByRole('button', { name: /清理 feat-hello/ })).toHaveText('清理');
-  await goneA.click();
-  await expect(setup.getByRole('button', { name: /清理 gone-a/ })).toHaveCount(0);
-  await setup.getByRole('button', { name: '移除失效的 2 个' }).click();
-  await expect(setup.getByText('目录已不存在')).toHaveCount(0);
-  await expect(setup.getByRole('button', { name: /清理 feat-hello/ })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __cleanups: unknown[] }).__cleanups)).toEqual([
-    { path: 'C:/work-gone-a', confirm: false },
-    { path: 'C:/work-gone-b', confirm: false },
-    { path: 'C:/work-gone-c', confirm: false },
-  ]);
-});
-
-test('a git failure while removing a worktree keeps the reason on screen', async ({ page }) => {
-  await page.addInitScript(() => {
-    Object.assign(window, {
-      __ledger: [{ mainCheckout: 'C:/work', worktreePath: 'C:/work-task', branch: 'feat-hello', environment: 'prepared' }],
-      __cleanupError: 'Git 无法删除工作树：locked',
-    });
+  await test.step('a worktree another tool deleted is marked and can be forgotten, one or all at once', async () => {
+    await expect(setup.getByText('目录已不存在')).toHaveCount(3);
+    // A missing folder is never reported as an error that blocks removal.
+    await expect(setup.getByRole('alert')).toHaveCount(0);
+    const goneA = setup.getByRole('button', { name: /清理 gone-a/ });
+    await expect(goneA).toHaveText('移除');
+    await expect(setup.getByRole('button', { name: /清理 feat-hello/ })).toHaveText('清理');
+    await goneA.click();
+    await expect(setup.getByRole('button', { name: /清理 gone-a/ })).toHaveCount(0);
+    await setup.getByRole('button', { name: '移除失效的 2 个' }).click();
+    await expect(setup.getByText('目录已不存在')).toHaveCount(0);
+    await expect(setup.getByRole('button', { name: /清理 feat-hello/ })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __cleanups: unknown[] }).__cleanups)).toEqual([
+      { path: 'C:/work-gone-a', confirm: false },
+      { path: 'C:/work-gone-b', confirm: false },
+      { path: 'C:/work-gone-c', confirm: false },
+    ]);
   });
-  await installWorkbenchMock(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  const setup = await openWorktreeSetup(page);
-  await setup.getByRole('button', { name: /清理 feat-hello/ }).click();
-  await expect(setup.getByRole('alert')).toContainText('locked');
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __cleanups: unknown[] }).__cleanups)).toEqual([{ path: 'C:/work-task', confirm: false }]);
+  await test.step('a git failure while removing a worktree keeps the reason on screen', async () => {
+    await page.evaluate(() => Object.assign(window, { __cleanups: [], __cleanupError: 'Git 无法删除工作树：locked' }));
+    await setup.getByRole('button', { name: /清理 feat-hello/ }).click();
+    await expect(setup.getByRole('alert')).toContainText('locked');
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __cleanups: unknown[] }).__cleanups)).toEqual([{ path: 'C:/work-task', confirm: false }]);
+  });
+  await test.step('removing a dirty worktree waits for confirmation and can be cancelled', async () => {
+    await page.evaluate(() => Object.assign(window, { __cleanups: [], __cleanupError: undefined, __cleanupNeedsConfirm: true, __cleanupDetail: '将丢弃未提交的改动：\n?? note.txt' }));
+    await setup.getByRole('button', { name: /清理 feat-hello/ }).click();
+    const confirm = page.getByRole('dialog', { name: '清理这个工作树？' });
+    await expect(confirm).toContainText('note.txt');
+    await confirm.getByRole('button', { name: '取消' }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __cleanups: Array<{ confirm: boolean }> }).__cleanups)).toEqual([{ path: 'C:/work-task', confirm: false }]);
+    // Cancelling keeps the management dialog open on the same list.
+    await expect(setup).toBeVisible();
+    await setup.getByRole('button', { name: /清理 feat-hello/ }).click();
+    await page.getByRole('dialog', { name: '清理这个工作树？' }).getByRole('button', { name: '丢弃并清理' }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __cleanups: Array<{ confirm: boolean }> }).__cleanups)).toEqual([
+      { path: 'C:/work-task', confirm: false },
+      { path: 'C:/work-task', confirm: false },
+      { path: 'C:/work-task', confirm: true },
+    ]);
+  });
 });
 
 test('worktree management opens on the current project and scales to hundreds of worktrees', async ({ page }) => {
@@ -2638,86 +2631,13 @@ test('the worktree menu filters a long list and reads status only for the rows i
   await expect(menu.getByRole('menuitem', { name: '新建工作树…' })).toBeInViewport();
 });
 
-test('settings can save one prepare command for a project repository', async ({ page }) => {
+test('worktree settings save a default base and a prepare command per repository, and clear stale worktrees', async ({ page }) => {
   await page.addInitScript(() => {
     Object.assign(window, { __projects: [
       { id: 'p1', name: 'Shop', path: 'C:/work', available: true, preferredTool: null, lastOpened: 2, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {} },
       { id: 'p2', name: 'Docs', path: 'C:/docs', available: true, preferredTool: null, lastOpened: 1, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {} },
     ] });
   });
-  await installWorkbenchMock(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
-  await page.getByRole('tab', { name: '工作树', exact: true }).click();
-  // Every project's command is read and listed at once; nothing is chosen from a menu first.
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __prepareReads?: string[] }).__prepareReads ?? [])).toEqual(expect.arrayContaining(['C:/work', 'C:/docs']));
-  const list = page.getByRole('list', { name: '仓库设置' });
-  const shop = list.getByRole('listitem').filter({ hasText: 'Shop' });
-  await expect(shop).toContainText('未设置');
-  await shop.getByRole('button', { name: '编辑 Shop 的准备命令' }).click();
-  const input = shop.getByRole('textbox', { name: 'Shop 的准备命令' });
-  await expect(input).toBeFocused();
-  await input.fill('npm ci');
-  await shop.getByRole('button', { name: '保存', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __prepareSaves?: Array<{ directory: string; command: string }> }).__prepareSaves ?? [])).toEqual([{ directory: 'C:/work', command: 'npm ci' }]);
-  await expect(page.getByRole('status').filter({ hasText: '已保存「Shop」的准备命令。' })).toBeVisible();
-  // Escape leaves an edit without writing.
-  const docs = list.getByRole('listitem').filter({ hasText: 'Docs' });
-  await docs.getByRole('button', { name: '编辑 Docs 的准备命令' }).click();
-  await docs.getByRole('textbox', { name: 'Docs 的准备命令' }).fill('ignored');
-  await docs.getByRole('textbox', { name: 'Docs 的准备命令' }).press('Escape');
-  await expect(docs.getByRole('textbox')).toHaveCount(0);
-  await page.evaluate(() => { (window as unknown as { __prepareSaveFails?: boolean }).__prepareSaveFails = true; });
-  await docs.getByRole('button', { name: '编辑 Docs 的准备命令' }).click();
-  await docs.getByRole('textbox', { name: 'Docs 的准备命令' }).fill('pnpm i');
-  await docs.getByRole('textbox', { name: 'Docs 的准备命令' }).press('Enter');
-  await expect(docs.getByRole('alert')).toContainText('保存失败');
-  await expect(docs.getByRole('textbox', { name: 'Docs 的准备命令' })).toHaveValue('pnpm i');
-});
-
-test('settings can save, refuse and clear a default base for a project repository', async ({ page }) => {
-  await page.addInitScript(() => {
-    Object.assign(window, { __projects: [
-      { id: 'p1', name: 'Shop', path: 'C:/work', available: true, preferredTool: null, lastOpened: 2, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {} },
-    ] });
-  });
-  await installWorkbenchMock(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
-  await page.getByRole('tab', { name: '工作树', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __defaultBaseReads?: string[] }).__defaultBaseReads ?? [])).toEqual(['C:/work']);
-  const shop = page.getByRole('list', { name: '仓库设置' }).getByRole('listitem').filter({ hasText: 'Shop' });
-  await expect(shop).toContainText('跟随远程主干');
-  await shop.getByRole('button', { name: '编辑 Shop 的默认基点' }).click();
-  const input = shop.getByRole('textbox', { name: 'Shop 的默认基点' });
-  await expect(input).toBeFocused();
-  // A ref native cannot resolve is refused and the draft stays for correction.
-  await input.fill('origin/missing');
-  await input.press('Enter');
-  await expect(shop.getByRole('alert')).toContainText('origin/missing 不存在');
-  await expect(input).toHaveValue('origin/missing');
-  await input.fill('origin/develop');
-  await shop.getByRole('button', { name: '保存', exact: true }).click();
-  await expect(page.getByRole('status').filter({ hasText: '已将「Shop」的默认基点设为 origin/develop。' })).toBeVisible();
-  await expect(shop.getByRole('textbox')).toHaveCount(0);
-  await expect(shop.getByRole('alert')).toHaveCount(0);
-  await expect(shop).toContainText('origin/develop');
-  // The prepare command line is untouched by a base edit.
-  await expect(shop).toContainText('未设置');
-  await shop.getByRole('button', { name: '编辑 Shop 的默认基点' }).click();
-  await shop.getByRole('textbox', { name: 'Shop 的默认基点' }).fill('');
-  await shop.getByRole('textbox', { name: 'Shop 的默认基点' }).press('Enter');
-  await expect(page.getByRole('status').filter({ hasText: '「Shop」的新工作树已恢复跟随远程主干。' })).toBeVisible();
-  await expect(shop).toContainText('跟随远程主干');
-  expect(await page.evaluate(() => (window as unknown as { __defaultBaseSaves?: unknown[] }).__defaultBaseSaves)).toEqual([
-    { directory: 'C:/work', reference: 'origin/missing' },
-    { directory: 'C:/work', reference: 'origin/develop' },
-    { directory: 'C:/work', reference: '' },
-  ]);
-  expect(await page.evaluate(() => (window as unknown as { __prepareSaves?: unknown[] }).__prepareSaves ?? [])).toEqual([]);
-});
-
-test('settings lists created worktrees, keeps one in use, and removes stale records', async ({ page }) => {
   await page.addInitScript(() => {
     Object.assign(window, {
       __ledger: [
@@ -2731,20 +2651,80 @@ test('settings lists created worktrees, keeps one in use, and removes stale reco
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
   await page.getByRole('tab', { name: '工作树', exact: true }).click();
-  const list = page.getByRole('list', { name: '栖点创建的工作树' });
-  // The running Codex session holds C:/work: it is marked and cannot be cleaned from here.
-  // Rows sit inside a repository group; the innermost item is the worktree itself.
-  const used = list.getByRole('listitem').filter({ hasText: 'feat-hello' }).last();
-  await expect(used).toContainText('使用中');
-  await expect(used.getByRole('button', { name: '清理 feat-hello' })).toBeDisabled();
-  await expect(list.getByText('目录已不存在')).toHaveCount(2);
-  await page.getByRole('button', { name: '移除 2 条失效记录' }).click();
-  await expect(list.getByText('目录已不存在')).toHaveCount(0);
-  await expect(used).toBeVisible();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __cleanups: unknown[] }).__cleanups)).toEqual([
-    { path: 'C:/work-gone-a', confirm: false },
-    { path: 'C:/work-gone-b', confirm: false },
-  ]);
+  await test.step('settings can save, refuse and clear a default base for a project repository', async () => {
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __defaultBaseReads?: string[] }).__defaultBaseReads ?? [])).toEqual(expect.arrayContaining(['C:/work', 'C:/docs']));
+    const shop = page.getByRole('list', { name: '仓库设置' }).getByRole('listitem').filter({ hasText: 'Shop' });
+    await expect(shop).toContainText('跟随远程主干');
+    await shop.getByRole('button', { name: '编辑 Shop 的默认基点' }).click();
+    const input = shop.getByRole('textbox', { name: 'Shop 的默认基点' });
+    await expect(input).toBeFocused();
+    // A ref native cannot resolve is refused and the draft stays for correction.
+    await input.fill('origin/missing');
+    await input.press('Enter');
+    await expect(shop.getByRole('alert')).toContainText('origin/missing 不存在');
+    await expect(input).toHaveValue('origin/missing');
+    await input.fill('origin/develop');
+    await shop.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(page.getByRole('status').filter({ hasText: '已将「Shop」的默认基点设为 origin/develop。' })).toBeVisible();
+    await expect(shop.getByRole('textbox')).toHaveCount(0);
+    await expect(shop.getByRole('alert')).toHaveCount(0);
+    await expect(shop).toContainText('origin/develop');
+    // The prepare command line is untouched by a base edit.
+    await expect(shop).toContainText('未设置');
+    await shop.getByRole('button', { name: '编辑 Shop 的默认基点' }).click();
+    await shop.getByRole('textbox', { name: 'Shop 的默认基点' }).fill('');
+    await shop.getByRole('textbox', { name: 'Shop 的默认基点' }).press('Enter');
+    await expect(page.getByRole('status').filter({ hasText: '「Shop」的新工作树已恢复跟随远程主干。' })).toBeVisible();
+    await expect(shop).toContainText('跟随远程主干');
+    expect(await page.evaluate(() => (window as unknown as { __defaultBaseSaves?: unknown[] }).__defaultBaseSaves)).toEqual([
+      { directory: 'C:/work', reference: 'origin/missing' },
+      { directory: 'C:/work', reference: 'origin/develop' },
+      { directory: 'C:/work', reference: '' },
+    ]);
+    expect(await page.evaluate(() => (window as unknown as { __prepareSaves?: unknown[] }).__prepareSaves ?? [])).toEqual([]);
+  });
+  await test.step('settings can save one prepare command for a project repository', async () => {
+    // Every project's command is read and listed at once; nothing is chosen from a menu first.
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __prepareReads?: string[] }).__prepareReads ?? [])).toEqual(expect.arrayContaining(['C:/work', 'C:/docs']));
+    const list = page.getByRole('list', { name: '仓库设置' });
+    const shop = list.getByRole('listitem').filter({ hasText: 'Shop' });
+    await expect(shop).toContainText('未设置');
+    await shop.getByRole('button', { name: '编辑 Shop 的准备命令' }).click();
+    const input = shop.getByRole('textbox', { name: 'Shop 的准备命令' });
+    await expect(input).toBeFocused();
+    await input.fill('npm ci');
+    await shop.getByRole('button', { name: '保存', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __prepareSaves?: Array<{ directory: string; command: string }> }).__prepareSaves ?? [])).toEqual([{ directory: 'C:/work', command: 'npm ci' }]);
+    await expect(page.getByRole('status').filter({ hasText: '已保存「Shop」的准备命令。' })).toBeVisible();
+    // Escape leaves an edit without writing.
+    const docs = list.getByRole('listitem').filter({ hasText: 'Docs' });
+    await docs.getByRole('button', { name: '编辑 Docs 的准备命令' }).click();
+    await docs.getByRole('textbox', { name: 'Docs 的准备命令' }).fill('ignored');
+    await docs.getByRole('textbox', { name: 'Docs 的准备命令' }).press('Escape');
+    await expect(docs.getByRole('textbox')).toHaveCount(0);
+    await page.evaluate(() => { (window as unknown as { __prepareSaveFails?: boolean }).__prepareSaveFails = true; });
+    await docs.getByRole('button', { name: '编辑 Docs 的准备命令' }).click();
+    await docs.getByRole('textbox', { name: 'Docs 的准备命令' }).fill('pnpm i');
+    await docs.getByRole('textbox', { name: 'Docs 的准备命令' }).press('Enter');
+    await expect(docs.getByRole('alert')).toContainText('保存失败');
+    await expect(docs.getByRole('textbox', { name: 'Docs 的准备命令' })).toHaveValue('pnpm i');
+  });
+  await test.step('settings lists created worktrees, keeps one in use, and removes stale records', async () => {
+    const list = page.getByRole('list', { name: '栖点创建的工作树' });
+    // The running Codex session holds C:/work: it is marked and cannot be cleaned from here.
+    // Rows sit inside a repository group; the innermost item is the worktree itself.
+    const used = list.getByRole('listitem').filter({ hasText: 'feat-hello' }).last();
+    await expect(used).toContainText('使用中');
+    await expect(used.getByRole('button', { name: '清理 feat-hello' })).toBeDisabled();
+    await expect(list.getByText('目录已不存在')).toHaveCount(2);
+    await page.getByRole('button', { name: '移除 2 条失效记录' }).click();
+    await expect(list.getByText('目录已不存在')).toHaveCount(0);
+    await expect(used).toBeVisible();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __cleanups: unknown[] }).__cleanups)).toEqual([
+      { path: 'C:/work-gone-a', confirm: false },
+      { path: 'C:/work-gone-b', confirm: false },
+    ]);
+  });
 });
 
 test('the worktree menu shows real changes and unknown on a failed read', async ({ page }) => {
@@ -2785,52 +2765,10 @@ test('the worktree menu shows real changes and unknown on a failed read', async 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
-test('a failed worktree list is retried instead of shown as an empty repository', async ({ page }) => {
+test('a failed worktree list is retried instead of shown as empty, and the menu works from the keyboard', async ({ page }) => {
   await page.addInitScript(() => {
     Object.assign(window, {
-      __gitContext: { branch: 'main', commit: null, worktree: null, repository: 'repo' },
-      __worktrees: [
-        { name: 'repo', branch: 'main', path: 'C:/repo', current: true },
-        { name: 'other', branch: 'feat-other', path: 'C:/other', current: false },
-      ],
       __worktreeReadFails: true,
-    });
-  });
-  await installWorkbenchMock(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await page.getByRole('button', { name: /在工作树中新开会话|Git 分支/ }).click();
-  const menu = page.getByRole('menu', { name: '在工作树中新开会话' });
-  await expect(menu.getByRole('alert')).toContainText('无法读取工作树列表');
-  await expect(menu.getByRole('menuitemradio')).toHaveCount(0);
-  await page.evaluate(() => { (window as unknown as { __worktreeReadFails?: boolean }).__worktreeReadFails = false; });
-  await menu.getByRole('menuitem', { name: '重试读取' }).click();
-  await expect(menu.getByRole('menuitemradio', { name: /feat-other/ })).toBeVisible();
-});
-
-test('removing a worktree that a running session still uses names the session', async ({ page }) => {
-  await page.addInitScript(() => {
-    Object.assign(window, {
-      __ledger: [{ mainCheckout: 'C:/repo', worktreePath: 'C:/work', branch: 'feat-hello', environment: 'prepared' }],
-    });
-  });
-  await installWorkbenchMock(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  const setup = await openWorktreeSetup(page);
-  // The row says who holds the checkout before anything is attempted.
-  await expect(setup.getByText('使用中：Codex')).toBeVisible();
-  await setup.getByRole('button', { name: /清理 feat-hello/ }).click();
-  await expect(setup.getByRole('alert')).toContainText('运行中的会话 Codex');
-  await expect(page.getByRole('dialog', { name: '清理这个工作树？' })).toHaveCount(0);
-  expect(await page.evaluate(() => (window as unknown as { __cleanups?: unknown[] }).__cleanups ?? [])).toEqual([]);
-  // The way out is one click: close the dialog on the session that holds the checkout.
-  await setup.getByRole('button', { name: '转到会话', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: '管理工作树' })).toHaveCount(0);
-});
-test('the worktree menu is fully usable from the keyboard', async ({ page }) => {
-  await page.addInitScript(() => {
-    Object.assign(window, {
       __gitContext: { branch: 'main', commit: null, worktree: null, repository: 'repo' },
       __worktrees: [
         { name: 'repo', branch: 'main', path: 'C:/repo', current: false },
@@ -2842,35 +2780,47 @@ test('the worktree menu is fully usable from the keyboard', async ({ page }) => 
   await installWorkbenchMock(page);
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  const chip = page.getByRole('button', { name: /在工作树中新开会话/ });
-  const menu = page.getByRole('menu', { name: '在工作树中新开会话' });
-  const repo = menu.getByRole('menuitemradio', { name: /^repo/ });
-  const other = menu.getByRole('menuitemradio', { name: /^other/ });
-  // No pointer at all: an arrow key opens the menu on its first item.
-  await chip.focus();
-  await page.keyboard.press('ArrowDown');
-  await expect(repo).toBeFocused();
-  await page.keyboard.press('ArrowDown');
-  await expect(other).toBeFocused();
-  await page.keyboard.press('ArrowUp');
-  await expect(repo).toBeFocused();
-  await page.keyboard.press('End');
-  await expect(menu.getByRole('menuitem').last()).toBeFocused();
-  await page.keyboard.press('Home');
-  await expect(repo).toBeFocused();
-  // Escape closes and puts focus back on the chip.
-  await page.keyboard.press('Escape');
-  await expect(menu).toHaveCount(0);
-  await expect(chip).toBeFocused();
-  // Enter activates the focused item exactly like a click.
-  await page.keyboard.press('ArrowDown');
-  await expect(repo).toBeFocused();
-  await page.keyboard.press('Enter');
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __launches: Array<Record<string, any>> }).__launches.at(-1))).toMatchObject({
-    directory: 'C:/repo',
-    worktreeIntent: 'given',
+  await test.step('a failed worktree list is retried instead of shown as an empty repository', async () => {
+    await page.getByRole('button', { name: /在工作树中新开会话|Git 分支/ }).click();
+    const menu = page.getByRole('menu', { name: '在工作树中新开会话' });
+    await expect(menu.getByRole('alert')).toContainText('无法读取工作树列表');
+    await expect(menu.getByRole('menuitemradio')).toHaveCount(0);
+    await page.evaluate(() => { (window as unknown as { __worktreeReadFails?: boolean }).__worktreeReadFails = false; });
+    await menu.getByRole('menuitem', { name: '重试读取' }).click();
+    await expect(menu.getByRole('menuitemradio', { name: /feat-other/ })).toBeVisible();
   });
-  await expect(menu).toHaveCount(0);
+  await test.step('the worktree menu is fully usable from the keyboard', async () => {
+    await page.keyboard.press('Escape');
+    const chip = page.getByRole('button', { name: /在工作树中新开会话/ });
+    const menu = page.getByRole('menu', { name: '在工作树中新开会话' });
+    const repo = menu.getByRole('menuitemradio', { name: /^repo/ });
+    const other = menu.getByRole('menuitemradio', { name: /^other/ });
+    // No pointer at all: an arrow key opens the menu on its first item.
+    await chip.focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(repo).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(other).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(repo).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(menu.getByRole('menuitem').last()).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(repo).toBeFocused();
+    // Escape closes and puts focus back on the chip.
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    await expect(chip).toBeFocused();
+    // Enter activates the focused item exactly like a click.
+    await page.keyboard.press('ArrowDown');
+    await expect(repo).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __launches: Array<Record<string, any>> }).__launches.at(-1))).toMatchObject({
+      directory: 'C:/repo',
+      worktreeIntent: 'given',
+    });
+    await expect(menu).toHaveCount(0);
+  });
 });
 
 test('GlobalInbox acts as the single waiting trigger across rail, slim rail, focus mode, and 720px narrow viewport (R5)', async ({ page }) => {
@@ -3091,46 +3041,6 @@ test('long session titles at 640px keep the compact GlobalInbox trigger and ever
   expect(await noSidewaysScroll()).toBe(true);
 });
 
-test('terminal appearance font stepper centers value and px on one line and updates scroll speed', async ({ page }) => {
-  await openWorkbench(page);
-  const appearance = await openAppearanceDialog(page);
-  const fontReset = appearance.getByRole('button', { name: '重置默认字号（14px）' });
-  await expect(fontReset).toHaveText('14px');
-  const metrics = await fontReset.evaluate((button) => {
-    const small = button.querySelector('small')!;
-    const btnRect = button.getBoundingClientRect();
-    const smallRect = small.getBoundingClientRect();
-    return {
-      overflowY: button.scrollHeight > button.clientHeight + 1,
-      smallInside: smallRect.top >= btnRect.top && smallRect.bottom <= btnRect.bottom + 0.5,
-      smallVisible: smallRect.width > 0 && smallRect.height > 0,
-    };
-  });
-  expect(metrics).toEqual({ overflowY: false, smallInside: true, smallVisible: true });
-
-  const speedGroup = appearance.getByRole('radiogroup', { name: '滚动速度' });
-  await expect(speedGroup.getByRole('radio', { name: '标准', exact: true })).toHaveAttribute('aria-checked', 'true');
-  await speedGroup.getByRole('radio', { name: '快速', exact: true }).click();
-  await expect(speedGroup.getByRole('radio', { name: '快速', exact: true })).toHaveAttribute('aria-checked', 'true');
-  expect(await page.evaluate(() => localStorage.getItem('cliora:workbench-scroll-speed'))).toBe('fast');
-});
-
-test('mouse-tracking TUI accelerates wheel scrolling into multiple atomic SGR reports', async ({ page }) => {
-  await openWorkbench(page);
-  await page.evaluate(() => {
-    (window as unknown as { __output: (text: string) => void }).__output('\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[Hcodex-tui');
-  });
-  await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('codex-tui');
-  const screen = page.getByRole('region', { name: '当前会话' }).locator('.xterm-screen');
-  const box = (await screen.boundingBox())!;
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.evaluate(() => { (window as unknown as { __writeLog: unknown[] }).__writeLog.length = 0; });
-  await page.mouse.wheel(0, -120);
-  await expect.poll(async () => (await writeLog(page)).length).toBeGreaterThanOrEqual(2);
-  const reports = await writeLog(page);
-  expect(reports.every((item) => /^\x1b\[<64;\d+;\d+M$/.test(item.text))).toBe(true);
-});
-
 test('quick input prepares a reference using only local authorization metadata', async ({ page }) => {
   await openWorkbench(page);
   await page.evaluate(() => {
@@ -3212,40 +3122,6 @@ test('a Codex approval screen needs a person and the jump returns to that sessio
   await expect(rail.locator('[data-drag-id="s1"] [role="tab"]')).toHaveAttribute('aria-selected', 'true');
   // The jump only locates the task; it never answers the prompt for the user.
   expect(await page.evaluate(() => (window as unknown as { __writes: string[] }).__writes)).toEqual([]);
-});
-
-test('an idle Codex prompt is unknown instead of a finished round', async ({ page }) => {
-  await installWorkbenchMock(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await writeScreen(page, ['Worked for 1m 20s', '', '\u203a Ask Codex to do anything', '', 'gpt-6 \u00b7 cliora', '  ? for shortcuts'].join('\r\n'));
-  const rail = page.getByRole('complementary', { name: '会话列表' });
-  const row = rail.locator('[data-drag-id="s1"]');
-  // The composer is recognized, so the row is not working; no delivery exists, so it is not a review.
-  await expect(row).toHaveAttribute('data-task', 'unknown');
-  await expect(row).toHaveAttribute('data-bucket', 'unknown');
-  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
-});
-
-test('a running row stays anchored in its project group while its output starts and pauses', async ({ page }) => {
-  await installWorkbenchMock(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  const rail = page.getByRole('complementary', { name: '会话列表' });
-  const activeGroup = rail.locator('[data-group]:not([data-group="collapsed"]):not([data-group="ended"])');
-  const inRunning = activeGroup.locator('[data-drag-id="s1"]');
-  await expect(inRunning).toHaveCount(1);
-  const initialGroup = await inRunning.getAttribute('data-drag-group');
-  expect(initialGroup).toBeTruthy();
-  for (let round = 0; round < 2; round += 1) {
-    await page.evaluate((index) => (window as unknown as { __output: (text: string, id?: string) => void }).__output(`tick ${index}\r\n`, 's1'), round);
-    await expect(inRunning).toHaveCount(1);
-    // The live mark clears after a quiet pause; the row stays anchored in its project group.
-    const tone = inRunning.locator('[data-rail-icon]');
-    await expect(tone).toHaveAttribute('data-tone', 'live');
-    await expect(tone).not.toHaveAttribute('data-tone', 'live');
-    await expect(inRunning).toHaveAttribute('data-drag-group', initialGroup!);
-  }
 });
 
 test('Shift+F10 and the ContextMenu key open the same menus from the keyboard', async ({ page }) => {
@@ -3340,142 +3216,131 @@ async function paletteHex(page: Page, sequence: string, marker: string): Promise
 }
 
 test.describe('terminal command phases, progress and colours', () => {
-  test('OSC 7501 reuses the task status in the stage and rail', async ({ page }) => {
+  test('command phases, progress and task reports share the status slot without hiding a session that needs a person', async ({ page }) => {
     await openWorkbench(page);
-    const stage = page.getByRole('region', { name: '当前会话' });
-    const stageIcon = stage.locator('[data-stage-icon]');
-    const meta = page.locator('[data-session-id="s1"]').first().locator('[data-task]');
-    await resetWrites(page);
-    await sendPtyText(page, '\x1b]7501;?\x07');
-    await expect.poll(() => writes(page)).toContain('\x1b]7501;?\x1b\\');
-    await sendPtyText(page, '\x1b]7501;state=working:id=task:progress=35\x1b\\');
-    await expect(stageIcon).toHaveAttribute('data-tone', 'live');
-    await expect(stageIcon).toHaveAttribute('title', /正在输出/);
-    await expect(meta).toHaveAttribute('data-task', 'working');
-    await sendPtyText(page, '\x1b]7501;state=blocked:kind=permission:id=task/input\x07');
-    await expect(stageIcon).toHaveAttribute('data-tone', 'bell');
-    await expect(stageIcon).toHaveAttribute('title', /等待批准/);
-    await expect(meta).toHaveAttribute('data-task', 'needsYou');
-    await expect(meta).not.toHaveAttribute('data-command', /./);
-    await sendPtyText(page, '\x1b]7501;state=clear:id=task\x07\x1b]7501;state=idle\x07');
-    await expect(stageIcon).toHaveAttribute('data-tone', 'idle');
-    await expect(stageIcon).toHaveAttribute('title', /等待输入/);
-    await expect(meta).toHaveAttribute('data-task', 'unknown');
-  });
-
-  test('OSC 133 fills the status slot with a failed command without changing the task state', async ({ page }) => {
-    await openWorkbench(page);
-    const stage = page.getByRole('region', { name: '当前会话' });
-    const row = page.locator('[data-session-id="s1"]').first();
-    const stageIcon = stage.locator('[data-stage-icon]');
-    // The rail row's own state slot: the visible wording, not the assistive summary beside it.
-    const meta = row.locator('[data-task]');
-    // The marks arrive as separate chunks, the way a shell writes them.
-    await sendPtyText(page, '\x1b]133;A\x07$ ');
-    await sendPtyText(page, '\x1b]133;B\x07');
-    await sendPtyText(page, 'make test\r\n\x1b]133;C\x07');
-    // The command phase takes the status slot itself, with the icon that belongs to it.
-    await expect(stageIcon.locator('[data-activity-icon="live"]')).toHaveCount(1);
-    await expect(meta).toHaveAttribute('data-command', 'running');
-    await expect(meta).toContainText('命令执行中');
-    await sendPtyText(page, 'boom\r\n\x1b]133;D;1\x07');
-    await expect(stageIcon.locator('[data-activity-icon="error"]')).toHaveCount(1);
-    await expect(meta).toHaveAttribute('data-command', 'failed');
-    await expect(meta).toContainText('命令退出码 1');
-    await expect(meta).not.toContainText('等待输入');
-    // The task state behind the command is unchanged.
-    await expect(meta).toHaveAttribute('data-task', /^(working|unknown)$/);
-    // A real shell prompts again immediately after D, so the failure has to survive it: the result
-    // belongs to the prompt that follows, not to the command that already ended.
-    await sendPtyText(page, '\x1b]133;A\x07$ ');
-    await expect(stageIcon.locator('[data-activity-icon="error"]')).toHaveCount(1);
-    await expect(meta).toHaveAttribute('data-command', 'failed');
-    await expect(meta).toContainText('命令退出码 1');
-    await expect(meta).toHaveAttribute('data-task', /^(working|unknown)$/);
-    // A shell commonly prints B in the same breath; that must not erase the result either.
-    await sendPtyText(page, '\x1b]133;B\x07');
-    await expect(meta).toHaveAttribute('data-command', 'failed');
-    await expect(meta).toContainText('命令退出码 1');
-    // The next command, not the prompt, retires the old result.
-    await sendPtyText(page, 'make test\r\n\x1b]133;C\x07');
-    await expect(stageIcon.locator('[data-activity-icon="live"]')).toHaveCount(1);
-    await expect(meta).toHaveAttribute('data-command', 'running');
-    await expect(meta).toContainText('命令执行中');
-    // A prompt after that has no result to show, so the status slot returns to the task state.
-    await sendPtyText(page, '\x1b]133;A\x07$ ');
-    await expect(meta).not.toHaveAttribute('data-command', /./);
-    await expect(stageIcon).toHaveAttribute('title', /等待输入/);
-    // An input line that never executed and an orphan end marker record nothing.
-    await sendPtyText(page, '\x1b]133;B\x07typed\x1b]133;D;0\x07');
-    await expect(meta).not.toHaveAttribute('data-command', /./);
-    await sendPtyText(page, '\x1b]133;D;0\x07');
-    await expect(meta).not.toHaveAttribute('data-command', /./);
-  });
-
-  test('OSC 9;4 progress fills the status slot with its own wording and icon', async ({ page }) => {
-    await openWorkbench(page);
-    const stage = page.getByRole('region', { name: '当前会话' });
-    const row = page.locator('[data-session-id="s1"]').first();
-    const stageIcon = stage.locator('[data-stage-icon]');
-    const meta = row.locator('[data-task]');
-    await sendPtyText(page, '\x1b]9;4;1;35\x07');
-    await expect(stageIcon.locator('[data-activity-icon="live"]')).toHaveCount(1);
-    await expect(meta).toHaveAttribute('data-command', 'progress');
-    await expect(meta).toContainText('进度 35%');
-    await sendPtyText(page, '\x1b]9;4;3\x07');
-    await expect(stageIcon.locator('[data-activity-icon="live"]')).toHaveCount(1);
-    await expect(meta).toHaveAttribute('data-command', 'indeterminate');
-    await expect(meta).toContainText('进度进行中');
-    await sendPtyText(page, '\x1b]9;4;4;90\x07');
-    await expect(meta).toHaveAttribute('data-command', 'warning');
-    await expect(meta).toContainText('进度警告');
-    // A program warning gets its own amber triangle, never the bell that means "needs you" — on
-    // the CLI icon's own dot and the rail row alike.
-    await expect(stageIcon.locator('[data-activity-icon="warning"]')).toHaveCount(1);
-    await expect(row.locator('[data-task] [data-activity-icon="warning"]')).toHaveCount(1);
-    await sendPtyText(page, '\x1b]9;4;2;40\x07');
-    await expect(meta).toHaveAttribute('data-command', 'error');
-    await expect(meta).toContainText('进度错误');
-    await expect(stageIcon.locator('[data-activity-icon="error"]')).toHaveCount(1);
-    // Unknown states, out-of-range percentages and plain OSC 9 notifications change nothing.
-    for (const bad of ['\x1b]9;4;7\x07', '\x1b]9;4;1;250\x07', '\x1b]9;4;1\x07', '\x1b]9;Build finished\x07', '\x1b]9;4;1;abc\x07']) await sendPtyText(page, bad);
-    await expect(meta).toContainText('进度错误');
-    // Progress describes the program: once its output goes quiet the task state is still the
-    // session's own, and the bar is still the program's.
-    await expect(stageIcon).toHaveAttribute('title', /等待输入/);
-    await expect(meta).toContainText('进度错误');
-    await sendPtyText(page, '\x1b]9;4;0\x07');
-    await expect(meta).not.toHaveAttribute('data-command', /./);
-    await expect(stageIcon).toHaveAttribute('data-tone', 'idle');
-  });
-
-  test('two split sessions keep their own command phase and progress', async ({ page }) => {
-    await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
-    await openWorkbench(page);
-    const stage = page.getByRole('region', { name: '当前会话' });
-    await toggleSplitViaStageMenu(page);
-    const codexRow = page.locator('[data-session-id="s1"]').first();
-    const claudeRow = page.locator('[data-session-id="s2"]').first();
-    await sendPtyText(page, '\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;2\x07', 's1');
-    await sendPtyText(page, '\x1b]9;4;1;60\x07', 's2');
-    await expect(codexRow.locator('[data-task]')).toHaveAttribute('data-command', 'failed');
-    await expect(codexRow.locator('[data-task]')).toContainText('命令退出码 2');
-    await expect(codexRow.locator('[data-task] [data-activity-icon="error"]')).toHaveCount(1);
-    await expect(claudeRow.locator('[data-task]')).toHaveAttribute('data-command', 'progress');
-    await expect(claudeRow.locator('[data-task]')).toContainText('进度 60%');
-    await expect(claudeRow.locator('[data-task] [data-activity-icon="live"]')).toHaveCount(1);
-    // The stage icon and each split pane header speak for their own session, not their neighbour.
-    await expect(stage.locator('[data-stage-icon] [data-activity-icon="error"]')).toHaveCount(1);
-    await expect(stage.locator('[class*="paneStatus"][data-command="failed"]')).toHaveText('命令退出码 2');
-    await expect(stage.locator('[class*="paneStatus"][data-command="progress"]')).toHaveText('进度 60%');
-    // A prompt of its own keeps the failure; a clean command in that pane is what clears it, and the
-    // neighbour is untouched either way.
-    await sendPtyText(page, '\x1b]133;A\x07\x1b]133;B\x07', 's1');
-    await expect(codexRow.locator('[data-task]')).toContainText('命令退出码 2');
-    await expect(claudeRow.locator('[data-task]')).toContainText('进度 60%');
-    await sendPtyText(page, '\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07', 's1');
-    await expect(codexRow.locator('[data-task]')).not.toHaveAttribute('data-command', /./);
-    await expect(claudeRow.locator('[data-task]')).toContainText('进度 60%');
+    await test.step('OSC 7501 reuses the task status in the stage and rail', async () => {
+      const stage = page.getByRole('region', { name: '当前会话' });
+      const stageIcon = stage.locator('[data-stage-icon]');
+      const meta = page.locator('[data-session-id="s1"]').first().locator('[data-task]');
+      await resetWrites(page);
+      await sendPtyText(page, '\x1b]7501;?\x07');
+      await expect.poll(() => writes(page)).toContain('\x1b]7501;?\x1b\\');
+      await sendPtyText(page, '\x1b]7501;state=working:id=task:progress=35\x1b\\');
+      await expect(stageIcon).toHaveAttribute('data-tone', 'live');
+      await expect(stageIcon).toHaveAttribute('title', /正在输出/);
+      await expect(meta).toHaveAttribute('data-task', 'working');
+      await sendPtyText(page, '\x1b]7501;state=blocked:kind=permission:id=task/input\x07');
+      await expect(stageIcon).toHaveAttribute('data-tone', 'bell');
+      await expect(stageIcon).toHaveAttribute('title', /等待批准/);
+      await expect(meta).toHaveAttribute('data-task', 'needsYou');
+      await expect(meta).not.toHaveAttribute('data-command', /./);
+      await sendPtyText(page, '\x1b]7501;state=clear:id=task\x07\x1b]7501;state=idle\x07');
+      await expect(stageIcon).toHaveAttribute('data-tone', 'idle');
+      await expect(stageIcon).toHaveAttribute('title', /等待输入/);
+      await expect(meta).toHaveAttribute('data-task', 'unknown');
+    });
+    await test.step('OSC 133 fills the status slot with a failed command without changing the task state', async () => {
+      const stage = page.getByRole('region', { name: '当前会话' });
+      const row = page.locator('[data-session-id="s1"]').first();
+      const stageIcon = stage.locator('[data-stage-icon]');
+      // The rail row's own state slot: the visible wording, not the assistive summary beside it.
+      const meta = row.locator('[data-task]');
+      // The marks arrive as separate chunks, the way a shell writes them.
+      await sendPtyText(page, '\x1b]133;A\x07$ ');
+      await sendPtyText(page, '\x1b]133;B\x07');
+      await sendPtyText(page, 'make test\r\n\x1b]133;C\x07');
+      // The command phase takes the status slot itself, with the icon that belongs to it.
+      await expect(stageIcon.locator('[data-activity-icon="live"]')).toHaveCount(1);
+      await expect(meta).toHaveAttribute('data-command', 'running');
+      await expect(meta).toContainText('命令执行中');
+      await sendPtyText(page, 'boom\r\n\x1b]133;D;1\x07');
+      await expect(stageIcon.locator('[data-activity-icon="error"]')).toHaveCount(1);
+      await expect(meta).toHaveAttribute('data-command', 'failed');
+      await expect(meta).toContainText('命令退出码 1');
+      await expect(meta).not.toContainText('等待输入');
+      // The task state behind the command is unchanged.
+      await expect(meta).toHaveAttribute('data-task', /^(working|unknown)$/);
+      // A real shell prompts again immediately after D, so the failure has to survive it: the result
+      // belongs to the prompt that follows, not to the command that already ended.
+      await sendPtyText(page, '\x1b]133;A\x07$ ');
+      await expect(stageIcon.locator('[data-activity-icon="error"]')).toHaveCount(1);
+      await expect(meta).toHaveAttribute('data-command', 'failed');
+      await expect(meta).toContainText('命令退出码 1');
+      await expect(meta).toHaveAttribute('data-task', /^(working|unknown)$/);
+      // A shell commonly prints B in the same breath; that must not erase the result either.
+      await sendPtyText(page, '\x1b]133;B\x07');
+      await expect(meta).toHaveAttribute('data-command', 'failed');
+      await expect(meta).toContainText('命令退出码 1');
+      // The next command, not the prompt, retires the old result.
+      await sendPtyText(page, 'make test\r\n\x1b]133;C\x07');
+      await expect(stageIcon.locator('[data-activity-icon="live"]')).toHaveCount(1);
+      await expect(meta).toHaveAttribute('data-command', 'running');
+      await expect(meta).toContainText('命令执行中');
+      // A prompt after that has no result to show, so the status slot returns to the task state.
+      await sendPtyText(page, '\x1b]133;A\x07$ ');
+      await expect(meta).not.toHaveAttribute('data-command', /./);
+      await expect(stageIcon).toHaveAttribute('title', /等待输入/);
+      // An input line that never executed and an orphan end marker record nothing.
+      await sendPtyText(page, '\x1b]133;B\x07typed\x1b]133;D;0\x07');
+      await expect(meta).not.toHaveAttribute('data-command', /./);
+      await sendPtyText(page, '\x1b]133;D;0\x07');
+      await expect(meta).not.toHaveAttribute('data-command', /./);
+    });
+    await test.step('OSC 9;4 progress fills the status slot with its own wording and icon', async () => {
+      const stage = page.getByRole('region', { name: '当前会话' });
+      const row = page.locator('[data-session-id="s1"]').first();
+      const stageIcon = stage.locator('[data-stage-icon]');
+      const meta = row.locator('[data-task]');
+      await sendPtyText(page, '\x1b]9;4;1;35\x07');
+      await expect(stageIcon.locator('[data-activity-icon="live"]')).toHaveCount(1);
+      await expect(meta).toHaveAttribute('data-command', 'progress');
+      await expect(meta).toContainText('进度 35%');
+      await sendPtyText(page, '\x1b]9;4;3\x07');
+      await expect(stageIcon.locator('[data-activity-icon="live"]')).toHaveCount(1);
+      await expect(meta).toHaveAttribute('data-command', 'indeterminate');
+      await expect(meta).toContainText('进度进行中');
+      await sendPtyText(page, '\x1b]9;4;4;90\x07');
+      await expect(meta).toHaveAttribute('data-command', 'warning');
+      await expect(meta).toContainText('进度警告');
+      // A program warning gets its own amber triangle, never the bell that means "needs you" — on
+      // the CLI icon's own dot and the rail row alike.
+      await expect(stageIcon.locator('[data-activity-icon="warning"]')).toHaveCount(1);
+      await expect(row.locator('[data-task] [data-activity-icon="warning"]')).toHaveCount(1);
+      await sendPtyText(page, '\x1b]9;4;2;40\x07');
+      await expect(meta).toHaveAttribute('data-command', 'error');
+      await expect(meta).toContainText('进度错误');
+      await expect(stageIcon.locator('[data-activity-icon="error"]')).toHaveCount(1);
+      // Unknown states, out-of-range percentages and plain OSC 9 notifications change nothing.
+      for (const bad of ['\x1b]9;4;7\x07', '\x1b]9;4;1;250\x07', '\x1b]9;4;1\x07', '\x1b]9;Build finished\x07', '\x1b]9;4;1;abc\x07']) await sendPtyText(page, bad);
+      await expect(meta).toContainText('进度错误');
+      // Progress describes the program: once its output goes quiet the task state is still the
+      // session's own, and the bar is still the program's.
+      await expect(stageIcon).toHaveAttribute('title', /等待输入/);
+      await expect(meta).toContainText('进度错误');
+      await sendPtyText(page, '\x1b]9;4;0\x07');
+      await expect(meta).not.toHaveAttribute('data-command', /./);
+      await expect(stageIcon).toHaveAttribute('data-tone', 'idle');
+    });
+    await test.step('a command fact never hides a session that needs a person', async () => {
+      const stage = page.getByRole('region', { name: '当前会话' });
+      const row = page.locator('[data-session-id="s1"]').first();
+      const rowOuter = page.locator('[data-drag-id="s1"]');
+      const stageIcon = stage.locator('[data-stage-icon]');
+      // The selected session ignores its own bell while the window has focus; ask for one as an
+      // unfocused window would, so the task state is a real "needs you".
+      await page.evaluate(() => { document.hasFocus = () => false; });
+      await sendPtyText(page, '\x07');
+      await expect(rowOuter).toHaveAttribute('data-task', 'needsYou');
+      await expect(stageIcon).toHaveAttribute('data-tone', 'bell');
+      await sendPtyText(page, '\x1b]9;4;1;35\x07');
+      // Waiting for a person outranks the program's own report on both surfaces.
+      await expect(rowOuter).toHaveAttribute('data-task', 'needsYou');
+      await expect(stageIcon).toHaveAttribute('data-tone', 'bell');
+      await expect(stageIcon).toHaveAttribute('title', /待处理/);
+      await expect(row.locator('[data-task]')).not.toHaveAttribute('data-command', /./);
+      // The command fact stays readable where it does not compete with the task state.
+      await expect(row).toHaveAttribute('title', /进度 35%/);
+    });
   });
 
   test('restored history rebuilds its command state without repeating clipboard, bell or palette queries', freshPage('clipboard permissions'), async ({ page, context }) => {
@@ -3515,78 +3380,87 @@ test.describe('terminal command phases, progress and colours', () => {
     await expect(meta).toContainText('命令退出码 1');
   });
 
-  test('a live OSC 4 with settings and queries applies each item and answers once', async ({ page }) => {
+  test('the palette answers each query once and resets to the current theme', async ({ page }) => {
     await openWorkbench(page);
-    await resetWrites(page);
-    await sendPtyText(page, '\x1b]4;1;#00ff00;2;?\x07');
-    // Only the queried slot is answered; the setting produces no reply of its own.
-    await expect.poll(async () => (await writes(page)).filter((text) => text.includes(']4;2;')).length).toBe(1);
-    expect((await writes(page)).join('')).not.toContain(']4;1;rgb');
-    expect(await paletteHex(page, '\x1b]4;1;?\x07', ']4;1;')).toBe('#00ff00');
-    // A single-slot reset only moves that slot back to the current theme baseline.
-    await sendPtyText(page, '\x1b]104;1\x07');
-    expect(await paletteHex(page, '\x1b]4;1;?\x07', ']4;1;')).not.toBe('#00ff00');
-    // Default foreground and background queries still work.
-    await resetWrites(page);
-    await sendPtyText(page, '\x1b]11;?\x07');
-    await expect.poll(async () => (await writes(page)).filter((text) => text.includes(']11;rgb:')).length).toBe(1);
-    await resetWrites(page);
-    await sendPtyText(page, '\x1b]10;?\x07');
-    await expect.poll(async () => (await writes(page)).filter((text) => text.includes(']10;rgb:')).length).toBe(1);
+    await test.step('a live OSC 4 with settings and queries applies each item and answers once', async () => {
+      await resetWrites(page);
+      await sendPtyText(page, '\x1b]4;1;#00ff00;2;?\x07');
+      // Only the queried slot is answered; the setting produces no reply of its own.
+      await expect.poll(async () => (await writes(page)).filter((text) => text.includes(']4;2;')).length).toBe(1);
+      expect((await writes(page)).join('')).not.toContain(']4;1;rgb');
+      expect(await paletteHex(page, '\x1b]4;1;?\x07', ']4;1;')).toBe('#00ff00');
+      // A single-slot reset only moves that slot back to the current theme baseline.
+      await sendPtyText(page, '\x1b]104;1\x07');
+      expect(await paletteHex(page, '\x1b]4;1;?\x07', ']4;1;')).not.toBe('#00ff00');
+      // Default foreground and background queries still work.
+      await resetWrites(page);
+      await sendPtyText(page, '\x1b]11;?\x07');
+      await expect.poll(async () => (await writes(page)).filter((text) => text.includes(']11;rgb:')).length).toBe(1);
+      await resetWrites(page);
+      await sendPtyText(page, '\x1b]10;?\x07');
+      await expect.poll(async () => (await writes(page)).filter((text) => text.includes(']10;rgb:')).length).toBe(1);
+    });
+    await test.step('switching the terminal theme moves the reset baseline of every instance', async () => {
+      const stage = page.getByRole('region', { name: '当前会话' });
+      const lightDefault = await paletteHex(page, '\x1b]4;3;?\x07', ']4;3;');
+      await sendPtyText(page, '\x1b]4;3;#123456\x07');
+      expect(await paletteHex(page, '\x1b]4;3;?\x07', ']4;3;')).toBe('#123456');
+      // The user picks the dark terminal palette: it becomes the default colour and reset baseline.
+      const appearance = await openAppearanceDialog(page);
+      await appearance.locator('[data-theme-choice="dark"]').click();
+      await page.keyboard.press('Escape');
+      const darkDefault = await paletteHex(page, '\x1b]4;3;?\x07', ']4;3;');
+      expect(darkDefault).not.toBe('#123456');
+      expect(darkDefault).not.toBe(lightDefault);
+      // Setting a colour still applies at once, and resetting returns to the new baseline.
+      await sendPtyText(page, '\x1b]4;3;#00ff00\x07');
+      expect(await paletteHex(page, '\x1b]4;3;?\x07', ']4;3;')).toBe('#00ff00');
+      await sendPtyText(page, '\x1b]104;3\x07');
+      expect(await paletteHex(page, '\x1b]4;3;?\x07', ']4;3;')).toBe(darkDefault);
+    });
   });
 
-  test('switching the terminal theme moves the reset baseline of every instance', async ({ page }) => {
-    await openWorkbench(page);
-    const stage = page.getByRole('region', { name: '当前会话' });
-    const lightDefault = await paletteHex(page, '\x1b]4;3;?\x07', ']4;3;');
-    await sendPtyText(page, '\x1b]4;3;#123456\x07');
-    expect(await paletteHex(page, '\x1b]4;3;?\x07', ']4;3;')).toBe('#123456');
-    // The user picks the dark terminal palette: it becomes the default colour and reset baseline.
-    const appearance = await openAppearanceDialog(page);
-    await appearance.locator('[data-theme-choice="dark"]').click();
-    await page.keyboard.press('Escape');
-    const darkDefault = await paletteHex(page, '\x1b]4;3;?\x07', ']4;3;');
-    expect(darkDefault).not.toBe('#123456');
-    expect(darkDefault).not.toBe(lightDefault);
-    // Setting a colour still applies at once, and resetting returns to the new baseline.
-    await sendPtyText(page, '\x1b]4;3;#00ff00\x07');
-    expect(await paletteHex(page, '\x1b]4;3;?\x07', ']4;3;')).toBe('#00ff00');
-    await sendPtyText(page, '\x1b]104;3\x07');
-    expect(await paletteHex(page, '\x1b]4;3;?\x07', ']4;3;')).toBe(darkDefault);
-  });
-
-  test('a BEL terminator does not ring, while a real bell still does', async ({ page }) => {
+  test('two sessions keep their own bell, command phase and progress', async ({ page }) => {
     await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
     await openWorkbench(page);
-    const bell = page.getByRole('tab', { name: /Claude Code/ }).locator('[data-activity-icon="bell"]');
-    await sendPtyText(page, '\x1b]0;a title\x07\x1b]133;A\x07\x1b]9;4;1;10\x07\x1b]4;1;?\x07', 's2');
-    await expect(bell).toHaveCount(0);
-    // The same bytes with a real bell still ask for a look, so the check above is meaningful.
-    await sendPtyText(page, '\x07', 's2');
-    await expect(bell).toHaveCount(1);
+    await test.step('a BEL terminator does not ring, while a real bell still does', async () => {
+      const bell = page.getByRole('tab', { name: /Claude Code/ }).locator('[data-activity-icon="bell"]');
+      await sendPtyText(page, '\x1b]0;a title\x07\x1b]133;A\x07\x1b]9;4;1;10\x07\x1b]4;1;?\x07', 's2');
+      await expect(bell).toHaveCount(0);
+      // The same bytes with a real bell still ask for a look, so the check above is meaningful.
+      await sendPtyText(page, '\x07', 's2');
+      await expect(bell).toHaveCount(1);
+    });
+    await test.step('two split sessions keep their own command phase and progress', async () => {
+      // Looking at the other session answers its bell.
+      for (const id of ['s2', 's1']) await page.locator(`[role="tab"][data-session-id="${id}"]`).click();
+      const stage = page.getByRole('region', { name: '当前会话' });
+      await toggleSplitViaStageMenu(page);
+      const codexRow = page.locator('[data-session-id="s1"]').first();
+      const claudeRow = page.locator('[data-session-id="s2"]').first();
+      await sendPtyText(page, '\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;2\x07', 's1');
+      await sendPtyText(page, '\x1b]9;4;1;60\x07', 's2');
+      await expect(codexRow.locator('[data-task]')).toHaveAttribute('data-command', 'failed');
+      await expect(codexRow.locator('[data-task]')).toContainText('命令退出码 2');
+      await expect(codexRow.locator('[data-task] [data-activity-icon="error"]')).toHaveCount(1);
+      await expect(claudeRow.locator('[data-task]')).toHaveAttribute('data-command', 'progress');
+      await expect(claudeRow.locator('[data-task]')).toContainText('进度 60%');
+      await expect(claudeRow.locator('[data-task] [data-activity-icon="live"]')).toHaveCount(1);
+      // The stage icon and each split pane header speak for their own session, not their neighbour.
+      await expect(stage.locator('[data-stage-icon] [data-activity-icon="error"]')).toHaveCount(1);
+      await expect(stage.locator('[class*="paneStatus"][data-command="failed"]')).toHaveText('命令退出码 2');
+      await expect(stage.locator('[class*="paneStatus"][data-command="progress"]')).toHaveText('进度 60%');
+      // A prompt of its own keeps the failure; a clean command in that pane is what clears it, and the
+      // neighbour is untouched either way.
+      await sendPtyText(page, '\x1b]133;A\x07\x1b]133;B\x07', 's1');
+      await expect(codexRow.locator('[data-task]')).toContainText('命令退出码 2');
+      await expect(claudeRow.locator('[data-task]')).toContainText('进度 60%');
+      await sendPtyText(page, '\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07', 's1');
+      await expect(codexRow.locator('[data-task]')).not.toHaveAttribute('data-command', /./);
+      await expect(claudeRow.locator('[data-task]')).toContainText('进度 60%');
+    });
   });
 
-  test('a command fact never hides a session that needs a person', async ({ page }) => {
-    await openWorkbench(page);
-    const stage = page.getByRole('region', { name: '当前会话' });
-    const row = page.locator('[data-session-id="s1"]').first();
-    const rowOuter = page.locator('[data-drag-id="s1"]');
-    const stageIcon = stage.locator('[data-stage-icon]');
-    // The selected session ignores its own bell while the window has focus; ask for one as an
-    // unfocused window would, so the task state is a real "needs you".
-    await page.evaluate(() => { document.hasFocus = () => false; });
-    await sendPtyText(page, '\x07');
-    await expect(rowOuter).toHaveAttribute('data-task', 'needsYou');
-    await expect(stageIcon).toHaveAttribute('data-tone', 'bell');
-    await sendPtyText(page, '\x1b]9;4;1;35\x07');
-    // Waiting for a person outranks the program's own report on both surfaces.
-    await expect(rowOuter).toHaveAttribute('data-task', 'needsYou');
-    await expect(stageIcon).toHaveAttribute('data-tone', 'bell');
-    await expect(stageIcon).toHaveAttribute('title', /待处理/);
-    await expect(row.locator('[data-task]')).not.toHaveAttribute('data-command', /./);
-    // The command fact stays readable where it does not compete with the task state.
-    await expect(row).toHaveAttribute('title', /进度 35%/);
-  });
 });
 
 test('terminal context quote keeps full multi-line selection without touching clipboard and quick input guards empty submits, draft badge, clear, and history', async ({ page }) => {
@@ -3647,12 +3521,17 @@ test('terminal context quote keeps full multi-line selection without touching cl
   expect(await writes(page)).toEqual([]);
 
   // Collapsing with a non-empty draft marks the toolbar quick-input trigger with a visible draft indicator.
+  await textarea.fill('line1');
+  await textarea.press('Shift+Enter');
+  await textarea.pressSequentially('line2');
+  await expect(textarea).toHaveValue('line1\nline2');
   await textarea.fill('draft-kept-on-collapse');
   await textarea.press('Escape');
   await expect(composer).toHaveCount(0);
   const trigger = stage.getByRole('button', { name: '快捷输入', exact: true });
   await expect(trigger).toHaveAttribute('data-has-draft', 'true');
   await trigger.click();
+  await expect(textarea).toBeFocused();
   await expect(textarea).toHaveValue('draft-kept-on-collapse');
 
   // Sending builds per-session history navigable via ArrowUp / ArrowDown.
@@ -3826,7 +3705,7 @@ test('OSC progress bar, narrow/split status retention, auto-dismissing floating 
   await expect(restartBtn.locator('[class*="endedRestartShort"]')).toHaveText('重启');
 });
 
-test('Alt+Arrow no longer switches sessions, shortcuts panel filters by session kind, and appearance sound uses bell icon', async ({ page }) => {
+test('Alt+Arrow no longer switches sessions, and the shortcuts panel filters by session kind', async ({ page }) => {
   await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
   await openWorkbench(page);
   const stage = page.getByRole('region', { name: '当前会话' });
@@ -3849,11 +3728,6 @@ test('Alt+Arrow no longer switches sessions, shortcuts panel filters by session 
   await expect(shortcuts).toContainText('发送中断信号');
   await page.keyboard.press('Escape');
   await expect(shortcuts).toHaveCount(0);
-
-  // Appearance panel exposes sound switch cleanly.
-  const appearance = await openAppearanceDialog(page);
-  await expect(appearance.getByRole('switch', { name: '提示音', exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
 });
 
 test('rail search auto-expands folded ended group, Ctrl+Tab skips folded rows, inline rename persists and migrates, YOLO and narrow strip stay visible, hover actions never half-cover the state (R4)', async ({ page }) => {

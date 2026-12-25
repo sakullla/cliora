@@ -91,28 +91,48 @@ const setText = (page: Page, id: string, text: string, extra: Record<string, unk
   });
 }, { id, text, extra });
 
+/** One wheel step, measured in the page: how far the message in the middle moved and how tall each prompt is. */
+async function wheelStep(page: Page, log: Locator, delta: number) {
+  await log.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const middle = box.top + box.height / 2;
+    const nodes = [...el.querySelectorAll<HTMLElement>('[data-acp-row] > [data-item-id]')];
+    const best = nodes.map((node) => ({ id: node.dataset.itemId!, top: node.getBoundingClientRect().top }))
+      .reduce((near, item) => (Math.abs(item.top - middle) < Math.abs(near.top - middle) ? item : near));
+    (window as any).__middle = best;
+  });
+  await page.mouse.wheel(0, delta);
+  return log.evaluate((el) => new Promise<{ id: string; moved: number | null; prompts: Array<[string, number]> }>((resolve) => {
+    const from = (window as any).__middle as { id: string; top: number };
+    const top = () => el.querySelector<HTMLElement>(`[data-item-id="${from.id}"]`)?.getBoundingClientRect().top ?? null;
+    let last = '';
+    let still = 0;
+    const frame = () => {
+      const at = top();
+      const now = `${el.scrollTop}:${el.scrollHeight}`;
+      // The wheel reaches the page asynchronously: count still frames only once the item has moved at all.
+      still = at !== from.top && now === last ? still + 1 : 0;
+      last = now;
+      if (still < 6) { requestAnimationFrame(frame); return; }
+      resolve({ id: from.id, moved: at === null ? null : at - from.top,
+        prompts: [...el.querySelectorAll<HTMLElement>('[data-acp-row^="u-"]')].map((row) => [row.dataset.acpRow!, Math.round(row.getBoundingClientRect().height)]) });
+    };
+    requestAnimationFrame(frame);
+  }));
+}
+
 test('R1: wheel steps up and back down move a long conversation by exactly the scrolled amount', async ({ page }) => {
-  test.slow();
   const log = await openLong(page, longTimeline());
   await overLog(page, log);
   const errors: number[] = [];
   const heights = new Map<string, Set<number>>();
-  const step = async (delta: number) => {
-    const before = await middleItem(log);
-    await page.mouse.wheel(0, delta);
-    // The wheel reaches the page asynchronously: wait for the item to move at all.
-    await expect.poll(async () => (await itemTop(log, before.id)) !== before.top).toBe(true);
-    await settled(log);
-    const after = await itemTop(log, before.id);
-    expect(after, `${before.id} stays rendered`).not.toBeNull();
-    errors.push(after! - before.top + delta);
-    for (const [key, height] of await log.evaluate((el) => [...el.querySelectorAll<HTMLElement>('[data-acp-row^="u-"]')]
-      .map((row) => [row.dataset.acpRow!, Math.round(row.getBoundingClientRect().height)] as const))) {
-      heights.set(key, (heights.get(key) ?? new Set()).add(height));
-    }
-  };
-  for (let index = 0; index < 40; index += 1) await step(-240);
-  for (let index = 0; index < 25; index += 1) await step(240);
+  // Far enough up to draw prompts, code, lists and work processes that were never measured before.
+  for (const delta of [...Array<number>(24).fill(-240), ...Array<number>(12).fill(240)]) {
+    const { id, moved, prompts } = await wheelStep(page, log, delta);
+    expect(moved, `${id} stays rendered`).not.toBeNull();
+    errors.push(moved! + delta);
+    for (const [key, height] of prompts) heights.set(key, (heights.get(key) ?? new Set()).add(height));
+  }
 
   expect(Math.max(...errors.map(Math.abs)), `per-step errors: ${errors.map((value) => value.toFixed(1)).join(', ')}`).toBeLessThanOrEqual(1.5);
   expect(Math.abs(errors.reduce((sum, value) => sum + value, 0))).toBeLessThanOrEqual(6);
@@ -206,7 +226,7 @@ async function wheelToEnd(page: Page, log: Locator) {
   const latest = page.locator('[data-acp-jump-latest]');
   await expect(latest).toBeVisible();
   for (let turn = 0; turn < 20 && await distance(log) > 2; turn += 1) {
-    await page.mouse.wheel(0, 600);
+    await page.mouse.wheel(0, 1500);
     await settled(log);
   }
   await expect(latest).toBeHidden();
@@ -217,28 +237,33 @@ async function wheelToEnd(page: Page, log: Locator) {
 
 const longText = Array.from({ length: 24 }, (_, index) => paragraph(index)).join('\n\n');
 
-for (const { name, growing, exceeds } of [
-  { name: 'a row above grows by more than is left below', growing: { 'a-70': `${replyText(70)}\n\n${longText}` }, exceeds: true },
-  { name: 'a row above grows by less than is left below', growing: { 'a-70': `${replyText(70)}\n\n${paragraph(4)}\n\n${paragraph(6)}` }, exceeds: false },
-  { name: 'a row above and the streamed reply grow together', growing: { 'a-70': `${replyText(70)}\n\n${longText}`, 'a-75': `${replyText(75)}\n\n${longText}` }, exceeds: true },
-]) {
-  test(`R1: scrolling down keeps the reading place while ${name}`, async ({ page }) => {
-    const log = await openLong(page, longTimeline(), 'running');
-    await overLog(page, log);
+test('R1: scrolling down keeps the reading place while a row above, or the streamed reply too, grows by less or more than is left below', async ({ page }) => {
+  const log = await openLong(page, longTimeline(), 'running');
+  await overLog(page, log);
+  for (const { name, growing, exceeds } of [
+    { name: 'less than is left', growing: { 'a-70': `${replyText(70)}\n\n${paragraph(4)}\n\n${paragraph(6)}` }, exceeds: false },
+    { name: 'more than is left', growing: { 'a-70': `${replyText(70)}\n\n${longText}` }, exceeds: true },
+    { name: 'together with the reply', growing: { 'a-70': `${replyText(70)}\n\n${longText}`, 'a-75': `${replyText(75)}\n\n${longText}` }, exceeds: true },
+  ]) {
+    // Each round starts at the end of the original conversation, following its output.
+    for (const id of ['a-70', 'a-75']) await setText(page, id, replyText(Number(id.slice(2))));
+    await expect(log).not.toContainText(paragraph(9).repeat(2));
+    await settled(log);
+    expect(await distance(log), name).toBeLessThanOrEqual(2);
     await page.mouse.wheel(0, -900);
     await expect.poll(() => distance(log)).toBeGreaterThan(800);
     await settled(log);
     // Past the 400ms in which the upward wheel still counts as the reader's direction.
     await page.waitForTimeout(450);
-    expect(await log.evaluate((el) => el.querySelector('[data-acp-row="a-70"]')!.getBoundingClientRect().bottom < el.getBoundingClientRect().top)).toBe(true);
+    expect(await log.evaluate((el) => el.querySelector('[data-acp-row="a-70"]')!.getBoundingClientRect().bottom < el.getBoundingClientRect().top), name).toBe(true);
     const left = await distance(log);
     const watch = `[data-item-id="${(await middleItem(log)).id}"]`;
     const { moved, grew } = await wheelWhileGrowing(page, log, 60, growing, watch);
-    expect(grew > left).toBe(exceeds);
-    expect(Math.abs(moved + 60), `moved ${moved}`).toBeLessThanOrEqual(1.5);
+    expect(grew > left, name).toBe(exceeds);
+    expect(Math.abs(moved + 60), `${name}: moved ${moved}`).toBeLessThanOrEqual(1.5);
     await wheelToEnd(page, log);
-  });
-}
+  }
+});
 
 test('R1: scrolling down keeps the reading place while the row across the top edge grows', async ({ page }) => {
   const timeline = longTimeline();
@@ -265,43 +290,45 @@ test('R1: scrolling down keeps the reading place while the row across the top ed
   await wheelToEnd(page, log);
 });
 
-test('R1: output that arrived while the reader paused does not count as reaching the end', async ({ page }) => {
+test('R1: output that arrived meanwhile neither counts as reaching the end nor moves a held scrollbar', async ({ page }) => {
   const log = await openLong(page, longTimeline(), 'running');
   await overLog(page, log);
-  await page.mouse.wheel(0, -150);
-  await expect.poll(() => distance(log)).toBeGreaterThan(100);
-  await settled(log);
-  await page.waitForTimeout(450); // past the upward wheel's 400ms, as above
-  await setText(page, 'a-75', `${replyText(75)}\n\n${longText}`);
-  await expect.poll(() => distance(log)).toBeGreaterThan(1000);
-  await settled(log);
-  const before = await log.evaluate((el) => el.scrollTop);
-  await page.mouse.wheel(0, 140);
-  await expect.poll(() => log.evaluate((el) => el.scrollTop)).toBeGreaterThan(before);
-  await settled(log);
-  expect(Math.abs(await log.evaluate((el) => el.scrollTop) - before - 140)).toBeLessThanOrEqual(1.5);
-  await wheelToEnd(page, log);
-});
-
-test('R1: a held scrollbar moves on by what it is dragged after output arrived meanwhile', async ({ page }) => {
-  const log = await openLong(page, longTimeline(), 'running');
-  await overLog(page, log);
-  await page.mouse.wheel(0, -150);
-  await expect.poll(() => distance(log)).toBeGreaterThan(100);
-  await settled(log);
-  await log.evaluate((el) => {
-    const box = el.getBoundingClientRect();
-    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: box.right - 4, clientY: box.top + 40 }));
+  await test.step('R1: output that arrived while the reader paused does not count as reaching the end', async () => {
+    await page.mouse.wheel(0, -150);
+    await expect.poll(() => distance(log)).toBeGreaterThan(100);
+    await settled(log);
+    await page.waitForTimeout(450); // past the upward wheel's 400ms, as above
+    await setText(page, 'a-75', `${replyText(75)}\n\n${longText}`);
+    await expect.poll(() => distance(log)).toBeGreaterThan(1000);
+    await settled(log);
+    const before = await log.evaluate((el) => el.scrollTop);
+    await page.mouse.wheel(0, 140);
+    await expect.poll(() => log.evaluate((el) => el.scrollTop)).toBeGreaterThan(before);
+    await settled(log);
+    expect(Math.abs(await log.evaluate((el) => el.scrollTop) - before - 140)).toBeLessThanOrEqual(1.5);
+    await wheelToEnd(page, log);
   });
-  await setText(page, 'a-75', `${replyText(75)}\n\n${longText}`);
-  await expect.poll(() => distance(log)).toBeGreaterThan(1000);
-  await settled(log);
-  await page.waitForTimeout(450); // past the 400ms a gesture counts for
-  const before = await log.evaluate((el) => el.scrollTop);
-  await log.evaluate((el) => { el.scrollTop += 140; });
-  await settled(log);
-  expect(Math.abs(await log.evaluate((el) => el.scrollTop) - before - 140)).toBeLessThanOrEqual(1.5);
-  await log.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })));
+  await test.step('R1: a held scrollbar moves on by what it is dragged after output arrived meanwhile', async () => {
+    await setText(page, 'a-75', replyText(75));
+    await expect(log).not.toContainText(paragraph(9).repeat(2));
+    await settled(log);
+    await page.mouse.wheel(0, -150);
+    await expect.poll(() => distance(log)).toBeGreaterThan(100);
+    await settled(log);
+    await log.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: box.right - 4, clientY: box.top + 40 }));
+    });
+    await setText(page, 'a-75', `${replyText(75)}\n\n${longText}`);
+    await expect.poll(() => distance(log)).toBeGreaterThan(1000);
+    await settled(log);
+    await page.waitForTimeout(450); // past the 400ms a gesture counts for
+    const before = await log.evaluate((el) => el.scrollTop);
+    await log.evaluate((el) => { el.scrollTop += 140; });
+    await settled(log);
+    expect(Math.abs(await log.evaluate((el) => el.scrollTop) - before - 140)).toBeLessThanOrEqual(1.5);
+    await log.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })));
+  });
 });
 
 const reportLines = (count: number) => ['status: completed', 'decision: approved', 'summary: 检查完成',
@@ -514,17 +541,22 @@ const currentMark = (log: Locator, id: string) => log.locator(`[data-item-id="${
 const showPage = (page: Page, name: string) => page.getByRole('navigation', { name: '页面' }).getByRole('button', { name, exact: true }).click();
 const pickSession = (page: Page, id: string) => page.locator(`[role="tab"][data-session-id="${id}"]`).click();
 
-/** Ways to leave the conversation with find open, and to come back to it. */
-const LEAVING: Array<{ name: string; state: 'ready' | 'ended'; split?: boolean; leave: (page: Page) => Promise<void>; back: (page: Page) => Promise<void> }> = [
-  { name: 'another conversation', state: 'ready', leave: (page) => pickSession(page, 'a2'), back: (page) => pickSession(page, 'a1') },
-  { name: 'another conversation, from an ended one', state: 'ended', leave: (page) => pickSession(page, 'a2'), back: (page) => pickSession(page, 'a1') },
-  { name: 'the other pane of a split', state: 'ready', split: true, leave: (page) => pickSession(page, 'a2'), back: (page) => pickSession(page, 'a1') },
-  { name: 'another page', state: 'ready', leave: (page) => showPage(page, '资料库'), back: (page) => showPage(page, '工作台') },
+/** How the reader left the match: at the latest output or scrolled away, on the first match or one step on. */
+type Round = { left: 'latest' | 'scrolled'; steps: number };
+const FIRST: Round[] = [{ left: 'latest', steps: 0 }, { left: 'scrolled', steps: 1 }];
+const STEPPED: Round[] = [{ left: 'scrolled', steps: 0 }, { left: 'latest', steps: 1 }];
+
+/** Ways to leave the conversation with find open, and to come back to it. Every way sees both places and both
+    step counts; the four pairs, and the requests after either place, are spread over the ways. */
+const LEAVING: Array<{ name: string; state: 'ready' | 'ended'; rounds: Round[]; split?: boolean; leave: (page: Page) => Promise<void>; back: (page: Page) => Promise<void> }> = [
+  { name: 'another conversation', state: 'ready', rounds: FIRST, leave: (page) => pickSession(page, 'a2'), back: (page) => pickSession(page, 'a1') },
+  { name: 'another conversation, from an ended one', state: 'ended', rounds: STEPPED, leave: (page) => pickSession(page, 'a2'), back: (page) => pickSession(page, 'a1') },
+  { name: 'the other pane of a split', state: 'ready', rounds: FIRST, split: true, leave: (page) => pickSession(page, 'a2'), back: (page) => pickSession(page, 'a1') },
+  { name: 'another page', state: 'ready', rounds: STEPPED, leave: (page) => showPage(page, '资料库'), back: (page) => showPage(page, '工作台') },
 ];
 
 for (const way of LEAVING) {
   test(`R3: with find open, coming back from ${way.name} keeps the place; a step, a search or opening find again goes to a match`, async ({ page }) => {
-    test.slow();
     await installAcpMock(page, { conversations: [
       snapshot({ id: 'a1', state: way.state, timeline: markedTimeline() as never }),
       snapshot({ id: 'a2', timeline: [agentMessage('b-0', '另一个会话 FIND_MARKER')] }),
@@ -543,7 +575,7 @@ for (const way of LEAVING) {
     const latest = page.locator('[data-pane-session="a1"] [data-acp-jump-latest]');
     const input = findInput(page);
 
-    for (const { left, steps } of [{ left: 'latest', steps: 0 }, { left: 'latest', steps: 1 }, { left: 'scrolled', steps: 0 }, { left: 'scrolled', steps: 1 }]) {
+    for (const { left, steps } of way.rounds) {
       const label = `${left}, ${steps} steps`;
       await openFind(page);
       await input.fill('FIND_MARKER');

@@ -819,6 +819,9 @@ test('saving an unmanaged native MCP keeps it out of the library unless asked', 
   await expect(page.getByRole('dialog')).toHaveCount(0);
   let saved = await page.evaluate(() => (window as any).__resourceMcpDefinitions);
   expect(saved).toEqual([expect.objectContaining({ name: 'native-one', inLibrary: false })]);
+  // The notice of the save lies over the buttons of the entry until it leaves.
+  await page.getByRole('button', { name: '关闭提示' }).click();
+  await expect(page.getByRole('button', { name: '关闭提示' })).toHaveCount(0);
   // A double-click on the row goes straight to the form.
   await row.dblclick();
   await editor.getByRole('checkbox', { name: '同时放进资料库' }).check();

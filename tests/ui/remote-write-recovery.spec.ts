@@ -9,10 +9,10 @@ async function install(page: Page, revision = 1, mode = 'unknown', session = fal
       { path: '$HOME/.cliora/store.json', state: 'committed', before: 'a'.repeat(64), after: 'b'.repeat(64), observed: null },
       { path: '$HOME/.fixture/config.json', state: 'applying', before: 'c'.repeat(64), after: 'd'.repeat(64), observed: null },
     ] };
-    if (['committed', 'rolled_back', 'prepare_failed', 'conflict_before_commit'].includes(mode)) receipt.outcome = mode;
+    const settled = ['committed', 'rolled_back', 'prepare_failed', 'conflict_before_commit'];
     if (mode === 'recovering') receipt.outcome = 'recovering';
     localStorage.setItem('cliora:remote-target', host.id);
-    if (!localStorage.getItem('cliora:remote-writes:v1')) localStorage.setItem('cliora:remote-writes:v1', JSON.stringify(mode === 'empty' || mode === 'discovery-failed' ? [] : [receipt]));
+    if (!localStorage.getItem('cliora:remote-writes:v1')) localStorage.setItem('cliora:remote-writes:v1', JSON.stringify(mode === 'empty' || mode === 'discovery-failed' ? [] : mode === 'settled' ? settled.map((outcome, index) => ({ ...receipt, id: receipt.id.replace(/.$/, String(index)), outcome })) : [receipt]));
     if (mode === 'discovery-failed') localStorage.setItem('cliora:remote-write-faults:v1', JSON.stringify([{ targetId: host.id, targetRevision: 1 }]));
     const state = { inspections: 0, restores: 0, after: false, fallback: false, listFails: mode === 'discovery-failed', commands: [] as string[] };
     Object.assign(window, { isTauri: true, __recoveryState: state, __TAURI_INTERNALS__: {
@@ -40,17 +40,16 @@ async function install(page: Page, revision = 1, mode = 'unknown', session = fal
   }, { revision, mode, session });
 }
 
-for (const mode of ['empty', 'committed', 'rolled_back', 'prepare_failed', 'conflict_before_commit']) {
-  test(`normal remote pages with ${mode} receipts have no recovery entry or journal reads`, async ({ page }) => {
-    await install(page, 1, mode); await page.goto('/');
-    await expect(page.getByRole('navigation', { name: '页面' })).toBeVisible();
-    await expect(page.getByRole('button', { name: '写入恢复', exact: true })).toHaveCount(0);
-    await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-    await expect(page.getByRole('region', { name: '当前会话' })).toBeVisible();
-    await expect(page.getByRole('button', { name: '写入恢复', exact: true })).toHaveCount(0);
-    expect(await page.evaluate(() => (window as any).__recoveryState.commands.filter((name: string) => name === 'list_remote_write_receipts'))).toEqual([]);
-  });
-}
+test('normal remote pages with settled receipts of every outcome have no recovery entry or journal reads', async ({ page }) => {
+  await install(page, 1, 'settled'); await page.goto('/');
+  await expect(page.getByRole('navigation', { name: '页面' })).toBeVisible();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cliora:remote-writes:v1')!).length)).toBe(4);
+  await expect(page.getByRole('button', { name: '写入恢复', exact: true })).toHaveCount(0);
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  await expect(page.getByRole('region', { name: '当前会话' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '写入恢复', exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__recoveryState.commands.filter((name: string) => name === 'list_remote_write_receipts'))).toEqual([]);
+});
 
 test('write recovery sits beside the resume action and disappears when inspection settles the fault', async ({ page }) => {
   await install(page, 1, 'unknown', true); await page.goto('/');

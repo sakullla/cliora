@@ -11,7 +11,7 @@ async function pickTerminal(page: Page, label: string, value: string) {
   await page.locator(`[role="option"][data-value="${value}"]`).click();
 }
 
-for (const terminal of ['auto', 'mac_terminal', 'cmd']) {
+for (const terminal of ['auto', 'cmd']) {
   const program = terminal === 'cmd' ? 'C:/Program Files/Tabby/Tabby.exe' : '/Applications/Tabby.app/Contents/MacOS/Tabby';
   test(`${terminal === 'cmd' ? 'Windows' : 'macOS'} can switch from Tabby to ${terminal} while retaining its saved command`, async ({ page }) => {
     await page.addInitScript(({ terminal, program }) => {

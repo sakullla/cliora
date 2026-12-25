@@ -401,72 +401,69 @@ async function breakPrompts(page: Page) {
   });
 }
 
-for (const variant of [
-  { language: 'zh', theme: 'light', workbench: '工作台', open: '快捷输入', dock: '多行输入与提示词投递', clear: '清空', close: '收起输入面板', find: '查找提示词', retry: '重试提示词', retryAgent: '重试下载', more: '更多提示词', notice: '正文已插入，但使用记录未保存。', titles: ['审查当前改动并说明影响用户的行为', '整理发布说明并逐项确认回滚步骤', '排查问题并给出具体文件与建议'] },
-  { language: 'en', theme: 'dark', workbench: 'Workbench', open: 'Quick input', dock: 'Multi-line input & library prompts', clear: 'Clear', close: 'Hide input drawer', find: 'Find prompts', retry: 'Retry prompts', retryAgent: 'Retry download', more: 'More prompts', notice: 'Text inserted, but the usage record could not be saved.', titles: ['Review the current changes and explain user impact', 'Prepare release notes and confirm rollback steps', 'Diagnose the problem and suggest specific files'] },
-]) {
-  test(`quick input failures and notices never cover clear or hide (${variant.language}, ${variant.theme})`, async ({ page }) => {
-    await install(page, false, variant);
-    await page.evaluate((names) => {
-      (window as any).__promptFixture.documents.local = names.map((title: string, index: number) => ({ id: `quick-${index}`, title, body: `body ${index}`, scope: { kind: 'global' }, tags: [], version: 1, updatedAt: 1, legacyProjectId: null }));
-    }, variant.titles);
-    await breakPrompts(page);
-    const fail = (mode: string) => page.evaluate((value) => { (window as any).__break = value; }, mode);
-    await page.getByRole('button', { name: variant.workbench, exact: true }).click();
-    await page.locator('[data-session-id="s-a"]').click();
-    await page.getByRole('button', { name: variant.open, exact: true }).click();
-    await page.setViewportSize({ width: 900, height: 800 });
-    const pane = page.getByRole('region', { name: variant.dock });
-    const button = (name: string) => pane.getByRole('button', { name, exact: true });
-    const draft = pane.getByRole('textbox');
-    const pick = async () => {
-      if (await button(variant.more).count()) { await button(variant.more).click(); await page.getByRole('menuitem').first().click(); }
-      else await button(variant.titles[0]).click();
+// English has the longer labels; the one-line header test above covers the Chinese ones.
+test('quick input failures and notices never cover clear or hide', async ({ page }) => {
+  const variant = { language: 'en', theme: 'dark', workbench: 'Workbench', open: 'Quick input', dock: 'Multi-line input & library prompts', clear: 'Clear', close: 'Hide input drawer', find: 'Find prompts', retry: 'Retry prompts', retryAgent: 'Retry download', more: 'More prompts', notice: 'Text inserted, but the usage record could not be saved.', titles: ['Review the current changes and explain user impact', 'Prepare release notes and confirm rollback steps', 'Diagnose the problem and suggest specific files'] };
+  await install(page, false, variant);
+  await page.evaluate((names) => {
+    (window as any).__promptFixture.documents.local = names.map((title: string, index: number) => ({ id: `quick-${index}`, title, body: `body ${index}`, scope: { kind: 'global' }, tags: [], version: 1, updatedAt: 1, legacyProjectId: null }));
+  }, variant.titles);
+  await breakPrompts(page);
+  const fail = (mode: string) => page.evaluate((value) => { (window as any).__break = value; }, mode);
+  await page.getByRole('button', { name: variant.workbench, exact: true }).click();
+  await page.locator('[data-session-id="s-a"]').click();
+  await page.getByRole('button', { name: variant.open, exact: true }).click();
+  await page.setViewportSize({ width: 900, height: 800 });
+  const pane = page.getByRole('region', { name: variant.dock });
+  const button = (name: string) => pane.getByRole('button', { name, exact: true });
+  const draft = pane.getByRole('textbox');
+  const pick = async () => {
+    if (await button(variant.more).count()) { await button(variant.more).click(); await page.getByRole('menuitem').first().click(); }
+    else await button(variant.titles[0]).click();
+  };
+  /** The header stays one line and the centre of each button belongs to that button. A tall recovery notice scrolls inside its own area. */
+  const layout = () => pane.evaluate((node, close) => {
+    const head = node.querySelector(`[aria-label="${close}"]`)!.parentElement!.parentElement!;
+    const frame = head.getBoundingClientRect();
+    const buttons = [...node.querySelectorAll('button')].filter((item) => item.offsetWidth && getComputedStyle(item).visibility !== 'hidden');
+    const card = head.parentElement!.getBoundingClientRect();
+    return {
+      short: frame.height <= 36,
+      covered: buttons.filter((item) => { item.scrollIntoView({ block: 'nearest' }); const box = item.getBoundingClientRect(); const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2); return !hit || !item.contains(hit); }).map((item) => item.textContent || item.getAttribute('aria-label')),
+      outside: [...node.querySelectorAll('button, [role="alert"], [role="status"]')].filter((item) => { const box = item.getBoundingClientRect(); return box.width > 0 && getComputedStyle(item).visibility !== 'hidden' && (box.left < card.left - 1 || box.right > card.right + 1); }).length,
+      overlap: [...head.querySelectorAll('button, strong')].filter((item) => (item as HTMLElement).offsetWidth && getComputedStyle(item).visibility !== 'hidden').map((item) => item.getBoundingClientRect()).sort((a, b) => a.left - b.left).filter((box, index, all) => index > 0 && box.left < all[index - 1].right - 1).length,
     };
-    /** The header stays one line and the centre of each button belongs to that button. A tall recovery notice scrolls inside its own area. */
-    const layout = () => pane.evaluate((node, close) => {
-      const head = node.querySelector(`[aria-label="${close}"]`)!.parentElement!.parentElement!;
-      const frame = head.getBoundingClientRect();
-      const buttons = [...node.querySelectorAll('button')].filter((item) => item.offsetWidth && getComputedStyle(item).visibility !== 'hidden');
-      const card = head.parentElement!.getBoundingClientRect();
-      return {
-        short: frame.height <= 36,
-        covered: buttons.filter((item) => { item.scrollIntoView({ block: 'nearest' }); const box = item.getBoundingClientRect(); const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2); return !hit || !item.contains(hit); }).map((item) => item.textContent || item.getAttribute('aria-label')),
-        outside: [...node.querySelectorAll('button, [role="alert"], [role="status"]')].filter((item) => { const box = item.getBoundingClientRect(); return box.width > 0 && getComputedStyle(item).visibility !== 'hidden' && (box.left < card.left - 1 || box.right > card.right + 1); }).length,
-        overlap: [...head.querySelectorAll('button, strong')].filter((item) => (item as HTMLElement).offsetWidth && getComputedStyle(item).visibility !== 'hidden').map((item) => item.getBoundingClientRect()).sort((a, b) => a.left - b.left).filter((box, index, all) => index > 0 && box.left < all[index - 1].right - 1).length,
-      };
-    }, variant.close);
-    const clean = { short: true, covered: [], outside: 0, overlap: 0 };
-    for (const width of [900, 320]) {
-      if (width === 320) await pane.evaluate((node) => { (node as HTMLElement).style.width = '320px'; });
-      await draft.fill('one\ntwo');
-      await expect.poll(layout, { message: `${width} idle` }).toEqual(clean);
-      for (const [mode, retry] of [['read', variant.retry], ['agent', variant.retryAgent]]) {
-        await fail(mode);
-        await pick();
-        await expect(pane.getByRole('alert')).toBeVisible();
-        await expect(button(variant.clear)).toBeVisible();
-        await expect.poll(layout, { message: `${width} ${mode}` }).toEqual(clean);
-        await fail('');
-        await button(retry).click();
-        await expect(pane.getByRole('alert')).toHaveCount(0);
-        await expect(draft).toHaveValue('one\ntwo');
-      }
-      await fail('usage');
+  }, variant.close);
+  const clean = { short: true, covered: [], outside: 0, overlap: 0 };
+  for (const width of [900, 320]) {
+    if (width === 320) await pane.evaluate((node) => { (node as HTMLElement).style.width = '320px'; });
+    await draft.fill('one\ntwo');
+    await expect.poll(layout, { message: `${width} idle` }).toEqual(clean);
+    for (const [mode, retry] of [['read', variant.retry], ['agent', variant.retryAgent]]) {
+      await fail(mode);
       await pick();
-      await expect(pane.getByRole('status').filter({ hasText: variant.notice })).toBeVisible();
-      await expect.poll(layout, { message: `${width} notice` }).toEqual(clean);
-      // The next pick replaces the old notice instead of stacking on it.
+      await expect(pane.getByRole('alert')).toBeVisible();
+      await expect(button(variant.clear)).toBeVisible();
+      await expect.poll(layout, { message: `${width} ${mode}` }).toEqual(clean);
       await fail('');
-      await pick();
-      await expect(pane.getByRole('status').filter({ hasText: variant.notice })).toHaveCount(0);
-      await button(variant.clear).click();
-      await expect(draft).toHaveValue('');
+      await button(retry).click();
+      await expect(pane.getByRole('alert')).toHaveCount(0);
+      await expect(draft).toHaveValue('one\ntwo');
     }
-    await button(variant.close).click();
-    await expect(pane).toHaveCount(0);
-  });
-}
+    await fail('usage');
+    await pick();
+    await expect(pane.getByRole('status').filter({ hasText: variant.notice })).toBeVisible();
+    await expect.poll(layout, { message: `${width} notice` }).toEqual(clean);
+    // The next pick replaces the old notice instead of stacking on it.
+    await fail('');
+    await pick();
+    await expect(pane.getByRole('status').filter({ hasText: variant.notice })).toHaveCount(0);
+    await button(variant.clear).click();
+    await expect(draft).toHaveValue('');
+  }
+  await button(variant.close).click();
+  await expect(pane).toHaveCount(0);
+});
 
 test('opening the prompt picker does not reflow the quick input behind it', async ({ page }) => {
   await install(page);

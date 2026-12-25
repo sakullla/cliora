@@ -324,40 +324,43 @@ test('a wide window shows the picked MCP beside the list, names its variables, a
 /** Every text, tooltip and accessible name on the page; fields for editing are not among them. */
 const readable = (page: Page) => page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll('[title], [aria-label]')].map((node) => `${node.getAttribute('title')} ${node.getAttribute('aria-label')}`)].join('\n'));
 
-for (const width of [1160, 1920]) {
-  test(`credentials in arguments and addresses are masked to read and kept to edit and copy at ${width}px`, async ({ page }) => {
-    const args = ['-y', 'synthetic-server', '--api-key', 'canary-one', '--token=canary-two', '--team', 'orchard'];
-    const url = 'https://user:canary-three@mcp.example.test/v1?api_key=canary-four&team=orchard';
-    await page.setViewportSize({ width, height: 900 });
-    await installLibrary(page, [
-      { ...mcpDefinition('mcp-local', 'local-server', 'npx'), args },
-      { ...mcpDefinition('mcp-remote', 'remote-server', ''), transport: 'http', url },
-    ]);
-    await openLibraryMcp(page);
-    const local = page.locator('[data-mcp-id="mcp-local"]');
-    const remote = page.locator('[data-mcp-id="mcp-remote"]');
-    await expect(local).toContainText('npx -y synthetic-server --api-key •••••• --token=•••••• --team orchard');
-    await expect(remote).toContainText('https://••••••@mcp.example.test/v1?api_key=••••••&team=orchard');
-    expect(await readable(page)).not.toContain('canary');
-    if (width === 1920) {
-      // The detail beside the list, first of the local entry and then of the remote one.
-      await expect(page.getByText('--token=••••••', { exact: false })).toHaveCount(2);
-      await remote.click();
-      await expect(page.getByText('api_key=••••••', { exact: false })).toHaveCount(2);
-      expect(await readable(page)).not.toContain('canary');
-    }
-    await holdCommands(page);
-    await local.getByRole('button', { name: 'local-server 的更多操作', exact: true }).click();
-    await page.getByRole('menuitem', { name: '创建副本', exact: true }).click();
-    await expect(page.locator('[data-mcp-id]')).toHaveCount(3);
-    expect(await page.evaluate(() => (window as any).__held.seen.filter((call: any) => call.command === 'save_mcp_definition').map((call: any) => call.args.draft.args))).toEqual([args]);
-    // The editor is where the real value is needed.
-    if (width === 1920) await page.getByRole('button', { name: '修改', exact: true }).first().click();
-    else await remote.getByRole('button', { name: '修改', exact: true }).click();
-    const editor = page.getByRole('dialog', { name: '修改 MCP' });
-    await expect.poll(() => editor.locator('input, textarea').evaluateAll((fields) => fields.map((field) => (field as HTMLInputElement).value))).toContain(url);
-  });
-}
+test('credentials in arguments and addresses are masked to read and kept to edit and copy, in a list and beside it', async ({ page }) => {
+  const args = ['-y', 'synthetic-server', '--api-key', 'canary-one', '--token=canary-two', '--team', 'orchard'];
+  const url = 'https://user:canary-three@mcp.example.test/v1?api_key=canary-four&team=orchard';
+  await page.setViewportSize({ width: 1160, height: 900 });
+  await installLibrary(page, [
+    { ...mcpDefinition('mcp-local', 'local-server', 'npx'), args },
+    { ...mcpDefinition('mcp-remote', 'remote-server', ''), transport: 'http', url },
+  ]);
+  await openLibraryMcp(page);
+  const local = page.locator('[data-mcp-id="mcp-local"]');
+  const remote = page.locator('[data-mcp-id="mcp-remote"]');
+  const editor = page.getByRole('dialog', { name: '修改 MCP' });
+  // The editor is where the real value is needed.
+  const editsUrl = () => expect.poll(() => editor.locator('input, textarea').evaluateAll((fields) => fields.map((field) => (field as HTMLInputElement).value))).toContain(url);
+  await expect(local).toContainText('npx -y synthetic-server --api-key •••••• --token=•••••• --team orchard');
+  await expect(remote).toContainText('https://••••••@mcp.example.test/v1?api_key=••••••&team=orchard');
+  expect(await readable(page)).not.toContain('canary');
+  await remote.getByRole('button', { name: '修改', exact: true }).click();
+  await editsUrl();
+  await page.keyboard.press('Escape');
+  await expect(editor).toHaveCount(0);
+
+  // The detail beside the list, first of the local entry and then of the remote one.
+  await page.setViewportSize({ width: 1920, height: 900 });
+  await expect(page.getByText('--token=••••••', { exact: false })).toHaveCount(2);
+  expect(await readable(page)).not.toContain('canary');
+  await remote.click();
+  await expect(page.getByText('api_key=••••••', { exact: false })).toHaveCount(2);
+  expect(await readable(page)).not.toContain('canary');
+  await holdCommands(page);
+  await local.getByRole('button', { name: 'local-server 的更多操作', exact: true }).click();
+  await page.getByRole('menuitem', { name: '创建副本', exact: true }).click();
+  await expect(page.locator('[data-mcp-id]')).toHaveCount(3);
+  expect(await page.evaluate(() => (window as any).__held.seen.filter((call: any) => call.command === 'save_mcp_definition').map((call: any) => call.args.draft.args))).toEqual([args]);
+  await page.getByRole('button', { name: '修改', exact: true }).first().click();
+  await editsUrl();
+});
 
 test('the edit dialog hides environment values and headers with glued, plural and numbered names', async ({ page }) => {
   const hidden = { PGPASSWORD: 'canary-1', API_KEYS: 'canary-2', API_KEY2: 'canary-3', AUTHTOKENS: 'canary-4', DB_PWD: 'canary-5' };

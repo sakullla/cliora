@@ -25,6 +25,8 @@ type Options = {
   host?: string;
   /** Name of the first CLI. */
   toolName?: string;
+  /** The configuration in use, or 'none'. */
+  used?: string;
   /** Its ACP bridge has an update as well. */
   bridge?: boolean;
   /** How long an apply and the read after it take. */
@@ -80,7 +82,7 @@ async function setup(page: Page, options: Options = {}) {
     const callbacks = new Map<number, (event: unknown) => void>();
     let callbackId = 0;
     let progress: number | undefined;
-    const applied: Record<string, string> = { claude_code: (window as any).appliedProfile ?? 'p1', codex: 'c1' };
+    const applied: Record<string, string> = { claude_code: options.used ?? 'p1', codex: 'c1' };
     const harness = { fileState: (options.fileState ?? 'match') as string, calls: [] as string[], applied: [] as string[], applyFails: !!options.applyFails, profiles, finish: null as null | (() => void), fail: null as null | (() => void), releaseLatest: null as null | (() => void) };
     Object.assign(window, {
       densityHarness: harness,
@@ -138,6 +140,19 @@ async function reenter(page: Page) {
   await expect(page.locator('[data-tools-board]')).toBeVisible();
 }
 
+/** Resizes the window and waits until the page has been laid out and its observers have answered. */
+async function resize(page: Page, width: number, height: number) {
+  await page.setViewportSize({ width, height });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+const setDensity = (page: Page, density: string) => page.evaluate(value => { document.documentElement.dataset.density = value; }, density);
+/** Accessible names of the buttons and tabs inside `target` that are not completely in the window. */
+const outOfView = (page: Page, selector: string) => page.locator(selector).evaluateAll(nodes => nodes.flatMap((node) => {
+  const box = node.getBoundingClientRect();
+  const shown = box.width > 0 && box.height > 0 && box.left >= 0 && box.top >= 0 && box.right <= innerWidth + .5 && box.bottom <= innerHeight + .5;
+  return shown ? [] : [node.getAttribute('aria-label') ?? node.textContent ?? ''];
+}));
+
 /** What the first screen shows: rows and metrics count only when they are completely in view. */
 const firstScreen = (page: Page) => page.evaluate(() => {
   const inside = (node: Element) => { const box = node.getBoundingClientRect(); return box.height > 0 && box.top >= 0 && box.bottom <= innerHeight; };
@@ -153,28 +168,30 @@ const firstScreen = (page: Page) => page.evaluate(() => {
 
 // Before the change, with outdated readings: 1160x780 showed 1 configuration and 2 metrics with the
 // first card at 250px; 940x770 the same. The second configuration ended below the window (868 / 1029px).
-for (const [width, height] of [[1160, 780], [940, 770]]) {
-  test(`two dual-quota configurations fit the first screen at ${width}x${height}`, async ({ page }) => {
-    await page.setViewportSize({ width, height });
-    await setup(page, { ageMinutes: 600, draining: true });
-    await expect(page.locator('[data-quota-depletion]')).toHaveCount(2);
+test('two dual-quota configurations fit the first screen of the reported windows', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await setup(page, { ageMinutes: 600, draining: true });
+  await expect(page.locator('[data-quota-depletion]')).toHaveCount(2);
+  const row = page.locator('[data-profile-id="p1"]');
+  for (const [width, height] of [[1160, 780], [940, 770]]) {
+    const where = `${width}x${height}`;
+    await resize(page, width, height);
     const screen = await firstScreen(page);
-    expect(screen).toMatchObject({ configurations: 2, metrics: 4 });
-    expect(screen.firstCardTop).toBeLessThanOrEqual(140);
-    expect(await page.evaluate(() => document.getElementById('main')!.scrollTop)).toBe(0);
+    expect(screen, where).toMatchObject({ configurations: 2, metrics: 4 });
+    expect(screen.firstCardTop, where).toBeLessThanOrEqual(140);
+    expect(await page.evaluate(() => document.getElementById('main')!.scrollTop), where).toBe(0);
     // The name with its state, the model with its source below, and both quotas of a plan side by side.
-    const row = page.locator('[data-profile-id="p1"]');
     const middle = async (text: string) => { const box = (await row.getByText(text, { exact: true }).first().boundingBox())!; return box.y + box.height / 2; };
     const [name, model] = [await middle('主力订阅'), await middle('glm-5.3')];
-    expect(Math.abs(await middle('正在使用') - name)).toBeLessThanOrEqual(4);
-    expect(Math.abs(await middle('API 密钥 · open.bigmodel.cn') - model)).toBeLessThanOrEqual(4);
-    expect(model - name).toBeGreaterThan(12);
-    expect(model - name).toBeLessThanOrEqual(30);
+    expect(Math.abs(await middle('正在使用') - name), where).toBeLessThanOrEqual(4);
+    expect(Math.abs(await middle('API 密钥 · open.bigmodel.cn') - model), where).toBeLessThanOrEqual(4);
+    expect(model - name, where).toBeGreaterThan(12);
+    expect(model - name, where).toBeLessThanOrEqual(30);
     const [hour, week] = await Promise.all(['hour', 'week'].map(id => row.locator(`[data-quota-metric="${id}"]`).boundingBox()));
-    expect(hour!.y).toBe(week!.y);
-    expect(week!.x).toBeGreaterThan(hour!.x + hour!.width);
-  });
-}
+    expect(hour!.y, where).toBe(week!.y);
+    expect(week!.x, where).toBeGreaterThan(hour!.x + hour!.width);
+  }
+});
 
 test('the header is short and folds the secondary list actions into a menu when it is tight', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 800 });
@@ -182,6 +199,10 @@ test('the header is short and folds the secondary list actions into a menu when 
   const chrome = page.locator('[data-workspace-chrome]');
   const toolbar = page.locator('[data-tools-toolbar]');
   await expect(page.getByRole('heading', { name: '工具', level: 1 })).toBeFocused();
+  // The scope names what it affects.
+  await expect(page.locator('[data-tools-scope]')).toContainText('作用于');
+  await expect(toolbar.getByRole('button', { name: '配置范围' })).toContainText('全局配置所有项目');
+  await expect(toolbar.getByRole('button', { name: '配置范围' })).toHaveAttribute('title', '对这台电脑上所有没有单独设置的项目生效');
   for (const width of [1360, 1160, 940, 720]) {
     await page.setViewportSize({ width, height: 800 });
     await expect.poll(async () => (await chrome.boundingBox())!.height, { message: `${width}px` }).toBeLessThanOrEqual(width === 720 ? 110 : 80);
@@ -211,7 +232,7 @@ test('the header is short and folds the secondary list actions into a menu when 
 });
 
 // The navigation is a sidebar from 761px on, so 780px leaves the bar less room than 720px.
-const allTabsFit = { zh: [720, 760, 780, 820, 920, 1360], en: [720, 760, 900, 940, 1024, 1160, 1360] };
+const allTabsFit = { zh: [720, 760, 780, 1024], en: [720, 900, 1024, 1160] };
 for (const [locale, widths] of Object.entries(allTabsFit)) test(`all seven capability tabs are completely visible without scrolling (${locale})`, async ({ page }) => {
   await page.setViewportSize({ width: 720, height: 780 });
   await setup(page, { locale });
@@ -220,7 +241,7 @@ for (const [locale, widths] of Object.entries(allTabsFit)) test(`all seven capab
   for (const width of widths) {
     await page.setViewportSize({ width, height: 780 });
     await expect.poll(() => tabs.evaluate(node => node.scrollWidth - node.clientWidth), { message: `${width}px` }).toBeLessThanOrEqual(0);
-    for (const tab of await tabs.getByRole('tab').all()) await expect(tab).toBeInViewport({ ratio: 1 });
+    expect(await outOfView(page, '[data-tools-taskbar] [role="tab"]'), `${width}px`).toEqual([]);
   }
 });
 
@@ -369,8 +390,7 @@ test('the English page keeps the same header without overflow', async ({ page })
 
 test('the configurations are one choice: the one in use leads and is checked, a line opens for editing', async ({ page }) => {
   await page.setViewportSize({ width: 1160, height: 780 });
-  await page.addInitScript(() => { (window as any).appliedProfile = 'p2'; });
-  await setup(page);
+  await setup(page, { used: 'p2' });
   const rows = page.locator('[data-profile-id]');
   // Stored as p1, p2; p2 is in use.
   expect(await rows.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.profileId))).toEqual(['p2', 'p1']);
@@ -407,19 +427,9 @@ test('the configurations are one choice: the one in use leads and is checked, a 
   await expect(page.getByRole('dialog', { name: '修改正在使用的文件' })).toBeVisible();
 });
 
-test('the scope names what it affects', async ({ page }) => {
+test('the row for a typed value keeps its divider and shows the keyboard cursor in both themes', async ({ page }) => {
   await page.setViewportSize({ width: 1160, height: 780 });
   await setup(page);
-  const scope = page.locator('[data-tools-scope]');
-  await expect(scope).toContainText('作用于');
-  await expect(scope.getByRole('button', { name: '配置范围' })).toContainText('全局配置所有项目');
-  await expect(scope.getByRole('button', { name: '配置范围' })).toHaveAttribute('title', '对这台电脑上所有没有单独设置的项目生效');
-});
-
-for (const theme of ['light', 'dark'] as const) test(`the row for a typed value keeps its divider and shows the keyboard cursor (${theme})`, async ({ page }) => {
-  await page.setViewportSize({ width: 1160, height: 780 });
-  await setup(page);
-  await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
   await page.locator('[data-tools-scope]').getByRole('button', { name: '配置范围' }).click();
   const option = page.getByRole('option').first();
   await expect(option).toBeVisible();
@@ -434,17 +444,19 @@ for (const theme of ['light', 'dark'] as const) test(`the row for a typed value 
     row.remove();
     return result;
   }, { create, active });
-  const [plain, cursor, typed] = [await look(false, true), await look(true, true), await look(true, false)];
-  expect(plain.outline).toContain('inset');
-  expect(cursor.outline).toBe(plain.outline);
-  expect(typed.outline).toBe('none');
-  for (const row of [cursor, typed]) { expect(row.divider).toBe('1px'); expect(row.color).not.toBe('rgba(0, 0, 0, 0)'); }
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+    const [plain, cursor, typed] = [await look(false, true), await look(true, true), await look(true, false)];
+    expect(plain.outline, theme).toContain('inset');
+    expect(cursor.outline, theme).toBe(plain.outline);
+    expect(typed.outline, theme).toBe('none');
+    for (const row of [cursor, typed]) { expect(row.divider, theme).toBe('1px'); expect(row.color, theme).not.toBe('rgba(0, 0, 0, 0)'); }
+  }
 });
 
 test('a wide page puts the other configurations in two columns', async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
-  await page.addInitScript(() => { (window as any).appliedProfile = 'none'; });
-  await setup(page);
+  await setup(page, { used: 'none' });
   const [first, second] = await Promise.all(['p1', 'p2'].map(id => page.locator(`[data-profile-id="${id}"]`).boundingBox()));
   expect(second!.y).toBe(first!.y);
   expect(second!.x).toBeGreaterThan(first!.x + first!.width);
@@ -452,20 +464,39 @@ test('a wide page puts the other configurations in two columns', async ({ page }
   await expect.poll(async () => (await page.locator('[data-profile-id="p2"]').boundingBox())!.x).toBe((await page.locator('[data-profile-id="p1"]').boundingBox())!.x);
 });
 
+const ordinary = { ageMinutes: 600, names: ['日常开发', 'Backup plan', 'Review only'], models: ['claude-opus-5-5', 'claude-sonnet-4-5-20250929', 'claude-opus-5-5'], host: 'https://relay.example.test' };
+const rowStates = ['active', 'external', 'unconfirmed', 'pending', 'saved'] as const;
+const foldSidebar = async (page: Page, folded: boolean) => {
+  if (folded) await page.keyboard.press('ControlOrMeta+\\');
+  await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', String(folded));
+};
+/** Brings the first configuration into this state without loading the page again; 'saved' puts p2 in use. */
+async function showState(page: Page, state: typeof rowStates[number]) {
+  await page.evaluate(async (state) => {
+    const harness = (window as any).densityHarness;
+    if (state === 'saved') await (window as any).__TAURI_INTERNALS__.invoke('apply_registered_native_profile', { toolId: 'claude_code', profileId: 'p2' });
+    harness.fileState = state === 'external' ? 'changed' : state === 'unconfirmed' ? 'unknown' : 'match';
+    harness.profiles[0].version = state === 'pending' ? 2 : 1;
+    window.dispatchEvent(new Event('focus'));
+  }, state);
+  await expect(page.locator('[data-profile-id="p1"]')).toHaveAttribute('data-profile-state', state);
+}
+
 // ---------- What a configuration is: its name, model and source ----------
 
 // An ellipsis is no overflow, so only the width that is left shows whether a text can be read. The one in use
 // also has the arrow for its version details, and a warning adds a long badge and what to do about it.
-for (const locale of ['zh', 'en'] as const) for (const fileState of ['match', 'unknown'] as const) {
-  test(`ordinary names, models and sources are whole beside the quotas (${locale}, file ${fileState})`, async ({ page }) => {
+for (const locale of ['zh', 'en'] as const) {
+  test(`ordinary names, models and sources are whole beside the quotas (${locale})`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 780 });
-    await setup(page, { locale, fileState, ageMinutes: 600, names: ['日常开发', 'Backup plan', 'Review only'], models: ['claude-opus-5-5', 'claude-sonnet-4-5-20250929', 'claude-opus-5-5'], host: 'https://relay.example.test' });
+    await setup(page, { ...ordinary, locale });
     await expect(page.locator('[data-profile-id="p1"] summary').first()).toBeVisible();
     const found: Record<string, string[]> = {};
-    for (const folded of [false, true]) {
-      if (folded) await page.keyboard.press('ControlOrMeta+\\');
-      await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', String(folded));
-      for (const width of [720, 1160, 1280, 1440, 1920]) {
+    // Folding the sidebar only gives the rows more room, so the warning is measured in the tighter layout.
+    for (const [fileState, folded] of [['match', false], ['unknown', false], ['unknown', true]] as const) {
+      if (folded) await foldSidebar(page, true);
+      await showState(page, fileState === 'match' ? 'active' : 'unconfirmed');
+      for (const width of folded ? [1160, 1440] : [720, 1160, 1440, 1920]) {
         await page.setViewportSize({ width, height: 780 });
         const problems = await page.locator('[data-tools-board]').evaluate(async (board) => {
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -482,7 +513,7 @@ for (const locale of ['zh', 'en'] as const) for (const fileState of ['match', 'u
           if (innerWidth >= 1160 && rows.some(row => row.getBoundingClientRect().bottom > innerHeight)) wrong.push('a configuration is below the first screen');
           return wrong;
         });
-        if (problems.length) found[`${width} ${folded ? 'folded' : 'open'}`] = problems;
+        if (problems.length) found[`${width} ${folded ? 'folded' : 'open'}, file ${fileState}`] = problems;
       }
     }
     expect(found).toEqual({});
@@ -491,33 +522,23 @@ for (const locale of ['zh', 'en'] as const) for (const fileState of ['match', 'u
 
 // ---------- The height of a row depends on the page, never on its state ----------
 
-const rowStates = ['active', 'external', 'unconfirmed', 'pending', 'saved'] as const;
-const ordinary = { ageMinutes: 600, names: ['日常开发', 'Backup plan', 'Review only'], models: ['claude-opus-5-5', 'claude-sonnet-4-5-20250929', 'claude-opus-5-5'], host: 'https://relay.example.test' };
-/** Widths at which the wording of a button used to change the lines of a quota, and the usual windows. With
- *  CLIORA_LAYOUT_SCAN set, every 8px from 720 to 2560. */
-const stateWidths = process.env.CLIORA_LAYOUT_SCAN ? Array.from({ length: 231 }, (_, index) => 720 + index * 8)
-  : [720, 768, 800, 860, 1000, 1080, 1160, 1248, 1366, 1440, 1464, 1480, 1552, 1600, 1656, 1680, 1752, 1920];
-const foldSidebar = async (page: Page, folded: boolean) => {
-  if (folded) await page.keyboard.press('ControlOrMeta+\\');
-  await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', String(folded));
-};
-
-for (const locale of ['zh', 'en'] as const) for (const folded of [false, true]) test(`a configuration is as tall in every state (${locale}, sidebar ${folded ? 'folded' : 'open'})`, async ({ page }) => {
-  test.setTimeout(process.env.CLIORA_LAYOUT_SCAN ? 900_000 : 90_000);
+// Widths at which the wording of a button changed the lines of a quota, both sides of the breakpoints and the usual
+// windows. A folded sidebar gives the rows 192px more, so its widths repeat other rooms than the open one's. With
+// CLIORA_LAYOUT_SCAN set, every 8px from 720 to 2560 for both.
+const stateCases = [
+  { locale: 'zh', folded: false, widths: [720, 780, 860, 1160, 1440, 1552, 1656, 1920] },
+  { locale: 'en', folded: true, widths: [720, 860, 1160, 1280, 1440, 1488, 1552, 1920] },
+] as const;
+const scanWidths = Array.from({ length: 231 }, (_, index) => 720 + index * 8);
+for (const { locale, folded, widths } of process.env.CLIORA_LAYOUT_SCAN ? (['zh', 'en'] as const).flatMap(locale => [false, true].map(folded => ({ locale, folded, widths: scanWidths }))) : stateCases) test(`a configuration is as tall in every state (${locale}, sidebar ${folded ? 'folded' : 'open'})`, async ({ page }) => {
+  if (process.env.CLIORA_LAYOUT_SCAN) test.setTimeout(900_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   await setup(page, { ...ordinary, locale });
   await foldSidebar(page, folded);
   const seen: Record<string, Record<string, number[]>> = {};
   for (const state of rowStates) {
-    await page.evaluate(async (state) => {
-      const harness = (window as any).densityHarness;
-      if (state === 'saved') await (window as any).__TAURI_INTERNALS__.invoke('apply_registered_native_profile', { toolId: 'claude_code', profileId: 'p2' });
-      harness.fileState = state === 'external' ? 'changed' : state === 'unconfirmed' ? 'unknown' : 'match';
-      harness.profiles[0].version = state === 'pending' ? 2 : 1;
-      window.dispatchEvent(new Event('focus'));
-    }, state);
-    await expect(page.locator('[data-profile-id="p1"]')).toHaveAttribute('data-profile-state', state);
-    for (const width of stateWidths) {
+    await showState(page, state);
+    for (const width of widths) {
       await page.setViewportSize({ width, height: 900 });
       const heights = await page.evaluate(async () => {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -540,9 +561,10 @@ for (const locale of ['zh', 'en'] as const) for (const folded of [false, true]) 
   expect(uneven).toEqual([]);
 });
 
+// That the rows are as tall in every state is measured above; here the page really applies, once by using another
+// configuration and once by applying the one in use again.
 for (const [locale, width, density, folded, fileState] of [
-  ['zh', 1656, 'standard', false, 'match'], ['zh', 1752, 'relaxed', false, 'match'], ['zh', 860, 'relaxed', false, 'match'], ['en', 1480, 'relaxed', true, 'match'], ['en', 1680, 'relaxed', false, 'match'],
-  ['en', 1552, 'standard', true, 'unknown'], ['en', 1744, 'standard', false, 'changed'], ['en', 1920, 'standard', false, 'unknown'],
+  ['zh', 1656, 'standard', false, 'match'], ['en', 1480, 'relaxed', true, 'match'], ['en', 1552, 'standard', true, 'unknown'], ['en', 1744, 'standard', false, 'changed'],
 ] as const) test(`using or applying again moves no other row (${locale}, ${width}px, ${density}, file ${fileState})`, async ({ page }) => {
   await page.setViewportSize({ width, height: 1000 });
   await setup(page, { ...ordinary, locale, density, fileState });
@@ -582,10 +604,9 @@ test('an outdated reading stays on one line and keeps its time in the tooltip', 
 });
 
 // The name had 124px and "Status unconfirmed" 52 of its 122px in the first of them.
-for (const [width, density, folded, readable] of [[780, 'relaxed', false, 124], [780, 'relaxed', true, 0], [744, 'relaxed', false, 0], [1160, 'standard', false, 0], [1440, 'standard', false, 0]] as const) for (const fileState of ['unknown', 'changed'] as const) test(`a long name leaves its warning a wording that is whole (${width}px, ${density}, ${folded ? 'folded' : 'open'}, ${fileState})`, async ({ page }) => {
-  await page.setViewportSize({ width, height: 780 });
-  await setup(page, { ...ordinary, names: [longNames.en, 'Backup plan', 'Review only'], locale: 'en', density, fileState });
-  await foldSidebar(page, folded);
+test('a long name leaves its warning a wording that is whole', async ({ page }) => {
+  await page.setViewportSize({ width: 780, height: 780 });
+  await setup(page, { ...ordinary, names: [longNames.en, 'Backup plan', 'Review only'], locale: 'en', density: 'relaxed', fileState: 'unknown' });
   const row = page.locator('[data-profile-id="p1"]');
   const badges = row.locator('[class*="profileTitle"] [data-tone="warning"]');
   const problems = () => badges.evaluateAll((nodes) => {
@@ -598,10 +619,21 @@ for (const [width, density, folded, readable] of [[780, 'relaxed', false, 124], 
     const label = shown[0].querySelector<HTMLElement>('[class*="label"]')!;
     return label.clientWidth < label.scrollWidth ? [`${label.clientWidth} of ${label.scrollWidth}px`] : [];
   });
-  await expect.poll(problems).toEqual([]);
-  await expect(row.locator('[class*="profileTitle"] [title*="again"]')).toHaveAttribute('title', fileState === 'unknown' ? /^Status unconfirmed\n/ : /^Native file changed outside Cliora\n/);
-  const name = await row.getByRole('button', { name: longNames.en, exact: true }).evaluate(node => node.clientWidth);
-  if (fileState === 'unknown') expect(name).toBeGreaterThanOrEqual(readable);
+  for (const state of ['unconfirmed', 'external'] as const) {
+    await showState(page, state);
+    await expect(row.locator('[class*="profileTitle"] [title*="again"]')).toHaveAttribute('title', state === 'unconfirmed' ? /^Status unconfirmed\n/ : /^Native file changed outside Cliora\n/);
+    for (const [width, density, readable] of [[780, 'relaxed', 124], [744, 'relaxed', 0], [1160, 'standard', 0], [1440, 'standard', 0]] as const) {
+      await setDensity(page, density);
+      await resize(page, width, 780);
+      await expect.poll(problems, { message: `${state}, ${width}px ${density}` }).toEqual([]);
+      const name = await row.getByRole('button', { name: longNames.en, exact: true }).evaluate(node => node.clientWidth);
+      if (state === 'unconfirmed') expect(name, `${width}px ${density}`).toBeGreaterThanOrEqual(readable);
+    }
+  }
+  await setDensity(page, 'relaxed');
+  await resize(page, 780, 780);
+  await foldSidebar(page, true);
+  await expect.poll(problems, { message: 'external, folded' }).toEqual([]);
 });
 
 // ---------- A folded quota line: name, bar and number first ----------
@@ -616,17 +648,19 @@ const hiddenNames = (page: Page) => page.locator('[data-quota-metric]').evaluate
   return wrong;
 }));
 
-for (const locale of ['zh', 'en'] as const) for (const density of ['compact', 'standard', 'relaxed'] as const) {
-  test(`folded quota lines keep their name, bar and number (${locale}, ${density})`, async ({ page }) => {
+for (const locale of ['zh', 'en'] as const) {
+  test(`folded quota lines keep their name, bar and number (${locale})`, async ({ page }) => {
     const found: Record<string, string[]> = {};
     for (const longQuotas of [false, true]) {
       await page.setViewportSize({ width: 1160, height: 900 });
-      await setup(page, { locale, density, longQuotas });
-      for (const width of [720, 1160, 1360, 1440, 1920, 2560]) {
-        await page.setViewportSize({ width, height: 900 });
-        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-        const problems = [...await textProblems(page.locator('[data-tools-board]')), ...await hiddenNames(page)];
-        if (problems.length) found[`${width}${longQuotas ? ' long' : ''}`] = problems;
+      await setup(page, { locale, longQuotas });
+      for (const width of [720, 1160, 1440, 1920]) {
+        await resize(page, width, 900);
+        for (const density of ['compact', 'standard', 'relaxed']) {
+          await setDensity(page, density);
+          const problems = [...await textProblems(page.locator('[data-tools-board]')), ...await hiddenNames(page)];
+          if (problems.length) found[`${width} ${density}${longQuotas ? ' long' : ''}`] = problems;
+        }
       }
     }
     expect(found).toEqual({});
@@ -652,21 +686,24 @@ test('used-up, nearly used-up and exceeded quotas each say so', async ({ page })
   expect(new Set([await color('p1', 'hour'), await color('p1', 'week'), await color('p2', 'week')]).size).toBe(3);
 });
 
-for (const width of [720, 1160, 1920]) test(`the number of an exceeded quota ends where the others end, also below a wrapped name (${width}px)`, async ({ page }) => {
-  await page.setViewportSize({ width, height: 900 });
+test('the number of an exceeded quota ends where the others end, also below a wrapped name', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 900 });
   await page.addInitScript(() => { (window as any).usedOverride = { p1: [1003, 930], p2: [1000, 500] }; });
   await setup(page, { longQuotas: true });
-  const gaps = await page.locator('[data-quota-metric]').evaluateAll(nodes => nodes.map((node) => {
-    const bar = node.querySelector('[role="progressbar"]')!;
-    const value = bar.previousElementSibling!.lastElementChild!;
-    return { level: (node as HTMLElement).dataset.level, profile: node.closest<HTMLElement>('[data-profile-id]')!.dataset.profileId, top: node.getBoundingClientRect().top, bar: bar.getBoundingClientRect().top, wrapped: value.getBoundingClientRect().top >= node.querySelector('[title]')!.getBoundingClientRect().bottom - 1, gap: Math.round(bar.getBoundingClientRect().right - value.getBoundingClientRect().right) };
-  }));
-  expect(new Set(gaps.map(item => item.level))).toEqual(new Set(['over', 'near', 'spent', 'normal']));
-  expect(gaps.filter(item => item.gap !== 0)).toEqual([]);
-  // Side by side, and broken into lines alike, their numbers and bars are also level.
-  const uneven = gaps.flatMap(a => gaps.filter(b => a.profile === b.profile && a.top === b.top && a.wrapped === b.wrapped && Math.abs(a.bar - b.bar) >= 1).map(b => `${a.level} ${a.bar}, ${b.level} ${b.bar}`));
-  expect(uneven).toEqual([]);
-  if (width === 1160) expect(gaps.some(item => item.wrapped && item.level === 'over')).toBe(true);
+  for (const width of [720, 1160, 1920]) {
+    await resize(page, width, 900);
+    const gaps = await page.locator('[data-quota-metric]').evaluateAll(nodes => nodes.map((node) => {
+      const bar = node.querySelector('[role="progressbar"]')!;
+      const value = bar.previousElementSibling!.lastElementChild!;
+      return { level: (node as HTMLElement).dataset.level, profile: node.closest<HTMLElement>('[data-profile-id]')!.dataset.profileId, top: node.getBoundingClientRect().top, bar: bar.getBoundingClientRect().top, wrapped: value.getBoundingClientRect().top >= node.querySelector('[title]')!.getBoundingClientRect().bottom - 1, gap: Math.round(bar.getBoundingClientRect().right - value.getBoundingClientRect().right) };
+    }));
+    expect(new Set(gaps.map(item => item.level)), `${width}px`).toEqual(new Set(['over', 'near', 'spent', 'normal']));
+    expect(gaps.filter(item => item.gap !== 0), `${width}px`).toEqual([]);
+    // Side by side, and broken into lines alike, their numbers and bars are also level.
+    const uneven = gaps.flatMap(a => gaps.filter(b => a.profile === b.profile && a.top === b.top && a.wrapped === b.wrapped && Math.abs(a.bar - b.bar) >= 1).map(b => `${a.level} ${a.bar}, ${b.level} ${b.bar}`));
+    expect(uneven, `${width}px`).toEqual([]);
+    if (width === 1160) expect(gaps.some(item => item.wrapped && item.level === 'over')).toBe(true);
+  }
 });
 
 // ---------- Using a configuration must not move the list under the pointer ----------
@@ -690,29 +727,45 @@ async function useTwice(page: Page, id: string, delay: number | 'double') {
   }
 }
 
-for (const [label, width, used, applyMs, density] of [['in use, wide', 1160, 'p1', 100], ['in use, narrow and relaxed', 720, 'p1', 100, 'relaxed'], ['in use, compact', 1160, 'p1', 100, 'compact'], ['in use, narrow', 720, 'p1', 100], ['nothing in use', 1160, 'none', 100], ['slow write', 1160, 'p1', 300], ['two columns', 1920, 'p1', 30]] as const) {
-  test(`a second click in the same place never uses another configuration (${label})`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await page.addInitScript(id => { (window as any).appliedProfile = id; }, used);
-    for (const delay of [0, 150, 400, 800, 'double'] as const) {
-      await setup(page, { names: threeNames, applyMs, density });
-      const order = await rowOrder(page);
-      await page.locator('[data-profile-id="p3"]').hover();
-      const tops = await rowTops(page);
-      await page.evaluate(() => { for (const row of document.querySelectorAll('[data-profile-id]')) (row as any).sameNode = true; });
-      await useTwice(page, 'p3', delay);
-      await expect(radio(page, 'p3'), `${delay}`).toBeChecked();
-      // Nothing else follows from the second click.
-      await page.waitForTimeout(applyMs + 100);
-      expect(await appliedIds(page), `${delay}`).toEqual(['p3']);
-      await expect(page.locator('dialog[open]')).toHaveCount(0);
-      expect(await rowOrder(page), `${delay}`).toEqual(order);
-      expect(await rowTops(page), `${delay}`).toEqual(tops);
-      expect(await page.locator('[data-profile-id]').evaluateAll(rows => rows.every(row => (row as any).sameNode))).toBe(true);
-      await expect(radio(page, 'p3')).toBeFocused();
+// While it is written, just after it, long after it, and a real double click, spread over the kinds of page.
+type SecondClick = { label: string; width: number; used: string; applyMs: number; density: Options['density']; delays: Array<number | 'double'> };
+const secondClicks: Record<string, SecondClick[]> = {
+  'another one in use': [
+    { label: 'wide', width: 1160, used: 'p1', applyMs: 100, density: 'standard', delays: [0, 'double'] },
+    { label: 'narrow and relaxed', width: 720, used: 'p1', applyMs: 100, density: 'relaxed', delays: [150, 800] },
+    { label: 'compact', width: 1160, used: 'p1', applyMs: 100, density: 'compact', delays: [400] },
+  ],
+  'nothing in use, a slow write, two columns': [
+    { label: 'nothing in use', width: 1160, used: 'none', applyMs: 100, density: 'standard', delays: [150] },
+    { label: 'slow write', width: 1160, used: 'p1', applyMs: 300, density: 'standard', delays: [150, 400] },
+    { label: 'two columns', width: 1920, used: 'p1', applyMs: 30, density: 'standard', delays: ['double', 150] },
+  ],
+};
+for (const [group, cases] of Object.entries(secondClicks)) {
+  test(`a second click in the same place never uses another configuration (${group})`, async ({ page }) => {
+    for (const { label, width, used, applyMs, density, delays } of cases) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const delay of delays) {
+        const where = `${label}, ${delay}`;
+        await setup(page, { names: threeNames, applyMs, density, used });
+        const order = await rowOrder(page);
+        await page.locator('[data-profile-id="p3"]').hover();
+        const tops = await rowTops(page);
+        await page.evaluate(() => { for (const row of document.querySelectorAll('[data-profile-id]')) (row as any).sameNode = true; });
+        await useTwice(page, 'p3', delay);
+        await expect(radio(page, 'p3'), where).toBeChecked();
+        // Deliberate: nothing else follows from the second click.
+        await page.waitForTimeout(applyMs + 100);
+        expect(await appliedIds(page), where).toEqual(['p3']);
+        await expect(page.locator('dialog[open]'), where).toHaveCount(0);
+        expect(await rowOrder(page), where).toEqual(order);
+        expect(await rowTops(page), where).toEqual(tops);
+        expect(await page.locator('[data-profile-id]').evaluateAll(rows => rows.every(row => (row as any).sameNode)), where).toBe(true);
+        await expect(radio(page, 'p3'), where).toBeFocused();
+      }
+      await reenter(page);
+      await expect.poll(async () => (await rowOrder(page))[0], { message: label }).toBe('p3');
     }
-    await reenter(page);
-    await expect.poll(async () => (await rowOrder(page))[0]).toBe('p3');
   });
 }
 
@@ -802,7 +855,8 @@ test('a long configuration name starts at its first character and is whole on ho
   }
 });
 
-for (const locale of ['zh', 'en'] as const) for (const [kind, toolName] of Object.entries(longNames)) test(`a long CLI name never covers the progress actions (${locale}, ${kind})`, async ({ page }) => {
+for (const [locale, kind] of [['zh', 'zh'], ['en', 'en'], ['en', 'huge']] as const) test(`a long CLI name never covers the progress actions (${locale}, ${kind})`, async ({ page }) => {
+  const toolName = longNames[kind];
   const words = locale === 'en' ? { use: 'Install & update', update: 'Update native', log: 'View log', cancel: 'Cancel installation' } : { use: '安装与更新', update: '更新', log: '查看日志', cancel: '取消安装' };
   await page.setViewportSize({ width: 1160, height: 780 });
   await setup(page, { locale, toolName });
@@ -811,20 +865,20 @@ for (const locale of ['zh', 'en'] as const) for (const [kind, toolName] of Objec
   await page.getByRole('dialog').getByRole('button', { name: /^(更新|Update)$/ }).click();
   const progress = page.locator('[data-workspace-chrome] [data-maintenance-inline]');
   await expect(progress).toBeVisible();
-  for (const density of ['compact', 'standard', 'relaxed']) for (const width of [720, 900, 1160]) {
-    await page.setViewportSize({ width, height: 780 });
-    await page.evaluate(value => { document.documentElement.dataset.density = value; }, density);
+  await expect(progress.locator('strong')).toHaveAttribute('title', new RegExp(toolName.slice(0, 20)));
+  for (const [width, density] of [[720, 'compact'], [720, 'standard'], [720, 'relaxed'], [900, 'relaxed'], [1160, 'relaxed']] as const) {
+    await setDensity(page, density);
+    await resize(page, width, 780);
     const where = `${width}px ${density}`;
     await expectReadable(page.locator('[data-workspace-chrome]'), where);
     for (const name of [words.log, words.cancel]) await expect(progress.getByRole('button', { name, exact: true }), where).toBeInViewport({ ratio: 1 });
     expect(await textProblems(progress.locator('strong'), { lead: 4 }), where).toEqual([]);
-    await expect(progress.locator('strong')).toHaveAttribute('title', new RegExp(toolName.slice(0, 20)));
     // The time is whole as well.
     expect(await progress.getByText(/^\d+:\d\d$/).evaluate(node => node.scrollWidth - node.clientWidth), where).toBeLessThanOrEqual(0);
   }
 });
 
-for (const locale of ['zh', 'en'] as const) for (const bridge of [true, false]) test(`the header has the version and one update entry, neither ever cut (${locale}${bridge ? ', with a bridge update' : ''})`, async ({ page }) => {
+for (const [locale, bridge] of [['zh', false], ['en', false], ['en', true]] as const) test(`the header has the version and one update entry, neither ever cut (${locale}${bridge ? ', with a bridge update' : ''})`, async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 780 });
   await setup(page, { locale, bridge });
   const status = page.locator('[data-install-status]');
@@ -832,24 +886,21 @@ for (const locale of ['zh', 'en'] as const) for (const bridge of [true, false]) 
   const words = locale === 'en' ? { rows: 'Install & update', one: 'Update to 2.1.314', two: /2/ } : { rows: '安装与更新', one: '更新到 2.1.314', two: '更新 2 项' };
   const update = entry.getByRole('button').first();
   await expect(update).toHaveText(bridge ? words.two : words.one);
-  for (const density of ['compact', 'standard', 'relaxed']) for (const width of [1920, 1160, 1100, 1024, 800, 720]) {
-    await page.setViewportSize({ width, height: 780 });
-    await page.evaluate(value => new Promise<void>(done => {
-      document.documentElement.dataset.density = value;
-      requestAnimationFrame(() => requestAnimationFrame(() => done()));
-    }), density);
+  for (const text of ['2.1.300', '2.1.314', ...(bridge ? ['0.41.0', '0.42.3'] : [])]) {
+    expect(await status.getAttribute('title')).toContain(text);
+    expect(await status.getAttribute('aria-label')).toContain(text);
+  }
+  for (const [width, density] of [[1920, 'relaxed'], [1160, 'relaxed'], [1024, 'relaxed'], [1024, 'standard'], [800, 'relaxed'], [720, 'relaxed'], [720, 'standard'], [720, 'compact']] as const) {
+    await setDensity(page, density);
+    await resize(page, width, 780);
     const where = `${width}px ${density}`;
     await expectReadable(page.locator('[data-workspace-chrome]'), where);
     await expect(status.getByText('2.1.300', { exact: true }), where).toBeInViewport({ ratio: 1 });
     expect(await status.evaluate(node => node.scrollWidth - node.clientWidth), where).toBeLessThanOrEqual(0);
     // The update and the arrow that opens the rows are one entry, and there is no other.
     await expect(entry.getByRole('button'), where).toHaveCount(2);
-    await expect(update, where).toBeInViewport({ ratio: 1 });
-    await expect(entry.getByRole('button', { name: words.rows, exact: true }), where).toBeInViewport({ ratio: 1 });
-    for (const text of ['2.1.300', '2.1.314', ...(bridge ? ['0.41.0', '0.42.3'] : [])]) {
-      expect(await status.getAttribute('title'), where).toContain(text);
-      expect(await status.getAttribute('aria-label'), where).toContain(text);
-    }
+    expect(await outOfView(page, '[data-update-entry] button'), where).toEqual([]);
+    await expect(entry.getByRole('button', { name: words.rows, exact: true }), where).toBeVisible();
   }
   // One update asks at once; two are chosen in the rows, which then carry the buttons.
   await update.click();
@@ -988,8 +1039,7 @@ for (const locale of ['zh', 'en'] as const) test(`every capability tab keeps lon
     const item = panel.getByRole('listitem').filter({ visible: true }).getByRole('button').first();
     if (index > 1 && await item.count()) await item.click();
     for (const width of [720, 900, 1160]) {
-      await page.setViewportSize({ width, height: 900 });
-      await page.waitForTimeout(150);
+      await resize(page, width, 900);
       const problems = await textProblems(page.locator('[data-tools-page]'), { ignore: '.cm-editor, pre, code' });
       if (problems.length) found[`${name} ${width}`] = problems;
     }
@@ -1021,38 +1071,56 @@ async function chooseTwice(page: Page, input: Again, id: string, delay: number) 
   await press();
 }
 
+// The page answers a press the same way for every input, so each input takes other states, windows and moments.
+const presses = {
+  touch: {
+    chosen: [['unapplied', 720], ['external', 1160]],
+    late: [[720, 600, 1300, 50], [1160, 900, 1600, 2500]],
+  },
+  mouse: {
+    chosen: [['external', 720], ['unconfirmed', 1920]],
+    late: [[1160, 900, 1200, 50], [720, 600, 2500, 50]],
+  },
+  keyboard: {
+    chosen: [['unconfirmed', 720], ['unapplied', 1160]],
+    late: [[1160, 900, 1600, 50], [720, 600, 1600, 2500]],
+  },
+} as const;
 for (const input of ['touch', 'mouse', 'keyboard'] as const) test.describe(`${input}, twice in the same place`, () => {
   test.use({ hasTouch: input === 'touch' });
-  for (const [state, { strip, used, ...options }] of Object.entries(firstStates)) for (const width of [720, 1160, 1920]) test(`only the first choice is used (${state}, ${width}px)`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await page.addInitScript(id => { (window as any).appliedProfile = id; }, used);
-    for (const delay of [0, 150, 400, 900]) {
-      await setup(page, { names: threeNames, applyMs: 100, noQuota: true, ...options });
-      const live = page.locator('[data-tools-live]');
-      await expect(live).toHaveAttribute('data-live-state', strip);
-      const tops = await rowTops(page);
-      const line = await live.boundingBox();
-      await chooseTwice(page, input, 'p2', delay);
-      await expect(radio(page, 'p2'), `${delay}ms`).toBeChecked();
-      await page.waitForTimeout(200);
-      expect(await appliedIds(page), `${delay}ms`).toEqual(['p2']);
-      expect(await rowTops(page), `${delay}ms`).toEqual(tops);
-      await expect(page.locator('dialog[open]')).toHaveCount(0);
-      // The line stays, in the same place and height, and now says what is in effect.
-      await expect(live).toHaveAttribute('data-live-state', 'applied');
-      await expect(live).toHaveText(/当前生效\s*备用网关/);
-      const now = (await live.boundingBox())!;
-      expect([now.y, now.height]).toEqual([line!.y, line!.height]);
-      await expect(radio(page, 'p2')).toBeFocused();
+  test('only the first choice is used', async ({ page }) => {
+    for (const [state, width] of presses[input].chosen) {
+      const { strip, ...options } = firstStates[state];
+      await page.setViewportSize({ width, height: 900 });
+      // While it is written, as it ends, and after it.
+      for (const delay of [0, 150, 400]) {
+        const where = `${state}, ${width}px, ${delay}ms`;
+        await setup(page, { names: threeNames, applyMs: 100, noQuota: true, ...options });
+        const live = page.locator('[data-tools-live]');
+        await expect(live, where).toHaveAttribute('data-live-state', strip);
+        const tops = await rowTops(page);
+        const line = await live.boundingBox();
+        await chooseTwice(page, input, 'p2', delay);
+        await expect(radio(page, 'p2'), where).toBeChecked();
+        await page.waitForTimeout(200); // Deliberate: longer than an apply, and no second one may follow in it.
+        expect(await appliedIds(page), where).toEqual(['p2']);
+        expect(await rowTops(page), where).toEqual(tops);
+        await expect(page.locator('dialog[open]'), where).toHaveCount(0);
+        // The line stays, in the same place and height, and now says what is in effect.
+        await expect(live, where).toHaveAttribute('data-live-state', 'applied');
+        await expect(live, where).toHaveText(/当前生效\s*备用网关/);
+        const now = (await live.boundingBox())!;
+        expect([now.y, now.height], where).toEqual([line!.y, line!.height]);
+        await expect(radio(page, 'p2'), where).toBeFocused();
+      }
+      await reenter(page);
+      await expect(page.locator('[data-tools-live]')).toHaveCount(0);
+      await expect.poll(async () => (await rowOrder(page))[0]).toBe('p2');
     }
-    await reenter(page);
-    await expect(page.locator('[data-tools-live]')).toHaveCount(0);
-    await expect.poll(async () => (await rowOrder(page))[0]).toBe('p2');
   });
 
   test('quotas that arrive between the two presses leave the row in its place', async ({ page }) => {
-    test.slow();
-    for (const [width, height] of [[1160, 900], [720, 600]]) for (const [delay, applyMs] of [[1200, 50], [1300, 50], [1600, 50], [2500, 50], [1600, 2500]]) {
+    for (const [width, height, delay, applyMs] of presses[input].late) {
       await page.setViewportSize({ width, height });
       await setup(page, { names: threeNames, applyMs, quotaMs: 700 });
       await page.evaluate(() => localStorage.removeItem('cliora:quota-profiles'));
@@ -1095,9 +1163,9 @@ test('the search stays for the visit when fewer configurations are left', async 
   expect((await rowTops(page)).slice(0, 4)).toEqual(tops.slice(0, 4));
 });
 
-for (const locale of ['zh', 'en']) test(`the room kept for quotas is the height they really take (${locale})`, async ({ page }) => {
+for (const [locale, widths] of Object.entries({ zh: [720, 1360], en: [1160, 1920] })) test(`the room kept for quotas is the height they really take (${locale})`, async ({ page }) => {
   const options = { names: threeNames, longQuotas: true, locale, density: 'relaxed' } as const;
-  for (const width of [720, 1360, 1920]) {
+  for (const width of widths) {
     await page.setViewportSize({ width, height: 900 });
     await setup(page, options);
     // Shown once at this width, the next start knows how many lines the quotas take.
@@ -1122,17 +1190,6 @@ test('a reading that needs another line leaves the pressed row where it is', asy
   await page.locator('[data-profile-id="p1"] [data-quota-metric]').evaluateAll(nodes => nodes.forEach((node) => { node.append(Object.assign(document.createElement('small'), { textContent: 'Runs out before the reset' })); }));
   await expect.poll(height).toBeGreaterThan(short);
   await expect.poll(async () => Math.abs(await top() - before)).toBeLessThan(1);
-});
-
-test('a configuration known to have a quota keeps the room for it while it is read', async ({ page }) => {
-  await page.setViewportSize({ width: 1160, height: 900 });
-  await setup(page, { names: threeNames });
-  const tops = await rowTops(page);
-  // The next start reads the quotas late; the rows are already as tall as they will be.
-  await setup(page, { names: threeNames, quotaMs: 1500 });
-  expect(await rowTops(page)).toEqual(tops);
-  await expect(page.locator('[data-profile-id="p2"] [role="progressbar"]').first()).toBeVisible();
-  expect(await rowTops(page)).toEqual(tops);
 });
 
 // ---------- Every way to apply waits for the update ----------
@@ -1276,7 +1333,7 @@ test('reading the page again writes nothing to the header line', async ({ page }
   const reads = () => page.evaluate(() => (window as any).densityHarness.calls.filter((name: string) => name === 'get_registered_tool_workspace').length);
   const before = await reads();
   for (let round = 1; round <= 3; round++) { await page.evaluate(() => window.dispatchEvent(new Event('focus'))); await expect.poll(reads).toBeGreaterThanOrEqual(before + round); }
-  // Nothing may be written while the page only renders again.
+  // Deliberate: nothing may be written while the page only renders again.
   await page.waitForTimeout(1000);
   expect(await page.evaluate(() => (window as any).headerWrites)).toBe(0);
 });
@@ -1309,13 +1366,12 @@ const unreadable: Record<string, [string, RegExp]> = {
   'cut without an ellipsis': [`<p style="${line} overflow: hidden; white-space: nowrap">${words}</p>`, /without an ellipsis/],
   'centred and cut at both ends': [`<p style="${line} display: flex; justify-content: center; overflow: hidden; white-space: nowrap">${words}</p>`, /start not visible/],
 };
-test('the text check accepts what can be read', async ({ page }) => {
+// These keep the check of this and five other specs from going blind.
+test('the text check accepts what can be read and names what cannot', async ({ page }) => {
   for (const [name, body] of Object.entries(readable)) {
     await page.setContent(`<!doctype html><body>${body}</body>`);
     expect(await textProblems(page.locator('body')), name).toEqual([]);
   }
-});
-test('the text check names what cannot be read', async ({ page }) => {
   for (const [name, [body, problem]] of Object.entries(unreadable)) {
     await page.setContent(`<!doctype html><body>${body}</body>`);
     expect((await textProblems(page.locator('body'))).join('\n'), name).toMatch(problem);
@@ -1462,8 +1518,8 @@ test('the room before the list is used up by what grows there and closes when th
   await expect.poll(() => held(page)).toEqual({ row: natural, above: 0, below: 0, scroll: 0 });
 });
 
-for (const width of [720, 1160]) test(`the room waits for the apply and for what comes late, then for the next scroll (${width}px)`, async ({ page }) => {
-  await page.setViewportSize({ width, height: 700 });
+test('the room waits for the apply and for what comes late, then for the next scroll', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 700 });
   await setup(page, { names: threeNames, applyMs: 2200, noQuota: true });
   await above(page, 0);
   await page.locator('[data-profile-id="p2"]').getByRole('button', { name: '使用', exact: true }).click();

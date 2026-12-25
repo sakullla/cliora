@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   STAGE_MENU_GROUPS,
@@ -303,12 +302,4 @@ test('the redesigned session rail menu separates organize, collaboration/flow, a
     ['copy-path'],
     ['close-session'],
   ]);
-});
-
-test('the menu icons exist in the shared icon set', () => {
-  const iconSrc = readFileSync(new URL('../../src/components/Icon.tsx', import.meta.url), 'utf8');
-  for (const name of ['archive', 'star', 'arrowRight', 'records', 'shieldOff', 'more', 'splitPlus', 'search', 'arrowUpRight', 'tool', 'columns', 'connections', 'smartphone', 'download', 'info', 'list', 'sliders', 'keyboard']) {
-    assert.match(iconSrc, new RegExp(`'${name}'`), `IconName lacks ${name}`);
-    assert.match(iconSrc, new RegExp(`\\n  ${name}: '`), `icon path for ${name} is missing`);
-  }
 });

@@ -49,19 +49,7 @@ test('unsupported management tabs are hidden and switching tools leaves no unsup
   expect(unsupportedCalls).toEqual([]);
 });
 
-test('a global-only plugin capability disappears in project scope and returns in global scope', async ({ page }) => {
-  await setup(page);
-  await page.getByRole('tab', { name: '插件', exact: true }).click();
-  await page.getByRole('button', { name: '配置范围' }).click();
-  await page.getByRole('option', { name: '测试项目' }).click();
-  await expect(page.getByRole('tab', { name: '插件', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('tab', { name: '配置', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await page.getByRole('button', { name: '配置范围' }).click();
-  await page.getByRole('option', { name: '全局配置' }).click();
-  await expect(page.getByRole('tab', { name: '插件', exact: true })).toBeVisible();
-});
-
-test('a scope switch replaces the context, the list and the read target without leftovers', async ({ page }) => {
+test('a scope switch replaces the context, the list, the capabilities and the read target without leftovers', async ({ page }) => {
   await setup(page);
   const scopeButton = page.getByRole('button', { name: '配置范围' });
   const items = page.getByRole('list', { name: '配置项' });
@@ -71,11 +59,17 @@ test('a scope switch replaces the context, the list and the read target without 
   await expect(items.getByRole('listitem')).toHaveCount(1);
   await expect(items).toContainText('全局配置项');
 
+  // Plugins are managed globally only: the open tab gives way to 配置 in the project.
+  const plugins = page.getByRole('tab', { name: '插件', exact: true });
+  await plugins.click();
+  await expect(page.getByLabel('原生插件管理')).toBeVisible();
   await scopeButton.click();
   await page.getByRole('option', { name: '测试项目' }).click();
   await expect(scopeButton).toContainText('测试项目');
   await expect(items).toContainText('项目配置项');
   await expect(items).not.toContainText('全局配置项');
+  await expect(plugins).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: '配置', exact: true })).toHaveAttribute('aria-selected', 'true');
   const scoped = await page.evaluate(() => (window as any).capabilitiesHarness.calls.filter((call: any) => call.command === 'get_registered_tool_workspace' && call.args?.scope === 'project'));
   expect(scoped.length).toBeGreaterThan(0);
   expect(scoped.every((call: any) => call.args.projectPath === '/fixture/project')).toBe(true);
@@ -85,6 +79,7 @@ test('a scope switch replaces the context, the list and the read target without 
   await expect(scopeButton).toContainText('全局配置');
   await expect(items).toContainText('全局配置项');
   await expect(items).not.toContainText('项目配置项');
+  await expect(plugins).toBeVisible();
 });
 
 test('capability tabs follow the keyboard and never land on a hidden capability', async ({ page }) => {

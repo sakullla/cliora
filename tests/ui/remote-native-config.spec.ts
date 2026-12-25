@@ -244,29 +244,31 @@ test('confirmed missing remote CLI stays warm on focus and retains installation 
   await expect(page.getByRole('dialog').getByRole('heading', { name: '修改正在使用的文件' })).toBeVisible();
 });
 
-for (const reason of ['authentication', 'permission', 'connect'] as const) {
-  test(`remote ${reason} failure stays an error with retry instead of claiming the CLI is missing`, async ({ page }) => {
-    const failure = {
-      code: 'remote_error', message: `fixture ${reason} failure`, action: '请按远程操作建议处理。',
-      remote: {
-        code: `remote_${reason}`, stage: reason, reason, message: `fixture ${reason} failure`,
-        action: '检查远程连接后重试。', requestId: null, targetId: host.id, targetRevision: host.updatedAt,
-        outcome: 'failed', retryable: reason === 'connect', exitCode: reason === 'permission' ? 1 : 255,
-      },
-    };
-    await install(page, { probeFailure: failure });
-    await page.goto('/');
-    await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
-    await expect(page.getByText(`fixture ${reason} failure`, { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '重试读取配置', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '安装', exact: true })).toHaveCount(0);
-    await page.evaluate(() => { (window as unknown as { __remoteProbeState: { failure: unknown } }).__remoteProbeState.failure = null; });
-    await page.getByRole('button', { name: '重试读取配置', exact: true }).click();
-    await expect(page.getByRole('button', { name: '正在使用的文件' })).toBeVisible();
-    await expect(page.getByRole('button', { name: '网关', exact: true })).toBeVisible();
-    await expect(page.getByText(`fixture ${reason} failure`, { exact: true })).toHaveCount(0);
+test('remote authentication, permission and connection failures stay errors with retry instead of claiming the CLI is missing', async ({ page }) => {
+  const failure = (reason: string) => ({
+    code: 'remote_error', message: `fixture ${reason} failure`, action: '请按远程操作建议处理。',
+    remote: {
+      code: `remote_${reason}`, stage: reason, reason, message: `fixture ${reason} failure`,
+      action: '检查远程连接后重试。', requestId: null, targetId: host.id, targetRevision: host.updatedAt,
+      outcome: 'failed', retryable: reason === 'connect', exitCode: reason === 'permission' ? 1 : 255,
+    },
   });
-}
+  const fail = (value: unknown) => page.evaluate((next) => { (window as unknown as { __remoteProbeState: { failure: unknown } }).__remoteProbeState.failure = next; }, value);
+  const retry = page.getByRole('button', { name: '重试读取配置', exact: true });
+  await install(page, { probeFailure: failure('authentication') });
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
+  for (const [reason, next] of [['authentication', 'permission'], ['permission', 'connect'], ['connect', null]] as const) {
+    await expect(page.getByText(`fixture ${reason} failure`, { exact: true })).toBeVisible();
+    await expect(retry, reason).toBeVisible();
+    await expect(page.getByRole('button', { name: '安装', exact: true }), reason).toHaveCount(0);
+    await fail(next && failure(next));
+    await retry.click();
+    await expect(page.getByText(`fixture ${reason} failure`, { exact: true })).toHaveCount(0);
+  }
+  await expect(page.getByRole('button', { name: '正在使用的文件' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '网关', exact: true })).toBeVisible();
+});
 
 test('remote tool workspace uses SWR after TTL expiry and surfaces inline agent_download_failed recovery', async ({ page }) => {
   await install(page);

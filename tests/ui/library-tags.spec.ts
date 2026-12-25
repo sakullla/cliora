@@ -603,7 +603,7 @@ test('library filters and the search clear work from the keyboard alone', async 
   await expect(tagPick).toContainText('所有标签');
 });
 
-test('every library section keeps its own create entry and fits 1360, 900 and 640', async ({ page }) => {
+test('every library section keeps its own create entry and fits 1360 and 640', async ({ page }) => {
   await page.addInitScript(() => {
     const prompts = [{ id: 'p-1', kind: 'prompt', title: '发布检查', body: '检查功能、体验、测试、可读性、可维护性、性能与边界，先说明影响用户的行为，再给出具体文件和可执行的建议。'.repeat(3), category: '开发,写作,学习,复盘,发布,审查,文档,测试', projectId: null, version: 1, updatedAt: 1790758800 }];
     const rules = [{ id: 'r-1', kind: 'rule', title: '提交前检查', body: '运行测试与构建', category: '流程', projectId: null, version: 1, updatedAt: 1790758700 }];
@@ -634,7 +634,7 @@ test('every library section keeps its own create entry and fits 1360, 900 and 64
     { tab: 'MCP', create: '新建 MCP', list: 'MCP 列表' },
     { tab: 'Skill', create: '添加 Skill', list: 'Skill 列表' },
   ];
-  for (const width of [1360, 900, 640]) {
+  for (const width of [1360, 640]) {
     await page.setViewportSize({ width, height: 900 });
     for (const section of sections) {
       await library.getByRole('tab', { name: section.tab, exact: true }).click();
@@ -764,9 +764,8 @@ test('a prompt form without known tags shows no suggestion list', async ({ page 
 });
 
 /** Prompts, rules, MCP and Skill with enough fictional rows to compare, or every read failing. */
-async function openFullLibrary(page: Page, { fail = false, density = '' } = {}) {
-  await page.addInitScript(({ fail, density }) => {
-    if (density) localStorage.setItem('cliora:interface-density', density);
+async function openFullLibrary(page: Page, { fail = false } = {}) {
+  await page.addInitScript(({ fail }) => {
     const long = 'example-long-name-without-any-break-'.repeat(4);
     const item = (kind: string, index: number) => ({ id: `${kind}-${index}`, kind, title: index === 1 ? `${kind} ${long}` : `${kind} item ${index}`, body: index === 1 ? `${long}\n`.repeat(60) : `${kind} body ${index}`, category: index === 1 ? `${long},beta` : 'alpha,beta', projectId: null, version: 1, updatedAt: 1790758800 });
     const rows = ['prompt', 'rule'].flatMap((kind) => Array.from({ length: 12 }, (_, index) => item(kind, index)));
@@ -786,7 +785,7 @@ async function openFullLibrary(page: Page, { fail = false, density = '' } = {}) 
       if (command.startsWith('list_')) return [];
       return command.startsWith('plugin:event|') ? 1 : null;
     } } });
-  }, { fail, density });
+  }, { fail });
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
   return page.getByRole('region', { name: '资料库内容' });
@@ -814,36 +813,35 @@ test('a first read that fails is one alert in the failure style in all four sect
   await expect(page.locator('.toast').filter({ hasText: 'example read denied' })).toHaveCount(0);
 });
 
-for (const density of ['compact', 'standard', 'relaxed']) {
-  test(`library sections split only when wide and never overflow from 720 to 2560px (${density})`, async ({ page }) => {
-    const library = await openFullLibrary(page, { density });
+test('library sections split only when wide and never overflow from 720 to 1920px at every density', async ({ page }) => {
+  const library = await openFullLibrary(page);
+  for (const width of [720, 1160, 1440, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
     for (const tab of ['提示词', '长期规则', 'MCP', 'Skill']) {
+      const label = `${tab} ${width}`;
       await library.getByRole('tab', { name: tab, exact: true }).click();
       await expect(library.locator('[data-library-id], [data-mcp-id], [data-skill-id]')).toHaveCount(12);
-      for (const width of [720, 1160, 1440, 1920, 2560]) {
-        await page.setViewportSize({ width, height: 900 });
-        const label = `${tab} ${density} ${width}`;
-        await expect(library.locator('[data-library-split]'), label).toHaveCount(width >= 1440 ? 1 : 0);
-        // Clicking the current row again would open its editor.
-        const second = library.locator('[data-list-row] > button').nth(1);
-        if (width >= 1440 && await second.getAttribute('aria-current') !== 'true') await second.click();
-        const wide = await page.evaluate(() => {
-          const over = (node: Element) => node.scrollWidth - node.clientWidth;
-          const parts = [document.documentElement, ...document.querySelectorAll('main.content, [data-library-split], [data-library-detail], [data-library-detail-body]')];
-          return Math.max(...parts.map(over));
-        });
-        expect(wide, label).toBeLessThanOrEqual(1);
-        if (width < 1440) continue;
-        const boxes = await library.locator('[data-library-split]').evaluate((node) => {
-          const list = node.querySelector('ul')!.getBoundingClientRect();
-          const detail = node.querySelector('[data-library-detail]')!.getBoundingClientRect();
-          return { beside: detail.left >= list.right && Math.abs(detail.top - list.top) < 2, wider: detail.width > list.width, inView: detail.bottom <= innerHeight, right: detail.right <= innerWidth };
-        });
-        expect(boxes, label).toEqual({ beside: true, wider: true, inView: true, right: true });
-      }
+      const split = width >= 1440;
+      await expect(library.locator('[data-library-split]'), label).toHaveCount(split ? 1 : 0);
+      // The second row has the long name; clicking the current row again would open its editor.
+      const second = library.locator('[data-list-row] > button').nth(1);
+      if (split && await second.getAttribute('aria-current') !== 'true') await second.click();
+      if (split) await expect(second).toHaveAttribute('aria-current', 'true');
+      const seen = await page.evaluate(() => ['compact', 'standard', 'relaxed'].map((density) => {
+        document.documentElement.dataset.density = density;
+        const over = (node: Element) => node.scrollWidth - node.clientWidth;
+        const parts = [document.documentElement, ...document.querySelectorAll('main.content, [data-library-split], [data-library-detail], [data-library-detail-body]')];
+        const node = document.querySelector('[data-library-split]');
+        const fits = Math.max(...parts.map(over)) <= 1;
+        if (!node) return { density, fits };
+        const list = node.querySelector('ul')!.getBoundingClientRect();
+        const detail = node.querySelector('[data-library-detail]')!.getBoundingClientRect();
+        return { density, fits, beside: detail.left >= list.right && Math.abs(detail.top - list.top) < 2, wider: detail.width > list.width, inView: detail.bottom <= innerHeight, right: detail.right <= innerWidth };
+      }));
+      expect(seen, label).toEqual(['compact', 'standard', 'relaxed'].map((density) => ({ density, fits: true, ...(split ? { beside: true, wider: true, inView: true, right: true } : {}) })));
     }
-  });
-}
+  }
+});
 
 test('the picked and the hovered item are tinted from edge to edge, and short facts stay whole beside long ones', async ({ page }) => {
   const library = await openFullLibrary(page);

@@ -143,63 +143,61 @@ test('English navigation labels read whole at every density, the local host incl
   }
 });
 
-test('an open row menu stays attached to its button when the density changes', async ({ page }) => {
+test('home keeps one name read, a search per host, a menu at its button and a search that can be cleared', async ({ page }) => {
   await install(page);
-  await page.locator('[data-project-id="p0"]').getByRole('button', { name: 'api-one 的更多操作' }).click();
-  const menu = page.getByRole('menu', { name: 'api-one 的更多操作' });
-  const trigger = page.locator('[data-project-id="p0"]').getByRole('button', { name: 'api-one 的更多操作' });
-  const offset = async () => {
-    const [box, anchor] = [(await menu.boundingBox())!, (await trigger.locator('..').boundingBox())!];
-    return { right: Math.round(box.x + box.width - anchor.x - anchor.width), gap: Math.round(box.y - anchor.y - anchor.height) };
-  };
-  await expect.poll(offset).toEqual({ right: 0, gap: 4 });
-  for (const density of ['relaxed', 'compact', 'standard']) {
-    // What another window's change delivers: no resize, no scroll.
-    await page.evaluate((value) => {
-      localStorage.setItem('cliora:interface-density', value);
-      window.dispatchEvent(new StorageEvent('storage', { key: 'cliora:interface-density', newValue: value }));
-    }, density);
-    await expect(page.locator('html')).toHaveAttribute('data-density', density);
-    await expect.poll(offset, density).toEqual({ right: 0, gap: 4 });
-  }
-});
-
-test('project search stays clearable after deleting across the visibility threshold and when nothing matches', async ({ page }) => {
-  await install(page);
-  await search(page).fill('api');
-  const first = page.locator('[data-project-id="p0"]');
-  await first.getByRole('button', { name: 'api-one 的更多操作' }).click();
-  await page.getByRole('menuitem', { name: '修改', exact: true }).click();
-  await page.getByRole('dialog').getByRole('button', { name: '移除项目', exact: true }).click();
-  await page.getByRole('dialog', { name: '移除项目', exact: true }).getByRole('button', { name: '移除项目', exact: true }).click();
-  await expect(page.locator('[data-project-id]')).toHaveCount(1);
-  await expect(search(page)).toHaveValue('api');
-  await search(page).fill('no-matching-project');
-  await page.getByRole('button', { name: '清空搜索', exact: true }).last().click();
-  await expect(page.locator('[data-project-id]')).toHaveCount(4);
-});
-
-test('home searches belong to the selected host and an unread host has no success indicator', async ({ page }) => {
-  await install(page);
-  await search(page).fill('api');
-  await changeHost(page, '开发主机 a');
-  await expect(page.locator('[data-project-id]')).toHaveCount(2);
-  await expect(search(page)).toHaveCount(0);
-  const pseudoContent = await page.locator('.sidebar-host .host-switcher-glyph').evaluate(el => getComputedStyle(el, '::after').content);
-  expect(['none', 'normal']).toContain(pseudoContent);
-  await changeHost(page, '本机');
-  await expect(search(page)).toHaveValue('api');
-  await expect(page.locator('[data-project-id]')).toHaveCount(2);
-});
-
-test('project configuration names use one tool summary and fallback preserves the project', async ({ page }) => {
-  await install(page);
-  await expect(page.locator('[data-project-id="p0"] [data-profile-name="resolved"]')).toHaveText('配置 工作配置');
-  const reads = await page.evaluate(() => (window as any).navigationFixture.nameReads);
-  expect(reads).toBeLessThanOrEqual(2); // ManagedTools can already have completed its own summary read.
-  await search(page).fill('api');
-  await expect(page.locator('[data-project-id]')).toHaveCount(2);
-  expect(await page.evaluate(() => (window as any).navigationFixture.nameReads)).toBe(reads);
+  await test.step('project configuration names use one tool summary and fallback preserves the project', async () => {
+    await expect(page.locator('[data-project-id="p0"] [data-profile-name="resolved"]')).toHaveText('配置 工作配置');
+    const reads = await page.evaluate(() => (window as any).navigationFixture.nameReads);
+    expect(reads).toBeLessThanOrEqual(2); // ManagedTools can already have completed its own summary read.
+    await search(page).fill('api');
+    await expect(page.locator('[data-project-id]')).toHaveCount(2);
+    expect(await page.evaluate(() => (window as any).navigationFixture.nameReads)).toBe(reads);
+  });
+  await test.step('home searches belong to the selected host and an unread host has no success indicator', async () => {
+    await search(page).fill('api');
+    await changeHost(page, '开发主机 a');
+    await expect(page.locator('[data-project-id]')).toHaveCount(2);
+    await expect(search(page)).toHaveCount(0);
+    const pseudoContent = await page.locator('.sidebar-host .host-switcher-glyph').evaluate(el => getComputedStyle(el, '::after').content);
+    expect(['none', 'normal']).toContain(pseudoContent);
+    await changeHost(page, '本机');
+    await expect(search(page)).toHaveValue('api');
+    await expect(page.locator('[data-project-id]')).toHaveCount(2);
+  });
+  await test.step('an open row menu stays attached to its button when the density changes', async () => {
+    await page.locator('[data-project-id="p0"]').getByRole('button', { name: 'api-one 的更多操作' }).click();
+    const menu = page.getByRole('menu', { name: 'api-one 的更多操作' });
+    const trigger = page.locator('[data-project-id="p0"]').getByRole('button', { name: 'api-one 的更多操作' });
+    const offset = async () => {
+      const [box, anchor] = [(await menu.boundingBox())!, (await trigger.locator('..').boundingBox())!];
+      return { right: Math.round(box.x + box.width - anchor.x - anchor.width), gap: Math.round(box.y - anchor.y - anchor.height) };
+    };
+    await expect.poll(offset).toEqual({ right: 0, gap: 4 });
+    for (const density of ['relaxed', 'compact', 'standard']) {
+      // What another window's change delivers: no resize, no scroll.
+      await page.evaluate((value) => {
+        localStorage.setItem('cliora:interface-density', value);
+        window.dispatchEvent(new StorageEvent('storage', { key: 'cliora:interface-density', newValue: value }));
+      }, density);
+      await expect(page.locator('html')).toHaveAttribute('data-density', density);
+      await expect.poll(offset, density).toEqual({ right: 0, gap: 4 });
+    }
+  });
+  await test.step('project search stays clearable after deleting across the visibility threshold and when nothing matches', async () => {
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await search(page).fill('api');
+    const first = page.locator('[data-project-id="p0"]');
+    await first.getByRole('button', { name: 'api-one 的更多操作' }).click();
+    await page.getByRole('menuitem', { name: '修改', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: '移除项目', exact: true }).click();
+    await page.getByRole('dialog', { name: '移除项目', exact: true }).getByRole('button', { name: '移除项目', exact: true }).click();
+    await expect(page.locator('[data-project-id]')).toHaveCount(1);
+    await expect(search(page)).toHaveValue('api');
+    await search(page).fill('no-matching-project');
+    await page.getByRole('button', { name: '清空搜索', exact: true }).last().click();
+    await expect(page.locator('[data-project-id]')).toHaveCount(4);
+  });
 });
 
 test('failed configuration-name lookup keeps a labeled ID and legal launch available', async ({ page }) => {
@@ -219,50 +217,52 @@ async function requestRemoteSession(page: Page, targetId: string) {
   await page.evaluate(targetId => window.dispatchEvent(new CustomEvent('cliora:open-remote-session-request', { detail: { targetId } })), targetId);
 }
 
-test('a repeated shell navigation to the current page does not discard a configuration draft', async ({ page }) => {
+test('a configuration draft survives a repeated navigation, a disabled host and a cancelled launch, and the first confirmed host wins', async ({ page }) => {
   await install(page);
   await dirtyConfiguration(page);
-  // Exercise the shell's action directly while the modal owns pointer input.
-  await nav(page, '工具').dispatchEvent('click');
-  await expect(page.getByRole('dialog', { name: '放弃未保存修改？' })).toHaveCount(0);
-  await expect(page.getByRole('dialog').getByLabel('配置名称')).toHaveValue('仍在编辑的配置');
-});
-
-test('remote launch confirms before changing host; cancellation preserves draft and duplicate requests do not replace the target', async ({ page }) => {
-  await install(page);
-  await dirtyConfiguration(page);
-  await requestRemoteSession(page, 'remote-a');
-  const confirmation = page.getByRole('dialog', { name: '放弃未保存修改？' });
-  await expect(confirmation).toBeVisible();
-  expect(await page.evaluate(() => (window as any).navigationFixture.hostChanges)).toEqual([]);
-  expect(await page.evaluate(() => localStorage.getItem('cliora:remote-target'))).toBeNull();
-  await confirmation.getByRole('button', { name: '取消', exact: true }).click();
-  await expect(page.getByRole('dialog').getByLabel('配置名称')).toHaveValue('仍在编辑的配置');
-  await requestRemoteSession(page, 'remote-a');
-  await expect(confirmation).toBeVisible();
-  await requestRemoteSession(page, 'remote-b');
-  await confirmation.getByRole('button', { name: '放弃修改', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (window as any).navigationFixture.hostChanges)).toEqual(['remote-a']);
-  expect(await page.evaluate(() => localStorage.getItem('cliora:remote-target'))).toBe('remote-a');
-  await expect(nav(page, '工作台')).toHaveAttribute('aria-current', 'page');
-});
-
-test('a disabled destination cannot consume a pending draft confirmation', async ({ page }) => {
-  await install(page);
-  await dirtyConfiguration(page);
-  await requestRemoteSession(page, 'remote-a');
-  const confirmation = page.getByRole('dialog', { name: '放弃未保存修改？' });
-  await expect(confirmation).toBeVisible();
-  const reads = await page.evaluate(() => (window as any).navigationFixture.hostReads);
-  await page.evaluate(() => {
-    (window as any).navigationFixture.hosts[0].enabled = false;
-    window.dispatchEvent(new Event('cliora:remote-targets-changed'));
+  await test.step('a repeated shell navigation to the current page does not discard a configuration draft', async () => {
+    // Exercise the shell's action directly while the modal owns pointer input.
+    await nav(page, '工具').dispatchEvent('click');
+    await expect(page.getByRole('dialog', { name: '放弃未保存修改？' })).toHaveCount(0);
+    await expect(page.getByRole('dialog').getByLabel('配置名称')).toHaveValue('仍在编辑的配置');
   });
-  await expect.poll(() => page.evaluate(() => (window as any).navigationFixture.hostReads)).toBeGreaterThan(reads);
-  await confirmation.getByRole('button', { name: '放弃修改', exact: true }).click();
-  await expect(page.getByRole('dialog').getByLabel('配置名称')).toHaveValue('仍在编辑的配置');
-  expect(await page.evaluate(() => (window as any).navigationFixture.hostChanges)).toEqual([]);
-  await expect(nav(page, '工具')).toHaveAttribute('aria-current', 'page');
+  await test.step('a disabled destination cannot consume a pending draft confirmation', async () => {
+    await requestRemoteSession(page, 'remote-a');
+    const confirmation = page.getByRole('dialog', { name: '放弃未保存修改？' });
+    await expect(confirmation).toBeVisible();
+    const reads = await page.evaluate(() => (window as any).navigationFixture.hostReads);
+    await page.evaluate(() => {
+      (window as any).navigationFixture.hosts[0].enabled = false;
+      window.dispatchEvent(new Event('cliora:remote-targets-changed'));
+    });
+    await expect.poll(() => page.evaluate(() => (window as any).navigationFixture.hostReads)).toBeGreaterThan(reads);
+    await confirmation.getByRole('button', { name: '放弃修改', exact: true }).click();
+    await expect(page.getByRole('dialog').getByLabel('配置名称')).toHaveValue('仍在编辑的配置');
+    expect(await page.evaluate(() => (window as any).navigationFixture.hostChanges)).toEqual([]);
+    await expect(nav(page, '工具')).toHaveAttribute('aria-current', 'page');
+  });
+  await test.step('remote launch confirms before changing host; cancellation preserves draft and duplicate requests do not replace the target', async () => {
+    const reads = await page.evaluate(() => (window as any).navigationFixture.hostReads);
+    await page.evaluate(() => {
+      (window as any).navigationFixture.hosts[0].enabled = true;
+      window.dispatchEvent(new Event('cliora:remote-targets-changed'));
+    });
+    await expect.poll(() => page.evaluate(() => (window as any).navigationFixture.hostReads)).toBeGreaterThan(reads);
+    await requestRemoteSession(page, 'remote-a');
+    const confirmation = page.getByRole('dialog', { name: '放弃未保存修改？' });
+    await expect(confirmation).toBeVisible();
+    expect(await page.evaluate(() => (window as any).navigationFixture.hostChanges)).toEqual([]);
+    expect(await page.evaluate(() => localStorage.getItem('cliora:remote-target'))).toBeNull();
+    await confirmation.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(page.getByRole('dialog').getByLabel('配置名称')).toHaveValue('仍在编辑的配置');
+    await requestRemoteSession(page, 'remote-a');
+    await expect(confirmation).toBeVisible();
+    await requestRemoteSession(page, 'remote-b');
+    await confirmation.getByRole('button', { name: '放弃修改', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as any).navigationFixture.hostChanges)).toEqual(['remote-a']);
+    expect(await page.evaluate(() => localStorage.getItem('cliora:remote-target'))).toBe('remote-a');
+    await expect(nav(page, '工作台')).toHaveAttribute('aria-current', 'page');
+  });
 });
 
 for (const hostRead of ['reject', 'pending'] as const) {
@@ -537,6 +537,7 @@ test('switching the host ends a repair for good', async ({ page }) => {
   await expect(editor).toHaveCount(0);
 });
 
+// All four: the tool list and the project list each put their own request together from the settings.
 for (const from of ['a project', 'a tool'] as const) for (const outcome of ['answer', 'fail'] as const) {
   test(`${from} started before the launch settings ${outcome} waits for them and starts once`, async ({ page }) => {
     await install(page);

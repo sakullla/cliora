@@ -94,15 +94,20 @@ test('a short picker renders every option without windowing', async ({ page }) =
   expect(await rowsSettled(page)).toBe(true);
 });
 
-for (const [density, row] of [['compact', 44], ['standard', 50], ['relaxed', 54]] as const) {
-  test(`the windowed picker stays aligned at the ${density} density`, async ({ page }) => {
-    await page.addInitScript((value) => { localStorage.setItem('cliora:interface-density', value); }, density);
-    await install(page, 300);
-    const trigger = page.getByRole('button', { name: '项目筛选' });
+test('the windowed picker stays aligned at every density', async ({ page }) => {
+  await install(page, 300);
+  const trigger = page.getByRole('button', { name: '项目筛选' });
+  const list = page.getByRole('listbox', { name: '项目筛选' });
+  for (const [density, row] of [['compact', 44], ['standard', 50], ['relaxed', 54]] as const) {
+    // What a change in another window delivers.
+    await page.evaluate((value) => {
+      localStorage.setItem('cliora:interface-density', value);
+      window.dispatchEvent(new StorageEvent('storage', { key: 'cliora:interface-density', newValue: value }));
+    }, density);
+    await expect(page.locator('html')).toHaveAttribute('data-density', density);
     await trigger.click();
-    const list = page.getByRole('listbox', { name: '项目筛选' });
     await expect(list.getByRole('option', { name: /demo-module-0\b/ })).toHaveCSS('height', `${row}px`);
-    expect(await rowsSettled(page)).toBe(true);
+    expect(await rowsSettled(page), density).toBe(true);
     // The panel fits the window and starts right below its trigger.
     const [box, anchor] = [await page.locator('[data-select-panel]').boundingBox(), await trigger.boundingBox()];
     expect(Math.abs(box!.y - (anchor!.y + anchor!.height + 4))).toBeLessThan(1);
@@ -119,8 +124,10 @@ for (const [density, row] of [['compact', 44], ['standard', 50], ['relaxed', 54]
     }
     await page.keyboard.press('End');
     await expect(list.getByRole('option', { name: /demo-module-299\b/ })).toBeInViewport({ ratio: 1 });
-  });
-}
+    await page.keyboard.press('Escape');
+    await expect(list).toHaveCount(0);
+  }
+});
 
 test('changing the density while a long picker is open keeps the same row at the top', freshPage('a second page changes the preference'), async ({ page, context }) => {
   await page.addInitScript(() => { localStorage.getItem('cliora:interface-density') ?? localStorage.setItem('cliora:interface-density', 'relaxed'); });

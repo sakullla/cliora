@@ -50,8 +50,8 @@ async function gapBetween(page: Page, upper: string, lower: string) {
   }, [upper, lower]);
 }
 
-test('a worktree-only advanced dialog is named for worktrees, dismisses with a secondary Done, and labels its refresh button', async ({ page }) => {
-  const { drawer } = await openWorktreeAdvanced(page);
+test('a worktree-only advanced dialog is named for worktrees, dismisses with a secondary Done, labels its refresh button, and leaves a prompt row of one control size', async ({ page }) => {
+  const { launcher, drawer } = await openWorktreeAdvanced(page);
   const dialog = page.getByRole('dialog', { name: '工作树设置' });
   await expect(dialog).toBeVisible();
   await expect(page.getByRole('dialog', { name: '高级设置' })).toHaveCount(0);
@@ -80,6 +80,16 @@ test('a worktree-only advanced dialog is named for worktrees, dismisses with a s
 
   await done.click();
   await expect(drawer).toHaveCount(0);
+
+  // The prompt row uses one control size and one text size.
+  const foot = launcher.locator('[data-task-field] > div').last();
+  await expect(foot.locator('[data-launcher-submit]')).toBeVisible();
+  await expect.poll(() => foot.locator('button').count()).toBeGreaterThan(1);
+  const sizes = await foot.evaluate((row) => [...row.querySelectorAll('button')]
+    .filter((button) => button.getBoundingClientRect().width > 0)
+    .map((button) => ({ height: Math.round(button.getBoundingClientRect().height), font: getComputedStyle(button).fontSize })));
+  expect(new Set(sizes.map((size) => size.height)).size).toBe(1);
+  expect(new Set(sizes.map((size) => size.font)).size).toBe(1);
 });
 
 test('with more than worktree fields the dialog keeps its general title and separates groups wider than title-to-field', async ({ page }) => {
@@ -102,19 +112,6 @@ test('with more than worktree fields the dialog keeps its general title and sepa
   expect(measures.titleToField).toBeLessThan(measures.betweenGroups);
   expect(measures.betweenGroups).toBeGreaterThanOrEqual(20);
   expect(measures.hairline).toBe('1px');
-});
-
-test('the launcher prompt row uses one control size and one text size', async ({ page }) => {
-  await openWorkbench(page);
-  await page.getByRole('button', { name: '新建会话', exact: true }).click();
-  const foot = page.locator('[data-workbench-launcher] [data-task-field] > div').last();
-  await expect(foot.locator('[data-launcher-submit]')).toBeVisible();
-  await expect.poll(() => foot.locator('button').count()).toBeGreaterThan(1);
-  const sizes = await foot.evaluate((row) => [...row.querySelectorAll('button')]
-    .filter((button) => button.getBoundingClientRect().width > 0)
-    .map((button) => ({ height: Math.round(button.getBoundingClientRect().height), font: getComputedStyle(button).fontSize })));
-  expect(new Set(sizes.map((size) => size.height)).size).toBe(1);
-  expect(new Set(sizes.map((size) => size.font)).size).toBe(1);
 });
 
 test('worktree settings populate default base and auto-generated branch, offer one searchable base dropdown, and surface refresh errors inline', async ({ page }) => {

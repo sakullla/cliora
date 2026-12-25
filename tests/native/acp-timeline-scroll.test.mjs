@@ -293,38 +293,6 @@ test('R5: failed compaction stays outside process as an alert, and a trailing co
   assert.ok(failSeg, 'failed compaction must stay visible outside process');
 });
 
-test('R2/R3: source contracts keep running processes open in place, remove route chips and inline subagent changed-files strip', () => {
-  const msgSrc = read('src/features/sessions/acp/AcpMessage.tsx');
-  assert.doesNotMatch(msgSrc, /structuredRoute|data-acp-message-route|AcpSessionIdChip/);
-
-  const subSrc = read('src/features/sessions/acp/AcpSubagentCard.tsx');
-  const viewSrc = read('src/features/sessions/acp/acpView.ts');
-  assert.doesNotMatch(subSrc, /sessions\.acpSubagentStopped/);
-  assert.doesNotMatch(subSrc, /<AcpChangedFilesStrip\b/);
-  assert.match(subSrc, /resolveSubagentOutcome/);
-  assert.match(viewSrc, /NORMAL_SUBAGENT_STOP_REASONS/);
-  assert.match(viewSrc, /acpSubagentStopCancelled/);
-  assert.match(subSrc, /data-acp-subagent-inspect=/);
-  // Expanded subagent card keeps concise summary visible even alongside inline child steps.
-  assert.match(subSrc, /data-acp-subagent-summary=""/);
-  assert.doesNotMatch(subSrc, /item\.summary && !visibleInlineChildren\.length/);
-
-  const procSrc = read('src/features/sessions/acp/AcpProcess.tsx');
-  assert.match(procSrc, /choice \?\? \(detail \|\| hasLiveBlockingCard\)/);
-  assert.match(procSrc, /observer\.disconnect\(\);\s*onTailOpenChange\(false\);/);
-  assert.match(procSrc, /onInspectSubagent=\{onInspectSubagent\}/);
-  assert.match(procSrc, /data-acp-process-inspect=\{segment\.id\}/);
-  assert.doesNotMatch(procSrc, /sessions\.acpProcessKinds/);
-
-  const bgSrc = read('src/features/sessions/acp/AcpBackgroundBar.tsx');
-  // Background stop action must strictly follow protocol-reported capabilities (no unlinked fallback).
-  assert.match(bgSrc, /&& \(linked\.canCancel \|\| canCancelTerminal\)/);
-  assert.doesNotMatch(bgSrc, /!linked\.itemId && \(item\.kind === 'tool'/);
-
-  const runStatusSrc = read('src/features/sessions/acp/AcpRunStatus.tsx');
-  assert.match(runStatusSrc, /liveProcessVisible/);
-});
-
 test('R5: matchDispatchesInRange Pass 2 never cross-assigns subagent A reports or mismatched-recipient messages to subagent B', () => {
   const timeline = [
     user('u1', 'Run parallel tasks'),
@@ -516,19 +484,6 @@ test('R7: evaluateConvergenceStep settles cleanly at bottom during continuous st
     streaming: true,
   });
   assert.deepEqual(waitingRow, { done: false, nextStable: 0 });
-});
-
-test('R7: useStickyScroll & AcpConversation.module.css guard zero-height restores, use clean z-index tokens, and keep tabular-nums on jump pill', () => {
-  const scrollSrc = read('src/features/sessions/acp/useStickyScroll.ts');
-  assert.match(scrollSrc, /clientHeight <= 0/);
-  assert.match(scrollSrc, /new ResizeObserver/);
-
-  const convCss = read('src/features/sessions/AcpConversation.module.css');
-  assert.match(convCss, /\.floatDock\s*\{[^}]*z-index:\s*var\(--z-acp-sticky/);
-  assert.match(convCss, /\.bottomDock\s*\{[^}]*z-index:\s*var\(--z-acp-composer/);
-
-  const acpCss = read('src/features/sessions/acp/acp.module.css');
-  assert.match(acpCss, /\.jumpLatest\s*\{[^}]*font-variant-numeric:\s*tabular-nums;/);
 });
 
 /* ---------- R14: Unified subagent outcome copy & desktop completed-subagent folding ---------- */

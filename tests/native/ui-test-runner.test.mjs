@@ -63,6 +63,8 @@ test('global errors, mixed product errors and flaky failures cannot be cleared b
 
 test('an unknown CLI option keeps the failed run instead of silently losing its value', () => {
   assert.equal(retryPlan(failedReport([network]), ['--future-option', 'value'], process.cwd()), null);
+  // A sharded run names the tests it runs again, so the shard must not divide them once more.
+  for (const shard of [['--shard=1/3'], ['--shard', '1/3']]) assert.deepEqual(retryPlan(failedReport([network]), [...shard, '--workers=6'], process.cwd()).retryFlags, ['--workers=6']);
 });
 
 test('app startup retries only a network failure, never a missing app shell', async () => {

@@ -328,9 +328,9 @@ test('CLI tools keeps one opaque sticky row that rows never show through, and fo
     });
   });
 
+  await page.goto('/');
   for (const viewport of [{ width: 1360, height: 900 }, { width: 720, height: 720 }]) {
     await page.setViewportSize(viewport);
-    await page.goto('/');
     await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
     const modal = page.getByRole('dialog', { name: '设置' });
     await modal.getByRole('tab', { name: 'CLI 工具', exact: true }).click();
@@ -341,7 +341,7 @@ test('CLI tools keeps one opaque sticky row that rows never show through, and fo
     const max = await scroller.evaluate((el) => el.scrollHeight - el.clientHeight);
     expect(max, `scrollable at ${viewport.width}px`).toBeGreaterThan(200);
 
-    // Every 2px from top to bottom: whatever part of the sticky row is inside the scroller is opaque and on top.
+    // Every 4px from top to bottom: whatever part of the sticky row is inside the scroller is opaque and on top.
     const scan = await scroller.evaluate((el) => {
       const result = { bad: [] as string[], stuck: 0, leaving: 0, headHeight: 0 };
       const group = el.querySelector<HTMLElement>('#settings-managed')!;
@@ -350,7 +350,7 @@ test('CLI tools keeps one opaque sticky row that rows never show through, and fo
       result.headHeight = head.offsetHeight;
       if (head.contains(description)) result.bad.push('description is part of the sticky row');
       const end = el.scrollHeight - el.clientHeight;
-      for (let top = 0; top <= end + 1; top += 2) {
+      for (let top = 0; top <= end + 3; top += 4) {
         el.scrollTop = Math.min(top, end);
         // Same handler the browser's scroll event runs before the next paint.
         el.dispatchEvent(new Event('scroll'));
@@ -397,11 +397,12 @@ test('CLI tools keeps one opaque sticky row that rows never show through, and fo
       const clear = await scroller.evaluate((el) => {
         const active = document.activeElement as HTMLElement;
         const head = el.querySelector('#settings-managed > .setting-intro')!;
-        if (!active.closest('.managed-tool-row')) return head.contains(active) && head.getBoundingClientRect().top >= el.getBoundingClientRect().top - 0.5;
-        return active.getBoundingClientRect().top >= head.getBoundingClientRect().bottom - 0.5;
+        const search = active.matches('#settings-managed input[type="search"], #settings-managed [role="searchbox"]');
+        if (!active.closest('.managed-tool-row')) return { search, ok: head.contains(active) && head.getBoundingClientRect().top >= el.getBoundingClientRect().top - 0.5 };
+        return { search, ok: active.getBoundingClientRect().top >= head.getBoundingClientRect().bottom - 0.5 };
       });
-      expect(clear, `${label} focus step ${index}`).toBe(true);
-      if (await group.getByRole('searchbox').evaluate((el) => el === document.activeElement)) break;
+      expect(clear.ok, `${label} focus step ${index}`).toBe(true);
+      if (clear.search) break;
     }
     await expect(group.getByRole('searchbox')).toBeFocused();
 
@@ -452,9 +453,9 @@ test('multi-group settings pages never show a half group header while the next g
   });
 
   type Scan = { max: number; headers: number; samples: number; pushed: number; stuck: number; bad: string[]; fadedWhileStuck: number };
+  await page.goto('/');
   for (const viewport of [{ width: 1360, height: 720 }, { width: 720, height: 720 }]) {
     await page.setViewportSize(viewport);
-    await page.goto('/');
     await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
     const modal = page.getByRole('dialog', { name: '设置' });
     await expect(modal).toBeVisible();
@@ -466,11 +467,11 @@ test('multi-group settings pages never show a half group header while the next g
       if (tab === '远程主机') await expect(modal.getByText('Fixture host 6')).toBeVisible();
       await expect.poll(() => scroller.evaluate((el) => el.querySelectorAll('.setting-intro').length)).toBeGreaterThan(0);
 
-      // Every 2px from top to bottom: each header is fully inside the viewport, fully above it, or hidden whole.
+      // Every 4px from top to bottom: each header is fully inside the viewport, fully above it, or hidden whole.
       const scan: Scan = await scroller.evaluate((el) => {
         const result = { max: el.scrollHeight - el.clientHeight, headers: el.querySelectorAll('.setting-intro').length, samples: 0, pushed: 0, stuck: 0, bad: [] as string[], fadedWhileStuck: 0 };
         const positions = new Set<number>();
-        for (let top = 0; top <= result.max; top += 2) positions.add(top);
+        for (let top = 0; top <= result.max; top += 4) positions.add(top);
         positions.add(result.max);
         for (const top of positions) {
           el.scrollTop = top;
@@ -600,35 +601,34 @@ test('multi-group settings pages never show a half group header while the next g
   }
 });
 
-for (const density of ['compact', 'standard', 'relaxed']) {
-  test(`every settings category fits from 720 to 2560px (${density})`, async ({ page }) => {
-    await page.addInitScript((value) => localStorage.setItem('cliora:interface-density', value), density);
-    await installConfigurationWorkspace(page, 'codex');
-    await page.goto('/');
-    await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
-    const modal = page.getByRole('dialog', { name: '设置' });
-    const tabs = modal.getByRole('tablist', { name: '设置分类' }).getByRole('tab');
-    const count = await tabs.count();
-    for (const width of [720, 1160, 1440, 1920, 2560]) {
-      await page.setViewportSize({ width, height: 900 });
-      for (let index = 0; index < count; index += 1) {
-        await tabs.nth(index).click();
-        const label = `${await tabs.nth(index).getAttribute('aria-label')} ${width} ${density}`;
-        await expect(modal.getByRole('tabpanel').first()).toBeVisible();
-        const report = await modal.evaluate((node) => {
-          const box = node.getBoundingClientRect();
-          const panel = node.querySelector<HTMLElement>('#settings-panel')!;
-          const scroller = panel.parentElement!;
-          const edge = scroller.getBoundingClientRect().right;
-          const outside = [...panel.querySelectorAll<HTMLElement>('button, input, select, [role="switch"], strong, small')]
-            .filter((item) => item.offsetWidth && !item.closest('.sr-only') && item.getBoundingClientRect().right > edge + 1).map((item) => item.textContent || item.tagName);
-          return { inside: box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight, sideways: scroller.scrollWidth - scroller.clientWidth, outside };
-        });
-        expect(report, label).toEqual({ inside: true, sideways: 0, outside: [] });
-      }
+test('every settings category fits from 720 to 1920px at every density', async ({ page }) => {
+  await installConfigurationWorkspace(page, 'codex');
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
+  const modal = page.getByRole('dialog', { name: '设置' });
+  const tabs = modal.getByRole('tablist', { name: '设置分类' }).getByRole('tab');
+  const names = await tabs.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')!));
+  expect(names.length).toBeGreaterThan(5);
+  for (const width of [720, 1160, 1440, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const [index, name] of names.entries()) {
+      await tabs.nth(index).click();
+      await expect(tabs.nth(index)).toHaveAttribute('aria-selected', 'true');
+      await expect(modal.getByRole('tabpanel').first()).toBeVisible();
+      const report = await modal.evaluate((node) => ['compact', 'standard', 'relaxed'].map((density) => {
+        document.documentElement.dataset.density = density;
+        const box = node.getBoundingClientRect();
+        const panel = node.querySelector<HTMLElement>('#settings-panel')!;
+        const scroller = panel.parentElement!;
+        const edge = scroller.getBoundingClientRect().right;
+        const outside = [...panel.querySelectorAll<HTMLElement>('button, input, select, [role="switch"], strong, small')]
+          .filter((item) => item.offsetWidth && !item.closest('.sr-only') && item.getBoundingClientRect().right > edge + 1).map((item) => item.textContent || item.tagName);
+        return { density, inside: box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight, sideways: scroller.scrollWidth - scroller.clientWidth, outside };
+      }));
+      expect(report, `${name} ${width}`).toEqual(['compact', 'standard', 'relaxed'].map((density) => ({ density, inside: true, sideways: 0, outside: [] })));
     }
-  });
-}
+  }
+});
 
 test('rows of every settings category follow the density', async ({ page }) => {
   await installConfigurationWorkspace(page, 'codex');

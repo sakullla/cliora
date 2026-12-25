@@ -107,17 +107,19 @@ for (const chrome of ['macos', 'windows'] as const) test(`the folded sidebar sho
   await expect(live).toHaveText(/^\d$/);
   await finish(page, 's-bg');
   await expect(pill(page)).toHaveText('1');
-  for (const waiting of ['1', '12', '99+']) for (const density of ['compact', 'standard', 'relaxed']) {
-    // The widest the markers get; what a hundred sessions really show is checked below.
-    await pill(page).evaluate((node, text) => { node.textContent = text; }, waiting);
-    await live.evaluate((node) => { [...node.childNodes].find((item) => item.nodeType === Node.TEXT_NODE)!.textContent = '99+'; });
-    await page.evaluate((value) => new Promise((resolve) => { document.documentElement.dataset.density = value; requestAnimationFrame(() => requestAnimationFrame(resolve)); }), density);
-    const seen = await entry(page).evaluate((button) => {
+  // The widest the markers get; what a hundred sessions really show is checked below. Every number at every density in
+  // one read: only text and an attribute change, so the page needs no render of its own in between.
+  const variants = ['1', '12', '99+'].flatMap((waiting) => ['compact', 'standard', 'relaxed'].map((density) => ({ waiting, density })));
+  const seen = await entry(page).evaluate((button, variants) => {
+    const marks = ['.nav-wait-pill', '.nav-live-pill'].map((name) => button.querySelector(name)!);
+    [...marks[1].childNodes].find((item) => item.nodeType === Node.TEXT_NODE)!.textContent = '99+';
+    return variants.map(({ waiting, density }) => {
+      marks[0].textContent = waiting;
+      document.documentElement.dataset.density = density;
       const cross = (a: DOMRect, b: DOMRect) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > .5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > .5;
       const frame = button.getBoundingClientRect();
       const others = [button.querySelector('.nav-glyph svg')!, button.nextElementSibling!, document.querySelector('.sidebar-toggle')!, ...document.querySelectorAll('.window-control')].map((node) => node.getBoundingClientRect());
-      const marks = ['.nav-wait-pill', '.nav-live-pill'].map((name) => button.querySelector(name)!);
-      return marks.map((node, index) => {
+      return { waiting, density, marks: marks.map((node, index) => {
         const range = document.createRange();
         range.selectNodeContents(node);
         const text = range.getBoundingClientRect();
@@ -128,11 +130,11 @@ for (const chrome of ['macos', 'windows'] as const) test(`the folded sidebar sho
           clear: ![...others, marks[1 - index].getBoundingClientRect()].some((other) => cross(box, other)),
           filled: getComputedStyle(node).backgroundColor !== 'rgba(0, 0, 0, 0)',
         };
-      });
+      }) };
     });
-    const where = `${waiting} ${density}`;
-    expect(seen, where).toEqual([{ size: 12, number: true, inside: true, clear: true, filled: true }, { size: 12, number: true, inside: true, clear: true, filled: false }]);
-  }
+  }, variants);
+  const good = { size: 12, number: true, inside: true, clear: true };
+  expect(seen).toEqual(variants.map((variant) => ({ ...variant, marks: [{ ...good, filled: true }, { ...good, filled: false }] })));
 });
 
 test('the folded workbench menu names the host whose connection broke, until it answers again', async ({ page }) => {
@@ -199,7 +201,8 @@ test('three-digit counts leave the workbench glyph recognisable at every density
   }
 });
 
-for (const locale of ['zh', 'en'] as const) for (const chrome of ['macos', 'windows', 'linux'] as const) {
+// English takes the most room, beside the window buttons of either side; Chinese stands in on Linux.
+for (const [locale, chrome] of [['en', 'macos'], ['en', 'windows'], ['zh', 'linux']] as const) {
   test(`every page stays in the narrow top row with host, phone and update beside it (${locale}, ${chrome})`, async ({ page }) => {
     await page.setViewportSize({ width: 1160, height: 780 });
     await page.addInitScript(({ locale, chrome }) => {

@@ -40,6 +40,8 @@ export function flagArgs(args) {
     const name = arg.split('=')[0];
     // Unknown CLI options must not be silently rewritten on the retry.
     if (!valueFlags.has(name) && !switches.has(name) && !optional.has(name) && name !== '--project') return null;
+    // The rerun names its tests; a share of them would leave some out.
+    if (name === '--shard') { if (!arg.includes('=')) i += 1; continue; }
     out.push(arg);
     if (arg.includes('=')) continue;
     if (name === '--project') {

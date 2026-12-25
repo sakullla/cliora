@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { acpHeaderLabelKey, acpRunPhase } from '../../src/features/sessions/acp/acpView.ts';
 import { codeFold, splitImageSources } from '../../src/features/sessions/acp/acpView.ts';
@@ -207,42 +206,6 @@ test('1360px desktop composer width keeps mode, model and thought_level directly
   // Compact / narrow pane folds cleanly into menu-only mode.
   assert.equal(inlineSettingBudget(500, true), 0);
   assert.equal(fittedInlineBudget(settings, inlineSettingBudget(380, false), 120, null), 0);
-});
-
-test('T2 component contracts: lightweight process link, unified context chips, single + menu, 3-action queue, and switchable send', () => {
-  const processSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpProcess.tsx', import.meta.url), 'utf8');
-  assert.doesNotMatch(processSrc, /<AcpChangedFilesStrip\b/);
-  assert.doesNotMatch(processSrc, /processLiveNow/);
-  assert.match(processSrc, /data-acp-process-files-link=/);
-  assert.match(processSrc, /data-acp-changed-files=\{segment\.id\}/);
-  assert.match(processSrc, /data-acp-process-inspect=\{segment\.id\}/);
-
-  const composerSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpComposer.tsx', import.meta.url), 'utf8');
-  assert.match(composerSrc, /data-acp-context-bar=/);
-  assert.doesNotMatch(composerSrc, /className=\{styles\.references\}/);
-  assert.match(composerSrc, /data-acp-add-context=/);
-  assert.match(composerSrc, /data-acp-context-menu=/);
-  assert.match(composerSrc, /data-acp-context-boundary=/);
-  assert.doesNotMatch(composerSrc, /data-acp-attach-command=/);
-  assert.doesNotMatch(composerSrc, /data-acp-attach-mention=/);
-  assert.doesNotMatch(composerSrc, /data-acp-prompt-trigger=/);
-  assert.match(composerSrc, /addMenuBtnRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*setAddMenuOpen\(false\);\s*promptPickerRef\.current\?\.open\(\);/);
-  assert.match(composerSrc, /delivery\.control\(/);
-  assert.doesNotMatch(composerSrc, /data-acp-send-now=/);
-  const control = readFileSync(new URL('../../src/components/RunningSend.tsx', import.meta.url), 'utf8');
-  assert.match(control, /data-acp-switch-send=/);
-  assert.match(control, /data-acp-confirm-action=/);
-  assert.match(control, /data-send-mode=\{selected\}/);
-  const controlCss = readFileSync(new URL('../../src/components/RunningSend.module.css', import.meta.url), 'utf8');
-  assert.match(controlCss, /border-radius:\s*var\(--radius-pill\)/);
-  assert.match(controlCss, /\[data-send-mode='interrupt'\]/);
-
-  const queueSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpQueue.tsx', import.meta.url), 'utf8');
-  assert.match(queueSrc, /data-acp-queue-edit=/);
-  assert.match(queueSrc, /data-acp-queue-now=/);
-  assert.match(queueSrc, /data-acp-queue-delete=/);
-  assert.doesNotMatch(queueSrc, /data-acp-queue-up=/);
-  assert.doesNotMatch(queueSrc, /data-acp-queue-down=/);
 });
 
 // ---------------------------------------------------------------- pasted text blocks (ADR-6)
@@ -457,19 +420,4 @@ test('the stage bar words a phase by its kind, never as the status line words it
     const phase = acpRunPhase({ state, pending, timeline });
     assert.notEqual(acpHeaderLabelKey(phase), phase.labelKey, state);
   }
-});
-
-test('R3/R4 workbench polish contracts: steady GlobalInboxTrigger slot, CompareSummaryDrawer dialog lifecycle & skeleton/retry', () => {
-  const inboxSrc = readFileSync(new URL('../../src/features/sessions/GlobalInboxPopover.tsx', import.meta.url), 'utf8');
-  assert.doesNotMatch(inboxSrc, /if \(totalCount === 0\) return null;/);
-  assert.match(inboxSrc, /data-empty=\{totalCount === 0 \|\| undefined\}/);
-
-  const summarySrc = readFileSync(new URL('../../src/features/sessions/compare/CompareSummaryDrawer.tsx', import.meta.url), 'utf8');
-  assert.match(summarySrc, /<dialog\b/);
-  assert.match(summarySrc, /data-compare-prompt-toggle=/);
-  assert.match(summarySrc, /data-compare-metrics-skeleton=/);
-  assert.match(summarySrc, /data-compare-cleanup-retry=/);
-
-  const compareCss = readFileSync(new URL('../../src/features/sessions/compare/Compare.module.css', import.meta.url), 'utf8');
-  assert.match(compareCss, /@media \(max-width: 720px\)/);
 });

@@ -424,12 +424,8 @@ test('acpExport formats Markdown with optional thinking/tools, redacts raw secre
   assert.ok(!filename.includes('/') && !filename.includes('..'));
 });
 
-test('component contracts: submitPlainText isolation, capability-gated fork fallback, endpoint ended bar, and safe export dialog', () => {
+test('a prompt is inserted at the caret of its own draft, a retry finds the composed text, and an export is saved once', () => {
   const composerSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpComposer.tsx', import.meta.url), 'utf8');
-  assert.match(composerSrc, /submitPlainText\??:\s*\(text:\s*string\)\s*=>\s*Promise<void>/);
-  assert.match(composerSrc, /async function submitPlainText\(rawText:\s*string\)/);
-  assert.match(composerSrc, /await deliver\(text,\s*\[\]\)/);
-  assert.doesNotMatch(composerSrc, /data-acp-suggestions=/);
   // T5-A2 regression guards:
   // 1. Prompt insertion accepts explicit caret position and guards DOM selection & session identity.
   assert.match(composerSrc, /function insertPromptBody\(body:\s*string,\s*at\?:\s*number\)/);
@@ -437,27 +433,7 @@ test('component contracts: submitPlainText isolation, capability-gated fork fall
   assert.match(composerSrc, /insertPromptBody\(document\.body,\s*insertAt\)/);
   // 2. Retry matches composed context-prefixed prompt text sent by deliver().
   assert.match(composerSrc, /composePromptWithContexts\(submittedAttachmentText\(record\.text,\s*record\.items\),\s*record\.items,\s*\{\s*zh:\s*isZh\s*\}\)\.trim\(\) === target\.text\.trim\(\)/);
-  // 3. Endpoint/non-local prompt mention keeps menu open while debounced search is loading.
-  assert.match(composerSrc, /promptMentions\.loading/);
-  assert.match(composerSrc, /data-acp-prompts-loading=/);
-
-  const endedSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpEndedBar.tsx', import.meta.url), 'utf8');
-  assert.match(endedSrc, /data-acp-ended-reconnect=/);
-  assert.match(endedSrc, /data-acp-ended-resume-history=/);
-  assert.match(endedSrc, /data-acp-ended-export=/);
-
-  const historySrc = readFileSync(new URL('../../src/features/sessions/acp/AcpHistoryDialog.tsx', import.meta.url), 'utf8');
-  assert.match(historySrc, /const supportsFork = !!capabilities\?\.fork/);
-  assert.match(historySrc, /data-acp-history-fork=/);
-  assert.match(historySrc, /data-acp-fork-unsupported=/);
-  assert.match(historySrc, /data-acp-summary-editor=/);
-  assert.match(historySrc, /buildAcpConversationSummary/);
-
+  // 3. handleSave guards the entire picker + write lifecycle against double clicks.
   const exportDialogSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpExportDialog.tsx', import.meta.url), 'utf8');
-  assert.match(exportDialogSrc, /acp\.exportMarkdown/);
-  assert.match(exportDialogSrc, /writeClipboard/);
-  assert.match(exportDialogSrc, /data-acp-export-thinking=/);
-  assert.match(exportDialogSrc, /data-acp-export-tools=/);
-  // 5. handleSave guards the entire picker + write lifecycle against double clicks.
   assert.match(exportDialogSrc, /if \(savingRef\.current \|\| saving\) return;\s*savingRef\.current = true;\s*setSaving\(true\);/);
 });

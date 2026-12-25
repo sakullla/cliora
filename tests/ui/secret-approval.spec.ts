@@ -232,7 +232,7 @@ test('inserted instructions pick the installation that carries a grant', async (
   expect(body).not.toContain(CANARY);
 });
 
-test('a read approval shows only the alias and the source and answers by id', async ({ page }, testInfo) => {
+test('a read approval shows only the alias and the source and answers by id', async ({ page }) => {
   await page.setViewportSize({ width: 720, height: 680 });
   await install(page, { theme: 'dark' });
   await emitApproval(page);
@@ -247,9 +247,6 @@ test('a read approval shows only the alias and the source and answers by id', as
   await expect(dialog.locator('[data-secret-approval-timeout]')).toContainText(/\d+ 秒后过期/);
   await expect(dialog.getByRole('button', { name: '拒绝', exact: true })).toBeFocused();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  const capture = testInfo.outputPath('external-approval-dark.png');
-  await dialog.screenshot({ path: capture });
-  await testInfo.attach('外部请求 · 深色', { path: capture, contentType: 'image/png' });
   // The window never receives a value, not even as an empty field.
   expect(await page.content()).not.toContain(CANARY);
 
@@ -260,38 +257,50 @@ test('a read approval shows only the alias and the source and answers by id', as
   expect(JSON.stringify(answers)).not.toContain(CANARY);
 });
 
-test('a batch identifies its pending aliases and remembers only an explicit session decision', async ({ page }, testInfo) => {
+test('a batch names every alias, only an explicit session choice is remembered, and a declined or repeated answer returns nothing', async ({ page }) => {
   await install(page);
-  const aliases = ['DEPLOY_USER', 'DEPLOY_PASSWORD'];
-  const dialog = approvalDialog(page);
-  for (const choice of ['once', 'session'] as const) {
-    await emitApproval(page, 'approval-1', aliases[0], 'MCP · codex-cli', { aliases, sessionAvailable: true });
+  await test.step('a batch identifies its pending aliases and remembers only an explicit session decision', async () => {
+    const aliases = ['DEPLOY_USER', 'DEPLOY_PASSWORD'];
+    const dialog = approvalDialog(page);
+    for (const choice of ['once', 'session'] as const) {
+      await emitApproval(page, 'approval-1', aliases[0], 'MCP · codex-cli', { aliases, sessionAvailable: true });
+      await expect(dialog.getByRole('listitem')).toHaveText(aliases);
+      await expect(dialog).toContainText('MCP · codex-cli');
+      const scope = dialog.getByRole('checkbox', { name: '本次会话内免重复确认' });
+      await expect(scope).not.toBeChecked();
+      await expect(dialog.getByRole('button', { name: '允许一次' })).toBeVisible();
+      if (choice === 'session') await scope.check();
+      await dialog.getByRole('button', { name: choice === 'session' ? '允许本次会话' : '允许一次' }).click();
+      await expect(dialog).toHaveCount(0);
+    }
+    const answers = await page.evaluate(() => (window as any).__secretBroker.calls.filter((call: Call) => call.command === 'answer_prompt_secret_approval').map((call: Call) => call.args));
+    expect(answers).toEqual([{ approvalId: 'approval-1', accepted: true }, { approvalId: 'approval-1', accepted: true, rememberSession: true }]);
+    expect(await page.content()).not.toContain(CANARY);
+  });
+  await test.step('an external CLI can approve multiple references for this read only', async () => {
+    const aliases = ['部署用户名', '部署口令'];
+    await emitApproval(page, 'approval-1', aliases[0], 'CLI · codex-cli', { aliases, sessionAvailable: false });
+    const dialog = approvalDialog(page);
     await expect(dialog.getByRole('listitem')).toHaveText(aliases);
-    await expect(dialog).toContainText('MCP · codex-cli');
-    const scope = dialog.getByRole('checkbox', { name: '本次会话内免重复确认' });
-    await expect(scope).not.toBeChecked();
-    await expect(dialog.getByRole('button', { name: '允许一次' })).toBeVisible();
-    if (choice === 'session') await scope.check();
-    const path = testInfo.outputPath(`approval-${choice}.png`);
-    await dialog.screenshot({ path });
-    await testInfo.attach(`读取审批-${choice}`, { path, contentType: 'image/png' });
-    await dialog.getByRole('button', { name: choice === 'session' ? '允许本次会话' : '允许一次' }).click();
+    await expect(dialog.locator('[data-secret-approval-session]')).toHaveCount(0);
+    await dialog.getByRole('button', { name: '允许一次' }).click();
     await expect(dialog).toHaveCount(0);
-  }
-  const answers = await page.evaluate(() => (window as any).__secretBroker.calls.filter((call: Call) => call.command === 'answer_prompt_secret_approval').map((call: Call) => call.args));
-  expect(answers).toEqual([{ approvalId: 'approval-1', accepted: true }, { approvalId: 'approval-1', accepted: true, rememberSession: true }]);
-  expect(await page.content()).not.toContain(CANARY);
-});
+  });
+  await test.step('a declined or repeated answer returns nothing and keeps the window usable', async () => {
+    await emitApproval(page, 'approval-2', '拒绝口令', 'CLI · codex-cli');
+    const dialog = approvalDialog(page);
+    await expect(dialog).toBeVisible();
+    await dialog.locator('[data-secret-approval-decline]').click();
+    await expect(dialog).toHaveCount(0);
 
-test('an external CLI can approve multiple references for this read only', async ({ page }) => {
-  await install(page);
-  const aliases = ['部署用户名', '部署口令'];
-  await emitApproval(page, 'approval-1', aliases[0], 'CLI · codex-cli', { aliases, sessionAvailable: false });
-  const dialog = approvalDialog(page);
-  await expect(dialog.getByRole('listitem')).toHaveText(aliases);
-  await expect(dialog.locator('[data-secret-approval-session]')).toHaveCount(0);
-  await dialog.getByRole('button', { name: '允许一次' }).click();
-  await expect(dialog).toHaveCount(0);
+    // The same approval id cannot be answered twice: the native side refuses and the
+    // window reports nothing.
+    await emitApproval(page, 'approval-2', '拒绝口令', 'CLI · codex-cli');
+    await expect(dialog).toBeVisible();
+    await dialog.locator('[data-secret-approval-accept]').click();
+    await expect(dialog).toHaveCount(0);
+    expect(await page.content()).not.toContain(CANARY);
+  });
 });
 
 test('parallel callers keep separate decisions and an expired request releases the dialog', freshPage('page.clock'), async ({ page }) => {
@@ -316,23 +325,6 @@ test('parallel callers keep separate decisions and an expired request releases t
   expect(answers).toEqual([{ approvalId: 'next', accepted: false }]);
 });
 
-test('a declined or repeated answer returns nothing and keeps the window usable', async ({ page }) => {
-  await install(page);
-  await emitApproval(page, 'approval-2', '拒绝口令', 'CLI · codex-cli');
-  const dialog = approvalDialog(page);
-  await expect(dialog).toBeVisible();
-  await dialog.locator('[data-secret-approval-decline]').click();
-  await expect(dialog).toHaveCount(0);
-
-  // The same approval id cannot be answered twice: the native side refuses and the
-  // window reports nothing.
-  await emitApproval(page, 'approval-2', '拒绝口令', 'CLI · codex-cli');
-  await expect(dialog).toBeVisible();
-  await dialog.locator('[data-secret-approval-accept]').click();
-  await expect(dialog).toHaveCount(0);
-  expect(await page.content()).not.toContain(CANARY);
-});
-
 test('an offline broker is reported before any secret is used', async ({ page }) => {
   await install(page, { running: false });
   await library(page);
@@ -348,7 +340,7 @@ test('an offline broker is reported before any secret is used', async ({ page })
   expect(await bodyOf(dialog).inputValue()).toContain(`{{cliora-secret:${SECRET_ID}}}`);
 });
 
-test('the first script permission needs only a preset and explicit approval', async ({ page }, testInfo) => {
+test('the first script permission needs only a preset and explicit approval', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   await install(page, { empty: true });
   await library(page);
@@ -361,10 +353,6 @@ test('the first script permission needs only a preset and explicit approval', as
   await form.locator('[data-secret-preset="github"]').click();
   await expect(form).toContainText('github.com');
   await expect(form).toContainText('直到你撤销授权');
-  await dialog.locator('.guide-dialog-body').evaluate(element => { element.scrollTop = element.scrollHeight; });
-  const grantCapture = testInfo.outputPath('action-permission.png');
-  await form.screenshot({ path: grantCapture });
-  await testInfo.attach('操作授权范围', { path: grantCapture, contentType: 'image/png' });
   await expect(form.locator('input')).toHaveCount(0);
   await expect(form.locator('[data-secret-grant-installation]')).toHaveCount(0);
   const calls = () => page.evaluate(() => (window as unknown as { __secretBroker: { calls: Call[] } }).__secretBroker.calls.filter(call => ['save_secret_executor', 'grant_secret_usage', 'create_secret_installation'].includes(call.command)));
@@ -385,33 +373,7 @@ test('the first script permission needs only a preset and explicit approval', as
   await expect(form.locator('[data-secret-grant-row]')).toHaveCount(0);
 });
 
-test('a revoked local CLI can be restored and permanently deleted', async ({ page }) => {
-  await install(page);
-  await library(page);
-  const dialog = await newPrompt(page, '本地连接');
-  const broker = await openBroker(dialog);
-  const row = broker.locator(`[data-secret-installation="${INSTALLATION_ID}"]`);
-  async function confirm(action: string) {
-    await page.getByRole('dialog', { name: action, exact: true }).getByRole('button', { name: action, exact: true }).click();
-  }
-  await row.locator('[data-secret-installation-revoke]').click();
-  await confirm('撤销');
-  await expect(row).toHaveAttribute('data-secret-installation-revoked', 'true');
-  await expect(broker.locator('[data-secret-broker-instructions]')).toBeDisabled();
-  await expect(bodyOf(dialog)).toHaveValue('');
-  await row.locator('[data-secret-installation-restore]').click();
-  await confirm('恢复连接');
-  await expect(row).toHaveAttribute('data-secret-installation-revoked', 'false');
-  await row.locator('[data-secret-installation-revoke]').click();
-  await confirm('撤销');
-  await row.locator('[data-secret-installation-delete]').click();
-  await confirm('删除连接');
-  await expect(row).toHaveCount(0);
-  await openSecrets(dialog);
-  await expect(dialog.locator('[data-secret-id]')).toBeVisible();
-});
-
-test('a revoked Local AI connection can be deleted after confirmation', async ({ page }, testInfo) => {
+test('a revoked connection can be deleted after confirmation, and only a local CLI can be restored', async ({ page }) => {
   await install(page);
   await page.evaluate(id => {
     (window as any).__secretBroker.state.installations.push({
@@ -420,24 +382,44 @@ test('a revoked Local AI connection can be deleted after confirmation', async ({
     });
   }, IDLE_INSTALLATION_ID);
   await library(page);
-  const dialog = await newPrompt(page, 'Local AI');
+  const dialog = await newPrompt(page, '本地连接');
   const broker = await openBroker(dialog);
-  const row = broker.locator(`[data-secret-installation="${IDLE_INSTALLATION_ID}"]`);
-  const remove = row.getByRole('button', { name: '删除连接' });
-  await expect(row.getByRole('button', { name: '恢复连接' })).toHaveCount(0);
-  await expect(remove).toBeVisible();
-  const screenshot = testInfo.outputPath('revoked-local-ai.png');
-  await row.screenshot({ path: screenshot });
-  await testInfo.attach('已撤销的 Local AI 连接', { path: screenshot, contentType: 'image/png' });
-  await remove.click();
-  const confirmation = page.getByRole('dialog', { name: '删除连接', exact: true });
-  await expect(confirmation).toContainText('Local AI');
-  await confirmation.getByRole('button', { name: '取消' }).click();
-  await expect(remove).toBeVisible();
-  await remove.click();
-  await confirmation.getByRole('button', { name: '删除连接' }).click();
-  await expect(row).toHaveCount(0);
-  await expect(broker.locator(`[data-secret-installation="${INSTALLATION_ID}"]`)).toBeVisible();
+  await test.step('a revoked Local AI connection can be deleted after confirmation', async () => {
+    const row = broker.locator(`[data-secret-installation="${IDLE_INSTALLATION_ID}"]`);
+    const remove = row.getByRole('button', { name: '删除连接' });
+    await expect(row.getByRole('button', { name: '恢复连接' })).toHaveCount(0);
+    await expect(remove).toBeVisible();
+    await remove.click();
+    const confirmation = page.getByRole('dialog', { name: '删除连接', exact: true });
+    await expect(confirmation).toContainText('Local AI');
+    await confirmation.getByRole('button', { name: '取消' }).click();
+    await expect(remove).toBeVisible();
+    await remove.click();
+    await confirmation.getByRole('button', { name: '删除连接' }).click();
+    await expect(row).toHaveCount(0);
+    await expect(broker.locator(`[data-secret-installation="${INSTALLATION_ID}"]`)).toBeVisible();
+  });
+  await test.step('a revoked local CLI can be restored and permanently deleted', async () => {
+    const row = broker.locator(`[data-secret-installation="${INSTALLATION_ID}"]`);
+    async function confirm(action: string) {
+      await page.getByRole('dialog', { name: action, exact: true }).getByRole('button', { name: action, exact: true }).click();
+    }
+    await row.locator('[data-secret-installation-revoke]').click();
+    await confirm('撤销');
+    await expect(row).toHaveAttribute('data-secret-installation-revoked', 'true');
+    await expect(broker.locator('[data-secret-broker-instructions]')).toBeDisabled();
+    await expect(bodyOf(dialog)).toHaveValue('');
+    await row.locator('[data-secret-installation-restore]').click();
+    await confirm('恢复连接');
+    await expect(row).toHaveAttribute('data-secret-installation-revoked', 'false');
+    await row.locator('[data-secret-installation-revoke]').click();
+    await confirm('撤销');
+    await row.locator('[data-secret-installation-delete]').click();
+    await confirm('删除连接');
+    await expect(row).toHaveCount(0);
+    await openSecrets(dialog);
+    await expect(dialog.locator('[data-secret-id]')).toBeVisible();
+  });
 });
 
 test('a failed grant retries the saved custom script without creating another connection', async ({ page }) => {
@@ -515,7 +497,7 @@ test('the local check preset receives a synthetic value and returns only OK', as
   expect(result.stderr).toBe('');
 });
 
-test('a large vault searches across pages without loading the broker', async ({ page }, testInfo) => {
+test('a large vault searches across pages without loading the broker', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   await install(page, { count: 420, empty: true });
   await library(page);
@@ -536,10 +518,6 @@ test('a large vault searches across pages without loading the broker', async ({ 
   await expect(chip).toHaveCount(0);
   await dialog.locator('[data-secret-search]').fill('');
   await expect(rows).toHaveCount(30);
-  await dialog.locator('.guide-dialog-body').evaluate(element => { element.scrollTop = element.scrollHeight; });
-  const vaultCapture = testInfo.outputPath('large-vault.png');
-  await dialog.locator('[data-prompt-secrets]').screenshot({ path: vaultCapture });
-  await testInfo.attach('420 条本机密码与正文引用', { path: vaultCapture, contentType: 'image/png' });
   await dialog.locator('[data-secret-pagination]').getByRole('button', { name: '下一页' }).click();
   await expect(dialog.locator('[data-secret-pagination]')).toContainText('31–60');
   await expect(chip).toBeVisible();

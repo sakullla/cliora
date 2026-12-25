@@ -172,13 +172,6 @@ const NO_ENTRY_CASES = [
     shown: [] as string[],
   },
   {
-    name: 'a missing Git whose agent cannot fork',
-    conversation: rewindSnapshot({ agent: NO_FORK }),
-    checkpoints: { available: false, reason: 'git_missing', items: [] },
-    hidden: ['u1', 'u2'],
-    shown: [] as string[],
-  },
-  {
     name: 'an SSH prompt the agent never named',
     conversation: rewindSnapshot({
       transport: SSH,

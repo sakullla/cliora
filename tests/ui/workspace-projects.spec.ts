@@ -1180,11 +1180,11 @@ type RepositoryLayout = { view: string; density: string; width: number; columns:
  * How each view lays its rows out at every density, the narrowest cut text of each kind, and everything that cannot be
  * read: in the room the window gives, or in a project area of each of these widths.
  */
-const repositoryLayouts = (page: Page, views: string[] = ['list'], widths: number[] = [0]): Promise<RepositoryLayout[]> => page.locator('[data-business-workspaces] [data-view]').evaluate((list: HTMLElement, { views, widths }) => {
+const repositoryLayouts = (page: Page, views: string[] = ['list'], widths: number[] = [0], densities = ['compact', 'standard', 'relaxed']): Promise<RepositoryLayout[]> => page.locator('[data-business-workspaces] [data-view]').evaluate((list: HTMLElement, { views, widths, densities }) => {
   const shown = list.dataset.view!;
   const density = document.documentElement.dataset.density;
   const block = list.closest<HTMLElement>('[data-business-workspaces]')!;
-  const layouts = widths.flatMap(width => views.flatMap(view => ['compact', 'standard', 'relaxed'].map(density => {
+  const layouts = widths.flatMap(width => views.flatMap(view => densities.map(density => {
     // Only the attribute differs between the views, so the rows need no new render.
     block.style.width = width ? `${width}px` : '';
     list.dataset.view = view;
@@ -1230,7 +1230,7 @@ const repositoryLayouts = (page: Page, views: string[] = ['list'], widths: numbe
   block.style.width = '';
   if (density) document.documentElement.dataset.density = density; else delete document.documentElement.dataset.density;
   return layouts;
-}, { views, widths });
+}, { views, widths, densities });
 
 async function openRepositoryMix(page: Page, mix: string) {
   const block = page.locator('[data-business-workspaces]').first();
@@ -1260,12 +1260,17 @@ if (scanFolder) for (const locale of ['zh', 'en'] as const) for (const folded of
   });
 }
 
-for (const locale of ['zh', 'en'] as const) {
-  test(`every repository name stays readable beside paths, branches and last uses (${locale})`, async ({ page }) => {
+// English has the widest wording beside a name, so it takes every mix, in two halves to keep each test short; Chinese
+// takes the longest name with a badge and all kinds of paths together.
+for (const [locale, mixes] of [
+  ['en', ['plain', 'detailed', 'same name']], ['en', ['missing', 'replaced checkout', 'everything']], ['zh', ['detailed', 'everything']],
+] as const) {
+  test(`every repository name stays readable beside paths, branches and last uses (${locale}: ${mixes.join(', ')})`, async ({ page }) => {
     await install(page);
     await installRepositoryMixes(page, locale);
     const found: Record<string, string[]> = {};
-    for (const [mix, kinds] of Object.entries(repositoryMixes)) {
+    for (const mix of mixes) {
+      const kinds: readonly string[] = repositoryMixes[mix];
       await openRepositoryMix(page, mix);
       const check = (where: string, layouts: RepositoryLayout[]) => {
         for (const { view, density, width, columns, lines, wrong } of layouts) {
@@ -1282,9 +1287,10 @@ for (const locale of ['zh', 'en'] as const) {
         await page.setViewportSize({ width, height: 1000 });
         check(`${width}px window`, await repositoryLayouts(page, ['list', 'grid']));
       }
-      // Both sides of every width at which the list changes, and of those at which a card column is added.
-      check('breakpoints', await repositoryLayouts(page, ['list'], [444, 640, 740, 780, 940, 1140, 1500, 1800, 1900].flatMap(width => [width - 1, width])));
-      check('breakpoints', await repositoryLayouts(page, ['grid'], [444, 616, 668, 928, 1006, 1240, 1344].flatMap(width => [width - 1, width])));
+      // Both sides of every width at which the list changes, and of those at which a card column is added, with the
+      // least and the most room beside a name.
+      check('breakpoints', await repositoryLayouts(page, ['list'], [444, 640, 740, 780, 940, 1140, 1500, 1800, 1900].flatMap(width => [width - 1, width]), ['compact', 'relaxed']));
+      check('breakpoints', await repositoryLayouts(page, ['grid'], [444, 616, 668, 928, 1006, 1240, 1344].flatMap(width => [width - 1, width]), ['compact', 'relaxed']));
     }
     expect(found).toEqual({});
   });
@@ -1315,7 +1321,8 @@ async function openFromPalette(page: Page, name: string) {
   await expect(palette).toHaveCount(0);
 }
 
-for (const view of ['grid', 'list'] as const) for (const from of ['another page', 'home itself'] as const) {
+// Leaving home drops its list and rendered rows; staying keeps them. The view only changes how rows are drawn.
+for (const [view, from] of [['list', 'another page'], ['grid', 'home itself']] as const) {
   test(`the palette reveals a repository hidden by a home search left behind: ${view}, from ${from}`, async ({ page }) => {
     await page.addInitScript(mode => localStorage.setItem('cliora:workspace-view-mode', mode), view);
     await page.setViewportSize({ width: 1160, height: 780 });

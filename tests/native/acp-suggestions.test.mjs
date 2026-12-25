@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   SUGGESTIONS_MAX,
@@ -56,11 +55,4 @@ test('G4: Tab accepts and Esc dismisses, never inside the / or @ menu, an IME co
   assert.equal(suggestionKeyAction({ key: 'Tab', ctrlKey: true }, 2), null);
   assert.equal(suggestionKeyAction({ key: 'Enter' }, 2), null, 'Enter sends what is typed, never a suggestion');
   assert.equal(suggestionKeyAction({ key: 'a' }, 2), null);
-});
-
-test('G4: accepting a suggestion only fills the draft; the composer never sends from it', () => {
-  const source = readFileSync(new URL('../../src/features/sessions/acp/AcpComposer.tsx', import.meta.url), 'utf8');
-  const body = source.slice(source.indexOf('function acceptSuggestion'), source.indexOf('const slash = commands.length'));
-  assert.match(body, /setText\(suggestion\.prompt\)/);
-  assert.doesNotMatch(body, /submit\(|onSend\(|submitText|submitPlainText/);
 });

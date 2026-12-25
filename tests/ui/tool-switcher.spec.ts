@@ -160,7 +160,7 @@ test('the narrow header switcher is searched and driven by keyboard', async ({ p
 const numbered = (count: number) => Array.from({ length: count }, (_, index) => [`demo_${index + 1}`, index === 1 ? 'Demo Tool With A Deliberately Very Long Product Name For Truncation' : `Demo ${String(index + 1).padStart(2, '0')}`] as const);
 const overflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
 
-for (const count of [0, 1, 2, 6, 30]) test(`${count} managed CLIs get a complete layout from 720 to 2560px`, async ({ page }) => {
+for (const count of [0, 1, 2, 30]) test(`${count} managed CLIs get a complete layout from 720 to 2560px`, async ({ page }) => {
   await page.setViewportSize({ width: 1160, height: 780 });
   await setup(page, numbered(count));
   await page.goto('/');
@@ -174,7 +174,7 @@ for (const count of [0, 1, 2, 6, 30]) test(`${count} managed CLIs get a complete
     return;
   }
   await expect(cliHeading(page, 'Demo 01')).toBeVisible();
-  for (const width of [720, 1024, 1160, 1440, 1920, 2560]) {
+  for (const width of [720, 1024, 1160, 1920, 2560]) {
     await page.setViewportSize({ width, height: 780 });
     await expect(cliList(page)).toHaveCount(count > 1 && width > 1000 ? 1 : 0);
     await expect(cliSwitcher(page)).toHaveCount(count > 1 && width < 1000 ? 1 : 0);

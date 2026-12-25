@@ -528,14 +528,13 @@ for (const language of ['zh', 'en'] as const) test(`the question of a turn stays
     for (const density of ['compact', 'standard', 'relaxed']) {
       await page.evaluate((value) => { document.documentElement.dataset.density = value; }, density);
       // The widest drawer, both sides of each width where the row changes its form, and the narrowest.
+      // One drag passes them all; the density does not move the points, so the others see the ends and one between.
       const box = (await splitter.boundingBox())!;
       const right = box.x + box.width / 2 + await widthOf(inspector);
-      for (const width of density === 'standard' ? [560, 524, 516, 464, 456, 344, 336, 280] : [524, 344, 280]) {
-        const from = (await splitter.boundingBox())!;
-        await page.mouse.move(from.x + from.width / 2, 400);
-        await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2, 400);
+      await page.mouse.down();
+      for (const width of density === 'standard' ? [560, 524, 516, 464, 456, 344, 336, 280] : subagents ? [344, 280] : [524, 280]) {
         await page.mouse.move(right - width, 400);
-        await page.mouse.up();
         await expect.poll(async () => Math.abs(await widthOf(inspector) - width)).toBeLessThanOrEqual(2);
         const seen = await measure();
         const where = `${density} ${width}px${subagents ? ' with subagents' : ''}`;
@@ -544,6 +543,7 @@ for (const language of ['zh', 'en'] as const) test(`the question of a turn stays
         if (width === 280) expect(seen.counts, where).toBe('17 2');
         await expectNoSideScroll(inspector);
       }
+      await page.mouse.up();
       // A turn without failures keeps its count in words.
       if (!subagents) {
         await inspector.locator('[data-acp-turn-previous]').click();

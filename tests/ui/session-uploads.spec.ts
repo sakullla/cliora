@@ -143,18 +143,6 @@ test('retry keeps completed batches and a failed attempt pauses later drops', as
   ]);
 });
 
-test('a PTY delivery failure retries the confirmed paths without uploading again', async ({ page }) => {
-  await installUploadDesktop(page);
-  await openWorkbench(page);
-  await page.evaluate(() => (window as unknown as { __uploadControls: (patch: object) => void }).__uploadControls({ writeFailures: 1 }));
-  await dropOnPane(page, page.locator('[data-pane-session="rs1"]'), ['C:/work/notes.md']);
-  const alert = page.getByRole('alert').filter({ hasText: '文件粘贴失败' });
-  await expect(alert).toContainText('PTY write failed');
-  await alert.getByRole('button', { name: '重试粘贴', exact: true }).click();
-  await expect.poll(() => writesFor(page, 'rs1')).toEqual(['/srv/project/.cliora/uploads/notes.md']);
-  expect(await uploadCalls(page)).toHaveLength(1);
-});
-
 test('an upload completing after switching panes stays in its originating session', async ({ page }) => {
   await installUploadDesktop(page, 'two-remote');
   await openWorkbench(page);
@@ -190,46 +178,56 @@ test('an upload finishing on another host view still pastes into its original te
   expect(await uploadCalls(page)).toHaveLength(1);
 });
 
-test('a remote pane uploads dropped files, shows n/m progress and types the quoted remote paths', async ({ page }) => {
+test('a remote pane types the paths of an upload, retries a failed one, and pastes confirmed paths again without a second upload', async ({ page }) => {
   await installUploadDesktop(page, 'remote');
   await openWorkbench(page);
-  const pane = page.locator('[data-pane-session="rs1"]');
-  await expect(pane).toBeVisible();
-  await page.evaluate(hold => (window as unknown as { __uploadControls: (patch: object) => void }).__uploadControls({ hold }), true);
-  await dropOnPane(page, pane, ['C:/work/notes.md', 'C:/work/报告 v2.txt']);
-  // In progress: honest counters, nothing typed yet.
-  const progress = page.getByRole('status', { name: '正在上传文件到远程会话' });
-  await expect(progress).toBeVisible();
-  await expect(progress).toContainText('上传中 0 / 2');
-  expect(await writesFor(page, 'rs1')).toEqual([]);
-  await page.evaluate(() => (window as unknown as { __releaseUpload: () => void }).__releaseUpload());
-  // Both files landed: one paste with the quoted joined remote paths, then focus.
-  await expect.poll(() => writesFor(page, 'rs1')).toEqual(['/srv/project/.cliora/uploads/notes.md "/srv/project/.cliora/uploads/报告 v2.txt"']);
-  await expect(pane.locator('.xterm-helper-textarea')).toBeFocused();
-  await expect(progress).toHaveCount(0);
-  const calls = await uploadCalls(page);
-  expect(calls.map(call => call.localPaths)).toEqual([['C:/work/notes.md', 'C:/work/报告 v2.txt']]);
-  expect(calls.every(call => call.sessionId === 'rs1' && call.projectId === 'remote:proj-1' && call.targetId === 'host-1' && call.inlineFiles === null)).toBe(true);
-});
-
-test('a failed upload types no path, reports the error and retries with the same inputs', async ({ page }) => {
-  await installUploadDesktop(page, 'remote');
-  await openWorkbench(page);
-  const pane = page.locator('[data-pane-session="rs1"]');
-  await page.evaluate(message => (window as unknown as { __uploadControls: (patch: object) => void }).__uploadControls({ failures: 1, failMessage: message }), '远端磁盘不可写');
-  await dropOnPane(page, pane, ['C:/work/notes.md', 'C:/work/second.txt']);
-  const alert = page.getByRole('alert').filter({ hasText: '文件上传失败' });
-  await expect(alert).toBeVisible();
-  await expect(alert).toContainText('远端磁盘不可写');
-  await expect(alert).not.toContainText(/配额|统计|批量清理|清理已上传/);
-  expect(await writesFor(page, 'rs1')).toEqual([]);
-  expect((await uploadCalls(page)).map(call => call.localPaths)).toEqual([['C:/work/notes.md', 'C:/work/second.txt']]);
-  // Retry re-runs the same inputs and behaves like the first success.
-  await page.getByRole('button', { name: '重试上传', exact: true }).click();
-  await expect(alert).toHaveCount(0);
-  await expect.poll(() => writesFor(page, 'rs1')).toEqual(['/srv/project/.cliora/uploads/notes.md /srv/project/.cliora/uploads/second.txt']);
-  await expect(pane.locator('.xterm-helper-textarea')).toBeFocused();
-  expect((await uploadCalls(page)).map(call => call.localPaths)).toEqual([['C:/work/notes.md', 'C:/work/second.txt'], ['C:/work/notes.md', 'C:/work/second.txt']]);
+  await test.step('a failed upload types no path, reports the error and retries with the same inputs', async () => {
+    const pane = page.locator('[data-pane-session="rs1"]');
+    await page.evaluate(message => (window as unknown as { __uploadControls: (patch: object) => void }).__uploadControls({ failures: 1, failMessage: message }), '远端磁盘不可写');
+    await dropOnPane(page, pane, ['C:/work/notes.md', 'C:/work/second.txt']);
+    const alert = page.getByRole('alert').filter({ hasText: '文件上传失败' });
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText('远端磁盘不可写');
+    await expect(alert).not.toContainText(/配额|统计|批量清理|清理已上传/);
+    expect(await writesFor(page, 'rs1')).toEqual([]);
+    expect((await uploadCalls(page)).map(call => call.localPaths)).toEqual([['C:/work/notes.md', 'C:/work/second.txt']]);
+    // Retry re-runs the same inputs and behaves like the first success.
+    await page.getByRole('button', { name: '重试上传', exact: true }).click();
+    await expect(alert).toHaveCount(0);
+    await expect.poll(() => writesFor(page, 'rs1')).toEqual(['/srv/project/.cliora/uploads/notes.md /srv/project/.cliora/uploads/second.txt']);
+    await expect(pane.locator('.xterm-helper-textarea')).toBeFocused();
+    expect((await uploadCalls(page)).map(call => call.localPaths)).toEqual([['C:/work/notes.md', 'C:/work/second.txt'], ['C:/work/notes.md', 'C:/work/second.txt']]);
+  });
+  await test.step('a PTY delivery failure retries the confirmed paths without uploading again', async () => {
+    await page.evaluate(() => { for (const name of ['__writes', '__uploadCalls'] as const) (window as unknown as Record<typeof name, unknown[]>)[name].length = 0; });
+    await page.evaluate(() => (window as unknown as { __uploadControls: (patch: object) => void }).__uploadControls({ writeFailures: 1 }));
+    await dropOnPane(page, page.locator('[data-pane-session="rs1"]'), ['C:/work/notes.md']);
+    const alert = page.getByRole('alert').filter({ hasText: '文件粘贴失败' });
+    await expect(alert).toContainText('PTY write failed');
+    await alert.getByRole('button', { name: '重试粘贴', exact: true }).click();
+    await expect.poll(() => writesFor(page, 'rs1')).toEqual(['/srv/project/.cliora/uploads/notes.md']);
+    expect(await uploadCalls(page)).toHaveLength(1);
+  });
+  await test.step('a remote pane uploads dropped files, shows n/m progress and types the quoted remote paths', async () => {
+    await page.evaluate(() => { for (const name of ['__writes', '__uploadCalls'] as const) (window as unknown as Record<typeof name, unknown[]>)[name].length = 0; });
+    const pane = page.locator('[data-pane-session="rs1"]');
+    await expect(pane).toBeVisible();
+    await page.evaluate(hold => (window as unknown as { __uploadControls: (patch: object) => void }).__uploadControls({ hold }), true);
+    await dropOnPane(page, pane, ['C:/work/notes.md', 'C:/work/报告 v2.txt']);
+    // In progress: honest counters, nothing typed yet.
+    const progress = page.getByRole('status', { name: '正在上传文件到远程会话' });
+    await expect(progress).toBeVisible();
+    await expect(progress).toContainText('上传中 0 / 2');
+    expect(await writesFor(page, 'rs1')).toEqual([]);
+    await page.evaluate(() => (window as unknown as { __releaseUpload: () => void }).__releaseUpload());
+    // Both files landed: one paste with the quoted joined remote paths, then focus.
+    await expect.poll(() => writesFor(page, 'rs1')).toEqual(['/srv/project/.cliora/uploads/notes.md "/srv/project/.cliora/uploads/报告 v2.txt"']);
+    await expect(pane.locator('.xterm-helper-textarea')).toBeFocused();
+    await expect(progress).toHaveCount(0);
+    const calls = await uploadCalls(page);
+    expect(calls.map(call => call.localPaths)).toEqual([['C:/work/notes.md', 'C:/work/报告 v2.txt']]);
+    expect(calls.every(call => call.sessionId === 'rs1' && call.projectId === 'remote:proj-1' && call.targetId === 'host-1' && call.inlineFiles === null)).toBe(true);
+  });
 });
 
 test('a local pane still types the local paths directly and never calls the upload IPC', async ({ page }) => {

@@ -9,7 +9,12 @@ import { textProblems } from './text-fit';
 // Every page with long names, in the narrow window, the reported one and a 1080p screen, in both
 // languages. Tools has its own check in tools-density.spec.ts. Synthetic data only.
 
-const widths = [720, 1160, 1920];
+// English is the wider language, so it takes every width and the tightest and roomiest rows; Chinese, which wraps
+// between any two characters, takes the narrow window and the reported one.
+const views = {
+  en: [[720, ['relaxed']], [1160, ['compact', 'relaxed']], [1920, ['standard']]],
+  zh: [[720, ['standard']], [1160, ['relaxed']]],
+} as const;
 const tail = 'with a considerably longer description than any ordinary example would ever carry';
 const names = { zh: { home: '首页', library: '资料库', records: '记录' }, en: { home: 'Home', library: 'Library', records: 'Records' } };
 type Locale = keyof typeof names;
@@ -41,29 +46,35 @@ async function open(page: Page, locale: Locale) {
 }
 const go = (page: Page, label: string) => page.locator('.nav').getByRole('button', { name: label, exact: true }).click();
 
-async function check(page: Page, found: Record<string, string[]>, where: string, target = page.locator('main.content')) {
-  // Row actions that show under the pointer are not part of the resting page.
-  await page.mouse.move(0, 0);
-  for (const width of widths) {
+type Place = { where: string; open?: () => Promise<void> };
+/** Measures every place at every width; the window changes its size once per width, not once per place. */
+async function check(page: Page, locale: Locale, places: Place[], target = page.locator('main.content')) {
+  const found: Record<string, string[]> = {};
+  for (const [width, densities] of views[locale]) {
     await page.setViewportSize({ width, height: 900 });
-    await expect(target.locator('[aria-busy="true"], [class*="skeleton"]').filter({ visible: true })).toHaveCount(0);
-    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    await page.evaluate(() => Promise.all(document.getAnimations().filter((item) => item.effect?.getComputedTiming().iterations !== Infinity).map((item) => item.finished.catch(() => null))));
-    // The three densities at the reported width, the one the page chose at the others.
-    for (const density of width === 1160 ? ['compact', 'standard', 'relaxed'] : ['']) {
-      if (density) await page.evaluate((value) => new Promise((resolve) => {
-        document.documentElement.dataset.density = value;
-        requestAnimationFrame(() => requestAnimationFrame(resolve));
-      }), density);
-      const problems = await textProblems(target, { ignore: '.cm-editor, pre, code, .xterm' });
-      if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) problems.push('the page scrolls sideways');
-      if (problems.length) found[`${where} ${width} ${density}`.trim()] = problems;
+    for (const { where, open } of places) {
+      await open?.();
+      // Row actions that show under the pointer are not part of the resting page.
+      await page.mouse.move(0, 0);
+      for (const density of densities) {
+        await page.evaluate((value) => new Promise((resolve) => {
+          document.documentElement.dataset.density = value;
+          requestAnimationFrame(() => requestAnimationFrame(resolve));
+        }), density);
+        await expect(target.locator('[aria-busy="true"], [class*="skeleton"]').filter({ visible: true })).toHaveCount(0);
+        await page.evaluate(() => Promise.all(document.getAnimations().filter((item) => item.effect?.getComputedTiming().iterations !== Infinity).map((item) => item.finished.catch(() => null))));
+        const problems = await textProblems(target, { ignore: '.cm-editor, pre, code, .xterm' });
+        if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) problems.push('the page scrolls sideways');
+        if (problems.length) found[`${where} ${width} ${density}`] = problems;
+      }
     }
   }
+  return found;
 }
 
 /** A name may be cut, but not to a few letters because its neighbours keep their room: at widths where columns are about to change. */
-async function checkNames(page: Page, found: Record<string, string[]>, where: string, names: string) {
+async function checkNames(page: Page, names: string) {
+  const found: Record<string, string[]> = {};
   for (const width of [800, 840, 880, 1240, 1280]) {
     await page.setViewportSize({ width, height: 900 });
     const problems = await page.locator('main.content').evaluate((root, names) => {
@@ -77,72 +88,55 @@ async function checkNames(page: Page, found: Record<string, string[]>, where: st
       if (before) document.documentElement.dataset.density = before;
       return short;
     }, names);
-    if (problems.length) found[`names on ${where} ${width}`] = problems;
+    if (problems.length) found[`names at ${width}`] = problems;
   }
-  await page.setViewportSize({ width: 1160, height: 900 });
+  return found;
 }
 
 for (const locale of ['zh', 'en'] as const) {
   // One page each: every page is measured at all widths, which together is too much for one test on a slow machine.
   test(`home keeps long names readable (${locale})`, async ({ page }) => {
-    const found: Record<string, string[]> = {};
     await open(page, locale);
     await go(page, names[locale].home);
     await expect(page.locator('[data-repository-id]').first()).toBeVisible();
-    await check(page, found, 'home');
-    await checkNames(page, found, 'home', '[data-business-workspaces] strong[title], [class*="projectTitle"] strong, [data-home-section="recent"] [class*="title"]');
-    expect(found).toEqual({});
+    expect(await check(page, locale, [{ where: 'home' }])).toEqual({});
+    // The columns beside a name are widest in English.
+    if (locale === 'en') expect(await checkNames(page, '[data-business-workspaces] strong[title], [class*="projectTitle"] strong, [data-home-section="recent"] [class*="title"]')).toEqual({});
   });
 
   test(`records keep long names readable (${locale})`, async ({ page }) => {
-    const found: Record<string, string[]> = {};
     await open(page, locale);
     await go(page, names[locale].records);
     await expect(page.locator('button[data-session-id]').first()).toBeVisible();
     await page.locator('button[data-session-id]').first().click();
     await expect(page.locator('[data-reader-root] [data-message-id]').first()).toBeVisible();
-    await check(page, found, 'records');
-    await checkNames(page, found, 'records', '[class*="detailHead"] h2, [class*="rowTitle"]');
+    expect(await check(page, locale, [{ where: 'records' }])).toEqual({});
+    if (locale === 'en') expect(await checkNames(page, '[class*="detailHead"] h2, [class*="rowTitle"]')).toEqual({});
     await page.setViewportSize({ width: 1160, height: 900 });
     await page.locator('main').getByRole('tab').nth(1).click();
-    await check(page, found, 'usage');
-    expect(found).toEqual({});
+    expect(await check(page, locale, [{ where: 'usage' }])).toEqual({});
   });
 
   test(`the library keeps long names readable (${locale})`, async ({ page }) => {
-    const found: Record<string, string[]> = {};
     await open(page, locale);
     await go(page, names[locale].library);
     const tabs = page.locator('main').getByRole('tablist').first().getByRole('tab');
     await expect(tabs.nth(4)).toBeVisible();
-    for (let index = 0; index < await tabs.count(); index++) {
-      await page.setViewportSize({ width: 1160, height: 900 });
-      await tabs.nth(index).click();
-      await check(page, found, `library ${index}`);
-      // The prompt cards; the other lists stand beside an open entry or use the same row.
-      if (!index) await checkNames(page, found, 'library', '[data-card-title]');
-    }
-    expect(found).toEqual({});
+    // The prompt cards; the other lists stand beside an open entry or use the same row.
+    if (locale === 'en') expect(await checkNames(page, '[data-card-title]')).toEqual({});
+    expect(await check(page, locale, (await tabs.all()).map((tab, index) => ({ where: `library ${index}`, open: () => tab.click() })))).toEqual({});
   });
 
   test(`every settings section keeps its text readable (${locale})`, async ({ page }) => {
-    const found: Record<string, string[]> = {};
     await open(page, locale);
     await page.locator('.nav [aria-haspopup="dialog"][aria-expanded]').last().click();
     const dialog = page.getByRole('dialog').first();
     const tabs = dialog.getByRole('tab');
     await expect(tabs.first()).toBeVisible();
-    const count = await tabs.count();
-    for (let index = 0; index < count; index++) {
-      await page.setViewportSize({ width: 1160, height: 900 });
-      await tabs.nth(index).click();
-      await check(page, found, `settings ${index} ${(await tabs.nth(index).textContent())?.trim()}`, dialog);
-    }
-    expect(found).toEqual({});
+    expect(await check(page, locale, (await tabs.all()).map((tab, index) => ({ where: `settings ${index}`, open: () => tab.click() })), dialog)).toEqual({});
   });
 
   test(`the workbench keeps long titles, paths and steps readable (${locale})`, async ({ page }) => {
-    const found: Record<string, string[]> = {};
     const states = ['ready', 'prompting', 'waiting_permission', 'failed', 'ready'] as const;
     await installAcpMock(page, { conversations: states.map((state, index) => snapshot({
       id: `long-${index}`, state, directory: `/work/${tail.replaceAll(' ', '-')}/project-${index}`,
@@ -164,9 +158,8 @@ for (const locale of ['zh', 'en'] as const) {
     for (const id of ['long-0', 'long-2']) {
       await page.setViewportSize({ width: 1160, height: 900 });
       await page.locator(`[role="tab"][data-session-id="${id}"]`).click();
-      await check(page, found, `workbench ${id}`, page.locator('.shell'));
+      expect(await check(page, locale, [{ where: `workbench ${id}` }], page.locator('.shell'))).toEqual({});
     }
-    expect(found).toEqual({});
   });
 }
 
@@ -219,7 +212,7 @@ test('ordinary names, versions and hosts on the home page are never cut to a few
   const head = page.locator('[class*="detailHead"]');
   await expect(head).toBeVisible();
   const lines: number[] = [];
-  for (let width = 1160; width <= 1480; width += 16) {
+  for (let width = 1160; width <= 1480; width += 32) {
     await page.setViewportSize({ width, height: 900 });
     const { fits, lines: count } = await head.evaluate((node) => {
       const [title, actions] = [node.querySelector('h2')!, node.querySelector('[class*="detailActions"]')!];

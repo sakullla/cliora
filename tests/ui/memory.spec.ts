@@ -201,6 +201,12 @@ async function openMemory(page: Page, tool = 'Alpha') {
 const entryButton = (page: Page, id: string) => page.getByRole('navigation', { name: '记忆列表' }).locator(`button[data-entry-id="${id}"]`);
 const reader = (page: Page) => page.getByRole('article');
 const editor = (page: Page) => page.getByRole('textbox', { name: '记忆正文' });
+/** The notice of the last save lies over the save button of a tall editor until it leaves. */
+async function closeNotice(page: Page) {
+  const close = page.getByRole('button', { name: '关闭提示' });
+  await close.click();
+  await expect(close).toHaveCount(0);
+}
 
 async function editEntry(page: Page, id: string) {
   await entryButton(page, id).click();
@@ -379,6 +385,7 @@ test('an external fingerprint or save error waits for confirmation before writin
   await expect.poll(async () => (await memoryCalls(page)).filter(call => call.command === 'save_memory').length).toBe(1);
   expect((await memoryCalls(page)).find(call => call.command === 'save_memory')?.args.request).toMatchObject({ text: 'page-text', confirmExternal: true, target: { storeDirectory: alphaAStore } });
 
+  await closeNotice(page);
   await setMode(page, 'external-error');
   await page.getByRole('button', { name: '编辑', exact: true }).click();
   await editor(page).fill('page-text-again');
@@ -472,6 +479,7 @@ test('create picks a destination and states the write location', async ({ page }
   expect(saved?.args.request).toMatchObject({ baseline: '', confirmExternal: false, target: { toolId: 'alpha', scope: 'global', projectPath: null, storeDirectory: alphaGlobalStore } });
 
   // Another existing store can be chosen as the destination.
+  await closeNotice(page);
   await page.getByRole('button', { name: '新建记忆' }).click();
   await page.getByRole('button', { name: '写入到' }).click();
   await page.getByRole('option', { name: /项目 · 栖点 B/ }).click();
@@ -619,6 +627,11 @@ test('OMP reports a non-local memory backend without offering Markdown entries',
   // empty state is not dressed up as an editable Markdown family.
   await expect(page.getByText(/当前后端：hindsight/)).toBeVisible();
   await expect(page.getByText(/hindsight-outbox/)).toBeVisible();
+  await expect(page.getByText(/不展示为本地 Markdown/)).toBeVisible();
+  await expect(page.getByText(/本机仍有 1 个项目的 local Markdown 记忆文件/)).toBeVisible();
+  // The generic "no memory yet" copy would be false while local files still exist on disk.
+  await expect(page.getByText('还没有记忆')).toHaveCount(0);
+  await expect(page.getByText(/本机还没有已落盘的记忆条目/)).toHaveCount(0);
   await expect(page.getByRole('button', { name: '新建记忆' })).toHaveCount(0);
   await expect(entryButton(page, 'memory_summary')).toHaveCount(0);
   // Selecting the managed local backend shows the real native files.
@@ -644,26 +657,15 @@ test('OMP reports a non-local memory backend without offering Markdown entries',
 });
 
 
-for (const [backend, expected] of [
-  ['hindsight', /当前后端：hindsight/],
-  ['future-backend', /未核实值 future-backend/],
-] as const) test(`OMP ${backend} reports its native backend instead of an empty memory family`, async ({ page }) => {
-  await install(page, { backend });
+test('an OMP backend Cliora does not know is reported as it is instead of an empty memory family', async ({ page }) => {
+  await install(page, { backend: 'future-backend' });
   await openMemory(page, 'Zeta');
-  await expect(page.getByText(expected)).toBeVisible();
-  // The generic "no memory yet" copy would be false for a remote/SQLite/decision
-  // backend and for off while local files still exist on disk.
+  await expect(page.getByText(/未核实值 future-backend/)).toBeVisible();
+  await expect(page.getByText(/保留原值不改写/)).toBeVisible();
   await expect(page.getByText('还没有记忆')).toHaveCount(0);
   await expect(page.getByText(/本机还没有已落盘的记忆条目/)).toHaveCount(0);
   await expect(page.getByText(/本机仍有 1 个项目的 local Markdown 记忆文件/)).toBeVisible();
   await expect(page.getByRole('button', { name: '新建记忆' })).toHaveCount(0);
-  if (backend === 'off') {
-    await expect(page.getByText(/不把磁盘上的旧 Markdown 文件当作当前记忆/)).toBeVisible();
-  } else if (backend === 'future-backend') {
-    await expect(page.getByText(/保留原值不改写/)).toBeVisible();
-  } else {
-    await expect(page.getByText(/不展示为本地 Markdown/)).toBeVisible();
-  }
 });
 
 
@@ -800,6 +802,7 @@ test('a long memory keeps the body in view while the list and toolbar stay put',
   expect(editing.editor).toBeGreaterThan(editing.header);
   expect(editing.saveVisible).toBe(true);
   const saved = `---\nname: Long note\ndescription: "摘要只留在列表"\ntype: project\n---\n\n${Array.from({ length: 24 }, (_, index) => `保存后的第 ${index + 1} 段。`).join('\n\n')}\n\n已保存的正文`;
+  await closeNotice(page);
   await editor(page).fill(saved);
   await page.getByRole('button', { name: '保存记忆' }).click();
   await expect(bodyRegion).toContainText('已保存的正文');

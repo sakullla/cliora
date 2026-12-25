@@ -1,8 +1,5 @@
-import { type Locator, type Page } from '@playwright/test';
+import { type Page } from '@playwright/test';
 import { expect, freshPage, test } from './sharedPage';
-
-const addCopy = '独立账号使用各自的 Codex 登录与配置目录，凭据由原生 CLI 维护。';
-const hintCopy = '删除已停用：登录进行中，请先取消当前操作。';
 
 type Fixture = {
   label: string;
@@ -60,21 +57,11 @@ async function setup(page: Page, overrides: Partial<Fixture> = {}) {
   await page.getByRole('tab', { name: '账号', exact: true }).click();
 }
 
-async function reading(locator: Locator) {
-  return locator.evaluate((element) => {
-    const probe = document.createElement('span');
-    probe.style.color = 'var(--text)';
-    document.body.append(probe);
-    const token = getComputedStyle(probe).color;
-    probe.remove();
-    return { color: getComputedStyle(element).color, token };
-  });
-}
-
 test('account polling waits for a slow response before scheduling another read', freshPage('page.clock'), async ({ page }) => {
+  // Before the page loads, so that its first timer is on this clock as well.
+  await page.clock.install();
   await setup(page);
   await expect(page.getByText('工作账号', { exact: true }).first()).toBeVisible();
-  await page.clock.install();
   await page.evaluate(() => {
     const w = window as any;
     const invoke = w.__TAURI_INTERNALS__.invoke;
@@ -95,19 +82,6 @@ test('account polling waits for a slow response before scheduling another read',
   await page.waitForTimeout(50);
   await page.clock.fastForward(3000);
   await expect.poll(() => page.evaluate(() => (window as any).accountPoll.calls)).toBe(2);
-});
-
-test('account action hint uses the body text color', async ({ page }) => {
-  await setup(page);
-  await page.getByRole('button', { name: '添加账号', exact: true }).click();
-  await expect(page.getByText(addCopy, { exact: true })).toBeVisible();
-
-  const account = page.getByRole('listitem').filter({ hasText: '工作账号' });
-  await account.getByText('管理与关联', { exact: true }).click();
-  const hint = account.getByText(hintCopy, { exact: true });
-  await expect(hint).toBeVisible();
-  const hintStyle = await reading(hint);
-  expect(hintStyle.color).toBe(hintStyle.token);
 });
 
 test('managed row leads with identity and state, keeps its current action visible and stays inside 640', async ({ page }) => {

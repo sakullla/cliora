@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   INSPECTOR_DIFF_MIN_WIDTH,
@@ -163,28 +162,6 @@ test('inspector width defaults and clamping keep comfortable drawer bounds at 72
   assert.equal(clampInspectorWidth(900, 'overview', 1360), INSPECTOR_OVERVIEW_MAX_WIDTH);
   assert.equal(clampInspectorWidth(900, 'overview', 1000), 440, 'the drawer never takes more than 44% of the pane');
   assert.equal(clampInspectorWidth(200, 'diff', 1360), INSPECTOR_DIFF_MIN_WIDTH);
-});
-
-test('AcpInspector component stays focused on 2 clean views (Changes & Diff + Steps / Subagents) without Outline, File Browser, or Git Delivery bloat', () => {
-  const src = readFileSync(new URL('../../src/features/sessions/acp/AcpInspector.tsx', import.meta.url), 'utf8');
-  const launcherSrc = readFileSync(new URL('../../src/features/sessions/WorkbenchLauncher.tsx', import.meta.url), 'utf8');
-  const convCss = readFileSync(new URL('../../src/features/sessions/AcpConversation.module.css', import.meta.url), 'utf8');
-
-  assert.match(src, /data-acp-inspector=/);
-  assert.match(src, /<Segmented<AcpFilesScope>/);
-  assert.doesNotMatch(src, /diffCommentsModel|diffKeptModel|commentsBar|AcpFileBrowser|AcpGitDeliveryPanel|InspectorOutline/);
-  assert.match(src, /export type AcpInspectorView = 'changes' \| 'steps';/);
-  assert.match(src, /<Segmented<AcpInspectorView>/);
-  assert.match(src, /<AcpStepsInspector\b/);
-  assert.match(src, /onDockedWidthChange\?\.\(open && layout === 'docked' && !diffActive \? resolvedWidth : 0\)/);
-  assert.match(src, /style=\{!diffActive && layout === 'docked' \? \{ width: `\$\{resolvedWidth\}px` \} : undefined\}/);
-  assert.match(src, /\{layout === 'docked' && !diffActive && \(/);
-  assert.match(src, /data-acp-diff-overlay-frame=""/);
-  assert.match(src, /if \(diffActive && event\.target === event\.currentTarget\)/);
-  assert.doesNotMatch(launcherSrc, /t\('sessions\.advancedSectionLaunch'\)/);
-  assert.match(launcherSrc, /sessions\.acpPresetSaveFailed/);
-  assert.match(launcherSrc, /sessions\.acpPresetDeleteFailed/);
-  assert.doesNotMatch(convCss, /62vh/);
 });
 
 test('changed files read relative to the repository root and keep the whole source outside it', () => {

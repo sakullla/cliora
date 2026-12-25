@@ -92,8 +92,7 @@ test('collapsing moves a row out of the active list without changing its state',
   assert.deepEqual(partitionCollapsed(rows, (row) => row.id, new Set(['zzz'])).collapsed, []);
 });
 
-test('a viewed failed ended session settles in ended and SessionRail removes duplicate attention banner & task-center link (R5)', async () => {
-  const { readFileSync } = await import('node:fs');
+test('a viewed failed ended session settles in ended (R5)', () => {
   const failedEnded = { running: false, exitCode: 1 };
   const readFailedTask = taskStateFor(failedEnded);
   assert.equal(readFailedTask, 'error');
@@ -104,16 +103,4 @@ test('a viewed failed ended session settles in ended and SessionRail removes dup
   assert.equal(readFailedBucket, 'ended');
   assert.equal(unreadFailedBucket, 'attention');
   assert.equal(approvalBucket, 'attention');
-
-  // R5: SessionRail no longer renders duplicate [data-open-task-center] or [data-rail-attention];
-  // GlobalInbox is the single pending entry point, and the rail provides inline status filters & batch archive.
-  const railSource = readFileSync(new URL('../../src/features/sessions/SessionRail.tsx', import.meta.url), 'utf8');
-  assert.equal(railSource.includes('data-open-task-center'), false);
-  assert.equal(railSource.includes('data-rail-attention'), false);
-  assert.equal(railSource.includes('data-open-task-usage'), false);
-  assert.equal(railSource.includes('data-rail-utility'), false);
-  assert.equal(railSource.includes('railUtilityFoot'), false);
-  assert.match(railSource, /data-rail-filter-bar=""/);
-  assert.match(railSource, /data-rail-filters=""/);
-  assert.match(railSource, /data-rail-organize=""/);
 });

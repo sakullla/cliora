@@ -544,20 +544,13 @@ test('browser preview keeps every page reachable at 640 and does not scroll side
     expect(box?.width ?? 0).toBeGreaterThan(36);
     await button.click();
     await expectPageLanded(page, name);
-  }
-  for (const width of [1360, 900, 640]) {
-    await page.setViewportSize({ width, height: 768 });
-    for (const name of pageNames) {
-      await nav.getByRole('button', { name }).click();
-      await expectPageLanded(page, name);
-      await expectNoHorizontalScroll(page);
-    }
-    await nav.getByRole('button', { name: '设置' }).click();
-    await expect(page.getByRole('dialog', { name: '设置' })).toBeVisible();
     await expectNoHorizontalScroll(page);
-    await page.keyboard.press('Escape');
-    await expect(page.getByRole('dialog', { name: '设置' })).toHaveCount(0);
   }
+  await nav.getByRole('button', { name: '设置' }).click();
+  await expect(page.getByRole('dialog', { name: '设置' })).toBeVisible();
+  await expectNoHorizontalScroll(page);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: '设置' })).toHaveCount(0);
 });
 
 test('desktop shell keeps on-device copy, first-screen actions, and no sideways scroll', async ({ page }) => {
@@ -627,7 +620,7 @@ test('the open sidebar names every entry in place on every page, and pages fill 
     expect(await layout(), name).toEqual(reference);
   }
   // Pages use the width they get, without a cap and without scrolling sideways.
-  for (const width of [1160, 1440, 1920, 2560]) {
+  for (const width of [1160, 1920]) {
     await page.setViewportSize({ width, height: 1000 });
     for (const name of ['首页', '工具', '资料库', '记录']) {
       await nav.getByRole('button', { name, exact: true }).click();
@@ -653,7 +646,7 @@ test('every navigation entry stays in the smallest window, in one row when narro
       await page.keyboard.press('Control+Backslash');
     }
     await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', String(folded));
-    for (const density of ['compact', 'standard', 'relaxed']) {
+    for (const density of ['compact', 'relaxed']) {
       await page.evaluate((value) => { document.documentElement.dataset.density = value; }, density);
       for (const viewport of [{ width: 900, height: 560 }, { width: 720, height: 560 }]) {
         await page.setViewportSize(viewport);

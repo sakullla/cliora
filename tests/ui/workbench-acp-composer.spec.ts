@@ -818,11 +818,13 @@ function queueingConversation() {
   });
 }
 
-for (const width of [1360, 720]) {
-  test(`at ${width}px a running turn with a draft keeps one switchable send action and 停止 inside the card, with readable pickers and no key hints`, async ({ page }) => {
+test('a running turn with a draft keeps one switchable send action and 停止 inside the card at 1360px and 720px, with readable pickers and no key hints', async ({ page }) => {
+  await installAcpMock(page, { conversations: [queueingConversation()] });
+  await openWorkbench(page);
+  for (const width of [1360, 720]) await test.step(`${width}px`, async () => {
     await page.setViewportSize({ width, height: 900 });
-    await installAcpMock(page, { conversations: [queueingConversation()] });
-    await openWorkbench(page);
+    // The row folds after the new width was laid out.
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     const body = page.locator('[data-acp-body="a1"]');
     const card = body.locator('[data-acp-composer-card]');
     await body.locator('[data-acp-input-wrap] textarea').fill('下一条跟进任务');
@@ -866,7 +868,7 @@ for (const width of [1360, 720]) {
     });
     expect(squeezed).toEqual([]);
   });
-}
+});
 
 test('a pane too narrow for the row folds the pickers, then wraps, and never clips 停止', freshPage('addInitScript narrows the input'), async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
@@ -1263,49 +1265,50 @@ test('R2: AcpQueue supports move-up/down buttons and drag-and-drop reorder synce
   expect(pageErrors).toEqual([]);
 });
 
-for (const { width, height } of [{ width: 1360, height: 900 }, { width: 720, height: 720 }]) {
-  test(`R4: at ${width}px the run status stays above one or more queued prompts while its process is open`, async ({ page }) => {
+test('R4: the run status stays above one or more queued prompts while its process is open, at 1360px and 720px', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+  const entry = (id: string) => ({ id, text: `排队的消息 ${id}`, attachments: [], labels: [], immediate: false, editing: false });
+  const queue = (count: number) => ({ items: Array.from({ length: count }, (_, index) => entry(`q${index + 1}`)), paused: false, error: '' });
+  const command = `npm run verify -- ${'--project=desktop-regression '.repeat(8)}`;
+  await installAcpMock(page, { conversations: [snapshot({
+    id: 'a1', directory: 'C:/work', state: 'running', queue: queue(0),
+    timeline: [
+      { kind: 'message', id: 'u1', role: 'user', text: '执行长任务', truncated: false, turnId: 'turn-1', subagent: null },
+      toolItem('r1', { title: '读取 package.json', toolKind: 'read', status: 'completed', turnId: 'turn-1' }),
+      toolItem('x1', { title: command, toolKind: 'execute', status: 'in_progress', turnId: 'turn-1' }),
+    ],
+  })] });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  const status = body.locator('[data-acp-status]');
+  const proc = body.locator('[data-acp-process]').first();
+  // Running process starts collapsed into 1 quiet summary line by default; click expands it inline.
+  await expect(proc).not.toHaveAttribute('data-open', 'true');
+  await proc.locator('button[aria-expanded]').first().click();
+  await expect(proc).toHaveAttribute('data-open', 'true');
+  // Without a queue the expanded process already says it.
+  await expect(status).toHaveCount(0);
+  let seq = 10;
+
+  for (const { width, height, count } of [{ width: 1360, height: 900, count: 1 }, { width: 1360, height: 900, count: 6 }, { width: 720, height: 720, count: 6 }, { width: 720, height: 720, count: 1 }]) {
     await page.setViewportSize({ width, height });
-    const entry = (id: string) => ({ id, text: `排队的消息 ${id}`, attachments: [], labels: [], immediate: false, editing: false });
-    const queue = (count: number) => ({ items: Array.from({ length: count }, (_, index) => entry(`q${index + 1}`)), paused: false, error: '' });
-    const command = `npm run verify -- ${'--project=desktop-regression '.repeat(8)}`;
-    await installAcpMock(page, { conversations: [snapshot({
-      id: 'a1', directory: 'C:/work', state: 'running', queue: queue(0),
-      timeline: [
-        { kind: 'message', id: 'u1', role: 'user', text: '执行长任务', truncated: false, turnId: 'turn-1', subagent: null },
-        toolItem('r1', { title: '读取 package.json', toolKind: 'read', status: 'completed', turnId: 'turn-1' }),
-        toolItem('x1', { title: command, toolKind: 'execute', status: 'in_progress', turnId: 'turn-1' }),
-      ],
-    })] });
-    await openWorkbench(page);
-    const body = page.locator('[data-acp-body="a1"]');
-    const status = body.locator('[data-acp-status]');
-    const proc = body.locator('[data-acp-process]').first();
-    // Running process starts collapsed into 1 quiet summary line by default; click expands it inline.
-    await expect(proc).not.toHaveAttribute('data-open', 'true');
-    await proc.locator('button[aria-expanded]').first().click();
-    await expect(proc).toHaveAttribute('data-open', 'true');
-    // Without a queue the expanded process already says it.
-    await expect(status).toHaveCount(0);
+    seq += 1;
+    await page.evaluate((next) => (window as any).__acpSessionState('a1', { queue: next.queue, seq: next.seq }), { queue: queue(count), seq });
+    await expect(body.locator('[data-acp-queue-item]')).toHaveCount(count);
+    await expect(body.locator('[data-acp-process]').first()).toHaveAttribute('data-open', 'true');
+    await expect(status).toContainText('正在执行');
+    const line = (await status.boundingBox())!;
+    const tray = (await body.locator('[data-acp-queue]').boundingBox())!;
+    const label = await status.locator('[data-acp-activity]').evaluate((node) => ({ width: node.clientWidth, height: node.getBoundingClientRect().height }));
+    expect(label.width).toBeGreaterThan(100);
+    expect(line.height).toBeLessThanOrEqual(28);
+    expect(line.x).toBeGreaterThanOrEqual(tray.x - 1);
+    expect(line.x + line.width).toBeLessThanOrEqual(tray.x + tray.width + 1);
+    expect(tray.y - (line.y + line.height)).toBeGreaterThanOrEqual(0);
+    expect(tray.y - (line.y + line.height)).toBeLessThanOrEqual(12);
+    expect((await body.getByRole('log').boundingBox())!.height).toBeGreaterThanOrEqual(160);
+  }
 
-    for (const count of [1, 6]) {
-      await page.evaluate((next) => (window as any).__acpSessionState('a1', { queue: next.queue, seq: next.seq }), { queue: queue(count), seq: 10 + count });
-      await expect(body.locator('[data-acp-queue-item]')).toHaveCount(count);
-      await expect(body.locator('[data-acp-process]').first()).toHaveAttribute('data-open', 'true');
-      await expect(status).toContainText('正在执行');
-      const line = (await status.boundingBox())!;
-      const tray = (await body.locator('[data-acp-queue]').boundingBox())!;
-      const label = await status.locator('[data-acp-activity]').evaluate((node) => ({ width: node.clientWidth, height: node.getBoundingClientRect().height }));
-      expect(label.width).toBeGreaterThan(100);
-      expect(line.height).toBeLessThanOrEqual(28);
-      expect(line.x).toBeGreaterThanOrEqual(tray.x - 1);
-      expect(line.x + line.width).toBeLessThanOrEqual(tray.x + tray.width + 1);
-      expect(tray.y - (line.y + line.height)).toBeGreaterThanOrEqual(0);
-      expect(tray.y - (line.y + line.height)).toBeLessThanOrEqual(12);
-      expect((await body.getByRole('log').boundingBox())!.height).toBeGreaterThanOrEqual(160);
-    }
-
-    await page.evaluate((next) => (window as any).__acpSessionState('a1', { queue: next, seq: 30 }), queue(0));
-    await expect(status).toHaveCount(0);
-  });
-}
+  await page.evaluate((next) => (window as any).__acpSessionState('a1', { queue: next, seq: 30 }), queue(0));
+  await expect(status).toHaveCount(0);
+});

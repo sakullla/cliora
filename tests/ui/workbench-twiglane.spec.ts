@@ -281,6 +281,18 @@ async function openWorkbench(page: Page) {
   await expect(page.getByRole('tablist', { name: '会话列表' }).getByRole('tab').first()).toBeVisible();
 }
 
+/** The next step of a test: the menu closed, no review started, and the worktree back at its first commit. */
+async function startOver(page: Page) {
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await page.evaluate((oid) => {
+    const harness = (window as unknown as { __harness: { starts: unknown[]; headOid: string; files: number } }).__harness;
+    harness.starts.length = 0;
+    harness.headOid = oid;
+    harness.files = 46;
+  }, BASE);
+}
+
 async function openGitMenu(page: Page, label: RegExp) {
   const chip = page.getByRole('region', { name: '当前会话' }).locator('[data-stage-git-chip]');
   const pattern = new RegExp(label.source.replace(/^\^/, ''), label.flags);
@@ -345,28 +357,95 @@ test('repeated refreshes serialize Git scans and discard the obsolete result', a
   })).toEqual({ started: 2, peak: 1 });
 });
 
-test('a local session can start a review and sees the receipt', async ({ page }) => {
+test('a review is started, received or refused, and what it returns is checked against the real worktree', async ({ page }) => {
   await installDesktop(page);
   await openWorkbench(page);
-  const menu = await openGitMenu(page, /^Git 分支 feature\/twiglane/);
+  await test.step('a local session can start a review and sees the receipt', async () => {
+    const menu = await openGitMenu(page, /^Git 分支 feature\/twiglane/);
 
-  // The entry lives in the existing Git menu, next to the real uncommitted count.
-  const group = menu.getByRole('group', { name: '改动审阅' });
-  await expect(group.getByRole('status')).toHaveText('在 Twiglane 审查、提交或合入；栖点不会写入仓库。');
-  await expect(group).toContainText('feature/twiglane · 4f3c2b1 · 46 个未提交文件');
+    // The entry lives in the existing Git menu, next to the real uncommitted count.
+    const group = menu.getByRole('group', { name: '改动审阅' });
+    await expect(group.getByRole('status')).toHaveText('在 Twiglane 审查、提交或合入；栖点不会写入仓库。');
+    await expect(group).toContainText('feature/twiglane · 4f3c2b1 · 46 个未提交文件');
 
-  await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
-  await expect(group.getByRole('status')).toHaveText('正在等待 Twiglane 确认…');
-  const started = await page.evaluate(() => (window as unknown as { __harness: { starts: Array<{ sessionId: string; reviewId: string }> } }).__harness.starts);
-  expect(started).toHaveLength(1);
-  expect(started[0].sessionId).toBe('s1');
+    await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
+    await expect(group.getByRole('status')).toHaveText('正在等待 Twiglane 确认…');
+    const started = await page.evaluate(() => (window as unknown as { __harness: { starts: Array<{ sessionId: string; reviewId: string }> } }).__harness.starts);
+    expect(started).toHaveLength(1);
+    expect(started[0].sessionId).toBe('s1');
 
-  await page.evaluate((reviewId) => (window as unknown as { __emitDeepLink: (url: string) => void }).__emitDeepLink(
-    'cliora://review?v=2&event=accepted&reviewId=' + reviewId + '&sessionId=s1-0000-0000-0000-000000000000',
-  ), started[0].reviewId);
+    await page.evaluate((reviewId) => (window as unknown as { __emitDeepLink: (url: string) => void }).__emitDeepLink(
+      'cliora://review?v=2&event=accepted&reviewId=' + reviewId + '&sessionId=s1-0000-0000-0000-000000000000',
+    ), started[0].reviewId);
 
-  await expect(group.getByRole('status')).toHaveText('Twiglane 已打开这个工作区，可以开始审查。');
-  await expect(group.getByRole('menuitem', { name: '在 Twiglane 中审查' })).toBeVisible();
+    await expect(group.getByRole('status')).toHaveText('Twiglane 已打开这个工作区，可以开始审查。');
+    await expect(group.getByRole('menuitem', { name: '在 Twiglane 中审查' })).toBeVisible();
+  });
+  await test.step('an edit left uncommitted returns to the original session with the real uncommitted count', async () => {
+    await startOver(page);
+    const { group, reviewId } = await startOnS1(page);
+    await page.evaluate(() => { (window as unknown as { __harness: { files: number } }).__harness.files = 3; });
+    await emit(page, 'cliora://review?v=2&event=returned&reviewId=' + reviewId + S1 + '&outcome=reviewed&worktreeState=dirty');
+
+    await expect(group.getByRole('status')).toHaveText('这次没有提交或合入；工作区有 3 个未提交文件。');
+    await expect(group).toContainText('3 个未提交文件');
+    // 已经复核真实状态，但没有任何会话或 Git 写入。
+    const calls = await page.evaluate(() => (window as unknown as { __harness: { calls: string[] } }).__harness.calls);
+    expect(calls).toContain('workbench_code_status');
+    expect(calls.filter((name) => /^(launch_|commit|stage|push|discard|reset)/.test(name))).toEqual([]);
+  });
+  await test.step('a commit with changes left over is confirmed and still shows the remaining files', async () => {
+    await startOver(page);
+    const { group, reviewId } = await startOnS1(page);
+    await page.evaluate((oid) => {
+      const harness = (window as unknown as { __harness: { headOid: string; files: number } }).__harness;
+      harness.headOid = oid;
+      harness.files = 2;
+    }, NEXT);
+    await emit(page, 'cliora://review?v=2&event=returned&reviewId=' + reviewId + S1 + '&outcome=committed&headOid=' + NEXT + '&worktreeState=dirty');
+    await expect(group.getByRole('status')).toHaveText('Twiglane 已提交 1a2b3c4；工作区仍有 2 个未提交文件。');
+  });
+  await test.step('a worktree claim that disagrees with the real state stays unconfirmed', async () => {
+    await startOver(page);
+    const { group, reviewId } = await startOnS1(page);
+    // Twiglane 说干净，但真实工作区仍有 46 个未提交文件。
+    await emit(page, 'cliora://review?v=2&event=returned&reviewId=' + reviewId + S1 + '&outcome=reviewed&worktreeState=clean');
+    await expect(group.getByRole('status')).toHaveText('结果未确认：Twiglane 声明的工作区状态与当前真实状态不一致。');
+    await expect(group).toContainText('以重新读取的真实 Git 状态为准');
+    await expect(group).toContainText('46 个未提交文件');
+  });
+  await test.step('a returned result that no longer matches HEAD stays unconfirmed and keeps the real status', async () => {
+    await startOver(page);
+    const menu = await openGitMenu(page, /^Git 分支 feature\/twiglane/);
+    const group = menu.getByRole('group', { name: '改动审阅' });
+    await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
+    const started = await page.evaluate(() => (window as unknown as { __harness: { starts: Array<{ reviewId: string }> } }).__harness.starts);
+
+    // 外部 AI 又提交了一次：返回的 OID 已经不是当前 HEAD。
+    await page.evaluate(() => { (window as unknown as { __harness: { headOid: string } }).__harness.headOid = '9999999999999999999999999999999999999999'; });
+    await page.evaluate((reviewId) => (window as unknown as { __emitDeepLink: (url: string) => void }).__emitDeepLink(
+      'cliora://review?v=2&event=returned&reviewId=' + reviewId + '&sessionId=s1-0000-0000-0000-000000000000&outcome=merged&headOid=' + '1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d' + '&worktreeState=dirty',
+    ), started[0].reviewId);
+
+    await expect(group.getByRole('status')).toHaveText('结果未确认：返回的提交与当前 HEAD 不一致。');
+    await expect(group).not.toContainText('已合入');
+    // 真实读取仍然展示，并给出重试。
+    await expect(group).toContainText('9999999');
+    await expect(group.getByRole('menuitem', { name: '重新读取状态' })).toBeVisible();
+  });
+  await test.step('a rejected review shows the stable reason instead of a raw Git error', async () => {
+    await startOver(page);
+    const menu = await openGitMenu(page, /^Git 分支 feature\/twiglane/);
+    const group = menu.getByRole('group', { name: '改动审阅' });
+    await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
+    const started = await page.evaluate(() => (window as unknown as { __harness: { starts: Array<{ reviewId: string }> } }).__harness.starts);
+
+    await page.evaluate((reviewId) => (window as unknown as { __emitDeepLink: (url: string) => void }).__emitDeepLink(
+      'cliora://review?v=2&event=rejected&reviewId=' + reviewId + '&sessionId=s1-0000-0000-0000-000000000000&reason=not_a_worktree',
+    ), started[0].reviewId);
+
+    await expect(group.getByRole('status')).toHaveText('Twiglane 没有打开这个工作区 · 目标不是 Git 工作树根目录。');
+  });
 });
 
 test('an unanswered review becomes unknown after ten seconds and a retry uses a new reviewId', freshPage('page.clock'), async ({ page }) => {
@@ -392,65 +471,57 @@ test('an unanswered review becomes unknown after ten seconds and a retry uses a 
   await expect(group.getByRole('status')).toHaveText('正在等待 Twiglane 确认…');
 });
 
-test('a rejected review shows the stable reason instead of a raw Git error', async ({ page }) => {
+test('a commit is verified with the menu closed, and extensions change no verdict', async ({ page }) => {
   await installDesktop(page);
   await openWorkbench(page);
-  const menu = await openGitMenu(page, /^Git 分支 feature\/twiglane/);
-  const group = menu.getByRole('group', { name: '改动审阅' });
-  await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
-  const started = await page.evaluate(() => (window as unknown as { __harness: { starts: Array<{ reviewId: string }> } }).__harness.starts);
+  await test.step('a returned commit is verified even with the Git menu closed', async () => {
+    const menu = await openGitMenu(page, /^Git 分支 feature\/twiglane/);
+    const group = menu.getByRole('group', { name: '改动审阅' });
+    await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
+    const started = await page.evaluate(() => (window as unknown as { __harness: { starts: Array<{ reviewId: string }> } }).__harness.starts);
+    await page.keyboard.press('Escape');
 
-  await page.evaluate((reviewId) => (window as unknown as { __emitDeepLink: (url: string) => void }).__emitDeepLink(
-    'cliora://review?v=2&event=rejected&reviewId=' + reviewId + '&sessionId=s1-0000-0000-0000-000000000000&reason=not_a_worktree',
-  ), started[0].reviewId);
+    // Twiglane really committed: the worktree HEAD is now the returned OID and nothing is left over.
+    await page.evaluate((oid) => {
+      const harness = (window as unknown as { __harness: { headOid: string; files: number } }).__harness;
+      harness.headOid = oid;
+      harness.files = 0;
+    }, NEXT);
+    await page.evaluate((reviewId) => (window as unknown as { __emitDeepLink: (url: string) => void }).__emitDeepLink(
+      'cliora://review?v=2&event=returned&reviewId=' + reviewId + '&sessionId=s1-0000-0000-0000-000000000000&outcome=committed&headOid=' + '1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d' + '&worktreeState=clean',
+    ), started[0].reviewId);
 
-  await expect(group.getByRole('status')).toHaveText('Twiglane 没有打开这个工作区 · 目标不是 Git 工作树根目录。');
-});
+    // A closed menu must still verify HEAD before announcing the returned result.
+    await expect(page.getByText('Twiglane 已提交 1a2b3c4。').first()).toBeVisible();
+    await openGitMenu(page, /^Git 分支 feature\/twiglane/);
+    await expect(group.getByRole('status')).toHaveText('Twiglane 已提交 1a2b3c4。');
+  });
+  await test.step('bounded meta is kept without changing the verdict, and v1 or malformed extensions write nothing', async () => {
+    await startOver(page);
+    const { group, reviewId } = await startOnS1(page);
+    await emit(page, 'cliora://review?v=2&event=accepted&reviewId=' + reviewId + S1);
+    await expect(group.getByRole('status')).toHaveText('Twiglane 已打开这个工作区，可以开始审查。');
 
-test('a returned commit is verified even with the Git menu closed', async ({ page }) => {
-  await installDesktop(page);
-  await openWorkbench(page);
-  const menu = await openGitMenu(page, /^Git 分支 feature\/twiglane/);
-  const group = menu.getByRole('group', { name: '改动审阅' });
-  await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
-  const started = await page.evaluate(() => (window as unknown as { __harness: { starts: Array<{ reviewId: string }> } }).__harness.starts);
-  await page.keyboard.press('Escape');
+    // 版本不匹配与畸形扩展：都被忽略，状态不变，也不弹“已失效”。
+    for (const url of [
+      'cliora://review?v=1&event=returned&reviewId=' + reviewId + S1 + '&outcome=reviewed',
+      'cliora://review?v=2&event=returned&reviewId=' + reviewId + S1 + '&outcome=reviewed&worktreeState=dirty&meta.X.y=1',
+      'cliora://review?v=2&event=returned&reviewId=' + reviewId + S1 + '&outcome=reviewed',
+    ]) {
+      await emit(page, url);
+    }
+    await expect(group.getByRole('status')).toHaveText('Twiglane 已打开这个工作区，可以开始审查。');
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    const state = await page.evaluate((id) => (window as unknown as { __harness: { reviews: Record<string, { status: string }> } }).__harness.reviews[id], reviewId);
+    expect(state.status).toBe('accepted');
 
-  // Twiglane really committed: the worktree HEAD is now the returned OID and nothing is left over.
-  await page.evaluate((oid) => {
-    const harness = (window as unknown as { __harness: { headOid: string; files: number } }).__harness;
-    harness.headOid = oid;
-    harness.files = 0;
-  }, NEXT);
-  await page.evaluate((reviewId) => (window as unknown as { __emitDeepLink: (url: string) => void }).__emitDeepLink(
-    'cliora://review?v=2&event=returned&reviewId=' + reviewId + '&sessionId=s1-0000-0000-0000-000000000000&outcome=committed&headOid=' + '1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d' + '&worktreeState=clean',
-  ), started[0].reviewId);
-
-  // A closed menu must still verify HEAD before announcing the returned result.
-  await expect(page.getByText('Twiglane 已提交 1a2b3c4。').first()).toBeVisible();
-  await openGitMenu(page, /^Git 分支 feature\/twiglane/);
-  await expect(group.getByRole('status')).toHaveText('Twiglane 已提交 1a2b3c4。');
-});
-
-test('a returned result that no longer matches HEAD stays unconfirmed and keeps the real status', async ({ page }) => {
-  await installDesktop(page);
-  await openWorkbench(page);
-  const menu = await openGitMenu(page, /^Git 分支 feature\/twiglane/);
-  const group = menu.getByRole('group', { name: '改动审阅' });
-  await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
-  const started = await page.evaluate(() => (window as unknown as { __harness: { starts: Array<{ reviewId: string }> } }).__harness.starts);
-
-  // 外部 AI 又提交了一次：返回的 OID 已经不是当前 HEAD。
-  await page.evaluate(() => { (window as unknown as { __harness: { headOid: string } }).__harness.headOid = '9999999999999999999999999999999999999999'; });
-  await page.evaluate((reviewId) => (window as unknown as { __emitDeepLink: (url: string) => void }).__emitDeepLink(
-    'cliora://review?v=2&event=returned&reviewId=' + reviewId + '&sessionId=s1-0000-0000-0000-000000000000&outcome=merged&headOid=' + '1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d' + '&worktreeState=dirty',
-  ), started[0].reviewId);
-
-  await expect(group.getByRole('status')).toHaveText('结果未确认：返回的提交与当前 HEAD 不一致。');
-  await expect(group).not.toContainText('已合入');
-  // 真实读取仍然展示，并给出重试。
-  await expect(group).toContainText('9999999');
-  await expect(group.getByRole('menuitem', { name: '重新读取状态' })).toBeVisible();
+    // 合法的说明性 meta 被保留，结论仍由真实 Git 状态决定。
+    await emit(page, 'cliora://review?v=2&event=returned&reviewId=' + reviewId + S1 + '&outcome=reviewed&worktreeState=dirty&meta.twiglane.version=0.3.3');
+    await expect(group.getByRole('status')).toHaveText('这次没有提交或合入；工作区有 46 个未提交文件。');
+    await expect(group).not.toContainText('0.3.3');
+    const kept = await page.evaluate((id) => (window as unknown as { __harness: { reviews: Record<string, { meta?: Record<string, string> }> } }).__harness.reviews[id].meta, reviewId);
+    expect(kept).toEqual({ 'twiglane.version': '0.3.3' });
+  });
 });
 
 test('an unknown status is shown as unknown and can be retried', async ({ page }) => {
@@ -521,63 +592,6 @@ async function emit(page: Page, url: string) {
 
 const S1 = '&sessionId=s1-0000-0000-0000-000000000000';
 
-test('an edit left uncommitted returns to the original session with the real uncommitted count', async ({ page }) => {
-  await installDesktop(page);
-  await openWorkbench(page);
-  const { group, reviewId } = await startOnS1(page);
-  await page.evaluate(() => { (window as unknown as { __harness: { files: number } }).__harness.files = 3; });
-  await emit(page, 'cliora://review?v=2&event=returned&reviewId=' + reviewId + S1 + '&outcome=reviewed&worktreeState=dirty');
-
-  await expect(group.getByRole('status')).toHaveText('这次没有提交或合入；工作区有 3 个未提交文件。');
-  await expect(group).toContainText('3 个未提交文件');
-  // 已经复核真实状态，但没有任何会话或 Git 写入。
-  const calls = await page.evaluate(() => (window as unknown as { __harness: { calls: string[] } }).__harness.calls);
-  expect(calls).toContain('workbench_code_status');
-  expect(calls.filter((name) => /^(launch_|commit|stage|push|discard|reset)/.test(name))).toEqual([]);
-});
-
-test('a commit with changes left over is confirmed and still shows the remaining files', async ({ page }) => {
-  await installDesktop(page);
-  await openWorkbench(page);
-  const { group, reviewId } = await startOnS1(page);
-  await page.evaluate((oid) => {
-    const harness = (window as unknown as { __harness: { headOid: string; files: number } }).__harness;
-    harness.headOid = oid;
-    harness.files = 2;
-  }, NEXT);
-  await emit(page, 'cliora://review?v=2&event=returned&reviewId=' + reviewId + S1 + '&outcome=committed&headOid=' + NEXT + '&worktreeState=dirty');
-  await expect(group.getByRole('status')).toHaveText('Twiglane 已提交 1a2b3c4；工作区仍有 2 个未提交文件。');
-});
-
-test('a worktree claim that disagrees with the real state stays unconfirmed', async ({ page }) => {
-  await installDesktop(page);
-  await openWorkbench(page);
-  const { group, reviewId } = await startOnS1(page);
-  // Twiglane 说干净，但真实工作区仍有 46 个未提交文件。
-  await emit(page, 'cliora://review?v=2&event=returned&reviewId=' + reviewId + S1 + '&outcome=reviewed&worktreeState=clean');
-  await expect(group.getByRole('status')).toHaveText('结果未确认：Twiglane 声明的工作区状态与当前真实状态不一致。');
-  await expect(group).toContainText('以重新读取的真实 Git 状态为准');
-  await expect(group).toContainText('46 个未提交文件');
-});
-
-test('a returned review whose real status cannot be read is unconfirmed, never clean', async ({ page }) => {
-  await installDesktop(page);
-  await page.addInitScript(() => {
-    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, any>) => Promise<unknown> } }).__TAURI_INTERNALS__;
-    const original = internals.invoke;
-    internals.invoke = async (command: string, args: Record<string, any> = {}) => {
-      if (command === 'workbench_code_status' && (window as unknown as { __failStatus?: boolean }).__failStatus) throw { code: 'read_failed', message: 'x' };
-      return original(command, args);
-    };
-  });
-  await openWorkbench(page);
-  const { group, reviewId } = await startOnS1(page);
-  await page.evaluate(() => { (window as unknown as { __failStatus?: boolean }).__failStatus = true; });
-  await emit(page, 'cliora://review?v=2&event=returned&reviewId=' + reviewId + S1 + '&outcome=reviewed&worktreeState=clean');
-  await expect(group.getByRole('status')).toHaveText('已返回，但这次没有读到真实 Git 状态，结果未确认。');
-  await expect(group).not.toContainText('没有未提交文件');
-});
-
 test('a read that never reached Git cannot put a returned review in the review list', async ({ page }) => {
   await installDesktop(page);
   await page.addInitScript(() => {
@@ -603,6 +617,7 @@ test('a read that never reached Git cannot put a returned review in the review l
   await page.evaluate(() => { (window as unknown as { __failStatus?: boolean }).__failStatus = true; });
   await emit(page, 'cliora://review?v=2&event=returned&reviewId=' + reviewId + S1 + '&outcome=reviewed&worktreeState=clean');
   await expect(group.getByRole('status')).toHaveText('已返回，但这次没有读到真实 Git 状态，结果未确认。');
+  await expect(group).not.toContainText('没有未提交文件');
   await expect(row).not.toHaveAttribute('data-task', 'readyReview');
   await expect(row).not.toContainText('审阅结果已核对');
   await expect(rail.locator('[data-bucket="review"]')).toHaveCount(0);
@@ -618,34 +633,6 @@ test('a read that never reached Git cannot put a returned review in the review l
   await expect(row).not.toHaveAttribute('data-task', 'readyReview');
   await expect(row).not.toContainText('审阅结果已核对');
   await expect(rail.locator('[data-bucket="review"]')).toHaveCount(0);
-});
-
-test('bounded meta is kept without changing the verdict, and v1 or malformed extensions write nothing', async ({ page }) => {
-  await installDesktop(page);
-  await openWorkbench(page);
-  const { group, reviewId } = await startOnS1(page);
-  await emit(page, 'cliora://review?v=2&event=accepted&reviewId=' + reviewId + S1);
-  await expect(group.getByRole('status')).toHaveText('Twiglane 已打开这个工作区，可以开始审查。');
-
-  // 版本不匹配与畸形扩展：都被忽略，状态不变，也不弹“已失效”。
-  for (const url of [
-    'cliora://review?v=1&event=returned&reviewId=' + reviewId + S1 + '&outcome=reviewed',
-    'cliora://review?v=2&event=returned&reviewId=' + reviewId + S1 + '&outcome=reviewed&worktreeState=dirty&meta.X.y=1',
-    'cliora://review?v=2&event=returned&reviewId=' + reviewId + S1 + '&outcome=reviewed',
-  ]) {
-    await emit(page, url);
-  }
-  await expect(group.getByRole('status')).toHaveText('Twiglane 已打开这个工作区，可以开始审查。');
-  await expect(page.getByRole('alert')).toHaveCount(0);
-  const state = await page.evaluate((id) => (window as unknown as { __harness: { reviews: Record<string, { status: string }> } }).__harness.reviews[id], reviewId);
-  expect(state.status).toBe('accepted');
-
-  // 合法的说明性 meta 被保留，结论仍由真实 Git 状态决定。
-  await emit(page, 'cliora://review?v=2&event=returned&reviewId=' + reviewId + S1 + '&outcome=reviewed&worktreeState=dirty&meta.twiglane.version=0.3.3');
-  await expect(group.getByRole('status')).toHaveText('这次没有提交或合入；工作区有 46 个未提交文件。');
-  await expect(group).not.toContainText('0.3.3');
-  const kept = await page.evaluate((id) => (window as unknown as { __harness: { reviews: Record<string, { meta?: Record<string, string> }> } }).__harness.reviews[id].meta, reviewId);
-  expect(kept).toEqual({ 'twiglane.version': '0.3.3' });
 });
 
 test('reviewing again after a return uses a new reviewId and the current HEAD, and the late old return is ignored', async ({ page }) => {

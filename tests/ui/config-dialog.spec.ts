@@ -671,7 +671,7 @@ test('numeric middle state and API input survive account source and login return
   await dialog.getByLabel('账号名称').fill('新登录账号'); await dialog.getByRole('button', { name: '添加并登录' }).click();
   const added = dialog.getByRole('listitem', { name: '新登录账号' });
   await expect(added.getByRole('button', { name: '选择并返回' })).toBeDisabled();
-  await page.evaluate(() => { const value = (window as any).workspaceFixture.accounts.find((account: any) => account.id === 'new'); Object.assign(value, { state: 'signed_in', version: 3, pendingLogin: null, identity: { subject: 'new', email: 'new@example.test' }, context: { id: 'ctx-new' } }); });
+  await page.evaluate(() => { const value = (window as any).workspaceFixture.accounts.find((account: any) => account.id === 'new'); Object.assign(value, { state: 'signed_in', version: 3, pendingLogin: null, identity: { subject: 'new', email: 'new@example.test' }, context: { id: 'ctx-new' } }); window.dispatchEvent(new Event('focus')); });
   await expect(added.getByRole('button', { name: '选择并返回' })).toBeEnabled();
   await added.getByRole('button', { name: '选择并返回' }).click();
   await expect(dialog.getByRole('radio', { name: '选择已管理账号', exact: true })).toBeChecked();
@@ -1426,18 +1426,20 @@ test('sign-in choices grow with wrapped text instead of touching their border', 
   expect(Math.min(...gaps)).toBeGreaterThanOrEqual(5);
 });
 
-for (const theme of ['light', 'dark'] as const) test(`the groups of the editor are the shared segmented control (${theme})`, async ({ page }) => {
+test('the groups of the editor are the shared segmented control in both themes', async ({ page }) => {
   await setupConfigurationWorkspace(page, 'codex');
-  await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
   await page.getByRole('button', { name: '新建配置' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-  for (const name of ['快速配置', '常用设置']) {
-    const button = dialog.getByRole('button', { name, exact: true });
-    await expect(button).toHaveAttribute('aria-pressed', 'false');
-    // Only the chosen one is raised; the others lie flat on the track without a frame.
-    await expect(button).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-    await expect(button).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+    for (const name of ['快速配置', '常用设置']) {
+      const button = dialog.getByRole('button', { name, exact: true });
+      await expect(button, theme).toHaveAttribute('aria-pressed', 'false');
+      // Only the chosen one is raised; the others lie flat on the track without a frame.
+      await expect(button, theme).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+      await expect(button, theme).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
+    }
+    await expect(dialog.getByRole('button', { name: '高级配置', exact: true }), theme).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   }
-  await expect(dialog.getByRole('button', { name: '高级配置', exact: true })).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
 });

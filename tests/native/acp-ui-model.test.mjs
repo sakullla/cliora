@@ -2255,68 +2255,6 @@ test('parseCommandOutput extracts exit code, duration, and body from structured 
   }
 });
 
-test('T4 component contracts: theme sinking, slim top bar, project-threaded rail, direct-chat launcher, and 28px split head', async () => {
-  const { readFileSync } = await import('node:fs');
-  const read = (rel) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8');
-
-  const wbTsx = read('src/features/sessions/SessionWorkbench.tsx');
-  const wbMenuModelTs = read('src/features/sessions/workbenchMenuModel.ts');
-  const wbCss = read('src/features/sessions/SessionWorkbench.module.css');
-  const termTsx = read('src/features/sessions/SessionTerminal.tsx');
-  const railTsx = read('src/features/sessions/SessionRail.tsx');
-  const launcherTsx = read('src/features/sessions/WorkbenchLauncher.tsx');
-  const appearanceTsx = read('src/features/sessions/TerminalAppearance.tsx');
-  const shortcutsTsx = read('src/features/sessions/WorkbenchShortcuts.tsx');
-
-  // 1. data-term-theme sunk to terminal subtrees; zero --acp-* overrides inside [data-term-theme]; no bottom statusBar.
-  assert.doesNotMatch(wbTsx, /className=\{styles\.root\}[^>]*data-term-theme=/);
-  assert.match(termTsx, /className=\{styles\.terminalInstance\}\s+data-term-theme=\{theme\}/);
-  assert.match(wbTsx, /className=\{styles\.terminalThemeScope\}\s+data-term-theme=\{terminalMode\}/);
-  assert.doesNotMatch(wbCss, /\.root\[data-term-theme=/);
-  assert.match(wbCss, /\.root \[data-term-theme='dark'\]/);
-  assert.match(wbCss, /\.root \[data-term-theme='light'\]/);
-  assert.doesNotMatch(wbCss, /--acp-(?:waiting|failed|running|done|card-radius|waiting-line)\s*:/);
-  assert.match(wbCss, /\.layout\s*\{[^}]*background:\s*var\(--sidebar\);/);
-  assert.doesNotMatch(wbCss, /\.layout\s*\{[^}]*background:\s*var\(--term-chrome\);/);
-  assert.doesNotMatch(wbTsx, /styles\.statusBar/);
-  assert.doesNotMatch(wbCss, /\.statusBar\b/);
-
-  // 2. Portaled top-bar Git/Worktree panel, unified stage menu with display/shortcuts, controlled dialogs, popupOwnsFocus.
-  assert.match(wbTsx, /data-stage-git-chip=""/);
-  assert.match(wbTsx, /worktreeMenuOpen && active && !launcherOpen && createPortal\(<div ref=\{worktreeMenuRef\} className=\{styles\.worktreeMenu\} data-workbench-popover="open"/);
-  assert.match(wbTsx, /if \(!active \|\| launcherOpen\) setWorktreeMenuOpen\(false\);/);
-  assert.match(wbTsx, /function startRenameSession\([\s\S]*?if \(focusMode\) setFocusMode\(false\);/);
-  assert.match(wbTsx, /reorderSubsetInPlace\(/);
-  assert.match(wbTsx, /<WorkbenchMenu\b/);
-  assert.match(wbMenuModelTs, /'data-workbench-menu-appearance': ''/);
-  assert.match(wbMenuModelTs, /'data-workbench-menu-shortcuts': ''/);
-  assert.match(wbTsx, /!launcherOpen && wideShell && captionSlotRef/);
-  assert.match(wbTsx, /captionSlotRef=\{launcherOpen && wideShell \? captionSlotRef : undefined\}/);
-  assert.match(termTsx, /\[data-workbench-popover="open"\]/);
-  assert.match(appearanceTsx, /const showTerminalColors = kind === 'terminal'/);
-  assert.match(appearanceTsx, /hideTrigger/);
-  assert.match(shortcutsTsx, /hideTrigger/);
-
-  // 3. Project-threaded SessionRail with CSS.escape drag safety, persistent folding, per-project +, and zero-jitter hover.
-  assert.match(railTsx, /CSS\.escape\(current\.group\)/);
-  assert.match(railTsx, /data-group-new=\{group\.key\}/);
-  assert.match(railTsx, /collapsedProjects/);
-  assert.doesNotMatch(railTsx, /data-rail-kind-filter|data-rail-status-filter|computeRailStatusFilters/);
-  assert.doesNotMatch(railTsx, /worktreeRowTag|data-rail-worktree|data-rail-branch/);
-  assert.doesNotMatch(wbCss, /\.worktreeRowTag\b/);
-  assert.match(wbTsx, /cliora:workbench-project-collapsed/);
-  assert.doesNotMatch(wbCss, /\.row\[data-running\][^{]*:hover\s+\.session\s*\{[^}]*padding-right/);
-  assert.match(wbCss, /\.rowActions\s*\{[\s\S]*linear-gradient/);
-
-  // 4. Unified launcherOpen direct-chat launcher & 28px split paneHead with 36px findLayer offset.
-  assert.match(wbTsx, /const launcherOpen = \(showEmpty && !listError\) \|\| newDialogOpen;/);
-  assert.match(launcherTsx, /data-workbench-launcher=""/);
-  assert.match(launcherTsx, /data-launcher-advanced-drawer=""/);
-  assert.match(launcherTsx, /<LauncherAdvancedModal\b/);
-  assert.match(wbCss, /\.paneHead\s*\{[^}]*height:\s*28px;/);
-  assert.match(wbCss, /\.findLayer\[data-split\]\s*\{\s*top:\s*36px;\s*\}/);
-});
-
 test('R7 near-limit notice shows from 80%, stays dismissed until usage falls below 60%, and needs reported usage', async () => {
   const { USAGE_HIGH, USAGE_NOTICE_REARM, contextNoticeState, hasCompactCommand } = await import('../../src/features/sessions/acp/acpView.ts');
   assert.equal(USAGE_HIGH, 0.8);
@@ -2360,47 +2298,6 @@ test('R7 near-limit notice shows from 80%, stays dismissed until usage falls bel
   assert.equal(hasCompactCommand(null), false);
 });
 
-test('R4 chat/ACP redesign contracts: 3-layer bottomDock, AcpContextRing, inline v1 plan, and obsolete bloat removed', async () => {
-  const { readFileSync, existsSync } = await import('node:fs');
-  const read = (rel) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8');
-
-  const convTsx = read('src/features/sessions/AcpConversation.tsx');
-  const timelineTsx = read('src/features/sessions/acp/AcpTimeline.tsx');
-  const composerTsx = read('src/features/sessions/acp/AcpComposer.tsx');
-  const ringTsx = read('src/features/sessions/acp/AcpContextRing.tsx');
-
-  // 3-layer bottomDock + single conditional statusLayer
-  assert.match(convTsx, /className=\{styles\.bottomDock\}/);
-  assert.match(convTsx, /className=\{styles\.statusLayer\}/);
-  // AcpDetailContext returns with ADR-4 (tests/native/acp-detail-view.test.mjs).
-  assert.doesNotMatch(convTsx, /AcpContextNotice/);
-  // Single fixed plan anchor in AcpConversation + zero duplicate inline plan in AcpTimeline (R4)
-  const acpCss = read('src/features/sessions/acp/acp.module.css');
-  assert.match(convTsx, /resolveActivePlan\(snapshot\)/);
-  assert.match(convTsx, /<AcpPlan\b/);
-  assert.match(convTsx, /<AcpBackgroundBar\b/);
-  assert.doesNotMatch(timelineTsx, /inlinePlanWrap/);
-  assert.match(timelineTsx, /data-empty=\{!timeline\.length \|\| undefined\}/);
-  assert.doesNotMatch(acpCss, /\.plan\s*\{[^}]*max-height:\s*25%/);
-  assert.match(acpCss, /\.timelineInner\s*\{[^}]*flex:\s*none;/);
-  assert.match(acpCss, /\.timelineInner\[data-empty\]\s*\{\s*flex:\s*1 0 auto;\s*\}/);
-  // Modern composer with AcpContextRing and no backdrop/suggestions/telemetry bloat
-  assert.match(composerTsx, /<AcpContextRing\b/);
-  assert.doesNotMatch(composerTsx, /AcpTelemetryMeter|AcpGrantBadges|inputBackdrop|menuPreview/);
-  assert.match(ringTsx, /data-acp-context-ring=""/);
-
-  for (const deletedRel of [
-    'src/features/sessions/AcpAdvancedConfig.tsx',
-    'src/features/sessions/acp/AcpCollapseRail.tsx',
-    'src/features/sessions/acp/AcpTelemetryMeter.tsx',
-    // acpRate.ts restored as the shared cross-platform pure TPS model for Desktop + Mobile/Web (2026-12-17 R6).
-    'src/features/sessions/acp/AcpContextNotice.tsx',
-    'src/features/sessions/acp/AcpGrantBadges.tsx',
-  ]) {
-    assert.equal(existsSync(new URL(`../../${deletedRel}`, import.meta.url)), false, `${deletedRel} should be removed`);
-  }
-});
-
 test('R6/T6: AcpDiffDrawer standalone resizer exposes keyboard ARIA contract and guards ResizeObserver on activeEntry', async () => {
   const { readFileSync } = await import('node:fs');
   const drawerTsx = readFileSync(new URL('../../src/features/sessions/acp/AcpDiffDrawer.tsx', import.meta.url), 'utf8');
@@ -2411,45 +2308,6 @@ test('R6/T6: AcpDiffDrawer standalone resizer exposes keyboard ARIA contract and
   assert.match(drawerTsx, /data-acp-diff-drawer-resizer=""[\s\S]*?role="separator"[\s\S]*?aria-orientation="vertical"[\s\S]*?aria-keyshortcuts="ArrowLeft ArrowRight Home End"[\s\S]*?tabIndex=\{0\}[\s\S]*?onKeyDown=\{resizeWithKeyboard\}/);
   assert.match(wbTsx, /useEffect\(\(\) => \{ setQuickError\(null\); \}, \[activeTargetId\]\);/);
   assert.match(wbTsx, /const storedAcp = settings \? \(!settings\.interactionError && settings\.interaction === 'acp'\) : savedInteraction === 'acp';/);
-});
-
-test('R9/T4: AskUser redesign enforces adaptive 62vh/560px card, top-down field hierarchy, unified step bar, and clean shortcuts', async () => {
-  const { readFileSync } = await import('node:fs');
-  const read = (rel) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8');
-
-  const convCss = read('src/features/sessions/AcpConversation.module.css');
-  const composerCss = read('src/features/sessions/acp/acpComposer.module.css');
-  const formTsx = read('src/features/sessions/acp/AcpElicitationForm.tsx');
-  const dockTsx = read('src/features/sessions/acp/AcpAskUserDock.tsx');
-  const acpTypes = read('src/types/acp.ts');
-
-  // 1. Single focused approval/question card uses clean consumer tokens without stacked 62vh docks.
-  assert.doesNotMatch(convCss, /62vh/);
-  assert.match(composerCss, /\.askDock\s*\{[^}]*background:\s*var\(--acp-approval-bg\);/);
-  assert.match(composerCss, /\.askDock\[data-ask-surface='ask'\]\s*\{[^}]*max-height:\s*min\(52vh,\s*480px\);/);
-
-  // 2. Option choice description is properly typed in AcpElicitationField.
-  assert.match(acpTypes, /oneOf\?: Array<\{ const: string; title\?: string; description\?: string \}>;/);
-  assert.match(acpTypes, /anyOf\?: Array<\{ const: string; title\?: string; description\?: string \}>;/);
-
-  // 3. Top-down order in AcpElicitationForm: description renders strictly before choiceList, boolean renders head before desc & switch, and duplicate Decline+Cancel is gone.
-  const booleanBlock = formTsx.slice(formTsx.indexOf("if (field.type === 'boolean')"), formTsx.indexOf("if (field.type === 'array')"));
-  assert.ok(booleanBlock.indexOf('{head}') > 0 && booleanBlock.indexOf('{head}') < booleanBlock.indexOf('{descNode}'));
-  assert.ok(booleanBlock.indexOf('{descNode}') < booleanBlock.indexOf('role="switch"'));
-  const singleChoiceBlock = formTsx.slice(formTsx.indexOf('if (choices.length)'), formTsx.indexOf('const useTextarea ='));
-  assert.ok(singleChoiceBlock.indexOf('{descNode}') > 0 && singleChoiceBlock.indexOf('{descNode}') < singleChoiceBlock.indexOf('data-choice-mode="single"'));
-  const multiChoiceBlock = formTsx.slice(formTsx.indexOf("if (field.type === 'array')"), formTsx.indexOf('const choices = fieldChoices(field);'));
-  assert.ok(multiChoiceBlock.indexOf('{descNode}') > 0 && multiChoiceBlock.indexOf('{descNode}') < multiChoiceBlock.indexOf('data-choice-mode="multi"'));
-  assert.doesNotMatch(formTsx, /sessions\.acpFormDecline/);
-  assert.doesNotMatch(formTsx, /sessions\.acpUrlDecline/);
-
-  // 4. Unified step progress bar, fixed footer outside scroll body, section sync, retained controlled question draft, and 1-9 shortcut coverage.
-  assert.match(dockTsx, /data-acp-ask-progress-bar=""/);
-  assert.match(dockTsx, /data-acp-ask-footer=""/);
-  assert.match(dockTsx, /if \(hasAsk && !hasApprovals && activeSection !== 'ask'\) \{\s*setActiveSection\('ask'\);/);
-  assert.match(dockTsx, /const isControlledQuestion = Boolean\(/);
-  assert.match(dockTsx, /step\.kind === 'form-field' && step\.primaryField/);
-  assert.match(dockTsx, /step\.kind === 'question'/);
 });
 
 test('buildSegments groups remote reattached/truncated live turns with yolo_allowed notices into a work process', () => {

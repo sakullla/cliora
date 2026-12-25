@@ -99,43 +99,42 @@ async function openHistory(page: Page) {
   return dialog;
 }
 
-for (const speed of ['standard', 'fast']) {
-  test(`history dialog keeps the conversation behind it still (${speed} scroll speed)`, async ({ page }) => {
-    await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [SPEED_KEY, speed]);
-    await page.setViewportSize({ width: 1360, height: 900 });
-    await installAcpMock(page, {
-      conversations: [snapshot({ id: 'a1', agent: HISTORY_AGENT, timeline: longTimeline() })],
-      nativeSessions: nativeSessions(40),
-    });
-    await openWorkbench(page);
-    const dialog = await openHistory(page);
-    await probeWheel(page);
-    const { read, start } = await expectContained(page, 'dialog', {
-      header: await center(dialog.locator('.guide-dialog-head')),
-      backdrop: BACKDROP,
-    });
-    expect(start.length).toBeGreaterThan(0);
-
-    // The list itself still scrolls, then stops at its ends without handing the wheel on.
-    const row = dialog.locator('[data-acp-history-native-id]').first();
-    const list = await row.evaluateHandle((node) => {
-      let box = node.parentElement!;
-      while (box.scrollHeight - box.clientHeight < 40 || !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement!;
-      return box;
-    });
-    const inside = await list.evaluate((node) => {
-      const box = node.getBoundingClientRect();
-      return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
-    });
-    expect((await wheel(page, inside, 200)).prevented).toBe(false);
-    await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBeGreaterThan(50);
-    await list.evaluate((node) => { node.scrollTop = node.scrollHeight; });
-    expect((await wheel(page, inside, 400)).prevented).toBe(true);
-    await list.evaluate((node) => { node.scrollTop = 0; });
-    expect((await wheel(page, inside, -400)).prevented).toBe(true);
-    expect(await read()).toEqual(start);
+test('history dialog keeps the conversation behind it still at the fast scroll speed', async ({ page }) => {
+  // The faster speeds scroll from script; the next test keeps the standard one, which leaves the wheel to the browser.
+  await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [SPEED_KEY, 'fast']);
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await installAcpMock(page, {
+    conversations: [snapshot({ id: 'a1', agent: HISTORY_AGENT, timeline: longTimeline() })],
+    nativeSessions: nativeSessions(40),
   });
-}
+  await openWorkbench(page);
+  const dialog = await openHistory(page);
+  await probeWheel(page);
+  const { read, start } = await expectContained(page, 'dialog', {
+    header: await center(dialog.locator('.guide-dialog-head')),
+    backdrop: BACKDROP,
+  });
+  expect(start.length).toBeGreaterThan(0);
+
+  // The list itself still scrolls, then stops at its ends without handing the wheel on.
+  const row = dialog.locator('[data-acp-history-native-id]').first();
+  const list = await row.evaluateHandle((node) => {
+    let box = node.parentElement!;
+    while (box.scrollHeight - box.clientHeight < 40 || !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement!;
+    return box;
+  });
+  const inside = await list.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+  });
+  expect((await wheel(page, inside, 200)).prevented).toBe(false);
+  await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBeGreaterThan(50);
+  await list.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  expect((await wheel(page, inside, 400)).prevented).toBe(true);
+  await list.evaluate((node) => { node.scrollTop = 0; });
+  expect((await wheel(page, inside, -400)).prevented).toBe(true);
+  expect(await read()).toEqual(start);
+});
 
 test('a dialog shorter than one screen refuses the wheel, and its own controls still scroll', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
