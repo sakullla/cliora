@@ -130,15 +130,15 @@ test('the launcher shows a folded host switcher and a failed folder dialog, and 
   });
   await test.step('moving onto manage hosts does not shift the host menu', async () => {
     await page.locator('.sidebar-host').getByRole('button', { name: '运行位置：本机' }).click();
-    const menu = page.locator('.host-switcher-menu');
-    const manage = menu.getByRole('menuitem', { name: '管理远程主机…' });
+    const menu = page.locator('[data-host-picker]');
+    const manage = menu.getByRole('button', { name: '管理远程主机…' });
     await expect(manage).toBeVisible();
     // Measure hover after the menu's entrance animation, not during its initial translation.
     await menu.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished.catch(() => {}))));
     const before = await menu.boundingBox();
     await manage.hover();
     const tops = await page.evaluate(async () => {
-      const node = document.querySelector('.host-switcher-menu');
+      const node = document.querySelector('[data-host-picker]');
       if (!node) return [];
       const samples: number[] = [];
       for (let frame = 0; frame < 12; frame += 1) {
@@ -215,7 +215,7 @@ test('the launcher lists only the current host folders and flags the ones that h
 
   // The launcher follows the workbench host.
   await page.locator('.sidebar-host').getByRole('button', { name: '运行位置：本机' }).click();
-  await page.getByRole('menuitemradio', { name: /测试远程主机/ }).click();
+  await page.getByRole('option', { name: /测试远程主机/ }).click();
   await expect(workspace).toHaveAttribute('title', '默认主目录 · 测试远程主机 · /srv/project');
 
   // A saved folder the host does not have is flagged, cannot be chosen, and can be dropped in one click.
@@ -248,14 +248,14 @@ test('switching hosts brings back each host own place instead of reporting a mis
 
   // The sidebar switch: the host opens on its own home, not on the local folder.
   await page.locator('.sidebar-host').getByRole('button', { name: '运行位置：本机' }).click();
-  await page.getByRole('menuitemradio', { name: /测试远程主机/ }).click();
+  await page.getByRole('option', { name: /测试远程主机/ }).click();
   await expect(workspace).toHaveAttribute('title', '默认主目录 · 测试远程主机 · /srv/project');
   await expect(launcher.locator('[data-workspace-unavailable]')).toHaveCount(0);
   await expect(launcher.locator('[data-launcher-submit]')).toBeEnabled();
 
   // Back on this computer, the folder picked there comes back.
   await page.locator('.sidebar-host').getByRole('button', { name: '运行位置：测试远程主机' }).click();
-  await page.getByRole('menuitemradio', { name: /本机/ }).click();
+  await page.getByRole('option', { name: /本机/ }).click();
   await expect(workspace).toHaveAttribute('title', /C:\/picked folder/);
   await expect(launcher.locator('[data-workspace-unavailable]')).toHaveCount(0);
 });
@@ -704,7 +704,7 @@ test('remote startup restores indexed sessions alongside an existing local sessi
   expect((await independentRequests(page)).map(item => item.remoteIntent)).toEqual(['a', 'b', 'c'].map(id => ({ kind: 'reattach', remoteSessionId: `saved-${id}` })));
   await expect(page.locator('[role="tab"][data-session-id="new-3"]')).toBeVisible();
   await page.locator('.sidebar-host').getByRole('button', { name: '运行位置：测试远程主机' }).click();
-  await page.getByRole('menuitemradio', { name: /本机/ }).click();
+  await page.getByRole('option', { name: /本机/ }).click();
   await expect(page.locator('[role="tab"][data-session-id="original-a"]')).toBeVisible();
 });
 
@@ -947,7 +947,7 @@ async function installHostSelections(page: Page, delayedProjects = false) {
 
 async function selectHost(page: Page, name: string) {
   await page.locator('.sidebar-host').getByRole('button').click();
-  await page.getByRole('menuitemradio', { name: new RegExp(name) }).click();
+  await page.getByRole('option', { name: new RegExp(name) }).click();
 }
 const sessionTab = (page: Page, id: string) => page.locator(`[role="tab"][data-session-id="${id}"]`);
 const openSelectionWorkbench = async (page: Page) => {

@@ -1083,11 +1083,11 @@ test('review feedback returns to the original local ACP conversation and stays o
   await expect(panel).toContainText('src/lib/api.ts:13');
 
   await host.click();
-  await page.getByRole('menuitemradio', { name: 'Build box' }).click();
+  await page.getByRole('option', { name: 'Build box' }).click();
   await expect(host).toHaveAccessibleName('运行位置：Build box');
   await expect(panel).toHaveCount(0);
   await host.click();
-  await page.getByRole('menuitemradio', { name: '本机' }).click();
+  await page.getByRole('option', { name: '本机' }).click();
   await expect(panel).toBeVisible();
 });
 

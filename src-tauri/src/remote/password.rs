@@ -53,6 +53,17 @@ pub fn is_saved(store: &dyn CredentialStore, target_id: &str) -> bool {
     matches!(store.lookup(&credential_id(target_id)), Ok(Some(_)))
 }
 
+/// The requested password targets that have a saved secret, in list order.
+/// Only requested ids touch the store.
+pub fn saved_among(store: &dyn CredentialStore, targets: &[RemoteTarget], requested: &[String]) -> Vec<String> {
+    let requested: std::collections::HashSet<&str> = requested.iter().map(String::as_str).collect();
+    targets
+        .iter()
+        .filter(|target| target.auth_method == "password" && requested.contains(target.id.as_str()) && is_saved(store, &target.id))
+        .map(|target| target.id.clone())
+        .collect()
+}
+
 /// Apply the save request that accompanies a target save. `None` keeps the
 /// current secret; key authentication drops any stale password.
 pub fn apply_save_request(store: &dyn CredentialStore, target: &RemoteTarget, password: Option<&str>) -> Result<(), RemoteError> {
@@ -181,6 +192,29 @@ mod tests {
         apply_save_request(&store, &target("key"), None).unwrap();
         assert!(!is_saved(&store, &password_target.id));
         forget(&store, &password_target.id).unwrap();
+    }
+
+    #[test]
+    fn saved_lookup_reads_only_requested_password_targets() {
+        #[derive(Default)]
+        struct Counting(MemoryStore, RefCell<Vec<String>>);
+        impl CredentialStore for Counting {
+            fn put(&self, id: &str, secret: &str) -> Result<(), String> { self.0.put(id, secret) }
+            fn get(&self, id: &str) -> Result<String, String> {
+                self.1.borrow_mut().push(id.into());
+                self.0.get(id)
+            }
+            fn delete(&self, id: &str) -> Result<(), String> { self.0.delete(id) }
+        }
+        let targets: Vec<_> = (0..500)
+            .map(|index| RemoteTarget { id: format!("host-{index}"), ..target(if index == 2 { "key" } else { "password" }) })
+            .collect();
+        let store = Counting::default();
+        save(&store, "host-1", "s3cret").unwrap();
+        save(&store, "host-400", "s3cret").unwrap();
+        let requested = ["host-3", "host-2", "host-1", "gone"].map(String::from);
+        assert_eq!(saved_among(&store, &targets, &requested), ["host-1"]);
+        assert_eq!(*store.1.borrow(), [credential_id("host-1"), credential_id("host-3")]);
     }
 
     #[test]

@@ -207,6 +207,8 @@ export default {
     statusUntested: '未测试',
     statusOk: '连接正常',
     statusFailed: '连接失败',
+    statusDisabled: '已停用',
+    filterLabel: '按连接状态筛选', filterAll: '全部',
     loadFailed: '无法读取远程主机列表。', saveFailed: '无法保存远程主机。', testFailed: '远程连接测试失败。', retry: '重试', passwordTestHint: '密码登录会在工作台或终端中提示输入密码。请直接启动一次连接进行验证。', manageHosts: '远程主机', manageHostsHint: '添加服务器、保存密码并测试连接。', openHosts: '管理主机',
     agents: {
       title: '远端 SSH Agent 缓存',

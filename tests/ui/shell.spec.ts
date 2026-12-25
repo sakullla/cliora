@@ -751,8 +751,7 @@ test('fifteen sessions in the smallest window: the menu stays in view and every 
   await page.keyboard.press('Enter');
   const popup = page.getByRole('menu', { name: '菜单', exact: true });
   await expect(popup).toBeVisible();
-  for (const name of [...pageNames, '搜索', '切换主题', '设置', '管理远程主机…']) await expect(popup.getByRole('menuitem', { name: new RegExp(`^${name}`) })).toBeAttached();
-  await expect(popup.getByRole('menuitemradio', { name: '本机' })).toHaveAttribute('aria-checked', 'true');
+  for (const name of [...pageNames, '搜索', '切换主题', '设置', '运行位置：本机']) await expect(popup.getByRole('menuitem', { name: new RegExp(`^${name}`) })).toBeAttached();
   await expect(popup.getByRole('menuitem', { name: /^记录/ }).locator('kbd')).toHaveText(/\+5$/);
   const box = (await popup.boundingBox())!;
   expect(box.y).toBeGreaterThanOrEqual(0);
@@ -761,6 +760,17 @@ test('fifteen sessions in the smallest window: the menu stays in view and every 
   await page.keyboard.press('End');
   await expect(popup.getByRole('menuitem', { name: /^设置/ })).toBeFocused();
   await page.keyboard.press('Escape');
+  await expect(menu).toBeFocused();
+  // Hosts have one line in the menu; it opens the shared picker, which marks this device and leads to host management.
+  await menu.click();
+  await popup.getByRole('menuitem', { name: '运行位置：本机' }).click();
+  const hosts = page.getByRole('dialog', { name: '运行位置' });
+  await expect(popup).toHaveCount(0);
+  await expect(hosts.getByRole('option', { name: /本机/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(hosts.getByRole('button', { name: '管理远程主机…' })).toBeVisible();
+  await expect(hosts.getByRole('combobox', { name: '搜索主机' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(hosts).toHaveCount(0);
   await expect(menu).toBeFocused();
   // Without unfolding: a page through the menu, and one click back to the same session.
   await sessions.nth(5).click();

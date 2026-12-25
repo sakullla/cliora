@@ -75,7 +75,7 @@ const nav = (page: Page, name: string) => page.getByRole('navigation', { name: '
 const search = (page: Page) => page.getByRole('textbox', { name: '搜索项目', exact: true });
 async function changeHost(page: Page, name: string) {
   await page.locator('.sidebar-host .host-switcher-trigger').click();
-  await page.getByRole('menuitemradio').filter({ hasText: name }).click();
+  await page.getByRole('option').filter({ hasText: name }).click();
 }
 
 test('switching workbench hosts defers hidden host pages until opened', async ({ page }) => {

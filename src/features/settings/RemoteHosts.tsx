@@ -11,12 +11,13 @@ import { Badge, Button, IconButton, Segmented, StatePanel } from '../../componen
 import { StatusBanner } from '../../components/StatusBanner';
 import { REMOTE_AGENTS_CHANGED_EVENT, RemoteAgentRecovery, pickAndImportLocalRemoteAgent } from '../remote/RemoteAgentRecovery';
 import { RemoteWriteRecovery } from '../remote/RemoteWriteRecovery';
+import { hostAddress as address, keepHosts } from '../../lib/hostList';
+import { RemoteHostList, type HostTest as TestState } from './RemoteHostList';
 import { SettingsSubView } from './SettingsLayout';
 import styles from './RemoteHosts.module.css';
 
 type AuthMethod = RemoteTarget['authMethod'];
 type Draft = { id: string; name: string; host: string; port: string; user: string; authMethod: AuthMethod; password: string; identityFile: string; sshConfig: string; defaultPath: string };
-type TestState = { state: 'running' } | { state: 'ok'; detail: string } | { state: 'failed'; detail: string; error?: unknown };
 
 const knownAgentSources = new Set(['cache', 'download', 'manual', 'dev_override']);
 
@@ -40,17 +41,18 @@ function errorText(error: unknown, fallback: string) {
   return [value?.message || fallback, value?.action].filter(Boolean).join(' · ');
 }
 
-function address(target: Pick<RemoteTarget, 'user' | 'host' | 'port'>) {
-  return `${target.user}@${target.host}${target.port && target.port !== 22 ? `:${target.port}` : ''}`;
-}
-
 const notifyTargetsChanged = () => window.dispatchEvent(new Event('cliora:remote-targets-changed'));
 
 /** Add, edit, test and remove SSH hosts. One form, three required fields; the rest is optional. */
 export function RemoteHosts() {
   const { t } = useTranslation();
   const [targets, setTargets] = useState<RemoteTarget[]>([]);
-  const [saved, setSaved] = useState<Set<string>>(() => new Set());
+  const targetsRef = useRef(targets);
+  targetsRef.current = targets;
+  /** Saved passwords, known only for the hosts looked up so far: each lookup reads the credential store. */
+  const [passwords, setPasswords] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const passwordReads = useRef(new Map<string, Promise<ReadonlyMap<string, boolean>>>());
+  const [lastEdited, setLastEdited] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(!nativeAvailable);
   const [loadError, setLoadError] = useState('');
   const [editing, setEditing] = useState<Draft | null>(null);
@@ -74,7 +76,32 @@ export function RemoteHosts() {
     testRequests.current.delete(id);
     setTests(old => { const next = { ...old }; delete next[id]; return next; });
   }
-  function edit(target: RemoteTarget) { cancelTest(target.id); setEditing(draftFrom(target)); }
+  function edit(target: RemoteTarget) { cancelTest(target.id); setLastEdited(target.id); setEditing(draftFrom(target)); void readPasswords([target]); }
+
+  /** Looks up hosts not asked about yet, all in one call; a host already being read joins that read. */
+  async function readPasswords(hosts: RemoteTarget[]): Promise<ReadonlyMap<string, boolean>> {
+    const wanted = hosts.filter((target) => target.authMethod === 'password');
+    const ids = wanted.map((target) => target.id).filter((id) => !passwordReads.current.has(id));
+    if (ids.length) {
+      const read = native.listRemoteSavedPasswords(ids).catch(() => [] as string[]).then((found) => new Map(ids.map((id) => [id, Array.isArray(found) && found.includes(id)])));
+      for (const id of ids) passwordReads.current.set(id, read);
+      void read.then((values) => {
+        // A password saved while this read was under way is the newer answer.
+        const fresh = [...values].filter(([id]) => passwordReads.current.get(id) === read);
+        if (mounted.current && fresh.length) setPasswords((old) => new Map([...old, ...fresh]));
+      });
+    }
+    const reads = await Promise.all(wanted.map((target) => passwordReads.current.get(target.id)!));
+    return new Map(reads.flatMap((values) => [...values]));
+  }
+  const visibleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** Scrolling passes many rows; only where it comes to rest is worth a read. */
+  function onVisible(ids: string[]) {
+    clearTimeout(visibleTimer.current);
+    const known = new Set(ids);
+    const missing = targets.filter((target) => known.has(target.id) && target.authMethod === 'password' && !passwordReads.current.has(target.id));
+    if (missing.length) visibleTimer.current = setTimeout(() => { if (mounted.current) void readPasswords(missing); }, 60);
+  }
 
   async function reloadAgents() {
     if (!nativeAvailable) return;
@@ -117,9 +144,9 @@ export function RemoteHosts() {
   async function reload() {
     if (!nativeAvailable) return;
     try {
-      const [list, passwords] = await Promise.all([native.listRemoteTargets(), native.listRemoteSavedPasswords().catch(() => [] as string[])]);
+      const list = await native.listRemoteTargets();
       setTargets(Array.isArray(list) ? list : []);
-      setSaved(new Set(Array.isArray(passwords) ? passwords : []));
+      if (Array.isArray(list)) keepHosts(list.map((target) => target.id));
       setLoadError('');
     } catch { setLoadError(t('settings.remoteSsh.loadFailed')); }
     finally { setLoaded(true); }
@@ -132,7 +159,8 @@ export function RemoteHosts() {
   }, []);
 
   async function test(target: RemoteTarget) {
-    if (target.authMethod === 'password' && !saved.has(target.id)) {
+    if (target.authMethod === 'password' && !(await readPasswords([target])).get(target.id)) {
+      if (!mounted.current) return;
       setTests((old) => ({ ...old, [target.id]: { state: 'failed', detail: t('settings.remoteSsh.testNeedsPassword') } }));
       return;
     }
@@ -150,27 +178,34 @@ export function RemoteHosts() {
     } finally { if (testRequests.current.get(target.id) === controller) testRequests.current.delete(target.id); }
   }
 
-  async function remove(target: RemoteTarget) {
+  async function remove(target: RemoteTarget): Promise<boolean> {
     const accepted = await confirmAction(t('settings.remoteSsh.deleteMessage'), () => true, { title: t('settings.remoteSsh.deleteTitle', { name: target.name }), confirmLabel: t('settings.remoteSsh.delete'), destructive: true });
-    if (!accepted) return;
+    if (!accepted) return false;
     try {
       cancelTest(target.id);
       await native.deleteRemoteTarget(target.id);
-      setTargets((items) => items.filter((item) => item.id !== target.id));
+      const left = targetsRef.current.filter((item) => item.id !== target.id);
+      setTargets(left);
+      passwordReads.current.delete(target.id);
+      keepHosts(left.map((item) => item.id));
       notifyTargetsChanged();
+      return true;
     } catch (error) {
       setTests((old) => ({ ...old, [target.id]: { state: 'failed', detail: errorText(error, t('settings.remoteSsh.saveFailed')) } }));
+      return false;
     }
   }
 
   function onSaved(target: RemoteTarget, passwordSaved: boolean) {
     cancelTest(target.id);
     setTargets((items) => [...items.filter((item) => item.id !== target.id), target].sort((a, b) => a.name.localeCompare(b.name)));
-    setSaved((old) => {
-      const next = new Set(old);
-      if (target.authMethod === 'password' && (passwordSaved || old.has(target.id))) next.add(target.id); else next.delete(target.id);
-      return next;
-    });
+    // Switching to a key drops the saved password; a typed one is saved now; otherwise nothing changed.
+    if (passwordSaved || target.authMethod === 'key') {
+      const known = new Map([[target.id, passwordSaved]]);
+      if (passwordSaved) passwordReads.current.set(target.id, Promise.resolve(known)); else passwordReads.current.delete(target.id);
+      setPasswords((old) => new Map([...old, ...known]));
+    }
+    setLastEdited(target.id);
     setTests((old) => { const next = { ...old }; delete next[target.id]; return next; });
     setEditing(null);
     notifyTargetsChanged();
@@ -181,7 +216,7 @@ export function RemoteHosts() {
     return <section className={styles.panel} id="remote-ssh-settings" aria-label={t('settings.remoteSsh.hostsTitle')}>
       <SettingsSubView title={editing.id ? t('settings.remoteSsh.editHost') : t('settings.remoteSsh.newHost')} hint={t('settings.remoteSsh.hostDialogHint')}
         onBack={() => setEditing(null)} backDisabled={editorBusy}>
-        <HostEditor draft={editing} passwordSaved={editing.id ? saved.has(editing.id) : false}
+        <HostEditor draft={editing} passwordSaved={editing.id ? passwords.get(editing.id) ?? false : false}
           onCancel={() => setEditing(null)}
           onSaved={(target, passwordSaved) => { onSaved(target, passwordSaved); setNotice(t('settings.remoteSsh.saved')); }}
           onBusyChange={setEditorBusy} />
@@ -195,7 +230,7 @@ export function RemoteHosts() {
         <p>{t('settings.remoteSsh.hostsDescription')}</p>
         {targets.length > 0 && <p className={styles.hostCount}>{t('settings.remoteSsh.hostCount', { count: targets.length })}</p>}
       </div>
-      {targets.length > 0 && !adding && <Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => setEditing({ ...emptyDraft })}>{t('settings.remoteSsh.addHost')}</Button>}
+      {targets.length > 0 && !adding && <Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => { setLastEdited(null); setEditing({ ...emptyDraft }); }}>{t('settings.remoteSsh.addHost')}</Button>}
     </header>
     {notice && <StatusBanner tone="success" autoDismissMs={5000} onDismiss={() => setNotice('')}>{notice}</StatusBanner>}
     {loadError && <StatePanel layout="inline" state="error" title={loadError} action={<Button size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => void reload()}>{t('settings.remoteSsh.retry')}</Button>} />}
@@ -204,52 +239,11 @@ export function RemoteHosts() {
       icon="server"
       title={t('settings.remoteSsh.emptyTitle')}
       detail={t('settings.remoteSsh.emptyDetail')}
-      action={<Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => setEditing({ ...emptyDraft })}>{t('settings.remoteSsh.addHost')}</Button>}
+      action={<Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => { setLastEdited(null); setEditing({ ...emptyDraft }); }}>{t('settings.remoteSsh.addHost')}</Button>}
     />}
-    {targets.length > 0 && <ul className={styles.list} aria-label={t('settings.remoteSsh.hostsTitle')}>
-      {targets.map((target) => {
-        const status = tests[target.id];
-        const passwordKnown = saved.has(target.id);
-        // The connection state is always named; the detail line below only repeats a finished test.
-        const connection = status?.state === 'running' ? 'running'
-          : status?.state === 'ok' ? 'ok'
-          : status?.state === 'failed' ? 'failed'
-          : 'untested';
-        return <li key={target.id} className={styles.host} data-connection={connection}>
-          <span className={styles.hostGlyph} aria-hidden="true"><Icon name="server" size={16} /></span>
-          <span className={styles.hostCopy}>
-            <strong title={target.name}>{target.name}</strong>
-            <span className={styles.hostMeta}>
-              <code title={address(target)}>{address(target)}</code>
-              <Badge tone={connection === 'ok' ? 'success' : connection === 'failed' ? 'danger' : 'neutral'} data-connection={connection}>
-                <Icon name={connection === 'ok' ? 'check' : connection === 'failed' ? 'alert' : connection === 'running' ? 'refresh' : 'server'} size={12} />
-                {connection === 'running' ? t('settings.remoteSsh.testing') : connection === 'ok' ? t('settings.remoteSsh.statusOk') : connection === 'failed' ? t('settings.remoteSsh.statusFailed') : t('settings.remoteSsh.statusUntested')}
-              </Badge>
-              <Badge tone={target.authMethod === 'password' && !passwordKnown ? 'warning' : 'neutral'}><Icon name={target.authMethod === 'password' ? 'lock' : 'shield'} size={12} />{target.authMethod === 'key' ? t('settings.remoteSsh.keyBadge') : passwordKnown ? t('settings.remoteSsh.passwordSavedBadge') : t('settings.remoteSsh.passwordAskBadge')}</Badge>
-              {target.defaultPath && <span className={styles.path} title={target.defaultPath}><Icon name="folder" size={12} />{target.defaultPath}</span>}
-            </span>
-            {status && status.state !== 'running' && !(status.state === 'failed' && extractRemoteAgentFailure(status.error)) && <span className={styles.result} data-tone={status.state} role="status"><Icon name={status.state === 'ok' ? 'check' : 'alert'} size={12} />{status.state === 'ok' ? `${t('settings.remoteSsh.testOk')} · ${status.detail}` : status.detail}</span>}
-            {status?.state === 'failed' && extractRemoteAgentFailure(status.error) && (
-              <div className={styles.agentRecovery}>
-                <RemoteAgentRecovery
-                  compact
-                  error={status.error}
-                  onRetry={() => void test(target)}
-                  onImported={() => void reloadAgents()}
-                />
-              </div>
-            )}
-          </span>
-          <span className={styles.hostActions}>
-            {status?.state === 'running' && <Button onClick={() => cancelTest(target.id)}>{t('settings.remoteSsh.cancelTest')}</Button>}
-            <Button disabled={status?.state === 'running'} loading={status?.state === 'running'} icon={<Icon name="refresh" size={14} />} onClick={() => void test(target)}>{status?.state === 'running' ? t('settings.remoteSsh.testing') : t('settings.remoteSsh.test')}</Button>
-            <IconButton aria-label={`${t('settings.remoteSsh.writeRecoveryAction')} ${target.name}`} title={t('settings.remoteSsh.writeRecoveryAction')} data-remote-write-recovery-trigger={target.id} icon={<Icon name="records" size={15} />} onClick={() => setRecoveryState({ target, token: Date.now() })} />
-            <IconButton aria-label={`${t('settings.remoteSsh.edit')} ${target.name}`} title={t('settings.remoteSsh.edit')} icon={<Icon name="pencil" size={15} />} onClick={() => edit(target)} />
-            <IconButton className={styles.danger} aria-label={`${t('settings.remoteSsh.delete')} ${target.name}`} title={t('settings.remoteSsh.delete')} icon={<Icon name="trash" size={15} />} onClick={() => void remove(target)} />
-          </span>
-        </li>;
-      })}
-    </ul>}
+    {targets.length > 0 && <RemoteHostList targets={targets} tests={tests} passwords={passwords} focusHost={lastEdited} onVisible={onVisible}
+      onTest={(target) => void test(target)} onCancelTest={cancelTest} onRecovery={(target) => setRecoveryState({ target, token: Date.now() })}
+      onEdit={edit} onRemove={remove} onAgentImported={() => void reloadAgents()} />}
     <section className={styles.agentSection} aria-labelledby="remote-agents-title">
       <header className={styles.agentHead}>
         <div>

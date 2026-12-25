@@ -1,0 +1,57 @@
+/* Host list: one line per host. A long list scrolls inside its own box. */
+.hosts { display: grid; gap: var(--space-2_5); min-width: 0; container: hosts / inline-size; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.search { flex: 1 1 220px; max-width: 360px; }
+.filters { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.noMatch { margin: 0; padding: var(--space-3) 0; color: var(--text-2); font-size: var(--fs-control); }
+.scroller { margin: 0 calc(var(--space-2) * -1); }
+.scroller[data-long] { max-height: max(240px, min(560px, calc(100dvh - 400px))); overflow: hidden auto; scrollbar-gutter: stable; }
+.list { position: relative; margin: 0; padding: 0; list-style: none; }
+.host { position: absolute; top: 0; right: 0; left: 0; min-width: 0; border-radius: var(--radius); }
+.host:hover, .host:focus-within { background: var(--row-hover); }
+.hostLine { display: flex; align-items: center; gap: var(--space-2_5); min-width: 0; padding: 0 var(--space-2); }
+.hostLine > strong { flex: 0 1 auto; min-width: 9em; overflow: hidden; font-size: var(--fs-body); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
+.address { flex: 1 1 12em; min-width: 10em; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
+.path { margin-left: var(--space-2_5); color: var(--text-3); }
+.state { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); color: var(--text-3); font-size: var(--fs-caption); white-space: nowrap; }
+.state[data-state="ok"] { color: var(--success); }
+.state[data-state="failed"] { color: var(--danger); }
+.hostGlyph { display: grid; place-items: center; flex: none; width: 20px; color: var(--text-3); }
+.host[data-connection="disabled"] :is(strong, .address) { color: var(--text-3); }
+
+/* One named connection state per host: untested, testing, reachable, or failed. */
+.host[data-connection="ok"] .hostGlyph { color: var(--success); }
+.host[data-connection="failed"] .hostGlyph { color: var(--danger); }
+.host[data-connection="running"] .hostGlyph svg { animation: host-spin 1s linear infinite; }
+/* The row's end says how it logs in; pointing at the row or tabbing into it shows its actions there. */
+.tail { display: grid; flex: none; align-items: center; min-width: 156px; }
+.tail > * { grid-area: 1 / 1; }
+.auth { justify-self: end; color: var(--text-3); font-size: var(--fs-caption); white-space: nowrap; }
+.auth[data-missing] { color: var(--warning); }
+.hostActions { display: flex; justify-content: flex-end; gap: var(--space-0_5); opacity: 0; }
+.host:is(:hover, :focus-within) .hostActions { opacity: 1; }
+.host:is(:hover, :focus-within) .auth { visibility: hidden; }
+.hostActions [aria-pressed="true"] { color: var(--text); }
+.hostActions .danger[data-variant]:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
+.host > .result, .host > .agentRecovery { margin: 0 var(--space-2) var(--space-2) calc(var(--space-2) + var(--space-5) + var(--space-2_5)); }
+@media (hover: none) {
+  .hostActions { opacity: 1; }
+  .auth { display: none; }
+}
+@container hosts (max-width: 620px) {
+  .hostLine > strong { min-width: 7em; }
+  .tail { min-width: 0; }
+  .auth { display: none; }
+  .tail > .hostActions { position: absolute; right: var(--space-1); padding-left: var(--space-2); border-radius: var(--radius); background: var(--surface); pointer-events: none; }
+  .host:is(:hover, :focus-within) .hostActions { pointer-events: auto; }
+}
+@keyframes host-spin { to { transform: rotate(360deg); } }
+
+.result { display: flex; align-items: flex-start; gap: var(--space-1_5); min-width: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.5; overflow-wrap: anywhere; }
+.result > svg, .result > :global(.spinner) { flex: none; margin-top: var(--space-0_5); }
+.result[data-tone="ok"] { color: var(--success); }
+.result[data-tone="failed"] { color: var(--danger); }
+
+@media (prefers-reduced-motion: reduce) {
+  .host[data-connection="running"] .hostGlyph svg { animation: none; }
+}

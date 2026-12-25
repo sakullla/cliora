@@ -7713,20 +7713,21 @@ pub fn save_remote_target(
     Ok(saved)
 }
 
-/// Ids of targets that have a saved password. The secrets never cross IPC.
+/// The requested targets that have a saved password. The secrets never cross IPC.
+/// Every answer reads the credential store once per target, so the caller names the
+/// hosts on screen, and the reads stay off the main thread.
 #[tauri::command]
-pub fn list_remote_saved_passwords(
+pub async fn list_remote_saved_passwords(
     app: AppHandle,
-    state: State<'_, AppState>,
+    target_ids: Vec<String>,
 ) -> Result<Vec<String>, ApiError> {
-    let targets = state.with_database(&app, |database| {
-        crate::remote::list_targets(database).map_err(|error| native_error(error.to_string()))
-    })?;
-    Ok(targets
-        .into_iter()
-        .filter(|target| target.auth_method == "password" && crate::remote::password::is_saved(&crate::credentials::AppCredentialStore, &target.id))
-        .map(|target| target.id)
-        .collect())
+    blocking(move || {
+        let targets = app.state::<AppState>().with_database(&app, |database| {
+            crate::remote::list_targets(database).map_err(|error| native_error(error.to_string()))
+        })?;
+        Ok(crate::remote::password::saved_among(&crate::credentials::AppCredentialStore, &targets, &target_ids))
+    })
+    .await
 }
 
 #[tauri::command]

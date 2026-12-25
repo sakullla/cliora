@@ -84,10 +84,10 @@ test('closing recovery keeps a no-session fault reachable across pages and resta
   await expect(page.locator('.error-banner').getByRole('button', { name: '写入恢复' })).toBeVisible();
   await page.reload(); await expect(entry).toBeVisible();
   await page.locator('.sidebar-host').getByRole('button').click();
-  await page.getByRole('menuitemradio', { name: /另一主机/ }).click();
+  await page.getByRole('option', { name: /另一主机/ }).click();
   await expect(entry).toHaveCount(0);
   await page.locator('.sidebar-host').getByRole('button').click();
-  await page.getByRole('menuitemradio', { name: /恢复主机/ }).click();
+  await page.getByRole('option', { name: /恢复主机/ }).click();
   await expect(entry).toBeVisible();
 });
 

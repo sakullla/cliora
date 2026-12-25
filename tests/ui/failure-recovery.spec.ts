@@ -158,7 +158,7 @@ test('a failed remote refresh keeps the last good list and marks it stale', asyn
   await setHome(page, { failRemote: true });
   // Entering the other host re-reads remote projects; the failure keeps the earlier list.
   await page.locator('.sidebar-host button').first().click();
-  await page.getByRole('menuitemradio', { name: /主机 B/ }).click();
+  await page.getByRole('option', { name: /主机 B/ }).click();
   const alert = projects.locator('[data-remote-read]');
   await expect(alert).toHaveAttribute('data-remote-read', 'stale');
   await expect(alert).toContainText('「主机 B」的远程项目刷新失败');

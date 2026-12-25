@@ -315,3 +315,52 @@ test('Windows directory listings, probe platform metadata, local agent IPC, and 
     delete globalThis.__targetIdentityInvoke;
   }
 });
+
+test('reading 500 hosts notifies once, keeps an unchanged list and learns host results only from real operations', async () => {
+  const hosts = Array.from({ length: 500 }, (_, index) => ({ id: `scale-${index}`, name: `host ${index}`, host: '192.0.2.1', port: 22, user: 'dev', authMethod: 'key', enabled: true, createdAt: 1, updatedAt: 5 }));
+  const calls = [];
+  let failure = null;
+  const originalInvoke = globalThis.__targetIdentityInvoke;
+  globalThis.__targetIdentityInvoke = async (name) => {
+    calls.push(name);
+    if (name === 'list_remote_targets') return structuredClone(hosts);
+    if (failure) throw failure;
+    return name === 'list_remote_directories' ? { parent: '/', items: [], truncated: false } : { reachable: true };
+  };
+  try {
+    const { native, subscribeRemoteIdentity, getRemoteHostResults } = await loadNative();
+    // The module is shared with the tests above.
+    const results = () => [...getRemoteHostResults()].filter(([id]) => id.startsWith('scale-'));
+    let notified = 0;
+    subscribeRemoteIdentity(() => { notified += 1; });
+    const first = await native.listRemoteTargets();
+    assert.equal(first.length, 500);
+    assert.equal(notified, 1);
+    assert.equal(await native.listRemoteTargets(), first, 'an unchanged list keeps its identity');
+    assert.equal(notified, 1);
+    hosts[7].name = 'renamed';
+    const renamed = await native.listRemoteTargets();
+    assert.notEqual(renamed, first);
+    assert.equal(renamed[7].name, 'renamed');
+    assert.equal(renamed[8], first[8]);
+    assert.deepEqual(calls, ['list_remote_targets', 'list_remote_targets', 'list_remote_targets']);
+    assert.deepEqual(results(), [], 'listing hosts checks none of them');
+
+    await native.listRemoteDirectories('scale-1', '/');
+    failure = { message: 'refused', remote: { reason: 'connect' } };
+    await assert.rejects(native.listRemoteDirectories('scale-2', '/'));
+    failure = { message: 'denied', remote: { reason: 'permission' } };
+    await assert.rejects(native.listRemoteDirectories('scale-3', '/'));
+    failure = { message: 'cancelled', remote: { reason: 'cancelled' } };
+    await assert.rejects(native.testRemoteTarget(renamed[4]));
+    // An unsaved draft says nothing about the saved host.
+    failure = null;
+    await native.testRemoteTarget({ ...renamed[5], host: '192.0.2.9', updatedAt: 0 });
+    assert.deepEqual(results(), [['scale-1', 'ok'], ['scale-2', 'failed']]);
+    // A changed connection makes the old result meaningless, and so does deleting the host.
+    hosts[1] = { ...hosts[1], host: '192.0.2.8', updatedAt: 6 };
+    await native.listRemoteTargets();
+    await native.deleteRemoteTarget('scale-2');
+    assert.deepEqual(results(), []);
+  } finally { globalThis.__targetIdentityInvoke = originalInvoke; }
+});

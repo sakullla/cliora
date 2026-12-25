@@ -23,7 +23,7 @@ import { buildSettingsSearchEntries, type SettingsSearchEntry, type SettingsTab 
 import { ShortcutHelp } from './components/ShortcutHelp';
 import { CommandPalette, type CommandItem } from './components/CommandPalette';
 import { ToolIconsContext } from './components/ToolIcon';
-import { HostSwitcher } from './components/HostSwitcher';
+import { HostPickerOutlet, HostSwitcher, openHostPicker } from './components/HostSwitcher';
 import { RowMenu } from './components/RowMenu';
 import { SidebarTips } from './components/SidebarTips';
 import { detectWindowChrome, useWindowDragHandler, useWindowMaximized, WindowControls, windowDragRegionProps } from './components/WindowControls';
@@ -348,6 +348,7 @@ export default function App() {
   // 收到的一批审阅意见只用于预览；发送必须由用户在原任务里再次确认。
   const [feedbackPreview, setFeedbackPreview] = useState<TwiglaneFeedbackPreview | null>(null);
   const [remoteTargets, setRemoteTargets] = useState<RemoteTarget[]>([]);
+  const [savedHosts, setSavedHosts] = useState<RemoteTarget[] | null>(null);
   const [remoteTargetId, setRemoteTargetId] = useState(() => { try { return localStorage.getItem('cliora:remote-target') ?? 'local'; } catch { return 'local'; } });
   const remoteIdentity = useRemoteIdentity(remoteTargetId);
   const [projectQueries, setProjectQueries] = useState<Record<string, string>>({});
@@ -424,6 +425,7 @@ export default function App() {
       if (!live) return;
       const enabled = (Array.isArray(targets) ? targets : []).filter((target) => target.enabled);
       setRemoteTargets(enabled);
+      if (Array.isArray(targets)) setSavedHosts(targets);
       setRemoteTargetId((current) => current !== 'local' && enabled.some((target) => target.id === current) ? current : 'local');
     }).catch(() => setRemoteTargets([]));
     return () => { live = false; };
@@ -1189,6 +1191,17 @@ export default function App() {
     run: () => { openSettings({ tab: category.id }); },
   }));
   const deepSectionCommands: CommandItem[] = [
+    // One entry for any number of hosts: a host name, address or user finds it, and it opens the shared picker.
+    ...(nativeAvailable && bootstrap.preferences.remote_ssh_enabled ? [{
+      id: 'host-switch',
+      group: t('common.host.label'),
+      label: t('common.host.switch'),
+      subtitle: remoteTargets.find((target) => target.id === remoteTargetId)?.name ?? t('common.host.local'),
+      keywords: paletteOpen ? `remote ssh host 远程 主机 运行位置 ${remoteTargets.map((target) => `${target.name} ${target.user}@${target.host}`).join(' ')}` : '',
+      icon: 'server' as const,
+      searchOnly: true,
+      run: () => openHostPicker(),
+    }] : []),
     ...(remoteTargetId === 'local' ? [{
       id: 'records-usage',
       group: t('common.nav.records'),
@@ -1430,6 +1443,8 @@ export default function App() {
   /** Everything the folded workbench has no icon for. */
   const mobileFailed = mobileRemoteEnabled && mobileState === 'error';
   const issueHost = bootstrap.preferences.remote_ssh_enabled && hostIssue?.targetId === remoteTargetId ? remoteTargets.find((target) => target.id === remoteTargetId) : undefined;
+  const currentHost = remoteTargets.find((target) => target.id === remoteTargetId);
+  const hostLabel = `${t('common.host.label')}：${currentHost?.name ?? t('common.host.local')}`;
   const foldedMenu = () => <>
     {issueHost && hostIssue && <>
       <button type="button" role="menuitem" data-host-issue={issueHost.id} aria-description={hostIssue.detail} onClick={openHostManagement}><Icon name="server" size={16} /><span>{issueHost.name}</span><small data-tone="danger">{t('common.host.connectionError')}</small></button>
@@ -1443,14 +1458,7 @@ export default function App() {
     <button type="button" role="menuitem" aria-keyshortcuts={`${modAria}+K`} onClick={() => setPaletteOpen(true)}><Icon name="search" size={16} /><span>{t('common.nav.search')}</span><kbd>{modLabel}+K</kbd></button>
     {bootstrap.preferences.remote_ssh_enabled && <>
       <div role="separator" />
-      <div role="group" aria-label={t('common.host.label')}>
-        <div data-menu-heading="" aria-hidden="true">{t('common.host.label')}</div>
-        {[{ id: 'local', name: t('common.host.local') }, ...remoteTargets].map((target) => {
-          const current = target.id === (remoteTargets.some((item) => item.id === remoteTargetId) ? remoteTargetId : 'local');
-          return <button key={target.id} type="button" role="menuitemradio" aria-checked={current} onClick={() => { if (!current) changeRemoteTarget(target.id); }}><Icon name={target.id === 'local' ? 'laptop' : 'server'} size={16} /><span>{target.name}</span>{current && <Icon name="check" size={14} />}</button>;
-        })}
-        <button type="button" role="menuitem" onClick={openHostManagement}><Icon name="sliders" size={16} /><span>{t('common.host.manage')}</span></button>
-      </div>
+      <button type="button" role="menuitem" aria-haspopup="dialog" title={hostLabel} onClick={() => openHostPicker({ beside: true })}><Icon name={currentHost ? 'server' : 'laptop'} size={16} /><span style={{ maxWidth: 260 }}>{hostLabel}</span><Icon name="chevronRight" size={14} /></button>
     </>}
     <div role="separator" />
     {themeItem}
@@ -1611,5 +1619,6 @@ export default function App() {
   </SettingsModal>
   {savedReview && <TwiglaneReviewResult key={savedReview.intent} sessionId={savedReview.sessionId} reviewId={savedReview.reviewId}
     host={remoteTargets.find(target => target.id === savedReview.targetId)?.name ?? savedReview.targetId} onClose={() => setSavedReview(null)} />}
+  {bootstrap.preferences.remote_ssh_enabled && <HostPickerOutlet targets={remoteTargets} savedHosts={savedHosts} value={remoteTargetId} onChange={changeRemoteTarget} onManage={openHostManagement} />}
   {nativeAvailable && bootstrap.preferences.remote_ssh_enabled && <RemoteWriteRecovery target={remoteTargets.find(item => item.id === remoteTargetId) ?? null} />}<MobileHandoffDialog open={mobileHandoffOpen} target={mobileHandoffTarget} status={mobileRemoteStatus} onStatusChange={setMobileRemoteStatus} onRestartingChange={setMobileHandoffRestarting} onClose={closeMobileHandoff} onOpenSettings={(anchor) => openSettings({ tab: 'mobile', ...(anchor ? { anchor } : {}) })} /><CommandPalette open={paletteOpen} commands={commands} sourceFailed={paletteSourceFailed} onRetrySources={() => setPaletteReload((value) => value + 1)} onClose={() => setPaletteOpen(false)} /><ShortcutHelp open={helpOpen} onClose={() => setHelpOpen(false)} /><ConfirmationHost /></ToolIconsContext></ToastScope>;
 }

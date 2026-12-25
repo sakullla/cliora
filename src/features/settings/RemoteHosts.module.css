@@ -83,8 +83,6 @@
 
 .fields { display: contents; min-width: 0; margin: 0; padding: 0; border: 0; }
 
-.agentRecovery { margin-top: var(--space-1_5); }
-
 .agentSection { display: grid; gap: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--line); }
 .agentHead { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-3) var(--space-4); flex-wrap: wrap; }
 .agentHead h3 { margin: 0; font-size: var(--fs-body); font-weight: var(--fw-semibold); line-height: 1.4; }

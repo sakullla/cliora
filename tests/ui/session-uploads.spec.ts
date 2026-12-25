@@ -166,7 +166,7 @@ test('an upload finishing on another host view still pastes into its original te
   await expect.poll(async () => (await uploadCalls(page)).length).toBe(1);
   const switchHost = async (name: string) => {
     await page.locator('.sidebar-host').getByRole('button', { name: /运行位置/ }).click();
-    await page.getByRole('menuitemradio', { name }).click();
+    await page.getByRole('option', { name }).click();
   };
   await switchHost('本机');
   await expect(pane).toBeHidden();

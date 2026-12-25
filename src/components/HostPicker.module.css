@@ -1,0 +1,38 @@
+.panel { position: fixed; z-index: var(--z-popover); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--shadow-lg); color: var(--text); }
+.search { display: flex; flex: none; align-items: center; gap: var(--space-2); height: var(--control-h); margin: var(--space-1_5); padding: 0 var(--space-1_5) 0 var(--space-2_5); border-radius: var(--radius); background: var(--surface-2); color: var(--text-3); }
+.search > svg { flex: none; }
+.search > input { flex: 1; width: 0; min-width: 0; min-height: 0; height: 100%; padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--text); font-size: var(--fs-control); }
+.search > input:hover, .search > input:focus { border: 0; outline: none; box-shadow: none; }
+/* The panel opens for typing, so the field needs no ring; keyboard focus is shown when it sits on the manage entry. */
+.search:focus-within { background: var(--surface-3); outline: none; box-shadow: none; }
+.count { flex: none; font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
+
+.list { position: relative; flex: none; margin: 0 var(--space-1_5); overflow: hidden auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.list > p { margin: 0; padding: var(--space-2) var(--space-2_5); color: var(--text-3); font-size: var(--fs-control); }
+.rows { position: relative; }
+.heading { position: absolute; right: 0; left: 0; display: flex; align-items: flex-end; box-sizing: border-box; padding: 0 var(--space-2_5) var(--space-0_75); color: var(--text-3); font-size: var(--fs-caption); line-height: 1.2; }
+.row { position: absolute; right: 0; left: 0; display: flex; align-items: center; gap: var(--space-2); box-sizing: border-box; padding: 0 var(--space-1_5) 0 var(--space-2_5); border-radius: var(--radius); font-size: var(--fs-control); cursor: pointer; user-select: none; }
+.row > svg { flex: none; color: var(--text-3); }
+/* A long name leaves the address enough room to tell two hosts apart. */
+.row > strong { flex: 0 1 auto; min-width: 7em; overflow: hidden; font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
+.detail { flex: 1 1 10em; min-width: 10em; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
+.row mark { padding: 0; background: transparent; color: inherit; font-weight: var(--fw-semibold); text-decoration: underline; text-underline-offset: 2px; }
+.state { flex: none; color: var(--text-3); font-size: var(--fs-caption); }
+.state[data-state="ok"] { color: var(--success); }
+.state[data-state="failed"] { color: var(--danger); }
+.row[aria-selected="true"] { background: var(--selected); }
+.row[aria-selected="true"] > strong { font-weight: var(--fw-semibold); }
+.row[data-active="true"] { background: var(--row-hover); box-shadow: inset 0 0 0 1px var(--control-line-hover); }
+.row[aria-selected="true"][data-active="true"] { background: var(--selected-hover); }
+.row[aria-selected="true"] :is(.detail, .state[data-state="untested"]) { color: var(--text-2); }
+
+.icon, .icon:hover:not(:disabled) { display: grid; flex: none; place-items: center; width: 22px; height: 22px; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-3); }
+.icon:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.row > .icon { opacity: 0; }
+.row[data-active="true"] > .icon, .row > .icon[data-pinned] { opacity: 1; }
+.icon[data-pinned] { color: var(--text-2); }
+@media (hover: none) { .row > .icon { opacity: 1; } }
+
+.manage, .manage:hover:not(:disabled) { display: flex; flex: none; align-items: center; justify-content: flex-start; gap: var(--space-2); min-height: var(--control-h); margin: var(--space-1_5); padding: 0 var(--space-2_5); border: 0; border-radius: var(--radius); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-regular); }
+.manage:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
+.manage:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }

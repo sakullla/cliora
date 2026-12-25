@@ -737,13 +737,13 @@ test('Regression: Cross-host Global Inbox jump selects exact session on multi-se
   // acpMock with remoteHost: true opens on the SSH host; switch to Local first so acp-local-a is remembered as local's active session.
   const hostSwitcher = page.getByRole('button', { name: /运行位置/ }).first();
   await hostSwitcher.click();
-  await page.getByRole('menuitemradio', { name: /本机/ }).first().click();
+  await page.getByRole('option', { name: /本机/ }).first().click();
   await page.locator('[data-session-id="acp-local-a"]').click();
   await expect(page.locator('[data-session-id="acp-local-a"]')).toHaveAttribute('aria-selected', 'true');
 
   // Switch back to the SSH host which has 0 sessions -> Global Inbox trigger & shortcut must STILL work!
   await page.getByRole('button', { name: /运行位置/ }).first().click();
-  await page.getByRole('menuitemradio', { name: /SSH fixture/i }).first().click();
+  await page.getByRole('option', { name: /SSH fixture/i }).first().click();
   await expect(page.locator('[data-workbench-launcher]')).toBeVisible();
 
   // Trigger button is visible on the 0-session launcher chrome, and Mod+Shift+I opens the single Inbox panel.

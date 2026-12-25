@@ -124,38 +124,12 @@ main.content:focus, main.content:focus-visible { outline: none; }
 .host-switcher-copy { display: grid; flex: 1; min-width: 0; line-height: 1.25; }
 .host-switcher-copy strong { overflow: hidden; font-size: var(--fs-control); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .host-switcher-copy small { overflow: hidden; margin-top: var(--space-0_5); color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); text-overflow: ellipsis; white-space: nowrap; }
-.host-switcher-trigger[data-remote] .host-switcher-copy small, .host-switcher-menu .host-switcher-glyph[data-remote] + .host-switcher-copy small { font-family: var(--font-mono); font-size: var(--fs-micro); }
+.host-switcher-trigger[data-remote] .host-switcher-copy small { font-family: var(--font-mono); font-size: var(--fs-micro); }
 .host-switcher-caret { flex: none; color: var(--text-3); }
 .host-switcher-trigger[data-variant="chip"],
 .host-switcher-trigger[data-variant="chip"]:hover:not(:disabled) { width: auto; max-width: 240px; min-height: 28px; gap: var(--space-1_5); padding: 0 var(--space-2) 0 var(--space-1); border-radius: var(--radius-pill); }
 .host-switcher-trigger[data-variant="chip"] .host-switcher-glyph { width: 20px; height: 20px; border-radius: var(--radius-pill); }
 .host-switcher-trigger[data-variant="chip"] .host-switcher-copy strong { font-size: var(--fs-caption); font-weight: var(--fw-medium); }
-.host-switcher-menu {
-  position: fixed;
-  z-index: var(--z-popover);
-  display: grid;
-  gap: var(--space-0_5);
-  max-height: min(420px, calc(100dvh - 24px));
-  overflow: auto;
-  padding: var(--space-1_5);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--dialog-radius);
-  background: var(--surface);
-  box-shadow: var(--shadow-lg);
-  animation: dialog-in var(--fast) var(--ease);
-}
-.host-switcher-heading { padding: var(--space-1_5) var(--space-2) var(--space-1); color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
-.host-switcher-menu > button,
-.host-switcher-menu > button:hover:not(:disabled) { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2_5); width: 100%; min-height: 44px; padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); text-align: left; box-shadow: none; }
-.host-switcher-menu > button:hover:not(:disabled), .host-switcher-menu > button:focus-visible { background: var(--surface-2); outline: none; }
-.host-switcher-menu > button[aria-checked="true"] { background: var(--selected); }
-.host-switcher-menu > button[aria-checked="true"]:hover:not(:disabled) { background: var(--selected-hover); }
-.host-switcher-menu > button .host-switcher-glyph { width: 28px; height: 28px; border-radius: var(--radius-sm); }
-.host-switcher-menu > button[role="menuitem"],
-.host-switcher-menu > button[role="menuitem"]:hover:not(:disabled) { min-height: 38px; color: var(--text-2); }
-.host-switcher-manage .host-switcher-glyph { background: var(--surface-2); color: var(--text-2); }
-.host-switcher-check { flex: none; color: var(--text-2); }
-.host-switcher-separator { height: 1px; margin: var(--space-1) var(--space-1_5); background: var(--line); }
 
 /* The navigation as a column: an icon and a name per row, pages at the top, app-wide tools at the bottom. */
 .nav { display: flex; flex: 1; flex-direction: column; justify-content: space-between; gap: var(--space-2); min-width: 0; min-height: 0; padding: var(--space-1) var(--space-2) var(--space-2); }

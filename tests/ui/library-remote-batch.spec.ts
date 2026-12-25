@@ -266,7 +266,7 @@ test('a delayed old host refresh is cancelled and cannot overwrite the selected 
   await page.evaluate(() => { (window as any).__resourceState.delay = true; });
   await page.getByRole('region', { name: '资料库 MCP' }).getByRole('button', { name: '刷新', exact: true }).click();
   await page.locator('.sidebar-host').getByRole('button', { name: '运行位置：测试远程主机' }).click();
-  await page.getByRole('menuitemradio', { name: /另一台主机/ }).click();
+  await page.getByRole('option', { name: /另一台主机/ }).click();
   await page.getByRole('tab', { name: 'MCP', exact: true }).click();
   const workspace = page.getByRole('region', { name: '资料库 MCP' });
   await expect(workspace.getByText('other_host_row')).toBeVisible();
@@ -440,7 +440,7 @@ test('remote library MCP SWR updates expired cache in background, isolates hosts
 
   // Switching hosts must not flash the old host's cached row.
   await page.locator('.sidebar-host').getByRole('button', { name: '运行位置：测试远程主机' }).click();
-  await page.getByRole('menuitemradio', { name: /另一台主机/ }).click();
+  await page.getByRole('option', { name: /另一台主机/ }).click();
   await page.getByRole('tab', { name: 'MCP', exact: true }).click();
   await expect(workspace.getByText('other_host_row')).toBeVisible();
   await expect(workspace.getByText('node_repl_v2')).toHaveCount(0);

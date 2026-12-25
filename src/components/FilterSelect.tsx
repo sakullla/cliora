@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { highlightRuns } from './CommandPalette';
 import { DENSITY_METRICS, useInterfaceDensity } from '../lib/interfaceDensity';
+import { rowWindow } from '../lib/rowWindow';
 import { Icon } from './Icon';
 import styles from './FilterSelect.module.css';
 
@@ -221,15 +222,7 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
   for (const row of rows) { offsets.push(contentHeight); contentHeight += row.height; }
   const listMax = box ? Math.max(140, box.maxHeight - (showSearch ? metrics.control + 20 : 14) - (onPickFolder || onPickRemote ? metrics.control + 1 : 0)) : 0;
   const virtual = rows.length > virtualAbove;
-  let first = 0;
-  let last = rows.length;
-  if (virtual) {
-    while (first < rows.length - 1 && offsets[first] + rows[first].height <= scrollTop) first++;
-    last = first;
-    while (last < rows.length && offsets[last] < scrollTop + listMax) last++;
-    first = Math.max(0, first - overscan);
-    last = Math.min(rows.length, last + overscan);
-  }
+  const { start: first, end: last } = virtual ? rowWindow(offsets, scrollTop, listMax, overscan) : { start: 0, end: rows.length };
   useLayoutEffect(() => {
     const list = listRef.current;
     if (!open || revealIndex.current == null || !list || !rows.length) return;

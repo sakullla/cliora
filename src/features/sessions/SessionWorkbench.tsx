@@ -3220,6 +3220,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }, [active, focusToken, focusSessionId, reload, remoteSshEnabled, t]);
 
   useEffect(() => { lastRemoteDiscovery.current.clear(); }, [reload, remoteSshEnabled]);
+  // The shell reads the hosts again after each change in settings. Its newer list replaces the one read
+  // here, or choosing a host saved a moment ago would fall back to this device.
+  useEffect(() => { setLoadedRemoteTargets(null); }, [syncedRemoteTargets]);
   useEffect(() => {
     if (!active || !nativeAvailable) return;
     const last = lastRemoteDiscovery.current.get(activeTargetId);

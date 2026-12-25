@@ -207,6 +207,8 @@ export default {
     statusUntested: 'Not tested',
     statusOk: 'Connection OK',
     statusFailed: 'Connection failed',
+    statusDisabled: 'Disabled',
+    filterLabel: 'Filter by connection state', filterAll: 'All',
     loadFailed: 'Unable to load remote hosts.', saveFailed: 'Unable to save remote host.', testFailed: 'Remote connection test failed.', retry: 'Retry', passwordTestHint: 'Password sign-in asks in the workbench or terminal. Start a connection once to verify it.', manageHosts: 'Remote hosts', manageHostsHint: 'Add, edit, and test connection hosts.', openHosts: 'Manage hosts',
     agents: {
       title: 'Remote SSH Agent cache',

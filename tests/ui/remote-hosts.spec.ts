@@ -128,7 +128,7 @@ async function closePicker(page: Page) {
 }
 async function switchHost(page: Page, name: RegExp) {
   await page.locator('.sidebar-host').getByRole('button', { name: /运行位置/ }).click();
-  await page.getByRole('menuitemradio', { name }).click();
+  await page.getByRole('option', { name }).click();
 }
 
 test('the picker browses folders with breadcrumbs, filter, keyboard and a typed path', async ({ page }) => {

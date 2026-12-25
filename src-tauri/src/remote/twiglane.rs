@@ -44,6 +44,33 @@ fn identity(target: &RemoteTarget, defaults: &DefaultTrust) -> Result<Value> {
     }))
 }
 
+/// Each identity runs `ssh -G`, which connects nowhere but costs a process or two.
+/// A few run at a time so hundreds of hosts do not add up; the order is the list's.
+fn identities(targets: &[RemoteTarget]) -> Vec<Result<Value>> {
+    const WORKERS: usize = 8;
+    let share = targets.len().div_ceil(WORKERS).max(1);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = targets
+            .chunks(share)
+            .map(|chunk| {
+                let worker = scope.spawn(move || {
+                    let defaults = DefaultTrust::new();
+                    chunk.iter().map(|target| identity(target, &defaults)).collect::<Vec<_>>()
+                });
+                (chunk.len(), worker)
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|(count, worker)| {
+                worker.join().unwrap_or_else(|_| {
+                    (0..count).map(|_| Err("ssh_configuration_unavailable")).collect()
+                })
+            })
+            .collect()
+    })
+}
+
 fn resolve<'a>(
     targets: &'a [RemoteTarget],
     id: &str,
@@ -311,9 +338,9 @@ fn run(args: &[String], database: impl FnOnce() -> Result<PathBuf>) -> Result<()
             let targets = registered_targets(&database()?)?;
             let mut available = Vec::new();
             let mut unavailable = Vec::new();
-            let defaults = DefaultTrust::new();
-            for target in targets {
-                match identity(&target, &defaults) {
+            let resolved = identities(&targets);
+            for (target, identity) in targets.iter().zip(resolved) {
+                match identity {
                     Ok(value) => available.push(value),
                     Err(reason) => unavailable
                         .push(json!({"targetId":target.id, "name":target.name, "error":reason})),
@@ -477,6 +504,21 @@ mod tests {
             signed_digest(key, "twiglane-agent-v1", &"f".repeat(64), signature),
             Err("invalid_artifact")
         );
+    }
+
+    #[test]
+    fn identities_answer_once_per_host_for_any_share_of_workers() {
+        // Refused before any process starts, so the test needs no SSH client.
+        let targets: Vec<_> = (0..19)
+            .map(|index| RemoteTarget {
+                id: format!("host-{index}"), name: "fixture".into(), host: "bad host".into(), port: 22, user: "dev".into(),
+                auth_method: "key".into(), identity_file: None, ssh_config: None, default_path: None,
+                enabled: true, created_at: 0, updated_at: 0,
+            })
+            .collect();
+        for count in [0, 1, 8, 9, 19] {
+            assert_eq!(identities(&targets[..count]), vec![Err("invalid_target"); count]);
+        }
     }
 
     #[test]

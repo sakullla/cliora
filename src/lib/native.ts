@@ -117,7 +117,40 @@ function writeWorkbenchSession(sessionId: string, dataBase64: string): Promise<v
   return pending;
 }
 
-const remoteOperations = new RemoteOperations(command);
+/** Failures that say the host could not be reached or refused the login, not that one operation went wrong. */
+const hostUnreachable = new Set(['connect', 'authentication', 'host_key']);
+/**
+ * What this run already learned about each host. Results come from operations the user started; nothing
+ * is probed to fill the map, and a host without an entry has not been checked.
+ */
+export type RemoteHostResult = 'ok' | 'failed';
+let remoteHostResults: ReadonlyMap<string, RemoteHostResult> = new Map();
+const remoteHostResultListeners = new Set<() => void>();
+export const getRemoteHostResults = () => remoteHostResults;
+export const subscribeRemoteHostResults = (listener: () => void) => { remoteHostResultListeners.add(listener); return () => { remoteHostResultListeners.delete(listener); }; };
+function setRemoteHostResult(targetId: string, result: RemoteHostResult | null) {
+  if ((remoteHostResults.get(targetId) ?? null) === result) return;
+  const next = new Map(remoteHostResults);
+  if (result) next.set(targetId, result); else next.delete(targetId);
+  remoteHostResults = next;
+  for (const listener of remoteHostResultListeners) listener();
+}
+function remoteTransport<T>(name: string, args: Record<string, unknown>): Promise<T> {
+  const result = command<T>(name, args);
+  const operation = args.operation as { targetId?: string; targetRevision?: number | null } | undefined;
+  const targetId = operation?.targetId;
+  const test = name === 'test_remote_target';
+  if (!targetId || !(test || cachedRemoteReads.has(name))) return result;
+  // An edited draft or a host saved again meanwhile is not the host this result describes.
+  const current = () => remoteRevisions.has(targetId) && remoteRevisions.get(targetId) === operation.targetRevision;
+  void result.then(() => { if (current()) setRemoteHostResult(targetId, 'ok'); }, (error) => {
+    const reason = (error as { remote?: { reason?: string } } | null)?.remote?.reason ?? '';
+    if (current() && (hostUnreachable.has(reason) || (test && reason !== 'cancelled'))) setRemoteHostResult(targetId, 'failed');
+  });
+  return result;
+}
+
+const remoteOperations = new RemoteOperations(remoteTransport);
 const draftBaselines = new Map<string, Record<string, string>>();
 const transactionalWrites = new Set(['save_prompt', 'apply_prompt_batch', 'delete_prompt', 'save_remote_library_item', 'delete_remote_library_item', 'sync_remote_rule_clients', 'save_remote_tool_store', 'delete_remote_tool_profile', 'save_remote_resource_store', 'import_remote_skill_directory', 'save_configuration_draft']);
 const versionedReads = new Set(['query_prompts', 'get_prompt', 'preview_prompt_import', 'get_remote_tool_store', 'get_remote_resource_store', 'list_remote_resource_stores', 'list_remote_library_items', 'list_remote_rule_placements', 'begin_configuration_draft']);
@@ -129,6 +162,13 @@ const remoteConnectionKeys = new Map<string, string>();
 const rememberedRemoteTargets = new Map<string, RemoteTarget>();
 const remoteHostPlatforms = new Map<string, RemoteHostPlatform>();
 let remoteTargetObservation = 0;
+let listedRemoteTargets: RemoteTarget[] = [];
+/** Reading the list can change every host at once; subscribers hear about it once. */
+let identityBatch: { changed: boolean } | null = null;
+function notifyRemoteIdentity() {
+  if (identityBatch) { identityBatch.changed = true; return; }
+  for (const listener of remoteIdentityListeners) listener();
+}
 const remoteTargetObservations = new Map<string, number>();
 export const getRemoteIdentity = (targetId: string | null | undefined) => `${targetId ?? 'local'}:${remoteViewIdentities.get(targetId ?? '') ?? ''}`;
 export const getRemoteHostPlatform = (targetId: string | null | undefined): RemoteHostPlatform | null =>
@@ -178,7 +218,8 @@ function rememberRemoteTarget(target: RemoteTarget, authenticationMayHaveChanged
     rememberRemoteHostPlatform(target.id, { pathStyle: 'windows' });
   }
   remoteOperations.invalidate(target.id);
-  for (const listener of remoteIdentityListeners) listener();
+  setRemoteHostResult(target.id, null);
+  notifyRemoteIdentity();
   return target;
 }
 const cachedRemoteReads = new Set(['query_prompts', 'list_remote_rule_placements', 'list_remote_library_items', 'list_remote_directories', 'probe_remote_cli', 'probe_remote_clis', 'acp_dependency_probe', 'get_remote_tool_store', 'get_remote_resource_store', 'list_remote_resource_stores', 'list_remote_native_history', 'list_remote_native_history_snapshot', 'get_remote_native_history']);
@@ -634,7 +675,23 @@ export const native = {
   listRemoteTargets: async () => {
     const observation = ++remoteTargetObservation;
     const targets = await command<RemoteTarget[]>('list_remote_targets');
-    return targets.map(target => rememberRemoteTarget(target, true, observation));
+    const batch = identityBatch = { changed: false };
+    let next: RemoteTarget[];
+    try {
+      next = targets.map(target => {
+        const known = rememberedRemoteTargets.get(target.id);
+        const latest = rememberRemoteTarget(target, true, observation);
+        if (known && latest === target && JSON.stringify(known) === JSON.stringify(target)) {
+          rememberedRemoteTargets.set(target.id, known);
+          return known;
+        }
+        return latest;
+      });
+    } finally { identityBatch = null; }
+    if (batch.changed) notifyRemoteIdentity();
+    // An unchanged list keeps its identity, so re-reading it on a host switch re-renders nothing.
+    if (next.length !== listedRemoteTargets.length || next.some((target, index) => target !== listedRemoteTargets[index])) listedRemoteTargets = next;
+    return listedRemoteTargets;
   },
   /** `password` goes to the local credential store; omit or pass '' to keep the saved one. */
   saveRemoteTarget: async (target: RemoteTarget, password?: string | null) => {
@@ -643,8 +700,9 @@ export const native = {
     // snapshots captured while that save was still pending.
     return rememberRemoteTarget(saved, !!password);
   },
-  listRemoteSavedPasswords: () => command<string[]>('list_remote_saved_passwords'),
-  deleteRemoteTarget: async (id: string) => { remoteOperations.invalidate(id); await command<void>('delete_remote_target', { id }); remoteRevisions.delete(id); remoteViewIdentities.delete(id); remoteConnectionKeys.delete(id); rememberedRemoteTargets.delete(id); remoteTargetObservations.delete(id); remoteHostPlatforms.delete(id); for (const listener of remoteIdentityListeners) listener(); },
+  /** Which of these hosts have a saved password. Each one is looked up in the credential store, so ask only for hosts on screen. */
+  listRemoteSavedPasswords: (targetIds: string[]) => command<string[]>('list_remote_saved_passwords', { targetIds }),
+  deleteRemoteTarget: async (id: string) => { remoteOperations.invalidate(id); await command<void>('delete_remote_target', { id }); remoteRevisions.delete(id); remoteViewIdentities.delete(id); remoteConnectionKeys.delete(id); rememberedRemoteTargets.delete(id); remoteTargetObservations.delete(id); remoteHostPlatforms.delete(id); setRemoteHostResult(id, null); notifyRemoteIdentity(); },
   listLocalRemoteAgents: () => command<LocalRemoteAgentInfo[]>('list_local_remote_agents'),
   importLocalRemoteAgent: (path: string) => command<LocalRemoteAgentInfo>('import_local_remote_agent', { path }),
   listRemoteProjects: (targetId?: string) => command<RemoteProject[]>('list_remote_projects', { targetId: targetId ?? null }),
