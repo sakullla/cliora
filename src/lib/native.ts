@@ -1,5 +1,6 @@
 import type { PromptContext, PromptQuery, PromptPage, PromptDocument, PromptDraft, PromptBatch, PromptBatchResult, PromptImportInput, PromptImportPreview } from '../types/prompts';
 import type { BusinessWorkspace, WorkspaceScan, WorkspaceMemberResult, WorkspaceManifestPreview, WorkspaceSessionContext } from '../types/workspaces';
+import { afterPending, inOrder } from './orderedCommands';
 import { getWriteFaults, getWriteReceipts, rememberWriteFault, rememberWriteReceipt, requestWriteRecovery, unresolvedWrite } from '../features/remote/writeReceipts';
 import { detectRemotePathStyle, isAbsoluteRemotePath, isAnchoredRemotePath, isWindowsAbsolutePath, isWindowsDriveLike, normalizeRemotePath, parseRemoteOs, sameRemotePath } from '../features/remote/remotePath';
 import { RemoteOperations, remoteCacheDomain, type RemoteCacheDomain, type RemoteOperationOptions } from './remoteOperations';
@@ -102,20 +103,17 @@ async function command<T>(name: string, args?: Record<string, unknown>): Promise
   }
 }
 
-const workbenchWrites = new Map<string, Promise<void>>();
-function writeWorkbenchSession(sessionId: string, dataBase64: string): Promise<void> {
-  const write = () => command<void>('write_workbench_session', { sessionId, dataBase64 });
-  const previous = workbenchWrites.get(sessionId);
-  // Submit the first key immediately. Later input, including quick input and
-  // protocol replies, must wait for this session's preceding native write.
-  const pending = previous ? previous.then(write, write) : write();
-  workbenchWrites.set(sessionId, pending);
-  const release = () => {
-    if (workbenchWrites.get(sessionId) === pending) workbenchWrites.delete(sessionId);
-  };
-  void pending.then(release, release);
-  return pending;
-}
+/** The first key is submitted immediately. Later input, including quick input and protocol
+ * replies, must wait for this session's preceding native write. */
+const writeWorkbenchSession = (sessionId: string, dataBase64: string): Promise<void> =>
+  inOrder(`workbench:${sessionId}`, () => command<void>('write_workbench_session', { sessionId, dataBase64 }));
+
+/** All saved settings are one record; its writes return the whole record. */
+const PREFERENCES = 'preferences';
+const WEBDAV = 'webdav';
+const draftKey = (sessionId: string) => `draft:${sessionId}`;
+/** One folder's record never waits for another's; `directoryReceipts.ts` merges a late list by version. */
+const receiptKey = (id: string) => `directory-receipt:${id}`;
 
 /** Failures that say the host could not be reached or refused the login, not that one operation went wrong. */
 const hostUnreachable = new Set(['connect', 'authentication', 'host_key']);
@@ -580,9 +578,9 @@ export const native = {
   // Restore keeps conflicts local and applies the rest. Selection, links, and targets are ignored.
   applyPortableBundle: (previewId: string) => command<PortableImportReport>('apply_portable_bundle', { previewId, selected: [], projectLinks: [], applyTargets: [] }),
   cancelPortablePreview: () => command<void>('cancel_portable_preview'),
-  getWebdavStatus: () => command<SyncStatus>('get_webdav_status'),
+  getWebdavStatus: () => afterPending(WEBDAV, () => command<SyncStatus>('get_webdav_status')),
   configureWebdav: (setup: WebdavSetup) => command<SyncStatus | { replacementSpaceId: string }>('configure_webdav', { setup }),
-  setWebdavEnabled: (enabled: boolean) => command<SyncStatus>('set_webdav_enabled', { enabled }),
+  setWebdavEnabled: (enabled: boolean) => inOrder(WEBDAV, () => command<SyncStatus>('set_webdav_enabled', { enabled })),
   syncWebdavNow: () => command<SyncStatus>('sync_webdav_now'),
   retryRestoreBlocker: (key: string) => command<SyncStatus>('retry_restore_blocker', { key }),
   resolveWebdavConflict: (key: string, chosenVersionId: string | null) => command<SyncStatus>('resolve_webdav_conflict', { key, chosenVersionId }),
@@ -663,15 +661,15 @@ export const native = {
   listRemoteLibraryItems: (targetId: string, kind: LibraryKind, search: string, options?: RemoteOperationOptions<LibraryItem[]>) => remoteCommand<LibraryItem[]>('list_remote_library_items', { targetId, kind, search }, 'read', options),
   saveRemoteLibraryItem: (targetId: string, draft: LibraryDraft, options?: RemoteOperationOptions) => remoteCommand<LibraryItem>('save_remote_library_item', { targetId, draft }, 'write', options),
   deleteRemoteLibraryItem: (targetId: string, id: string, expectedVersion: number, options?: RemoteOperationOptions) => remoteCommand<void>('delete_remote_library_item', { targetId, id, expectedVersion }, 'write', options),
-  getBootstrap: () => command<Bootstrap>('get_bootstrap'),
+  getBootstrap: () => afterPending(PREFERENCES, () => command<Bootstrap>('get_bootstrap')),
   syncAttentionSnapshot: (snapshot: AttentionSnapshot) => command<NotificationStatus>('sync_attention_snapshot', { snapshot }),
   notifyTurnCompleted: (transition: { sessionId: string; targetId?: string | null; toolName: string; place: string; completedAtMs: number }) => command<void>('notify_turn_completed', transition),
-  setNotificationSettings: (settings: NotificationPreferences) => command<Bootstrap>('set_notification_settings', { settings }),
+  setNotificationSettings: (settings: NotificationPreferences) => inOrder(PREFERENCES, () => command<Bootstrap>('set_notification_settings', { settings })),
   /** Keep the system awake while an ACP turn generates (ADR-8); returns the saved preferences. */
-  setPowerSettings: (keepAwakeWhileGenerating: boolean) => command<Bootstrap>('set_power_settings', { keepAwakeWhileGenerating }),
+  setPowerSettings: (keepAwakeWhileGenerating: boolean) => inOrder(PREFERENCES, () => command<Bootstrap>('set_power_settings', { keepAwakeWhileGenerating })),
   notificationStatus: () => command<NotificationStatus>('notification_status'),
   requestNotificationPermission: () => command<string>('request_notification_permission'),
-  setRemoteSshEnabled: (enabled: boolean) => command<Bootstrap>('set_remote_ssh_enabled', { enabled }),
+  setRemoteSshEnabled: (enabled: boolean) => inOrder(PREFERENCES, () => command<Bootstrap>('set_remote_ssh_enabled', { enabled })),
   listRemoteTargets: async () => {
     const observation = ++remoteTargetObservation;
     const targets = await command<RemoteTarget[]>('list_remote_targets');
@@ -721,7 +719,7 @@ export const native = {
     }),
   createRemoteDirectory: (targetId: string, path: string, options?: RemoteOperationOptions, receiptId?: string) => remoteCommand<void>('create_remote_directory', { targetId, path, receiptId }, 'write', options),
   listRemoteDirectoryReceipts: () => command<DirectoryReceipt[]>('list_remote_directory_receipts'),
-  saveRemoteDirectoryReceipt: (receipt: DirectoryReceipt) => command<void>('save_remote_directory_receipt', { receipt }),
+  saveRemoteDirectoryReceipt: (receipt: DirectoryReceipt) => inOrder(receiptKey(receipt.id), () => command<void>('save_remote_directory_receipt', { receipt })),
   saveRemoteProject: (project: RemoteProject) => command<RemoteProject>('save_remote_project', { project }),
   deleteRemoteProject: (id: string) => command<void>('delete_remote_project', { id }),
   testRemoteTarget: (target: RemoteTarget, password?: string | null, options?: RemoteOperationOptions<RemoteProbe>) =>
@@ -945,8 +943,8 @@ export const native = {
   getTrayStatus: () => command<TrayStatus>('get_tray_status'),
   quitApp: () => command<void>('quit_app'),
   startWindowDragging: () => command<void>('window_start_dragging'),
-  listCliAdapters: () => command<AdapterCatalog>('list_cli_adapters'),
-  setRegisteredManagedTools: (managedIds: string[]) => command<AdapterCatalog>('set_registered_managed_tools', { managedIds }),
+  listCliAdapters: () => afterPending(PREFERENCES, () => command<AdapterCatalog>('list_cli_adapters')),
+  setRegisteredManagedTools: (managedIds: string[]) => inOrder(PREFERENCES, () => command<AdapterCatalog>('set_registered_managed_tools', { managedIds })),
   getRegisteredToolWorkspace: readWorkspace,
   getRegisteredToolContext: readToolContext,
   setRegisteredCustomCliPath: (toolId: string, path: string | null) => command<void>('set_registered_custom_cli_path', { toolId, path }),
@@ -966,10 +964,10 @@ export const native = {
   mergeRegisteredNativeEdits: (toolId: string, role: string, original: string, edited: string, current: string) => command<string>('merge_registered_native_edits', { toolId, role, original, edited, current }),
   previewRegisteredNativeProfile: (profile: RegisteredProfile, scope: Scope) => command<NativePreview>('preview_registered_native_profile', { profile, scope }),
   listPreservedProfiles: (toolId: string) => command<PreservedProfile[]>('list_preserved_profiles', { toolId }),
-  setManagedTools: (managedTools: CliId[]) => command<Bootstrap>('set_managed_tools', { managedTools }),
-  setToolIcon: (toolId: string, dataUrl: string | null) => command<Bootstrap>('set_tool_icon', { toolId, dataUrl }),
-  setTheme: (theme: Theme) => command<Bootstrap>('set_theme', { theme }),
-  setLanguage: (language: 'zh' | 'en') => command<Bootstrap>('set_language', { language }),
+  setManagedTools: (managedTools: CliId[]) => inOrder(PREFERENCES, () => command<Bootstrap>('set_managed_tools', { managedTools })),
+  setToolIcon: (toolId: string, dataUrl: string | null) => inOrder(PREFERENCES, () => command<Bootstrap>('set_tool_icon', { toolId, dataUrl })),
+  setTheme: (theme: Theme) => inOrder(PREFERENCES, () => command<Bootstrap>('set_theme', { theme })),
+  setLanguage: (language: 'zh' | 'en') => inOrder(PREFERENCES, () => command<Bootstrap>('set_language', { language })),
   getToolWorkspace: (tool: CliId, scope: Scope, projectPath?: string) => command<ToolWorkspace>('get_tool_workspace', { tool, scope, projectPath: projectPath || null }),
   setCustomCliPath: (tool: CliId, path: string | null) => command<void>('set_custom_cli_path', { tool, path }),
   saveNativeProfile: (profile: NativeProfile, expectedVersion: number | null) => command<NativeProfile>('save_native_profile', { profile, expectedVersion }),
@@ -1313,20 +1311,20 @@ export const mobileRemote = {
 };
 
 export const describeConfiguration = (toolId: string, scope: Scope) => command<ConfigurationDescriptor | null>('describe_configuration', { toolId, scope });
-export const openConfigurationDraft = (profile: RegisteredProfile, scope: Scope, sessionId: string) => command<ConfigurationDraft>('open_configuration_draft', { profile, scope, sessionId });
-export const editConfigurationDraft = (draft: ConfigurationDraft, action: ConfigurationAction) => command<ConfigurationDraft>('edit_configuration_draft', { draft, action });
-export const replaceConfigurationText = (draft: ConfigurationDraft, files: Record<string, string>) => command<ConfigurationDraft>('replace_configuration_text', { draft, files });
+export const openConfigurationDraft = (profile: RegisteredProfile, scope: Scope, sessionId: string) => inOrder(draftKey(sessionId), () => command<ConfigurationDraft>('open_configuration_draft', { profile, scope, sessionId }));
+export const editConfigurationDraft = (draft: ConfigurationDraft, action: ConfigurationAction) => inOrder(draftKey(draft.sessionId), () => command<ConfigurationDraft>('edit_configuration_draft', { draft, action }));
+export const replaceConfigurationText = (draft: ConfigurationDraft, files: Record<string, string>) => inOrder(draftKey(draft.sessionId), () => command<ConfigurationDraft>('replace_configuration_text', { draft, files }));
 
 // Workspace drafts retain their source/baseline in Rust. Profile/common saves are DB only.
 export const beginConfigurationDraft = (request: import('../types/configuration').ConfigurationBeginRequest, options?: RemoteOperationOptions<ConfigurationDraft>) => request.remoteTargetId
-  ? remoteCommand<ConfigurationDraft>('begin_configuration_draft', { request, targetId: request.remoteTargetId }, 'read', { ...options, fresh: options?.fresh ?? false, onVersions: versions => { draftBaselines.set(request.sessionId, versions); options?.onVersions?.(versions); } }).catch(error => { void command('cancel_configuration_draft', { sessionId: request.sessionId }).catch(() => {}); throw error; })
+  ? remoteCommand<ConfigurationDraft>('begin_configuration_draft', { request, targetId: request.remoteTargetId }, 'read', { ...options, fresh: options?.fresh ?? false, onVersions: versions => { draftBaselines.set(request.sessionId, versions); options?.onVersions?.(versions); } }).catch(error => { void cancelConfigurationDraft(request.sessionId).catch(() => {}); throw error; })
   : command<ConfigurationDraft>('begin_configuration_draft', { request });
-export const updateConfigurationDraft = (draft: ConfigurationDraft, profile: RegisteredProfile) => command<ConfigurationDraft>('update_configuration_draft', { draft, profile });
-export const selectConfigurationCredential = (draft: ConfigurationDraft, credential: import('../types/configuration').ConfigurationCredential) => command<ConfigurationDraft>('select_configuration_credential', { draft, credential });
-export const setConfigurationDraftSecret = (draft: ConfigurationDraft, secret: string) => command<ConfigurationDraft>('set_configuration_draft_secret', { draft, secret });
-export const cancelConfigurationDraft = (sessionId: string) => { draftBaselines.delete(sessionId); return command<void>('cancel_configuration_draft', { sessionId }); };
-export const cancelConfigurationRequests = (draft: ConfigurationDraft) => command<ConfigurationDraft>('cancel_configuration_requests', { draft });
-export const addConfigurationModels = (draft: ConfigurationDraft, ids: string[]) => command<ConfigurationDraft>('add_configuration_models', { draft, ids });
+export const updateConfigurationDraft = (draft: ConfigurationDraft, profile: RegisteredProfile) => inOrder(draftKey(draft.sessionId), () => command<ConfigurationDraft>('update_configuration_draft', { draft, profile }));
+export const selectConfigurationCredential = (draft: ConfigurationDraft, credential: import('../types/configuration').ConfigurationCredential) => inOrder(draftKey(draft.sessionId), () => command<ConfigurationDraft>('select_configuration_credential', { draft, credential }));
+export const setConfigurationDraftSecret = (draft: ConfigurationDraft, secret: string) => inOrder(draftKey(draft.sessionId), () => command<ConfigurationDraft>('set_configuration_draft_secret', { draft, secret }));
+export const cancelConfigurationDraft = (sessionId: string) => { draftBaselines.delete(sessionId); return inOrder(draftKey(sessionId), () => command<void>('cancel_configuration_draft', { sessionId })); };
+export const cancelConfigurationRequests = (draft: ConfigurationDraft) => inOrder(draftKey(draft.sessionId), () => command<ConfigurationDraft>('cancel_configuration_requests', { draft }));
+export const addConfigurationModels = (draft: ConfigurationDraft, ids: string[]) => inOrder(draftKey(draft.sessionId), () => command<ConfigurationDraft>('add_configuration_models', { draft, ids }));
 export const listConfigurationModels = (draft: ConfigurationDraft, force = false, query = '') => command<import('../types/configuration').ConfigurationDirectoryResult>('list_configuration_models', { draft, force, query });
 export const checkConfigurationConnection = (draft: ConfigurationDraft, allowModelRequest = false, options?: RemoteOperationOptions) => draft.remoteTargetId
   ? remoteCommand<import('../types/configuration').ConfigurationCheckResult>('check_configuration_connection', { draft, allowModelRequest, targetId: draft.remoteTargetId }, 'read', options)
@@ -1336,8 +1334,8 @@ export const saveConfigurationDraft = (draft: ConfigurationDraft, options?: Remo
   : command<import('../types/configuration').ConfigurationSaveResult>('save_configuration_draft', { draft });
 export const commonInfluence = (toolId: string) => command<import('../types/configuration').CommonInfluence>('common_influence', { toolId });
 export const applyCommonConfiguration = (common: RegisteredCommon, targets: import('../types/configuration').CommonInfluenceTarget[]) => command<import('../types/configuration').CommonApplicationResult[]>('apply_common_configuration', { common, targets });
-export const removeConfigurationDraftSecret = (draft: ConfigurationDraft) => command<ConfigurationDraft>('remove_configuration_draft_secret', { draft });
-export const revealConfigurationDraftSecret = (draft: ConfigurationDraft) => command<string>('reveal_configuration_draft_secret', { draft });
+export const removeConfigurationDraftSecret = (draft: ConfigurationDraft) => inOrder(draftKey(draft.sessionId), () => command<ConfigurationDraft>('remove_configuration_draft_secret', { draft }));
+export const revealConfigurationDraftSecret = (draft: ConfigurationDraft) => afterPending(draftKey(draft.sessionId), () => command<string>('reveal_configuration_draft_secret', { draft }));
 export const compareConfigurationCurrent = (draft: ConfigurationDraft) => command<import('../types/configuration').ConfigurationCurrentComparison>('compare_configuration_current', { draft });
 export const rebaseConfigurationCurrent = (draft: ConfigurationDraft, comparisonId: string, files: Record<string, string>) => command<ConfigurationDraft>('rebase_configuration_current', { draft, comparisonId, files });
 export const previewConfigurationBackup = (draft: ConfigurationDraft, role: string, transactionId: string) => command<import('../types/configuration').ConfigurationBackupPreview>('preview_configuration_backup', { draft, role, transactionId });
@@ -1345,5 +1343,5 @@ export const restoreConfigurationBackup = (draft: ConfigurationDraft, role: stri
 
 bindLanguagePersist((language) => {
   if (!nativeAvailable) return;
-  void command<Bootstrap>('set_language', { language }).catch(() => {});
+  void native.setLanguage(language).catch(() => {});
 });

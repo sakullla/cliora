@@ -1476,7 +1476,7 @@ pub struct CommonApplicationResult {
 }
 pub fn common_influence(db: &Database, tool: &str) -> Result<CommonInfluence, String> {
     let common = profile::get_registered_common(db, tool)?;
-    let rows:Vec<(String,String,i64,Option<String>)>=db.with_connection(|conn|{
+    let rows:Vec<(String,String,i64,Option<String>)>=db.with_read_connection(|conn|{
         let mut statement=conn.prepare("SELECT scope_key,profile_id,profile_version,context_id FROM applied_bindings WHERE tool=?1 ORDER BY scope_key").map_err(|error|error.to_string())?;
         let rows=statement.query_map([tool],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).map_err(|error|error.to_string())?;
         rows.map(|row|row.map_err(|error|error.to_string())).collect()

@@ -4808,7 +4808,7 @@ pub(crate) mod tests {
             write_executable(Path::new(&format!("{home}/.local/bin/claude")), r#"#!/bin/sh
 set -eu
 if [ "$1" = "--version" ]; then printf '2.1.332 (Claude Code)\n'; exit 0; fi
-[ "$PWD" = "$HOME" ]
+[ "$(pwd -P)" = "$(cd "$HOME" && pwd -P)" ]
 [ "$CLAUDE_CONFIG_DIR" = "$HOME/.claude" ]
 [ "$*" = "plugin disable review@market --scope user --json" ]
 printf '{"enabledPlugins":{"review@market":false}}' > "$CLAUDE_CONFIG_DIR/settings.json"
@@ -4822,7 +4822,13 @@ printf '{"enabledPlugins":{"review@market":false}}' > "$CLAUDE_CONFIG_DIR/settin
             assert_eq!(detail["manifest"]["author"], "Fixture");
             assert_eq!(detail["items"].as_array().unwrap().len(), 3);
             assert!(detail["items"].as_array().unwrap().iter().any(|item| item["name"] == "PostToolUse"));
-            let file = plugin_resources::inspect(&target, &request.target, "review@market", "user", Some(&agent)).unwrap();
+            // The list names files by their resolved path, and the page opens one by that name.
+            // The temporary directory of macOS is behind a symlink, so it differs from `agent`.
+            let listed = detail["items"].as_array().unwrap().iter()
+                .filter_map(|item| item["path"].as_str())
+                .find(|path| path.ends_with("/agents/reviewer.md")).unwrap();
+            assert_eq!(Path::new(listed), Path::new(&agent).canonicalize().unwrap());
+            let file = plugin_resources::inspect(&target, &request.target, "review@market", "user", Some(listed)).unwrap();
             assert!(file["content"].as_str().unwrap().ends_with("review body"));
             assert!(plugin_resources::inspect(&target, &request.target, "review@market", "user", Some("/etc/passwd")).is_err());
             let result = plugin_resources::operate(&target, &request).unwrap();

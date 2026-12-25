@@ -200,10 +200,7 @@ async fn usage_blocking<T: Send + 'static>(
     operation: impl FnOnce(&Database) -> Result<T, crate::usage::UsageError> + Send + 'static,
 ) -> Result<T, crate::usage::UsageError> {
     use crate::usage::{UsageError, UsageErrorCode, UsageStage};
-    let db = app
-        .state::<AppState>()
-        .database(&app)
-        .map_err(|_| UsageError::storage())?;
+    let db = opened_database(&app).await.map_err(|_| UsageError::storage())?;
     tauri::async_runtime::spawn_blocking(move || operation(&db))
         .await
         .map_err(|_| {
@@ -226,7 +223,7 @@ pub async fn discover_native_logins(
     include_quota: Option<bool>,
     tool_id: String,
 ) -> Result<crate::accounts::NativeLoginSnapshot, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     let home = home()?;
     blocking(move || {
         crate::accounts::discovery::discover_current(&db, &home, &tool_id, include_quota.unwrap_or(false))
@@ -241,7 +238,7 @@ pub async fn adopt_native_account(
     tool_id: String,
     label: String,
 ) -> Result<crate::accounts::AuthAccount, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     let home = dirs::home_dir().ok_or_else(|| native_error("无法定位用户目录".into()))?;
     blocking(move || {
         crate::accounts::adopt_native(&db, &home, &tool_id, &label).map_err(native_error)
@@ -254,14 +251,14 @@ pub async fn adopt_native_codex_account(
     app: AppHandle,
     label: String,
 ) -> Result<crate::accounts::AuthAccount, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     let home = dirs::home_dir().ok_or_else(|| native_error("无法定位用户目录".into()))?;
     blocking(move || crate::accounts::adopt_codex(&db, &home, &label).map_err(native_error)).await
 }
 
 #[tauri::command]
 pub async fn list_accounts(app: AppHandle) -> Result<Vec<crate::accounts::AuthAccount>, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     let home = dirs::home_dir();
     blocking(move || {
         let accounts = crate::accounts::list(&db).map_err(native_error)?;
@@ -281,7 +278,7 @@ pub async fn account_impact(
     app: AppHandle,
     id: String,
 ) -> Result<crate::accounts::AccountImpact, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     blocking(move || crate::accounts::impact(&db, &id).map_err(native_error)).await
 }
 
@@ -291,7 +288,7 @@ pub async fn create_account(
     tool_id: String,
     label: String,
 ) -> Result<crate::accounts::AuthAccount, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     blocking(move || crate::accounts::create(&db, &tool_id, &label).map_err(native_error)).await
 }
 
@@ -302,7 +299,7 @@ pub async fn rename_account(
     expected_version: u32,
     label: String,
 ) -> Result<crate::accounts::AuthAccount, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     blocking(move || {
         crate::accounts::rename(&db, &id, expected_version, &label).map_err(native_error)
     })
@@ -316,7 +313,7 @@ pub async fn start_account_login(
     expected_version: u32,
     method: String,
 ) -> Result<crate::accounts::AuthAccount, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     let base = app
         .path()
         .app_data_dir()
@@ -335,7 +332,7 @@ pub async fn cancel_account_login(
     id: String,
     attempt_id: String,
 ) -> Result<crate::accounts::AuthAccount, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     blocking(move || crate::accounts::cancel(&db, &id, &attempt_id, false).map_err(native_error))
         .await
 }
@@ -345,7 +342,7 @@ pub async fn check_account(
     app: AppHandle,
     id: String,
 ) -> Result<crate::accounts::AuthAccount, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     let home = dirs::home_dir().ok_or_else(|| native_error("无法定位用户目录".into()))?;
     blocking(move || crate::accounts::check(&db, &home, &id).map_err(native_error)).await
 }
@@ -356,7 +353,7 @@ pub async fn logout_account(
     id: String,
     expected_version: u32,
 ) -> Result<crate::accounts::AuthAccount, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     let home = dirs::home_dir().ok_or_else(|| native_error("无法定位用户目录".into()))?;
     blocking(move || {
         crate::accounts::logout(db, &home, &id, expected_version).map_err(native_error)
@@ -392,7 +389,7 @@ pub async fn delete_account(
     id: String,
     expected_version: u32,
 ) -> Result<(), ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     blocking(move || crate::accounts::delete(&db, &id, expected_version).map_err(native_error))
         .await
 }
@@ -403,7 +400,7 @@ pub async fn open_account_login_link(
     id: String,
     attempt_id: String,
 ) -> Result<(), ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     blocking(move || {
         let value =
             crate::accounts::native::login_url(&db, &id, &attempt_id).map_err(native_error)?;
@@ -439,18 +436,18 @@ pub async fn refresh_usage_query(
     app: AppHandle,
     id: String,
 ) -> Result<(), crate::usage::UsageError> {
-    let db = app
-        .state::<AppState>()
-        .database(&app)
-        .map_err(|_| crate::usage::UsageError::storage())?;
+    let db = opened_database(&app).await.map_err(|_| crate::usage::UsageError::storage())?;
     tauri::async_runtime::spawn_blocking(move || crate::usage::refresh_query(db, &id, true))
         .await
         .map_err(|_| crate::usage::UsageError::storage())?
 }
 
 #[tauri::command]
-pub fn cancel_usage_refresh(id: String) -> Result<(), crate::usage::UsageError> {
-    crate::usage::cancel_refresh(&id)
+pub async fn cancel_usage_refresh(id: String) -> Result<(), crate::usage::UsageError> {
+    // Listing the cache reads the database while it holds the lock this needs.
+    tauri::async_runtime::spawn_blocking(move || crate::usage::cancel_refresh(&id))
+        .await
+        .map_err(|_| crate::usage::UsageError::storage())?
 }
 
 pub fn usage_background_tick(app: &AppHandle) -> Result<(), crate::usage::UsageError> {
@@ -530,7 +527,7 @@ pub async fn delete_usage_query(
 
 #[tauri::command]
 pub async fn list_portable_items(app: AppHandle) -> Result<Vec<portable::ImportItem>, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     blocking(move || {
         let snapshot = portable::collect_snapshot(
             &db,
@@ -566,7 +563,7 @@ pub async fn export_portable_bundle(
     password: String,
     selected: Vec<String>,
 ) -> Result<usize, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     blocking(move || {
         let _ = selected;
         portable::export_bundle(
@@ -588,7 +585,7 @@ pub async fn preview_portable_bundle(
     source: String,
     password: String,
 ) -> Result<portable::ImportPreview, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     let draft = blocking(move || {
         let snapshot =
             portable::unlock_bundle(Path::new(&source), &password).map_err(native_error)?;
@@ -646,7 +643,7 @@ pub async fn apply_portable_bundle(
     project_links: Vec<ImportProjectLink>,
     apply_targets: Vec<ImportApplyTarget>,
 ) -> Result<ImportReport, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     let app_state = app.state::<AppState>();
     let draft = {
         let mut guard = app_state
@@ -712,10 +709,12 @@ pub fn cancel_portable_preview(state: State<'_, AppState>) -> Result<(), ApiErro
 }
 
 #[tauri::command]
-pub fn get_webdav_status(app: AppHandle) -> Result<portable::sync::SyncStatus, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
-    portable::refresh_auth_read_blockers(&db).map_err(native_error)?;
-    portable::sync::status(&db).map_err(native_error)
+pub async fn get_webdav_status(app: AppHandle) -> Result<portable::sync::SyncStatus, ApiError> {
+    database_blocking(&app, |db| {
+        portable::refresh_auth_read_blockers(db).map_err(native_error)?;
+        portable::sync::status(db).map_err(native_error)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -723,7 +722,7 @@ pub async fn configure_webdav(
     app: AppHandle,
     setup: portable::sync::SyncSetup,
 ) -> Result<portable::sync::ConfigureResult, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     blocking(move || {
         portable::sync::configure(&db, &AppCredentialStore, setup).map_err(native_error)
     })
@@ -731,12 +730,11 @@ pub async fn configure_webdav(
 }
 
 #[tauri::command]
-pub fn set_webdav_enabled(
+pub async fn set_webdav_enabled(
     app: AppHandle,
     enabled: bool,
 ) -> Result<portable::sync::SyncStatus, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
-    portable::sync::set_enabled(&db, enabled).map_err(native_error)
+    database_blocking(&app, move |db| portable::sync::set_enabled(db, enabled).map_err(native_error)).await
 }
 
 #[tauri::command]
@@ -744,7 +742,7 @@ pub async fn retry_restore_blocker(
     app: AppHandle,
     key: String,
 ) -> Result<portable::sync::SyncStatus, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     blocking(move || {
         portable::retry_native_blocker(
             &db,
@@ -760,7 +758,7 @@ pub async fn retry_restore_blocker(
 
 #[tauri::command]
 pub async fn sync_webdav_now(app: AppHandle) -> Result<portable::sync::SyncStatus, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     blocking(move || {
         portable::with_change_notification(
             &db,
@@ -788,7 +786,7 @@ pub async fn resolve_webdav_conflict(
     key: String,
     chosen_version_id: Option<String>,
 ) -> Result<portable::sync::SyncStatus, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     blocking(move || {
         portable::with_change_notification(
             &db,
@@ -813,7 +811,7 @@ pub async fn preview_webdav_conflict(
     app: AppHandle,
     key: String,
 ) -> Result<portable::sync::ConflictPreview, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     blocking(move || {
         portable::sync::preview_conflict(
             &db,
@@ -955,6 +953,66 @@ impl AppState {
         let database = self.database(app)?;
         operation(&database)
     }
+
+    /// The open database, or `None` while another thread holds or opens it. Never waits.
+    fn opened(&self) -> Option<Arc<Database>> {
+        self.database.try_lock().ok()?.as_ref().cloned()
+    }
+}
+
+/// The database for an async command body. The first open migrates, and every caller waits for
+/// it; that wait belongs on a blocking thread, not on one of the runtime's few workers.
+async fn opened_database(app: &AppHandle) -> Result<Arc<Database>, ApiError> {
+    if let Some(database) = app.state::<AppState>().opened() {
+        return Ok(database);
+    }
+    let app = app.clone();
+    blocking(move || app.state::<AppState>().database(&app)).await
+}
+
+/// `opened_database` plus the enabled host a request names, when it names one.
+async fn opened_database_and_target(
+    app: &AppHandle,
+    target_id: Option<&str>,
+) -> Result<(Arc<Database>, Option<crate::remote::RemoteTarget>), ApiError> {
+    let database = opened_database(app).await?;
+    let Some(target_id) = target_id.map(str::to_owned) else { return Ok((database, None)); };
+    blocking(move || {
+        let target = enabled_target(&database, &target_id)?;
+        Ok((database, Some(target)))
+    })
+    .await
+}
+
+/// The saved host of a request, read off the async workers.
+async fn saved_target(app: &AppHandle, target_id: String) -> Result<crate::remote::RemoteTarget, ApiError> {
+    database_blocking(app, move |db| {
+        crate::remote::target(db, &target_id).map_err(|error| native_error(error.to_string()))
+    })
+    .await
+}
+
+/// A command that is not `async` runs on the main thread, where one wait for the database, the
+/// credential store, a file or a lock freezes the whole window. Such a command goes through
+/// `blocking` or one of the two helpers below; `tests/native/main-thread-commands.test.mjs`
+/// lists the few that may stay synchronous. Calls whose order matters are queued by the caller
+/// (`src/lib/orderedCommands.ts`), because background work finishes in any order.
+async fn database_blocking<T: Send + 'static>(
+    app: &AppHandle,
+    operation: impl FnOnce(&Database) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let app = app.clone();
+    blocking(move || app.state::<AppState>().with_database(&app, operation)).await
+}
+
+/// Draft sessions share one lock, and saving a draft holds it through database, credential and
+/// file writes. Every call checks the draft's revision, so a late one fails instead of
+/// overwriting a newer draft.
+async fn draft_blocking<T: Send + 'static>(
+    app: AppHandle,
+    operation: impl FnOnce(&crate::native::workspace::DraftSessions) -> Result<T, String> + Send + 'static,
+) -> Result<T, ApiError> {
+    blocking(move || operation(&app.state::<AppState>().workspace).map_err(native_error)).await
 }
 
 async fn blocking<T: Send + 'static>(
@@ -1034,8 +1092,11 @@ fn bind_remote_target(target: &crate::remote::RemoteTarget) -> Result<(), ApiErr
 }
 
 #[tauri::command]
-pub fn cancel_remote_operation(window: tauri::WebviewWindow, request_id: String, cancel_token: String) -> bool {
-    crate::remote::operations::cancel(window.label(), &request_id, &cancel_token)
+pub async fn cancel_remote_operation(window: tauri::WebviewWindow, request_id: String, cancel_token: String) -> Result<bool, ApiError> {
+    // A cancel hook may wait for the ssh process it ends. Overtaking the operation is safe:
+    // an unknown request leaves a record that stops it when it arrives.
+    let owner = window.label().to_owned();
+    blocking(move || Ok(crate::remote::operations::cancel(&owner, &request_id, &cancel_token))).await
 }
 
 /// The prefix launch.rs gives every refused ACP launch.
@@ -1369,12 +1430,11 @@ pub async fn list_remote_library_items(
     window: tauri::WebviewWindow,
     operation: Option<crate::remote::operations::Request>,
     app: AppHandle,
-    state: State<'_, AppState>,
     target_id: String,
     kind: library::LibraryKind,
     search: String,
 ) -> Result<Vec<library::LibraryItem>, ApiError> {
-    let target = state.with_database(&app, |db| crate::remote::target(db, &target_id).map_err(|error| native_error(error.to_string())))?;
+    let target = saved_target(&app, target_id).await?;
         bind_remote_target(&target)?;
     remote_blocking(window, operation, crate::remote::operations::Kind::Read, move || crate::remote::list_library(&target, kind, &search).map_err(|error| native_error(error.to_string()))).await
 }
@@ -1384,11 +1444,10 @@ pub async fn save_remote_library_item(
     window: tauri::WebviewWindow,
     operation: Option<crate::remote::operations::Request>,
     app: AppHandle,
-    state: State<'_, AppState>,
     target_id: String,
     draft: library::LibraryDraft,
 ) -> Result<library::LibraryItem, ApiError> {
-    let target = state.with_database(&app, |db| crate::remote::target(db, &target_id).map_err(|error| native_error(error.to_string())))?;
+    let target = saved_target(&app, target_id).await?;
         bind_remote_target(&target)?;
     remote_blocking(window, operation, crate::remote::operations::Kind::Write, move || crate::remote::save_library(&target, draft).map_err(|error| native_error(error.to_string()))).await
 }
@@ -1398,12 +1457,11 @@ pub async fn delete_remote_library_item(
     window: tauri::WebviewWindow,
     operation: Option<crate::remote::operations::Request>,
     app: AppHandle,
-    state: State<'_, AppState>,
     target_id: String,
     id: String,
     expected_version: u64,
 ) -> Result<(), ApiError> {
-    let target = state.with_database(&app, |db| crate::remote::target(db, &target_id).map_err(|error| native_error(error.to_string())))?;
+    let target = saved_target(&app, target_id).await?;
         bind_remote_target(&target)?;
     remote_blocking(window, operation, crate::remote::operations::Kind::Write, move || crate::remote::delete_library(&target, &id, expected_version).map_err(|error| native_error(error.to_string()))).await
 }
@@ -1413,10 +1471,9 @@ pub async fn list_remote_rule_placements(
     window: tauri::WebviewWindow,
     operation: Option<crate::remote::operations::Request>,
     app: AppHandle,
-    state: State<'_, AppState>,
     target_id: String,
 ) -> Result<Vec<resources::rules::RulePlacement>, ApiError> {
-    let target = state.with_database(&app, |db| crate::remote::target(db, &target_id).map_err(|error| native_error(error.to_string())))?;
+    let target = saved_target(&app, target_id).await?;
         bind_remote_target(&target)?;
     remote_blocking(window, operation, crate::remote::operations::Kind::Read, move || crate::remote::list_rule_placements(&target).map_err(|error| native_error(error.to_string()))).await
 }
@@ -1425,14 +1482,13 @@ pub async fn list_remote_rule_placements(
 pub async fn sync_remote_rule_clients(
     window: tauri::WebviewWindow,
     operation: Option<crate::remote::operations::Request>,
-    state: State<'_, AppState>,
     target_id: String,
     rule_id: String,
     expected_version: u64,
     selection: resources::rules::RuleClientSelection,
 ) -> Result<Vec<resources::rules::RuleSyncResult>, ApiError> {
     let app = window.app_handle().clone();
-    let target = state.with_database(&app, |db| crate::remote::target(db, &target_id).map_err(|error| native_error(error.to_string())))?;
+    let target = saved_target(&app, target_id).await?;
         bind_remote_target(&target)?;
     remote_blocking(window, operation, crate::remote::operations::Kind::Write, move || crate::remote::sync_rules(&target, &rule_id, expected_version, selection).map_err(|error| native_error(error.to_string()))).await
 }
@@ -2668,28 +2724,27 @@ pub async fn set_custom_cli_path(
 }
 
 #[tauri::command]
-pub fn save_native_profile(
+pub async fn save_native_profile(
     app: AppHandle,
-    state: State<'_, AppState>,
     profile: NativeProfile,
     expected_version: Option<u64>,
 ) -> Result<NativeProfile, ApiError> {
-    let saved = state.with_database(&app, |database| {
+    let saved = database_blocking(&app, move |database| {
         profile::save_profile(database, profile, expected_version).map_err(native_error)
-    })?;
+    })
+    .await?;
     let _ = app.emit("cliora:bindings-changed", saved.tool.stable_id());
     Ok(saved)
 }
 
 #[tauri::command]
-pub fn delete_native_profile(
+pub async fn delete_native_profile(
     app: AppHandle,
-    state: State<'_, AppState>,
     id: String,
     expected_version: u64,
     expected_revision: String,
 ) -> Result<(), ApiError> {
-    state.with_database(&app, |database| {
+    database_blocking(&app, move |database| {
         let deleted = profile::delete_profile_with_cleanup(
             database,
             &id,
@@ -2710,7 +2765,8 @@ pub fn delete_native_profile(
             &deleted.removed_bindings,
         );
         Ok(())
-    })?;
+    })
+    .await?;
     let _ = app.emit("cliora:bindings-changed", "profiles");
     Ok(())
 }
@@ -3302,16 +3358,16 @@ pub async fn set_codex_reasoning_effort(
 }
 
 #[tauri::command]
-pub fn preview_native_profile(
+pub async fn preview_native_profile(
     app: AppHandle,
-    state: State<'_, AppState>,
     profile: NativeProfile,
     scope: Scope,
 ) -> Result<apply::NativePreview, ApiError> {
-    state.with_database(&app, |database| {
+    database_blocking(&app, move |database| {
         let common = profile::get_common(database, profile.tool).map_err(native_error)?;
         apply::preview(&profile, common.as_ref(), scope).map_err(native_error)
     })
+    .await
 }
 
 #[tauri::command]
@@ -3344,13 +3400,12 @@ pub async fn set_registered_custom_cli_path(
 }
 
 #[tauri::command]
-pub fn save_registered_native_profile(
+pub async fn save_registered_native_profile(
     app: AppHandle,
-    state: State<'_, AppState>,
     profile: RegisteredProfile,
     expected_version: Option<u64>,
 ) -> Result<RegisteredProfile, ApiError> {
-    let saved = state.with_database(&app, |database| {
+    let saved = database_blocking(&app, move |database| {
         profile::save_registered_profile(
             database,
             &adapters::Registry::builtins(),
@@ -3358,7 +3413,8 @@ pub fn save_registered_native_profile(
             expected_version,
         )
         .map_err(native_error)
-    })?;
+    })
+    .await?;
     let _ = app.emit("cliora:bindings-changed", saved.tool.clone());
     Ok(saved)
 }
@@ -7099,18 +7155,18 @@ pub async fn prepare_registered_native_import_from_disk(
 }
 
 #[tauri::command]
-pub fn preview_registered_native_profile(
+pub async fn preview_registered_native_profile(
     app: AppHandle,
-    state: State<'_, AppState>,
     profile: RegisteredProfile,
     scope: Scope,
 ) -> Result<apply::NativePreview, ApiError> {
-    state.with_database(&app, |database| {
+    database_blocking(&app, move |database| {
         let registry = adapters::Registry::builtins();
         let common =
             profile::get_registered_common(database, &profile.tool).map_err(native_error)?;
         apply::preview_registered(&registry, &profile, common.as_ref(), scope).map_err(native_error)
     })
+    .await
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -7125,21 +7181,21 @@ pub struct PreservedProfile {
 /// Explicit read-only access to unknown profile data. No background workspace
 /// or catalog response includes these contents.
 #[tauri::command]
-pub fn list_preserved_profiles(
+pub async fn list_preserved_profiles(
     app: AppHandle,
-    state: State<'_, AppState>,
     tool_id: String,
 ) -> Result<Vec<PreservedProfile>, ApiError> {
-    state.with_database(&app, |database| {
+    database_blocking(&app, move |database| {
         preserved_profiles(database, &tool_id).map_err(native_error)
     })
+    .await
 }
 
 fn preserved_profiles(database: &Database, tool_id: &str) -> Result<Vec<PreservedProfile>, String> {
     if adapters::Registry::builtins().get(tool_id).is_some() {
         return Err("已注册 CLI 请使用命名配置工作区".into());
     }
-    database.with_connection(|conn| {
+    database.with_read_connection(|conn| {
         let mut statement = conn
             .prepare(
                 "SELECT id, tool, version, data FROM native_profiles WHERE tool = ?1 ORDER BY id",
@@ -7533,16 +7589,15 @@ pub async fn list_cli_adapters(app: AppHandle) -> Result<AdapterCatalog, ApiErro
 }
 
 #[tauri::command]
-pub fn set_registered_managed_tools(
+pub async fn set_registered_managed_tools(
     app: AppHandle,
-    state: State<'_, AppState>,
     managed_ids: Vec<String>,
 ) -> Result<AdapterCatalog, ApiError> {
-    let registry = adapters::Registry::builtins();
-    if managed_ids.iter().any(|id| registry.get(id).is_none()) {
-        return Err(native_error("不能管理未注册的 CLI 适配器".into()));
-    }
-    let catalog = state.with_database(&app, |database| {
+    let catalog = database_blocking(&app, move |database| {
+        let registry = adapters::Registry::builtins();
+        if managed_ids.iter().any(|id| registry.get(id).is_none()) {
+            return Err(native_error("不能管理未注册的 CLI 适配器".into()));
+        }
         database
             .update_preferences(|preferences| {
                 preferences
@@ -7551,7 +7606,8 @@ pub fn set_registered_managed_tools(
             })
             .map_err(storage_error)?;
         adapter_catalog(database)
-    })?;
+    })
+    .await?;
     let _ = app.emit("cliora:bindings-changed", "managed-tools");
     Ok(catalog)
 }
@@ -7570,7 +7626,7 @@ fn adapter_catalog(database: &Database) -> Result<AdapterCatalog, ApiError> {
         .map(|id| (id.clone(), 0))
         .collect();
     database
-        .with_connection(|conn| {
+        .with_read_connection(|conn| {
             for table in [
                 "native_profiles",
                 "common_configs",
@@ -7630,64 +7686,64 @@ fn adapter_catalog(database: &Database) -> Result<AdapterCatalog, ApiError> {
 }
 
 #[tauri::command]
-pub fn set_managed_tools(
+pub async fn set_managed_tools(
     app: AppHandle,
-    state: State<'_, AppState>,
     managed_tools: Vec<CliId>,
 ) -> Result<Bootstrap, ApiError> {
-    let bootstrap = state.with_database(&app, |database| {
+    let bootstrap = database_blocking(&app, move |database| {
         database
             .update_preferences(|preferences| preferences.set_managed(&managed_tools))
             .map(Bootstrap::new)
             .map_err(storage_error)
-    })?;
+    })
+    .await?;
     let _ = app.emit("cliora:bindings-changed", "managed-tools");
     Ok(bootstrap)
 }
 
 #[tauri::command]
-pub fn set_theme(
+pub async fn set_theme(
     app: AppHandle,
-    state: State<'_, AppState>,
     theme: Theme,
 ) -> Result<Bootstrap, ApiError> {
-    state.with_database(&app, |database| {
+    database_blocking(&app, move |database| {
         database
             .update_preferences(|preferences| preferences.theme = theme)
             .map(Bootstrap::new)
             .map_err(storage_error)
     })
+    .await
 }
 
 #[tauri::command]
-pub fn set_language(
+pub async fn set_language(
     app: AppHandle,
-    state: State<'_, AppState>,
     language: String,
 ) -> Result<Bootstrap, ApiError> {
     if !matches!(language.as_str(), "zh" | "en") {
         return Err(storage_error("界面语言只支持中文或英文".into()));
     }
-    state.with_database(&app, |database| {
+    database_blocking(&app, move |database| {
         database
             .update_preferences(|preferences| preferences.language = Some(language))
             .map(Bootstrap::new)
             .map_err(storage_error)
     })
+    .await
 }
 
 #[tauri::command]
-pub fn set_remote_ssh_enabled(
+pub async fn set_remote_ssh_enabled(
     app: AppHandle,
-    state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<Bootstrap, ApiError> {
-    let bootstrap = state.with_database(&app, |database| {
+    let bootstrap = database_blocking(&app, move |database| {
         database
             .update_preferences(|preferences| preferences.remote_ssh_enabled = enabled)
             .map(Bootstrap::new)
             .map_err(storage_error)
-    })?;
+    })
+    .await?;
     let _ = app.emit("cliora:remote-ssh-changed", enabled);
     Ok(bootstrap)
 }
@@ -7832,24 +7888,24 @@ pub async fn list_remote_directories(
 }
 
 #[tauri::command]
-pub fn list_remote_directory_receipts(
+pub async fn list_remote_directory_receipts(
     app: AppHandle,
-    state: State<'_, AppState>,
 ) -> Result<Vec<crate::remote::directory_receipts::Receipt>, ApiError> {
-    state.with_database(&app, |database| {
+    database_blocking(&app, |database| {
         crate::remote::directory_receipts::list(database).map_err(native_error)
     })
+    .await
 }
 
 #[tauri::command]
-pub fn save_remote_directory_receipt(
+pub async fn save_remote_directory_receipt(
     app: AppHandle,
-    state: State<'_, AppState>,
     receipt: crate::remote::directory_receipts::Receipt,
 ) -> Result<(), ApiError> {
-    state.with_database(&app, |database| {
+    database_blocking(&app, move |database| {
         crate::remote::directory_receipts::save(database, &receipt).map_err(native_error)
     })
+    .await
 }
 
 #[tauri::command]
@@ -7863,12 +7919,17 @@ pub async fn create_remote_directory(
     receipt_id: Option<String>,
 ) -> Result<(), ApiError> {
     let _ = state;
-    let database = app.state::<AppState>().database(&app)?;
-    let target = crate::remote::list_targets(&database)
-        .map_err(|error| native_error(error.to_string()))?
-        .into_iter().find(|item| item.id == target_id)
-        .ok_or_else(|| native_error("远程目标不存在".into()))?;
-    let claim = crate::remote::directory_receipts::claim(&database, receipt_id.as_deref(), &target, &path).map_err(native_error)?;
+    let database = opened_database(&app).await?;
+    // Claimed before the remote work is queued, on a blocking thread: the claim reads and writes
+    // the receipt.
+    let (database, target, path, claim) = blocking(move || {
+        let target = crate::remote::list_targets(&database)
+            .map_err(|error| native_error(error.to_string()))?
+            .into_iter().find(|item| item.id == target_id)
+            .ok_or_else(|| native_error("远程目标不存在".into()))?;
+        let claim = crate::remote::directory_receipts::claim(&database, receipt_id.as_deref(), &target, &path).map_err(native_error)?;
+        Ok((database, target, path, claim))
+    }).await?;
     remote_blocking(window, operation, crate::remote::operations::Kind::Write, move || {
         let mut dispatched = false;
         let result = (|| {
@@ -8050,8 +8111,8 @@ pub async fn probe_remote_clis(
 }
 
 #[tauri::command]
-pub fn get_remote_write_snapshot(request_id: String) -> crate::remote::transactions::Versions {
-    crate::remote::transactions::snapshot(&request_id)
+pub async fn get_remote_write_snapshot(request_id: String) -> Result<crate::remote::transactions::Versions, ApiError> {
+    blocking(move || Ok(crate::remote::transactions::snapshot(&request_id))).await
 }
 
 #[tauri::command]
@@ -8309,9 +8370,8 @@ pub async fn import_remote_skill_directory(
 }
 
 #[tauri::command]
-pub fn set_tool_icon(
+pub async fn set_tool_icon(
     app: AppHandle,
-    state: State<'_, AppState>,
     tool_id: String,
     data_url: Option<String>,
 ) -> Result<Bootstrap, ApiError> {
@@ -8324,7 +8384,7 @@ pub fn set_tool_icon(
             "请选择不超过 128 KB 的 PNG、JPEG 或 WebP 图标".into(),
         ));
     }
-    state.with_database(&app, |database| {
+    database_blocking(&app, move |database| {
         let current = database.preferences().map_err(storage_error)?;
         if data_url.is_some()
             && !current.tool_icons.contains_key(&tool_id)
@@ -8343,6 +8403,7 @@ pub fn set_tool_icon(
             .map(Bootstrap::new)
             .map_err(storage_error)
     })
+    .await
 }
 
 #[cfg(test)]
@@ -8942,14 +9003,13 @@ pub fn describe_configuration(
         .map_err(native_error)
 }
 #[tauri::command]
-pub fn open_configuration_draft(
+pub async fn open_configuration_draft(
     app: AppHandle,
-    state: State<'_, AppState>,
     profile: RegisteredProfile,
     scope: Scope,
     session_id: String,
 ) -> Result<crate::native::configuration::ConfigurationDraft, ApiError> {
-    state.with_database(&app, |database| {
+    database_blocking(&app, move |database| {
         let common =
             profile::get_registered_common(database, &profile.tool).map_err(native_error)?;
         crate::native::configuration::open_with_common(
@@ -8961,41 +9021,39 @@ pub fn open_configuration_draft(
         )
         .map_err(native_error)
     })
+    .await
 }
 #[tauri::command]
-pub fn edit_configuration_draft(
+pub async fn edit_configuration_draft(
     app: AppHandle,
     draft: crate::native::configuration::ConfigurationDraft,
     action: adapters::configuration::ConfigurationAction,
 ) -> Result<crate::native::configuration::ConfigurationDraft, ApiError> {
-    if draft.subject.is_some() {
-        app.state::<AppState>()
-            .workspace
-            .edit(&adapters::Registry::builtins(), draft, action)
-            .map_err(native_error)
-    } else {
-        crate::native::configuration::edit(&adapters::Registry::builtins(), draft, action)
-            .map_err(native_error)
-    }
+    draft_blocking(app, move |drafts| {
+        let registry = adapters::Registry::builtins();
+        if draft.subject.is_some() {
+            drafts.edit(&registry, draft, action)
+        } else {
+            crate::native::configuration::edit(&registry, draft, action)
+        }
+    })
+    .await
 }
 #[tauri::command]
-pub fn replace_configuration_text(
+pub async fn replace_configuration_text(
     app: AppHandle,
     draft: crate::native::configuration::ConfigurationDraft,
     files: std::collections::BTreeMap<String, String>,
 ) -> Result<crate::native::configuration::ConfigurationDraft, ApiError> {
-    if draft.subject.is_some() {
-        app.state::<AppState>()
-            .workspace
-            .raw(&adapters::Registry::builtins(), draft, files)
-            .map_err(native_error)
-    } else {
-        Ok(crate::native::configuration::replace_text(
-            &adapters::Registry::builtins(),
-            draft,
-            files,
-        ))
-    }
+    draft_blocking(app, move |drafts| {
+        let registry = adapters::Registry::builtins();
+        if draft.subject.is_some() {
+            drafts.raw(&registry, draft, files)
+        } else {
+            Ok(crate::native::configuration::replace_text(&registry, draft, files))
+        }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -9046,87 +9104,65 @@ pub async fn begin_configuration_draft(
     .await
 }
 #[tauri::command]
-pub fn update_configuration_draft(
+pub async fn update_configuration_draft(
     app: AppHandle,
     draft: crate::native::configuration::ConfigurationDraft,
     profile: RegisteredProfile,
 ) -> Result<crate::native::configuration::ConfigurationDraft, ApiError> {
-    app.state::<AppState>()
-        .workspace
-        .update(&adapters::Registry::builtins(), draft, profile)
-        .map_err(native_error)
+    draft_blocking(app, move |drafts| drafts.update(&adapters::Registry::builtins(), draft, profile)).await
 }
 #[tauri::command]
-pub fn select_configuration_credential(
+pub async fn select_configuration_credential(
     app: AppHandle,
     draft: crate::native::configuration::ConfigurationDraft,
     credential: crate::native::workspace::ConfigurationCredential,
 ) -> Result<crate::native::configuration::ConfigurationDraft, ApiError> {
-    app.state::<AppState>().with_database(&app, |db| {
-        app.state::<AppState>()
-            .workspace
-            .select_credential(&adapters::Registry::builtins(), db, draft, credential)
-            .map_err(native_error)
-    })
+    let db = opened_database(&app).await?;
+    draft_blocking(app, move |drafts| drafts.select_credential(&adapters::Registry::builtins(), &db, draft, credential)).await
 }
 #[tauri::command]
-pub fn set_configuration_draft_secret(
+pub async fn set_configuration_draft_secret(
     app: AppHandle,
     draft: crate::native::configuration::ConfigurationDraft,
     secret: String,
 ) -> Result<crate::native::configuration::ConfigurationDraft, ApiError> {
-    app.state::<AppState>()
-        .workspace
-        .set_secret(&adapters::Registry::builtins(), draft, secret)
-        .map_err(native_error)
+    draft_blocking(app, move |drafts| drafts.set_secret(&adapters::Registry::builtins(), draft, secret)).await
 }
 #[tauri::command]
-pub fn remove_configuration_draft_secret(
+pub async fn remove_configuration_draft_secret(
     app: AppHandle,
     draft: crate::native::configuration::ConfigurationDraft,
 ) -> Result<crate::native::configuration::ConfigurationDraft, ApiError> {
-    app.state::<AppState>()
-        .workspace
-        .remove_secret(&adapters::Registry::builtins(), draft)
-        .map_err(native_error)
+    draft_blocking(app, move |drafts| drafts.remove_secret(&adapters::Registry::builtins(), draft)).await
 }
 #[tauri::command]
-pub fn reveal_configuration_draft_secret(
+pub async fn reveal_configuration_draft_secret(
     app: AppHandle,
     draft: crate::native::configuration::ConfigurationDraft,
 ) -> Result<String, ApiError> {
-    app.state::<AppState>()
-        .workspace
-        .reveal_secret(&draft, &AppCredentialStore)
-        .map_err(native_error)
+    draft_blocking(app, move |drafts| drafts.reveal_secret(&draft, &AppCredentialStore)).await
 }
 #[tauri::command]
-pub fn cancel_configuration_draft(app: AppHandle, session_id: String) -> Result<(), ApiError> {
-    app.state::<AppState>()
-        .workspace
-        .cancel(&session_id)
-        .map_err(native_error)
+pub async fn cancel_configuration_draft(
+    app: AppHandle,
+    session_id: String,
+) -> Result<(), ApiError> {
+    draft_blocking(app, move |drafts| drafts.cancel(&session_id)).await
 }
 #[tauri::command]
-pub fn cancel_configuration_requests(
+pub async fn cancel_configuration_requests(
     app: AppHandle,
     draft: crate::native::configuration::ConfigurationDraft,
 ) -> Result<crate::native::configuration::ConfigurationDraft, ApiError> {
-    app.state::<AppState>()
-        .workspace
-        .cancel_requests(draft)
-        .map_err(native_error)
+    draft_blocking(app, move |drafts| drafts.cancel_requests(draft)).await
 }
 #[tauri::command]
-pub fn add_configuration_models(
+pub async fn add_configuration_models(
     app: AppHandle,
     draft: crate::native::configuration::ConfigurationDraft,
     ids: Vec<String>,
 ) -> Result<crate::native::configuration::ConfigurationDraft, ApiError> {
-    app.state::<AppState>()
-        .workspace
-        .add_models(&adapters::Registry::builtins(), draft, ids)
-        .map_err(native_error)
+    draft_blocking(app, move |drafts| drafts.add_models(&adapters::Registry::builtins(), draft, ids)).await
 }
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -9416,13 +9452,14 @@ pub async fn save_configuration_draft(
     Ok(result)
 }
 #[tauri::command]
-pub fn common_influence(
+pub async fn common_influence(
     app: AppHandle,
     tool_id: String,
 ) -> Result<crate::native::workspace::CommonInfluence, ApiError> {
-    app.state::<AppState>().with_database(&app, |db| {
+    database_blocking(&app, move |db| {
         crate::native::workspace::common_influence(db, &tool_id).map_err(native_error)
     })
+    .await
 }
 #[tauri::command]
 pub async fn apply_common_configuration(
@@ -9945,11 +9982,7 @@ pub async fn query_prompts(
     target_id: Option<String>,
     query: crate::prompts::PromptQuery,
 ) -> Result<crate::prompts::PromptPage, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
-    let target = target_id
-        .as_deref()
-        .map(|id| enabled_target(&db, id))
-        .transpose()?;
+    let (db, target) = opened_database_and_target(&app, target_id.as_deref()).await?;
     if let Some(target) = &target {
         bind_remote_target(target)?;
     }
@@ -9981,11 +10014,7 @@ pub async fn get_prompt(
     id: String,
     expected_version: Option<u64>,
 ) -> Result<crate::prompts::PromptDocument, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
-    let target = target_id
-        .as_deref()
-        .map(|id| enabled_target(&db, id))
-        .transpose()?;
+    let (db, target) = opened_database_and_target(&app, target_id.as_deref()).await?;
     if let Some(target) = &target {
         bind_remote_target(target)?;
     }
@@ -10013,11 +10042,7 @@ pub async fn save_prompt(
     target_id: Option<String>,
     draft: crate::prompts::PromptDraft,
 ) -> Result<crate::prompts::PromptDocument, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
-    let target = target_id
-        .as_deref()
-        .map(|id| enabled_target(&db, id))
-        .transpose()?;
+    let (db, target) = opened_database_and_target(&app, target_id.as_deref()).await?;
     if let Some(target) = &target {
         bind_remote_target(target)?;
     }
@@ -10068,11 +10093,7 @@ pub async fn apply_prompt_batch(
     target_id: Option<String>,
     batch: crate::prompts::PromptBatch,
 ) -> Result<crate::prompts::BatchResult, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
-    let target = target_id
-        .as_deref()
-        .map(|id| enabled_target(&db, id))
-        .transpose()?;
+    let (db, target) = opened_database_and_target(&app, target_id.as_deref()).await?;
     if let Some(target) = &target {
         bind_remote_target(target)?;
     }
@@ -10100,11 +10121,7 @@ pub async fn preview_prompt_import(
     target_id: Option<String>,
     input: crate::prompts::ImportInput,
 ) -> Result<crate::prompts::ImportPreview, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
-    let target = target_id
-        .as_deref()
-        .map(|id| enabled_target(&db, id))
-        .transpose()?;
+    let (db, target) = opened_database_and_target(&app, target_id.as_deref()).await?;
     if let Some(target) = &target {
         bind_remote_target(target)?;
     }
@@ -10140,11 +10157,7 @@ pub async fn delete_prompt(
     id: String,
     expected_version: u64,
 ) -> Result<(), ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
-    let target = target_id
-        .as_deref()
-        .map(|id| enabled_target(&db, id))
-        .transpose()?;
+    let (db, target) = opened_database_and_target(&app, target_id.as_deref()).await?;
     if let Some(target) = &target {
         bind_remote_target(target)?;
     }
@@ -10515,8 +10528,8 @@ pub fn secret_broker_status() -> crate::secrets::broker::BrokerStatus {
 /// authorized beyond the alias it already showed, and a repeated answer finds no
 /// pending request.
 #[tauri::command]
-pub fn answer_prompt_secret_approval(approval_id: String, accepted: bool, remember_session: Option<bool>) -> Result<(), ApiError> {
-    crate::secrets::approval::answer_scoped(&approval_id, accepted, remember_session.unwrap_or(false)).map_err(native_error)
+pub async fn answer_prompt_secret_approval(approval_id: String, accepted: bool, remember_session: Option<bool>) -> Result<(), ApiError> {
+    blocking(move || crate::secrets::approval::answer_scoped(&approval_id, accepted, remember_session.unwrap_or(false)).map_err(native_error)).await
 }
 
 #[tauri::command]
@@ -10670,7 +10683,7 @@ pub async fn mobile_remote_update_config(
     app: AppHandle,
     update: crate::mobile_remote::storage::MobileRemoteConfigUpdate,
 ) -> Result<crate::mobile_remote::MobileRemoteStatus, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     crate::mobile_remote::update_config(db, Some(app), update)
         .await
         .map_err(native_error)
@@ -10700,7 +10713,7 @@ pub async fn mobile_remote_issue_pairing_ticket(
 pub async fn mobile_remote_start_quick_tunnel(
     app: AppHandle,
 ) -> Result<crate::mobile_remote::MobileRemoteStatus, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     crate::mobile_remote::start_quick_tunnel_service(db, Some(app))
         .await
         .map_err(native_error)
@@ -10710,7 +10723,7 @@ pub async fn mobile_remote_start_quick_tunnel(
 pub async fn mobile_remote_stop_quick_tunnel(
     app: AppHandle,
 ) -> Result<crate::mobile_remote::MobileRemoteStatus, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     crate::mobile_remote::stop_quick_tunnel_service(db, Some(app))
         .await
         .map_err(native_error)
@@ -10722,7 +10735,7 @@ pub async fn mobile_remote_diagnose(
     stage: Option<crate::mobile_remote::diagnose::DiagnosticStage>,
     retry_relay: Option<bool>,
 ) -> Result<crate::mobile_remote::diagnose::MobileRemoteDiagnosis, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     crate::mobile_remote::diagnose(db, stage, retry_relay.unwrap_or(false))
         .await
         .map_err(native_error)
@@ -10807,7 +10820,7 @@ pub async fn mobile_remote_test_notify_channel(
     app: AppHandle,
     channel_id: String,
 ) -> Result<crate::mobile_remote::notify::NotifyDeliveryResult, ApiError> {
-    let db = app.state::<AppState>().database(&app)?;
+    let db = opened_database(&app).await?;
     crate::mobile_remote::test_notify_channel(db, channel_id)
         .await
         .map_err(native_error)

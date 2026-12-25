@@ -109,7 +109,7 @@ fn unresolved(receipt: &Receipt) -> bool {
 
 pub fn list(database: &Database) -> Result<Vec<Receipt>, String> {
     let running = active().lock().map_err(|_| "目录创建状态暂时不可用")?;
-    database.with_connection(|connection| {
+    database.with_read_connection(|connection| {
         let mut statement = connection.prepare("SELECT data FROM remote_directory_receipts ORDER BY rowid")
             .map_err(|error| error.to_string())?;
         let rows = statement.query_map([], |row| row.get::<_, String>(0)).map_err(|error| error.to_string())?;

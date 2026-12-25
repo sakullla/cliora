@@ -299,7 +299,7 @@ test('the keep-awake preference and its command match on both sides, and the hos
   assert.match(commandsRs, /#\[tauri::command\]\s*pub async fn set_power_settings\(\s*app: AppHandle,\s*keep_awake_while_generating: bool,\s*\)/);
   assert.match(commandsRs, /crate::power::apply_settings\(&app\);/);
   assert.match(libRs, /commands::set_power_settings,/);
-  assert.match(nativeTs, /setPowerSettings: \(keepAwakeWhileGenerating: boolean\) => command<Bootstrap>\('set_power_settings', \{ keepAwakeWhileGenerating \}\)/);
+  assert.match(nativeTs, /setPowerSettings: \(keepAwakeWhileGenerating: boolean\) => inOrder\(PREFERENCES, \(\) => command<Bootstrap>\('set_power_settings', \{ keepAwakeWhileGenerating \}\)\)/);
   assert.ok(mockTs.includes(`command === 'set_power_settings'`), 'the mock answers set_power_settings');
   // Every published state reaches the hold, and a removed session leaves it.
   assert.match(block(rust, 'fn emit(event: AcpEvent) {'), /report_power\(&event\);/);

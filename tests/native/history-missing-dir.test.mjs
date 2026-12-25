@@ -17,6 +17,7 @@ async function loadNative() {
   const code = nativeCode.replace(/^import .+;$/gm, line => {
     if (line.includes('./remoteOperations')) return `const { RemoteOperations, remoteCacheDomain } = await import('${moduleUrl(remoteOpsCode)}');`;
     if (line.includes('../features/remote/remotePath')) return `const { detectRemotePathStyle, isAbsoluteRemotePath, isAnchoredRemotePath, isWindowsAbsolutePath, isWindowsDriveLike, normalizeRemotePath, parseRemoteOs, sameRemotePath } = await import('${moduleUrl(remotePathCode)}');`;
+    if (line.includes('./orderedCommands')) return `const { afterPending, inOrder } = await import('${new URL('../../src/lib/orderedCommands.ts', import.meta.url)}');`;
     if (line.includes('./secretCommands')) return `const { prepareLocalSecretPrompt } = await import('${moduleUrl(secretCommandsCode)}');`;
     if (line.includes('@tauri-apps/api/core')) return 'const invoke = (...args) => globalThis.__historyMissingDirInvoke(...args); const isTauri = () => true;';
     if (line.includes('./onboarding')) return 'const markOnboardingLaunched = () => {};';

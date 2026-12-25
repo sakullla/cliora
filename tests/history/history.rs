@@ -47,6 +47,160 @@ fn history_performance_probe() {
     }
 }
 
+/// Repeats a trivial request on the writer connection until `stop`, and returns the longest wait
+/// with the number of requests answered.
+fn probe_writer_waits(db: &Database, stop: &AtomicBool) -> (std::time::Duration, usize) {
+    let (mut longest, mut answered) = (std::time::Duration::ZERO, 0);
+    while !stop.load(Ordering::SeqCst) {
+        let start = std::time::Instant::now();
+        db.with_connection(|_| Ok(())).unwrap();
+        longest = longest.max(start.elapsed());
+        answered += 1;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    (longest, answered)
+}
+
+fn write_codex_session(root: &Path, session: usize, messages: usize, text: usize, usage: usize) {
+    let mut rows = vec![serde_json::json!({"type":"session_meta","payload":{"id":format!("slice-{session}"),"cwd":"/fixture"}}).to_string()];
+    for message in 0..messages {
+        rows.push(serde_json::json!({"type":"response_item","payload":{"type":"message","role":if message % 2 == 0 {"user"} else {"assistant"},"content":[{"type":"input_text","text":format!("Question {message}\n{}", "x".repeat(text))}]}}).to_string());
+    }
+    for event in 0..usage {
+        rows.push(serde_json::json!({"type":"token_usage_record","payload":{"response_id":format!("response-{session}-{event}"),"usage":{"input_tokens":100,"output_tokens":20}}}).to_string());
+    }
+    fs::write(root.join(format!("rollout-{session}.jsonl")), rows.join("\n") + "\n").unwrap();
+}
+
+#[test]
+#[ignore = "manual lock measurement; prints aggregate timings only"]
+fn history_lock_probe() {
+    // (name, sessions, messages, characters per message, usage rows)
+    for (name, sessions, messages, text, usage) in [
+        ("small", 1_200, 12, 600, 20),
+        ("medium", 320, 60, 4_096, 60),
+        ("one large body", 1, 2_000, 8_000, 200),
+        ("one long usage", 1, 100, 1_000, 5_000),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(".codex/sessions");
+        fs::create_dir_all(&root).unwrap();
+        for session in 0..sessions {
+            write_codex_session(&root, session, messages, text, usage);
+        }
+        let db = Database::open(&temp.path().join("index.db")).unwrap();
+        let registry = Registry::with_adapters(vec![&CODEX]).unwrap();
+        for phase in ["first read", "read again"] {
+            let stop = AtomicBool::new(false);
+            let start = std::time::Instant::now();
+            let ((longest, answered), total) = std::thread::scope(|scope| {
+                let waits = scope.spawn(|| probe_writer_waits(&db, &stop));
+                refresh(&db, &registry, temp.path()).unwrap();
+                let total = start.elapsed();
+                stop.store(true, Ordering::SeqCst);
+                (waits.join().unwrap(), total)
+            });
+            println!("LOCK {name} / {phase}: sessions={sessions} total={}ms longest_wait={}ms answered={answered}", total.as_millis(), longest.as_millis());
+            db.with_connection(|conn| conn.execute("UPDATE history_sessions SET source_fingerprint=''", []).map(|_| ()).map_err(|error| error.to_string())).unwrap();
+        }
+    }
+}
+
+/// Every stored session costs about `milliseconds`, whatever the machine or build.
+fn slow_down_session_writes(db: &Database, milliseconds: f64) {
+    db.with_connection(|conn| {
+        let burn = |rows: u64| format!("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < {rows}) SELECT MAX(x) FROM n");
+        let sample = 100_000_u64;
+        let start = std::time::Instant::now();
+        conn.query_row(&burn(sample), [], |row| row.get::<_, i64>(0)).map_err(|error| error.to_string())?;
+        let rows = (sample as f64 * milliseconds / (start.elapsed().as_secs_f64() * 1000.0)) as u64;
+        conn.execute_batch(&format!(
+            "CREATE TABLE burned(x); CREATE TRIGGER slow_session AFTER INSERT ON history_sessions BEGIN INSERT INTO burned {}; END;",
+            burn(rows.max(1)),
+        )).map_err(|error| error.to_string())
+    }).unwrap();
+}
+
+#[test]
+fn a_scan_lets_other_requests_use_the_database_between_sessions() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join(".codex/sessions");
+    fs::create_dir_all(&root).unwrap();
+    for session in 0..72 { write_codex_session(&root, session, 1, 10, 1); }
+    let db = Database::open(&temp.path().join("index.db")).unwrap();
+    slow_down_session_writes(&db, 20.0);
+    let registry = Registry::with_adapters(vec![&CODEX]).unwrap();
+    let stop = AtomicBool::new(false);
+    let start = std::time::Instant::now();
+    let ((longest, answered), total) = std::thread::scope(|scope| {
+        let waits = scope.spawn(|| probe_writer_waits(&db, &stop));
+        let reports = refresh(&db, &registry, temp.path()).unwrap();
+        let total = start.elapsed();
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!((reports[0].source_count, reports[0].failed_count), (72, 0));
+        (waits.join().unwrap(), total)
+    });
+    assert_eq!(list(&db, &HistoryFilter::default()).unwrap().len(), 72);
+    // Compared with the scan itself, so a slow machine does not change the answer. One batch
+    // holds a third of the sessions or more; one slice holds a few.
+    assert!(longest * 5 < total, "a request waited {longest:?} of {total:?} ({answered} answered)");
+}
+
+#[test]
+fn reading_a_session_again_writes_only_the_usage_that_changed() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Database::open(&temp.path().join("index.db")).unwrap();
+    let event = |id: &str, input: u64| UsageEvent {
+        native_cost_usd: None, native_usage: None, request_count: Some(1), id: id.into(), model: Some("gpt-5".into()),
+        timestamp: Some(1), input: Some(input), output: None, cache_read: None, cache_write: None,
+        input_includes_cache: false, attributions: Vec::new(),
+    };
+    let store = |usage: Vec<UsageEvent>| {
+        let parsed = ParsedSession { native_id: Some("one".into()), title: "one".into(), usage, ..ParsedSession::new() };
+        db.with_connection(|conn| store_session(conn, "codex", &file("codex-0.158.jsonl"), &parsed, &HashMap::new())).unwrap();
+    };
+    store(vec![event("same", 1), event("changed", 2), event("gone", 3)]);
+    db.with_connection(|conn| conn.execute_batch(
+        "CREATE TABLE written(id); CREATE TRIGGER count_insert AFTER INSERT ON history_usage BEGIN INSERT INTO written VALUES (NEW.event_id); END;
+         CREATE TRIGGER count_delete AFTER DELETE ON history_usage BEGIN INSERT INTO written VALUES ('-' || OLD.event_id); END;",
+    ).map_err(|error| error.to_string())).unwrap();
+    // A repeated id keeps its last event, also when the first equals the stored row.
+    store(vec![event("same", 1), event("changed", 2), event("changed", 5), event("new", 4)]);
+    let read = |sql: &str| db.with_connection(|conn| {
+        let mut statement = conn.prepare(sql).map_err(|error| error.to_string())?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0)).map_err(|error| error.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+    }).unwrap();
+    assert_eq!(read("SELECT event_id || ':' || input FROM history_usage ORDER BY event_id"), ["changed:5", "new:4", "same:1"]);
+    assert_eq!(read("SELECT id FROM written ORDER BY id"), ["-gone", "changed", "new"]);
+}
+
+#[test]
+fn a_scan_stopped_between_slices_keeps_whole_sessions_and_continues_later() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join(".codex/sessions");
+    fs::create_dir_all(&root).unwrap();
+    for session in 0..48 { write_codex_session(&root, session, 2, 10, 3); }
+    let db = Database::open(&temp.path().join("index.db")).unwrap();
+    slow_down_session_writes(&db, 20.0);
+    let stored = || db.with_connection(|conn| conn.query_row(
+        "SELECT COUNT(*), (SELECT COUNT(*) FROM history_usage), COALESCE(SUM(usage_count), 0) FROM history_sessions", [],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
+    ).map_err(|error| error.to_string())).unwrap();
+    // Stop as soon as another connection sees the first committed sessions.
+    let first_commit = || db.with_read_connection(|conn| conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM history_sessions)", [], |row| row.get::<_, bool>(0),
+    ).map_err(|error| error.to_string())).unwrap();
+    let cancelled = scan_adapter_sources_controlled(&db, &CODEX, CODEX.history_sources(temp.path()), &first_commit);
+    assert!(cancelled.incomplete && cancelled.detail.contains("已取消"));
+    let (sessions, usage, expected) = stored();
+    assert!((1..48).contains(&sessions), "{sessions} sessions were stored");
+    assert_eq!(usage, expected);
+    let report = scan_adapter_sources(&db, &CODEX, CODEX.history_sources(temp.path()));
+    assert_eq!((report.failed_count, report.incomplete), (0, false));
+    assert_eq!(stored(), (48, 144, 144));
+}
+
 fn indexed_id(db: &Database, source: &Path) -> String {
     let canonical = source.canonicalize().unwrap();
     db.with_connection(|conn| {

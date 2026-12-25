@@ -17,6 +17,7 @@ async function loadNative() {
   const code = nativeCode.replace(/^import .+;$/gm, line => {
     if (line.includes('./remoteOperations')) return `const { RemoteOperations, remoteCacheDomain } = await import('${moduleUrl(remoteOpsCode)}');`;
     if (line.includes('../features/remote/remotePath')) return `const { detectRemotePathStyle, isAbsoluteRemotePath, isAnchoredRemotePath, isWindowsAbsolutePath, isWindowsDriveLike, normalizeRemotePath, parseRemoteOs, sameRemotePath } = await import('${moduleUrl(remotePathCode)}');`;
+    if (line.includes('./orderedCommands')) return `const { afterPending, inOrder } = await import('${new URL('../../src/lib/orderedCommands.ts', import.meta.url)}');`;
     if (line.includes('./secretCommands')) return `const { prepareLocalSecretPrompt } = await import('${moduleUrl(secretCommandsCode)}');`;
     if (line.includes('@tauri-apps/api/core')) return 'const invoke = (...args) => globalThis.__targetIdentityInvoke(...args); const isTauri = () => true;';
     if (line.includes('./onboarding')) return 'const markOnboardingLaunched = () => {};';
@@ -41,6 +42,28 @@ test('remote session launch forwards the literal reference without querying loca
     const { native } = await loadNative();
     await native.launchCli({ toolId: 'codex', projectId: 'remote:fixture', initialPrompt });
     assert.deepEqual(calls, ['list_remote_projects', 'launch_cli']);
+  } finally { delete globalThis.__targetIdentityInvoke; }
+});
+
+test('quick setting changes reach the native side one after another, so the last one stays', async () => {
+  const calls = [];
+  let saved = { theme: 'system', language: 'zh' };
+  // The native side answers on a thread pool: the first call takes longest.
+  globalThis.__targetIdentityInvoke = async (name, args) => {
+    calls.push(`${name} starts`);
+    await new Promise(resolve => setTimeout(resolve, calls.length === 1 ? 25 : 1));
+    if (name === 'set_theme') saved = { ...saved, theme: args.theme };
+    if (name === 'set_language') saved = { ...saved, language: args.language };
+    calls.push(`${name} ends`);
+    return { preferences: saved };
+  };
+  try {
+    const { native } = await loadNative();
+    const answers = await Promise.all([native.setTheme('dark'), native.setTheme('light'), native.setLanguage('en'), native.getBootstrap()]);
+    assert.deepEqual(answers.map(item => item.preferences), [
+      { theme: 'dark', language: 'zh' }, { theme: 'light', language: 'zh' }, { theme: 'light', language: 'en' }, { theme: 'light', language: 'en' },
+    ]);
+    assert.deepEqual(calls, ['set_theme', 'set_theme', 'set_language', 'get_bootstrap'].flatMap(name => [`${name} starts`, `${name} ends`]));
   } finally { delete globalThis.__targetIdentityInvoke; }
 });
 

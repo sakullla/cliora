@@ -185,6 +185,43 @@ fn apply_lock() -> &'static tokio::sync::Mutex<()> {
 /// Always wires the Prompt Secrets read-only observer and backend-authoritative Attention worker
 /// (even when remote control is disabled, so toggling it on later works seamlessly).
 /// Only binds network sockets and acquires keep-awake when `config.enabled == true`.
+/// Runs database, credential store and subprocess work off the async workers. All remote
+/// sockets and every IPC reply share those few threads.
+async fn off_runtime<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| "后台操作意外中断，请重试".to_owned())?
+}
+
+async fn host_identity(db: &Arc<Database>) -> Result<(mobile_protocol::IdentityKeyPair, MobileRemoteConfig), String> {
+    let db = Arc::clone(db);
+    off_runtime(move || ensure_host_identity(&db, &AppCredentialStore)).await
+}
+
+async fn status_off_runtime(db: Arc<Database>) -> Result<MobileRemoteStatus, String> {
+    off_runtime(move || get_status(&db)).await
+}
+
+/// `handle_internal_signal` on a blocking thread. The coordinator waits for it, so signals keep
+/// their order.
+async fn coordinate(
+    app: &AppHandle,
+    connections: &Arc<ActiveConnections>,
+    throttle: &Arc<NotificationThrottle>,
+    mut tracker: AttentionTracker,
+    signal: InternalSignal,
+) -> AttentionTracker {
+    let (app, connections, throttle) = (app.clone(), Arc::clone(connections), Arc::clone(throttle));
+    tokio::task::spawn_blocking(move || {
+        handle_internal_signal(&app, &connections, &throttle, &mut tracker, signal);
+        tracker
+    })
+    .await
+    .unwrap_or_default()
+}
+
 pub fn install(app: AppHandle) {
     if let Ok(mut slot) = runtime().lock() {
         slot.app = Some(app.clone());
@@ -243,25 +280,27 @@ pub fn install(app: AppHandle) {
                         }
                         urgent => {
                             pending_dirty = false;
-                            handle_internal_signal(
+                            tracker = coordinate(
                                 &coordinator_app,
                                 &connections,
                                 &throttle,
-                                &mut tracker,
+                                std::mem::take(&mut tracker),
                                 urgent,
-                            );
+                            )
+                            .await;
                         }
                     }
                 }
                 _ = &mut debounce_sleep, if pending_dirty => {
                     pending_dirty = false;
-                    handle_internal_signal(
+                    tracker = coordinate(
                         &coordinator_app,
                         &connections,
                         &throttle,
-                        &mut tracker,
+                        std::mem::take(&mut tracker),
                         InternalSignal::AttentionDirty,
-                    );
+                    )
+                    .await;
                 }
             }
         }
@@ -354,7 +393,10 @@ pub fn install(app: AppHandle) {
     // Apply persisted config (starts WS server, relay bridge, and keep-awake if enabled).
     let startup_app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Some(db) = crate::commands::app_database(&startup_app) {
+        // The first open migrates the database.
+        let opener = startup_app.clone();
+        let opened = tokio::task::spawn_blocking(move || crate::commands::app_database(&opener)).await;
+        if let Ok(Some(db)) = opened {
             let _ = apply_runtime_state(db, Some(startup_app)).await;
         }
     });
@@ -576,8 +618,7 @@ pub async fn apply_runtime_state(
     app: Option<AppHandle>,
 ) -> Result<MobileRemoteStatus, String> {
     let _apply_guard = apply_lock().lock().await;
-    let creds = AppCredentialStore;
-    let (host_identity, config) = ensure_host_identity(&db, &creds)?;
+    let (host_identity, config) = host_identity(&db).await?;
     let host_fingerprint = host_identity.public_identity().fingerprint();
 
     // Stop any previous handles cleanly before re-binding or disabling.
@@ -646,7 +687,7 @@ pub async fn apply_runtime_state(
             emit_app.as_ref(),
             MobileRemoteChangedEvent::simple("status_changed"),
         );
-        return build_status(&db, config, host_fingerprint);
+        return off_runtime(move || build_status(&db, config, host_fingerprint)).await;
     }
 
     crate::power::set_remote_keep_awake(config.keep_awake);
@@ -659,7 +700,7 @@ pub async fn apply_runtime_state(
     {
         match (
             normalize_ws_url(&config.relay_url),
-            load_relay_room_token(&creds).ok().flatten(),
+            off_runtime(|| load_relay_room_token(&AppCredentialStore)).await.ok().flatten(),
         ) {
             (Some(ws_url), Some(token)) => Some(start_relay_bridge(
                 ws_url,
@@ -698,7 +739,7 @@ pub async fn apply_runtime_state(
         MobileRemoteChangedEvent::simple("status_changed"),
     );
 
-    build_status(&db, config, host_fingerprint)
+    off_runtime(move || build_status(&db, config, host_fingerprint)).await
 }
 
 /// Apply the outcome of `start_direct_server` to `RuntimeSlot`.
@@ -854,8 +895,7 @@ async fn restart_relay_bridge_only(
     app: Option<AppHandle>,
 ) -> Result<MobileRemoteStatus, String> {
     let _apply_guard = apply_lock().lock().await;
-    let creds = AppCredentialStore;
-    let (host_identity, config) = ensure_host_identity(&db, &creds)?;
+    let (host_identity, config) = host_identity(&db).await?;
     let host_fingerprint = host_identity.public_identity().fingerprint();
 
     let (old_relay, shared, emit_app) = {
@@ -892,7 +932,7 @@ async fn restart_relay_bridge_only(
     {
         match (
             normalize_ws_url(&config.relay_url),
-            load_relay_room_token(&creds).ok().flatten(),
+            off_runtime(|| load_relay_room_token(&AppCredentialStore)).await.ok().flatten(),
         ) {
             (Some(ws_url), Some(token)) => Some(start_relay_bridge(
                 ws_url,
@@ -915,7 +955,7 @@ async fn restart_relay_bridge_only(
         MobileRemoteChangedEvent::simple("status_changed"),
     );
 
-    build_status(&db, config, host_fingerprint)
+    off_runtime(move || build_status(&db, config, host_fingerprint)).await
 }
 
 pub async fn update_config(
@@ -924,8 +964,12 @@ pub async fn update_config(
     update: MobileRemoteConfigUpdate,
 ) -> Result<MobileRemoteStatus, String> {
     let relay_token_updated = update.relay_token.is_some();
-    let prev = load_config(&db)?;
-    let saved = save_config(&db, &AppCredentialStore, update)?;
+    let (db, prev, saved) = off_runtime(move || {
+        let prev = load_config(&db)?;
+        let saved = save_config(&db, &AppCredentialStore, update)?;
+        Ok((db, prev, saved))
+    })
+    .await?;
 
     if config_update_requires_full_restart(&prev, &saved) {
         return apply_runtime_state(db, app).await;
@@ -962,7 +1006,7 @@ pub async fn update_config(
         MobileRemoteChangedEvent::simple("status_changed"),
     );
 
-    get_status(&db)
+    status_off_runtime(db).await
 }
 
 /// Start the optional isolated `cloudflared` quick tunnel forwarding to the active desktop port.
@@ -977,7 +1021,8 @@ pub async fn start_quick_tunnel_service(
 ) -> Result<MobileRemoteStatus, String> {
     let (my_gen, ready) = {
         let _apply_guard = apply_lock().lock().await;
-        let cfg = load_config(&db)?;
+        let config_db = Arc::clone(&db);
+        let cfg = off_runtime(move || load_config(&config_db)).await?;
         if !cfg.enabled {
             return Err("请先开启“手机远程控制”服务后再启动快捷隧道".to_owned());
         }
@@ -1030,7 +1075,7 @@ pub async fn start_quick_tunnel_service(
             if !still_current {
                 return Err("快捷隧道在启动期间已被停止".to_owned());
             }
-            get_status(&db)
+            status_off_runtime(db).await
         }
         Err(err) => {
             let stale_handle = runtime()
@@ -1083,7 +1128,7 @@ pub async fn stop_quick_tunnel_service(
         emit_desktop_changed(emit_app.as_ref(), evt);
     }
 
-    get_status(&db)
+    status_off_runtime(db).await
 }
 
 /// Run real multi-path connectivity self-check across listener, LAN, Tailscale, tunnels, and relay.
@@ -1092,8 +1137,7 @@ pub async fn diagnose(
     stage: Option<diagnose::DiagnosticStage>,
     retry_relay: bool,
 ) -> Result<MobileRemoteDiagnosis, String> {
-    let creds = AppCredentialStore;
-    let (_, config) = ensure_host_identity(&db, &creds)?;
+    let (_, config) = host_identity(&db).await?;
     let (bound_port, listen_error, quick_tunnel) = {
         let slot = runtime()
             .lock()
@@ -1129,7 +1173,7 @@ pub async fn diagnose(
         (port, err, qt)
     };
     let relay_token = if matches!(stage, None | Some(diagnose::DiagnosticStage::RelayRoom | diagnose::DiagnosticStage::RelayHost)) {
-        load_relay_room_token(&creds).ok().flatten()
+        off_runtime(|| load_relay_room_token(&AppCredentialStore)).await.ok().flatten()
     } else {
         None
     };
@@ -1416,7 +1460,7 @@ pub async fn test_notify_channel(
     db: Arc<Database>,
     channel_id: String,
 ) -> Result<NotifyDeliveryResult, String> {
-    let (_, cfg) = ensure_host_identity(&db, &AppCredentialStore)?;
+    let (_, cfg) = host_identity(&db).await?;
     send_test_channel(&db, &AppCredentialStore, &channel_id, &cfg.host_id, &cfg.host_name).await
 }
 

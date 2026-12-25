@@ -1,5 +1,7 @@
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -16,8 +18,15 @@ pub enum OpenError {
 /// Single owner for local application data. Future modules add tables through numbered migrations.
 pub struct Database {
     connection: Mutex<Connection>,
+    /// Threads blocked on `connection`. Long background work lets them go first.
+    waiting: AtomicUsize,
     read_path: Option<std::path::PathBuf>,
 }
+
+/// How long background work holds the writer connection before it commits and lets others in.
+pub(crate) const WRITE_SLICE: Duration = Duration::from_millis(50);
+/// Background work goes on after this long even when requests keep arriving.
+const YIELD_LIMIT: Duration = Duration::from_millis(250);
 
 pub(crate) const LATEST_VERSION: u32 = 44;
 
@@ -30,7 +39,7 @@ impl Database {
         if version > LATEST_VERSION {
             return Err(OpenError::UnsupportedVersion(version));
         }
-        Ok(Self { connection: Mutex::new(connection), read_path: Some(path.to_owned()) })
+        Ok(Self { connection: Mutex::new(connection), waiting: AtomicUsize::new(0), read_path: Some(path.to_owned()) })
     }
 
     pub fn open(path: &Path) -> Result<Self, OpenError> {
@@ -53,6 +62,7 @@ impl Database {
             tx.commit()?;
             return Ok(Some(Self {
                 connection: Mutex::new(connection),
+                waiting: AtomicUsize::new(0),
                 read_path: None,
             }));
         }
@@ -76,6 +86,7 @@ impl Database {
         )?;
         Ok(Some(Self {
             connection: Mutex::new(connection),
+            waiting: AtomicUsize::new(0),
             read_path: Some(path.to_owned()),
         }))
     }
@@ -1048,6 +1059,7 @@ impl Database {
         crate::mobile_remote::storage::prune_audit(&connection, i64::try_from(now).unwrap_or(0))?;
         Ok(Self {
             connection: Mutex::new(connection),
+            waiting: AtomicUsize::new(0),
             read_path: (path != Path::new(":memory:") && !path.as_os_str().is_empty())
                 .then(|| path.to_owned()),
         })
@@ -1077,13 +1089,39 @@ impl Database {
         &self,
         action: impl FnOnce(&mut Connection) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut connection = self.connection.lock().map_err(|_| "数据库暂时不可用")?;
+        let mut connection = self.writer()?;
         action(&mut connection)
     }
 
+    fn writer(&self) -> Result<MutexGuard<'_, Connection>, String> {
+        match self.connection.try_lock() {
+            Ok(connection) => return Ok(connection),
+            Err(TryLockError::Poisoned(_)) => return Err("数据库暂时不可用".into()),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let connection = self.connection.lock();
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        connection.map_err(|_| "数据库暂时不可用".into())
+    }
+
+    /// The writer connection for one slice of long background work. A mutex is not fair: a
+    /// thread that unlocks and locks again at once usually wins over the threads it woke, so
+    /// this waits until they had their turn. The action should end after about `WRITE_SLICE`.
+    pub(crate) fn with_background_connection<T>(
+        &self,
+        action: impl FnOnce(&mut Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let limit = Instant::now() + YIELD_LIMIT;
+        while self.waiting.load(Ordering::SeqCst) > 0 && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.with_connection(action)
+    }
+
+    /// Reads committed settings without waiting for a writer.
     pub fn preferences(&self) -> Result<Preferences, String> {
-        let conn = self.connection.lock().map_err(|_| "数据库暂时不可用")?;
-        Self::read_preferences(&conn)
+        self.with_read_connection(Self::read_preferences)
     }
 
     fn read_preferences(conn: &Connection) -> Result<Preferences, String> {
@@ -1112,7 +1150,7 @@ impl Database {
         &self,
         update: impl FnOnce(&mut Preferences),
     ) -> Result<Preferences, String> {
-        let mut conn = self.connection.lock().map_err(|_| "数据库暂时不可用")?;
+        let mut conn = self.writer()?;
         let mut preferences = Self::read_preferences(&conn)?;
         update(&mut preferences);
         let json = serde_json::to_string(&preferences).map_err(|_| "无法整理设置")?;
@@ -1235,6 +1273,63 @@ pub(crate) fn remove_later_fixture_tables(conn: &Connection, target_version: u32
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// The screens that only read must not wait for a scan or another long write.
+    #[test]
+    fn reads_answer_while_the_writer_connection_is_held() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(super::Database::open(&temp.path().join("busy.db")).unwrap());
+        let (finished, done) = std::sync::mpsc::channel();
+        db.with_connection(|_| {
+            let db = db.clone();
+            std::thread::spawn(move || {
+                db.preferences().unwrap();
+                crate::commands::adapter_catalog_for_db(&db).map_err(|error| error.message).unwrap();
+                crate::native::profile::list_registered_profiles(&db, "codex").unwrap();
+                crate::native::profile::get_registered_common(&db, "codex").unwrap();
+                crate::native::workspace::common_influence(&db, "codex").unwrap();
+                crate::remote::directory_receipts::list(&db).unwrap();
+                crate::history::scans(&db).unwrap();
+                finished.send(()).unwrap();
+            });
+            done.recv_timeout(Duration::from_secs(20)).map_err(|_| "a read waited for the writer".to_owned())
+        })
+        .unwrap();
+    }
+
+    /// A mutex lets the thread that just unlocked it lock it again ahead of the ones it woke.
+    #[test]
+    fn background_slices_let_every_waiting_request_go_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = super::Database::open(&temp.path().join("fair.db")).unwrap();
+        let (slices, stop) = (AtomicUsize::new(0), AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(Ordering::SeqCst) {
+                    db.with_background_connection(|_| {
+                        slices.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(15));
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+            });
+            let mut passed = Vec::new();
+            for _ in 0..12 {
+                std::thread::sleep(Duration::from_millis(5));
+                let before = slices.load(Ordering::SeqCst);
+                let at = db.with_connection(|_| Ok(slices.load(Ordering::SeqCst))).unwrap();
+                passed.push(at - before);
+            }
+            stop.store(true, Ordering::SeqCst);
+            // The slice already running is not counted; one or two can start before the request
+            // is registered as waiting.
+            assert!(passed.iter().all(|count| *count <= 2), "slices that went ahead: {passed:?}");
+        });
+    }
+
     #[test]
     fn history_snapshot_does_not_block_writer_and_remains_consistent() {
         let temp = tempfile::tempdir().unwrap();

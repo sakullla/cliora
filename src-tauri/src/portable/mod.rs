@@ -758,7 +758,8 @@ fn collect_reported(
     clear_orphaned_binding_blockers(db)?;
     // Materialize exact legacy scope/tag mappings before taking the portable read snapshot.
     crate::prompts::export_metadata(db)?;
-    let collected = db.with_connection(|conn| collect_snapshot_on(conn, store, registry))?;
+    // Credentials are read one by one here; a WAL snapshot keeps the writer free meanwhile.
+    let collected = db.with_read_connection(|conn| collect_snapshot_on(conn, store, registry))?;
     persist_auth_read_blockers(db, &collected)?;
     Ok((collected.snapshot, collected.blocked_entities))
 }
@@ -1837,7 +1838,8 @@ pub(crate) fn rehydrate_conflict_entity(store: &dyn CredentialStore, sealed: &Po
 /// committed rows still notify consumers when a later target or network operation fails.
 pub fn with_change_notification<T, E>(db: &Database, notify: impl FnOnce(), action: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
     fn fingerprint(db: &Database) -> Result<Vec<u8>, String> {
-        db.with_connection(|conn| {
+        // Hashes every synchronized row, twice per run: never on the writer connection.
+        db.with_read_connection(|conn| {
             let mut digest = Sha256::new();
             for sql in [
                 "SELECT value FROM app_settings WHERE key='preferences'",

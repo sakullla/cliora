@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::database::Database;
+use crate::database::{Database, WRITE_SLICE};
 use crate::domain::CliId;
 use crate::adapters::{CliAdapter, Registry};
 use crate::adapters::{RemoteOperation, RemoteOperationResult};
@@ -423,7 +423,7 @@ pub fn restore_identities(
     adapter: &dyn CliAdapter,
     sources: &[HistorySource],
 ) -> Result<Vec<SessionIdentity>, String> {
-    let cached = db.with_connection(|conn| cached_identities(conn, adapter.id()))?;
+    let cached = db.with_read_connection(|conn| cached_identities(conn, adapter.id()))?;
     let mut identities = Vec::with_capacity(sources.len());
     for source in sources {
         let reusable = cached
@@ -1237,6 +1237,43 @@ fn store_session(
     store_encoded_session(conn, tool, source, &encoded, projects)
 }
 
+/// The stored columns of one usage event, without its keys.
+#[derive(PartialEq)]
+struct UsageRow {
+    model: Option<String>,
+    timestamp: Option<i64>,
+    input: Option<i64>,
+    output: Option<i64>,
+    cache_read: Option<i64>,
+    cache_write: Option<i64>,
+    input_includes_cache: i64,
+    request_count: Option<i64>,
+    native_usage: Option<String>,
+    native_cost_usd: Option<f64>,
+}
+
+fn stored_usage(conn: &Connection, session: &str) -> rusqlite::Result<HashMap<String, UsageRow>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT event_id,model,timestamp,input,output,cache_read,cache_write,input_includes_cache,request_count,native_usage_json,native_cost_usd
+         FROM history_usage WHERE session_id = ?1",
+    )?;
+    let rows = statement.query_map([session], |row| {
+        Ok((row.get(0)?, UsageRow {
+            model: row.get(1)?,
+            timestamp: row.get(2)?,
+            input: row.get(3)?,
+            output: row.get(4)?,
+            cache_read: row.get(5)?,
+            cache_write: row.get(6)?,
+            input_includes_cache: row.get(7)?,
+            request_count: row.get(8)?,
+            native_usage: row.get(9)?,
+            native_cost_usd: row.get(10)?,
+        }))
+    })?;
+    rows.collect()
+}
+
 fn store_encoded_session(
     conn: &Connection,
     tool: &str,
@@ -1265,8 +1302,9 @@ fn store_encoded_session(
             parsed.cwd,session_model,parsed.started_at,parsed.updated_at,encoded.messages,encoded.usage,encoded.children,
             encoded.message_count as i64,parsed.usage.len() as i64,parsed.partial as i64,project_id])
         .map_err(|error| error.to_string())?;
-    conn.execute("DELETE FROM history_usage WHERE session_id = ?1", [&id])
-        .map_err(|error| error.to_string())?;
+    // A long session has thousands of events and four indexes to maintain. Reading it again
+    // mostly finds the same events, so only the differences are written.
+    let mut previous = stored_usage(conn, &id).map_err(|error| error.to_string())?;
     let mut insert = conn
         .prepare_cached(
             "INSERT OR REPLACE INTO history_usage (session_id,event_id,tool,model,timestamp,input,output,cache_read,cache_write,input_includes_cache,request_count,native_usage_json,native_cost_usd)
@@ -1281,23 +1319,45 @@ fn store_encoded_session(
         if !billable_usage_model(model.as_deref()) {
             continue;
         }
+        let row = UsageRow {
+            model,
+            timestamp: event.timestamp,
+            input: event.input.map(|value| value as i64),
+            output: event.output.map(|value| value as i64),
+            cache_read: event.cache_read.map(|value| value as i64),
+            cache_write: event.cache_write.map(|value| value as i64),
+            input_includes_cache: event.input_includes_cache as i64,
+            request_count: event.request_count.map(|value| value.min(i64::MAX as u64) as i64),
+            native_usage: event.native_usage.as_ref().map(serde_json::to_string).transpose().map_err(|error| error.to_string())?,
+            native_cost_usd: event.native_cost_usd,
+        };
+        // A repeated id is absent the second time, so its last event is written as before.
+        if previous.remove(&event.id).is_some_and(|stored| stored == row) {
+            continue;
+        }
         insert
             .execute(params![
                 id,
                 event.id,
                 tool,
-                model,
-                event.timestamp,
-                event.input.map(|value| value as i64),
-                event.output.map(|value| value as i64),
-                event.cache_read.map(|value| value as i64),
-                event.cache_write.map(|value| value as i64),
-                event.input_includes_cache as i64,
-                event.request_count.map(|value| value.min(i64::MAX as u64) as i64),
-                event.native_usage.as_ref().map(serde_json::to_string).transpose().map_err(|error| error.to_string())?,
-                event.native_cost_usd
+                row.model,
+                row.timestamp,
+                row.input,
+                row.output,
+                row.cache_read,
+                row.cache_write,
+                row.input_includes_cache,
+                row.request_count,
+                row.native_usage,
+                row.native_cost_usd
             ])
             .map_err(|error| error.to_string())?;
+    }
+    let mut remove = conn
+        .prepare_cached("DELETE FROM history_usage WHERE session_id = ?1 AND event_id = ?2")
+        .map_err(|error| error.to_string())?;
+    for event in previous.keys() {
+        remove.execute(params![id, event]).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -1326,6 +1386,42 @@ fn scan_adapter_sources(
 
 const CANCELLED_DETAIL: &str = "扫描已取消，原索引已保留";
 const WRITE_BATCH: usize = 64;
+
+/// Writes sessions from the front of `batch` until the slice is used up, and returns how many
+/// it took with the sources that failed. Every slice is one transaction and a session is never
+/// split, so a stop between slices leaves whole sessions; the rest keep their old fingerprint
+/// and are read again by the next scan.
+fn write_slice(
+    db: &Database,
+    tool: &str,
+    sources: &[HistorySource],
+    projects: &HashMap<String, String>,
+    batch: &[(usize, ParsedFile)],
+) -> Result<(usize, Vec<(String, String)>), String> {
+    db.with_background_connection(|conn| {
+        let started = std::time::Instant::now();
+        let mut transaction = conn.transaction().map_err(|error| error.to_string())?;
+        let mut failures = Vec::new();
+        let mut taken = 0;
+        for (index, parsed) in batch {
+            let source = &sources[*index];
+            let outcome = parsed.as_ref().map_err(String::clone).and_then(|encoded| {
+                let savepoint = transaction.savepoint().map_err(|error| error.to_string())?;
+                store_encoded_session(&savepoint, tool, source, encoded, projects)?;
+                savepoint.commit().map_err(|error| error.to_string())
+            });
+            if let Err(error) = outcome {
+                failures.push((source.key(), error));
+            }
+            taken += 1;
+            if started.elapsed() >= WRITE_SLICE {
+                break;
+            }
+        }
+        transaction.commit().map_err(|error| error.to_string())?;
+        Ok((taken, failures))
+    })
+}
 
 /// Sessions are parsed on worker threads and written by this thread in batched
 /// transactions, so one slow file does not hold up the others and the database
@@ -1384,33 +1480,29 @@ fn parse_and_store(
                     Err(_) => break,
                 }
             }
-            if cancelled() {
-                aborted = true;
+            let mut rest = batch.as_slice();
+            while !rest.is_empty() {
+                if cancelled() {
+                    aborted = true;
+                    break;
+                }
+                let taken = match write_slice(db, adapter.id(), sources, projects, rest) {
+                    Ok((taken, slice_failures)) => {
+                        failures.extend(slice_failures);
+                        taken
+                    }
+                    Err(error) => {
+                        failures.extend(rest.iter().map(|(index, _)| (sources[*index].key(), error.clone())));
+                        rest.len()
+                    }
+                };
+                done += taken;
+                progress(done);
+                rest = &rest[taken..];
+            }
+            if aborted {
                 break;
             }
-            done += batch.len();
-            let written = db.with_connection(|conn| {
-                let mut transaction = conn.transaction().map_err(|error| error.to_string())?;
-                let mut batch_failures = Vec::new();
-                for (index, parsed) in &batch {
-                    let source = &sources[*index];
-                    let outcome = parsed.as_ref().map_err(String::clone).and_then(|encoded| {
-                        let savepoint = transaction.savepoint().map_err(|error| error.to_string())?;
-                        store_encoded_session(&savepoint, adapter.id(), source, encoded, projects)?;
-                        savepoint.commit().map_err(|error| error.to_string())
-                    });
-                    if let Err(error) = outcome {
-                        batch_failures.push((source.key(), error));
-                    }
-                }
-                transaction.commit().map_err(|error| error.to_string())?;
-                Ok(batch_failures)
-            });
-            match written {
-                Ok(batch_failures) => failures.extend(batch_failures),
-                Err(error) => failures.extend(batch.iter().map(|(index, _)| (sources[*index].key(), error.clone()))),
-            }
-            progress(done);
         }
         if aborted {
             stop.store(true, Ordering::Relaxed);
@@ -1439,7 +1531,7 @@ fn scan_adapter_sources_controlled(db: &Database, adapter: &dyn CliAdapter, disc
         }
     };
     report.source_count = sources.len();
-    let (cached, projects) = match db.with_connection(|conn| Ok((cached_fingerprints(conn, adapter.id())?, project_paths(conn)?))) {
+    let (cached, projects) = match db.with_read_connection(|conn| Ok((cached_fingerprints(conn, adapter.id())?, project_paths(conn)?))) {
         Ok(value) => value,
         Err(error) => {
             report.incomplete = true;
@@ -1502,26 +1594,41 @@ fn scan_adapter_sources_controlled(db: &Database, adapter: &dyn CliAdapter, disc
         }
         report.detail = lines.join("\n");
     }
-    if let Err(error) = db.with_connection(|conn| {
-        let transaction = conn.transaction().map_err(|error| error.to_string())?;
-        for (key, _) in &failures {
-            transaction
-                .execute("UPDATE history_sessions SET stale = 1 WHERE source_key = ?1", [key])
-                .map_err(|error| error.to_string())?;
-        }
-        for key in cached.keys().filter(|key| !seen.contains(*key)) {
-            check_cancelled(cancelled)?;
-            transaction
-                .execute("DELETE FROM history_sessions WHERE source_key = ?1", [key])
-                .map_err(|error| error.to_string())?;
-        }
-        check_cancelled(cancelled)?;
-        transaction.commit().map_err(|error| error.to_string())
-    }) {
+    let failed: Vec<&str> = failures.iter().map(|(key, _)| key.as_str()).collect();
+    let removed: Vec<&str> = cached.keys().filter(|key| !seen.contains(*key)).map(String::as_str).collect();
+    if let Err(error) = settle_sources(db, "UPDATE history_sessions SET stale = 1 WHERE source_key = ?1", &failed, cancelled)
+        .and_then(|()| settle_sources(db, "DELETE FROM history_sessions WHERE source_key = ?1", &removed, cancelled))
+    {
         report.incomplete = true;
         report.detail = error;
     }
     report
+}
+
+/// Marks or removes index rows in slices. Deleting a session also deletes its usage rows, so a
+/// removed directory with many sessions takes long. Each row stands alone: a stop part way
+/// leaves the others for the next scan.
+fn settle_sources(db: &Database, sql: &str, keys: &[&str], cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    let mut rest = keys;
+    while !rest.is_empty() {
+        let taken = db.with_background_connection(|conn| {
+            let started = std::time::Instant::now();
+            let transaction = conn.transaction().map_err(|error| error.to_string())?;
+            let mut taken = 0;
+            for key in rest {
+                check_cancelled(cancelled)?;
+                transaction.execute(sql, [key]).map_err(|error| error.to_string())?;
+                taken += 1;
+                if started.elapsed() >= WRITE_SLICE {
+                    break;
+                }
+            }
+            transaction.commit().map_err(|error| error.to_string())?;
+            Ok(taken)
+        })?;
+        rest = &rest[taken..];
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -1596,7 +1703,7 @@ pub fn refresh_controlled(db: &Database, registry: &Registry, home: &Path, manag
 }
 
 pub fn scans(db: &Database) -> Result<Vec<ScanStatus>, String> {
-    db.with_connection(|conn| {
+    db.with_read_connection(|conn| {
         let mut statement = conn.prepare("SELECT tool,scanned_at,source_count,failed_count,incomplete,detail FROM history_scan_state ORDER BY tool")
             .map_err(|error| error.to_string())?;
         let rows = statement.query_map([],|row| Ok(ScanStatus { tool_id:row.get(0)?, scanned_at:row.get(1)?, source_count:row.get::<_,i64>(2)? as usize,

@@ -384,7 +384,7 @@ pub fn list_registered_profiles(
     db: &Database,
     tool: &str,
 ) -> Result<Vec<RegisteredProfile>, String> {
-    db.with_connection(|conn| {
+    db.with_read_connection(|conn| {
         let mut statement = conn
             .prepare("SELECT data FROM native_profiles WHERE tool = ?1 ORDER BY id")
             .map_err(|e| e.to_string())?;
@@ -404,7 +404,7 @@ pub fn get_profile(db: &Database, id: &str) -> Result<NativeProfile, String> {
 }
 
 pub fn get_registered_profile(db: &Database, id: &str) -> Result<RegisteredProfile, String> {
-    db.with_connection(|conn| {
+    db.with_read_connection(|conn| {
         let json: Option<String> = conn
             .query_row(
                 "SELECT data FROM native_profiles WHERE id = ?1",
@@ -736,7 +736,7 @@ pub fn get_registered_common(
     db: &Database,
     tool: &str,
 ) -> Result<Option<RegisteredCommon>, String> {
-    db.with_connection(|conn| {
+    db.with_read_connection(|conn| {
         let json: Option<String> = conn
             .query_row(
                 "SELECT data FROM common_configs WHERE tool = ?1",
