@@ -40,7 +40,7 @@ async function setup(page: Page, catalog: ReadonlyArray<readonly [string, string
     };
     Object.assign(window, { toolChecks: checks, toolReports: reports, isTauri: true, __TAURI_INTERNALS__: { invoke: async (command: string, args: Record<string, any> = {}) => {
       if (command === 'cli_latest_version') { const latest = reports[args.toolId]?.latest; if (latest === null) throw { message: 'registry unreachable' }; return latest ?? reports[args.toolId]?.version ?? '1.0.0'; }
-      if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: catalog.map((item) => item[0]), theme: 'system' }, tools: catalog.map(([id, name]) => ({ id, name })) };
+      if (command === 'get_bootstrap' || command === 'set_language') return { preferences: { schema_version: 1, managed_tools: catalog.map((item) => item[0]), theme: 'system', language: localStorage.getItem('cliora:language') ?? undefined }, tools: catalog.map(([id, name]) => ({ id, name })) };
       if (command === 'list_cli_adapters') return {
         registered: catalog.map(([id, name]) => ({ id, name, interfaceFormats: ['openai_responses'], management: { accounts: false, mcp: false, skills: false, agents: false, plugins: false, projectPlugins: false } })),
         managedIds: catalog.map((item) => item[0]),
@@ -406,4 +406,23 @@ test('an apply left in flight cannot disable or mislabel the next CLI', async ({
   // The next apply belongs to the CLI now on screen, not to the one that was left behind.
   await use.click();
   await expect.poll(() => page.evaluate(() => (window as any).applyCalls)).toEqual(['a-config', 'b-config']);
+});
+
+test('a state never takes the room of the CLI name, in English and on a narrow window', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('cliora:language', 'en'));
+  await setup(page, tools.slice(0, 5), { codex: { latest: '1.4.0' }, pi: { broken: true }, open_code: { missing: true } });
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Tools', exact: true }).click();
+  const card = (id: string) => page.locator(`[data-tool-list] [data-tool-id="${id}"]`);
+  await expect(card('codex')).toHaveAttribute('data-state', 'update');
+  await expect(card('codex')).toHaveAccessibleName(/Update available$/);
+  for (const width of [720, 800, 900, 1160, 1440, 1920]) {
+    await page.setViewportSize({ width, height: 780 });
+    const cut = await page.locator('[data-tool-list] [data-tool-id]').evaluateAll((nodes) => nodes.flatMap((node) => {
+      const name = node.querySelector<HTMLElement>('span > span')!;
+      return name.scrollWidth > name.clientWidth || node.scrollWidth > node.clientWidth ? [`${(node as HTMLElement).dataset.toolId} ${name.clientWidth}/${name.scrollWidth}`] : [];
+    }));
+    expect(cut, `${width}`).toEqual([]);
+  }
 });

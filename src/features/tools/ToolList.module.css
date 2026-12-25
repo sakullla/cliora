@@ -39,7 +39,11 @@
 .state { flex: none; color: var(--text-3); font-size: var(--fs-caption); white-space: nowrap; }
 .card[data-state="update"] .state { color: var(--warning); }
 .card[data-state="problem"] .state { color: var(--danger); }
-.state > svg, .dot { display: block; }
+.state > svg, .dot { display: block; flex: none; }
+.state > .dot { display: none; }
+.list[data-many] .state > .dot { display: block; }
+.card[data-state="problem"] .dot { background: var(--danger); }
+.card[data-state="missing"] .dot { background: var(--text-3); }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--wait); }
 .list[data-many] .card { min-height: var(--row-h-compact); padding: 0 var(--space-2); border-radius: var(--radius); box-shadow: none; gap: var(--space-2); }
 .list[data-many] .name { font-size: var(--fs-control); }
@@ -50,3 +54,14 @@
 .card[data-state="missing"] .name { color: var(--text-3); }
 .card[data-state="missing"] > :first-child { opacity: .5; }
 .empty { grid-column: 1 / -1; margin: 0; padding: var(--space-1) var(--space-2); color: var(--text-3); font-size: var(--fs-caption); }
+/* The name has the room first: on a card too narrow for both, the state is a mark instead of a word.
+   English states are about three times as long. */
+.list:not([data-many]) .card { container-type: inline-size; }
+@container (max-width: 190px) {
+  .list:not([data-many]) .state > span { display: none; }
+  .list:not([data-many]) .state > .dot { display: block; }
+}
+@container (max-width: 290px) {
+  .list:not([data-many]) .state:lang(en) > span { display: none; }
+  .list:not([data-many]) .state:lang(en) > .dot { display: block; }
+}

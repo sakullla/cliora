@@ -45,7 +45,7 @@ export function ToolList({ tools, statuses, missing, value, onPick }: {
   value: string;
   onPick: (toolId: string) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [query, setQuery] = useState('');
   const [attentionOnly, setAttentionOnly] = useState(false);
   const list = useRef<HTMLDivElement>(null);
@@ -77,11 +77,11 @@ export function ToolList({ tools, statuses, missing, value, onPick }: {
         {!many && <span className={styles.version} aria-hidden="true">{status?.version || (state === 'missing' || state === 'checking' ? '–' : label)}</span>}
       </span>
       {/* Only a state that asks for something is written on the card; its name says every state. */}
-      {(state === 'update' || state === 'problem' || state === 'missing') && <span className={styles.state} aria-hidden="true">{many && state === 'missing' ? <Icon name="arrowDown" size={12} /> : many && state === 'problem' ? <Icon name="alert" size={12} /> : many && state === 'update' ? <i className={styles.dot} /> : label}</span>}
+      {(state === 'update' || state === 'problem' || state === 'missing') && <span className={styles.state} aria-hidden="true">{many && state === 'missing' ? <Icon name="arrowDown" size={12} /> : many && state === 'problem' ? <Icon name="alert" size={12} /> : many && state === 'update' ? <i className={styles.dot} /> : <><span>{label}</span><i className={styles.dot} /></>}</span>}
       <span className="sr-only">{` ${label}`}</span>
     </button>;
   };
-  return <nav className={styles.list} aria-label={t('tools.list.label')} data-tool-list data-many={many || undefined} style={{ '--tools': Math.max(shown.length, 1) } as CSSProperties}>
+  return <nav className={styles.list} lang={i18n.language} aria-label={t('tools.list.label')} data-tool-list data-many={many || undefined} style={{ '--tools': Math.max(shown.length, 1) } as CSSProperties}>
     {many && <div className={styles.tools}>
       <SearchField size="sm" className={styles.search} label={t('tools.workspace.searchTool')} placeholder={t('tools.workspace.searchTool')} value={query} onChange={setQuery} onKeyDown={event => {
         if (event.nativeEvent.isComposing) return;

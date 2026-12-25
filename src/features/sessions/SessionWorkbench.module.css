@@ -795,7 +795,7 @@
   .rail:not([data-slim]) .row:hover .sessionMeta { opacity: 1; }
 }
 .rowActions .rowMenuBtn[data-size],
-.rowActions .rowRemove[data-size] { width: 24px; min-height: 0; height: 24px; border-radius: var(--radius-xs); color: var(--text-3); }
+.rowActions .rowRemove[data-size] { width: 24px; min-height: 0; height: 24px; border-radius: var(--radius-xs); color: var(--text-2); }
 .rowActions .rowRemove[data-variant]:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
 .railNoMatch { display: grid; justify-items: center; gap: var(--space-2); padding: var(--space-8) var(--space-3); color: var(--text-3); font-size: var(--fs-caption); text-align: center; }
 .railNoMatch p { margin: 0; }

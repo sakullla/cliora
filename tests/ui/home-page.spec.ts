@@ -158,3 +158,31 @@ test('without a pointer that hovers the actions of a row are there and cover not
     await expect(row.getByRole('button', { name: /的更多操作$/ })).toHaveCSS('opacity', '1');
   } finally { await context.close(); }
 });
+
+test('a CLI that is not installed keeps its state and its way to install clear of each other, with and without hover', freshPage('a touch context'), async ({ browser }) => {
+  for (const touch of [true, false]) {
+    const context = await browser.newContext({ hasTouch: touch, isMobile: touch, viewport: { width: 1160, height: 780 }, locale: 'zh-CN' });
+    try {
+      const page = await context.newPage();
+      await open(page);
+      const row = page.locator('[data-tool-row][data-missing]').first();
+      for (const width of [720, 1160, 1920]) {
+        await page.setViewportSize({ width, height: 780 });
+        await row.scrollIntoViewIfNeeded();
+        if (!touch) await row.hover();
+        const install = row.getByRole('button', { name: /^去安装/ });
+        const more = row.getByRole('button', { name: /更多操作/ });
+        const state = row.locator('[data-status="managedTool.missing"]');
+        await expect(install).toHaveCSS('opacity', '1');
+        await expect(more).toHaveCSS('opacity', '1');
+        await expect(state).toBeVisible();
+        await expect.poll(async () => {
+          const [word, first, last] = [(await state.boundingBox())!, (await install.boundingBox())!, (await more.boundingBox())!];
+          return { state: word.x + word.width <= first.x + 1, buttons: first.x + first.width <= last.x + 1 };
+        }, { message: `${touch ? 'touch' : 'pointer'} ${width}` }).toEqual({ state: true, buttons: true });
+      }
+      await row.getByRole('button', { name: /更多操作/ }).click();
+      await expect(page.getByRole('menuitem', { name: '重新检测', exact: true })).toBeVisible();
+    } finally { await context.close(); }
+  }
+});

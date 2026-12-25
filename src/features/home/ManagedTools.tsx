@@ -554,7 +554,11 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
       const configureLabel = workspace && !installed ? t('home.tools.goInstall') : t('home.tools.editConfig');
       const openConfig = () => onOpenTool(tool.id, { resource: 'config' });
       const chooseDir = () => void launchTool(tool.id, true);
+      const checkingNow = checking.has(tool.id) || remoteChecking.has(tool.id);
+      const checkable = isRemote ? !!remote?.detail || !installed : !installed && (!!workspace || !!loaded?.error);
+      const checkAgain = () => { if (isRemote) setRemoteProbeRetry((value) => value + 1); else recheck.current(tool.id); };
       const menuItems = [
+        checkable && <button key="recheck" type="button" role="menuitem" disabled={checkingNow || !!loaded?.busy} onClick={checkAgain}><Icon name="refresh" size={14} /><span>{t('home.tools.recheck')}</span></button>,
         <button key="star" type="button" role="menuitem" onClick={() => toggleFavorite(tool.id)}><Icon name="star" size={14} /><span>{favorites.includes(tool.id) ? t('home.tools.unfavoriteTitle') : t('home.tools.favoriteTitle')}</span></button>,
         !desktop && <button key="dir" type="button" role="menuitem" disabled={!installed || !!loaded?.busy} onClick={chooseDir}><Icon name="folder" size={14} /><span>{t('home.tools.chooseOtherDir')}</span></button>,
         !desktop && rememberedDir && <button key="clear" type="button" role="menuitem" onClick={() => clearRememberedDir(tool.id)}><Icon name="close" size={14} /><span>{t('home.tools.clearRememberedDir')}</span></button>,
@@ -572,8 +576,8 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
         <div className={styles.status}>{status}</div>
         <div className={styles.rowActions}>
           <button type="button" className={styles.favorite} aria-pressed={favorites.includes(tool.id)} aria-label={t('home.tools.favorite', { name: tool.name })} title={favorites.includes(tool.id) ? t('home.tools.unfavoriteTitle') : t('home.tools.favoriteTitle')} onClick={() => toggleFavorite(tool.id)}><Icon name="star" size={14} /></button>
-          {isRemote && remote?.detail ? <Button size="sm" icon={<Icon name="refresh" size={14} />} disabled={remoteChecking.has(tool.id)} onClick={() => setRemoteProbeRetry((value) => value + 1)}>{remoteChecking.has(tool.id) ? t('home.tools.statusChecking') : t('home.tools.recheck')}</Button>
-            : !installed && (workspace || loaded?.error) ? <Button size="sm" icon={<Icon name="refresh" size={14} />} disabled={checking.has(tool.id) || remoteChecking.has(tool.id) || loaded?.busy} onClick={() => isRemote ? setRemoteProbeRetry((value) => value + 1) : recheck.current(tool.id)}>{checking.has(tool.id) || remoteChecking.has(tool.id) ? t('home.tools.statusChecking') : t('home.tools.recheck')}</Button>
+          {isRemote && remote?.detail ? <Button size="sm" className={styles.recheck} icon={<Icon name="refresh" size={14} />} disabled={remoteChecking.has(tool.id)} onClick={() => setRemoteProbeRetry((value) => value + 1)}>{remoteChecking.has(tool.id) ? t('home.tools.statusChecking') : t('home.tools.recheck')}</Button>
+            : !installed && (workspace || loaded?.error) ? <Button size="sm" className={styles.recheck} icon={<Icon name="refresh" size={14} />} disabled={checking.has(tool.id) || remoteChecking.has(tool.id) || loaded?.busy} onClick={() => isRemote ? setRemoteProbeRetry((value) => value + 1) : recheck.current(tool.id)}>{checking.has(tool.id) || remoteChecking.has(tool.id) ? t('home.tools.statusChecking') : t('home.tools.recheck')}</Button>
             : <Button size="sm" icon={<Icon name="play" size={14} />} disabled={!installed || loaded?.busy} loading={loaded?.activity === 'launch'} title={launchTitle} onClick={() => void launchTool(tool.id)} onContextMenu={(event) => { event.preventDefault(); if (!installed || loaded?.busy) return; void launchTool(tool.id, true); }}>{loaded?.activity === 'launch' ? t('home.tools.launching') : t('home.tools.launch')}</Button>}
           {recovery && <Button size="sm" variant="ghost" className={styles.recovery} onClick={openConfig}>{configureLabel}</Button>}
           {menuItems.length > 0 && <RowMenu label={t('home.tools.rowMenu', { name: tool.name })}>{menuItems}</RowMenu>}
