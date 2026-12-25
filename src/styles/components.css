@@ -286,14 +286,20 @@ dialog[open] ~ .confirmation-dialog::backdrop {
 button[data-copied="true"], button[data-copied="true"]:hover:not(:disabled) { background: var(--selected); color: var(--text); animation: fade-in var(--medium) var(--ease); }
 
 /* ---------- Toasts ----------------------------------------------------- */
-.toast-stack { position: fixed; z-index: var(--z-toast); right: 20px; bottom: 20px; display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-2); width: min(420px, calc(100vw - 32px)); pointer-events: none; }
-.toast { --toast-tone: var(--text); pointer-events: auto; position: relative; overflow: hidden; display: flex; align-items: flex-start; gap: var(--space-2_5); width: fit-content; max-width: 100%; min-width: min(260px, 100%); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--shadow-md); color: var(--text); font-size: var(--fs-body); line-height: 1.5; animation: toast-in var(--medium) var(--ease); }
+/* Its place and largest width come from ToastPlacement, which keeps it off the page's controls. */
+.toast-placement { position: fixed; z-index: var(--z-toast); width: max-content; pointer-events: none; }
+.toast-stack { display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-2); }
+.toast { --toast-tone: var(--text); pointer-events: auto; position: relative; overflow: hidden; display: flex; align-items: flex-start; gap: var(--space-2_5); width: fit-content; max-width: 100%; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--shadow-md); color: var(--text); font-size: var(--fs-body); line-height: 1.5; animation: toast-in var(--medium) var(--ease); }
 .toast[data-tone="alert"] { --toast-tone: var(--danger); }
 .toast[data-tone="warning"] { --toast-tone: var(--warning); }
 .toast[data-tone="info"] { --toast-tone: var(--info); }
 .toast[data-leaving] { animation: toast-out var(--fast) var(--ease) forwards; }
 .toast-icon { display: grid; place-items: center; flex: none; width: 22px; height: 22px; color: var(--toast-tone); }
-.toast-text { flex: 1; min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.toast-text { flex: 1; min-width: 5em; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+[data-toast-tight] .toast { align-items: center; padding: var(--space-1) var(--space-2); }
+[data-toast-tight] .toast-text { -webkit-line-clamp: 1; }
+[data-toast-crowded] .toast { pointer-events: none; }
+[data-toast-crowded] .toast > button { pointer-events: auto; }
 .toast:hover .toast-text, .toast:focus-within .toast-text { -webkit-line-clamp: unset; }
 .toast-count { flex: none; margin-top: 1px; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--surface-3); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-semibold); line-height: 18px; font-variant-numeric: tabular-nums; }
 .toast-count::before { content: "×" attr(data-count); }
@@ -312,5 +318,4 @@ button[data-copied="true"], button[data-copied="true"]:hover:not(:disabled) { ba
   .toast, .toast[data-leaving] { animation-duration: .01ms; }
   .toast-progress { animation: none; opacity: .25; }
 }
-@media (max-width: 640px) { .toast-stack { right: 16px; bottom: 16px; left: 16px; width: auto; } .toast { width: 100%; } }
 .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; vertical-align: -2px; }

@@ -1,6 +1,7 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { openCli } from './cli-switcher';
+import { expectToastClear } from './toastCover';
 
 type Call = { command: string; args: any };
 
@@ -218,6 +219,25 @@ test('saving a draft previews the current CLI target and writes only after confi
   await expect(detail.getByRole('region', { name: 'MCP 详情' })).toBeVisible();
   await expect(detail).toContainText('server-one@2.0.0');
   await expect(page.getByRole('status').filter({ hasText: '已写入当前工具。' })).toBeVisible();
+});
+
+for (const width of [720, 1160, 1920]) test(`the notice of a write leaves the next write free (${width}px)`, async ({ page }) => {
+  await install(page);
+  await page.setViewportSize({ width, height: 780 });
+  await row(page, 'server-one').click();
+  const detail = card(page, 'server-one');
+  for (const round of [1, 2]) {
+    await detail.getByRole('button', { name: '编辑', exact: true }).click();
+    await detail.getByRole('textbox', { name: '命令' }).fill(`npx-${round}`);
+    await detail.getByRole('button', { name: '保存', exact: true }).click();
+    const write = detail.getByRole('button', { name: '确认写入当前 CLI' });
+    await expect(write).toBeEnabled();
+    if (round === 2) await expectToastClear(page);
+    await write.click();
+    await expect.poll(async () => (await calls(page)).filter(call => call.command === 'commit_mcp_draft').length).toBe(round);
+    await expect(page.getByRole('status').filter({ hasText: '已写入当前工具。' })).toBeVisible();
+    await expectToastClear(page);
+  }
 });
 
 test('a conflicting target compares both contents and needs the explicit replace confirmation', async ({ page }) => {

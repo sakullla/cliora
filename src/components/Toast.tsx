@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from './Icon';
 import { ToastContext, useToasts, type ToastController } from '../lib/toast';
+import { findSpot, overlaps, readObstacles, type Anchor } from '../lib/toastPlacement';
 
 /** `status` is a success result; `alert` is a failure and stays until dismissed. */
 export type ToastTone = 'status' | 'alert' | 'info' | 'warning';
@@ -118,19 +119,138 @@ function ToastItem({ toast, leaving, onDismiss }: { toast: Toast; leaving: boole
   );
 }
 
+/** Narrower shapes a message takes when its natural one fits nowhere; the last ones also shorten the text. */
+const SHAPES = [{ width: 420, tight: false }, { width: 320, tight: false }, { width: 240, tight: false }, { width: 420, tight: true }, { width: 280, tight: true }, { width: 180, tight: true }];
+const REPLACE_MS = 100;
+
+// Where the pointer rests. A message arriving under it would take the next press and, counting as hovered, never leave.
+let pointer: { x: number; y: number } | null = null;
+if (typeof window !== 'undefined') {
+  const track = (event: PointerEvent) => { pointer = { x: event.clientX, y: event.clientY }; };
+  window.addEventListener('pointermove', track, { capture: true, passive: true });
+  window.addEventListener('pointerdown', track, { capture: true, passive: true });
+}
+
+/** Puts the message at the free place nearest to its anchor. */
+function settle(element: HTMLElement, anchor: Anchor, local: boolean) {
+  const { hard, terminals, terminalInput, text } = readObstacles(element, true);
+  if (pointer) hard.push({ left: pointer.x - 8, top: pointer.y - 8, right: pointer.x + 8, bottom: pointer.y + 8 });
+  const bounds = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  const home = local ? element.parentElement?.getBoundingClientRect() : null;
+  element.style.left = '0'; element.style.top = '0'; element.style.bottom = 'auto';
+  // Not zero when an ancestor with a transform or filter holds fixed children.
+  const origin = element.getBoundingClientRect();
+  const measured = SHAPES.map((shape) => {
+    element.style.maxWidth = `min(${shape.width}px, calc(100vw - 40px))`;
+    element.toggleAttribute('data-toast-tight', shape.tight);
+    return { ...shape, size: { width: Math.max(element.offsetWidth, element.scrollWidth), height: element.offsetHeight }, maxWidth: element.style.maxWidth };
+  });
+  let found: { shape: (typeof measured)[number]; spot: { left: number; top: number } } | null = null;
+  search: for (const tight of [false, true]) for (const terminal of terminals.length ? [terminals, terminalInput] : [terminals]) {
+    for (const shape of measured) {
+      if (shape.tight !== tight) continue;
+      const blocked = [...hard, ...terminal];
+      const spot = (home && findSpot(shape.size, home, blocked, text, anchor)) ?? findSpot(shape.size, bounds, blocked, text, anchor);
+      if (spot) { found = { shape, spot }; break search; }
+    }
+  }
+  element.toggleAttribute('data-toast-crowded', !found);
+  // Not one free place even for the smallest shape: stand where the least is covered and let presses through.
+  const smallest = measured[measured.length - 1];
+  const { shape, spot } = found ?? { shape: smallest, spot: findSpot(smallest.size, bounds, [], [...hard, ...terminalInput], anchor) ?? { left: 0, top: 0 } };
+  element.style.maxWidth = shape.maxWidth;
+  element.toggleAttribute('data-toast-tight', shape.tight);
+  element.style.left = `${spot.left - origin.left}px`;
+  // Held at the nearer edge, a message that unfolds on hover grows into the window.
+  if (!origin.left && !origin.top && spot.top + shape.size.height / 2 > bounds.bottom / 2) {
+    element.style.top = 'auto';
+    element.style.bottom = `${bounds.bottom - spot.top - shape.size.height}px`;
+  } else element.style.top = `${spot.top - origin.top}px`;
+}
+
 /**
- * Floating feedback for one page. It is fixed to the viewport corner, so a
- * message appearing or leaving never pushes the page content around.
+ * Keeps floating messages off the controls. It stands at `anchor` when that is free and otherwise at the
+ * nearest free place, and moves again when the page puts a control under it (a save that brings back
+ * "编辑", a scroll, a resize). While the pointer or the focus is inside it stays, so that its own buttons
+ * do not slip away. It never changes the page's layout. `content` identifies what is shown;
+ * `local` keeps it over its parent's area while that has room.
+ */
+export function ToastPlacement({ anchor = 'bottom-right', local = false, content, children }: { anchor?: Anchor; local?: boolean; content: string | number; children: ReactNode }) {
+  const node = useRef<HTMLDivElement>(null);
+  const place = useRef<(changed: boolean) => void>(() => {});
+
+  useLayoutEffect(() => {
+    const element = node.current;
+    if (!element) return;
+    let timer: number | null = null;
+    let last = -Infinity;
+    let stale = false;
+
+    place.current = (changed) => {
+      last = performance.now();
+      const box = element.getBoundingClientRect();
+      const inside = box.left >= 0 && box.top >= 0 && box.right <= window.innerWidth && box.bottom <= window.innerHeight;
+      if (inside && element.style.left && (element.matches(':hover') || element.contains(document.activeElement))) { stale = true; return; }
+      stale = false;
+      if (!changed && inside) {
+        const { hard, terminalInput } = readObstacles(element, false);
+        if (![...hard, ...terminalInput].some((item) => overlaps(box, item))) return;
+      }
+      settle(element, anchor, local);
+    };
+
+    function request() {
+      if (timer !== null) return;
+      const wait = REPLACE_MS - (performance.now() - last);
+      if (wait <= 0) { place.current(false); return; }
+      timer = window.setTimeout(() => { timer = null; place.current(false); }, wait);
+    }
+    const resized = () => place.current(true);
+    // After the pointer or focus leaves, the place may no longer be free.
+    const released = () => { if (stale) window.setTimeout(() => { if (stale) request(); }); };
+    const observer = new MutationObserver((records) => {
+      if (records.some(({ target }) => {
+        const owner = target instanceof Element ? target : target.parentElement;
+        return !owner?.closest('.xterm') && !element.contains(owner);
+      })) request();
+    });
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'aria-expanded', 'data-state'] });
+    window.addEventListener('resize', resized);
+    document.addEventListener('scroll', request, true);
+    document.addEventListener('transitionend', request, true);
+    document.addEventListener('animationend', request, true);
+    element.addEventListener('pointerleave', released);
+    element.addEventListener('focusout', released);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      observer.disconnect();
+      window.removeEventListener('resize', resized);
+      document.removeEventListener('scroll', request, true);
+      document.removeEventListener('transitionend', request, true);
+      document.removeEventListener('animationend', request, true);
+      element.removeEventListener('pointerleave', released);
+      element.removeEventListener('focusout', released);
+    };
+  }, [anchor, local]);
+
+  useLayoutEffect(() => { place.current(true); }, [anchor, local, content]);
+
+  return <div ref={node} className="toast-placement" data-toast-placement="">{children}</div>;
+}
+
+/**
+ * Floating feedback for one page. It stands above the page, so a message
+ * appearing or leaving never pushes the page content around.
  */
 export function ToastStack({ status, alert, onDismiss }: { status: Toast | null; alert: Toast | null; onDismiss: (tone: Toast['tone']) => void }) {
   const renderedAlert = useRendered(alert);
   const renderedStatus = useRendered(status);
   if (!renderedAlert.toast && !renderedStatus.toast) return null;
   return (
-    <div className="toast-stack">
+    <ToastPlacement content={`${renderedAlert.toast?.id ?? ''}/${renderedStatus.toast?.id ?? ''}`}><div className="toast-stack">
       {renderedAlert.toast && <ToastItem key={`alert-${renderedAlert.toast.id}`} toast={renderedAlert.toast} leaving={renderedAlert.leaving} onDismiss={() => onDismiss('alert')} />}
       {renderedStatus.toast && <ToastItem key={`status-${renderedStatus.toast.id}`} toast={renderedStatus.toast} leaving={renderedStatus.leaving} onDismiss={() => onDismiss('status')} />}
-    </div>
+    </div></ToastPlacement>
   );
 }
 

@@ -1,6 +1,7 @@
 import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { installPromptFixtureBridge, installRichPromptFixtures } from '../../scripts/capture-prompt-fixtures.mjs';
+import { expectToastClear } from './toastCover';
 
 // The value is a synthetic canary: it may only enter the dedicated secret commands.
 const CANARY = 'canary-ui-4c1d2e';
@@ -308,6 +309,7 @@ test('a reference survives a new name and value, and a deleted secret or a stale
     await row.locator('button[aria-haspopup="menu"]').click();
     await dialog.locator('[data-secret-copy-reference]').click();
     await expect(panel.locator('[data-secret-notice]')).toContainText('已复制');
+    await expectToastClear(page);
     const copied = await page.evaluate(() => (window as unknown as { __copied: string[] }).__copied);
     expect(copied).toEqual([reference]);
     expect(copied.join('')).not.toContain(CANARY);

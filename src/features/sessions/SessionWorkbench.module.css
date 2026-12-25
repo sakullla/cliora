@@ -1719,10 +1719,6 @@
 .jumpLatest > :global(svg) { flex: none; color: var(--term-accent); }
 .jumpLatest:hover:not(:disabled) > :global(svg) { color: inherit; }
 .toastPill {
-  position: absolute;
-  z-index: 6;
-  bottom: 18px;
-  left: 50%;
   display: inline-flex;
   align-items: center;
   gap: var(--space-1_5);
@@ -1736,7 +1732,6 @@
   font-size: var(--fs-caption);
   box-shadow: var(--shadow-lg);
   pointer-events: none;
-  transform: translateX(-50%);
   animation: wbFadeRise 150ms var(--ease);
 }
 .toastPill > :global(svg) { color: var(--accent); }
@@ -2040,14 +2035,11 @@
 .bannerActions { display: flex; align-items: center; gap: var(--space-2); }
 .banner[data-tone='status'] { border-color: var(--info-line); background: var(--info-soft); }
 .noticeToast {
-  position: absolute;
-  z-index: 26;
-  bottom: var(--space-4);
-  left: 50%;
+  pointer-events: auto;
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  max-width: min(520px, calc(100% - var(--space-6)));
+  max-width: 100%;
   padding: var(--space-1_5) var(--space-1_5) var(--space-1_5) var(--space-3);
   border: 1px solid var(--info-line);
   border-radius: var(--radius-pill);
@@ -2055,7 +2047,6 @@
   color: var(--text);
   font-size: var(--fs-caption);
   box-shadow: var(--shadow-lg);
-  transform: translateX(-50%);
   animation: wbFadeRise 150ms var(--ease);
 }
 .noticeToast > :global(svg) { flex: none; color: var(--text-3); }
@@ -2073,7 +2064,7 @@
 @keyframes wbBlink { 0%, 55% { opacity: .85; } 56%, 100% { opacity: 0; } }
 @keyframes wbDrop { from { opacity: 0; transform: translateY(-4px) scale(.99); } to { opacity: 1; transform: none; } }
 @keyframes wbFindIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
-@keyframes wbFadeRise { from { opacity: 0; transform: translate(-50%, 4px); } to { opacity: 1; transform: translate(-50%, 0); } }
+@keyframes wbFadeRise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @keyframes wbCursorBar { 0%, 50%, 100% { box-shadow: 2px 0 0 0 var(--term-cursor) inset; } 65%, 88% { box-shadow: 2px 0 0 0 transparent inset; } }
 @keyframes wbCursorBlock { 0%, 50%, 100% { background-color: var(--term-cursor); color: var(--term-bg); } 65%, 88% { background-color: transparent; color: var(--term-fg); } }
 @keyframes wbCursorUnderline { 0%, 50%, 100% { border-bottom-color: var(--term-cursor); } 65%, 88% { border-bottom-color: transparent; } }

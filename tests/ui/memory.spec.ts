@@ -1,7 +1,8 @@
 import { type Page } from '@playwright/test';
-import { expect, test } from './sharedPage';
+import { expect, freshPage, test } from './sharedPage';
 import { openCli } from './cli-switcher';
 import { expectReadable } from './text-fit';
+import { expectToastClear } from './toastCover';
 
 type MemoryTargetArgs = { toolId?: string; scope?: string; projectPath?: string | null; contextId?: string | null; storeDirectory?: string };
 type MemoryCall = { command: string; args: { toolId?: string; target?: MemoryTargetArgs; request?: { target?: MemoryTargetArgs; id?: string | null; text?: string; baseline?: string; confirmExternal?: boolean; enabled?: boolean }; id?: string; requests?: { target: MemoryTargetArgs; id: string }[]; groupId?: string; enabled?: boolean } };
@@ -201,13 +202,6 @@ async function openMemory(page: Page, tool = 'Alpha') {
 const entryButton = (page: Page, id: string) => page.getByRole('navigation', { name: '记忆列表' }).locator(`button[data-entry-id="${id}"]`);
 const reader = (page: Page) => page.getByRole('article');
 const editor = (page: Page) => page.getByRole('textbox', { name: '记忆正文' });
-/** The notice of the last save lies over the save button of a tall editor until it leaves. */
-async function closeNotice(page: Page) {
-  const close = page.getByRole('button', { name: '关闭提示' });
-  await close.click();
-  await expect(close).toHaveCount(0);
-}
-
 async function editEntry(page: Page, id: string) {
   await entryButton(page, id).click();
   await page.getByRole('button', { name: '编辑', exact: true }).click();
@@ -325,6 +319,96 @@ test('open, edit, and save carry the entry target and only affect that store', a
   expect(lists.every(call => call.args.toolId === 'alpha')).toBe(true);
 });
 
+for (const [width, english] of [[720, false], [1160, false], [1920, false], [720, true]] as const) test(`a save notice leaves every control free for the next save (${width}px${english ? ', English' : ''})`, async ({ page }) => {
+  await install(page);
+  await page.setViewportSize({ width, height: 780 });
+  if (english) await page.addInitScript(() => {
+    localStorage.setItem('cliora:language', 'en');
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    internals.invoke = async (command: string, args: unknown) => {
+      if (command !== 'set_language') return invoke(command, args);
+      const bootstrap = await invoke('get_bootstrap');
+      return { ...bootstrap, preferences: { ...bootstrap.preferences, language: 'en' } };
+    };
+  });
+  await page.goto('/');
+  await page.getByRole('navigation', { name: english ? 'Pages' : '页面' }).getByRole('button', { name: english ? 'Tools' : '工具' }).click();
+  await page.getByRole('tab', { name: english ? 'Memory' : '记忆', exact: true }).click();
+  await page.locator('button[data-entry-id="a-note"]').click();
+  const edit = page.getByRole('button', { name: english ? 'Edit' : '编辑', exact: true });
+  const save = page.getByRole('button', { name: english ? 'Save memory' : '保存记忆' });
+  const text = page.getByRole('textbox', { name: english ? 'Memory text' : '记忆正文' });
+  // Tall enough for the editor to reach the bottom, where the save button and the notice used to meet.
+  for (const round of [1, 2]) {
+    await edit.click();
+    if (round === 2) await expectToastClear(page);
+    await text.fill(`${'line\n'.repeat(40)}round ${round}`);
+    // The first notice is still up while the second save is pressed.
+    if (round === 2) await expectToastClear(page);
+    await save.click();
+    await expect.poll(async () => (await memoryCalls(page)).filter(call => call.command === 'save_memory').length).toBe(round);
+    await expect(page.locator('.toast[role="status"]')).toBeVisible();
+    await expectToastClear(page);
+  }
+});
+
+test('a notice waits while the pointer or the focus is on it, keeps its place, and then leaves by itself', freshPage('page.clock'), async ({ page }) => {
+  await page.clock.install();
+  await install(page);
+  await openMemory(page);
+  await editEntry(page, 'a-note');
+  await editor(page).fill('edited-a');
+  await page.getByRole('button', { name: '保存记忆' }).click();
+  const notice = page.locator('.toast[role="status"]');
+  await expect(notice).toContainText('已保存');
+  await page.clock.runFor(200);
+  await notice.hover();
+  const place = await notice.boundingBox();
+  await page.setViewportSize({ width: 1270, height: 715 });
+  await page.clock.runFor(20_000);
+  await expect(notice).toBeVisible();
+  expect((await notice.boundingBox())!.width).toBe(place!.width);
+  await page.mouse.move(2, 2);
+  await notice.getByRole('button', { name: '关闭提示' }).focus();
+  await page.clock.runFor(20_000);
+  await expect(notice).toBeVisible();
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await page.clock.runFor(4_000);
+  await expect(notice).toHaveCount(0);
+});
+
+test('a notice makes way for a control that appears under it, and lets presses through when there is no room', async ({ page }) => {
+  await install(page);
+  await openMemory(page);
+  await editEntry(page, 'a-note');
+  await editor(page).fill('edited-a');
+  await page.getByRole('button', { name: '保存记忆' }).click();
+  const notice = page.locator('.toast[role="status"]');
+  await expect(notice).toBeVisible();
+  // The pointer still rests where the save button was; the notice does not come up under it.
+  expect(await notice.evaluate((node) => node.matches(':hover'))).toBe(false);
+  const cover = (box: { x: number; y: number; width: number; height: number }) => page.evaluate((rect) => {
+    document.querySelector('[data-late-control]')?.remove();
+    const button = document.createElement('button');
+    button.dataset.lateControl = '';
+    button.textContent = 'late control';
+    button.style.cssText = `position:fixed;left:${rect.x}px;top:${rect.y}px;width:${rect.width}px;height:${rect.height}px;`;
+    document.body.append(button);
+  }, box);
+  await cover((await notice.boundingBox())!);
+  await expectToastClear(page);
+  await cover({ x: 0, y: 0, ...page.viewportSize()! });
+  await expect(page.locator('[data-toast-crowded]')).toHaveCount(1);
+  expect(await notice.locator('.toast-text').evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.hasAttribute('data-late-control');
+  })).toBe(true);
+  // Its own close button still works.
+  await notice.getByRole('button', { name: '关闭提示' }).click();
+  await expect(notice).toHaveCount(0);
+});
+
 test('unsaved edits ask once before switching to another entry', async ({ page }) => {
   await install(page);
   await openMemory(page);
@@ -385,7 +469,6 @@ test('an external fingerprint or save error waits for confirmation before writin
   await expect.poll(async () => (await memoryCalls(page)).filter(call => call.command === 'save_memory').length).toBe(1);
   expect((await memoryCalls(page)).find(call => call.command === 'save_memory')?.args.request).toMatchObject({ text: 'page-text', confirmExternal: true, target: { storeDirectory: alphaAStore } });
 
-  await closeNotice(page);
   await setMode(page, 'external-error');
   await page.getByRole('button', { name: '编辑', exact: true }).click();
   await editor(page).fill('page-text-again');
@@ -479,7 +562,6 @@ test('create picks a destination and states the write location', async ({ page }
   expect(saved?.args.request).toMatchObject({ baseline: '', confirmExternal: false, target: { toolId: 'alpha', scope: 'global', projectPath: null, storeDirectory: alphaGlobalStore } });
 
   // Another existing store can be chosen as the destination.
-  await closeNotice(page);
   await page.getByRole('button', { name: '新建记忆' }).click();
   await page.getByRole('button', { name: '写入到' }).click();
   await page.getByRole('option', { name: /项目 · 栖点 B/ }).click();
@@ -802,7 +884,6 @@ test('a long memory keeps the body in view while the list and toolbar stay put',
   expect(editing.editor).toBeGreaterThan(editing.header);
   expect(editing.saveVisible).toBe(true);
   const saved = `---\nname: Long note\ndescription: "摘要只留在列表"\ntype: project\n---\n\n${Array.from({ length: 24 }, (_, index) => `保存后的第 ${index + 1} 段。`).join('\n\n')}\n\n已保存的正文`;
-  await closeNotice(page);
   await editor(page).fill(saved);
   await page.getByRole('button', { name: '保存记忆' }).click();
   await expect(bodyRegion).toContainText('已保存的正文');

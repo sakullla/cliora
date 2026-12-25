@@ -1,6 +1,7 @@
 import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixtures.mjs';
 import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
+import { expectToastClear } from './toastCover';
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(installPromptFixtureBridge); });
 
@@ -750,6 +751,26 @@ const rulePanel = (scope: Locator) => scope.getByRole('status', { name: '规则�
 const ruleState = (page: Page) => page.evaluate(() => {
   const state = (window as any).__rules;
   return { saves: state.saves as number, bound: [...state.bound].sort() as string[], syncs: state.syncs as Array<{ expectedVersion: number; toolIds: string[]; allowReplace: boolean }> };
+});
+
+for (const width of [720, 1160, 1920]) test(`a result and a failure shown together cover no control, and the failure stays (${width}px)`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 780 });
+  await mockRules(page);
+  await page.goto('/');
+  const dialog = await openRule(page);
+  await page.evaluate(() => { (window as any).__rules.listFails = true; });
+  await dialog.getByRole('button', { name: '删除', exact: true }).click();
+  await page.getByRole('dialog', { name: '删除资料' }).getByRole('button', { name: '删除资料', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const failure = page.locator('.toast[role="alert"]');
+  await expect(page.locator('.toast[role="status"]')).toBeVisible();
+  await expect(failure).toContainText('资料列表读取失败');
+  await expectToastClear(page);
+  // The result leaves by itself; the failure waits for its close button.
+  await expect(page.locator('.toast[role="status"]')).toHaveCount(0, { timeout: 8000 });
+  await expectToastClear(page);
+  await failure.getByRole('button', { name: '关闭错误提示' }).click();
+  await expect(failure).toHaveCount(0);
 });
 
 test('a rule save lists every target result and the retry keeps successful bindings', async ({ page }) => {

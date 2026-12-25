@@ -25,6 +25,7 @@ import type { FilterSelectOption } from '../../components/FilterSelect';
 import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
 import { Button, IconButton } from '../../components/ui';
+import { ToastPlacement } from '../../components/Toast';
 import { ToolIcon, toolOptions } from '../../components/ToolIcon';
 import type { GitRootInfo, LaunchMode, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TwiglaneFeedbackPreview, TwiglaneReviewSignal, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchExit, WorkbenchGitContext, WorkbenchWorktree, WorkbenchOutput, WorkbenchRestoreCandidate, WorkbenchRestoreEvent, WorkbenchRestoreStage, WorkbenchSession, WorktreeBase, WorktreeBasePreview, WorktreeCleanupInspection, WorktreeCopySummary, WorktreeLaunchEvent, WorktreeLaunchIntent, WorktreeLaunchStage, WorktreeLedgerEntry, WorktreeMenuStatus } from '../../types/launch';
 import { cappedLaunchMode, preferredLaunchMode } from '../../types/launch';
@@ -8332,7 +8333,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             </div>;
           })}
         </div>}
-        {notice && <div className={styles.noticeToast} role="status" data-workbench-notice=""
+        {notice && <ToastPlacement anchor="bottom-center" local content={notice}><div className={styles.noticeToast} role="status" data-workbench-notice=""
           onMouseEnter={() => setNoticePaused(true)}
           onMouseLeave={() => setNoticePaused(false)}
           onFocus={() => setNoticePaused(true)}
@@ -8340,7 +8341,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           <Icon name="info" size={14} />
           <p>{notice}</p>
           <IconButton size="sm" className={styles.noticeToastClose} icon={<Icon name="close" size={13} />} onClick={() => setNotice('')} aria-label={t('common.dismissError')} />
-        </div>}
+        </div></ToastPlacement>}
         {worktreeOps.map((operation) => {
           const failed = operation.stage === 'failed';
           const finished = failed || operation.stage === 'succeeded';
@@ -9151,7 +9152,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     }
                   }}
                 />}
-                {copiedState && <div className={styles.toastPill} role="status"><Icon name={copiedState === 'empty' ? 'info' : 'check'} size={14} /><span>{copiedMessage}</span></div>}
+                {copiedState && <ToastPlacement anchor="bottom-center" local content={copiedMessage}><div className={styles.toastPill} role="status"><Icon name={copiedState === 'empty' ? 'info' : 'check'} size={14} /><span>{copiedMessage}</span></div></ToastPlacement>}
               </div>
               {current?.running && !currentIsAcp && composerOpen && <div className={styles.terminalThemeScope} data-term-theme={terminalMode}><WorkbenchComposer active={active} toolId={current.toolId} toolName={toolName(current)} draft={composerDrafts[current.id] ?? ''} sending={composerSendingIds.has(current.id)} history={composerHistory[current.id] ?? []} promptContext={sessionPromptContext(current)} promptSourceKey={current.id} workspaces={businessWorkspaces} inputRef={composerInputRef} onChange={(text) => updateComposerDraft(current.id, text)} onFilesPaste={(files) => { const conversation = acpHandles.current.get(current.id); if (conversation) conversation.addFiles(files); else handles.current.get(current.id)?.pasteFiles(files); }} onSubmit={() => void submitComposer()} onClose={() => toggleComposer(false)} /></div>}
             </div>

@@ -1,6 +1,7 @@
 import { expect, test } from './sharedPage';
 import type { Page } from '@playwright/test';
 import { agentMessage, installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
+import { expectToastClear } from './toastCover';
 
 const FORK_AGENT = {
   protocolVersion: 1,
@@ -89,6 +90,21 @@ test('回到此处 previews the files, reverts the code, then forks with the pro
   // The toast undoes the code revert.
   const undo = page.locator('[data-toast-action]', { hasText: '撤销代码回退' });
   await expect(undo).toBeVisible();
+  await undo.click();
+  await expect.poll(async () => (await acpTest(page)).undos).toEqual([['a1', 'undo-1']]);
+});
+
+for (const width of [720, 1160, 1920]) test(`the undo notice stays off the message box and can be pressed (${width}px)`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 780 });
+  await installAcpMock(page, { conversations: [rewindSnapshot()], checkpoints: CHECKPOINTS, revertPreviews: PREVIEW });
+  await openWorkbench(page);
+  const dialog = await openRewind(page, 'u1');
+  await expect(dialog.locator('[data-acp-rewind-files]')).toContainText('src/retry.ts');
+  await dialog.locator('[data-acp-rewind-confirm]').click();
+  await expect(dialog).toBeHidden();
+  const undo = page.locator('[data-toast-action]', { hasText: '撤销代码回退' });
+  await expect(undo).toBeVisible();
+  await expectToastClear(page);
   await undo.click();
   await expect.poll(async () => (await acpTest(page)).undos).toEqual([['a1', 'undo-1']]);
 });

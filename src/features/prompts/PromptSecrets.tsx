@@ -10,6 +10,7 @@ import { preferredInstallation, promptSecretTokens } from '../../lib/secretComma
 import { SecretScriptAccess } from './SecretScriptAccess';
 import { RowMenu } from '../../components/RowMenu';
 import { Icon } from '../../components/Icon';
+import { ToastPlacement } from '../../components/Toast';
 import { Badge, Button, IconButton } from '../../components/ui';
 import type { Tone } from '../../lib/statusTone';
 import type {
@@ -882,6 +883,6 @@ export function PromptSecrets({ local, body = '', disabled, standalone = false, 
       </details>
     </div>}
 
-    {notice && <p className={styles.toast} role="status" data-secret-notice><Icon name="check" size={13} />{notice}</p>}
+    {notice && <ToastPlacement anchor="bottom-center" local content={notice}><p className={styles.toast} role="status" data-secret-notice><Icon name="check" size={13} />{notice}</p></ToastPlacement>}
   </section>;
 }

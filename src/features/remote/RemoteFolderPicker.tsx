@@ -7,6 +7,7 @@ import { RemoteAgentRecovery, RemoteRevalidatingNotice } from './RemoteAgentReco
 import type { RemoteDirectoryListing, RemoteHostPlatform, RemotePathStyle, RemoteProject, RemoteTarget } from '../../types/remote';
 import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
+import { ToastPlacement } from '../../components/Toast';
 import { Button, SearchField } from '../../components/ui';
 import rowMenuStyles from '../../components/RowMenu.module.css';
 import { writeClipboard } from '../../lib/clipboard';
@@ -751,7 +752,7 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
             </div>;
             })()}
             {busy !== '' && <div className={styles.progress} aria-live="polite"><span className={styles.spinner} aria-hidden="true" /><span>{busy === 'mkdir' ? t('home.remote.creatingDirectory') : t('home.remote.picker.reading')}</span><Button size="sm" variant="ghost" onClick={() => operation.current?.controller.abort()}>{t('home.remote.cancelOperation')}</Button></div>}
-            {flash && <div key={flash.id} className={styles.flash} data-failed={flash.failed || undefined} role="status"><Icon name={flash.failed ? 'alert' : 'check'} size={13} /><span>{flash.text}</span></div>}
+            {flash && <ToastPlacement anchor="bottom-center" local content={flash.id}><div key={flash.id} className={styles.flash} data-failed={flash.failed || undefined} role="status"><Icon name={flash.failed ? 'alert' : 'check'} size={13} /><span>{flash.text}</span></div></ToastPlacement>}
             {loaded?.truncated && <small className={styles.note}>{t('home.remote.directoryTruncated')}</small>}
           </section>
         </div>

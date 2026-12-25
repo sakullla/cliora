@@ -1,6 +1,7 @@
 import { expect, test } from './sharedPage';
 import { openHome } from './loadApp';
 import { installConfigurationWorkspace } from './configuration-workspace-fixture';
+import { expectToastClear } from './toastCover';
 
 test('settings modal keeps wheel inside the active category, searches across categories, and peels Escape in layers', async ({ page }) => {
   await page.addInitScript(() => {
@@ -140,6 +141,8 @@ test('settings modal keeps wheel inside the active category, searches across cat
   // Settings toasts render inside the modal top-layer so they stay visible and clickable above the backdrop.
   const modalToast = modal.locator('.toast-stack [role="status"]');
   await expect(modalToast).toBeVisible();
+  for (const width of [720, 1160, 1920]) { await page.setViewportSize({ width, height: 820 }); await expectToastClear(page); }
+  await page.setViewportSize({ width: 1280, height: 820 });
   await modalToast.getByRole('button', { name: '关闭提示' }).click();
   await expect(modalToast).toHaveCount(0);
   await codexRow.getByRole('button', { name: '恢复默认' }).click();

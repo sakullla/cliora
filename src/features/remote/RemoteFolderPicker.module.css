@@ -108,7 +108,7 @@
 .note { padding: 0 var(--space-4) var(--space-2); color: var(--text-3); font-size: var(--fs-micro); }
 
 /* Transient result of a menu action (copied, pinned). The app toasts sit under the modal, so it lives here. */
-.flash { position: absolute; left: 50%; bottom: var(--space-3); z-index: 1; display: flex; align-items: center; gap: var(--space-1_5); max-width: calc(100% - var(--space-8)); padding: var(--space-1) var(--space-3) var(--space-1) var(--space-2_5); border: 1px solid var(--success-line, var(--line)); border-radius: var(--radius-pill); background: var(--surface); color: var(--text); font-size: var(--fs-caption); box-shadow: var(--shadow-md); transform: translateX(-50%); animation: reveal var(--fast) var(--ease); pointer-events: none; }
+.flash { display: flex; align-items: center; gap: var(--space-1_5); max-width: 100%; padding: var(--space-1) var(--space-3) var(--space-1) var(--space-2_5); border: 1px solid var(--success-line, var(--line)); border-radius: var(--radius-pill); background: var(--surface); color: var(--text); font-size: var(--fs-caption); box-shadow: var(--shadow-md); animation: reveal var(--fast) var(--ease); }
 .flash > svg { flex: none; color: var(--success); }
 .flash > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .flash[data-failed] { border-color: var(--danger-line); }

@@ -1,5 +1,6 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
+import { expectToastClear } from './toastCover';
 
 type Manifest = { name: string | null; description: string; license: string | null; compatibility: string | null; metadata: Array<{ key: string; value: string }>; allowedTools: string[]; extra: Array<{ key: string; value: string }>; bodyLine: number; issues: Array<{ code: string; limit: number | null; actual: number | null }> };
 
@@ -380,6 +381,30 @@ test('a saved remote skill preserves a stale draft conflict and accepts actual b
   await article.getByRole('button', { name: '保存', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__remoteSkillState.saves)).toBe(2);
   expect(await page.evaluate(() => (window as any).__remoteSkillState.attempts)).toEqual(['old', 'saved-1', 'external']);
+});
+
+for (const width of [640, 720]) test(`the notice of a saved remote skill leaves 编辑 free (${width}px)`, async ({ page }) => {
+  await mockRemoteSkills(page, true);
+  await page.setViewportSize({ width, height: 900 });
+  const list = await openSkills(page);
+  await list.getByRole('button', { name: /crud-page/ }).click();
+  const article = page.getByRole('article');
+  for (const round of [1, 2]) {
+    await article.getByRole('button', { name: '编辑', exact: true }).click();
+    await page.getByRole('textbox', { name: 'SKILL.md', exact: true }).fill(`${CRUD_FIXED}round ${round}\n`);
+    await article.getByRole('button', { name: '保存', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as any).__remoteSkillState.saves)).toBe(round);
+    await expect(article.getByRole('button', { name: '编辑', exact: true })).toBeVisible();
+    await expectToastClear(page, 'article [role="status"]');
+  }
+  // Leaving the document hands its notice to the floating one, which is still up when the skill is opened again.
+  await page.getByRole('button', { name: '返回列表', exact: true }).click();
+  await expect(page.locator('.toast')).toContainText('已保存 SKILL.md。');
+  await expectToastClear(page);
+  await list.getByRole('button', { name: /crud-page/ }).click();
+  await expect(article.getByRole('button', { name: '编辑', exact: true })).toBeVisible();
+  await expectToastClear(page);
+  await article.getByRole('button', { name: '编辑', exact: true }).click();
 });
 
 for (const afterWrite of [false, true]) test(`remote Skill read failure preserves the list and ${afterWrite ? 'the saved document' : 'an unsaved draft'}`, async ({ page }) => {

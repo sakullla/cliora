@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, freshPage, test } from './sharedPage';
 import { draftCaretSettled } from './loadApp';
+import { expectToastClear } from './toastCover';
 import {
   activeTerminalTheme,
   hiddenCursorOutput,
@@ -718,6 +719,7 @@ test('OSC 52 from the CLI copies text and a query does not', freshPage('clipboar
     (window as unknown as { __output: (text: string) => void }).__output(`\u001b]52;c;${payload}\u0007`);
   }, encoded);
   await expect(page.getByRole('status').filter({ hasText: '已复制选中内容' })).toBeVisible();
+  await expectToastClear(page, '[class*="toastPill"]');
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('复制一段');
   await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\u001b]52;c;?\u0007'));
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('复制一段');
@@ -3685,6 +3687,7 @@ test('OSC progress bar, narrow/split status retention, auto-dismissing floating 
   const notice = page.locator('[data-workbench-notice]');
   await expect(notice).toBeVisible();
   await expect(notice).toContainText('窗口太窄，暂时无法分屏');
+  await expectToastClear(page);
   const canvasHeightDuring = (await screenEl.boundingBox())!.height;
   expect(Math.abs(canvasHeightDuring - canvasHeightBefore)).toBeLessThanOrEqual(1);
   // Auto-dismisses without manual click.

@@ -1,5 +1,6 @@
 import { type Locator, type Page } from '@playwright/test';
 import { expect, freshPage, test } from './sharedPage';
+import { expectToastClear } from './toastCover';
 
 async function install(page: Page) {
   await page.addInitScript(() => {
@@ -192,6 +193,7 @@ test('the picker context menus open, choose, copy and favorite folders, and hist
   await row.click({ button: 'right' });
   await menu.getByRole('menuitem', { name: /复制路径/ }).click();
   await expect(dialog.getByRole('status').filter({ hasText: '已复制路径 /fixture/key/child' })).toBeVisible();
+  await expectToastClear(page, 'dialog [class*="flash"][role="status"]');
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('/fixture/key/child');
   // Favorite: the folder appears under 收藏 and stays after reopening.
   await row.click({ button: 'right' });
