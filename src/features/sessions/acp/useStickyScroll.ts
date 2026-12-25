@@ -253,6 +253,12 @@ export function useStickyScroll({
     if (!anchor || !anchor.el.isConnected || scroller.scrollHeight <= anchor.scrollHeight) return false;
     const scrollerRect = scroller.getBoundingClientRect();
     const newDocTop = anchor.el.getBoundingClientRect().top - scrollerRect.top + scroller.scrollTop;
+    // Growth only ever pushes the view down. Standing higher with nothing changed above the place means the
+    // reader scrolled up and that scroll event is yet to come: this is the place to hold now.
+    if (Math.abs(newDocTop - anchor.docTop) <= 1 && scroller.scrollTop < anchor.scrollTop - 1) {
+      readingAnchorRef.current = captureReadingAnchor(scroller, contentRef.current);
+      return false;
+    }
     const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     const expectedTop = Math.max(0, Math.min(maxTop, anchor.scrollTop + (newDocTop - anchor.docTop)));
     if (Math.abs(scroller.scrollTop - expectedTop) > 1) {
@@ -275,7 +281,7 @@ export function useStickyScroll({
       scrollHeight: scroller.scrollHeight,
     };
     return false;
-  }, [sessionId]);
+  }, [contentRef, sessionId]);
 
   const snapBottomNow = useCallback((node: HTMLDivElement) => {
     if (node.clientHeight <= 0) return;
