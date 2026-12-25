@@ -479,6 +479,7 @@ pub fn run() {
             commands::acp_dependency_latest_version,
             commands::acp_dependency_installed,
             commands::list_acp_sessions,
+            commands::acp_events_ack,
             commands::acp_session,
             commands::acp_prompt,
             commands::acp_queue,

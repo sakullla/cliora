@@ -64,6 +64,7 @@ pub mod checkpoint;
 pub mod client_fs;
 pub mod config_catalog;
 pub mod custom_agents;
+mod delivery;
 pub mod drafts;
 pub mod elicitation;
 pub mod endpoints;
@@ -5627,7 +5628,10 @@ impl Session {
             }
         }
         self.settle_status();
-        if let Some(session) = sessions().get(&self.id).cloned() {
+        // Taken in its own statement: the session list must not stay locked
+        // while the checkpoint is recorded.
+        let registered = sessions().get(&self.id).cloned();
+        if let Some(session) = registered {
             session.record_checkpoint_after_turn(turn_id);
         } else if self.target() == services::TargetKind::Local {
             guard(&self.checkpoints).record_after_turn(&self.directory, turn_id);
@@ -6012,12 +6016,45 @@ impl Session {
         }
     }
 
+    /// Run the end of this conversation. An agent that stopped reading keeps the
+    /// writer inside a full pipe, and everything that ends the session needs the
+    /// writer first: once it has been busy for `WRITER_STUCK`, the connection is
+    /// cut, which fails that write and lets the end go on.
+    fn ending<T>(&self, end: impl FnOnce() -> T) -> T {
+        const STEP: Duration = Duration::from_millis(100);
+        const WRITER_STUCK: Duration = Duration::from_secs(2);
+        let (running, ended) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let mut busy_since = None;
+                while ended.recv_timeout(STEP) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    if !matches!(self.writer.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+                        busy_since = None;
+                    } else if busy_since.get_or_insert_with(Instant::now).elapsed() >= WRITER_STUCK {
+                        let shutdown = guard(&self.shutdown).take();
+                        if let Some(mut shutdown) = shutdown {
+                            shutdown();
+                        }
+                        return;
+                    }
+                }
+            });
+            // Dropped with the end, also when it panics, so the watch stops.
+            let _running = running;
+            end()
+        })
+    }
+
     /// Tell the agent this conversation is over before the local session goes
     /// away: v2 always closes the session, v1 does it when the agent declared
     /// `session/close`. A turn still running is cancelled first, so the agent
     /// does not keep working for a session the user closed. Closing a tab and
     /// deleting a session from the agent's history stay separate operations.
     fn close_protocol(&self) {
+        self.ending(|| self.close_protocol_now());
+    }
+
+    fn close_protocol_now(&self) {
         if matches!(*guard(&self.state), "failed" | "closed") {
             return;
         }
@@ -6080,6 +6117,10 @@ impl Session {
     /// the conversation (see the snapshot field); the first end keeps it, so a
     /// process that also dies while the user closes it stays a close.
     fn exited(&self, exit_code: Option<i32>, end_reason: &'static str) {
+        self.ending(|| self.exited_now(exit_code, end_reason));
+    }
+
+    fn exited_now(&self, exit_code: Option<i32>, end_reason: &'static str) {
         // An open form is answered with a cancel while the connection may
         // still carry it; after this nothing can answer it.
         self.withdraw_elicitations(|_| true);
@@ -6482,12 +6523,23 @@ pub fn turn_reason_text(reason: &str) -> &'static str {
 
 /// Background emitter for Tauri WebView events. Keeping `app.emit` off the
 /// session's `order()` lock guarantees that WebView IPC backpressure never
-/// stalls the protocol reader or commands, and coalescing bursts over a 12ms
+/// stalls the protocol reader or commands, coalescing bursts over a 12ms
 /// window prevents high-frequency token/tool/terminal streams from flooding
-/// the UI thread.
+/// the UI thread, and the outbox holds back what the window has not caught up
+/// with (see `delivery`).
 struct EmitPump {
     queue: Mutex<VecDeque<AcpEvent>>,
     wake: Condvar,
+    outbox: Mutex<delivery::Outbox>,
+    /// The window confirmed a batch since the pump last looked.
+    confirmed: AtomicBool,
+}
+
+/// One batch as the window receives it; it answers with `acp_events_ack`.
+#[derive(Clone, Serialize)]
+struct AcpEventBatch<'a> {
+    batch: u64,
+    events: &'a [AcpEvent],
 }
 
 static EMIT_PUMP: OnceLock<Arc<EmitPump>> = OnceLock::new();
@@ -6496,51 +6548,68 @@ fn start_emit_pump(app: AppHandle) -> Arc<EmitPump> {
     let pump = Arc::new(EmitPump {
         queue: Mutex::new(VecDeque::new()),
         wake: Condvar::new(),
+        outbox: Mutex::new(delivery::Outbox::new(Instant::now())),
+        confirmed: AtomicBool::new(false),
     });
     let worker = Arc::clone(&pump);
     std::thread::Builder::new()
         .name("acp-emit-pump".into())
         .spawn(move || {
-            let mut raw = Vec::new();
-            let mut last_flush = Instant::now() - EMIT_COALESCE_WINDOW;
+            let mut last_drain = Instant::now() - EMIT_COALESCE_WINDOW;
             loop {
-                {
+                let due = guard(&worker.outbox).due_in(Instant::now());
+                let raw: Vec<AcpEvent> = {
                     let mut queue = guard(&worker.queue);
-                    while queue.is_empty() {
-                        queue = worker.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
-                    }
-                    // If we just flushed a burst, collect incoming events briefly so
+                    let idle = |queue: &mut VecDeque<AcpEvent>| queue.is_empty() && !worker.confirmed.load(Ordering::SeqCst);
+                    queue = match due {
+                        Some(due) => worker.wake.wait_timeout_while(queue, due, idle).unwrap_or_else(|e| e.into_inner()).0,
+                        None => worker.wake.wait_while(queue, idle).unwrap_or_else(|e| e.into_inner()),
+                    };
+                    worker.confirmed.store(false, Ordering::SeqCst);
+                    // If we just drained a burst, collect incoming events briefly so
                     // rapid token/tool/terminal updates coalesce into one IPC call.
-                    let elapsed = last_flush.elapsed();
-                    if elapsed < EMIT_COALESCE_WINDOW && queue.len() < EMIT_BATCH_MAX {
-                        let wait = EMIT_COALESCE_WINDOW - elapsed;
-                        let (guard_after, _) = worker.wake.wait_timeout(queue, wait).unwrap_or_else(|e| e.into_inner());
-                        queue = guard_after;
+                    let rest = EMIT_COALESCE_WINDOW.saturating_sub(last_drain.elapsed());
+                    if !queue.is_empty() && !rest.is_zero() {
+                        queue = worker
+                            .wake
+                            .wait_timeout_while(queue, rest, |queue| queue.len() < EMIT_BATCH_MAX)
+                            .unwrap_or_else(|e| e.into_inner())
+                            .0;
                     }
-                    raw.clear();
-                    while raw.len() < EMIT_BATCH_MAX {
-                        match queue.pop_front() {
-                            Some(event) => raw.push(event),
-                            None => break,
-                        }
+                    let count = queue.len().min(EMIT_BATCH_MAX);
+                    queue.drain(..count).collect()
+                };
+                if !raw.is_empty() {
+                    last_drain = Instant::now();
+                    let events = coalesce_events(raw);
+                    // A phone does not wait for this window.
+                    for event in &events {
+                        crate::mobile_remote::events::publish_acp_event(event);
                     }
+                    enqueue_observed_configs(&app, &events);
+                    guard(&worker.outbox).add(events);
                 }
-                let batch = coalesce_events(std::mem::take(&mut raw));
-                last_flush = Instant::now();
+                let next = guard(&worker.outbox).take(Instant::now());
                 // Always emit on the single ordered batch channel so a 1-event
                 // update on EVENT can never overtake a multi-event batch (such
                 // as TurnEnd + Status: ready) on EVENT_BATCH.
-                if !batch.is_empty() {
-                    let _ = app.emit(EVENT_BATCH, &batch);
-                    for event in &batch {
-                        crate::mobile_remote::events::publish_acp_event(event);
-                    }
-                    enqueue_observed_configs(&app, &batch);
+                if let Some((batch, events)) = next {
+                    let _ = app.emit(EVENT_BATCH, AcpEventBatch { batch, events: &events });
                 }
             }
         })
         .ok();
     pump
+}
+
+/// The window took this batch of events: the next one may leave.
+pub fn confirm_events(batch: u64) {
+    let Some(pump) = EMIT_PUMP.get() else { return };
+    guard(&pump.outbox).confirm(batch);
+    // Under the queue lock, so a pump about to wait does not miss it.
+    let _queue = guard(&pump.queue);
+    pump.confirmed.store(true, Ordering::SeqCst);
+    pump.wake.notify_one();
 }
 
 struct ConfigCatalogWorker {
@@ -6895,6 +6964,35 @@ pub fn install(app: AppHandle) {
     }
     let _ = APP.set(app.clone());
     let _ = EMIT_PUMP.get_or_init(|| start_emit_pump(app));
+}
+
+/// How much conversation one answer of `list_changed` carries. The window reads
+/// it in one piece, so everything at once would hold it for that long.
+const MAX_LIST_CHARS: usize = 1_000_000;
+
+/// The conversations a window does not hold yet, or lost updates of, unknown
+/// ones first. `known` names what it holds by seq. Updates still on their way
+/// are not lost: they arrive in order on the event channel. The answer is
+/// bounded, so the window asks again until nothing is left.
+pub fn list_changed(known: &HashMap<String, u64>) -> Vec<AcpSessionSnapshot> {
+    let mut handles: Vec<Arc<Session>> = sessions().values().cloned().collect();
+    handles.retain(|session| {
+        known.get(&session.id).is_none_or(|held| {
+            let received = EMIT_PUMP.get().and_then(|pump| guard(&pump.outbox).received(&session.id));
+            *held < received.unwrap_or_else(|| session.seq.load(Ordering::SeqCst))
+        })
+    });
+    handles.sort_by(|left, right| (known.contains_key(&left.id), &left.id).cmp(&(known.contains_key(&right.id), &right.id)));
+    let mut chars = 0;
+    let mut out = Vec::new();
+    for session in handles {
+        chars += guard(&session.timeline).weight();
+        if !out.is_empty() && chars > MAX_LIST_CHARS {
+            break;
+        }
+        out.push(session.snapshot());
+    }
+    out
 }
 
 pub fn list() -> Vec<AcpSessionSnapshot> {
@@ -7602,13 +7700,16 @@ pub(crate) fn retain_ssh_owner(id: &str) -> Result<(), String> {
 pub(crate) fn detach(id: &str) {
     let session = sessions().remove(id);
     if let Some(session) = session {
-        guard(&session.writer).take();
+        session.ending(|| guard(&session.writer).take());
         crate::session_baseline::forget(id);
         session.exited(None, "closed");
     }
     // A silenced attempt publishes no final state; the hold must not wait for it.
     crate::power::forget(id);
     crate::mobile_remote::events::forget_acp_session(id);
+    if let Some(pump) = EMIT_PUMP.get() {
+        guard(&pump.outbox).forget(id);
+    }
 }
 
 pub fn close(id: &str) -> Result<(), String> {
@@ -7813,17 +7914,22 @@ pub fn test_endpoint(settings: &transport::AcpEndpointSettings, credential: Opti
 
 pub fn shutdown() {
     let all: Vec<Arc<Session>> = sessions().drain().map(|(_, session)| session).collect();
-    for session in all {
-        if session.ssh_owner.is_none() {
-            session.close_protocol();
-        } else {
-            // Detach before local cleanup can answer a pending desktop approval.
-            guard(&session.writer).take();
+    // At once: each waits for its own agent, and quitting must not add them up.
+    std::thread::scope(|scope| {
+        for session in &all {
+            scope.spawn(move || {
+                if session.ssh_owner.is_none() {
+                    session.close_protocol();
+                } else {
+                    // Detach before local cleanup can answer a pending desktop approval.
+                    session.ending(|| guard(&session.writer).take());
+                }
+                crate::session_baseline::forget(&session.id);
+                // The app is going away: nobody is left to be reminded.
+                session.exited(None, "closed");
+            });
         }
-        crate::session_baseline::forget(&session.id);
-        // The app is going away: nobody is left to be reminded.
-        session.exited(None, "closed");
-    }
+    });
 }
 
 fn lookup(id: &str) -> Result<Arc<Session>, String> {
@@ -9894,6 +10000,10 @@ mod services_tests;
 #[cfg(test)]
 #[path = "../../../tests/launch/acp_live.rs"]
 mod live_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/launch/acp_responsiveness.rs"]
+mod responsiveness_tests;
 
 #[cfg(test)]
 mod refinement_tests {

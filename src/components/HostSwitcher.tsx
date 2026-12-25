@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { hostAddress } from '../lib/hostList';
+import { usePendingHost } from '../lib/pendingHost';
 import { HostPicker, type HostPickerProps } from './HostPicker';
 import { Icon } from './Icon';
 
@@ -14,7 +15,8 @@ export function HostSwitcher({ variant = 'sidebar', collapsed = false, ...picker
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const { targets, value } = picker;
+  const { targets } = picker;
+  const value = usePendingHost() ?? picker.value;
   const target = useMemo(() => value === 'local' ? undefined : targets.find((item) => item.id === value), [targets, value]);
   // Another host with the same name: the name alone would not say which one this is.
   const ambiguous = useMemo(() => !!target && targets.some((item) => item !== target && item.name === target.name), [targets, target]);

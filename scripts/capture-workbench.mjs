@@ -337,6 +337,7 @@ export async function installWorkbenchFixture(page, { theme, empty = false, acpM
           if (command === 'list_remote_projects') return remoteProjects;
           if (command === 'get_launch_settings') return { selected: 'workbench', terminals: [{ id: 'workbench', label: '工作台', available: true }], cliMode: 'normal', projectMode: 'normal', interaction: acpMode ? 'acp' : 'terminal' };
           if (command === 'list_acp_sessions') return acpFixture ? acpFixture.map((item) => ({ ...item })) : [];
+          if (command === 'acp_events_ack') return null;
           if (command === 'acp_session') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
           if (command === 'acp_dependency_installed') return true;
           if (command === 'acp_dependency_probe') return { status: 'installed', packageName: '', executable: String(args.toolId ?? ''), path: '/usr/local/bin/acp-bridge', version: '1.0.0', managed: true, obsoletePackage: null, obsoletePath: null, detail: null };

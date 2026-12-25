@@ -562,6 +562,23 @@ struct ConnectingSlot {
     target_id: String,
     epoch: u64,
     connect_ctx: Arc<Context>,
+    /// Why this connection failed, for the calls that waited for it.
+    failure: Arc<Mutex<Option<RemoteError>>>,
+}
+
+/// The answer of a failed connection as `context`'s own error, when it says something about the
+/// host. A caller that left or ran out of time says nothing about it, so the next one dials.
+fn shared_failure(context: &Context, failure: &Mutex<Option<RemoteError>>) -> Option<RemoteError> {
+    let error = failure.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    let RemoteError::Operation(failed) = error else { return Some(error) };
+    if matches!(failed.reason.as_str(), "cancelled" | "timeout" | "identity" | "queue") {
+        return None;
+    }
+    let mut error = context.failure_with_agent(&failed.reason, &failed.message, failed.agent_target, failed.release_url);
+    if let RemoteError::Operation(own) = &mut error {
+        own.exit_code = failed.exit_code;
+    }
+    Some(error)
 }
 
 enum SlotState {
@@ -684,11 +701,16 @@ impl AgentPool {
         let (lock, cvar) = &*self.state;
 
         let (start_epoch, connect_ctx);
+        let failure = Arc::new(Mutex::new(None));
+        let mut waited: Option<Arc<Mutex<Option<RemoteError>>>> = None;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             context.check()?;
             if guard.stopped {
                 return Err(context.failure("cancelled", "远端连接池已关闭"));
+            }
+            if let Some(error) = waited.take().and_then(|failure| shared_failure(context, &failure)) {
+                return Err(error);
             }
             match guard.slots.get(&identity) {
                 Some(SlotState::Connected(conn)) if conn.is_alive() => {
@@ -704,6 +726,7 @@ impl AgentPool {
                             target_id: target.id.clone(),
                             epoch: start_epoch,
                             connect_ctx: connect_ctx.clone(),
+                            failure: failure.clone(),
                         }),
                     );
                     drop(guard);
@@ -712,7 +735,8 @@ impl AgentPool {
                     }
                     break;
                 }
-                Some(SlotState::Connecting(_)) => {
+                Some(SlotState::Connecting(slot)) => {
+                    waited = Some(slot.failure.clone());
                     let wait = Duration::from_millis(20).min(context.remaining());
                     guard = cvar
                         .wait_timeout(guard, wait)
@@ -728,6 +752,7 @@ impl AgentPool {
                             target_id: target.id.clone(),
                             epoch: start_epoch,
                             connect_ctx: connect_ctx.clone(),
+                            failure: failure.clone(),
                         }),
                     );
                     drop(guard);
@@ -774,7 +799,10 @@ impl AgentPool {
             &self.store_config,
             &connect_ctx,
             &ssh_binary,
-        )?;
+        )
+        .inspect_err(|error| {
+            *failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(error.clone());
+        })?;
         let conn = AgentConnection::from_bootstrapped(target.id.clone(), identity.clone(), channel);
 
         let inserted = {
@@ -1150,6 +1178,132 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::write(path, script).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn scripted_pool(dir: &Path, script: &str) -> Arc<AgentPool> {
+        let ssh = dir.join("fake-ssh.sh");
+        write_executable(&ssh, script);
+        Arc::new(AgentPool::new(
+            AgentStoreConfig {
+                cache_root: dir.join("cache"),
+                allow_download: false,
+                dev_binary_override: real_agent_binary(),
+                ..AgentStoreConfig::default()
+            },
+            DEFAULT_IDLE_TIMEOUT,
+            Some(ssh.to_string_lossy().into_owned()),
+        ))
+    }
+
+    /// Reads that waited for one failed connection share its answer. Each of them used to dial
+    /// the dead host again, one after another, so a page of reads took a timeout per read.
+    #[cfg(unix)]
+    #[test]
+    fn reads_waiting_for_a_dead_host_share_one_failed_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("spawns.log");
+        let pool = scripted_pool(dir.path(), &format!(
+            "#!/bin/sh\necho spawn >> {}\nsleep 0.6\necho 'ssh: connect to host fixture.invalid port 22: Operation timed out' >&2\nexit 255\n",
+            super::super::shell_quote(&log.to_string_lossy()),
+        ));
+        let target = RemoteTarget { host: "dead.invalid".into(), ..test_target(&uuid::Uuid::new_v4().to_string()) };
+        let started = Instant::now();
+        let first = {
+            let (pool, target) = (pool.clone(), target.clone());
+            std::thread::spawn(move || pool.call(&target, "sys.probe", &serde_json::json!({}), &[]).map(|_| ()))
+        };
+        while !log.exists() {
+            assert!(started.elapsed() < Duration::from_secs(5), "the first connection did not start");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let waiting: Vec<_> = (0..4)
+            .map(|_| {
+                let (pool, target) = (pool.clone(), target.clone());
+                std::thread::spawn(move || pool.call(&target, "sys.probe", &serde_json::json!({}), &[]).map(|_| ()))
+            })
+            .collect();
+        for call in std::iter::once(first).chain(waiting) {
+            assert!(matches!(call.join().unwrap(), Err(RemoteError::Operation(failure)) if failure.reason == "connect"));
+        }
+        let spawns = std::fs::read_to_string(&log).unwrap().lines().count();
+        eprintln!("dead host: 5 reads, {spawns} connections, {:?}", started.elapsed());
+        assert_eq!(spawns, 1);
+
+        // The answer belongs to the calls that waited. A later request dials again.
+        assert!(pool.call(&target, "sys.probe", &serde_json::json!({}), &[]).is_err());
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
+    }
+
+    /// Leaving a host mid-connection must not fail the reads that still want it.
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_connection_is_taken_over_by_the_next_waiting_read() {
+        if real_agent_binary().is_none() { return; }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let log = dir.path().join("spawns.log");
+        let gate = dir.path().join("answer");
+        let pool = scripted_pool(dir.path(), &format!(
+            "#!/bin/sh\nset -eu\necho spawn >> {}\nwhile [ ! -e {} ]; do sleep 0.01; done\nfor arg in \"$@\"; do last=\"$arg\"; done\nexport HOME={}\nexec sh -c \"$last\"\n",
+            super::super::shell_quote(&log.to_string_lossy()),
+            super::super::shell_quote(&gate.to_string_lossy()),
+            super::super::shell_quote(&home.to_string_lossy()),
+        ));
+        let target = RemoteTarget { host: "leaving.invalid".into(), ..test_target(&uuid::Uuid::new_v4().to_string()) };
+        let left = Context::local(Kind::Read, Duration::from_secs(20));
+        let call = |context: Arc<Context>| {
+            let (pool, target) = (pool.clone(), target.clone());
+            std::thread::spawn(move || operations::scoped(context, || pool.call(&target, "sys.probe", &serde_json::json!({}), &[]).map(|_| ())))
+        };
+        let first = call(left.clone());
+        while !log.exists() { std::thread::sleep(Duration::from_millis(2)); }
+        let staying = call(Context::local(Kind::Read, Duration::from_secs(20)));
+        left.cancel();
+        assert!(matches!(first.join().unwrap(), Err(RemoteError::Operation(failure)) if failure.reason == "cancelled"));
+        std::fs::write(&gate, "").unwrap();
+        staying.join().unwrap().unwrap();
+        assert!(pool.has_connection(&target));
+        pool.shutdown_all();
+    }
+
+    /// A host that never answers holds nothing another host needs, and going back to a host used
+    /// a moment ago reuses its channel.
+    #[cfg(unix)]
+    #[test]
+    fn a_silent_host_delays_no_other_host_and_returning_keeps_the_channel() {
+        if real_agent_binary().is_none() { return; }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let log = dir.path().join("spawns.log");
+        let pool = scripted_pool(dir.path(), &format!(
+            "#!/bin/sh\nset -eu\ncase \"$*\" in *silent.invalid*) echo silent >> {0}; exec sleep 30;; esac\necho healthy >> {0}\nsleep 0.2\nfor arg in \"$@\"; do last=\"$arg\"; done\nexport HOME={1}\nexec sh -c \"$last\"\n",
+            super::super::shell_quote(&log.to_string_lossy()),
+            super::super::shell_quote(&home.to_string_lossy()),
+        ));
+        let silent = RemoteTarget { host: "silent.invalid".into(), ..test_target(&uuid::Uuid::new_v4().to_string()) };
+        let healthy = RemoteTarget { host: "healthy.invalid".into(), ..test_target(&uuid::Uuid::new_v4().to_string()) };
+        let context = Context::local(Kind::Read, Duration::from_secs(20));
+        let hanging = {
+            let (pool, silent, context) = (pool.clone(), silent.clone(), context.clone());
+            std::thread::spawn(move || operations::scoped(context, || pool.call(&silent, "session.list", &serde_json::json!({}), &[]).map(|_| ())))
+        };
+        while !log.exists() { std::thread::sleep(Duration::from_millis(2)); }
+        for label in ["first visit", "return"] {
+            let started = Instant::now();
+            pool.call(&healthy, "session.list", &serde_json::json!({}), &[]).unwrap();
+            eprintln!("{label} beside a silent host: {:?}", started.elapsed());
+        }
+        assert!(!hanging.is_finished(), "the silent host was still pending the whole time");
+        let left = Instant::now();
+        context.cancel();
+        assert!(hanging.join().unwrap().is_err());
+        eprintln!("leaving the silent host: {:?}", left.elapsed());
+        let spawns = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(spawns.lines().filter(|line| *line == "healthy").count(), 1);
+        pool.shutdown_all();
     }
 
     #[test]

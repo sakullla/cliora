@@ -604,6 +604,7 @@ export default {
   workspaceUnavailableFix: '它可能属于其他主机，或已被移除。请选择一个新位置，不会自动改用其他目录。',
   workspaceUseHome: '使用默认主目录',
   remoteFolderGone: '主机上已不存在',
+  hostConnecting: '正在连接 {{host}}，正在运行的会话会在连接后出现。',
   remoteGoneSummary: '{{host}} 上有 {{count}} 个已保存目录不存在，可能来自其他主机或已删除。',
   remoteGonePrune: '从列表移除',
   remoteGonePruning: '正在移除…',

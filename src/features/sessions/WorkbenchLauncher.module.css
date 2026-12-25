@@ -414,6 +414,15 @@
   font-size: var(--fs-micro);
 }
 
+.connectingNotice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  margin: var(--space-1) 0 0;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+}
+
 .goneNotice > :global(svg) {
   flex: none;
   color: var(--warning);

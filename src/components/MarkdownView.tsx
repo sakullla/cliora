@@ -1,4 +1,4 @@
-import { Children, cloneElement, createContext, isValidElement, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { Children, cloneElement, createContext, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { writeClipboard } from '../lib/clipboard';
 import { headingSlug, isFileLinkHref, isRelativeHref, looksLikeFilePath, scrollToAnchor, splitAnchor } from '../lib/markdownLinks';
 import { guardCurrencyMath, isAllowedMarkdownImageSrc, isSafeResolvedImageUrl, remarkMathGuard, renderLatexToHtml, type KatexRenderFn } from '../lib/mathGuard';
+import { literalPieces, splitMarkdown } from '../lib/markdownBlocks';
 import { useAcpContextTarget } from '../features/sessions/acp/acpContextTarget';
 import { TextLink } from './TextLink';
 import styles from './MarkdownView.module.css';
@@ -210,7 +211,6 @@ function decoded(value: string) {
 type MarkdownViewState = {
   t: ReturnType<typeof useTranslation>['t'];
   root: RefObject<HTMLDivElement | null>;
-  source: string;
   katexRender: KatexRenderFn | null;
   tone?: 'chat' | 'terminal';
   resolve?: (target: string) => boolean;
@@ -223,6 +223,8 @@ type MarkdownViewState = {
 };
 
 const MarkdownViewContext = createContext<MarkdownViewState | null>(null);
+/** The text the positions of the surrounding block refer to. */
+const MarkdownSourceContext = createContext('');
 
 function useMarkdownView(): MarkdownViewState {
   const view = useContext(MarkdownViewContext);
@@ -309,6 +311,7 @@ const MARKDOWN_COMPONENTS: Components = {
   h1: heading('h1'), h2: heading('h2'), h3: heading('h3'), h4: heading('h4'), h5: heading('h5'), h6: heading('h6'),
   pre: function MarkdownPre({ children, node }) {
     const view = useMarkdownView();
+    const blockSource = useContext(MarkdownSourceContext);
     const hastNode = node as HastNode;
     if (isDisplayMathPre(hastNode)) {
       const source = textOf(hastNode);
@@ -320,13 +323,31 @@ const MARKDOWN_COMPONENTS: Components = {
     }
     if (!view.codeBlock) return <pre className={styles.codeBlock}>{children}</pre>;
     const source = textOf(hastNode);
-    return <>{view.codeBlock(source.endsWith('\n') ? source.slice(0, -1) : source, fenceLanguage(hastNode), fenceOf(hastNode, view.source))}</>;
+    return <>{view.codeBlock(source.endsWith('\n') ? source.slice(0, -1) : source, fenceLanguage(hastNode), fenceOf(hastNode, blockSource))}</>;
   },
   table: ({ children }) => <div className={styles.tableScroll}><table>{children}</table></div>,
 };
 
 const PLUGINS = [remarkGfm, remarkMath, remarkMathGuard];
 const LITERAL_PLUGINS = [...PLUGINS, remarkLiteralText];
+
+/** Parsed again only when its own text changes: a streamed reply grows in its last block. */
+const MarkdownBlockView = memo(function MarkdownBlockView({ text, literalText, urlTransform }: {
+  text: string;
+  literalText: boolean;
+  urlTransform?: (url: string) => string;
+}) {
+  return <MarkdownSourceContext.Provider value={text}><Markdown remarkPlugins={literalText ? LITERAL_PLUGINS : PLUGINS} urlTransform={urlTransform} skipHtml components={MARKDOWN_COMPONENTS}>{text}</Markdown></MarkdownSourceContext.Provider>;
+});
+
+const LiteralPiece = memo(function LiteralPiece({ text }: { text: string }) {
+  return <span><Highlighted>{controlPictures(text)}</Highlighted></span>;
+});
+
+/** A paragraph too dense to parse, shown as it was written. */
+const LiteralBlockView = memo(function LiteralBlockView({ text }: { text: string }) {
+  return <p className={styles.literalBlock} data-markdown-literal="">{literalPieces(text.trimEnd()).map((piece, index) => <LiteralPiece key={index} text={piece} />)}</p>;
+});
 
 /**
  * Local Markdown reading: no HTML, no external tracking images, no navigation away
@@ -362,7 +383,8 @@ export default function MarkdownView({ text, resolve, onOpen, files, onOpenExter
   const root = useRef<HTMLDivElement>(null);
   const wiki = !!onOpen;
   const literalText = tone === 'chat' || tone === 'terminal';
-  const preparedText = guardCurrencyMath(wiki ? withWikiLinks(text) : text);
+  const preparedText = useMemo(() => guardCurrencyMath(wiki ? withWikiLinks(text) : text), [text, wiki]);
+  const blocks = useMemo(() => splitMarkdown(preparedText), [preparedText]);
   const mayHaveMath = preparedText.includes('$');
   const [katexRender, setKatexRender] = useState<KatexRenderFn | null>(() => cachedKatexRender);
   useEffect(() => {
@@ -373,16 +395,21 @@ export default function MarkdownView({ text, resolve, onOpen, files, onOpenExter
     });
     return () => { alive = false; };
   }, [mayHaveMath, katexRender]);
-  const urlTransform = (files?.acceptAbsolute || resolveImage)
+  const acceptAbsolute = !!files?.acceptAbsolute;
+  const acceptMedia = !!resolveImage;
+  const urlTransform = useMemo(() => (acceptAbsolute || acceptMedia
     ? (url: string) => {
-      if (files?.acceptAbsolute && isFileLinkHref(url)) return url;
-      if (resolveImage && /^(?:cliora-media|media):/i.test(url)) return url;
+      if (acceptAbsolute && isFileLinkHref(url)) return url;
+      if (acceptMedia && /^(?:cliora-media|media):/i.test(url)) return url;
       return defaultUrlTransform(url);
     }
-    : undefined;
-  const view: MarkdownViewState = {
-    t, root, source: preparedText, katexRender, tone, resolve, onOpen, files, onOpenExternal, resolveImage, codeBlock,
-    highlight: highlight?.query.trim() ? highlight : undefined,
-  };
-  return <MarkdownViewContext.Provider value={view}><div ref={root} className={styles.prose} data-tone={tone}><Markdown remarkPlugins={literalText ? LITERAL_PLUGINS : PLUGINS} urlTransform={urlTransform} skipHtml components={MARKDOWN_COMPONENTS}>{preparedText}</Markdown></div></MarkdownViewContext.Provider>;
+    : undefined), [acceptAbsolute, acceptMedia]);
+  const query = highlight?.query.trim() ? highlight : undefined;
+  // One value while nothing but the text changes, so finished blocks are left alone.
+  const view = useMemo<MarkdownViewState>(() => ({
+    t, root, katexRender, tone, resolve, onOpen, files, onOpenExternal, resolveImage, codeBlock, highlight: query,
+  }), [t, katexRender, tone, resolve, onOpen, files, onOpenExternal, resolveImage, codeBlock, query]);
+  return <MarkdownViewContext.Provider value={view}><div ref={root} className={styles.prose} data-tone={tone}>{blocks.map((block, index) => (block.literal
+    ? <LiteralBlockView key={index} text={block.text} />
+    : <MarkdownBlockView key={index} text={block.text} literalText={literalText} urlTransform={urlTransform} />))}</div></MarkdownViewContext.Provider>;
 }

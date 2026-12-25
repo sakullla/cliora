@@ -4040,8 +4040,14 @@ pub async fn acp_session(session_id: String) -> Result<crate::acp::AcpSessionSna
 }
 
 #[tauri::command]
-pub async fn list_acp_sessions() -> Result<Vec<crate::acp::AcpSessionSnapshot>, ApiError> {
-    blocking(|| Ok(crate::acp::list())).await
+pub async fn list_acp_sessions(known: Option<std::collections::HashMap<String, u64>>) -> Result<Vec<crate::acp::AcpSessionSnapshot>, ApiError> {
+    blocking(move || Ok(crate::acp::list_changed(&known.unwrap_or_default()))).await
+}
+
+/// The window took one batch of `cliora:acp-events`.
+#[tauri::command]
+pub async fn acp_events_ack(batch: u64) {
+    crate::acp::confirm_events(batch);
 }
 
 /// Submit one turn with its attachments. A file outside the session directory
@@ -5077,10 +5083,12 @@ pub async fn save_workbench_grid_layout(app: AppHandle, layout: crate::workbench
 
 #[tauri::command]
 pub async fn list_remote_sessions(
+    window: tauri::WebviewWindow,
+    operation: Option<crate::remote::operations::Request>,
     app: AppHandle,
     target_id: Option<String>,
 ) -> Result<Vec<crate::launch::DiscoveredSession>, ApiError> {
-    blocking(move || {
+    remote_blocking(window, operation, crate::remote::operations::Kind::Read, move || {
         app.state::<AppState>().with_database(&app, |db| {
             launch::discover_remote_sessions(db,target_id.as_deref()).map_err(native_error)
         })
@@ -5440,10 +5448,10 @@ pub async fn open_companion_terminal(
 
 /// List isolated companion terminals currently bound to `owner_session_id`.
 #[tauri::command]
-pub fn list_companion_terminals(
+pub async fn list_companion_terminals(
     owner_session_id: String,
 ) -> Result<Vec<crate::session_host::CompanionTerminalSnapshot>, ApiError> {
-    Ok(crate::session_host::list_companions(&owner_session_id))
+    blocking(move || Ok(crate::session_host::list_companions(&owner_session_id))).await
 }
 
 /// Close one companion terminal by id. Refuses non-companion sessions.
@@ -7684,33 +7692,37 @@ pub fn set_remote_ssh_enabled(
     Ok(bootstrap)
 }
 
+/// Switching hosts reads the hosts and their projects each time. A synchronous command runs
+/// on the main thread, where one busy database would freeze the whole window.
 #[tauri::command]
-pub fn list_remote_targets(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<Vec<crate::remote::RemoteTarget>, ApiError> {
-    state.with_database(&app, |database| {
-        crate::remote::list_targets(database).map_err(|error| native_error(error.to_string()))
+pub async fn list_remote_targets(app: AppHandle) -> Result<Vec<crate::remote::RemoteTarget>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |database| {
+            crate::remote::list_targets(database).map_err(|error| native_error(error.to_string()))
+        })
     })
+    .await
 }
 
 #[tauri::command]
-pub fn save_remote_target(
+pub async fn save_remote_target(
     app: AppHandle,
-    state: State<'_, AppState>,
     target: crate::remote::RemoteTarget,
     password: Option<String>,
 ) -> Result<crate::remote::RemoteTarget, ApiError> {
-    let saved = state.with_database(&app, |database| {
-        crate::remote::save_target_with_auth_change(database, target, password.is_some())
-            .map_err(|error| native_error(error.to_string()))
-    })?;
-    crate::remote::read_cache::invalidate(&saved.id);
-    // The secret goes straight to the system credential store; SQLite keeps
-    // only the target record.
-    crate::remote::password::apply_save_request(&crate::credentials::AppCredentialStore, &saved, password.as_deref())
-        .map_err(|error| native_error(format!("主机已保存，但密码未能写入系统凭据：{error}")))?;
-    Ok(saved)
+    blocking(move || {
+        let saved = app.state::<AppState>().with_database(&app, |database| {
+            crate::remote::save_target_with_auth_change(database, target, password.is_some())
+                .map_err(|error| native_error(error.to_string()))
+        })?;
+        crate::remote::read_cache::invalidate(&saved.id);
+        // The secret goes straight to the system credential store; SQLite keeps
+        // only the target record.
+        crate::remote::password::apply_save_request(&crate::credentials::AppCredentialStore, &saved, password.as_deref())
+            .map_err(|error| native_error(format!("主机已保存，但密码未能写入系统凭据：{error}")))?;
+        Ok(saved)
+    })
+    .await
 }
 
 /// The requested targets that have a saved password. The secrets never cross IPC.
@@ -7731,17 +7743,16 @@ pub async fn list_remote_saved_passwords(
 }
 
 #[tauri::command]
-pub fn delete_remote_target(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<(), ApiError> {
-    state.with_database(&app, |database| {
-        crate::remote::delete_target(database, &id).map_err(|error| native_error(error.to_string()))
-    })?;
-    crate::remote::read_cache::invalidate(&id);
-    let _ = crate::remote::password::forget(&crate::credentials::AppCredentialStore, &id);
-    Ok(())
+pub async fn delete_remote_target(app: AppHandle, id: String) -> Result<(), ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |database| {
+            crate::remote::delete_target(database, &id).map_err(|error| native_error(error.to_string()))
+        })?;
+        crate::remote::read_cache::invalidate(&id);
+        let _ = crate::remote::password::forget(&crate::credentials::AppCredentialStore, &id);
+        Ok(())
+    })
+    .await
 }
 
 /// Create one host-sync session for the host the user is jumping from. Only the
@@ -7783,15 +7794,17 @@ pub async fn host_sync_receive(
 }
 
 #[tauri::command]
-pub fn list_remote_projects(
+pub async fn list_remote_projects(
     app: AppHandle,
-    state: State<'_, AppState>,
     target_id: Option<String>,
 ) -> Result<Vec<crate::remote::RemoteProject>, ApiError> {
-    state.with_database(&app, |database| {
-        crate::remote::list_projects(database, target_id.as_deref())
-            .map_err(|error| native_error(error.to_string()))
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |database| {
+            crate::remote::list_projects(database, target_id.as_deref())
+                .map_err(|error| native_error(error.to_string()))
+        })
     })
+    .await
 }
 
 #[tauri::command]
@@ -7882,27 +7895,31 @@ pub async fn create_remote_directory(
 }
 
 #[tauri::command]
-pub fn save_remote_project(
+pub async fn save_remote_project(
     app: AppHandle,
-    state: State<'_, AppState>,
     project: crate::remote::RemoteProject,
 ) -> Result<crate::remote::RemoteProject, ApiError> {
-    state.with_database(&app, |database| {
-        crate::remote::save_project(database, project)
-            .map_err(|error| native_error(error.to_string()))
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |database| {
+            crate::remote::save_project(database, project)
+                .map_err(|error| native_error(error.to_string()))
+        })
     })
+    .await
 }
 
 #[tauri::command]
-pub fn delete_remote_project(
+pub async fn delete_remote_project(
     app: AppHandle,
-    state: State<'_, AppState>,
     id: String,
 ) -> Result<(), ApiError> {
-    state.with_database(&app, |database| {
-        crate::remote::delete_project(database, &id)
-            .map_err(|error| native_error(error.to_string()))
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |database| {
+            crate::remote::delete_project(database, &id)
+                .map_err(|error| native_error(error.to_string()))
+        })
     })
+    .await
 }
 
 #[tauri::command]

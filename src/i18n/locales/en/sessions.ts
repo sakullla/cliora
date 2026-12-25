@@ -604,6 +604,7 @@ export default {
   workspaceUnavailableFix: 'It may belong to another host or has been removed. Choose a new place; nothing is switched on your behalf.',
   workspaceUseHome: 'Use the home directory',
   remoteFolderGone: 'Not on this host',
+  hostConnecting: 'Connecting to {{host}}. Its running sessions appear once it answers.',
   remoteGoneSummary: '{{count}} saved folders do not exist on {{host}}. They may belong to another host or were deleted.',
   remoteGonePrune: 'Remove from list',
   remoteGonePruning: 'Removing…',

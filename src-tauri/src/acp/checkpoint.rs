@@ -2115,12 +2115,17 @@ impl Session {
         if self.target() != TargetKind::Local {
             return;
         }
-        self.join_pending_checkpoint_worker();
+        // The previous capture is waited for on the new worker: the caller is the
+        // protocol reader, possibly inside this session's publication order.
+        let previous = guard(&self.checkpoint_after_worker).take();
         let session = std::sync::Arc::clone(self);
         let turn_id = turn_id.to_owned();
         if let Ok(handle) = std::thread::Builder::new()
             .name("acp-checkpoint-after".into())
             .spawn(move || {
+                if let Some(previous) = previous {
+                    let _ = previous.join();
+                }
                 let recorded = guard(&session.checkpoints).record_after_turn(&session.directory, &turn_id);
                 if let Some((after_tree_oid, changed_paths)) = recorded {
                     let native_session_id = guard(&session.native_session_id)

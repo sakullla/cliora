@@ -121,6 +121,8 @@ export type WorkbenchLauncherProps = {
   showHostSwitcher?: boolean;
   remoteTargets?: RemoteTarget[];
   activeRemoteTarget: RemoteTarget | null;
+  /** The host has not answered yet, so its running sessions are still missing. */
+  connecting?: boolean;
   activeTargetId: string;
   onTargetChange?: (targetId: string) => void;
   onManageHosts?: () => void;
@@ -272,6 +274,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     showHostSwitcher = true,
     remoteTargets = [],
     activeRemoteTarget,
+    connecting = false,
     activeTargetId,
     onTargetChange,
     onManageHosts,
@@ -1658,6 +1661,13 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   </div>
                 )}
               </div>}
+
+              {connecting && activeRemoteTarget && (
+                <p className={styles.connectingNotice} role="status" data-host-connecting={activeRemoteTarget.id}>
+                  <i className="spinner" aria-hidden="true" />
+                  <span>{t('sessions.hostConnecting', { host: activeRemoteTarget.name })}</span>
+                </p>
+              )}
 
               {/* Multi-Agent Same-Prompt Parallel Worktree Compare configuration (R13) */}
               {comparing && onChangeCompareCandidates && onLaunchCompare && (

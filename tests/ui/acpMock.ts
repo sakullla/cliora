@@ -181,6 +181,8 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       urlElicitationOpens: [] as Array<[string, string]>,
       /** While set, accepting or reopening a link request fails with this reason. */
       failUrlOpen: config.failUrlOpen ?? null,
+      /** acp_events_ack: the event batches the window took. */
+      confirmedBatches: [] as number[],
       /** acp_logout: the method id, or null for whatever the agent holds. */
       logouts: [] as Array<[string, string | null]>,
       /** acp_cancel_work_item: session, kind (tool/terminal/session), target and the
@@ -761,7 +763,9 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           }
           if (command === 'list_remote_sessions') return [];
           if (command === 'list_worktree_ledger') return [];
-          if (command === 'list_acp_sessions') return conversations.map((item) => ({ ...item, queue: view(queueOf(item.id)) }));
+          if (command === 'acp_events_ack') { state.confirmedBatches.push(args.batch); return null; }
+          // The host answers only what the window lacks.
+          if (command === 'list_acp_sessions') return conversations.filter((item) => !(args.known?.[item.id] >= item.seq)).map((item) => ({ ...item, queue: view(queueOf(item.id)) }));
           if (command === 'acp_session') { const found = find(args.sessionId); return found ? { ...found, queue: view(queueOf(found.id)) } : null; }
           if (command === 'acp_queue') return applyQueue(args.sessionId, args.op);
           if (command === 'acp_prompt') {

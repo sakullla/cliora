@@ -211,6 +211,8 @@ test('500 hosts are never read, probed or rendered one by one', async ({ page })
   await page.keyboard.press('Enter');
   await expect(trigger(page)).toHaveAccessibleName('运行位置：web-007');
   await expect(page.locator('[data-workbench-launcher]')).toBeVisible();
+  // The switcher names the host one frame before the pages move to it.
+  await expect.poll(async () => (await named()).length).toBeGreaterThan(0);
   expect([...new Set((await named()).map((call) => call.split(':')[1]))]).toEqual(['host-7']);
   expect((await calls(page)).filter((command) => command === 'list_remote_targets').length).toBeLessThanOrEqual(2);
 });

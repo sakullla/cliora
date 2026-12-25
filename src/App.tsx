@@ -4,6 +4,7 @@ import { MobileHandoffDialog } from './features/remote/MobileHandoffDialog';
 import { getMobileRemoteCapsuleState, type MobileHandoffTarget } from './features/remote/mobileRemoteHelpers';
 import { requestWriteRecovery, useWriteRecoveryNeeded } from './features/remote/writeReceipts';
 import { useRemoteIdentity } from './lib/remoteReads';
+import { nameHostThenSwitch } from './lib/pendingHost';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { listen } from '@tauri-apps/api/event';
@@ -442,6 +443,11 @@ export default function App() {
     }
     await transitionRef.current(activePage.current, value);
   }, [openHostManagement]);
+  /** A pick in the shell. With unsaved edits the question comes first, so nothing may name the new host yet. */
+  const pickHost = useCallback((value: string) => {
+    if (workspaceDirty.current) void changeRemoteTarget(value);
+    else nameHostThenSwitch(value, () => changeRemoteTarget(value));
+  }, [changeRemoteTarget]);
 
   useEffect(() => {
     const onRemoteLaunch = (event: Event) => {
@@ -1514,7 +1520,7 @@ export default function App() {
         <div className="nav-group" data-group="pages">{pages.map(navItem)}</div>
         <div className="nav-group" data-group="app">
           <button type="button" className="sidebar-command" hidden={navHidden('search')} aria-label={searchTitle} {...named(searchTitle)} aria-keyshortcuts={`${modAria}+K`} onClick={() => setPaletteOpen(true)}><span className="nav-glyph" aria-hidden="true"><Icon name="search" size={16} /></span><span className="nav-text">{t('common.nav.search')}</span><kbd className="nav-hint" aria-hidden="true">{modLabel} K</kbd></button>
-          {bootstrap.preferences.remote_ssh_enabled && !(railDocked && sidebarFolded) && <div className="sidebar-host"><HostSwitcher targets={remoteTargets} value={remoteTargetId} onChange={changeRemoteTarget} onManage={openHostManagement} collapsed={sidebarFolded} /></div>}
+          {bootstrap.preferences.remote_ssh_enabled && !(railDocked && sidebarFolded) && <div className="sidebar-host"><HostSwitcher targets={remoteTargets} value={remoteTargetId} onChange={pickHost} onManage={openHostManagement} collapsed={sidebarFolded} /></div>}
           {mobileRemoteEnabled && <button type="button" className="sidebar-remote" hidden={railDocked && sidebarFolded} data-mobile-remote-capsule="" data-state={mobileState} {...named(mobileTitle)} aria-label={`${t('common.shell.mobileRemoteLabel')} · ${mobileText}`} onClick={() => openMobileHandoff()}><span className="nav-glyph" aria-hidden="true"><Icon name="smartphone" size={16} /><span className="sidebar-remote-dot" /></span><span className="nav-text">{t('common.shell.mobileRemoteLabel')}</span><span className="nav-hint">{mobileText}</span></button>}
           {updateOffer && <button type="button" className="sidebar-update" hidden={railDocked && sidebarFolded} {...named(updateTitle)} aria-label={updateTitle} onClick={openAppUpdate}><span className="nav-glyph" aria-hidden="true"><Icon name="download" size={16} /></span><span className="nav-text">{t('common.shell.updateAvailable', { version: updateOffer.version })}</span><span className="nav-hint" aria-hidden="true">{t('common.shell.updateAction')}</span></button>}
           <button type="button" className="theme-cycle" hidden={navHidden('theme')} aria-label={themeLabel} {...named(themeLabel)} disabled={busy} onClick={() => void updateTheme(nextTheme.id)}><span className="nav-glyph" aria-hidden="true"><Icon name={currentTheme.glyph} size={16} /></span><span className="nav-text">{t('common.nav.theme')}</span><span className="nav-hint" aria-hidden="true">{themeValue}</span></button>
@@ -1619,6 +1625,6 @@ export default function App() {
   </SettingsModal>
   {savedReview && <TwiglaneReviewResult key={savedReview.intent} sessionId={savedReview.sessionId} reviewId={savedReview.reviewId}
     host={remoteTargets.find(target => target.id === savedReview.targetId)?.name ?? savedReview.targetId} onClose={() => setSavedReview(null)} />}
-  {bootstrap.preferences.remote_ssh_enabled && <HostPickerOutlet targets={remoteTargets} savedHosts={savedHosts} value={remoteTargetId} onChange={changeRemoteTarget} onManage={openHostManagement} />}
+  {bootstrap.preferences.remote_ssh_enabled && <HostPickerOutlet targets={remoteTargets} savedHosts={savedHosts} value={remoteTargetId} onChange={pickHost} onManage={openHostManagement} />}
   {nativeAvailable && bootstrap.preferences.remote_ssh_enabled && <RemoteWriteRecovery target={remoteTargets.find(item => item.id === remoteTargetId) ?? null} />}<MobileHandoffDialog open={mobileHandoffOpen} target={mobileHandoffTarget} status={mobileRemoteStatus} onStatusChange={setMobileRemoteStatus} onRestartingChange={setMobileHandoffRestarting} onClose={closeMobileHandoff} onOpenSettings={(anchor) => openSettings({ tab: 'mobile', ...(anchor ? { anchor } : {}) })} /><CommandPalette open={paletteOpen} commands={commands} sourceFailed={paletteSourceFailed} onRetrySources={() => setPaletteReload((value) => value + 1)} onClose={() => setPaletteOpen(false)} /><ShortcutHelp open={helpOpen} onClose={() => setHelpOpen(false)} /><ConfirmationHost /></ToolIconsContext></ToastScope>;
 }

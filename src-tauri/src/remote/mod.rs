@@ -3869,7 +3869,7 @@ pub fn list_projects(
     db: &Database,
     target_id: Option<&str>,
 ) -> Result<Vec<RemoteProject>, RemoteError> {
-    db.with_connection(|conn| {
+    db.with_read_connection(|conn| {
         let mut statement = if target_id.is_some() {
             conn.prepare("SELECT id,target_id,name,path,preferred_tool,updated_at FROM remote_projects WHERE target_id=?1 ORDER BY name COLLATE NOCASE,id").map_err(|error| error.to_string())?
         } else {
@@ -4564,6 +4564,44 @@ pub(crate) mod tests {
 
     #[cfg(windows)]
     pub(super) use windows_fixture::with_acp_fixture_transport;
+
+    /// Switching hosts lists the saved projects. The record scanner holds the writer for a whole
+    /// batch (up to 16 MiB), which used to hold the list as well.
+    #[test]
+    fn saved_hosts_and_projects_are_listed_while_the_writer_is_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(Database::open(&dir.path().join("cliora.db")).unwrap());
+        list_projects(&db, None).unwrap();
+        let (busy, started) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let writer = {
+            let db = db.clone();
+            std::thread::spawn(move || db.with_connection(|conn| {
+                let transaction = conn.transaction().map_err(|error| error.to_string())?;
+                busy.send(()).unwrap();
+                let _ = released.recv_timeout(Duration::from_secs(2));
+                transaction.commit().map_err(|error| error.to_string())
+            }))
+        };
+        started.recv().unwrap();
+        let (listed, answer) = std::sync::mpsc::channel();
+        let reader = {
+            let db = db.clone();
+            std::thread::spawn(move || {
+                let begun = std::time::Instant::now();
+                list_targets(&db).unwrap();
+                list_projects(&db, None).unwrap();
+                list_projects(&db, Some("host")).unwrap();
+                listed.send(begun.elapsed()).unwrap();
+            })
+        };
+        let waited = answer.recv_timeout(Duration::from_secs(1));
+        let _ = release.send(());
+        writer.join().unwrap().unwrap();
+        reader.join().unwrap();
+        eprintln!("listed beside a busy writer: {waited:?}");
+        assert!(waited.is_ok(), "the lists waited for the writer");
+    }
 
     #[test]
     fn local_transport_early_stdin_exit_retains_failure_and_rejects_partial_success() {

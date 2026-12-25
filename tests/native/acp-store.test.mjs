@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { applyAcpEvent } from '../../src/features/sessions/acpSession.ts';
-import { createAcpStore } from '../../src/features/sessions/acpStore.ts';
+import { createAcpStore, frameScheduler } from '../../src/features/sessions/acpStore.ts';
 import { createAcpTerminalRegistry, hasAcpRenderCache, readTimelineAnchor, readViewMemory, writeHighlight, writeTimelineAnchor, writeViewMemory } from '../../src/features/sessions/acp/acpRenderCache.ts';
 
 function snapshot(id, overrides = {}) {
@@ -427,4 +427,36 @@ test('createAcpTerminalRegistry preserves notifications across StrictMode double
   assert.equal(t2Notifies, 0);
   unsub1();
   unsub2();
+});
+
+test('the seqs a window holds leave out a conversation whose events were lost, until it is read again', () => {
+  const frames = manualFrames();
+  const store = createAcpStore({ schedule: frames.schedule, onFoldError() {} });
+  store.register(snapshot('a1', { seq: 4 }));
+  store.register(snapshot('a2', { seq: 7 }));
+  assert.deepEqual(store.held(), { a1: 4, a2: 7 });
+  const broken = { sessionId: 'a1', seq: 5, get kind() { throw new Error('unreadable'); } };
+  store.push(broken);
+  frames.frame();
+  store.push(chunk('a1', 6, 'm1', 'later'));
+  frames.frame();
+  assert.deepEqual(store.held(), { a2: 7 });
+  store.register(snapshot('a1', { seq: 6 }));
+  assert.deepEqual(store.held(), { a1: 6, a2: 7 });
+  store.retire('a2');
+  assert.deepEqual(store.held(), { a1: 6 });
+});
+
+test('an expensive frame leaves the same time free before the next one', async (t) => {
+  const saved = { document: globalThis.document, frame: globalThis.requestAnimationFrame, cancel: globalThis.cancelAnimationFrame };
+  t.after(() => Object.assign(globalThis, { document: saved.document, requestAnimationFrame: saved.frame, cancelAnimationFrame: saved.cancel }));
+  Object.assign(globalThis, { document: { hidden: false }, requestAnimationFrame: (run) => setTimeout(run, 1), cancelAnimationFrame: clearTimeout });
+  const flushed = (work) => new Promise((resolve) => {
+    frameScheduler(() => { const until = performance.now() + work; while (performance.now() < until); resolve(performance.now()); });
+  });
+  const expensive = await flushed(100);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setImmediate(resolve));
+  const cheap = await flushed(0);
+  assert.ok(cheap - expensive >= 90, `${cheap - expensive} ms`);
 });

@@ -140,7 +140,7 @@ function remoteTransport<T>(name: string, args: Record<string, unknown>): Promis
   const operation = args.operation as { targetId?: string; targetRevision?: number | null } | undefined;
   const targetId = operation?.targetId;
   const test = name === 'test_remote_target';
-  if (!targetId || !(test || cachedRemoteReads.has(name))) return result;
+  if (!targetId || !(test || name === 'list_remote_sessions' || cachedRemoteReads.has(name))) return result;
   // An edited draft or a host saved again meanwhile is not the host this result describes.
   const current = () => remoteRevisions.has(targetId) && remoteRevisions.get(targetId) === operation.targetRevision;
   void result.then(() => { if (current()) setRemoteHostResult(targetId, 'ok'); }, (error) => {
@@ -806,7 +806,9 @@ export const native = {
   forgetWorkbenchRestore: (sessionId: string) => command<void>('forget_workbench_restore', { sessionId }),
   getWorkbenchGridLayout: () => command<{ topology: string; panes: string[]; ratio: number } | null>('get_workbench_grid_layout'),
   saveWorkbenchGridLayout: (layout: { topology: string; panes: string[]; ratio: number }) => command<void>('save_workbench_grid_layout', { layout }),
-  listRemoteSessions: (targetId?: string) => command<RemoteSessionIndexEntry[]>('list_remote_sessions', { targetId: targetId ?? null }),
+  /** What runs on the host right now. Overlapping calls share one request, and a settled answer is never reused. */
+  listRemoteSessions: (targetId: string, options?: RemoteOperationOptions<RemoteSessionIndexEntry[]>) =>
+    remoteCommand<RemoteSessionIndexEntry[]>('list_remote_sessions', { targetId }, 'read', { shareKey: 'list_remote_sessions', cacheTtlMs: 0, ...options }),
   listRemoteHistory: () => command<RemoteSessionIndexEntry[]>('list_remote_history'),
   listRemoteNativeHistory: (targetId: string, refresh = false, options?: RemoteOperationOptions<HistorySession[]>) => remoteCommand<HistorySession[]>('list_remote_native_history', { targetId, refresh }, 'read', options),
   /** What resuming a remote history record runs, without starting it: the same remote planner builds the launch. */
@@ -1024,7 +1026,9 @@ export const acp = {
   dependencyInstalled: (toolId: string, targetId: string | null) => targetId
     ? remoteCommand<boolean>('acp_dependency_installed', { toolId, targetId }, 'read', { fresh: true })
     : command<boolean>('acp_dependency_installed', { toolId, targetId: null }),
-  list: () => command<AcpSessionSnapshot[]>('list_acp_sessions'),
+  /** The conversations this window lacks or lost updates of; `known` names what it holds by
+   *  seq. One answer is bounded: ask again until nothing new comes. */
+  list: (known: Record<string, number> = {}) => command<AcpSessionSnapshot[]>('list_acp_sessions', { known }),
   session: (sessionId: string) => command<AcpSessionSnapshot>('acp_session', { sessionId }),
   /** Submit one turn. Attachments: images only when the agent declared the image
    *  capability; a file outside the session directory waits for its approval card,
@@ -1225,9 +1229,15 @@ export async function onAcpEvent(listener: (event: AcpEvent) => void): Promise<(
   const { listen } = await import('@tauri-apps/api/event');
   const [disposeSingle, disposeBatch] = await Promise.all([
     listen<AcpEvent>(acpEventName, event => listener(event.payload)),
-    listen<AcpEvent[]>(acpEventBatchName, event => {
-      if (!Array.isArray(event.payload)) return;
-      for (const item of event.payload) listener(item);
+    listen<AcpEvent[] | { batch: number; events: AcpEvent[] }>(acpEventBatchName, event => {
+      const events = Array.isArray(event.payload) ? event.payload : event.payload?.events;
+      if (!Array.isArray(events)) return;
+      try {
+        for (const item of events) listener(item);
+      } finally {
+        // The host sends no more than this page takes; the rest joins up over there.
+        if (!Array.isArray(event.payload)) void command<void>('acp_events_ack', { batch: event.payload.batch }).catch(() => {});
+      }
     }),
   ]);
   return () => {

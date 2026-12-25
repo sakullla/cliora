@@ -9,7 +9,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useLaunchSettings } from '../home/useLaunchSettings';
-import { acp, localSessionPrompt, mobileRemote, native, nativeAvailable, onAcpDependencyChanged, onAcpEvent, SESSION_CREATED_EVENT, SESSION_GRID_EVENT } from '../../lib/native';
+import { acp, getRemoteHostResults, getRemoteIdentity, localSessionPrompt, mobileRemote, native, nativeAvailable, onAcpDependencyChanged, onAcpEvent, SESSION_CREATED_EVENT, SESSION_GRID_EVENT } from '../../lib/native';
 import { normalizeSessionGridEvent, type PtyGridState, type SessionGridEvent } from '../../types/mobileRemote';
 import { deleteAcpLaunchPreset, listAcpLaunchPresets, saveAcpLaunchPreset } from '../../lib/acpPresetsApi';
 import { promptSecretTokens } from '../../lib/secretCommands';
@@ -288,6 +288,10 @@ export function libraryHostId(projectId: string | null | undefined, remoteProjec
 
 /** A title this short always fits, so the title bar need not reserve room for it to shrink into. */
 const SHORT_STAGE_TITLE = 10;
+/** How long a host the reader has left may go on connecting (ms). */
+const LEFT_HOST_GRACE = 5_000;
+/** A host that answered before gets this long (ms) before the launcher says it is connecting. */
+const KNOWN_HOST_QUIET = 400;
 const MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
 
 function readStoredEndedCollapsed(): boolean {
@@ -801,6 +805,23 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   function registerConversation(snapshot: AcpSessionSnapshot | null | undefined) {
     if (snapshot && retiredSessionIds.current.has(snapshot.id)) return;
     acpStore.register(snapshot);
+  }
+  const conversationRead = useRef<Promise<void> | null>(null);
+  /** Reads the conversations this window lacks, one bounded answer after another. What it
+   *  holds stays current through the event stream and is not sent again. */
+  function readConversations(): Promise<void> {
+    const read = async () => {
+      for (;;) {
+        // What already arrived counts as held.
+        acpStore.flush();
+        const known = acpStore.held();
+        const listed = await acp.list(known);
+        if (!Array.isArray(listed)) return;
+        for (const snapshot of listed) registerConversation(snapshot);
+        if (listed.every((snapshot) => snapshot.id in known || !acpStore.has(snapshot.id))) return;
+      }
+    };
+    return conversationRead.current ??= read().finally(() => { conversationRead.current = null; });
   }
   /** The summary of a session's native conversation, or null for a terminal session. */
   function conversationOf(id: string): AcpSummary | null {
@@ -1377,6 +1398,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const seenRunning = useRef(new Set<string>());
   const endedSeenAt = useRef(new Map<string, number>());
   const lastRemoteDiscovery = useRef(new Map<string, number>());
+  /** Reads of a host's running sessions that have not settled, by host. */
+  const remoteDiscoveries = useRef(new Map<string, { key: string; read: ReturnType<typeof native.listRemoteSessions>; controller: AbortController; leaving?: number }>());
+  const [connectingHost, setConnectingHost] = useState<string | null>(null);
   const autoLocalRestoreAttempted = useRef(false);
   const [restoring, setRestoring] = useState(false);
   const [restoreError, setRestoreError] = useState('');
@@ -1688,10 +1712,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     let stop: (() => void) | undefined;
     const reading = new Set<string>();
     const hydrate = () => {
-      void acp.list().then((listed) => {
-        if (!alive || !Array.isArray(listed)) return;
-        for (const snapshot of listed) registerConversation(snapshot);
-        setAcpListReady(true);
+      void readConversations().then(() => {
+        if (alive) setAcpListReady(true);
       }).catch(() => { /* A missing list read leaves the event stream as the only source. */ });
     };
     const onVisible = () => {
@@ -1737,10 +1759,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   useEffect(() => {
     if (!active || !nativeAvailable) return;
     let alive = true;
-    void acp.list().then((listed) => {
-      if (!alive || !Array.isArray(listed)) return;
-      for (const snapshot of listed) registerConversation(snapshot);
-      setAcpListReady(true);
+    void readConversations().then(() => {
+      if (alive) setAcpListReady(true);
     }).catch(() => {});
     return () => { alive = false; };
   }, [active]);
@@ -3229,6 +3249,29 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const last = lastRemoteDiscovery.current.get(activeTargetId);
     if (last !== undefined && Date.now() - last < FOCUS_REFRESH_INTERVAL) return;
     let alive = true;
+    let quiet: number | undefined;
+    let reported = '';
+    // One read per visit. Coming back while it runs joins it; a host left behind gets a moment to finish
+    // connecting, so a short look elsewhere does not start over, and is then let go.
+    const discover = () => {
+      const key = JSON.stringify([getRemoteIdentity(activeTargetId), reload]);
+      let discovery = remoteDiscoveries.current.get(activeTargetId);
+      if (discovery?.key !== key) {
+        discovery?.controller.abort();
+        const controller = new AbortController();
+        const started = { key, controller, read: native.listRemoteSessions(activeTargetId, { signal: controller.signal }) };
+        discovery = started;
+        remoteDiscoveries.current.set(activeTargetId, started);
+        const settled = () => { if (remoteDiscoveries.current.get(activeTargetId) === started) remoteDiscoveries.current.delete(activeTargetId); };
+        void started.read.then(settled, settled);
+      }
+      window.clearTimeout(discovery.leaving);
+      if (getRemoteHostResults().get(activeTargetId) === 'ok') quiet = window.setTimeout(() => setConnectingHost(activeTargetId), KNOWN_HOST_QUIET);
+      else setConnectingHost(activeTargetId);
+      return discovery.read;
+    };
+    const connected = () => { if (alive) { window.clearTimeout(quiet); setConnectingHost(null); } };
+    const report = (detail: string) => { reported = detail; setActionError(detail); };
     const listedRemoteProjects = remoteSshEnabled ? native.listRemoteProjects().catch(() => null) : Promise.resolve([] as RemoteProject[]);
     const listedRemoteTargets = remoteSshEnabled ? native.listRemoteTargets().catch(() => null) : Promise.resolve([] as RemoteTarget[]);
     void listedRemoteProjects.then((listed) => {
@@ -3239,15 +3282,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (alive && remoteSshEnabled && Array.isArray(listed)) setLoadedRemoteTargets(listed);
     });
     const listedRemoteSessions = remoteSshEnabled && activeTargetId !== 'local'
-      ? native.listRemoteSessions(activeTargetId).catch((error) => {
+      ? discover().catch((error) => {
           if (alive) {
             const detail = formatFailure(error, t('sessions.reattachFailed'), t('sessions.reattachNext'));
-            setActionError(detail);
+            report(detail);
             setHostFailure({ targetId: activeTargetId, detail });
           }
           return null;
         })
       : Promise.resolve([]);
+    void listedRemoteSessions.then(connected);
     void Promise.all([listedRemoteProjects, listedRemoteTargets, listedRemoteSessions]).then(async ([remoteProjects, remoteTargets, remoteSessions]) => {
       if (!alive
         || !Array.isArray(remoteProjects) || !Array.isArray(remoteTargets) || !Array.isArray(remoteSessions)) return;
@@ -3293,14 +3337,22 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           if (failure) {
             lastRemoteDiscovery.current.delete(activeTargetId);
             const detail = formatFailure(failure.reason, t('sessions.reattachFailed'), t('sessions.reattachNext'));
-            if (alive) setActionError(detail);
+            if (alive) report(detail);
             setHostFailure({ targetId: activeTargetId, detail });
           } else setHostFailure((current) => current?.targetId === activeTargetId ? null : current);
           return native.listWorkbenchSessions();
         }).then((sessions) => { if (alive && Array.isArray(sessions)) applyListedSessions(sessions); }).catch(() => {});
       }
     }).catch(() => { /* Session list failures are reported by the attachment above. */ });
-    return () => { alive = false; };
+    return () => {
+      alive = false;
+      window.clearTimeout(quiet);
+      setConnectingHost(null);
+      // This host's failure must not stay on screen under the next host's name.
+      if (reported) setActionError((current) => current === reported ? '' : current);
+      const discovery = remoteDiscoveries.current.get(activeTargetId);
+      if (discovery) discovery.leaving = window.setTimeout(() => discovery.controller.abort(), LEFT_HOST_GRACE);
+    };
   }, [active, activeTargetId, reload, remoteSshEnabled, t]);
 
   useEffect(() => {
@@ -9269,6 +9321,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           showHostSwitcher={!wideShell || focusMode}
           remoteTargets={remoteTargets.filter((target) => target.enabled)}
           activeRemoteTarget={activeRemoteTarget}
+          connecting={connectingHost === activeTargetId}
           activeTargetId={activeTargetId}
           onTargetChange={(targetId) => { setActiveTargetId(targetId); onRemoteTargetChange?.(targetId); }}
           onManageHosts={() => setHostManagerOpen(true)}

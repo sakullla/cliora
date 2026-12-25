@@ -24,6 +24,13 @@ final class Host: NSObject, NSApplicationDelegate, WKNavigationDelegate {
   }
 
   func handle(_ command: [String: Any]) {
+    // Answers may overtake each other; a caller that sends an id gets it back.
+    let id = command["id"]
+    let reply = { (value: [String: Any]) in
+      var answer = value
+      if let id { answer["id"] = id }
+      self.reply(answer)
+    }
     switch command["op"] as? String {
     case "open":
       let configuration = WKWebViewConfiguration()
@@ -47,10 +54,13 @@ final class Host: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     case "run":
       view.callAsyncJavaScript(command["source"] as! String, arguments: [:], in: nil, in: .page) { result in
         switch result {
-        case .success(let value): self.reply(["value": value is NSNull ? NSNull() : value])
-        case .failure(let error): self.reply(["error": String(describing: (error as NSError).userInfo)])
+        case .success(let value): reply(["value": value is NSNull ? NSNull() : value])
+        case .failure(let error): reply(["error": String(describing: (error as NSError).userInfo)])
         }
       }
+    case "evaluate":
+      // The call a Tauri event is delivered with.
+      view.evaluateJavaScript(command["source"] as! String) { _, error in reply(error.map { ["error": $0.localizedDescription] } ?? ["value": true]) }
     case "collect":
       let collect = NSSelectorFromString("_garbageCollectJavaScriptObjectsForTesting")
       let pool = view.configuration.processPool

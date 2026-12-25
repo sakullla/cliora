@@ -46,6 +46,9 @@ export type AcpStore = {
   /** Registers a native snapshot at once. A held conversation with a newer sequence is kept:
    *  an older read must not undo output that already arrived. */
   register: (snapshot: AcpSessionSnapshot | null | undefined) => void;
+  /** The seq each conversation is held at. One whose events could not be applied is left
+   *  out, so the next read brings it whole. */
+  held: () => Record<string, number>;
   /** Buffers one ordered event; it is applied with the others at the next frame. */
   push: (event: AcpEvent) => void;
   /** Applies every buffered event now. */
@@ -64,21 +67,45 @@ export type AcpStore = {
   foldFailures: () => number;
 };
 
-/** One flush per animation frame. A hidden window runs no frames, so a timer still
- *  drains the buffer there instead of letting it grow. */
+/** The longest pause after one expensive frame; streamed text stays visibly alive. */
+const MAX_REST_MS = 500;
+let restUntil = 0;
+
+/** Measures the frame a flush caused, its render and layout included, and leaves the same
+ *  time to input and scrolling before the next one. A cheap frame asks for no pause. */
+function restAfter(started: number) {
+  if (typeof MessageChannel === 'undefined' || typeof document === 'undefined' || document.hidden) return;
+  const channel = new MessageChannel();
+  channel.port1.onmessage = () => {
+    channel.port1.close();
+    const now = performance.now();
+    restUntil = now + Math.min(MAX_REST_MS, now - started);
+  };
+  channel.port2.postMessage(null);
+}
+
+/** One flush per animation frame, fewer while frames are expensive. A hidden window runs no
+ *  frames, so a timer still drains the buffer there instead of letting it grow. */
 export const frameScheduler: AcpFlushScheduler = (flush) => {
   let done = false;
   let frame = 0;
+  let resting: ReturnType<typeof setTimeout> | undefined;
   const run = () => {
     if (done) return;
     done = true;
     cancel();
-    flush();
+    const started = performance.now();
+    try { flush(); } finally { restAfter(started); }
   };
-  const timer = setTimeout(run, 120);
-  if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(run);
+  const nextFrame = () => { if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(run); };
+  const rest = Math.min(MAX_REST_MS, Math.max(0, restUntil - performance.now()));
+  const timer = setTimeout(run, 120 + rest);
+  // Less than a frame is waited for by the frame itself.
+  if (rest > 16) resting = setTimeout(nextFrame, rest);
+  else nextFrame();
   function cancel() {
     clearTimeout(timer);
+    clearTimeout(resting);
     if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
   }
   return () => {
@@ -156,6 +183,7 @@ export function createAcpStore(options: {
   const schedule = options.schedule ?? frameScheduler;
   const reportFoldError = options.onFoldError ?? consoleReporter;
   let failures = 0;
+  const damaged = new Set<string>();
   const conversations = new Map<string, AcpConversation>();
   const buffer = new Map<string, AcpEvent[]>();
   const retiredIds = new Set<string>();
@@ -271,6 +299,7 @@ export function createAcpStore(options: {
         }
       } catch (error) {
         failures += 1;
+        damaged.add(id);
         try { reportFoldError(id, error); } catch { /* a failing reporter must not stop the frame */ }
         buffer.delete(id);
         return { folded: false, rest: false };
@@ -319,9 +348,11 @@ export function createAcpStore(options: {
         if (folded) commit([id]);
         return;
       }
+      damaged.delete(id);
       storeConversation(id, { snapshot }, existing, true);
       commit([id]);
     },
+    held: () => Object.fromEntries([...conversations].filter(([id]) => !damaged.has(id)).map(([id, { snapshot }]) => [id, snapshot.seq])),
     push(event) {
       if (!event || typeof event.sessionId !== 'string' || retiredIds.has(event.sessionId)) return;
       const events = buffer.get(event.sessionId);
@@ -332,6 +363,7 @@ export function createAcpStore(options: {
     flush,
     retire(id) {
       retiredIds.add(id);
+      damaged.delete(id);
       buffer.delete(id);
       clearAcpRenderCache(id);
       releaseAcpImages(id);
