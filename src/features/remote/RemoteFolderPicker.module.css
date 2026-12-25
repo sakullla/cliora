@@ -20,7 +20,7 @@
 .crumb:last-of-type { flex-shrink: 0; }
 .crumb > svg { flex: none; }
 .crumb > button,
-.crumb > button:hover:not(:disabled) { display: inline-flex; align-items: center; min-width: 0; max-width: 220px; min-height: 26px; padding: 0 var(--space-1_5); overflow: hidden; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-2); font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-regular); text-overflow: ellipsis; white-space: nowrap; box-shadow: none; }
+.crumb > button:hover:not(:disabled) { display: inline-flex; align-items: center; min-width: 0; max-width: 220px; min-height: 26px; padding: 0 var(--space-1_5); overflow: hidden; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-2); font-family: inherit; font-size: var(--fs-caption); font-weight: var(--fw-regular); text-overflow: ellipsis; white-space: nowrap; box-shadow: none; }
 .crumb > button:hover:not(:disabled) { background: var(--surface); color: var(--text); }
 .crumb > button[aria-current] { color: var(--text); font-weight: var(--fw-semibold); }
 .editPath,
@@ -28,7 +28,7 @@
 .crumbs:hover .editPath, .editPath:focus-visible { opacity: 1; }
 .editPath:hover:not(:disabled) { background: var(--surface); color: var(--text); }
 .pathForm { position: relative; display: flex; flex: 1 1 auto; min-width: 0; }
-.pathInput { width: 100%; height: calc(var(--control-h) + var(--space-0_5)); padding: 0 calc(var(--space-12) + var(--space-2)) 0 var(--space-2_5); border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-family: var(--font-mono); font-size: var(--fs-caption); box-shadow: 0 0 0 3px var(--accent-ring); -webkit-user-select: text; user-select: text; }
+.pathInput { width: 100%; height: calc(var(--control-h) + var(--space-0_5)); padding: 0 calc(var(--space-12) + var(--space-2)) 0 var(--space-2_5); border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-family: inherit; font-size: var(--fs-caption); box-shadow: 0 0 0 3px var(--accent-ring); -webkit-user-select: text; user-select: text; }
 .pathInput:focus { outline: none; }
 .pathForm > kbd { position: absolute; top: 50%; right: var(--space-2); transform: translateY(-50%); font-size: var(--fs-micro); pointer-events: none; }
 
@@ -40,7 +40,7 @@
 .hostCopy { display: grid; min-width: 0; }
 .hostCopy strong, .hostCopy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hostCopy strong { font-size: var(--fs-control); font-weight: var(--fw-semibold); }
-.hostCopy small { color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); }
+.hostCopy small { color: var(--text-3); font-family: inherit; font-size: var(--fs-micro); }
 .placeGroup { display: grid; gap: 1px; }
 .groupLabel { padding: 0 var(--space-2) var(--space-1); color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); }
 .place,
@@ -53,7 +53,7 @@
 .place > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .placeCopy { display: grid; text-align: left; }
 .placeCopy > span, .placeCopy > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.placeCopy > small { color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-regular); }
+.placeCopy > small { color: var(--text-3); font-family: inherit; font-size: var(--fs-micro); font-weight: var(--fw-regular); }
 
 .browser { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .browserHead { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2_5) var(--space-4) var(--space-2); }
@@ -129,15 +129,15 @@
 .receipt[data-outcome="pending"] .receiptDot { background: var(--live); animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
 .receiptCopy { display: grid; flex: 1 1 auto; gap: 1px; min-width: 0; font-size: var(--fs-caption); color: var(--text-2); }
-.receiptCopy code { justify-self: start; padding: 0; border: 0; background: none; color: var(--text); font-family: var(--font-mono); font-size: var(--fs-caption); overflow-wrap: anywhere; }
-.receiptCopy small { color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); }
+.receiptCopy code { justify-self: start; padding: 0; border: 0; background: none; color: var(--text); font-family: inherit; font-size: var(--fs-caption); overflow-wrap: anywhere; }
+.receiptCopy small { color: var(--text-3); font-family: inherit; font-size: var(--fs-micro); }
 
 .footer { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--line); background: var(--surface); }
 .selection { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-2); min-width: 0; }
 .selectionGlyph { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: var(--radius-sm); background: var(--surface-3); color: var(--text-2); }
 .selectionCopy { display: grid; min-width: 0; }
 .selectionCopy small { color: var(--text-3); font-size: var(--fs-micro); }
-.selectionCopy code { overflow: hidden; color: var(--text); font-family: var(--font-mono); font-size: var(--fs-control); text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: none; }
+.selectionCopy code { overflow: hidden; color: var(--text); font-family: inherit; font-size: var(--fs-control); text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: none; }
 
 .unavailable { display: flex; align-items: center; justify-content: center; gap: var(--space-2); flex: 1; padding: var(--space-8); color: var(--text-2); }
 

@@ -1872,7 +1872,7 @@ test('R6 regression: disabling mobile remote auto-closes handoff dialog, resets 
   expect(pageErrors).toEqual([]);
 });
 
-test('groups are separated by one line each, all of the same length', async ({ page }) => {
+test('groups are separated by space, with no line between them or their rows', async ({ page }) => {
   await installAcpMock(page);
   await installMobileRemoteHarness(page, { enabled: true, hasTailscale: true, quickTunnelAvailable: true });
   await page.setViewportSize({ width: 1160, height: 2600 });
@@ -1880,29 +1880,18 @@ test('groups are separated by one line each, all of the same length', async ({ p
   const modal = await openMobileRemoteSettings(page);
   const panel = modal.locator('[data-mobile-remote-settings]');
   await expect(panel.locator('[data-paired-device]').first()).toBeVisible();
-  /** Every line drawn across the panel, from top to bottom. */
-  const lines = () => panel.evaluate((root) => {
-    const found = [...root.querySelectorAll<HTMLElement>('section, section div, section ul, section li')].flatMap((node) => {
-      const style = getComputedStyle(node);
-      const box = node.getBoundingClientRect();
-      // A framed box is no separator, and a filled one keeps its own lines inside.
-      if (!box.height || Number.parseFloat(style.borderLeftWidth)) return [];
-      for (let outer = node.parentElement; outer && outer !== root; outer = outer.parentElement) if (Number.parseFloat(getComputedStyle(outer).borderTopLeftRadius)) return [];
-      const span = { left: Math.round(box.left), right: Math.round(box.right) };
-      return [
-        ...(Number.parseFloat(style.borderTopWidth) ? [{ ...span, y: Math.round(box.top) }] : []),
-        ...(Number.parseFloat(style.borderBottomWidth) ? [{ ...span, y: Math.round(box.bottom) }] : []),
-      ];
-    });
-    return found.sort((a, b) => a.y - b.y);
-  });
   const check = async (where: string) => {
-    const all = await lines();
-    expect(all.length, where).toBeGreaterThan(5);
-    expect(new Set(all.map((line) => `${line.left}-${line.right}`)).size, where).toBe(1);
-    // The shortest thing between two lines is a row; anything less is a doubled line.
-    const near = all.slice(1).filter((line, index) => line.y - all[index].y < 32).map((line) => line.y);
-    expect(near, where).toEqual([]);
+    const seen = await panel.evaluate((root) => {
+      const shown = [...root.querySelectorAll<HTMLElement>('section, section div, section ul, section li')].filter((node) => node.getBoundingClientRect().height);
+      const lined = shown.filter((node) => { const style = getComputedStyle(node); return !Number.parseFloat(style.borderLeftWidth) && (Number.parseFloat(style.borderTopWidth) || Number.parseFloat(style.borderBottomWidth)); });
+      const groups = [...root.querySelectorAll(':scope > section')].map((node) => node.getBoundingClientRect()).filter((box) => box.height);
+      return { lined: lined.map((node) => node.className), gaps: groups.slice(1).map((box, index) => Math.round(box.top - groups[index].bottom)), rows: [...root.querySelectorAll('[data-paired-device]')].map((node) => Math.round(node.getBoundingClientRect().height)) };
+    });
+    expect(seen.lined, where).toEqual([]);
+    expect(seen.gaps.length, where).toBeGreaterThan(0);
+    expect(Math.min(...seen.gaps), where).toBeGreaterThanOrEqual(16);
+    expect(new Set(seen.gaps).size, where).toBe(1);
+    expect(Math.max(...seen.rows), where).toBeLessThanOrEqual(52);
   };
   for (const [width, theme] of [[1160, 'light'], [720, 'dark']] as const) {
     await page.setViewportSize({ width, height: 2600 });

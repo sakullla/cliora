@@ -2,8 +2,8 @@
 
 .modal {
   /* Grows with a large window up to a readable row length. */
-  width: min(clamp(1040px, 64vw, 1240px), calc(100vw - var(--space-10)));
-  height: min(clamp(760px, 80dvh, 960px), calc(100dvh - var(--space-10)));
+  width: min(clamp(980px, 58vw, 1080px), calc(100vw - var(--space-10)));
+  height: min(clamp(680px, 78dvh, 880px), calc(100dvh - var(--space-10)));
   max-width: none;
   max-height: none;
   margin: auto;
@@ -28,7 +28,6 @@
 }
 .modal::backdrop {
   background: var(--overlay);
-  backdrop-filter: blur(var(--dialog-backdrop-blur));
   animation: fade-in var(--medium) var(--ease);
 }
 @media (prefers-reduced-motion: reduce) {
@@ -40,7 +39,7 @@
 
 .shell {
   display: grid;
-  grid-template-columns: 224px minmax(0, 1fr);
+  grid-template-columns: 200px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-width: 0;
@@ -54,8 +53,7 @@
   gap: var(--space-2_5);
   min-width: 0;
   min-height: 0;
-  padding: var(--space-3_5) var(--space-2_5);
-  border-right: 1px solid var(--line);
+  padding: var(--space-4) var(--space-2);
   background: var(--sidebar);
 }
 
@@ -64,7 +62,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: 0 var(--space-1_5);
+  padding: 0 var(--space-2);
 }
 
 .brandRow {
@@ -74,20 +72,10 @@
   min-width: 0;
 }
 
-.brandBadge {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 20px;
-  height: 20px;
-  color: var(--text-2);
-}
-
 .modalTitle {
   margin: 0;
-  font-size: var(--fs-heading);
-  font-weight: var(--fw-bold);
-  letter-spacing: -.015em;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 
@@ -112,7 +100,7 @@
 }
 .list {
   display: grid;
-  gap: var(--space-0_5);
+  gap: 1px;
 }
 /* The global button reset centers content; navigation rows start every glyph on one left edge. */
 .item {
@@ -123,8 +111,8 @@
   width: 100%;
   min-width: 0;
   height: auto;
-  min-height: var(--row-h);
-  padding: var(--space-1) var(--space-2);
+  min-height: var(--row-h-compact);
+  padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius);
   background: transparent;
@@ -195,20 +183,22 @@
   justify-content: space-between;
   gap: var(--space-4);
   flex: none;
-  padding: calc(var(--panel-pad) - var(--space-1)) var(--page-gutter);
+  padding: var(--space-3) var(--space-3) var(--space-1) var(--space-8);
   background: var(--surface);
 }
 .stageCopy {
-  display: grid;
-  gap: var(--space-0_5);
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2_5);
   min-width: 0;
 }
 .stageTitle {
+  flex: none;
   font-family: var(--font-display);
   font-size: var(--fs-heading);
-  font-weight: var(--fw-bold);
+  font-weight: var(--fw-semibold);
   letter-spacing: -.015em;
-  line-height: 1.25;
+  line-height: 1.4;
   color: var(--text);
 }
 .stageHint {
@@ -230,9 +220,9 @@
   overscroll-behavior: contain;
   /* Sticky children (group headers, editor action bars) offset by these to reach the scrollport edge:
      sticky insets are measured from the scroller's content box, not its padding edge. */
-  --settings-scroll-pad-top: var(--panel-pad);
+  --settings-scroll-pad-top: var(--space-2);
   --settings-scroll-pad-bottom: var(--space-6);
-  padding: var(--settings-scroll-pad-top) var(--page-gutter) var(--settings-scroll-pad-bottom);
+  padding: var(--settings-scroll-pad-top) var(--space-8) var(--settings-scroll-pad-bottom);
   /* Anchors and focused cards land below the stage header with their top edge visible. */
   scroll-padding-top: var(--panel-pad);
 }
@@ -305,7 +295,8 @@
   width: 100%;
   min-width: 0;
   height: auto;
-  padding: var(--space-2) var(--row-pad-x);
+  min-height: var(--row-h-detail);
+  padding: 0 var(--row-pad-x);
   border: 0;
   border-radius: var(--radius);
   background: transparent;
@@ -325,11 +316,9 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 34px;
-  height: 34px;
-  border-radius: var(--radius);
-  background: var(--surface-3);
-  color: var(--text-2);
+  width: 20px;
+  height: 20px;
+  color: var(--text-3);
 }
 .resultBody {
   display: grid;
@@ -394,8 +383,6 @@
   .sidebar {
     gap: var(--space-2_5);
     padding: var(--space-3) var(--space-4) var(--space-2_5);
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
   }
   .mobileClose {
     display: grid;
@@ -407,7 +394,7 @@
     padding: var(--space-2_5) var(--space-4);
   }
   .stageHint {
-    white-space: normal;
+    display: none;
   }
   .navWrap {
     flex: none;

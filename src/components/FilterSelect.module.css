@@ -158,7 +158,7 @@
 .optionCopy > small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.35; }
 .optionCopy > strong { font-weight: var(--fw-medium); }
 .optionCopy > strong mark { padding: 0; border-radius: var(--radius-xs); background: transparent; color: inherit; font-weight: var(--fw-semibold); text-decoration: underline; text-decoration-color: var(--text-3); text-decoration-thickness: 2px; text-underline-offset: 2px; }
-.optionCopy > small { color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-regular); }
+.optionCopy > small { color: var(--text-3); font-family: inherit; font-size: var(--fs-micro); font-weight: var(--fw-regular); }
 .optionMarks > em { color: var(--text-3); font-size: var(--fs-caption); font-style: normal; font-weight: var(--fw-medium); }
 .optionMarks svg { flex: none; color: var(--text); }
 .list > [role="option"]:focus, .list > [role="option"]:focus-visible { outline: none; }

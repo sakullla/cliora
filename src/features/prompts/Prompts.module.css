@@ -103,39 +103,37 @@
 .keyHints span { display: inline-flex; align-items: center; gap: var(--space-1); }
 .keyHints kbd { min-width: 18px; padding: 0 var(--space-1); border: 1px solid var(--line); border-radius: var(--radius-xs); background: var(--surface-2); font-family: inherit; font-size: var(--fs-micro); line-height: 17px; text-align: center; }
 
-/* ---- Library ---- */
-.library { position: relative; display: grid; gap: var(--region-gap); min-width: 0; }
-.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); min-width: 0; }
-.toolbarSearch { flex: 1 1 280px; min-width: 200px; }
-.toolbarSelect { flex: 0 1 180px; min-width: 140px; }
-.resultBar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1_5) var(--space-2); min-width: 0; font-size: var(--fs-caption); }
-.tagChip { max-width: 170px; }
+/* ---- Library: what stands above and below the list; the list and its detail are LibrarySplit ---- */
+.library { position: relative; display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
+.library > :global(:is(.status-banner, .error-banner)) { flex: none; margin: 0 var(--space-3) var(--space-2); }
+.toolbar { display: flex; align-items: center; gap: var(--space-0_5); min-width: 0; }
+.toolbarSearch.toolbarSearch { flex: 1 1 0; min-width: 0; border-color: transparent; background: var(--surface-2); }
+.toolbarSearch.toolbarSearch:focus-within { border-color: var(--control-line-hover); outline: none; box-shadow: none; }
+.modeToggle.modeToggle[aria-pressed="true"] { background: var(--selected); color: var(--text); }
+.modeToggle.modeToggle[aria-pressed="true"]:first-of-type { color: var(--wait); }
+.toolbarPicks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1); min-width: 0; }
+.toolbarPicks > * { min-width: 0; }
+.toolbarPicks :global(button[data-select-trigger]) { width: 100%; min-height: var(--control-h-sm); padding-inline: var(--space-2); border-color: transparent; background-color: transparent; color: var(--text-2); font-size: var(--fs-control); }
+.toolbarPicks :global(button[data-select-trigger]):hover { background-color: var(--row-hover); color: var(--text); }
+/* One line of the common tags, whole ones only; the select above has all. Filters in use take the lines they need. */
+.resultBar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-0_5); min-width: 0; max-height: var(--control-h-xs); overflow: hidden; }
+.resultBar:is([data-filtering], :focus-within) { max-height: none; }
+.resultBar > * { flex: none; max-width: 100%; }
+.resultBar > .tagChip { border-color: transparent; background: transparent; font-weight: var(--fw-regular); }
+.resultBar > .tagChip:hover { background: var(--row-hover); }
+.resultBar > .tagChip[data-active="true"] { background: var(--selected); font-weight: var(--fw-semibold); }
+.tagChip { max-width: 150px; }
 .tagChip > span { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; }
 .tagChip > span > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tagChip svg { flex: none; }
+.clearAll.clearAll { min-height: var(--control-h-xs); margin-left: auto; padding: 0 var(--space-1_5); }
 .staleDetail { color: var(--text-2); }
-.libraryList { display: grid; min-width: 0; overflow-x: clip; border-block: 1px solid var(--line); }
-.libraryList:not(:has(article)) { border: 0; }
-.libraryList > .hint { padding: var(--space-4); }
-.row { position: relative; display: grid; gap: var(--space-1); min-width: 0; padding: var(--library-row-pad-y) var(--row-pad-x); transition: background-color var(--fast) var(--ease); }
-.row + .row::before { content: ''; position: absolute; top: 0; right: 0; left: 0; height: 1px; background: var(--line); pointer-events: none; }
-.row:hover, .row:focus-within { background: var(--row-hover); }
-.row[data-selected] { background: var(--selected); }
-/* Under the title: the checkbox before it is --check-size wide. */
-.row > .summary { -webkit-line-clamp: 1; padding-inline-start: calc(var(--check-size) + var(--space-2_5)); }
-.rowCheck { flex: none; margin: 0; opacity: 0; transition: opacity var(--fast) var(--ease); }
-li:hover > .rowCheck, li:focus-within > .rowCheck, .row:hover .rowCheck, .row:focus-within .rowCheck, .rowCheck:checked, .library[data-selecting] .rowCheck { opacity: 1; }
-.cardHead { display: flex; align-items: center; gap: var(--space-2_5); min-width: 0; min-height: var(--control-h-sm); }
-.cardTitle { display: contents; }
-.cardHead .rowButton { display: block; flex: 0 1 auto; width: auto; min-height: var(--control-h-sm); min-width: 0; max-width: 58%; }
-.cardHead .rowButton strong { font-size: var(--fs-title); }
-.cardHead .rowButton:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
-.starMark { flex: none; margin-inline-start: calc(var(--space-1_5) * -1); color: var(--warning); fill: currentColor; }
-/* Beside a long title the facts keep some room and wrap instead of being squeezed away. */
-.cardMeta { flex: 1 1 0; flex-wrap: wrap; min-width: 96px; }
-.cardMeta > * { flex: none; max-width: 100%; }
-.rowActions { display: flex; flex: none; align-items: center; gap: var(--space-1); margin-inline-start: auto; }
-.primaryAction { flex: none; }
+.rowCheck { opacity: 0; }
+li:hover > .rowCheck, li:focus-within > .rowCheck, .rowCheck:checked, .library[data-selecting] .rowCheck { opacity: 1; }
+.library[data-selecting] li [data-list-row] > button > span:first-child { visibility: hidden; }
+.starMark { color: var(--wait); fill: currentColor; }
+.library .pageNav { flex: 1; justify-content: flex-end; gap: 0; margin: 0; }
+.library .pageRange { margin-right: auto; padding-left: var(--space-1); white-space: nowrap; }
 .danger, .danger:hover:not(:disabled) { color: var(--danger); }
 .danger:hover:not(:disabled) { background: var(--danger-soft); }
 .tagField { display: grid; gap: var(--space-1_5); min-width: 0; }
@@ -151,36 +149,11 @@ li:hover > .rowCheck, li:focus-within > .rowCheck, .row:hover .rowCheck, .row:fo
 .tagOptions > [role="option"] { padding: var(--space-1) var(--space-2); overflow: hidden; border-radius: var(--radius-sm); color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-regular); line-height: 20px; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; user-select: none; }
 .tagOptions > [role="option"]:hover { background: var(--surface-3); }
 .tagOptions > [role="option"][aria-selected="true"] { background: var(--selected); font-weight: var(--fw-semibold); }
-.secondaryAction { transition: opacity var(--fast) var(--ease), color var(--fast) var(--ease), background-color var(--fast) var(--ease); }
-.secondaryAction[data-copied="true"] { color: var(--text); background: var(--selected); }
-/* At rest secondary actions (copy & edit) stay softly visible like Rules/MCP cards,
-   rising to full contrast on hover or keyboard focus so discoverability never relies on blind hover. */
-@media (hover: hover) {
-  .secondaryAction:not([data-copied="true"]) { opacity: .76; color: var(--text-3); }
-  .favorite:not([aria-pressed="true"]) { opacity: .62; transition: opacity var(--fast) var(--ease), color var(--fast) var(--ease), background-color var(--fast) var(--ease); }
-  .row:hover .secondaryAction:not(:disabled),
-  .row:focus-within .secondaryAction:not(:disabled),
-  .secondaryAction:focus-visible:not(:disabled),
-  .row:hover .favorite:not(:disabled),
-  .row:focus-within .favorite:not(:disabled),
-  .favorite:focus-visible:not(:disabled) { opacity: 1; }
-  .row:hover .secondaryAction:disabled,
-  .row:focus-within .secondaryAction:disabled,
-  .row:hover .favorite:disabled,
-  .row:focus-within .favorite:disabled { opacity: .5; }
-  .row:hover .secondaryAction:not(:disabled):not([data-copied="true"]),
-  .row:focus-within .secondaryAction:not(:disabled):not([data-copied="true"]) { color: var(--text-2); }
-  .row .secondaryAction:hover:not(:disabled):not([data-copied="true"]) { color: var(--text); }
-}
-@media (hover: none) {
-  .secondaryAction:not(:disabled), .favorite:not(:disabled), .rowCheck:not(:disabled) { opacity: 1; }
-  .secondaryAction:disabled, .favorite:disabled { opacity: .5; }
-}
-.selectionBar { position: sticky; bottom: var(--space-4); z-index: 3; display: flex; align-items: center; gap: var(--space-2_5); justify-self: center; width: min(560px, 100%); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3_5); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--surface-glass); box-shadow: var(--shadow-lg); backdrop-filter: blur(12px); font-size: var(--fs-caption); animation: selection-in var(--medium) var(--ease); }
+@media (hover: none) { .rowCheck { opacity: 1; } }
+.selectionBar { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; color: var(--text-2); font-size: var(--fs-caption); }
+.selectionBar > .count { flex: 1 1 auto; }
 .count { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.selectionGap { flex: 1; }
-@keyframes selection-in { from { opacity: 0; transform: translateY(6px); } }
-@media (prefers-reduced-motion: reduce) { .selectionBar { animation: none; } }
+.selectionBar > .count { flex: 1 1 auto; }
 
 /* ---- Batch assign ---- */
 .assignList { display: grid; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); }
@@ -218,19 +191,4 @@ li:hover > .rowCheck, li:focus-within > .rowCheck, .row:hover .rowCheck, .row:fo
 @media (max-width: 760px) {
   .browser, .scopeRow { grid-template-columns: 1fr; }
   .browser { grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); }
-}
-/* The page beside an open sidebar is narrow long before the window is: the facts go below the title. */
-@container (max-width: 760px) {
-  .cardHead { flex-wrap: wrap; }
-  /* A long title is cut beside the actions; they go below it only when it would keep less than this. */
-  .cardTitle { display: flex; flex: 1 1 140px; align-items: center; gap: var(--space-2_5); min-width: 0; }
-  .cardHead .rowButton { max-width: 100%; }
-  .rowActions { flex-wrap: wrap; }
-  .cardMeta { flex-basis: 100%; order: 3; padding-inline-start: calc(var(--check-size) + var(--space-2_5)); }
-}
-/* Narrower still, the title has a line and the facts share the next one with the actions, so a long title
-   changes no height. */
-@container (max-width: 600px) {
-  .cardTitle { flex-basis: calc(100% - var(--check-size) - var(--space-2_5) - 1px); }
-  .cardMeta { flex: 1 1 calc(88px + var(--check-size) + var(--space-2_5)); order: 0; min-width: 0; line-height: 1.3; }
 }

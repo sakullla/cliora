@@ -12,7 +12,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const iso = (daysAgo) => new Date(Date.now() - daysAgo * 86400000).toISOString();
 const doc = (name, description, type, daysAgo, body) => `---\nname: ${name}\ndescription: "${description}"\nmetadata:\n  node_type: memory\n  type: ${type}\n  originSessionId: 0f6c2a5e-8f0b-4f61-9a43-2d1b6f0c11aa\n  modified: ${iso(daysAgo)}\n---\n\n${body}\n`;
 
-const fixtures = {
+export const fixtures = {
   qoder_cn: {
     name: 'Qoder CN', switchShared: false, nativeFileNames: true,
     switchGroups: [
@@ -62,7 +62,7 @@ const fixtures = {
   },
 };
 
-function installMock(seed) {
+export function installMock(seed) {
   const state = { ...seed, off: seed.off ?? false };
   const tools = Object.keys(state.fixtures);
   const registered = tools.map((id) => ({ id, name: state.fixtures[id].name, interfaceFormats: [], projectModelOverride: false, yoloAvailable: false, launchForm: 'terminal', nativeConfig: { state: 'available', reason: '' }, launch: { state: 'planned', reason: '' }, resume: { state: 'planned', reason: '' }, resources: { state: 'planned', reason: '' }, history: { state: 'planned', reason: '' }, management: { accounts: false, mcp: false, skills: false, agents: false, plugins: false, projectPlugins: false, memory: state.fixtures[id].management } }));

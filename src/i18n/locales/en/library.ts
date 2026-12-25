@@ -15,6 +15,7 @@ export default {
     url: 'Address',
     env: 'Environment',
     headers: 'Headers',
+    back: 'Back to the list',
     namesOnly: 'Names only. Open the editor to see values.',
     files: 'Files',
     source: 'Source',

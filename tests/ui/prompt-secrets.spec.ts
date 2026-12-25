@@ -197,8 +197,8 @@ test('a prompt, its copy, a search and a new session carry the reference only', 
 
     const search = list.getByRole('textbox', { name: '搜索资料' });
     await search.fill('运维交接');
-    const card = list.locator('article').filter({ hasText: '运维交接' });
-    await expect(card.locator('[data-prompt-preview]')).toHaveText(reference);
+    const card = list.locator('[data-library-detail]').filter({ hasText: '运维交接' });
+    await expect(card.locator('[data-library-detail-body]')).toHaveText(reference);
     await card.getByRole('button', { name: '复制全文', exact: true }).click();
     await expect.poll(() => page.evaluate(() => (window as unknown as { __copied: string[] }).__copied)).toEqual([reference]);
 

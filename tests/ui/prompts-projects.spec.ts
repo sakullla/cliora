@@ -93,7 +93,8 @@ test('late prompt body reads cannot insert into a different session', async ({ p
 
 test('batch import previews multiline files and retries only unfinished entries', async ({ page }) => {
   await install(page); const panel = await library(page);
-  await panel.getByRole('button', { name: '批量导入', exact: true }).click();
+  await panel.getByRole('button', { name: '更多', exact: true }).click();
+  await page.getByRole('menuitem', { name: '批量导入', exact: true }).click();
   const input = page.getByRole('dialog', { name: '导入提示词' });
   await input.getByLabel('JSON 内容').fill(JSON.stringify([{ title: 'first', body: 'one\ntwo' }, { title: 'broken', body: 'preserved' }]));
   await page.evaluate(() => { (window as any).__promptFixture.failTitle = 'broken'; });
@@ -108,7 +109,8 @@ test('batch import previews multiline files and retries only unfinished entries'
   await expect(preview.getByRole('status').filter({ hasText: '已保存' })).toHaveCount(2);
   expect(await page.evaluate(() => (window as any).__promptFixture.documents.local.filter((item: any) => ['first', 'broken'].includes(item.title)).length)).toBe(2);
   await preview.getByRole('button', { name: '关闭', exact: true }).click();
-  await panel.getByRole('button', { name: '批量导入', exact: true }).click();
+  await panel.getByRole('button', { name: '更多', exact: true }).click();
+  await page.getByRole('menuitem', { name: '批量导入', exact: true }).click();
   await input.getByLabel('JSON 内容').fill('[{"title":"cancelled","body":"not saved"}]');
   await input.getByRole('button', { name: '预览导入' }).click();
   await preview.getByRole('button', { name: '关闭', exact: true }).click();

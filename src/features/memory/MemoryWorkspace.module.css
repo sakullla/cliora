@@ -6,22 +6,29 @@
 .sourceSelect > button { min-height: 30px; font-size: var(--fs-control); }
 /* Longer labels (English) wrap onto a second row instead of scrolling the last option out of sight. */
 /* The shared segmented control, allowed to wrap. */
-.typeFilter { composes: segmented from '../../components/ui/Segmented.module.css'; flex: 1 1 100%; flex-wrap: wrap; min-width: 0; }
-.typeFilter[data-size] > button { flex: 1 0 auto; padding: 0 var(--space-1_25); }
+.typeFilter { composes: segmented from '../../components/ui/Segmented.module.css'; flex: 1 0 max-content; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+[data-single] .typeFilter { flex-grow: 0; }
+.typeFilter[data-size] > button { flex: 1 0 auto; padding: 0 var(--space-1); }
 
 /* ---------- Badges ---------------------------------------------------- */
 
-/* Plain words on one line under an entry: its type, where it is stored, and when it changed. */
-.rowMeta { flex-wrap: nowrap; font-size: var(--fs-caption); }
-nav > .row { gap: 0; padding-block: var(--space-1); }
-.rowType { flex: none; }
-/* Beside a document in the smallest two columns a row is its title and its place; the document says the rest. */
-@media (min-width: 761px) {
-  @container document (min-width: 560px) and (max-width: 600px) {
-    .rowSummary { display: none; }
-  }
+/* Two lines per entry: its title and when it changed, then its type, where it is stored and what it says.
+   With no document open the same parts are three columns on one line. */
+nav > .row { grid-template-columns: minmax(0, 1fr) auto; align-content: center; align-items: center; gap: 0 var(--space-2_5); min-height: var(--row-h-detail); padding-block: var(--space-0_5); }
+.rowTime { grid-row: 1; grid-column: 2; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rowMeta.rowMeta { grid-row: 2; grid-column: 1 / -1; flex-wrap: nowrap; justify-content: flex-start; gap: 0; }
+[data-single] nav > .row { grid-template-columns: minmax(180px, 3fr) minmax(0, 7fr) 88px; gap: 0 var(--space-5); min-height: var(--row-h); }
+[data-single] .rowTime { grid-column: 3; text-align: right; }
+[data-single] .rowMeta.rowMeta { grid-row: 1; grid-column: 2; }
+@container document (max-width: 620px) {
+  [data-single] nav > .row { grid-template-columns: minmax(0, 1fr) auto; min-height: var(--row-h-detail); }
+  [data-single] .rowTime { grid-column: 2; }
+  [data-single] .rowMeta.rowMeta { grid-row: 2; grid-column: 1 / -1; }
 }
-.rowScope { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rowMeta > * + *::before { content: '·'; margin: 0 var(--space-1_25); color: var(--text-3); }
+.rowMeta > .rowSummary { flex: 1 1 0; min-width: 7em; color: var(--text-3); }
+.rowType { flex: none; }
+.rowScope { flex: 0 1 auto; min-width: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .scopeBadge { flex: 0 1 auto; max-width: 70%; }
 .metaText { display: inline-flex; align-items: center; gap: var(--space-1_5); min-width: 0; color: var(--text-3); font-size: var(--fs-caption); white-space: nowrap; }
@@ -29,41 +36,30 @@ nav > .row { gap: 0; padding-block: var(--space-1); }
 
 /* ---------- Switches under the list ----------------------------------- */
 
-.autoToggle { display: inline-flex; flex: 1 1 100%; align-items: center; gap: var(--space-2_5); min-height: 32px; padding: 0 var(--space-1_5) 0 var(--space-2_5); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
-.autoToggle > input { margin-left: auto; }
-.autoToggle[data-state="off"] { border-color: var(--warning-line); background: color-mix(in srgb, var(--warning-soft) 70%, var(--surface)); }
+/* Plain rows on the list's own surface: no box around the switches and no lines between them. */
+.switchPanel { display: grid; flex: 1 1 100%; min-width: 0; }
+.autoToggle, .storeSwitch, .scopeSwitch { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--row-h-compact); padding: 0 var(--space-1_5); }
+.autoToggle > input, .storeSwitch > input { margin-left: auto; }
 .autoDot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); }
 .autoToggle[data-state="on"] .autoDot { background: var(--text-2); }
 .autoToggle[data-state="off"] .autoDot { background: var(--warning); }
-.autoLabel { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); white-space: nowrap; }
-
-.storeSwitch { display: flex; flex: 1 1 100%; align-items: center; gap: var(--space-1_5); min-width: 0; min-height: 28px; padding: 0 var(--space-1) 0 var(--space-2); border-radius: var(--radius-sm); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); }
-.storeSwitch > input { margin-left: auto; }
-.storeSwitchName { display: inline-flex; align-items: center; gap: var(--space-1_5); min-width: 0; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
+.autoLabel { min-width: 0; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-medium); white-space: nowrap; }
+.storeSwitchName { display: inline-flex; align-items: center; gap: var(--space-1_5); min-width: 0; color: var(--text-2); font-size: var(--fs-caption); }
+.storeSwitchName > svg { flex: none; color: var(--text-3); }
 .storeSwitchName span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.scopeSwitch { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; padding: var(--space-1_5) var(--space-1_5) var(--space-1_5) var(--space-2_5); border-radius: var(--radius-sm); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); }
-.scopeSwitch strong { color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
+.scopeSwitch { flex-wrap: wrap; gap: 0 var(--space-2); }
+.scopeSwitch strong { color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
 .scopeSwitch span { flex: 1 1 120px; min-width: 0; color: var(--text-3); font-size: var(--fs-caption); overflow-wrap: anywhere; }
-.scopeSwitch > select { min-height: 28px; max-width: 148px; font-size: var(--fs-caption); }
-/* One panel for the switches under the list: a single frame with hairlines between
-   the master switch, the scope switches and each store, instead of one bordered
-   box per control. */
-.switchPanel { display: grid; flex: 1 1 100%; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
-.switchPanel > * { border: 0; border-radius: 0; box-shadow: none; }
-.switchPanel > * + * { border-top: 1px solid var(--line); }
-.switchPanel > .autoToggle, .switchPanel > .storeSwitch, .switchPanel > .scopeSwitch { background: transparent; }
-.switchPanel > .autoToggle[data-state="off"] { background: color-mix(in srgb, var(--warning-soft) 70%, var(--surface)); }
-.offNote { display: inline-flex; flex: 1 1 100%; align-items: center; gap: var(--space-1_5); max-width: 100%; min-height: 28px; margin: 0; padding: 0 var(--space-2_5); border-radius: var(--radius-sm); background: var(--warning-soft); color: var(--warning); font-size: var(--fs-caption); font-weight: var(--fw-semibold); line-height: 1.3; box-shadow: inset 0 0 0 1px var(--warning-line); }
-/* Inside the switch panel the panel already draws the frame and the row separators. */
-.switchPanel > .offNote { border-radius: 0; box-shadow: none; }
+.scopeSwitch > select { min-height: 26px; max-width: 148px; font-size: var(--fs-caption); }
+.offNote { display: flex; align-items: center; gap: var(--space-1_5); max-width: 100%; min-height: 28px; margin: 0; padding: 0 var(--space-1_5); color: var(--warning); font-size: var(--fs-caption); line-height: 1.3; }
 .offNote > svg { flex: none; }
 
 /* ---------- Notices --------------------------------------------------- */
 
 .sourceFailures { display: grid; gap: var(--space-1_5); }
-.sourceFailures p, .hint { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; padding: var(--space-2_5) var(--space-3); border-radius: var(--radius); background: var(--warning-soft); color: var(--text); font-size: var(--fs-control); line-height: 1.55; box-shadow: inset 0 0 0 1px var(--warning-line); overflow-wrap: anywhere; }
+.sourceFailures p, .hint { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; padding: var(--space-2_5) var(--space-3); border-radius: var(--radius); background: var(--warning-soft); color: var(--text); font-size: var(--fs-control); line-height: 1.55; overflow-wrap: anywhere; }
 .sourceFailures svg, .hint svg { flex: none; margin-top: var(--space-0_5); color: var(--warning); }
-.hint { background: var(--info-soft); box-shadow: inset 0 0 0 1px var(--info-line); }
+.hint { background: var(--info-soft); }
 .hint svg { color: var(--info); }
 
 .loading { display: grid; align-content: start; gap: var(--space-3); padding: var(--space-3); }
@@ -75,5 +71,5 @@ nav > .row { gap: 0; padding-block: var(--space-1); }
 .idInput:focus-within { outline: var(--focus-ring); outline-offset: -1px; box-shadow: 0 0 0 3px var(--accent-ring); border-color: var(--accent); }
 .conflictDialog { display: grid; gap: var(--space-3); min-width: 0; }
 .idInput[data-invalid] { border-color: var(--danger); }
-.idInput > input, .idInput > input:focus { flex: 1 1 auto; min-width: 0; border: 0; outline: 0; box-shadow: none; background: transparent; font-family: var(--font-mono); }
-.idInput > span { flex: none; padding: 0 var(--space-3) 0 var(--space-0_5); color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-control); }
+.idInput > input, .idInput > input:focus { flex: 1 1 auto; min-width: 0; border: 0; outline: 0; box-shadow: none; background: transparent; }
+.idInput > span { flex: none; padding: 0 var(--space-3) 0 var(--space-0_5); color: var(--text-3); font-size: var(--fs-control); }

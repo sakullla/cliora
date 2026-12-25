@@ -185,7 +185,6 @@
   --radius-pill: 999px;
   --radius-logo: 22%;
   --dialog-radius: var(--radius-xl);
-  --dialog-backdrop-blur: 4px;
 
   /* Surfaces separate by lightness and hairlines; only overlays (--shadow-md, --shadow-lg) and the raised
      segment cast a shadow. The surface shadows stay as names so a component keeps one place to change. */

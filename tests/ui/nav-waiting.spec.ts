@@ -55,8 +55,12 @@ test('another page shows how many sessions wait, apart from the running count, u
   const live = page.locator('.nav-live-pill');
   const [waiting, running] = await Promise.all([pill(page), live].map((node) => node.evaluate((el) => ({ box: el.getBoundingClientRect().toJSON(), color: getComputedStyle(el).backgroundColor }))));
   expect(waiting.color).not.toBe(running.color);
-  // What runs stands left of the icon, what waits right of it.
-  expect(running.box.right).toBeLessThanOrEqual(waiting.box.left);
+  // What waits is a badge at the icon's upper right, what runs a line under the name.
+  const parts = await entry(page).evaluate((button) => Object.fromEntries(['.nav-glyph svg', '.nav-text'].map((name) => [name, button.querySelector(name)!.getBoundingClientRect().toJSON()])));
+  expect(waiting.box.left).toBeGreaterThanOrEqual(parts['.nav-glyph svg'].left + 8);
+  expect(waiting.box.top).toBeLessThanOrEqual(parts['.nav-glyph svg'].top + 2);
+  expect(waiting.box.bottom).toBeLessThanOrEqual(parts['.nav-text'].top + 2);
+  expect(running.box.top).toBeGreaterThanOrEqual(parts['.nav-text'].bottom - 2);
 
   // Folded, the numbers stand above and below the glyph, clear of it.
   await page.getByRole('button', { name: '折叠侧栏', exact: true }).click();
@@ -197,7 +201,7 @@ test('three-digit counts leave the workbench glyph recognisable at every density
       });
     });
     expect(covered).toHaveLength(2);
-    // The counts stand on both sides of the icon.
+    // Neither count takes any of the icon.
     for (const one of covered) { expect(one.share, density).toBe(0); expect(one.cut, density).toBe(false); }
   }
 });

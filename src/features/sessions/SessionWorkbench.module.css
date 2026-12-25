@@ -366,8 +366,6 @@
 
 .railSummaryTools { display: inline-flex; flex: none; align-items: center; margin-left: auto; }
 .railWorking + .railSummaryTools { margin-left: 0; }
-/* In a narrow list the line itself opens the inbox, so the bell beside it makes room for its count. */
-@container (max-width: 236px) { .railNeeds[data-inbox-opener] ~ .railSummaryTools [data-inbox-trigger] { display: none; } }
 /* One constant line: how many sessions need someone, and how many are writing. */
 .railSummaryRow { container-type: inline-size; display: flex; align-items: center; gap: var(--space-1); min-width: 0; height: var(--control-h-xs); }
 .railNeeds,
@@ -376,6 +374,13 @@
 .railNeeds[data-quiet],
 .railNeeds[data-quiet]:hover:not(:disabled) { background: transparent; color: var(--text-2); box-shadow: none; font-weight: var(--fw-regular); }
 .railNeeds[data-quiet]:hover:not(:disabled) { background: var(--wb-row-hover); }
+.railNeedsGroup { display: inline-flex; flex: 0 1 auto; align-items: center; min-width: 0; border-radius: var(--radius-sm); background: var(--warning-soft); }
+.railNeedsGroup > .railNeeds { padding-right: var(--space-1); }
+.railNeedsGroup > span:last-child { flex: none; }
+.railNeedsGroup [data-inbox-trigger] { height: var(--control-h-xs); min-width: 24px; background: transparent; color: var(--warning); }
+.railNeedsGroup [data-inbox-trigger]:hover { background: color-mix(in srgb, var(--wait) 18%, transparent); color: var(--warning); }
+/* The line has said the number; the inbox repeats it only when it holds more than this host's. */
+.railNeedsGroup:not([data-inbox-more]) [data-inbox-count] { position: absolute; width: 1px; height: 1px; min-width: 0; padding: 0; overflow: hidden; clip-path: inset(50%); }
 .railNeeds:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .railNeeds[data-quiet]:disabled { background: transparent; color: var(--text-3); box-shadow: none; font-weight: var(--fw-regular); opacity: 1; cursor: default; }
 .railNeeds > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

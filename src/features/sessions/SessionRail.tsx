@@ -760,23 +760,23 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
       {!compact && !narrow && total > 0 && <div className={styles.railSummaryRow} data-rail-summary="">
         {/* This host only. "Nothing" is said when the inbox, which spans all hosts, agrees. */}
         {needsCount > 0
-          ? <button key="locate" type="button" className={styles.railNeeds} data-rail-needs={needsCount}
+          // One entry with two parts: the line opens the next session, its end opens the inbox.
+          ? <span key="needs" className={styles.railNeedsGroup} data-inbox-more={inboxCount > needsCount ? '' : undefined}><button type="button" className={styles.railNeeds} data-rail-needs={needsCount}
             aria-label={t('sessions.railNeedsLabel', { count: needsCount })} title={t('sessions.railNeedsLocate')} onClick={locateNext}>
             <Icon name="arrowRight" size={12} />
             <span>{t('sessions.railNeeds', { count: needsCount })}</span>
-          </button>
+          </button>{inboxSlot}</span>
           : <button key="inbox" type="button" className={styles.railNeeds} data-rail-needs={0} data-quiet="" disabled={inboxCount === 0}
-            data-inbox-opener={inboxCount > 0 ? '' : undefined} aria-haspopup={inboxCount > 0 ? 'dialog' : undefined} aria-expanded={inboxCount > 0 ? inboxOpen : undefined}
+            data-inbox-opener={inboxCount > 0 ? '' : undefined} data-inbox-trigger={inboxCount > 0 ? '' : undefined} aria-haspopup={inboxCount > 0 ? 'dialog' : undefined} aria-expanded={inboxCount > 0 ? inboxOpen : undefined}
             aria-label={inboxCount > 0 ? `${t('sessions.railNeedsHereNone')} ${t('sessions.railNeedsInbox', { count: inboxCount })}` : undefined} title={inboxCount > 0 ? t('sessions.railNeedsElsewhereHint', { count: inboxCount }) : undefined} onClick={(event) => onToggleInbox(event.currentTarget)}>
             <Icon name={inboxCount > 0 ? 'bell' : 'check'} size={12} />
             {inboxCount > 0
               // The count that is not zero stays: this host's part leaves the line first.
-              ? <span className={styles.railElsewhere}><span>{t('sessions.railNeedsHereNone')}</span>{' '}<span data-rail-inbox-count="">{t('sessions.railNeedsInbox', { count: inboxCount })}</span></span>
+              ? <span className={styles.railElsewhere}><span>{t('sessions.railNeedsHereNone')}</span>{' '}<span data-rail-inbox-count="" data-inbox-count={inboxCount}>{t('sessions.railNeedsInbox', { count: inboxCount })}</span></span>
               : <span>{t('sessions.railNeedsNone')}</span>}
           </button>}
         {workingCount > 0 && <span className={styles.railWorking}>{t('sessions.railWorking', { count: workingCount })}</span>}
         <span className={styles.railSummaryTools}>
-          {inboxSlot}
           {showOrganizeToggle && <RowMenu label={t('sessions.railListMenu')} title={t('sessions.railListMenu')} className={styles.railListMenu}>
             {() => <button type="button" role="menuitem" data-rail-organize="" onClick={() => { setOrganizing(!organizing); setBatchSelectedIds([]); }}>
               <Icon name={organizing ? 'check' : 'archive'} size={16} /><span>{organizing ? t('sessions.railOrganizeDone') : t('sessions.railOrganize')}</span>

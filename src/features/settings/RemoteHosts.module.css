@@ -22,7 +22,7 @@
 .host[data-connection="failed"] .hostGlyph { background: var(--danger-soft); color: var(--danger); }
 .host[data-connection="running"] .hostGlyph svg { animation: host-spin 1s linear infinite; }
 @keyframes host-spin { to { transform: rotate(360deg); } }
-.path { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; max-width: 260px; overflow: hidden; font-family: var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
+.path { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; max-width: 260px; overflow: hidden; font-family: inherit; text-overflow: ellipsis; white-space: nowrap; }
 .hostActions { display: flex; flex: none; align-items: center; gap: var(--space-1); }
 .hostActions .danger[data-variant]:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
 
@@ -94,6 +94,6 @@
 .agentGlyph { display: grid; place-items: center; flex: none; width: var(--control-h); height: var(--control-h); border-radius: var(--radius-sm); background: var(--surface-3); color: var(--text-2); }
 .agentCopy { display: grid; gap: var(--space-1); flex: 1; min-width: 0; }
 .agentTitleRow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; }
-.agentTitleRow code { padding: 0; background: none; color: var(--text); font-family: var(--font-mono); font-size: var(--fs-control); font-weight: var(--fw-semibold); }
+.agentTitleRow code { padding: 0; background: none; color: var(--text); font-family: inherit; font-size: var(--fs-control); font-weight: var(--fw-semibold); }
 .agentMeta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-3); color: var(--text-2); font-size: var(--fs-caption); }
-.agentMeta code { padding: 0; background: none; color: var(--text-2); font-family: var(--font-mono); font-size: var(--fs-caption); }
+.agentMeta code { padding: 0; background: none; color: var(--text-2); font-family: inherit; font-size: var(--fs-caption); }

@@ -86,18 +86,17 @@ test('copying a prompt card copies the whole body and reports a refused copy as 
   }, longBody);
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-  const card = page.getByRole('article').filter({ hasText: '多行提示词' });
-  await expect(card.locator('[data-prompt-preview]')).toContainText('…');
+  const card = page.locator('[data-library-detail]').filter({ hasText: '多行提示词' });
   await card.getByRole('button', { name: '复制全文', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('复制失败');
   await expect(page.getByText('完整正文已复制，可以粘贴使用。')).toHaveCount(0);
   await expect(card.getByRole('button', { name: '复制全文', exact: true })).toBeEnabled();
   await expect(card.locator('[data-copied="true"]')).toHaveCount(0);
-  // The same action then succeeds with the whole multi-line body, not the card summary.
+  // The same action then succeeds with the whole multi-line body, not the row.
   await page.evaluate(() => { (window as unknown as { __copyControl: { refuse: boolean } }).__copyControl.refuse = false; });
   await card.getByRole('button', { name: '复制全文', exact: true }).click();
   await expect(page.getByText('完整正文已复制，可以粘贴使用。')).toBeVisible();
-  // The card marks the copied state on the same button (its accessible name stays 「复制全文」).
+  // The detail marks the copied state on the same button (its accessible name stays 「复制全文」).
   await expect(card.locator('[data-copied="true"]')).toHaveCount(1);
   const copied = await page.evaluate(() => (window as unknown as { __copyControl: { copied: string[]; body: string } }).__copyControl);
   expect(copied.copied).toEqual([copied.body]);

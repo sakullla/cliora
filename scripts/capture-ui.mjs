@@ -421,9 +421,9 @@ export const uiAreaDefinitions = {
           const panel = page.getByRole('dialog', { name: t('设置'), exact: true });
           await panel.getByText('OpenCode').first().waitFor();
           // Five CLIs fit a tall dialog; a low window makes the list scroll under its heading.
-          // In a wide window the hint takes one line and 560px already holds every CLI, so only 480px scrolls.
+          // With the low rows 560px already holds every CLI, so only 480px scrolls.
           // 480 exists to check the sticky heading; it is not a real window size.
-          await page.setViewportSize({ width, height: width >= 1920 ? 480 : 560 });
+          await page.setViewportSize({ width, height: 480 });
           const box = await panel.boundingBox();
           await page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2);
           await page.mouse.wheel(0, 130);

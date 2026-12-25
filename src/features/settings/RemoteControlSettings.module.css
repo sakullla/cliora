@@ -1,11 +1,12 @@
 .panel {
   display: grid;
-  gap: calc(var(--group-gap) + var(--space-1));
+  gap: var(--space-5);
+  max-width: var(--setting-w);
 }
 
 .section {
   display: grid;
-  gap: var(--space-2_5);
+  gap: var(--space-1);
 }
 
 .sectionHead {
@@ -41,9 +42,9 @@
 .sectionHead p {
   margin: 0;
   max-width: 66ch;
-  color: var(--text-2);
-  font-size: var(--fs-control);
-  line-height: 1.55;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
 }
 
 .sectionActions {
@@ -56,7 +57,6 @@
 .card {
   display: grid;
   margin-inline: calc(var(--setting-pad-x) * -1);
-  border-block: 1px solid var(--line);
 }
 
 .row {
@@ -64,32 +64,29 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3) var(--space-4);
+  min-height: var(--row-h-detail);
   padding: var(--setting-pad-y) var(--setting-pad-x);
   min-width: 0;
 }
 
-.row + .row,
-.statusStrip + .row {
-  border-top: 1px solid var(--line);
-}
-
 .rowCopy {
   display: grid;
-  gap: var(--space-0_5);
+  gap: 0;
   min-width: 0;
   flex: 1;
 }
 
 .rowCopy strong {
   font-size: var(--fs-body);
-  font-weight: var(--fw-semibold);
+  font-weight: var(--fw-medium);
+  line-height: 1.4;
   color: var(--text);
 }
 
 .rowCopy span,
 .rowCopy p {
   margin: 0;
-  color: var(--text-2);
+  color: var(--text-3);
   font-size: var(--fs-caption);
   line-height: 1.5;
 }
@@ -107,15 +104,15 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: var(--space-2) var(--space-3);
-  padding: var(--space-2) var(--setting-pad-x);
-  border-top: 1px solid var(--line);
+  gap: var(--space-1) var(--space-3);
+  min-height: var(--row-h);
+  padding: 0 var(--setting-pad-x);
 }
 
 .statusStripLabel {
-  font-size: var(--fs-caption);
+  font-size: var(--fs-body);
   font-weight: var(--fw-medium);
-  color: var(--text-2);
+  color: var(--text);
   white-space: nowrap;
 }
 
@@ -141,7 +138,7 @@
 
 .networkToolbar p {
   margin: 0;
-  color: var(--text-2);
+  color: var(--text-3);
   font-size: var(--fs-caption);
   line-height: 1.5;
 }
@@ -151,17 +148,12 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3) var(--space-4);
-  padding-top: var(--space-2_5);
-  border-top: 1px solid var(--line);
   min-width: 0;
 }
 
 .formCard {
   display: grid;
-  gap: var(--space-3);
-  padding: var(--space-4);
-  border-radius: var(--radius-lg);
-  background: var(--surface-2);
+  gap: var(--space-2_5);
 }
 
 .formGrid {
@@ -231,7 +223,7 @@
   padding: 0;
   background: none;
   color: var(--text);
-  font-family: var(--font-mono);
+  font-family: inherit;
   font-size: var(--fs-caption);
   overflow-wrap: anywhere;
 }
@@ -247,15 +239,12 @@
 /* Scenario tiers */
 .tierGrid {
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-6);
 }
 
 .tierCard {
   display: grid;
-  gap: var(--space-2_5);
-  padding: var(--setting-pad-y) var(--setting-pad-x);
-  border-radius: var(--radius-lg);
-  background: var(--surface-2);
+  gap: var(--space-2);
 }
 
 .tierHeader {
@@ -275,13 +264,14 @@
 
 .tierCopy strong {
   font-size: var(--fs-body);
-  font-weight: var(--fw-semibold);
+  font-weight: var(--fw-medium);
+  line-height: 1.4;
   color: var(--text);
 }
 
 .tierCopy p {
   margin: 0;
-  color: var(--text-2);
+  color: var(--text-3);
   font-size: var(--fs-caption);
   line-height: 1.5;
 }
@@ -311,12 +301,6 @@
 .disclosureCard {
   display: grid;
   margin-inline: calc(var(--setting-pad-x) * -1);
-  border-block: 1px solid var(--line);
-}
-
-/* Neighbouring items share one line. */
-.disclosureCard + .disclosureCard {
-  border-top: 0;
 }
 
 .disclosureTrigger {
@@ -325,9 +309,10 @@
   justify-content: space-between;
   gap: var(--space-3);
   width: 100%;
+  min-height: var(--row-h-detail);
   padding: var(--setting-pad-y) var(--setting-pad-x);
   border: 0;
-  border-radius: 0;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text);
   text-align: left;
@@ -360,19 +345,11 @@
   padding: var(--space-1) var(--setting-pad-x) var(--space-4);
 }
 
-/* A list that ends the item ends on the item's own line. */
-.disclosureBody > :is(.card, .list):last-child {
-  margin-bottom: calc(var(--space-4) * -1);
-  border-bottom: 0;
-}
-
 /* Quick tunnel & Docker command snippets */
 .subCard {
   display: grid;
-  gap: var(--space-3);
-  padding: var(--setting-pad-y) var(--setting-pad-x);
-  border-radius: var(--radius-lg);
-  background: var(--surface-2);
+  gap: var(--space-2_5);
+  margin-top: var(--space-2);
 }
 
 .codeBlock {
@@ -448,9 +425,8 @@
 .redlineCard {
   display: flex;
   align-items: flex-start;
-  gap: var(--space-3);
-  padding: var(--setting-pad-y) var(--setting-pad-x);
-  border: 1px solid var(--warning-line, var(--line-strong));
+  gap: var(--space-2_5);
+  padding: var(--space-2_5) var(--space-3);
   border-radius: var(--radius-lg);
   background: var(--warning-soft);
   color: var(--text);
@@ -460,10 +436,7 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 34px;
-  height: 34px;
-  border-radius: var(--radius);
-  background: var(--surface);
+  height: 20px;
   color: var(--warning);
 }
 
@@ -493,11 +466,6 @@
   padding: 0;
   list-style: none;
   margin-inline: calc(var(--setting-pad-x) * -1);
-  border-block: 1px solid var(--line);
-}
-
-.list > li + li {
-  border-top: 1px solid var(--line);
 }
 
 .listItem {
@@ -505,13 +473,22 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
+  min-height: var(--row-h-detail);
   padding: var(--setting-pad-y) var(--setting-pad-x);
   min-width: 0;
+  border-radius: var(--radius);
 }
+.listItem:hover {
+  background: var(--row-hover);
+}
+
+.listItem .dangerBtn { opacity: 0; }
+.listItem:is(:hover, :focus-within) .dangerBtn { opacity: 1; }
+@media (hover: none) { .listItem .dangerBtn { opacity: 1; } }
 
 .itemMain {
   display: grid;
-  gap: var(--space-1);
+  gap: 0;
   flex: 1;
   min-width: 0;
 }
@@ -526,7 +503,8 @@
 
 .itemTitleRow strong {
   font-size: var(--fs-body);
-  font-weight: var(--fw-semibold);
+  font-weight: var(--fw-medium);
+  line-height: 1.4;
   color: var(--text);
   overflow-wrap: anywhere;
 }
@@ -535,16 +513,18 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1_5) var(--space-2_5);
-  color: var(--text-2);
+  gap: 0;
+  color: var(--text-3);
   font-size: var(--fs-caption);
 }
+.itemMeta > * + *::before { content: '·'; margin: 0 var(--space-1_5); }
+.itemMeta > [data-online] { color: var(--success); }
 
 .itemMeta code {
   padding: 0;
   background: none;
-  color: var(--text-2);
-  font-family: var(--font-mono);
+  color: var(--text-3);
+  font-family: inherit;
   font-size: var(--fs-caption);
   overflow-wrap: anywhere;
 }
@@ -575,9 +555,9 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-2_5);
+  padding: var(--space-1_5) var(--space-2_5);
   border-radius: var(--radius);
-  background: var(--surface-3);
+  background: var(--surface-2);
   min-width: 0;
 }
 
@@ -596,12 +576,6 @@
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
-}
-
-.eventChips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
 }
 
 .eventGrid {
@@ -653,21 +627,11 @@
   justify-content: flex-end;
   gap: var(--space-2);
   padding: var(--space-3) 0;
-  border-top: 1px solid var(--line);
   background: var(--bg);
 }
 
 @media (max-width: 760px) {
   .formGrid {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .listItem {
-    flex-wrap: wrap;
-  }
-
-  .itemActions {
-    width: 100%;
-    justify-content: flex-end;
   }
 }

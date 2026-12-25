@@ -125,16 +125,19 @@ test('library MCP details keep long text and all CLI targets without horizontal 
   const row = list.locator('li[data-mcp-id="mcp-chrome"]');
   const longRow = list.getByRole('listitem').filter({ hasText: longName });
   await expect(row.getByText('已写入 18 处')).toBeVisible();
-  const marks = row.getByRole('group', { name: `${shortName} 的 CLI · 全局` });
+  // The marks are in the detail of the picked row.
+  await expect(row.getByRole('button', { name: shortName, exact: true })).toHaveAttribute('aria-current', 'true');
+  const detail = workspace.locator('[data-library-detail]');
+  const marks = detail.getByRole('group', { name: `${shortName} 的 CLI · 全局` });
   await expect(marks.getByRole('button')).toHaveCount(tools.length);
 
-  const wideName = await readLine(row.locator('strong'));
+  const wideName = await readLine(row.locator('[title]').first());
   expectHorizontal(wideName, 'wide name');
-  const wideSummary = await readLine(row.locator('code'));
+  const wideSummary = await readLine(row.locator('[data-shrink]').last());
   expectHorizontal(wideSummary, 'wide summary');
   expect(wideSummary.scrollWidth).toBeGreaterThan(wideSummary.clientWidth + 1);
   expect(wideSummary.textOverflow).toBe('ellipsis');
-  const wideLong = await readLine(longRow.locator('strong'));
+  const wideLong = await readLine(longRow.locator('[title]').first());
   expectHorizontal(wideLong, 'wide long name');
   expect(wideLong.scrollWidth).toBeGreaterThan(wideLong.clientWidth + 1);
   expect(wideLong.textOverflow).toBe('ellipsis');
@@ -143,8 +146,8 @@ test('library MCP details keep long text and all CLI targets without horizontal 
   await page.setViewportSize({ width: 720, height: 900 });
   await expect(marks.getByRole('button')).toHaveCount(tools.length);
   expect(await workspace.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
-  expectHorizontal(await readLine(row.locator('strong')), 'narrow name');
-  expectHorizontal(await readLine(longRow.locator('strong')), 'narrow long name');
+  expectHorizontal(await readLine(row.locator('[title]').first()), 'narrow name');
+  expectHorizontal(await readLine(longRow.locator('[title]').first()), 'narrow long name');
 
   await page.setViewportSize({ width: 1104, height: 900 });
   const extra = marks.getByRole('button', { name: 'CLI Extra · 未写入' });
@@ -165,7 +168,7 @@ test('library MCP details keep long text and all CLI targets without horizontal 
   const confirm = page.getByRole('dialog', { name: '删除 MCP' });
   await confirm.getByRole('button', { name: '取消', exact: true }).click();
   await expect(confirm).toHaveCount(0);
-  await row.getByRole('button', { name: '修改', exact: true }).click();
+  await detail.getByRole('button', { name: '修改', exact: true }).click();
   const editor = page.getByRole('dialog', { name: '修改 MCP' });
   await expect(editor).toBeVisible();
   await editor.getByRole('button', { name: '关闭', exact: true }).click();
@@ -215,7 +218,7 @@ test('library MCP read failures never masquerade as empty or clear placements', 
   await workspace.getByRole('button', { name: '刷新', exact: true }).click();
   await expect(workspace.getByText('MCP 列表可能已过期', { exact: true })).toBeVisible();
   await expect(row.getByText('已写入 18 处')).toBeVisible();
-  await expect(row.getByRole('group', { name: `${shortName} 的 CLI · 全局` }).getByRole('button')).toHaveCount(tools.length);
+  await expect(workspace.locator('[data-library-detail]').getByRole('group', { name: `${shortName} 的 CLI · 全局` }).getByRole('button')).toHaveCount(tools.length);
   await page.evaluate(() => { (window as any).__failMcpReads = false; });
   await workspace.getByRole('button', { name: '重试', exact: true }).click();
   await expect(workspace.getByText('MCP 列表可能已过期', { exact: true })).toHaveCount(0);
@@ -231,7 +234,9 @@ test('library MCP rows stay in name order through writes, removals and saves', a
   const expected = ['mcp-alpha', 'mcp-chrome', 'mcp-zeta'];
   await expect.poll(order).toEqual(expected);
 
-  const marks = list.locator('li[data-mcp-id="mcp-chrome"]').getByRole('group', { name: 'Beta 的 CLI · 全局' });
+  const detail = page.locator('[data-library-detail]');
+  await list.getByRole('button', { name: 'Beta', exact: true }).click();
+  const marks = detail.getByRole('group', { name: 'Beta 的 CLI · 全局' });
   await marks.getByRole('button', { name: 'CLI 01 · 已生效' }).click();
   await page.getByRole('dialog', { name: '从 CLI 移除 MCP' }).getByRole('button', { name: '移除', exact: true }).click();
   await expect(marks.getByRole('button', { name: 'CLI 01 · 未写入' })).toBeVisible();
@@ -240,7 +245,8 @@ test('library MCP rows stay in name order through writes, removals and saves', a
   await expect(marks.getByRole('button', { name: 'CLI 01 · 已生效' })).toBeVisible();
   expect(await order()).toEqual(expected);
 
-  await list.locator('li[data-mcp-id="mcp-alpha"]').getByRole('button', { name: '修改', exact: true }).click();
+  await list.getByRole('button', { name: 'alpha', exact: true }).click();
+  await detail.getByRole('button', { name: '修改', exact: true }).click();
   const editor = page.getByRole('dialog', { name: '修改 MCP' });
   await editor.getByRole('button', { name: '保存', exact: true }).click();
   await expect(editor).toHaveCount(0);
@@ -344,13 +350,15 @@ test('credentials in arguments and addresses are masked to read and kept to edit
   await expect(local).toContainText('npx -y synthetic-server --api-key •••••• --token=•••••• --team orchard');
   await expect(remote).toContainText('https://••••••@mcp.example.test/v1?api_key=••••••&team=orchard');
   expect(await readable(page)).not.toContain('canary');
-  await remote.getByRole('button', { name: '修改', exact: true }).click();
+  await remote.getByRole('button', { name: 'remote-server', exact: true }).click();
+  await page.locator('[data-library-detail]').getByRole('button', { name: '修改', exact: true }).click();
   await editsUrl();
   await page.keyboard.press('Escape');
   await expect(editor).toHaveCount(0);
 
   // The detail beside the list, first of the local entry and then of the remote one.
   await page.setViewportSize({ width: 1920, height: 900 });
+  await local.getByRole('button', { name: 'local-server', exact: true }).click();
   await expect(page.getByText('--token=••••••', { exact: false })).toHaveCount(2);
   expect(await readable(page)).not.toContain('canary');
   await remote.click();
@@ -373,7 +381,9 @@ test('the edit dialog hides environment values and headers with glued, plural an
   ]);
   await openLibraryMcp(page);
   for (const [id, masked] of [['mcp-local', Object.keys(hidden)], ['mcp-remote', ['Cookie', 'X-Tokens']]] as const) {
-    await page.locator(`li[data-mcp-id="${id}"]`).getByRole('button', { name: '修改', exact: true }).click();
+    const row = page.locator(`li[data-mcp-id="${id}"] [data-list-row] > button`);
+    if (await row.getAttribute('aria-current') !== 'true') await row.click();
+    await page.locator('[data-library-detail]').getByRole('button', { name: '修改', exact: true }).click();
     const editor = page.getByRole('dialog', { name: '修改 MCP' });
     const rows = editor.locator('[data-row]:not([data-single])');
     await expect(rows).toHaveCount(masked.length + 1);

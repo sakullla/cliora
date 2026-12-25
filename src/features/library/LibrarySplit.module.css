@@ -1,37 +1,68 @@
-/* Wide library pages: the list on the left, the current item's detail on the right. */
-.split { display: grid; grid-template-columns: minmax(380px, min(38%, 640px)) minmax(0, 1fr); align-items: start; gap: var(--region-gap); min-width: 0; }
-.listColumn { display: grid; gap: var(--space-2); min-width: 0; }
-.list { display: grid; gap: var(--space-0_5); min-width: 0; margin: 0; padding: 0; list-style: none; }
-/* Hover, and selection belong to the whole item, the checkbox before the row included. */
-.item { position: relative; display: flex; align-items: center; min-width: 0; border-radius: var(--radius); transition: background-color var(--fast) var(--ease); }
+/* One section of the library, edge to edge in the page: the list on the left, the current item on the
+   right. Both scroll on their own, so the search, the filters and the item's actions stay in view. */
+.split { --library-w: clamp(280px, 30%, 380px); display: grid; flex: 1 1 auto; grid-template-rows: minmax(0, 1fr); grid-template-columns: var(--library-w) minmax(0, 1fr); min-width: 0; min-height: 0; }
+.split[data-bare] { grid-template-columns: minmax(0, 1fr); }
+.listColumn { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.tools { display: grid; flex: none; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); min-width: 0; padding: var(--space-0_5) var(--space-3) var(--space-1_5); }
+.split[data-bare] .tools { width: var(--library-w); }
+.state { display: grid; flex: 1 1 auto; align-content: start; min-width: 0; min-height: 0; padding: 0 var(--space-3); overflow: auto; }
+.state > :global(.empty-state:not([data-layout="inline"])) { margin-top: var(--space-12); }
+.state > [data-state="loading"] { width: var(--library-w); padding: 0; }
+.footer { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; padding: var(--space-1) var(--space-3) var(--space-1_5); color: var(--text-3); font-size: var(--fs-caption); }
+
+.list { display: grid; flex: 1 1 auto; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; align-content: start; min-width: 0; min-height: 0; margin: 0; padding: 0 0 var(--space-2) var(--space-2); overflow: hidden auto; overscroll-behavior: contain; scrollbar-gutter: stable; list-style: none; }
+/* Hover and selection belong to the whole item, the checkbox on it included. */
+.item { position: relative; min-width: 0; border-radius: var(--radius); content-visibility: auto; contain-intrinsic-size: auto var(--row-h-detail); }
 .item:hover { background: var(--row-hover); }
 .item:has(> [data-list-row][data-selected]), .item:has(> [data-list-row][data-selected]):hover { background: var(--selected); }
-.item > .row[data-list-row][data-list-row] { position: static; background: transparent; }
-.item > input[type="checkbox"] { flex: none; margin: 0 0 0 var(--space-2); }
-.row { flex: 1 1 auto; }
+.item > .row[data-list-row][data-list-row] { position: static; height: var(--row-h-detail); padding-right: var(--space-2); background: transparent; }
+.row > button:first-child { padding: 0 0 0 var(--space-2); }
+/* The source is named in full; only a very long one gives way. */
+.row [data-keep] { max-width: 14em; }
+/* The menu lies over what the row says at its end, so it takes no room from the name. */
+.row > [data-row-actions] { position: absolute; top: 50%; right: var(--space-1_5); transform: translateY(-50%); }
+.item:is(:hover, :focus-within):has([data-row-actions]) .row > button { margin-right: calc(var(--control-h-sm) - var(--space-1)); }
+.item:is(:hover, :focus-within):has([data-row-actions]) .row > button + span:not([data-row-actions]) { display: none; }
+@media (hover: none) { .item:has([data-row-actions]) .row > button { margin-right: calc(var(--control-h-sm) - var(--space-1)); } }
+/* A row that can be picked for a batch: its checkbox takes the place of its icon. */
+.item > input[type="checkbox"] { position: absolute; z-index: 1; top: 50%; left: var(--space-2); width: 16px; height: 16px; margin: 0; transform: translateY(-50%); }
+.item.checkable:is(:hover, :focus-within) .row > button > span:first-child,
+.item.checkable:has(> input:checked) .row > button > span:first-child { visibility: hidden; }
+@media (hover: none) { .item.checkable .row > button > span:first-child { visibility: hidden; } }
 
-/* The detail stays in view while a long list scrolls, and scrolls its own content. */
-.detail { position: sticky; top: var(--region-gap); display: flex; flex-direction: column; min-width: 0; max-height: max(320px, calc(var(--page-h) - var(--split-top, 200px) - var(--region-gap))); overflow: hidden; border-left: 1px solid var(--line); container: library-detail / inline-size; }
-.head { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); padding: 0 0 var(--space-2_5) var(--region-gap); }
-.heading { display: flex; flex: 1 1 220px; align-items: center; gap: var(--space-2); min-width: 0; }
-.heading h2 { min-width: 0; overflow: hidden; font-size: var(--fs-heading); font-weight: var(--fw-semibold); line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
-.heading > :not(h2) { flex: none; }
+.detailColumn { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); }
+.detail { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
+.head { display: flex; flex: none; align-items: flex-start; justify-content: space-between; gap: var(--space-2) var(--space-4); min-width: 0; padding: var(--space-0_5) var(--space-4) var(--space-3) var(--space-6); }
+.heading { display: grid; flex: 1 1 0; gap: var(--space-0_5); min-width: 0; }
+.headingLine { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--control-h-sm); }
+.headingLine > h2 { min-width: 0; overflow: hidden; font-size: var(--fs-title); font-weight: var(--fw-semibold); line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.headingLine > :not(h2) { flex: none; }
 .actions { display: flex; flex: none; align-items: center; gap: var(--space-1); }
-.body { min-height: 0; padding: var(--space-1) var(--space-1) var(--space-1) var(--region-gap); overflow: hidden auto; overscroll-behavior: contain; }
+.body { flex: 1 1 auto; min-height: 0; padding: var(--space-1) var(--space-6) var(--space-6); overflow: hidden auto; overscroll-behavior: contain; }
 .body:focus-visible { outline: var(--focus-ring); outline-offset: -2px; border-radius: var(--radius); }
-.columns { display: grid; gap: var(--region-gap); min-width: 0; }
-.facts { display: grid; align-content: start; gap: var(--space-2); min-width: 0; margin: 0; }
-.facts > div { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: baseline; gap: var(--space-3); min-width: 0; }
+.facts { display: grid; align-content: start; gap: var(--space-2); min-width: 0; max-width: 760px; margin: 0; }
+.facts > div { display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: baseline; gap: var(--space-3); min-width: 0; }
 .facts dt { color: var(--text-3); font-size: var(--fs-caption); }
 .facts dd { min-width: 0; margin: 0; color: var(--text); font-size: var(--fs-control); line-height: 1.5; overflow-wrap: anywhere; }
 .facts dd code { padding: 0; background: none; color: inherit; font-size: var(--fs-caption); white-space: pre-wrap; overflow-wrap: anywhere; }
-.content { display: grid; align-content: start; gap: var(--space-2_5); min-width: 0; }
-.text { max-width: 100ch; margin: 0; padding: 0; border: 0; background: none; color: var(--text); font-family: var(--font-mono); font-size: var(--fs-control); line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.facts + .content { margin-top: var(--space-5); }
+.content { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--space-2_5); min-width: 0; }
+.text { max-width: 760px; margin: 0; padding: 0; border: 0; background: none; color: var(--text); font-family: inherit; font-size: var(--fs-body); line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
 .text[aria-busy="true"] { color: var(--text-3); }
+.back { display: none; }
 
-/* Room to spare: the facts move beside the text instead of pushing it down. */
-@container library-detail (min-width: 960px) {
-  .columns:not([data-single]) { grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); }
-  .columns:not([data-single]) > .facts { order: 2; padding-left: var(--region-gap); border-left: 1px solid var(--line); }
-  .columns:not([data-single]) > .facts > div { grid-template-columns: minmax(0, 1fr); gap: var(--space-0_5); }
+/* The item's actions go below its name before the name loses its readable part. */
+@container page (max-width: 900px) {
+  .head { flex-wrap: wrap; padding-inline: var(--space-4) var(--space-1); }
+  .heading { flex-basis: 100%; }
+  .actions { flex: 0 1 auto; flex-wrap: wrap; margin-left: calc(var(--space-1) * -1); }
+  .body { padding-inline: var(--space-4); }
+}
+/* One place at a time: the list, and the item in its stead once opened. */
+@container page (max-width: 620px) {
+  .split { --library-w: 100%; grid-template-columns: minmax(0, 1fr); }
+  .detailColumn { display: none; border-left: 0; }
+  .split[data-opened] > .detailColumn { display: flex; }
+  .split[data-opened]:not([data-bare]) > .listColumn { display: none; }
+  .back { display: inline-flex; flex: none; align-self: flex-start; margin: 0 var(--space-2) var(--space-1); }
 }

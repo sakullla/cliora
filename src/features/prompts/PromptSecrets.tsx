@@ -624,7 +624,6 @@ export function PromptSecrets({ local, body = '', disabled, standalone = false, 
   if (!local) {
     return <section className={styles.vault} data-prompt-secrets data-secret-local="false" data-secret-standalone={standalone ? 'true' : undefined}>
       <header className={styles.head}>
-        <span className={styles.mark} aria-hidden="true"><Icon name="shield" size={16} /></span>
         <div className={styles.headText}><strong>{t('library.secrets.title')}</strong><span>{t('library.secrets.tagline')}</span></div>
       </header>
       <p className={styles.localOnly} data-secret-local-only><Icon name="globe" size={14} /><span>{t('library.secrets.localOnly')}</span></p>
@@ -633,7 +632,6 @@ export function PromptSecrets({ local, body = '', disabled, standalone = false, 
 
   return <section ref={sectionRef} className={styles.vault} data-prompt-secrets data-secret-local="true" data-secret-standalone={standalone ? 'true' : undefined}>
     <header className={styles.head}>
-      <span className={styles.mark} aria-hidden="true"><Icon name="shield" size={16} /></span>
       <div className={styles.headText}><strong>{t('library.secrets.title')}</strong><span>{t('library.secrets.tagline')}</span></div>
       <div className={styles.headActions}>
         <div className={styles.tabs} role="tablist" aria-label={t('library.secrets.tabsLabel')} onKeyDown={tabKeys}>
@@ -644,11 +642,12 @@ export function PromptSecrets({ local, body = '', disabled, standalone = false, 
             {t('library.secrets.tabs.access')}<span className={styles.tabDot} data-state={brokerState} aria-hidden="true" />
           </button>
         </div>
-        <Button size="sm" data-secret-create aria-expanded={creating} disabled={disabled || busy} icon={<Icon name="plus" size={12} />} onClick={() => {
+        {/* On its own page the page's one primary button creates. */}
+        {!standalone && <Button size="sm" data-secret-create aria-expanded={creating} disabled={disabled || busy} icon={<Icon name="plus" size={12} />} onClick={() => {
           // While the form is open this only brings it back into focus; typed text is kept.
           if (creating) sectionRef.current?.querySelector<HTMLInputElement>('[data-secret-alias]')?.focus();
           else openCreate();
-        }}>{t('library.secrets.create')}</Button>
+        }}>{t('library.secrets.create')}</Button>}
       </div>
     </header>
 
@@ -737,7 +736,7 @@ export function PromptSecrets({ local, body = '', disabled, standalone = false, 
               </div>
               <div className={styles.itemActions}>
                 {secret.status === 'missing'
-                  ? <Button size="sm" data-secret-refill-row={secret.id} disabled={disabled || busy} icon={<Icon name="lock" size={12} />} onClick={() => openValue(secret)}>{t('library.secrets.refillValue')}</Button>
+                  ? <Button size="sm" data-keep="" data-secret-refill-row={secret.id} disabled={disabled || busy} icon={<Icon name="lock" size={12} />} onClick={() => openValue(secret)}>{t('library.secrets.refillValue')}</Button>
                   : standalone
                     ? <>
                       <Button size="sm" variant="ghost" data-secret-copy-reference disabled={disabled || busy} icon={<Icon name="copy" size={12} />} onClick={() => void copyReference(secret)}>{t('library.secrets.copyReference')}</Button>
@@ -749,6 +748,10 @@ export function PromptSecrets({ local, body = '', disabled, standalone = false, 
                       {!direct && <Button size="sm" data-secret-direct title={t('library.secrets.directHint')} disabled={disabled || busy || secret.status !== 'available'} onClick={() => void setDirectUse(secret, true)}>{t('library.secrets.directUse')}</Button>}
                     </>}
                 <RowMenu label={t('library.secrets.manage', { name: secret.alias })}>
+                  {standalone && secret.status !== 'missing' && <>
+                    <button role="menuitem" disabled={disabled || busy} onClick={() => void copyReference(secret)}>{t('library.secrets.copyReference')}</button>
+                    {!direct && <button role="menuitem" title={t('library.secrets.directHint')} disabled={disabled || busy || secret.status !== 'available'} onClick={() => void setDirectUse(secret, true)}>{t('library.secrets.directUse')}</button>}
+                  </>}
                   {canInsert && !direct && !referenced && secret.status === 'available' && <button role="menuitem" data-secret-insert title={t('library.secrets.insertTitle', { name: secret.alias })} disabled={disabled || busy} onClick={() => insert(secret)}>{t('library.secrets.insertOnly')}</button>}
                   {canInsert && referenced && onRemoveReference && <button role="menuitem" data-secret-row-remove-reference disabled={disabled || busy} onClick={() => { holdRow(secret.id); onRemoveReference(secret.id); announce(t('library.secrets.referenceRemoved')); }}>{t('library.secrets.removeFromBody')}</button>}
                   {!grantCount && <button role="menuitem" data-secret-grant disabled={disabled || busy} onClick={() => setGrantSecretId(secret.id)}>{t('library.secrets.broker.grant')}</button>}

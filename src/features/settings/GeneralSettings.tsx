@@ -5,7 +5,6 @@ import { getVersion } from '@tauri-apps/api/app';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { Icon } from '../../components/Icon';
-import type { IconName } from '../../components/Icon';
 import { SearchField } from '../../components/SearchField';
 import { ToolIcon } from '../../components/ToolIcon';
 import { ToolIconActions } from './ToolIconSettings';
@@ -17,7 +16,6 @@ import { INTERFACE_DENSITY_PREFERENCES, setInterfaceDensity, useInterfaceDensity
 import { searchShortcutHint } from '../../lib/shortcut';
 import { useToastContext } from '../../lib/toast';
 import { setUpdateOffer, useUpdateOffer, type UpdateOffer } from '../../lib/appUpdate';
-import brandIcon from '../../../src-tauri/icons/128x128@2x.png';
 import { setLanguage, supportedLanguages, type AppLanguage } from '../../i18n';
 import type { Theme } from '../../types/domain';
 import type { AcpPermissionRule } from '../../types/acp';
@@ -35,7 +33,6 @@ type PendingSave =
   | { kind: 'theme'; value: Theme; target: string; text: string }
   | { kind: 'managed'; id: string; value: boolean; target: string; text: string };
 
-const themeGlyphs: Record<Theme, IconName> = { system: 'monitor', light: 'sun', dark: 'moon' };
 const themeOrder: Theme[] = ['system', 'light', 'dark'];
 
 function formatMb(bytes: number): string {
@@ -138,10 +135,6 @@ function UpdateSettings({ busy }: { busy: boolean }) {
 
   return <section className="settings-group" id="app-update">
     <div className={styles.update} data-tone={tone}>
-      <span className={styles.updateMark}>
-        <img src={brandIcon} alt="" />
-        {tone && <span className={styles.updateBadge} aria-hidden="true"><Icon name={tone === 'new' ? 'download' : tone === 'error' ? 'alert' : 'check'} size={11} strokeWidth={2.8} /></span>}
-      </span>
       <span className={styles.updateText}>
         <h2>
           {t('settings.update.title')}
@@ -184,6 +177,7 @@ function ThemeChoice({ value, disabled, onChange }: { value: Theme; disabled: bo
         role="radio"
         aria-checked={checked}
         aria-label={label}
+        title={t(`settings.theme.${id}Hint`)}
         tabIndex={checked ? 0 : -1}
         disabled={disabled}
         className={styles.themeCard}
@@ -194,14 +188,7 @@ function ThemeChoice({ value, disabled, onChange }: { value: Theme; disabled: bo
           <span className={styles.previewRail}><i /><i /><i /></span>
           <span className={styles.previewMain}><b /><s /><s /></span>
         </span>
-        <span className={styles.themeMeta}>
-          <span className={styles.themeLabelRow}>
-            <Icon name={themeGlyphs[id]} size={15} />
-            <strong>{label}</strong>
-            {checked && <span className={styles.themeCheck} aria-hidden="true"><Icon name="check" size={11} strokeWidth={2.8} /></span>}
-          </span>
-          <small>{t(`settings.theme.${id}Hint`)}</small>
-        </span>
+        <strong>{label}</strong>
       </button>;
     })}
   </div>;
@@ -719,7 +706,7 @@ export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons,
           const hasCustomIcon = Boolean(icons[item.id]);
           return <li key={item.id} className="managed-tool-row" data-enabled={enabled || undefined}>
             <span className="managed-tool-main">
-              <ToolIcon toolId={item.id} size={28} />
+              <ToolIcon toolId={item.id} size={20} />
               <span className="managed-tool-copy">
                 <strong title={item.name}>{item.name}</strong>
                 {hasCustomIcon && <Badge tone="accent">{t('settings.icons.customBadge')}</Badge>}
@@ -759,11 +746,8 @@ export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons,
         <p>{t('settings.interface.description')}</p>
         {ack('settings-interface')}
       </div>
-      <div className="setting-row-block">
-        <div className={styles.themeHead}>
-          <strong>{t('settings.theme.label')}</strong>
-          <small>{t('settings.theme.hint')}</small>
-        </div>
+      <div className="setting-row">
+        <span><strong>{t('settings.theme.label')}</strong><small>{t('settings.theme.hint')}</small></span>
         <ThemeChoice value={theme} disabled={busy} onChange={chooseTheme} />
       </div>
       <DensityRow />
@@ -778,17 +762,11 @@ export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons,
     <section className="settings-group" id="settings-other">
       <div className="setting-intro"><h2>{t('settings.sections.other')}</h2></div>
       <div className="setting-row">
-        <span className={styles.helperCopy}>
-          <span className={styles.helperGlyph} aria-hidden="true"><Icon name="command" size={16} /></span>
-          <span><strong>{t('settings.shortcuts.label')}</strong><small>{t('settings.shortcuts.hint')}</small></span>
-        </span>
+        <span><strong>{t('settings.shortcuts.label')}</strong><small>{t('settings.shortcuts.hint')}</small></span>
         <Button aria-label={t('settings.shortcuts.label')} onClick={onOpenShortcutHelp}>{t('settings.shortcuts.action')}</Button>
       </div>
       <div className="setting-row">
-        <span className={styles.helperCopy}>
-          <span className={styles.helperGlyph} aria-hidden="true"><Icon name="sparkle" size={16} /></span>
-          <span><strong>{t('settings.onboarding.label')}</strong><small>{t('settings.onboarding.hint')}</small></span>
-        </span>
+        <span><strong>{t('settings.onboarding.label')}</strong><small>{t('settings.onboarding.hint')}</small></span>
         <Button onClick={onReopenOnboarding}>{t('settings.onboarding.action')}</Button>
       </div>
     </section>

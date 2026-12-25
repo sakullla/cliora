@@ -1009,74 +1009,9 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
           ) : (
             <>
               <header className={styles.hero}>
-                <span className={styles.heroMark}><Icon name="sparkle" size={23} /></span>
-                <div>
-                  <h2>{t('sessions.launcherTitle')}</h2>
-                  <p>{draftOnly ? t('sessions.launchDraftOnly') : t('sessions.launcherSubtitle')}</p>
-                </div>
+                <h2>{t('sessions.launcherTitle')}</h2>
+                <p>{draftOnly ? t('sessions.launchDraftOnly') : t('sessions.launcherSubtitle')}</p>
               </header>
-
-              {!draftOnly && !endpointId && ((accessOption && !comparing) || (!activeRemoteTarget && onToggleCompareMode)) && (
-                <div className={styles.modeRow}>
-                  {/* Chat / Terminal segmented control */}
-                  {accessOption && !comparing && (
-                    <span data-launcher-interaction="">
-                      <Segmented<'acp' | 'terminal'>
-                        size="sm"
-                        label={t('sessions.launchInteractionLabel')}
-                        value={dialogInteraction}
-                        options={[
-                          { value: 'acp', label: t('sessions.acpModeChat'), icon: <Icon name="chat" size={12} /> },
-                          { value: 'terminal', label: t('sessions.acpModeTerminal'), icon: <Icon name="terminal" size={12} /> },
-                        ]}
-                        onChange={(next) => {
-                          onSelectInteraction(next);
-                          onClearDialogError();
-                        }}
-                      />
-                    </span>
-                  )}
-
-                  {/* Restrained visible entry to toggle Multi-Agent Compare mode without memorizing Cmd+K (R4) */}
-                  {!comparing && !activeRemoteTarget && onToggleCompareMode && (
-                    <button
-                      type="button"
-                      className={styles.advancedTrigger}
-                      data-launcher-compare-toggle=""
-                      aria-pressed={false}
-                      disabled={compareLaunching || launching}
-                      title={t('sessions.compareModeDesc')}
-                      onClick={() => onToggleCompareMode(true)}
-                    >
-                      <Icon name="migration" size={13} />
-                      <span>{t('sessions.compareModeToggle')}</span>
-                    </button>
-                  )}
-
-                  {/* Active Multi-Agent Compare banner + compact exit action */}
-                  {comparing && onToggleCompareMode && (
-                    <>
-                      <span className={styles.compareModePill} data-launcher-compare-banner="">
-                        <Icon name="migration" size={13} />
-                        <strong>{t('sessions.compareModeBadge')}</strong>
-                        <small>{t('sessions.compareModeBadgeSub')}</small>
-                      </span>
-                      <button
-                        type="button"
-                        className={styles.advancedTrigger}
-                        data-launcher-compare-toggle=""
-                        data-launcher-compare-exit=""
-                        aria-pressed={true}
-                        disabled={compareLaunching || launching}
-                        onClick={() => onToggleCompareMode(false)}
-                      >
-                        <Icon name="close" size={13} />
-                        <span>{t('sessions.compareExitLabel')}</span>
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
 
               {/* In-place launch error banner preserving prompt draft */}
               {dialogError && (
@@ -1153,51 +1088,6 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   >
                     {t('sessions.acpEndpointBack')}
                   </Button>
-                </div>
-              )}
-
-              {/* Single compact picker row: Workspace/Project + CLI Tool */}
-              {!endpointId && (
-                <div className={styles.pickerRow}>
-                  <div className={styles.pickerField}>
-                    <span className={styles.pickerLabel}>{t('sessions.pickWorkspaceLabel')}</span>
-                    <FilterSelect
-                      label={t('sessions.pickWorkspaceLabel')}
-                      value={workspaceValue}
-                      options={workspaceOptionsWithFallback}
-                      searchable
-                      searchLabel={t('sessions.searchWorkspace')}
-                      onPickFolder={onPickWorkspaceFolder}
-                      pickFolderLabel={t('sessions.pickFolder')}
-                      onChange={onChangeWorkspace}
-                    />
-                    {goneRemovable.length > 0 && activeRemoteTarget && (
-                      <p className={styles.goneNotice} role="status" data-remote-gone="">
-                        <Icon name="info" size={13} />
-                        <span>{t('sessions.remoteGoneSummary', { count: goneRemovable.length, host: activeRemoteTarget.name })}</span>
-                        <button
-                          type="button"
-                          className={styles.goneAction}
-                          disabled={pruningRemote}
-                          onClick={() => onPruneGoneRemote(goneRemovable)}
-                        >
-                          {pruningRemote ? t('sessions.remoteGonePruning') : t('sessions.remoteGonePrune')}
-                        </button>
-                      </p>
-                    )}
-                  </div>
-
-                  {!comparing && <div className={styles.pickerField}>
-                    <span className={styles.pickerLabel}>{t('sessions.pickToolLabel')}</span>
-                    <FilterSelect
-                      label={t('sessions.pickToolLabel')}
-                      value={selectedToolId}
-                      options={cliSelectOptions}
-                      placeholder={t('home.launcher.pickTool')}
-                      searchLabel={t('sessions.searchCliTool')}
-                      onChange={onPickTool}
-                    />
-                  </div>}
                 </div>
               )}
 
@@ -1473,6 +1363,29 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                 />
                 <div className={styles.composerFoot} data-launcher-composer-foot="">
                   <div className={styles.composerFootLead} data-launcher-composer-lead="">
+                    {/* Where it runs and with what, as in the home page's box. */}
+                    {!endpointId && <FilterSelect
+                      className={styles.chip}
+                      label={t('sessions.pickWorkspaceLabel')}
+                      value={workspaceValue}
+                      options={workspaceOptionsWithFallback}
+                      triggerDetail={false}
+                      searchable
+                      searchLabel={t('sessions.searchWorkspace')}
+                      onPickFolder={onPickWorkspaceFolder}
+                      pickFolderLabel={t('sessions.pickFolder')}
+                      onChange={onChangeWorkspace}
+                    />}
+                    {!endpointId && !comparing && <FilterSelect
+                      className={styles.chip}
+                      label={t('sessions.pickToolLabel')}
+                      value={selectedToolId}
+                      options={cliSelectOptions}
+                      triggerDetail={false}
+                      placeholder={t('home.launcher.pickTool')}
+                      searchLabel={t('sessions.searchCliTool')}
+                      onChange={onPickTool}
+                    />}
                     <PromptPicker
                       active={active && open}
                       className={styles.promptPicker}
@@ -1511,6 +1424,21 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   </div>}
                 </div>
               </div>
+
+              {!endpointId && goneRemovable.length > 0 && activeRemoteTarget && (
+                <p className={styles.goneNotice} role="status" data-remote-gone="">
+                  <Icon name="info" size={13} />
+                  <span>{t('sessions.remoteGoneSummary', { count: goneRemovable.length, host: activeRemoteTarget.name })}</span>
+                  <button
+                    type="button"
+                    className={styles.goneAction}
+                    disabled={pruningRemote}
+                    onClick={() => onPruneGoneRemote(goneRemovable)}
+                  >
+                    {pruningRemote ? t('sessions.remoteGonePruning') : t('sessions.remoteGonePrune')}
+                  </button>
+                </p>
+              )}
 
               {/* Explicit guard: never silently drop attachments in terminal mode (R1) */}
               {terminalAttachmentsBlocked && (
@@ -1608,9 +1536,55 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                 </div>
               )}
 
+              {comparing && !draftOnly && !endpointId && !activeRemoteTarget && (
+                <div className={styles.modeRow}>
+                  {/* Active Multi-Agent Compare banner + compact exit action */}
+                  {comparing && onToggleCompareMode && (
+                    <>
+                      <span className={styles.compareModePill} data-launcher-compare-banner="">
+                        <Icon name="migration" size={13} />
+                        <strong>{t('sessions.compareModeBadge')}</strong>
+                        <small>{t('sessions.compareModeBadgeSub')}</small>
+                      </span>
+                      <button
+                        type="button"
+                        className={styles.advancedTrigger}
+                        data-launcher-compare-toggle=""
+                        data-launcher-compare-exit=""
+                        aria-pressed={true}
+                        disabled={compareLaunching || launching}
+                        onClick={() => onToggleCompareMode(false)}
+                      >
+                        <Icon name="close" size={13} />
+                        <span>{t('sessions.compareExitLabel')}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+
               {/* Grouped direct option pills below the composer card */}
               {!comparing && <div className={styles.optionsRow}>
                 <div className={styles.optionsGroup} data-options-group="runtime" aria-label={t('sessions.launcherGroupRuntime')}>
+                  {/* Chat / Terminal segmented control */}
+                  {!draftOnly && !endpointId && accessOption && !comparing && (
+                    <span data-launcher-interaction="">
+                      <Segmented<'acp' | 'terminal'>
+                        size="sm"
+                        label={t('sessions.launchInteractionLabel')}
+                        value={dialogInteraction}
+                        options={[
+                          { value: 'acp', label: t('sessions.acpModeChat'), icon: <Icon name="chat" size={12} /> },
+                          { value: 'terminal', label: t('sessions.acpModeTerminal'), icon: <Icon name="terminal" size={12} /> },
+                        ]}
+                        onChange={(next) => {
+                          onSelectInteraction(next);
+                          onClearDialogError();
+                        }}
+                      />
+                    </span>
+                  )}
+
                   {/* Normal / YOLO segmented control (capability-gated) */}
                   <Segmented<LaunchMode>
                     size="sm"
@@ -1640,9 +1614,25 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                 </div>
 
                 {/* Lightweight Advanced options modal trigger */}
-                {advancedSections.length > 0 && (
+                {(advancedSections.length > 0 || (!draftOnly && !endpointId && !activeRemoteTarget && onToggleCompareMode)) && (
                   <div className={styles.optionsGroup} data-options-group="tuning" aria-label={t('sessions.launcherGroupTuning')}>
+                  {/* Restrained visible entry to toggle Multi-Agent Compare mode without memorizing Cmd+K (R4) */}
+                  {!draftOnly && !endpointId && !comparing && !activeRemoteTarget && onToggleCompareMode && (
                     <button
+                      type="button"
+                      className={styles.advancedTrigger}
+                      data-launcher-compare-toggle=""
+                      aria-pressed={false}
+                      disabled={compareLaunching || launching}
+                      title={t('sessions.compareModeDesc')}
+                      onClick={() => onToggleCompareMode(true)}
+                    >
+                      <Icon name="migration" size={13} />
+                      <span>{t('sessions.compareModeToggle')}</span>
+                    </button>
+                  )}
+
+                    {advancedSections.length > 0 && <button
                       type="button"
                       className={styles.advancedTrigger}
                       data-launcher-advanced=""
@@ -1657,7 +1647,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                           {launchSummary.activeCount}
                         </span>
                       )}
-                    </button>
+                    </button>}
                   </div>
                 )}
               </div>}
@@ -1852,7 +1842,6 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                     <section className={styles.quickSection} aria-label={t('sessions.launcherQuickProjects')}>
                       <div className={styles.quickHead}>
                         <span className={styles.quickTitle}>
-                          <Icon name="folder" size={12} />
                           <span>{t('sessions.launcherQuickProjects')}</span>
                         </span>
                         {onOpenHome && (
@@ -1899,7 +1888,6 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                     <section className={styles.quickSection} aria-label={t('sessions.launcherQuickSessions')}>
                       <div className={styles.quickHead}>
                         <span className={styles.quickTitle}>
-                          <Icon name="records" size={12} />
                           <span>{t('sessions.launcherQuickSessions')}</span>
                         </span>
                         {onOpenRecords && (

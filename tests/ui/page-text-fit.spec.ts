@@ -166,12 +166,12 @@ for (const locale of ['zh', 'en'] as const) {
 test('a long prompt title is cut before it adds a line to its row', async ({ page }) => {
   await open(page, 'zh');
   await go(page, names.zh.library);
-  const heads = page.locator('main.content [class*="cardHead"]').filter({ has: page.locator('[data-card-title]') });
+  const heads = page.locator('main.content [data-list-row]').filter({ has: page.locator('[data-card-title]') });
   await expect(heads.first()).toBeVisible();
   for (const width of [800, 840, 920, 1000]) {
     await page.setViewportSize({ width, height: 900 });
-    // Two lines: the title, and the facts, one of them with the actions.
-    const tall = await heads.evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().height)).filter((height) => height > 72));
+    // Two lines: the title, and the facts.
+    const tall = await heads.evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().height)).filter((height) => height > 52));
     expect(tall, `${width}`).toEqual([]);
   }
 });

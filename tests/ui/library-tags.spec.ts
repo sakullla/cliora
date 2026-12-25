@@ -37,9 +37,9 @@ test('library category is edited and filtered as tags', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
   await page.getByRole('tab', { name: '长期规则' }).click();
-  const firstCard = page.getByRole('article').filter({ has: page.getByRole('button', { name: '已有规则', exact: true }) });
-  await expect(firstCard.getByText('#开发', { exact: true })).toBeVisible();
-  await expect(firstCard.getByText('#写作', { exact: true })).toBeVisible();
+  const firstCard = page.locator('li[data-library-id]').filter({ has: page.getByRole('button', { name: '已有规则', exact: true }) });
+  await expect(firstCard).toContainText('#开发');
+  await expect(firstCard).toContainText('#写作');
   await page.getByRole('button', { name: '新建规则' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByLabel('标题')).toBeVisible();
@@ -65,10 +65,12 @@ test('library category is edited and filtered as tags', async ({ page }) => {
   await dialog.getByRole('button', { name: '保存' }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole('button', { name: '发布检查' })).toBeVisible();
-  const savedCard = page.getByRole('article').filter({ has: page.getByRole('button', { name: '发布检查', exact: true }) });
-  await expect(savedCard.getByText('#文档', { exact: true })).toBeVisible();
-  await expect(savedCard.getByRole('group', { name: '发布检查 的 CLI · 全局', exact: true })).toBeVisible();
-  await expect(savedCard.getByRole('group', { name: '发布检查 的复用操作', exact: true })).toBeVisible();
+  const savedCard = page.locator('li[data-library-id]').filter({ has: page.getByRole('button', { name: '发布检查', exact: true }) });
+  await expect(savedCard).toContainText('#文档');
+  await savedCard.getByRole('button', { name: '发布检查', exact: true }).click();
+  const savedDetail = page.getByRole('article', { name: '发布检查 的详情', exact: true });
+  await expect(savedDetail.getByRole('group', { name: '发布检查 的 CLI · 全局', exact: true })).toBeVisible();
+  await expect(savedDetail.getByRole('button', { name: '复制全文', exact: true })).toBeVisible();
   // The selected tab already names the section: no repeated description line under the tabs.
   await expect(page.getByRole('tab', { name: /长期规则/ })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByText('保存长期约定，并按全局或项目范围写入当前 CLI。')).toHaveCount(0);
@@ -189,9 +191,9 @@ test('library keeps five tabs, one primary action, and every prompt card in the 
   await expect(tabs.getByRole('tab')).toHaveCount(5);
   const create = page.getByRole('button', { name: '新建提示词', exact: true });
   await expect(create).toHaveAttribute('data-variant', 'primary');
-  const toolbar = page.locator('[data-toolbar]').filter({ has: tabs });
-  await expect(toolbar.locator('[data-variant="primary"]')).toHaveCount(1);
-  for (const card of await page.getByRole('article').all()) await expect(card.locator('[data-variant="primary"]')).toHaveCount(0);
+  // One primary button on the whole page: neither the list nor the detail has another.
+  const library = page.getByRole('region', { name: '资料库内容' });
+  await expect(library.locator('[data-variant="primary"]')).toHaveCount(1);
   // Same first-screen rule as capture-ui --measure (02 ADR-0): the baseline 资料库 value is 4.
   const visible = await page.evaluate(() => {
     const main = document.querySelector('main');
@@ -213,7 +215,7 @@ test('library keeps five tabs, one primary action, and every prompt card in the 
   expect(visible).toBeGreaterThanOrEqual(4);
   await page.getByRole('tab', { name: 'MCP', exact: true }).click();
   await expect(page.getByRole('button', { name: '新建 MCP', exact: true })).toHaveAttribute('data-variant', 'primary');
-  await expect(toolbar.locator('[data-variant="primary"]')).toHaveCount(1);
+  await expect(library.locator('[data-variant="primary"]')).toHaveCount(1);
   expect(pageErrors).toEqual([]);
 });
 
@@ -243,30 +245,25 @@ test('library rows lead with the title, name their source, and stay inside 640',
   await page.setViewportSize({ width: 1104, height: 900 });
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-  const card = page.getByRole('article').filter({ hasText: '超长提示词标题' }).first();
+  const card = page.locator('li[data-library-id="prompt-long"]');
+  const detail = page.locator('[data-library-detail]');
   await expect(card).toHaveAttribute('data-source', 'global');
   // No hit-count or source line above the rows: the tab badge counts and the host switcher names the source.
   await expect(page.getByText(/命中 \d+ \/ 共/)).toHaveCount(0);
   await expect(page.getByText('本机资料库', { exact: true })).toHaveCount(0);
-  // Title and its actions share the first line; the summary and metadata follow it.
-  expect(await card.evaluate((node) => {
-    const head = node.firstElementChild as HTMLElement;
-    const title = node.querySelector('[data-card-title]') as HTMLElement;
-    const body = node.querySelector('p') as HTMLElement;
+  // The detail has the title and its actions in the header, then the whole text.
+  expect(await detail.evaluate((node) => {
+    const head = node.querySelector('header')!;
     const launch = [...node.querySelectorAll('button')].find((button) => (button.textContent ?? '').includes('启动会话')) as HTMLElement;
-    return {
-      titleInHead: head.contains(title),
-      actionsInHead: head.contains(launch),
-      bodyAfterHead: !!(head.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING),
-      titleBeforeActions: !!(title.compareDocumentPosition(launch) & Node.DOCUMENT_POSITION_FOLLOWING),
-    };
-  })).toEqual({ titleInHead: true, actionsInHead: true, bodyAfterHead: true, titleBeforeActions: true });
+    return { title: !!head.querySelector('h2'), actions: head.contains(launch), bodyAfter: !!(head.compareDocumentPosition(node.querySelector('pre')!) & Node.DOCUMENT_POSITION_FOLLOWING) };
+  })).toEqual({ title: true, actions: true, bodyAfter: true });
   for (const width of [1104, 900, 640]) {
     await page.setViewportSize({ width, height: 900 });
-    await expect(card.getByRole('button', { name: '启动会话' })).toBeVisible();
-    await expect(card.getByText('#复盘', { exact: true })).toBeVisible();
+    if (width === 640) await card.locator('[data-list-row] > button').click();
+    await expect(detail.getByRole('button', { name: '启动会话' })).toBeVisible();
+    await expect(detail.getByText('#复盘', { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), String(width)).toBeLessThanOrEqual(0);
-    expect(await card.evaluate((node) => node.scrollWidth - node.clientWidth), String(width)).toBeLessThanOrEqual(1);
+    expect(await detail.evaluate((node) => node.scrollWidth - node.clientWidth), String(width)).toBeLessThanOrEqual(1);
   }
 });
 
@@ -465,14 +462,14 @@ test('library prompt editor commits pending tag text on save and cards support d
   await dialog.getByLabel('添加标签').fill('测试,回归');
   await dialog.getByRole('button', { name: '保存' }).click();
   await expect(dialog).toHaveCount(0);
-  const createdCard = page.getByRole('article').filter({ has: page.getByRole('button', { name: '测试提示词', exact: true }) });
-  await expect(createdCard.getByText('#测试', { exact: true })).toBeVisible();
-  await expect(createdCard.getByText('#回归', { exact: true })).toBeVisible();
+  const createdCard = page.locator('li[data-library-id]').filter({ has: page.getByRole('button', { name: '测试提示词', exact: true }) });
+  await expect(createdCard).toContainText('#测试');
+  await expect(createdCard).toContainText('#回归');
 
   // Duplicate and delete directly from the card's row menu.
   await createdCard.getByRole('button', { name: '更多操作', exact: true }).click();
   await page.getByRole('menu', { name: '更多操作' }).getByRole('menuitem', { name: '创建副本' }).click();
-  const copyCard = page.getByRole('article').filter({ has: page.getByRole('button', { name: '测试提示词 副本', exact: true }) });
+  const copyCard = page.locator('li[data-library-id]').filter({ has: page.getByRole('button', { name: '测试提示词 副本', exact: true }) });
   await expect(copyCard).toBeVisible();
   await copyCard.getByRole('button', { name: '更多操作', exact: true }).click();
   await page.getByRole('menu', { name: '更多操作' }).getByRole('menuitem', { name: '删除' }).click();
@@ -652,7 +649,7 @@ test('every library section keeps its own create entry and fits 1360 and 640', a
       for (const bar of await panel.locator('[class*="resultBar"]').all()) {
         if (await bar.isVisible()) expect(await bar.evaluate((node) => node.scrollWidth - node.clientWidth), `${section.tab} ${width} chips`).toBeLessThanOrEqual(1);
       }
-      const toolbar = library.locator('[data-toolbar]').first();
+      const toolbar = library.getByRole('tablist', { name: '资料类型' }).locator('..');
       expect(await toolbar.evaluate((node) => node.scrollWidth - node.clientWidth), `${section.tab} ${width} toolbar`).toBeLessThanOrEqual(1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `${section.tab} ${width} page`).toBeLessThanOrEqual(0);
     }
@@ -816,7 +813,7 @@ test('a first read that fails is one alert in the failure style in all four sect
   await expect(page.locator('.toast').filter({ hasText: 'example read denied' })).toHaveCount(0);
 });
 
-test('library sections split only when wide and never overflow from 720 to 1920px at every density', async ({ page }) => {
+test('library sections stand beside their detail and never overflow from 720 to 1920px at every density', async ({ page }) => {
   const library = await openFullLibrary(page);
   for (const width of [720, 1160, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 });
@@ -824,12 +821,11 @@ test('library sections split only when wide and never overflow from 720 to 1920p
       const label = `${tab} ${width}`;
       await library.getByRole('tab', { name: tab, exact: true }).click();
       await expect(library.locator('[data-library-id], [data-mcp-id], [data-skill-id]')).toHaveCount(12);
-      const split = width >= 1440;
-      await expect(library.locator('[data-library-split]'), label).toHaveCount(split ? 1 : 0);
+      await expect(library.locator('[data-library-split]'), label).toHaveCount(1);
       // The second row has the long name; clicking the current row again would open its editor.
       const second = library.locator('[data-list-row] > button').nth(1);
-      if (split && await second.getAttribute('aria-current') !== 'true') await second.click();
-      if (split) await expect(second).toHaveAttribute('aria-current', 'true');
+      if (await second.getAttribute('aria-current') !== 'true') await second.click();
+      await expect(second).toHaveAttribute('aria-current', 'true');
       const seen = await page.evaluate(() => ['compact', 'standard', 'relaxed'].map((density) => {
         document.documentElement.dataset.density = density;
         const over = (node: Element) => node.scrollWidth - node.clientWidth;
@@ -837,11 +833,12 @@ test('library sections split only when wide and never overflow from 720 to 1920p
         const node = document.querySelector('[data-library-split]');
         const fits = Math.max(...parts.map(over)) <= 1;
         if (!node) return { density, fits };
-        const list = node.querySelector('ul')!.getBoundingClientRect();
+        const rows = [...node.querySelectorAll('li:has(> [data-list-row])')].map((row) => Math.round(row.getBoundingClientRect().height));
+        const list = node.querySelector('ul')!.parentElement!.getBoundingClientRect();
         const detail = node.querySelector('[data-library-detail]')!.getBoundingClientRect();
-        return { density, fits, beside: detail.left >= list.right && Math.abs(detail.top - list.top) < 2, wider: detail.width > list.width, inView: detail.bottom <= innerHeight, right: detail.right <= innerWidth };
+        return { density, fits, low: new Set(rows).size === 1 && rows[0] <= (density === 'relaxed' ? 52 : 44), beside: detail.left >= list.right && Math.abs(detail.top - list.top) < 12, wider: detail.width > list.width, inView: detail.bottom <= innerHeight, right: detail.right <= innerWidth };
       }));
-      expect(seen, label).toEqual(['compact', 'standard', 'relaxed'].map((density) => ({ density, fits: true, ...(split ? { beside: true, wider: true, inView: true, right: true } : {}) })));
+      expect(seen, label).toEqual(['compact', 'standard', 'relaxed'].map((density) => ({ density, fits: true, low: true, beside: true, wider: true, inView: true, right: true })));
     }
   }
 });
@@ -869,12 +866,13 @@ test('the picked and the hovered item are tinted from edge to edge, and short fa
     await page.mouse.move(box.x + 3, box.y + box.height / 2);
     await expect.poll(() => paint(3), { message: tab }).toEqual({ item: 'hover', row: 'none' });
     const cut = await library.locator('[data-list-row] [data-keep]').evaluateAll((nodes) => ({ count: nodes.length, cut: nodes.filter((node) => node.scrollWidth > node.clientWidth).map((node) => node.textContent) }));
-    expect(cut.count, tab).toBeGreaterThanOrEqual(12);
+    // A managed Skill that is written nowhere has its description only.
+    expect(cut.count, tab).toBeGreaterThanOrEqual(tab === 'Skill' ? 0 : 12);
     expect(cut.cut, tab).toEqual([]);
   }
 });
 
-test('a prompt row starts its title and its text on the same line at every density', async ({ page }) => {
+test('a row starts its title and its facts at one edge, and shows its menu to the pointer and the keyboard', async ({ page }) => {
   const library = await openFullLibrary(page);
   await expect(library.locator('[data-library-id]')).toHaveCount(12);
   for (const density of ['compact', 'standard', 'relaxed']) for (const width of [720, 1160]) {
@@ -882,9 +880,22 @@ test('a prompt row starts its title and its text on the same line at every densi
     const offsets = await page.evaluate((value) => new Promise<number[]>((resolve) => {
       document.documentElement.dataset.density = value;
       const left = (node: Element) => { const range = document.createRange(); range.selectNodeContents(node); return range.getClientRects()[0].left; };
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve([...document.querySelectorAll('article[data-library-id]')].map((row) => left(row.querySelector('[data-prompt-preview]')!) - left(row.querySelector('[data-card-title]')!)))));
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve([...document.querySelectorAll('li[data-library-id]')].map((row) => left(row.querySelector('[data-keep]')!) - left(row.querySelector('[data-card-title]')!)))));
     }), density);
     expect(offsets).toHaveLength(12);
-    expect(Math.max(...offsets.map(Math.abs)), `${density} ${width}`).toBeLessThanOrEqual(.5);
+    expect(Math.max(...offsets.map(Math.abs)), `${density} ${width}`).toBeLessThanOrEqual(1);
   }
+  const row = library.locator('li[data-library-id]').nth(3);
+  const menu = row.getByRole('button', { name: /更多操作/ });
+  const shown = () => menu.evaluate((node) => { let value = 1; for (let el: Element | null = node; el && el.tagName !== 'LI'; el = el.parentElement) value *= Number(getComputedStyle(el).opacity); return value; });
+  await page.mouse.move(2, 2);
+  await expect.poll(shown).toBe(0);
+  await row.hover();
+  await expect.poll(shown).toBe(1);
+  await page.mouse.move(2, 2);
+  await expect.poll(shown).toBe(0);
+  await row.locator('[data-list-row] > button').focus();
+  await page.keyboard.press('Tab');
+  await expect(menu).toBeFocused();
+  await expect.poll(shown).toBe(1);
 });

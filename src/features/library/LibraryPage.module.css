@@ -1,127 +1,51 @@
-.page { --library-row-pad-y: calc((var(--row-h) - var(--space-3)) / 2); display: grid; gap: var(--region-gap); min-width: 0; container-type: inline-size; }
-/* A section panel takes over .page's spacing for its own rows while the tabpanel wrapper
-   replaces the fragment; no container-type, so @container rules keep measuring .page. */
-.tabPanel { display: grid; gap: var(--region-gap); min-width: 0; }
-
-/* Section tabs with the single primary action at the far end. */
-.libraryBar { justify-content: space-between; }
-.sectionTabs { flex: 1 1 auto; }
-/* Every section is in view without scrolling the tabs: their names go before their icons. */
-@container (max-width: 560px) { .sectionTabs svg { display: none; } }
+/* The library fills the page's card: one row says where you are, below it each section has its own list
+   and detail (LibrarySplit). The card's own insets are taken back so both reach its edges. */
+.page { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; margin: calc(var(--region-gap) * -1) calc(var(--page-gutter) * -1); }
+.page > :global(:is(.status-banner, .error-banner)), .tabPanel > :is(:global(.status-banner), .result) { flex: none; margin: 0 var(--space-3) var(--space-2); }
+.header { display: flex; flex: none; align-items: center; gap: var(--space-2) var(--space-4); min-width: 0; padding: var(--space-3) var(--space-4) var(--space-2); }
+.header > h1 { flex: none; font-size: var(--fs-page); font-weight: var(--fw-semibold); letter-spacing: -.02em; line-height: 1.25; }
+.header > h1:focus { outline: none; }
+.header > button { flex: none; margin-left: auto; }
+.sectionTabs.sectionTabs { flex: 0 1 auto; gap: var(--space-0_5); box-shadow: none; }
+.sectionTabs.sectionTabs > button { height: var(--control-h-sm); padding: 0 var(--space-2); border-radius: var(--radius-sm); }
+.sectionTabs.sectionTabs > button::after, .sectionTabs.sectionTabs > button:hover:not(:disabled)::after { content: none; }
+.sectionTabs.sectionTabs > button:hover:not(:disabled) { background: var(--row-hover); }
+.sectionTabs.sectionTabs > button[aria-selected="true"], .sectionTabs.sectionTabs > button[aria-selected="true"]:hover:not(:disabled) { background: var(--selected); }
 .tabCount[data-count-state] { color: var(--warning); }
+/* Room is short: the counts go before a name is cut. */
+@container page (max-width: 760px) { .header { gap: var(--space-2); } .sectionTabs .tabCount { display: none; } }
 
-/* Search leads; the two filter picks sit beside it and wrap under it on narrow pages. */
-.filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
-.filters input { min-width: 0; width: 100%; }
-/* The picks stay on one line beside the search; each has a fixed width so the pair never
-   collapses onto two rows while the search still has room. */
-.filterPicks { display: flex; flex: 0 1 auto; gap: var(--space-2); min-width: 0; }
-.filterPick { flex: 0 1 180px; width: 180px; min-width: 120px; }
+.tabPanel { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
+.scrollPanel { overflow: auto; overscroll-behavior: contain; padding: var(--space-1) var(--space-4) var(--space-6); }
+
+/* Search, then the two picks as quiet text, then the tags. */
+.searchBox.searchBox { width: 100%; min-width: 0; border-color: transparent; background: var(--surface-2); }
+.searchBox.searchBox:focus-within { border-color: var(--control-line-hover); outline: none; box-shadow: none; }
+.filterPicks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1); min-width: 0; }
+.filterPicks > * { min-width: 0; }
+.filterPicks :global(button[data-select-trigger]) { width: 100%; min-height: var(--control-h-sm); padding-inline: var(--space-2); border-color: transparent; background-color: transparent; color: var(--text-2); font-size: var(--fs-control); }
+.filterPicks :global(button[data-select-trigger]):hover { background-color: var(--row-hover); color: var(--text); }
 .scopePick { max-width: 320px; }
-.searchBox { position: relative; display: flex; flex: 1 1 240px; align-items: center; min-width: 0; }
-.searchBox > input { width: 100%; }
-.skillHead { display: grid; gap: var(--space-1_5); min-width: 0; }
-.skillToolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
-.skillToolbar .searchBox { flex: 1 1 240px; min-width: 0; }
-.sectionHint { margin: 0; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.45; }
-/* The result line holds the page's one count plus active filter chips and where these items live. */
-.resultBar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); min-width: 0; }
+/* One line of the common tags, whole ones only; the select above has all. Filters in use take the lines they need. */
+.resultBar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-0_5); min-width: 0; max-height: var(--control-h-xs); overflow: hidden; }
+.resultBar:is([data-filtering], :focus-within) { max-height: none; }
+.resultBar > * { flex: none; max-width: 100%; }
+.resultBar > .quickTag { border-color: transparent; background: transparent; font-weight: var(--fw-regular); }
+.resultBar > .quickTag:hover { background: var(--row-hover); }
+.resultBar > .quickTag[data-active="true"] { background: var(--selected); font-weight: var(--fw-semibold); }
 .quickTag { max-width: 150px; }
 .filterChip { max-width: 220px; }
 .filterChip > span { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; }
 .filterChip > span > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .filterChip svg { flex: none; opacity: .75; }
 .filterChip:hover:not(:disabled) svg { opacity: 1; }
-.clearFiltersInline { min-height: var(--control-h-xs); padding: 0 var(--space-2); font-size: var(--fs-caption); }
-
-/* Resource rows: one column, like the MCP list, so a long title keeps its line and
-   tags wrap underneath instead of squeezing the card. */
-.layout { display: grid; align-content: start; gap: var(--space-3); min-width: 0; }
-.list { display: grid; align-content: start; gap: 0; min-width: 0; overflow: hidden; border-block: 1px solid var(--line); }
-.list:has(> :global(.empty-state)), .list:has(> [data-state="loading"]) { border: 0; }
-.list > .card {
-  position: relative;
-  display: grid;
-  align-content: start;
-  gap: var(--space-2);
-  padding: var(--library-row-pad-y) var(--row-pad-x);
-  overflow: hidden;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  transition: background-color var(--fast) var(--ease);
-  animation: reveal var(--medium) var(--ease) backwards;
-}
-.list > .card + .card::before { content: ''; position: absolute; top: 0; right: 0; left: 0; height: 1px; background: var(--line); pointer-events: none; }
-.list > .card:hover, .list > .card:focus-within { background: var(--row-hover); }
-.list > .card[data-spotlight='true'] { background: var(--selected); }
-.list > .card:has(.cardTitle:focus-visible) { outline: var(--focus-ring); outline-offset: -2px; }
-/* Source, tags and time read as one quiet line under the summary. */
-.cardMeta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
-.metaBadge { flex: none; max-width: 160px; }
-.cardTime { display: inline-flex; align-items: center; gap: var(--space-1); margin-left: auto; color: var(--text-3); white-space: nowrap; }
-/* Title and its actions share the first line: the title leads, the buttons follow. */
-/* The title keeps at least 260px before the actions move to their own line, so a long
-   title wraps instead of being squeezed into a narrow column. */
-.cardHead { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2) var(--space-3); min-width: 0; }
-.cardTitle {
-  flex: 1 1 260px;
-  justify-content: flex-start;
-  min-width: 0;
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  box-shadow: none;
-  color: var(--text);
-  font-family: var(--font-display);
-  font-size: var(--fs-title);
-  font-weight: var(--fw-semibold);
-  letter-spacing: -.01em;
-  line-height: 1.4;
-  text-align: left;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.cardTitle::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
-.cardTitle:hover:not(:disabled) { border: 0; background: none; box-shadow: none; color: var(--text); }
-.cardTitle:active:not(:disabled) { transform: none; }
-.cardTitle:focus-visible { outline: none; }
-.cardBody {
-  display: -webkit-box;
-  min-width: 0;
-  margin: 0;
-  overflow: hidden;
-  color: var(--text-2);
-  font-size: var(--fs-body);
-  line-height: 1.55;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-}
-/* The CLI icons are the write targets; space alone sets them apart from the text. */
-.cardFoot { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2_5); min-width: 0; margin-top: var(--space-0_5); }
+.clearFiltersInline { min-height: var(--control-h-xs); margin-left: auto; padding: 0 var(--space-2); font-size: var(--fs-caption); }
 .scopeLines { display: grid; gap: var(--space-1); min-width: 0; }
 .scopeLine { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .scopeName { flex: none; max-width: 120px; }
-.cardActions { position: relative; z-index: 1; display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-0_5); margin-left: auto; }
-.cardActions [data-copied="true"], .cardActions [data-copied="true"]:hover:not(:disabled) { background: var(--selected); color: var(--text); }
-/* At rest the card leads with its title and summary; the secondary actions recede and
-   come forward when the pointer or focus reaches the card. They stay in place, so the
-   layout never shifts and every action remains reachable by keyboard. */
-@media (hover: hover) {
-  .cardActions > [data-variant="ghost"]:not([data-copied="true"]) { color: var(--text-3); transition: color var(--fast) var(--ease), background-color var(--fast) var(--ease); }
-  .list > .card:is(:hover, :focus-within) .cardActions > [data-variant="ghost"]:not([data-copied="true"]) { color: var(--text-2); }
-  .list > .card .cardActions > [data-variant="ghost"]:hover:not(:disabled) { color: var(--text); }
-}
 .danger, .danger:hover:not(:disabled) { color: var(--danger); }
 .danger:hover:not(:disabled) { background: var(--danger-soft); }
-
-/* Empty, no-match and reload states use the shared .empty-state surface, as the MCP list does. */
-.list > :global(.empty-state) { grid-column: 1 / -1; }
-
-.detailCopy { margin: 0; max-width: 80ch; color: var(--text); font-size: var(--fs-body); line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.detailCopy { margin: 0; max-width: 760px; color: var(--text); font-size: var(--fs-body); line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Distribution outcome: each target keeps its own success or failure line. */
 .result { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4); border: 1px solid transparent; border-radius: var(--radius-lg); background: var(--surface-2); }
@@ -231,13 +155,6 @@
 .error { border-color: var(--danger-line); background: var(--danger-soft); color: var(--danger); }
 .notice { border-color: transparent; background: var(--surface-3); color: var(--text); }
 
-@container (max-width: 560px) {
-  .filterPicks { flex: 1 1 100%; }
-  .filterPick { flex: 1 1 0; width: auto; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .list > .card { animation: none; }
-}
 @media (max-width: 680px) {
   .sources { grid-template-columns: 1fr; }
 }

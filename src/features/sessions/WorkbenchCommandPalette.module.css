@@ -13,7 +13,6 @@
 
 .dialog::backdrop {
   background: var(--overlay);
-  backdrop-filter: blur(2px);
 }
 
 .shell {

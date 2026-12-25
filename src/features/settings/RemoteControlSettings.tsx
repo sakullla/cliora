@@ -1370,13 +1370,13 @@ export function RemoteControlSettings({
                   <div className={styles.itemMain}>
                     <div className={styles.itemTitleRow}>
                       <strong>{device.name}</strong>
-                      <Badge tone={isOnline ? 'success' : 'neutral'} dot={isOnline}>
-                        {isOnline ? t('settings.mobileRemote.deviceOnline') : t('settings.mobileRemote.deviceOffline')}
-                      </Badge>
-                      <Badge tone="neutral">{platformLabel(device.platform)}</Badge>
-                      {shownTransport && <Badge tone="info">{transportLabel(shownTransport)}</Badge>}
                     </div>
                     <div className={styles.itemMeta}>
+                      <span data-online={isOnline || undefined}>
+                        {isOnline ? t('settings.mobileRemote.deviceOnline') : t('settings.mobileRemote.deviceOffline')}
+                      </span>
+                      <span>{platformLabel(device.platform)}</span>
+                      {shownTransport && <span>{transportLabel(shownTransport)}</span>}
                       <span>
                         {device.lastSeenAt > 0
                           ? t('settings.mobileRemote.deviceLastSeen', { time: formatUnixSeconds(device.lastSeenAt, locale) })
@@ -1385,16 +1385,6 @@ export function RemoteControlSettings({
                     </div>
                   </div>
                   <div className={styles.itemActions}>
-                    <Segmented<DevicePermission>
-                      size="sm"
-                      label={t('settings.mobileRemote.permissionGroupLabel', { name: device.name })}
-                      value={device.permission}
-                      onChange={(next) => void handleDevicePermissionChange(device, next)}
-                      options={[
-                        { value: 'readonly', label: t('settings.mobileRemote.permissionReadonly'), disabled: deviceBusy },
-                        { value: 'control', label: t('settings.mobileRemote.permissionControl'), disabled: deviceBusy },
-                      ]}
-                    />
                     <Button
                       variant="ghost"
                       size="sm"
@@ -1405,6 +1395,16 @@ export function RemoteControlSettings({
                     >
                       {t('settings.mobileRemote.revokeButton')}
                     </Button>
+                    <Segmented<DevicePermission>
+                      size="sm"
+                      label={t('settings.mobileRemote.permissionGroupLabel', { name: device.name })}
+                      value={device.permission}
+                      onChange={(next) => void handleDevicePermissionChange(device, next)}
+                      options={[
+                        { value: 'readonly', label: t('settings.mobileRemote.permissionReadonly'), disabled: deviceBusy },
+                        { value: 'control', label: t('settings.mobileRemote.permissionControl'), disabled: deviceBusy },
+                      ]}
+                    />
                   </div>
                 </li>
               );
@@ -1684,7 +1684,7 @@ export function RemoteControlSettings({
                                 ) : (
                                   <Button
                                     type="button"
-                                    variant="primary"
+                                    variant="secondary"
                                     size="sm"
                                     disabled={!config.enabled || !status.running || Boolean(status.listenError) || savingKey !== null}
                                     title={!config.enabled ? t('settings.mobileRemote.quickTunnelEnableFirst') : undefined}
@@ -1856,7 +1856,7 @@ export function RemoteControlSettings({
                                 {t('settings.mobileRemote.clearRelayTokenButton')}
                               </Button>
                             )}
-                            <Button type="submit" variant="primary" size="sm" disabled={savingKey !== null}>
+                            <Button type="submit" variant="secondary" size="sm" disabled={savingKey !== null}>
                               {t('settings.mobileRemote.saveNetworkButton')}
                             </Button>
                           </div>
@@ -1892,7 +1892,7 @@ export function RemoteControlSettings({
                   </div>
                   <div className={styles.sectionActions}>
                     <Button
-                      variant="primary"
+                      variant="secondary"
                       size="sm"
                       icon={<Icon name="plus" size={14} />}
                       onClick={() => openChannelEditor(null)}
@@ -2009,7 +2009,6 @@ export function RemoteControlSettings({
                           <div className={styles.itemMain}>
                             <div className={styles.itemTitleRow}>
                               <strong>{channel.name}</strong>
-                              <Badge tone="info">{notifyKindLabel(channel.kind)}</Badge>
                               {channel.lastStatus === 'ok' && (
                                 <Badge tone="success">{t('settings.mobileRemote.notifyLastStatusOk')}</Badge>
                               )}
@@ -2020,6 +2019,7 @@ export function RemoteControlSettings({
                               )}
                             </div>
                             <div className={styles.itemMeta}>
+                              <span>{notifyKindLabel(channel.kind)}</span>
                               <code>{channel.endpointUrl}</code>
                               {channel.lastSentAt ? (
                                 <span>
@@ -2029,9 +2029,9 @@ export function RemoteControlSettings({
                                 </span>
                               ) : null}
                             </div>
-                            <div className={styles.eventChips}>
+                            <div className={styles.itemMeta}>
                               {channel.events.map((ev) => (
-                                <Badge key={ev} tone="neutral">{notifyEventLabel(ev)}</Badge>
+                                <span key={ev}>{notifyEventLabel(ev)}</span>
                               ))}
                             </div>
                           </div>

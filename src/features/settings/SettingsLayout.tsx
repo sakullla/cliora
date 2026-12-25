@@ -443,7 +443,6 @@ export function SettingsModal<T extends string>({
       <aside className={styles.sidebar}>
         <div className={styles.railTop}>
           <div className={styles.brandRow}>
-            <span className={styles.brandBadge} aria-hidden="true"><Icon name="sliders" size={15} /></span>
             <h1 id={titleId} className={styles.modalTitle}>{t('common.pages.settings.title')}</h1>
           </div>
           <IconButton

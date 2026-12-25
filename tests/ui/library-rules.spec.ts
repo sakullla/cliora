@@ -301,7 +301,7 @@ test('a wide window reads rules beside the list by mouse and keyboard, and the e
   await expect(edit).toBeFocused();
 });
 
-test('an unsaved rule survives crossing the wide limit and asks before it is dropped', async ({ page }) => {
+test('an unsaved rule survives a change of width and asks before it is dropped', async ({ page }) => {
   await installRules(page);
   await addSecondRule(page);
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -313,7 +313,7 @@ test('an unsaved rule survives crossing the wide limit and asks before it is dro
   await title.fill('尚未保存的标题');
   for (const width of [1100, 1440, 720, 1440]) {
     await page.setViewportSize({ width, height: 900 });
-    await expect(library.locator('[data-library-split]')).toHaveCount(width >= 1440 ? 1 : 0);
+    await expect(library.locator('[data-library-split]')).toHaveCount(1);
     await expect(title).toHaveValue('尚未保存的标题');
   }
   // Leaving for another rule means closing the editor, which asks first.
@@ -323,13 +323,22 @@ test('an unsaved rule survives crossing the wide limit and asks before it is dro
   await expect(title).toHaveValue('尚未保存的标题');
 });
 
-test('a narrow window opens the clicked rule directly', async ({ page }) => {
+test('a window too narrow for both shows the list or the rule, with a way back', async ({ page }) => {
   await installRules(page);
   await addSecondRule(page);
-  await page.setViewportSize({ width: 1160, height: 900 });
+  await page.setViewportSize({ width: 640, height: 900 });
   await page.goto('/');
   const library = await openRules(page);
-  await expect(library.locator('[data-library-detail]')).toHaveCount(0);
-  await library.getByRole('button', { name: '示例第二条规则', exact: true }).click();
+  const row = library.getByRole('list', { name: '规则列表' }).getByRole('button', { name: '示例第二条规则', exact: true });
+  const detail = library.locator('[data-library-detail]');
+  await expect(detail).toBeHidden();
+  await row.click();
+  await expect(detail).toContainText('第二条规则的完整正文');
+  await expect(row).toBeHidden();
+  await library.getByRole('button', { name: '返回列表', exact: true }).click();
+  await expect(detail).toBeHidden();
+  await expect(row).toBeFocused();
+  await row.click();
+  await detail.getByRole('button', { name: '修改', exact: true }).click();
   await expect(page.getByRole('dialog').getByRole('textbox', { name: '标题', exact: true })).toHaveValue('示例第二条规则');
 });

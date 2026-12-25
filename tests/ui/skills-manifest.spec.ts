@@ -352,9 +352,9 @@ test('library cards mark packages with specification notes', async ({ page }) =>
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
   const library = page.getByRole('region', { name: '资料库内容' });
   await library.getByRole('tab', { name: 'Skill', exact: true }).click();
-  await expect(library.getByText('Has notes')).toBeVisible();
-  await expect(library.getByText('All good')).toBeVisible();
-  await expect(library.getByText('规范提示')).toHaveCount(1);
+  await expect(library.getByRole('list').getByText('Has notes')).toBeVisible();
+  await expect(library.getByRole('list').getByText('All good')).toBeVisible();
+  await expect(library.getByRole('list').getByText('规范提示')).toHaveCount(1);
 });
 
 

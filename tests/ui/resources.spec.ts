@@ -285,7 +285,7 @@ test('MCP card duplicates a definition under a distinct backend-valid name', asy
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
   await page.getByRole('tab', { name: 'MCP', exact: true }).click();
   // Duplicate and delete live in the row menu; the menu renders in a portal.
-  await page.getByRole('button', { name: 'filesystem 的更多操作' }).click();
+  await page.getByRole('list', { name: 'MCP 列表' }).getByRole('button', { name: 'filesystem 的更多操作' }).click();
   await page.getByRole('menuitem', { name: '创建副本' }).click();
   await expect(page.getByRole('status').filter({ hasText: '已创建副本「filesystem-copy」' })).toBeVisible();
   await expect(page.getByRole('list', { name: 'MCP 列表' }).getByText('filesystem-copy', { exact: true })).toBeVisible();
@@ -295,7 +295,7 @@ test('MCP card duplicates a definition under a distinct backend-valid name', asy
   expect(copies[1].name).toMatch(/^[A-Za-z0-9_-]{1,80}$/);
   expect(copies[1].id).not.toBe('mcp-1');
   expect(copies[1].command).toBe('npx');
-  await page.getByRole('button', { name: 'filesystem 的更多操作', exact: true }).click();
+  await page.getByRole('list', { name: 'MCP 列表' }).getByRole('button', { name: 'filesystem 的更多操作', exact: true }).click();
   await page.getByRole('menuitem', { name: '创建副本' }).click();
   const tripled = await page.evaluate(() => (window as unknown as { __resourceMcpDefinitions: Array<{ name: string }> }).__resourceMcpDefinitions.map((item) => item.name));
   expect(tripled).toEqual(['filesystem', 'filesystem-copy', 'filesystem-copy-2']);
@@ -581,14 +581,14 @@ test('MCP and Skill libraries are managed from the library page', async ({ page 
   await page.getByRole('dialog').getByRole('button', { name: '关闭' }).click();
   const library = page.getByRole('region', { name: '资料库内容' });
   await library.getByRole('tab', { name: 'Skill', exact: true }).click();
-  await expect(library.getByText('alpha')).toBeVisible();
+  await expect(library.getByRole('button', { name: 'alpha', exact: true })).toBeVisible();
   await expect(library.getByRole('button', { name: 'Codex · 未安装' })).toBeVisible();
-  await library.getByRole('button', { name: 'alpha 的更多操作' }).click();
+  await library.getByRole('list').getByRole('button', { name: 'alpha 的更多操作' }).click();
   await page.getByRole('menuitem', { name: '删除' }).click();
   await page.getByRole('button', { name: '删除', exact: true }).last().click();
   await expect(library.getByText('还没有 Skill')).toBeVisible();
   await library.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await library.getByRole('button', { name: 'filesystem 的更多操作' }).click();
+  await library.getByRole('list').getByRole('button', { name: 'filesystem 的更多操作' }).click();
   await page.getByRole('menuitem', { name: '删除' }).click();
   await page.getByRole('button', { name: '删除', exact: true }).last().click();
   await expect(library.getByText('还没有 MCP')).toBeVisible();

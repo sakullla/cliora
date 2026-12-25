@@ -78,6 +78,12 @@ function samePath(left: string, right: string): boolean {
 }
 
 /** Memory types keep distinct tones so the list scans by kind. */
+/** Beside an open document the list is narrow: the number of sources gives its room to the type filter. */
+function countAll(text: string, narrow: boolean) {
+  const at = text.indexOf(' · ');
+  return narrow && at > 0 ? <>{text.slice(0, at)}<span hidden>{text.slice(at)}</span></> : text;
+}
+
 export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedProjectPath, projects = [], remoteTargetId = null, onDirtyChange }: {
   toolId: string;
   toolName?: string;
@@ -842,17 +848,19 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     const summary = row.parsed ? (row.parsed.description || row.parsed.excerpt) : '';
     const scope = scopeOf(row.entry, stores.find(item => item.key === row.store) ?? null);
     return <button key={row.key} type="button" tabIndex={selected === row.key || (!selected && row === ordered[0]) ? 0 : -1} data-key={row.key} data-entry-id={row.entry.id} disabled={busy} aria-current={selected === row.key || undefined} className={`${doc.row} ${styles.row}`} data-disabled={!row.entry.enabled || undefined} onClick={() => void select(row)}>
-      <span className={doc.rowTitle}><strong title={title}>{title}</strong></span>
-      {docErrors[row.key]
-        ? <span className={doc.rowSummary} title={docErrors[row.key]}>{t('common.memory.entryReadFailed')}</span>
-        : summary
-          ? <span className={`${doc.rowSummary} ${styles.rowSummary}`} title={summary}>{summary}</span>
-          : row.pending && <span className={doc.rowSummaryPending} aria-hidden="true" />}
+      <span className={doc.rowTitle}>
+        <strong title={title}>{title}</strong>
+      </span>
+      {row.modified && <time className={styles.rowTime} dateTime={row.parsed?.modified ?? undefined} title={row.modified.absolute}>{row.modified.text}</time>}
       <span className={`${doc.rowMeta} ${styles.rowMeta}`}>
+        {!row.entry.enabled && <span className={styles.rowType} data-type="off">{t('common.memory.disabledBadge')}</span>}
         {row.parsed?.type && <span className={styles.rowType} data-type={row.parsed.type}>{typeLabel(row.parsed.type)}</span>}
         {(!row.parsed?.type || typeLabel(row.parsed.type) !== scope.text) && <span className={styles.rowScope} data-scope={row.entry.target.scope} title={scope.title}>{scope.text}</span>}
-        {!row.entry.enabled && <span className={styles.rowType} data-type="off">{t('common.memory.disabledBadge')}</span>}
-        {row.modified && <time dateTime={row.parsed?.modified ?? undefined} title={row.modified.absolute}>{row.modified.text}</time>}
+        {docErrors[row.key]
+          ? <span className={`${doc.rowSummary} ${styles.rowSummary}`} title={docErrors[row.key]}>{t('common.memory.entryReadFailed')}</span>
+          : summary
+            ? <span className={`${doc.rowSummary} ${styles.rowSummary}`} title={summary}>{summary}</span>
+            : row.pending && <span className={`${doc.rowSummaryPending} ${styles.rowSummary}`} aria-hidden="true" />}
       </span>
     </button>;
   };
@@ -891,7 +899,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
 
   return <><DocumentWorkspace documentKey={compose ? 'new' : selected} label={t('tools.workspace.view.memory')} toolbarLabel={aggregate ? t('common.memory.toolbar') : undefined} onKeyDown={onEditorKey} backLabel={t('common.memory.back')} onBack={() => { void closeDocument(); }} closeLabel={t('tools.workspace.closeDocument')}
     heading={aggregate ? t('tools.workspace.view.memory') : undefined}
-    count={aggregate && total > 0 ? filtering ? t('common.memory.countFiltered', { filtered: visible.length, total }) : t('common.memory.countAll', { count: total, stores: t('common.memory.sourceCount', { count: listedStores.length }) }) : undefined}
+    count={aggregate && total > 0 ? filtering ? t('common.memory.countFiltered', { filtered: visible.length, total }) : countAll(t('common.memory.countAll', { count: total, stores: t('common.memory.sourceCount', { count: listedStores.length }) }), !!compose || !!selected) : undefined}
     actions={aggregate ? <>
       {limitation && !master && (writesOff || (!can('edit') && !canCreate))
         ? <Badge title={limitation}><Icon name="lock" size={11} />{t('common.memory.readOnly')}</Badge>

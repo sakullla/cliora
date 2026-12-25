@@ -275,11 +275,11 @@ main.content:focus, main.content:focus-visible { outline: none; }
   .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .sidebar-update .nav-hint { display: block; margin: 0; font-size: var(--fs-micro); }
   .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .host-switcher-copy { flex: none; width: 100%; text-align: center; }
   .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .host-switcher-copy strong { font-size: var(--fs-micro); font-weight: var(--fw-medium); }
-  /* What waits stands right of the icon, what runs left of it. */
-  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) :is(.nav-wait-pill, .nav-live-pill) { position: absolute; top: 3px; justify-content: center; min-width: 16px; margin: 0; padding: 0 var(--space-0_5); border-radius: var(--radius-pill); font-size: var(--fs-micro); line-height: 16px; }
-  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav-wait-pill { left: calc(50% + 10px); }
-  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav-live-pill { right: calc(50% + 10px); background: var(--live-soft); color: var(--success); }
-  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav-live-pill::before { display: none; }
+  /* What waits is an amber badge on the icon's corner; what runs is one quiet line under the name. */
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav button:has(> .nav-live-pill) { height: calc(var(--nav-row-h) + 28px); }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav-wait-pill { position: absolute; top: 2px; left: calc(50% + 8px); min-width: 16px; margin: 0; background: var(--warning); color: var(--on-warning); padding: 0 var(--space-1); box-shadow: 0 0 0 2px var(--sidebar); font-size: var(--fs-micro); line-height: 15px; }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav-live-pill { margin: 0; gap: var(--space-0_75); font-size: var(--fs-micro); font-weight: var(--fw-regular); line-height: 14px; }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav-live-pill::before { width: 5px; height: 5px; border: 0; background: var(--live); }
   /* Folded to icons it is narrower than the traffic lights: the page keeps clear of them. */
   html[data-native="macos"] .shell:not([data-context="workbench"], [data-focus="true"])[data-sidebar-collapsed="true"] { --window-bar-h: 32px; }
   html[data-native="macos"] .shell:not([data-context="workbench"], [data-focus="true"])[data-sidebar-collapsed="true"] .content { position: static; margin-top: var(--window-bar-h); }

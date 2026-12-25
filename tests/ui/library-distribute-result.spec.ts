@@ -207,18 +207,20 @@ test('Skill package and install-location failures are not shown as an empty libr
   await expect(card.getByRole('button', { name: 'seeded-skill', exact: true })).toBeVisible();
   await expect(library.getByRole('status').getByText(/安装位置读取失败/)).toBeVisible();
   await expect(library.getByRole('status').getByText(/skill install fixture denied/)).toBeVisible();
-  const codex = card.getByRole('button', { name: 'Codex · 安装状态未知' });
+  // The marks and the edit button stand in the detail beside the list.
+  const detail = library.locator('[data-library-detail]');
+  const codex = detail.getByRole('button', { name: 'Codex · 安装状态未知' });
   await expect(codex).toBeDisabled();
-  await expect(card.getByRole('button', { name: /未安装/ })).toHaveCount(0);
-  await expect(card.getByRole('button', { name: '修改', exact: true })).toBeDisabled();
+  await expect(detail.getByRole('button', { name: /未安装/ })).toHaveCount(0);
+  await expect(detail.getByRole('button', { name: '修改', exact: true })).toBeDisabled();
   await expect(library.getByRole('tab', { name: 'Skill', exact: true }).locator('[data-count-state]')).toHaveCount(0);
   // Retrying the locations restores real state and the marks become usable.
   await page.evaluate(() => { (window as any).__skillReads.installsFail = false; });
   await library.getByRole('button', { name: '重试读取安装位置' }).click();
   await expect(library.getByText(/安装位置读取失败/)).toHaveCount(0);
-  await expect(card.getByRole('button', { name: /^Codex · 已/ })).toHaveAttribute('aria-pressed', 'true');
-  await expect(card.getByRole('button', { name: /^Codex · 已/ })).toBeEnabled();
-  await expect(card.getByRole('button', { name: '修改', exact: true })).toBeEnabled();
+  await expect(detail.getByRole('button', { name: /^Codex · 已/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(detail.getByRole('button', { name: /^Codex · 已/ })).toBeEnabled();
+  await expect(detail.getByRole('button', { name: '修改', exact: true })).toBeEnabled();
   // A no-match search offers a way back; a failed refresh keeps the rows and says they may be stale.
   await library.getByLabel('搜索资料').fill('nothing');
   await expect(library.getByText('没有匹配「nothing」的 Skill。')).toBeVisible();
@@ -252,8 +254,8 @@ test('a Skill target that is already current is unchanged, not a second write', 
   await mockLibrary(page, { seeded: true, uninstalled: true, installs: { codex: 'already_current' } });
   await page.goto('/');
   await openSkills(page);
-  const card = page.getByRole('region', { name: '资料库内容' }).locator('[data-skill-id="pkg-seed"]');
-  await card.getByRole('button', { name: 'Codex · 未安装' }).click();
+  const detail = page.getByRole('region', { name: '资料库内容' }).locator('[data-library-detail]');
+  await detail.getByRole('button', { name: 'Codex · 未安装' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Codex 已是最新，没有重复写入。' })).toBeVisible();
   await expect(page.getByRole('status').filter({ hasText: '已安装到 Codex' })).toHaveCount(0);
 });
@@ -308,12 +310,12 @@ test('a failed Skill removal keeps the installation with its native reason', asy
   await page.goto('/');
   await openSkills(page);
   const library = page.getByRole('region', { name: '资料库内容' });
-  const mark = library.locator('[data-skill-id="pkg-seed"]').getByRole('button', { name: 'Codex · 已生效' });
+  const mark = library.locator('[data-library-detail]').getByRole('button', { name: 'Codex · 已生效' });
   await expect(mark).toHaveAttribute('aria-pressed', 'true');
   await mark.click();
   await expect(page.getByRole('alert')).toContainText('目录不可写');
   await expect(page.getByRole('status').filter({ hasText: '已从' })).toHaveCount(0);
-  await expect(library.locator('[data-skill-id="pkg-seed"]').getByRole('button', { name: 'Codex · 已生效' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(library.locator('[data-library-detail]').getByRole('button', { name: 'Codex · 已生效' })).toHaveAttribute('aria-pressed', 'true');
 });
 
 /* Skill dialog runs: every row keeps the range it was written in, and a retry only
@@ -743,8 +745,12 @@ async function openRule(page: Page) {
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
   const library = page.getByRole('region', { name: '资料库内容' });
   await library.getByRole('tab', { name: /长期规则/ }).click();
+  const narrow = page.viewportSize()!.width < 680;
+  // Too narrow for a list and a detail: the row shows the detail, which has the marks and the edit button.
+  if (narrow) await library.getByRole('button', { name: '提交约定', exact: true }).click();
   await expect(library.getByRole('button', { name: 'Codex · 已生效', exact: true })).toBeEnabled();
-  await library.getByRole('button', { name: '提交约定', exact: true }).click();
+  if (narrow) await library.locator('[data-library-detail]').getByRole('button', { name: '修改', exact: true }).click();
+  else await library.getByRole('button', { name: '提交约定', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('textbox', { name: '资料正文', exact: true }).fill('先跑测试，再提交并写清原因');
   return dialog;

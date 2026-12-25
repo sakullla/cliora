@@ -133,31 +133,29 @@
 .confirmation-dialog::backdrop,
 .command-dialog::backdrop {
   background: var(--overlay);
-  backdrop-filter: blur(var(--dialog-backdrop-blur));
   animation: fade-in var(--medium) var(--ease);
 }
 /* Avoid double-darkening when a confirmation or secondary dialog opens above an existing modal. */
 dialog[open] ~ .guide-dialog::backdrop,
 dialog[open] ~ .confirmation-dialog::backdrop {
   background: color-mix(in srgb, var(--overlay) 45%, transparent);
-  backdrop-filter: none;
 }
 
 .command-dialog { width: min(640px, calc(100vw - 32px)); max-height: min(680px, calc(100dvh - 48px)); margin: var(--dialog-top) auto auto; }
 .command-dialog[open] { display: flex; flex-direction: column; animation: dialog-in var(--medium) var(--ease); }
-.command-input-row { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3_5) var(--space-5); border-bottom: 1px solid var(--line); color: var(--text-3); background: var(--surface); }
+.command-input-row { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2_5) var(--space-5) 0; color: var(--text-3); background: var(--surface); }
 .command-input-row input { flex: 1; min-width: 0; min-height: var(--control-h); padding: 0; border: 0; background: transparent; box-shadow: none; font-size: var(--fs-title); }
 .command-input-row input:hover, .command-input-row input:focus { border: 0; box-shadow: none; }
 .command-clear, .command-clear:hover:not(:disabled) { display: grid; place-items: center; flex: none; width: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-3); box-shadow: none; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .command-clear:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
-.command-filters { display: flex; flex: none; align-items: center; gap: var(--space-1_5); overflow-x: auto; overflow-y: hidden; overscroll-behavior: contain; padding: var(--space-2) var(--space-5); border-bottom: 1px solid var(--line); scrollbar-width: none; }
+.command-filters { display: flex; flex: none; align-items: center; gap: var(--space-1_5); overflow-x: auto; overflow-y: hidden; overscroll-behavior: contain; padding: var(--space-2) var(--space-5); scrollbar-width: none; }
 .command-filters::-webkit-scrollbar { display: none; }
 .command-filter-pill { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); min-height: var(--control-h-xs); padding: 0 var(--space-2_5); border-radius: var(--radius-sm); background: transparent; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .command-filter-pill:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
 .command-filter-pill[aria-selected="true"],
 .command-filter-pill[aria-selected="true"]:hover:not(:disabled) { background: var(--selected); color: var(--text); font-weight: var(--fw-semibold); }
 .command-filter-pill:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
-.command-source-notice { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--warning-line); background: var(--warning-soft); color: var(--text-2); font-size: var(--fs-caption); }
+.command-source-notice { display: flex; align-items: center; gap: var(--space-2); margin: 0 var(--space-2); padding: var(--space-1) var(--space-3); border-radius: var(--radius); background: var(--warning-soft); color: var(--text-2); font-size: var(--fs-caption); }
 .command-source-notice > svg { flex: none; color: var(--warning); }
 .command-source-notice > span { flex: 1; min-width: 0; }
 .command-list { min-height: 0; max-height: min(440px, 54dvh); padding: var(--space-2); overflow: auto; overscroll-behavior: contain; }
@@ -181,6 +179,12 @@ dialog[open] ~ .confirmation-dialog::backdrop {
 .command-shortcut { flex: none; min-width: auto; padding: 0 var(--space-1_5); border: 1px solid var(--line-strong); border-radius: var(--radius-xs); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-micro); line-height: 18px; }
 .command-secondary, .command-secondary:hover:not(:disabled) { flex: none; min-height: var(--control-h-xs); padding: 0 var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); box-shadow: none; transition: border-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .command-secondary:hover:not(:disabled) { border-color: var(--control-line-hover); color: var(--text); background: var(--surface); }
+/* A row's second action takes the place of its note while the row is chosen, pointed at or focused; touch has both. */
+@media (hover: hover) {
+  .command-item-wrap > .command-secondary { position: absolute; right: var(--space-2); opacity: 0; }
+  .command-item-wrap:is(:hover, :focus-within, [data-selected="true"]) > .command-secondary { opacity: 1; }
+  .command-item-wrap:is(:hover, :focus-within, [data-selected="true"]):has(> .command-secondary) .command-meta { visibility: hidden; }
+}
 .command-glyph { display: grid; place-items: center; flex: none; width: 18px; color: var(--text-2); }
 .command-option[aria-selected="true"] .command-glyph { color: var(--text); }
 .command-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

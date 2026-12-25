@@ -157,7 +157,7 @@ test('a library single-Skill removal carries both full 128-Skill baselines and r
   await page.getByRole('tab', { name: 'Skill', exact: true }).click();
   await expect(page.getByRole('button', { name: 'codex-0', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'grok-127', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'codex-0 的更多操作', exact: true }).click();
+  await page.getByRole('list').getByRole('button', { name: 'codex-0 的更多操作', exact: true }).click();
   await page.getByRole('menuitem', { name: '删除', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click();
   await expect(page.getByRole('button', { name: 'codex-0', exact: true })).toHaveCount(0);
@@ -176,7 +176,7 @@ test('remote library MCP reads every CLI in one batch', async ({ page }) => {
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
   await page.getByRole('tab', { name: 'MCP', exact: true }).click();
   const workspace = page.getByRole('region', { name: '资料库 MCP' });
-  await expect(workspace.getByText('node_repl')).toBeVisible();
+  await expect(workspace.getByRole('button', { name: 'node_repl', exact: true })).toBeVisible();
   await expect(workspace.getByText('暂时无法读取 MCP')).toHaveCount(0);
   const calls = await page.evaluate(() => (window as unknown as { __resourceCalls: Array<{ command: string; kind?: string; toolIds?: string[]; toolId?: string }> }).__resourceCalls);
   const batches = calls.filter((call) => call.command === 'list_remote_resource_stores' && call.kind === 'mcp');
@@ -194,8 +194,9 @@ test('remote library MCP shows actual CLI placements and writes/removes on the c
   await expect(row).toBeVisible();
   await expect(row.getByText('已写入 1 处', { exact: true })).toBeVisible();
   await expect(row.getByText('尚未写入 CLI', { exact: true })).toHaveCount(0);
-  const codexBtn = row.getByRole('button', { name: /^Codex ·/ });
-  const agyBtn = row.getByRole('button', { name: /^Antigravity ·/ });
+  const detail = workspace.locator('[data-library-detail]');
+  const codexBtn = detail.getByRole('button', { name: /^Codex ·/ });
+  const agyBtn = detail.getByRole('button', { name: /^Antigravity ·/ });
   await expect(codexBtn).toHaveAttribute('aria-pressed', 'true');
   await expect(agyBtn).toHaveAttribute('aria-pressed', 'false');
 
@@ -230,7 +231,7 @@ async function openMcp(page: Page) {
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
   await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await expect(page.getByRole('region', { name: '资料库 MCP' }).getByText('node_repl')).toBeVisible();
+  await expect(page.getByRole('region', { name: '资料库 MCP' }).getByRole('button', { name: 'node_repl', exact: true })).toBeVisible();
 }
 
 const mcpCalls = (page: Page) => page.evaluate(() => (window as any).__resourceCalls.filter((call: any) => call.command === 'list_remote_resource_stores' && call.kind === 'mcp'));
@@ -241,19 +242,19 @@ test('nonempty MCP remount is warm, explicit refresh revalidates, and failure re
   await page.getByRole('tab', { name: 'Skill', exact: true }).click();
   await page.getByRole('tab', { name: 'MCP', exact: true }).click();
   const workspace = page.getByRole('region', { name: '资料库 MCP' });
-  await expect(workspace.getByText('node_repl')).toBeVisible();
+  await expect(workspace.getByRole('button', { name: 'node_repl', exact: true })).toBeVisible();
   expect((await mcpCalls(page)).length).toBe(before);
   await workspace.getByRole('button', { name: '刷新', exact: true }).click();
   await expect.poll(async () => (await mcpCalls(page)).length).toBe(before + 1);
   expect((await mcpCalls(page)).at(-1).refresh).toBe(true);
   await page.evaluate(() => { (window as any).__resourceState.fail = true; });
   await workspace.getByRole('button', { name: '刷新', exact: true }).click();
-  await expect(workspace.getByText('node_repl')).toBeVisible();
+  await expect(workspace.getByRole('button', { name: 'node_repl', exact: true })).toBeVisible();
   await expect(page.getByText(/刷新失败，当前显示的是上次成功读取的内容/)).toBeVisible();
   const failedCalls = (await mcpCalls(page)).length;
   await page.getByRole('tab', { name: 'Skill', exact: true }).click();
   await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await expect(workspace.getByText('node_repl')).toBeVisible();
+  await expect(workspace.getByRole('button', { name: 'node_repl', exact: true })).toBeVisible();
   await expect(page.getByText(/刷新失败，当前显示的是上次成功读取的内容/)).toBeVisible();
   expect((await mcpCalls(page)).length).toBe(failedCalls);
   await page.evaluate(() => { (window as any).__resourceState.fail = false; });
@@ -269,10 +270,10 @@ test('a delayed old host refresh is cancelled and cannot overwrite the selected 
   await page.getByRole('option', { name: /另一台主机/ }).click();
   await page.getByRole('tab', { name: 'MCP', exact: true }).click();
   const workspace = page.getByRole('region', { name: '资料库 MCP' });
-  await expect(workspace.getByText('other_host_row')).toBeVisible();
+  await expect(workspace.getByRole('button', { name: 'other_host_row', exact: true })).toBeVisible();
   await page.evaluate(() => (window as any).__releaseResources());
-  await expect(workspace.getByText('node_repl')).toHaveCount(0);
-  await expect(workspace.getByText('other_host_row')).toBeVisible();
+  await expect(workspace.getByRole('button', { name: 'node_repl', exact: true })).toHaveCount(0);
+  await expect(workspace.getByRole('button', { name: 'other_host_row', exact: true })).toBeVisible();
   expect(await page.evaluate(() => (window as any).__resourceCalls.filter((call: any) => call.command === 'cancel_remote_operation').length)).toBeGreaterThan(0);
 });
 
@@ -322,7 +323,7 @@ test('read-only remote Skills stay readable without import or delete actions', a
   // A read-only root says so on the card instead of looking editable.
   await expect(page.getByText('远程主机 · 只读', { exact: true }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: '添加 Skill', exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: 'perf-skill-0 的更多操作', exact: true }).click();
+  await page.getByRole('list').getByRole('button', { name: 'perf-skill-0 的更多操作', exact: true }).click();
   await expect(page.getByRole('menuitem', { name: '删除', exact: true })).toBeDisabled();
 });
 
@@ -339,7 +340,9 @@ test('mixed remote Skills show write controls only for writable CLI targets', as
   await installRemoteLibrary(page, false, 'mixed'); await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
   await page.getByRole('tab', { name: 'Skill', exact: true }).click();
-  const card = page.locator('[data-card]').filter({ has: page.getByRole('button', { name: 'writable-fixture', exact: true }) });
+  const fixture = page.getByRole('list').getByRole('button', { name: 'writable-fixture', exact: true });
+  if (await fixture.getAttribute('aria-current') !== 'true') await fixture.click();
+  const card = page.getByRole('article', { name: 'writable-fixture 的详情', exact: true });
   await expect(card).toBeVisible();
   await expect(card.getByRole('button', { name: /^Codex ·/ })).toBeVisible();
   await expect(card.getByRole('button', { name: /^Cursor ·/ })).toBeVisible();
@@ -355,7 +358,9 @@ test('a remote Skill target mark preserves the source and reports actual target 
   await installRemoteLibrary(page, false, 'mixed'); await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
   await page.getByRole('tab', { name: 'Skill', exact: true }).click();
-  const card = page.locator('[data-card]').filter({ has: page.getByRole('button', { name: 'writable-fixture', exact: true }) });
+  const fixture = page.getByRole('list').getByRole('button', { name: 'writable-fixture', exact: true });
+  if (await fixture.getAttribute('aria-current') !== 'true') await fixture.click();
+  const card = page.getByRole('article', { name: 'writable-fixture 的详情', exact: true });
   const cursor = card.getByRole('button', { name: /^Cursor ·/ });
   await expect(cursor).toBeVisible();
   const original = await page.evaluate(() => structuredClone((window as any).__skillStores));
@@ -378,7 +383,7 @@ test('explicit remote Skill deletion confirms and changes only its inventory ori
   await page.getByRole('tab', { name: 'Skill', exact: true }).click();
   await expect(page.getByRole('button', { name: 'cursor-managed', exact: true })).toBeVisible();
   const original = await page.evaluate(() => structuredClone((window as any).__skillStores));
-  await page.getByRole('button', { name: 'cursor-managed 的更多操作', exact: true }).click();
+  await page.getByRole('list').getByRole('button', { name: 'cursor-managed 的更多操作', exact: true }).click();
   await page.getByRole('menuitem', { name: '删除', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
@@ -400,7 +405,7 @@ test('a failed fresh remote Skill scan retains the previous list as stale and re
   await page.getByRole('tab', { name: 'Skill', exact: true }).click();
   await expect(page.getByRole('button', { name: 'perf-skill-39', exact: true })).toBeVisible();
   const remove = async () => {
-    await page.getByRole('button', { name: 'perf-skill-0 的更多操作', exact: true }).click();
+    await page.getByRole('list').getByRole('button', { name: 'perf-skill-0 的更多操作', exact: true }).click();
     await page.getByRole('menuitem', { name: '删除', exact: true }).click();
     await page.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click();
   };
@@ -422,7 +427,7 @@ test('a failed fresh remote Skill scan retains the previous list as stale and re
 test('remote library MCP SWR updates expired cache in background, isolates hosts, and surfaces agent_download_failed recovery', async ({ page }) => {
   await openMcp(page);
   const workspace = page.getByRole('region', { name: '资料库 MCP' });
-  await expect(workspace.getByText('node_repl')).toBeVisible();
+  await expect(workspace.getByRole('button', { name: 'node_repl', exact: true })).toBeVisible();
 
   await page.evaluate(() => {
     const state = (window as any).__resourceState;
@@ -432,18 +437,18 @@ test('remote library MCP SWR updates expired cache in background, isolates hosts
   });
   await page.getByRole('tab', { name: 'Skill', exact: true }).click();
   await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await expect(workspace.getByText('node_repl')).toBeVisible();
+  await expect(workspace.getByRole('button', { name: 'node_repl', exact: true })).toBeVisible();
   await expect(page.locator('[data-remote-revalidating="true"]')).toBeVisible();
   await page.evaluate(() => (window as any).__releaseResources());
-  await expect(workspace.getByText('node_repl_v2')).toBeVisible();
+  await expect(workspace.getByRole('button', { name: 'node_repl_v2', exact: true })).toBeVisible();
   await expect(page.locator('[data-remote-revalidating="true"]')).toHaveCount(0);
 
   // Switching hosts must not flash the old host's cached row.
   await page.locator('.sidebar-host').getByRole('button', { name: '运行位置：测试远程主机' }).click();
   await page.getByRole('option', { name: /另一台主机/ }).click();
   await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await expect(workspace.getByText('other_host_row')).toBeVisible();
-  await expect(workspace.getByText('node_repl_v2')).toHaveCount(0);
+  await expect(workspace.getByRole('button', { name: 'other_host_row', exact: true })).toBeVisible();
+  await expect(workspace.getByRole('button', { name: 'node_repl_v2', exact: true })).toHaveCount(0);
 
   await page.evaluate(() => { (window as any).__resourceState.agentFail = true; });
   await workspace.getByRole('button', { name: '刷新', exact: true }).click();

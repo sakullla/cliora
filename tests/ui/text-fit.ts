@@ -147,9 +147,15 @@ export function textProblems(target: Locator, { lead = 2, ignore = '', full = tr
       return both.right - both.left > 2 && both.bottom - both.top > .4 * Math.min(a.bottom - a.top, b.bottom - b.top);
     };
     const related = (a: Element, b: Element) => a.contains(b) || b.contains(a);
+    // A row scrolled half out of its list ends at the list's edge, not under the line below it.
+    const seenPart = (control: Element) => {
+      let box: Box = control.getBoundingClientRect();
+      for (let at = control.parentElement; at && at !== document.documentElement; at = at.parentElement) if (getComputedStyle(at).overflowY !== 'visible') box = cross(box, at.getBoundingClientRect());
+      return box;
+    };
     const controls = [...root.querySelectorAll('button, a[href], input, select, textarea, summary, [role="button"], [role="tab"], [role="switch"]')].filter(node => shown(node) && !(ignore && node.closest(ignore)));
     for (const [index, one] of seen.entries()) {
-      for (const control of controls) if (!related(control, one.node) && overlaps(one.box, control.getBoundingClientRect())) problems.push(`"${short(one.text)}" lies on the control "${short(control.getAttribute('aria-label') ?? control.textContent?.trim() ?? control.tagName)}"`);
+      for (const control of controls) if (!related(control, one.node) && overlaps(one.box, seenPart(control))) problems.push(`"${short(one.text)}" lies on the control "${short(control.getAttribute('aria-label') ?? control.textContent?.trim() ?? control.tagName)}"`);
       for (const other of seen.slice(index + 1)) if (one.node !== other.node && !related(one.node, other.node) && overlaps(one.box, other.box)) problems.push(`"${short(one.text)}" lies on "${short(other.text)}"`);
     }
     return [...new Set(problems)];

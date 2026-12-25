@@ -108,7 +108,6 @@ export function TransferList({ items, limit, live }: { items: Pick<SyncTransfer,
 
 export function Metric({ label, value, icon, tone }: { label: string; value: ReactNode; icon: IconName; tone?: 'accent' | 'info' | 'warning' | 'muted'; }) {
   return <div className={styles.metric} data-tone={tone}>
-    <span className={styles.metricIcon} aria-hidden="true"><Icon name={icon} size={16} /></span>
-    <span className={styles.metricBody}><small>{label}</small><strong>{value}</strong></span>
+    <Icon name={icon} size={13} /><small>{label}</small><strong>{value}</strong>
   </div>;
 }

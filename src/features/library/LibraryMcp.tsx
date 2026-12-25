@@ -22,7 +22,7 @@ import type { Project } from '../../types/launch';
 import type { AdapterDescriptor, Scope } from '../../types/native';
 import type { McpDefinition, McpDraft, McpDraftTargetRequest, McpPlacement, McpTargetRequest, McpTargetResult, NativeMcpEntry } from '../../types/resources';
 import { McpDistribution, type McpConfirmation, type McpDistributeHandle } from './McpDistribution';
-import { Badge, Button, InlineMeta, StatePanel } from '../../components/ui';
+import { Badge, Button, IconButton, InlineMeta, StatePanel } from '../../components/ui';
 import { LibraryDetail, LibrarySplit, useLibraryCurrent } from './LibrarySplit';
 import { RowMenu } from '../../components/RowMenu';
 import i18n from '../../i18n';
@@ -40,7 +40,7 @@ const byName = (left: McpDefinition, right: McpDefinition) => {
 };
 const fingerprint = (state: EditorState) => JSON.stringify([state.draft.name, state.draft.transport, state.draft.command, keptMcpArgs(state.draft.args), mcpCwdOf(state.draft), state.draft.url, recordOfRows(state.envRows), recordOfRows(state.headerRows)]);
 
-export function LibraryMcp({ split = false, active, tools, projects, createSignal = 0, onCountChange, spotlight = null, onOpenConnections, remoteTargetId = null }: { split?: boolean; active: boolean; tools: AdapterDescriptor[]; projects: Project[]; createSignal?: number; onCountChange?: (count: number) => void; spotlight?: { id: string; token: number } | null; onOpenConnections?: () => void; remoteTargetId?: string | null }) {
+export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountChange, spotlight = null, onOpenConnections, remoteTargetId = null }: { active: boolean; tools: AdapterDescriptor[]; projects: Project[]; createSignal?: number; onCountChange?: (count: number) => void; spotlight?: { id: string; token: number } | null; onOpenConnections?: () => void; remoteTargetId?: string | null }) {
   const { t } = useTranslation();
   const contextLabel = useAccountLabels(!!remoteTargetId);
   const remoteTools = tools.filter(tool => tool.remoteResources ? !!tool.remoteResources.mcp : tool.management?.mcp === true);
@@ -543,87 +543,62 @@ export function LibraryMcp({ split = false, active, tools, projects, createSigna
     <button type="button" role="menuitem" disabled={busy} onClick={() => void duplicateMcp(item)}><Icon name="copy" size={14} /><span>{t('library.resources.duplicate')}</span></button>
     <button type="button" role="menuitem" data-danger="true" disabled={busy} onClick={() => void remove(item)}><Icon name="trash" size={14} /><span>{t('tools.agents.delete')}</span></button>
   </RowMenu>;
-  const placedLabel = (places: McpPlacement[]) => places.length ? t('library.resources.placedCount', { count: places.length }) : t('library.resources.notPlaced');
   const glyphOf = (item: McpDefinition, size: number) => <Icon name={isRemoteMcp(item.transport) ? 'globe' : 'terminal'} size={size} />;
   /** Values of variables and headers may be credentials, so the detail names them and shows no value. */
   const namesOf = (record: Record<string, string> | undefined) => {
     const names = Object.keys(record ?? {});
     return names.length ? <><code>{names.join('\n')}</code><small className={styles.namesOnly}>{t('library.detail.namesOnly')}</small></> : null;
   };
-  function splitView(item: McpDefinition) {
+  function detailOf(item: McpDefinition) {
     const remote = isRemoteMcp(item.transport);
     const env = namesOf(item.env);
     const headers = namesOf(item.headers);
-    return <LibrarySplit label={t('library.resources.mcpListAria')} currentId={item.id} onPick={pickCurrent}
-      onEdit={(id) => { const entry = shown.find((candidate) => candidate.id === id); if (entry && !busy) editMcp(entry); }}
-      rows={shown.map((entry) => {
-        const places = placementsByDefinition.get(entry.id) ?? [];
-        return {
-          id: entry.id,
-          title: entry.name,
-          leading: glyphOf(entry, 16),
-          meta: <InlineMeta items={[{ content: mcpTransportBadge(entry.transport), keep: true }, { content: mcpSummary(entry), mono: true, shrink: true }]} />,
-          trailing: placedLabel(places),
-          actions: menuOf(entry, true),
-          data: { 'data-mcp-id': entry.id, 'data-placed': places.length ? 'true' : undefined },
-        };
-      })}>
-      <LibraryDetail key={item.id} title={item.name} badges={<Badge tone={remote ? 'info' : 'neutral'}>{mcpTransportBadge(item.transport)}</Badge>}
-        actions={<><Button size="sm" disabled={busy} icon={<Icon name="pencil" size={14} />} onClick={() => editMcp(item)}>{t('library.resources.edit')}</Button>{menuOf(item)}</>}
-        facts={[
-          { label: t('library.detail.targets'), value: marksOf(item, placementsByDefinition.get(item.id) ?? []) },
-          remote ? { label: t('library.detail.url'), value: <code>{maskMcpUrl(item.url ?? '') || t('library.resources.noUrl')}</code> } : { label: t('library.detail.command'), value: <code>{maskMcpCommand(item.command) || t('library.resources.noCommand')}</code> },
-          !remote && item.args.length > 0 && { label: t('library.detail.args'), value: <code>{maskMcpArgs(item.args).join('\n')}</code> },
-          !remote && !!item.cwd && { label: t('library.detail.cwd'), value: <code>{item.cwd}</code> },
-          !!env && { label: t('library.detail.env'), value: env },
-          !!headers && { label: t('library.detail.headers'), value: headers },
-        ]} />
-    </LibrarySplit>;
+    return <LibraryDetail key={item.id} title={item.name} badges={<Badge tone={remote ? 'info' : 'neutral'}>{mcpTransportBadge(item.transport)}</Badge>}
+      actions={<><Button size="sm" disabled={busy} icon={<Icon name="pencil" size={14} />} onClick={() => editMcp(item)}>{t('library.resources.edit')}</Button>{menuOf(item)}</>}
+      facts={[
+        { label: t('library.detail.targets'), value: marksOf(item, placementsByDefinition.get(item.id) ?? []) },
+        remote ? { label: t('library.detail.url'), value: <code>{maskMcpUrl(item.url ?? '') || t('library.resources.noUrl')}</code> } : { label: t('library.detail.command'), value: <code>{maskMcpCommand(item.command) || t('library.resources.noCommand')}</code> },
+        !remote && item.args.length > 0 && { label: t('library.detail.args'), value: <code>{maskMcpArgs(item.args).join('\n')}</code> },
+        !remote && !!item.cwd && { label: t('library.detail.cwd'), value: item.cwd },
+        !!env && { label: t('library.detail.env'), value: env },
+        !!headers && { label: t('library.detail.headers'), value: headers },
+      ]} />;
   }
 
   const empty = loading && !loaded
     ? <StatePanel state="loading" title={t('library.resources.loading')} rows={6} twoLine />
     : !loaded
-      ? <EmptyState title={t('library.resources.loadFailedTitle')} detail={loadError || t('library.resources.loadFailedDetail')} action={<Button variant="primary" onClick={() => void reload()}>{t('library.resources.retry')}</Button>} state="error" />
+      ? <EmptyState title={t('library.resources.loadFailedTitle')} detail={loadError || t('library.resources.loadFailedDetail')} action={<Button onClick={() => void reload()}>{t('library.resources.retry')}</Button>} state="error" />
       : needle && shown.length === 0
         ? <StatePanel state="no-results" title={t('library.resources.noMcpMatch', { query: search.trim() })} action={<Button onClick={() => setSearch('')}>{t('library.resources.clearSearch')}</Button>} />
         : library.length === 0
-          ? <EmptyState title={t('library.resources.emptyMcpTitle')} detail={t('library.resources.emptyMcpDetail')} action={<div className={styles.emptyActions}><Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => editMcp()}>{t('library.resources.emptyMcpCreate')}</Button><Button icon={<Icon name="clipboard" size={14} />} onClick={() => editMcp(undefined, true)}>{t('library.resources.pasteCreate')}</Button></div>} icon="connections" />
+          ? <EmptyState title={t('library.resources.emptyMcpTitle')} detail={t('library.resources.emptyMcpDetail')} action={<div className={styles.emptyActions}><Button icon={<Icon name="plus" size={14} />} onClick={() => editMcp()}>{t('library.resources.emptyMcpCreate')}</Button><Button icon={<Icon name="clipboard" size={14} />} onClick={() => editMcp(undefined, true)}>{t('library.resources.pasteCreate')}</Button></div>} icon="connections" />
           : undefined;
 
   return <><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale && !stale} /><RemoteAgentRecovery error={agentError} onRetry={() => void reload(true)} />
     <section className={styles.layout} aria-label={t('library.resources.mcpWorkspaceAria')}>
-      <div className={styles.toolbar}>
-        <SearchField className={styles.searchBox} label={t('library.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={setSearch} placeholder={t('library.resources.searchMcpPlaceholder')} />
-        <div className={styles.headActions}>
-          {onOpenConnections && <Button icon={<Icon name="arrowLeft" size={14} />} onClick={onOpenConnections}>{t('tools.mcp.returnConnections')}</Button>}
-          <Button disabled={loading || busy} icon={<Icon name="refresh" size={14} />} onClick={() => void reload()}>{t('library.resources.refresh')}</Button>
-        </div>
-      </div>
-      {loading && loaded && <p className={styles.progress} role="status">{t('library.resources.refreshing')}</p>}
       {stale && loaded && <StatusBanner tone="warning" action={<Button size="sm" icon={<Icon name="refresh" size={14} />} disabled={loading} onClick={() => void reload()}>{t('library.resources.retry')}</Button>}><strong>{t('library.resources.staleTitle')}</strong>{' '}<span>{t('library.resources.staleDetail')}</span></StatusBanner>}
-      {empty ?? (split && currentItem ? splitView(currentItem) : <ul className={styles.list} aria-label={t('library.resources.mcpListAria')}>
-        {shown.map((item) => {
-          const places = placementsByDefinition.get(item.id) ?? [];
-          const summary = mcpSummary(item);
-          return <li className={styles.row} data-mcp-id={item.id} data-placed={places.length > 0 || undefined} data-spotlight={spotlight?.id === item.id || undefined} key={item.id}>
-            <span className={styles.glyph} data-transport={item.transport} aria-hidden="true"><Icon name={isRemoteMcp(item.transport) ? 'globe' : 'terminal'} size={18} /></span>
-            <div className={styles.main}>
-              <strong title={item.name}>{item.name}</strong>
-              <Badge className={styles.transport} tone={isRemoteMcp(item.transport) ? 'info' : 'neutral'}>{mcpTransportBadge(item.transport)}</Badge>
-            </div>
-            <Badge className={styles.count} tone={places.length ? 'accent' : 'neutral'} dot={places.length > 0}>{places.length ? t('library.resources.placedCount', { count: places.length }) : t('library.resources.notPlaced')}</Badge>
-            <code className={styles.command} title={summary}>{summary || t(isRemoteMcp(item.transport) ? 'library.resources.noUrl' : 'library.resources.noCommand')}</code>
-            <div className={styles.foot}>
-              {marksOf(item, places)}
-              <div className={styles.rowActions} role="group" aria-label={t('library.page.itemActions', { title: item.name })}>
-              <Button variant="ghost" size="sm" disabled={busy} icon={<Icon name="pencil" size={14} />} onClick={() => editMcp(item)}>{t('library.resources.edit')}</Button>
-              {menuOf(item)}
-              </div>
-            </div>
-          </li>;
+      <LibrarySplit label={t('library.resources.mcpListAria')} busy={loading} currentId={currentItem?.id ?? null} onPick={pickCurrent} state={empty}
+        onEdit={(id) => { const entry = shown.find((candidate) => candidate.id === id); if (entry && !busy) editMcp(entry); }}
+        rows={shown.map((entry) => {
+          const places = placementsByDefinition.get(entry.id) ?? [];
+          return {
+            id: entry.id,
+            title: entry.name,
+            leading: glyphOf(entry, 16),
+            meta: <InlineMeta items={[{ content: mcpTransportBadge(entry.transport), keep: true }, places.length > 0 && { content: t('library.resources.placedCount', { count: places.length }), keep: true }, { content: mcpSummary(entry), shrink: true }]} />,
+            actions: menuOf(entry, true),
+            data: { 'data-mcp-id': entry.id, 'data-placed': places.length ? 'true' : undefined },
+          };
         })}
-      </ul>)}
+        tools={<div className={styles.toolbar}>
+          <SearchField className={styles.searchBox} label={t('library.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={setSearch} placeholder={t('library.resources.searchMcpPlaceholder')} />
+          <IconButton variant="ghost" loading={loading && loaded} disabled={loading || busy} aria-label={t('library.resources.refresh')} title={t('library.resources.refresh')} icon={<Icon name="refresh" size={16} />} onClick={() => void reload()} />
+          {loading && loaded && <span className="sr-only" role="status">{t('library.resources.refreshing')}</span>}
+        </div>}
+        footer={onOpenConnections && <Button size="sm" variant="ghost" icon={<Icon name="arrowLeft" size={14} />} onClick={onOpenConnections}>{t('tools.mcp.returnConnections')}</Button>}>
+        {currentItem && detailOf(currentItem)}
+      </LibrarySplit>
     </section>
     <GuideDialog wide open={!!writeConflict} title={t('library.resources.replaceMcpTitle')} hint={writeConflict ? t('library.resources.confirmReplace', { name: writeConflict.name, tool: tools.find(tool => tool.id === writeConflict.result.toolId)?.name ?? writeConflict.result.toolId }) : undefined} onClose={() => setWriteConflict(null)}>
       {writeConflict && <>

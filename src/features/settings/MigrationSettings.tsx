@@ -214,7 +214,6 @@ export function MigrationSettings({ active, onImported }: { active: boolean; onI
       {operation !== 'webdav' && <aside className={styles.aside}>
         <Card role="region" id="portable-bundle-section" className={` ${styles.backup}`} aria-label={t('settings.migration.cardTitle')}>
           <header className={styles.backupHead}>
-            <span className={styles.backupGlyph} aria-hidden="true"><Icon name="archive" size={22} /></span>
             <div><h2>{t('settings.migration.cardTitle')}</h2><p>{t('settings.migration.cardDetail')}</p></div>
           </header>
           {message && <Notice tone="success" onDismiss={() => setMessage('')}>{message}</Notice>}
@@ -225,19 +224,19 @@ export function MigrationSettings({ active, onImported }: { active: boolean; onI
           {!dialogOpen && listError && <p className={styles.inlineError} role="alert">{listError}</p>}
           <div className={styles.tiles}>
             <button type="button" className={styles.tile} aria-label={t('settings.migration.export')} aria-describedby={exportDescription} onClick={() => openBundle('export')}>
-              <span className={styles.tileIcon} data-tone="accent" aria-hidden="true"><Icon name="download" size={18} /></span>
+              <Icon name="download" size={16} />
               <span className={styles.tileBody}><strong>{t('settings.migration.export')}</strong><small id={exportDescription}>{t('settings.migration.exportTile')}</small></span>
               <Icon name="chevronRight" size={16} />
             </button>
             <button type="button" className={styles.tile} aria-label={t('settings.migration.import')} aria-describedby={importDescription} onClick={() => openBundle('import')}>
-              <span className={styles.tileIcon} data-tone="info" aria-hidden="true"><Icon name="upload" size={18} /></span>
+              <Icon name="upload" size={16} />
               <span className={styles.tileBody}><strong>{t('settings.migration.import')}</strong><small id={importDescription}>{t('settings.migration.importTile')}</small></span>
               <Icon name="chevronRight" size={16} />
             </button>
           </div>
           <ul className={styles.facts}>
-            <li><Icon name="lock" size={14} />{t('settings.migration.cardNote')}</li>
-            <li><Icon name="info" size={14} />{t('settings.migration.cardLocal')}</li>
+            <li>{t('settings.migration.cardNote')}</li>
+            <li>{t('settings.migration.cardLocal')}</li>
           </ul>
         </Card>
       </aside>}

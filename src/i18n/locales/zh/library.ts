@@ -15,6 +15,7 @@ export default {
     url: '地址',
     env: '环境变量',
     headers: '请求头',
+    back: '返回列表',
     namesOnly: '只列出名称，值在编辑时查看。',
     files: '文件',
     source: '来源',

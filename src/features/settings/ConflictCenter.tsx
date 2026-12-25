@@ -231,7 +231,7 @@ export function ConflictCenter({ open, conflicts, focusKey, onClose, onResolve, 
             </header>
             {(() => {
               const reason = why(selected);
-              return <div className={styles.why}><Icon name="info" size={15} /><div><p>{reason.main}</p>{reason.extra && <p className={styles.whyExtra}>{reason.extra}</p>}</div></div>;
+              return <div className={styles.why}><div><p>{reason.main}</p>{reason.extra && <p className={styles.whyExtra}>{reason.extra}</p>}</div></div>;
             })()}
             {(!preview || preview.status === 'loading') && <div className={styles.loading} role="status">
               <span className={styles.spin} aria-hidden="true"><Icon name="refresh" size={16} /></span>{t('settings.webdav.previewLoading')}
@@ -286,7 +286,7 @@ export function ConflictCenter({ open, conflicts, focusKey, onClose, onResolve, 
               })}
             </div>}
           </> : <div className={styles.allDone}>
-            <span className={styles.doneGlyph} aria-hidden="true"><Icon name="check" size={26} /></span>
+            <span className={styles.doneGlyph} aria-hidden="true"><Icon name="check" size={18} /></span>
             <h3>{t('settings.webdav.centerEmptyTitle')}</h3>
             <p>{t('settings.webdav.centerEmptyHint')}</p>
           </div>}

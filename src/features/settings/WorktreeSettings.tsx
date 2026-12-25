@@ -206,9 +206,9 @@ export function WorktreeSettings() {
       <div className="setting-intro"><h2 id="worktree-launch-title">{t('settings.worktrees.launchTitle')}</h2><p>{t('settings.worktrees.launchDescription')}</p></div>
       <div className={styles.choices} role="radiogroup" aria-label={t('settings.terminal.worktreeLaunch')} onKeyDown={navigateChoices}>
         {options.map(({ mode, icon }) => <button key={mode} type="button" role="radio" aria-checked={launchValue === mode} tabIndex={launchValue === mode || (!launchValue && mode === 'direct') ? 0 : -1} className={styles.choice} disabled={!nativeAvailable || launchBusy || !settings} onClick={() => void chooseLaunch(mode)}>
-          <span className={styles.choiceGlyph} aria-hidden="true"><Icon name={icon} size={18} /></span>
+          <span className={styles.choiceMark} aria-hidden="true" />
+          <span className={styles.choiceGlyph} aria-hidden="true"><Icon name={icon} size={15} /></span>
           <span className={styles.choiceText}><strong>{t(`settings.worktrees.${mode}`)}</strong><small>{t(`settings.worktrees.${mode}Detail`)}</small></span>
-          <span className={styles.choiceMark} aria-hidden="true">{launchValue === mode && <Icon name="check" size={12} />}</span>
         </button>)}
       </div>
       {(launchError || settings?.worktreeLaunchError) && <p className={styles.error} role="alert"><Icon name="alert" size={14} />{launchError || t('settings.worktrees.launchUnrecognized')}</p>}
@@ -236,7 +236,7 @@ export function WorktreeSettings() {
                 <Button size="sm" disabled={saving} onClick={() => setEditing(null)}>{t('settings.worktrees.cancel')}</Button>
                 <Button size="sm" variant="primary" loading={saving} disabled={saving} onClick={() => void saveField(item, kind, editing.text)}>{t('settings.worktrees.save')}</Button>
               </span> : <>
-                <span className={styles.command} data-state={row?.state} data-empty={row?.state === 'ready' && !row.command || undefined}>
+                <span className={styles.command} data-state={row?.state} data-empty={row?.state === 'ready' && !row.command || undefined} title={row?.state === 'ready' && !row.command ? empty : undefined}>
                   {row?.state === 'loading' ? t('settings.worktrees.loadingShort') : row?.state === 'failed' ? <span role="alert">{row.error}</span> : row?.command ? <code title={row.command}>{row.command}</code> : empty}
                 </span>
                 <IconButton size="sm" disabled={!nativeAvailable || row?.state === 'loading' || !!savingId} aria-label={t(kind === 'prepare' ? 'settings.worktrees.prepareEdit' : 'settings.worktrees.baseEdit', { name: item.name })} title={t('settings.worktrees.edit')} icon={<Icon name="pencil" size={13} />} onClick={() => startEdit(item, kind)} />

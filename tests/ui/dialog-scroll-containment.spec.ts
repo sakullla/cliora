@@ -366,7 +366,8 @@ test('closing a dialog returns focus without moving the page, and a picker insid
   await expect(page.getByText('规则 39', { exact: true })).toBeAttached();
   const opener = page.getByRole('tab', { name: /长期规则/ });
   await opener.focus();
-  const main = page.locator('main.content');
+  // The list scrolls beside the open rule; the page itself stays.
+  const main = page.getByRole('list', { name: '规则列表' });
   const scrolled = await main.evaluate((node) => { node.scrollTop = node.scrollHeight; return node.scrollTop; });
   expect(scrolled).toBeGreaterThan(300);
 

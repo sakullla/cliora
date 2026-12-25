@@ -97,6 +97,8 @@ test('with more than worktree fields the dialog keeps its general title and sepa
   await expect(page.getByRole('dialog', { name: '高级设置' })).toBeVisible();
   const sections = drawer.locator('section');
   await expect(sections).toHaveCount(2);
+  // The dialog opens with a scale; distances count once it has ended.
+  await page.evaluate(() => Promise.all(document.getAnimations().filter((item) => item.effect?.getComputedTiming().iterations !== Infinity).map((item) => item.finished.catch(() => null))));
   const measures = await drawer.evaluate((root) => {
     const [first, second] = [...root.querySelectorAll('section')];
     const title = first.querySelector(':scope > span')!.getBoundingClientRect();
@@ -111,7 +113,8 @@ test('with more than worktree fields the dialog keeps its general title and sepa
   });
   expect(measures.titleToField).toBeLessThan(measures.betweenGroups);
   expect(measures.betweenGroups).toBeGreaterThanOrEqual(20);
-  expect(measures.hairline).toBe('1px');
+  // Space alone separates the groups.
+  expect(measures.hairline).toBe('0px');
 });
 
 test('worktree settings populate default base and auto-generated branch, offer one searchable base dropdown, and surface refresh errors inline', async ({ page }) => {

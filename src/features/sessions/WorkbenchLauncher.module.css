@@ -29,6 +29,11 @@
 @media (max-width: 760px) {
   .launcher::before { inset: 0; border: 0; border-radius: 0; }
 }
+/* Without a session list the page itself is that card already. */
+@media (min-width: 761px) {
+  :global(.shell:not([data-context='workbench'])) .launcher { background: transparent; }
+  :global(.shell:not([data-context='workbench'])) .launcher::before { display: none; }
+}
 
 /* Top chrome band: it overlays the stage instead of taking its own row. It keeps the native drag
    region where the title bar is, the small back-to-session button at the top-left corner, the host
@@ -168,7 +173,7 @@
 .stageInner {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-2_5);
   width: min(756px, 100%);
   margin: 0 auto;
   padding-top: var(--launcher-stage-top);
@@ -177,33 +182,10 @@
 }
 
 /* Restrained, focused studio header */
-.hero {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  text-align: left;
-  margin-bottom: var(--space-1);
-}
+.hero { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-3); min-width: 0; padding: 0 var(--space-0_5); }
 
-.heroMark {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  color: var(--text-2);
-  background: var(--surface-2);
-  border-radius: var(--radius-xl);
-}
-.modeRow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  padding: var(--space-1) 0 var(--space-2);
-  border-bottom: 1px solid var(--line);
-}
+
+.modeRow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
 .modeRow > button { margin-left: auto; }
 .compareModePill {
   display: inline-flex;
@@ -230,15 +212,7 @@
   outline-offset: 2px;
 }
 
-.hero h2 {
-  margin: 0;
-  color: var(--text);
-  font-family: var(--font-display);
-  font-size: clamp(20px, 2vw, 25px);
-  font-weight: var(--fw-bold);
-  letter-spacing: -.025em;
-  line-height: 1.25;
-}
+.hero h2 { margin: 0; color: var(--text); font-family: var(--font-display); font-size: var(--fs-heading); font-weight: var(--fw-semibold); letter-spacing: -.01em; line-height: 1.4; }
 
 .hero p {
   margin: 0;
@@ -255,21 +229,10 @@
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-8) var(--space-6);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
-  background: var(--surface);
   text-align: center;
 }
 
-.noToolsGlyph {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border-radius: var(--radius-lg);
-  background: var(--surface-2);
-  color: var(--text-2);
-}
+.noToolsGlyph { display: grid; place-items: center; color: var(--text-3); }
 
 .noToolsCard h2 {
   margin: 0;
@@ -291,8 +254,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2_5);
-  padding: var(--space-2_5) var(--space-3);
-  border: 1px solid var(--danger-line);
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-lg);
   background: var(--danger-soft);
   color: var(--text);
@@ -300,7 +262,6 @@
 }
 
 .alertBanner[data-tone='warning'] {
-  border-color: var(--warning-line);
   background: var(--warning-soft);
 }
 
@@ -383,28 +344,6 @@
   font-size: var(--fs-micro);
 }
 
-/* Single-row compact selectors: Workspace + CLI Tool */
-.pickerRow:has(> :only-child) { grid-template-columns: minmax(0, 1fr); }
-.pickerRow {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  gap: var(--space-2);
-  align-items: start;
-}
-
-.pickerField {
-  display: grid;
-  gap: var(--space-0_75);
-  min-width: 0;
-}
-
-.pickerLabel {
-  padding-left: var(--space-0_5);
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-}
-
 .goneNotice {
   display: flex;
   align-items: center;
@@ -452,27 +391,27 @@
 .composerCard {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3_5) var(--space-4) var(--space-2_5);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-xl);
-  background: var(--acp-surface);
-  box-shadow: var(--shadow-card);
+  gap: var(--space-2_5);
+  min-width: 0;
+  padding: var(--space-3) var(--space-3) var(--space-2_5);
+  border: 1px solid var(--acp-composer-border);
+  border-radius: var(--radius-lg);
+  background: var(--acp-composer-bg);
+  box-shadow: var(--acp-composer-shadow);
   transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
 
-.composerCard:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-ring), var(--shadow-sm);
-}
+
+
+.composerCard:has(.composerTextarea:focus) { border-color: var(--acp-composer-border-focus); }
 
 .composerTextarea,
 .composerTextarea:focus {
   width: 100%;
   min-width: 0;
-  min-height: clamp(92px, 13vh, 142px);
+  min-height: 72px;
   max-height: 240px;
-  padding: var(--space-0_5) 0 !important;
+  padding: 0 var(--space-1) !important;
   border: 0 !important;
   border-radius: 0;
   background: transparent !important;
@@ -480,44 +419,35 @@
   box-shadow: none !important;
   outline: none !important;
   font-family: var(--font-sans);
-  font-size: var(--fs-body) !important;
-  line-height: 1.6;
-  resize: vertical;
+  font-size: var(--fs-title) !important;
+  line-height: 24px;
+  resize: none;
+  field-sizing: content;
 }
 
 .composerTextarea::placeholder {
   color: var(--text-3);
 }
 
-.composerFoot {
-  border-top: 1px solid var(--line);
-  padding-top: var(--space-2);
+.composerFoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+
+.composerFootLead { display: flex; flex: 1 1 320px; align-items: center; gap: var(--space-1_5); min-width: 0; max-width: 100%; }
+
+.chip { flex: 0 1 auto; width: auto; min-width: 96px; max-width: min(240px, 100%); }
+.chip > button[data-select-trigger] { min-height: var(--control-h-sm); padding-block: 0; padding-left: var(--space-2); border-color: transparent; background-color: var(--surface-3); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
+.chip > button[data-select-trigger]:hover:not(:disabled) { background-color: var(--selected-hover); color: var(--text); }
+.chip > button[data-select-trigger] > span:last-child > span { min-width: 0; }
+
+/* One line: finding a prompt always fits; the quick ones follow, and those without room wrap out of sight whole. */
+.promptPicker {
   display: flex;
+  flex: 1 1 120px;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding-top: var(--space-1_5);
-  border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
-}
-
-.composerFootLead {
-  display: flex;
-  flex: 1 1 240px;
-  align-items: center;
-  gap: var(--space-1_5);
+  gap: 0 var(--space-1);
   min-width: 0;
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.promptPicker {
-  display: inline-flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
+  height: var(--control-h-sm);
+  overflow: hidden;
 }
 
 /* The prompt row uses one control size: every button is `sm` height with caption text,
@@ -529,15 +459,9 @@
   white-space: nowrap;
 }
 
-.promptPickerLabel {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-1);
-  color: var(--text-3);
-  font-size: var(--fs-caption);
-  white-space: nowrap;
-}
+.promptPicker :global(button):last-of-type { order: -1; }
+
+.promptPickerLabel { display: none; }
 
 .composerFootTail {
   display: inline-flex;
@@ -632,20 +556,9 @@
 }
 
 /* Empty-state quick access: recent projects & recent sessions */
-.quickArea {
-  display: grid;
-  gap: var(--space-4);
-  margin-top: var(--space-2);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--line);
-  min-width: 0;
-}
+.quickArea { display: grid; gap: var(--space-5); margin-top: var(--space-5); min-width: 0; }
 
-.quickSection {
-  display: grid;
-  gap: var(--space-1_5);
-  min-width: 0;
-}
+.quickSection { display: grid; gap: var(--space-0_5); min-width: 0; }
 
 .quickHead {
   display: flex;
@@ -655,15 +568,7 @@
   padding: 0 var(--space-0_5);
 }
 
-.quickTitle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1_5);
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  letter-spacing: .02em;
-}
+.quickTitle { color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-semibold); }
 
 .quickLink {
   display: inline-flex;
@@ -688,14 +593,7 @@
   box-shadow: none;
 }
 
-.quickList {
-  display: grid;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  overflow: hidden;
-  min-width: 0;
-}
+.quickList { display: grid; min-width: 0; margin: 0 calc(var(--space-2) * -1); }
 
 .quickRow {
   position: relative;
@@ -704,26 +602,15 @@
   gap: var(--space-2_5);
   width: 100%;
   min-width: 0;
-  min-height: 40px;
-  padding: var(--space-1_5) var(--space-3);
+  min-height: var(--row-h);
+  padding: 0 var(--space-2_5);
   border: 0;
-  border-radius: 0;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text);
   text-align: left;
   box-shadow: none;
   transition: background-color var(--fast) var(--ease);
-}
-
-.quickRow + .quickRow::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-  height: 1px;
-  background: var(--line);
-  pointer-events: none;
 }
 
 .quickRow:hover:not(:disabled) {
@@ -740,16 +627,7 @@
   opacity: .5;
 }
 
-.quickIcon {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  color: var(--text-2);
-}
+.quickIcon { display: grid; flex: none; place-items: center; width: 18px; color: var(--text-3); }
 
 .quickCopy {
   display: flex;
@@ -776,13 +654,14 @@
   min-width: 0;
   overflow: hidden;
   color: var(--text-3);
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
+  font-size: var(--fs-caption);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* What a click does shows with the row under the pointer or the focus; touch always sees it. */
 .quickAction {
+  opacity: 0;
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -795,9 +674,10 @@
 
 .quickRow:hover:not(:disabled) .quickAction,
 .quickRow:focus-visible .quickAction {
-  color: var(--accent);
+  color: var(--text-2);
   opacity: 1;
 }
+@media (hover: none) { .quickAction { opacity: 1; } }
 
 /* Lightweight single-panel Advanced Launch Options modal (R3) */
 /* Spacing states the hierarchy: group title -> first field 4px, field rows 12px apart,
@@ -825,9 +705,7 @@
 }
 
 .advancedSection + .advancedSection {
-  margin-top: var(--space-2_5);
-  padding-top: var(--space-2_5);
-  border-top: 1px solid var(--line);
+  margin-top: var(--space-5);
 }
 
 .advancedSectionHead {

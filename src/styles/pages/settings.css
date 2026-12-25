@@ -1,11 +1,14 @@
-/* Settings: shared groups on the white stage (a title, space and hairlines, no frame), setting rows, and the unified CLI tools list.
-   Rows take their insets from the density, so every category tightens and loosens together. */
+/* Settings: groups on the white stage, told apart by space alone. A group is a short title and its rows; a row is
+   the name with one quiet line under it, and its control at the end of a readable width. Rows take
+   their insets from the density, so every category tightens and loosens together. */
 :root {
   --setting-pad-x: var(--row-pad-x);
-  --setting-pad-y: calc((var(--row-h) - var(--space-4)) / 2);
+  --setting-pad-y: var(--space-1);
+  --setting-w: 760px;
 }
 /* The side inset is pulled into the gutter: text starts at the page edge, hover reaches past it. */
 .settings-group {
+  max-width: calc(var(--setting-w) + var(--setting-pad-x) * 2);
   margin: 0 calc(var(--setting-pad-x) * -1);
   /* clip (not hidden) rounds the corners without becoming a scroll container,
      so the group intro can stick to the settings scroller. */
@@ -14,7 +17,6 @@
   border-radius: var(--radius-lg);
   background: var(--surface);
 }
-.settings-group > .setting-row:first-child { border-top: 0; }
 /* A group header sticks whole to the top of the scroller, or leaves with its group: never half cut.
    When the group end pushes it partly above the edge, SettingsModal marks it data-pushed and only its paint is
    hidden: headings, live save statuses and controls stay in the accessibility tree and the Tab order. A header
@@ -24,65 +26,67 @@
   position: sticky;
   top: calc(var(--settings-scroll-pad-top, 0px) * -1);
   z-index: 2;
-  padding: var(--setting-pad-y) var(--setting-pad-x);
-  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-2_5);
+  padding: var(--space-1) var(--setting-pad-x);
   background: var(--surface);
 }
 .setting-intro h2 {
+  flex: none;
   margin: 0;
   font-size: var(--fs-title);
   font-weight: var(--fw-semibold);
   letter-spacing: -.01em;
-  line-height: 1.35;
+  line-height: 1.5;
 }
 .setting-intro p {
-  margin-top: var(--space-1);
-  color: var(--text-2);
-  font-size: var(--fs-control);
+  min-width: 0;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
   font-weight: var(--fw-regular);
-  line-height: 1.55;
+  line-height: 1.5;
 }
+.setting-intro > .setting-saved { margin-top: 0; }
 
 /* One setting per row: label and hint on the left, the control on the right. */
 .setting-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
-  min-height: calc(var(--row-h) + var(--space-2_5));
+  gap: var(--space-6);
+  min-height: var(--row-h-detail);
   padding: var(--setting-pad-y) var(--setting-pad-x);
-  border-top: 1px solid var(--line);
+  border-radius: var(--radius);
 }
-.setting-intro + .setting-row,
-.setting-intro + .setting-row-block { border-top: 0; }
 label.setting-row { cursor: pointer; transition: background-color var(--fast) var(--ease); }
 label.setting-row:hover { background: var(--row-hover); }
 .setting-row > span:first-child { min-width: 0; flex: 1 1 180px; }
-.setting-row strong { display: block; font-size: var(--fs-body); font-weight: var(--fw-semibold); }
-.setting-row small { display: block; margin-top: var(--space-0_5); color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-regular); line-height: 1.5; }
+.setting-row strong { display: block; font-size: var(--fs-body); font-weight: var(--fw-medium); line-height: 1.4; }
+.setting-row small { display: block; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; text-wrap: pretty; }
 .setting-row select { flex: 0 1 220px; max-width: 100%; }
-.setting-row > .setting-select { flex: 0 1 240px; max-width: 100%; min-width: 0; }
-.setting-row > [role="radiogroup"] { flex: none; }
+.setting-row > .setting-select { flex: 0 1 220px; max-width: 100%; min-width: 0; }
+.setting-row > [role="radiogroup"], .setting-row > button { flex: none; }
 /* Font-size stepper in Terminal display: compact minus/value/plus group. */
-.term-stepper { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; }
-.term-stepper-value { display: inline-flex; align-items: baseline; gap: 1px; min-width: 44px; justify-content: center; border: 0; background: transparent; color: var(--text); font: inherit; font-weight: var(--fw-semibold); font-size: var(--fs-body); padding: var(--space-1) var(--space-2); border-radius: var(--radius-xs); cursor: pointer; }
-.term-stepper-value:hover { background: var(--surface-2); }
-.term-stepper-value small { color: var(--text-2); font-size: var(--fs-control); }
+.term-stepper { display: inline-flex; align-items: center; gap: var(--space-0_5); flex: none; }
+.term-stepper-value { display: inline-flex; align-items: baseline; gap: 1px; min-width: 44px; justify-content: center; border: 0; background: transparent; color: var(--text); font: inherit; font-weight: var(--fw-semibold); font-size: var(--fs-control); padding: var(--space-1) var(--space-2); border-radius: var(--radius-xs); cursor: pointer; }
+.term-stepper-value:hover { background: var(--row-hover); }
+.term-stepper-value small { color: var(--text-3); font-size: var(--fs-caption); }
 .setting-row-top { align-items: flex-start; }
-.setting-row-block { padding: var(--setting-pad-y) var(--setting-pad-x); border-top: 1px solid var(--line); }
+.setting-row-block { padding: var(--setting-pad-y) var(--setting-pad-x); }
 .setting-row-block > section { margin-bottom: 0; }
 /* A caveat that belongs to the row above it: quieter than an error, never a control. */
 .setting-note {
   margin: 0 var(--setting-pad-x) var(--setting-pad-y);
-  color: var(--text-2);
-  font-size: var(--fs-control);
+  color: var(--text-3);
+  font-size: var(--fs-caption);
   font-weight: var(--fw-regular);
   line-height: 1.5;
 }
 .setting-error {
-  margin: var(--space-2_5) var(--setting-pad-x) var(--setting-pad-y);
-  padding: var(--space-2_5) var(--space-3);
-  border: 1px solid var(--danger-line);
+  margin: var(--space-1) var(--setting-pad-x) var(--setting-pad-y);
+  padding: var(--space-1_5) var(--space-3);
   border-radius: var(--radius);
   background: var(--danger-soft);
   color: var(--danger);
@@ -132,24 +136,20 @@ label.setting-row:hover { background: var(--row-hover); }
 /* Unified CLI tools list: enable switch and custom icon controls in one row per tool. */
 /* The sticky part is one row (title, count, filter); the description scrolls away with the list. */
 .setting-intro.managed-head {
-  display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2) var(--space-4);
-  padding-block: var(--space-2);
 }
 .managed-search {
-  flex: 0 1 260px;
-  min-width: 200px;
+  flex: 0 1 220px;
+  min-width: 180px;
 }
 .managed-description {
   margin: 0;
-  padding: var(--space-2) var(--setting-pad-x);
-  border-bottom: 1px solid var(--line);
-  color: var(--text-2);
-  font-size: var(--fs-control);
-  line-height: 1.55;
+  padding: 0 var(--setting-pad-x) var(--space-1_5);
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
 }
 /* Controls scrolled into view on focus stay clear of the sticky row above. */
 .managed-tool-list :is(button, input) { scroll-margin-top: calc(var(--control-h) + var(--space-6)); }
@@ -166,13 +166,10 @@ label.setting-row:hover { background: var(--row-hover); }
   align-items: center;
   gap: var(--space-3);
   min-width: 0;
-  min-height: calc(var(--row-h) + var(--space-2));
-  padding: calc(var(--setting-pad-y) - var(--space-0_5)) var(--setting-pad-x);
-  border-top: 1px solid var(--line);
+  min-height: var(--row-h);
+  padding: 0 var(--setting-pad-x);
+  border-radius: var(--radius);
   transition: background-color var(--fast) var(--ease);
-}
-.managed-tool-list > .managed-tool-row:first-child {
-  border-top: 0;
 }
 .managed-tool-row:hover {
   background: var(--row-hover);
@@ -180,32 +177,37 @@ label.setting-row:hover { background: var(--row-hover); }
 .managed-tool-main {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2_5);
   flex: 1 1 180px;
   min-width: 0;
 }
 .managed-tool-copy {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1_5) var(--space-2);
+  gap: var(--space-2);
   min-width: 0;
 }
 .managed-tool-copy strong {
   overflow: hidden;
   font-size: var(--fs-body);
-  font-weight: var(--fw-semibold);
+  font-weight: var(--fw-medium);
   color: var(--text);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.managed-tool-copy > :not(strong) { flex: none; }
 /* The save confirmation shares the name's line. */
 .managed-tool-copy > [role='status'] { margin-top: 0; }
+/* The icon is changed once in a while: its buttons show with the pointer or the focus on the row. */
 .managed-tool-icon-actions {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1_5);
+  gap: var(--space-1);
   flex: none;
+}
+@media (hover: hover) {
+  .managed-tool-icon-actions { opacity: 0; transition: opacity var(--fast) var(--ease); }
+  .managed-tool-row:is(:hover, :focus-within) .managed-tool-icon-actions { opacity: 1; }
 }
 
 /* A file input dressed as a secondary button. */
@@ -217,9 +219,9 @@ label.setting-row:hover { background: var(--row-hover); }
   min-height: var(--control-h-sm);
   padding: 0 var(--space-3);
   overflow: hidden;
-  border: 1px solid var(--control-line);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
   color: var(--text-2);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
@@ -227,19 +229,17 @@ label.setting-row:hover { background: var(--row-hover); }
   cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.icon-file:hover { border-color: var(--control-line-hover); background: var(--surface-2); color: var(--text); }
+.icon-file:hover { background: var(--row-hover); color: var(--text); }
 .icon-file:has(input:disabled) { cursor: not-allowed; opacity: .5; }
 .icon-file input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .icon-file:focus-within { outline: var(--focus-ring); outline-offset: 2px; }
 
 /* 760 and below: stack controls cleanly without horizontal scroll. */
-@media (max-width: 760px) {
+@media (max-width: 600px) {
   .setting-row { flex-wrap: wrap; align-items: flex-start; gap: var(--space-2) var(--space-3); }
   .setting-row select, .setting-row > .setting-select, .setting-row > [role="radiogroup"] { width: 100%; max-width: none; flex-basis: 100%; }
   .setting-row > button { flex: 0 0 auto; align-self: flex-start; }
   .setting-row > span:last-child:not(:first-child) { flex: 1 1 100%; justify-content: flex-start; }
   .custom-terminal-fields { min-width: 0; }
   .custom-terminal-actions { justify-content: flex-start; }
-  .managed-tool-row { flex-wrap: wrap; }
-  .managed-tool-main { flex: 1 1 60%; }
 }

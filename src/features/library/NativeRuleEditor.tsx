@@ -8,6 +8,7 @@ import { ConflictCompare } from '../../components/configuration/ConflictCompare'
 import { GuideDialog } from '../../components/GuideDialog';
 import { StatusBanner } from '../../components/StatusBanner';
 import { modLabel } from '../../lib/shortcut';
+import { Icon } from '../../components/Icon';
 import { Button } from '../../components/ui';
 import type { AdapterDescriptor, Scope } from '../../types/native';
 import type { NativeRuleFile } from '../../types/resources';
@@ -175,7 +176,7 @@ export function NativeRuleEditor({ tools, projects }: { tools: AdapterDescriptor
     : kind === 'gemini' ? t('library.nativeRule.kindGemini')
     : t('library.nativeRule.kindInert');
   return <>
-    <Button className="native-rule-open" onClick={() => setOpen(true)}>{t('library.nativeRule.open')}</Button>
+    <Button size="sm" variant="ghost" className="native-rule-open" icon={<Icon name="file" size={14} />} onClick={() => setOpen(true)}>{t('library.nativeRule.open')}</Button>
     {status && !open && <StatusBanner tone="success" autoDismissMs={5000} onDismiss={() => setStatus('')}>{status}</StatusBanner>}
     <GuideDialog open={open} title={t('library.nativeRule.open')} hint={catalog ? t('library.nativeRule.catalogHint') : t('library.nativeRule.hint')} onClose={() => { void change(() => setOpen(false)); }}>
     <div className="native-rule-editor">

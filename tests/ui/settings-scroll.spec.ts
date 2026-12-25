@@ -457,7 +457,7 @@ test('multi-group settings pages never show a half group header while the next g
 
   type Scan = { max: number; headers: number; samples: number; pushed: number; stuck: number; bad: string[]; fadedWhileStuck: number };
   await page.goto('/');
-  for (const viewport of [{ width: 1360, height: 720 }, { width: 720, height: 720 }]) {
+  for (const viewport of [{ width: 1360, height: 560 }, { width: 720, height: 560 }]) {
     await page.setViewportSize(viewport);
     await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
     const modal = page.getByRole('dialog', { name: '设置' });
@@ -514,7 +514,7 @@ test('multi-group settings pages never show a half group header while the next g
       expect(scan.bad, label).toEqual([]);
       // The scan really crossed group boundaries: headers stuck, and later ones pushed earlier ones out.
       expect(scan.stuck, `${label} stuck samples`).toBeGreaterThan(0);
-      // Pages that previously showed half headers here; Terminal & launch at 1360x720 cannot scroll its last group up far enough.
+      // Pages that previously showed half headers here; Terminal & launch at 1360x560 cannot scroll its last group up far enough.
       if (tab !== '终端与启动' || viewport.width === 720) expect(scan.pushed, `${label} pushed samples`).toBeGreaterThan(0);
       // The scroll edge fade never washes out a stuck header.
       expect(scan.fadedWhileStuck, label).toBe(0);

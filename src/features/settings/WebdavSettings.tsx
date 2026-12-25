@@ -492,19 +492,19 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
     </SettingsSubView> : <>
     {status?.configured ? <Card className={styles.hero} data-tone={tone}>
       <div className={styles.heroTop}>
-        <span className={styles.glyph} data-tone={tone} aria-hidden="true"><Icon name="cloud" size={24} /><span className={styles.glyphDot} /></span>
         <div className={styles.heroCopy}>
-          <div className={styles.heroTitle}><h2>{t('settings.webdav.title')}</h2><StatusBadge dot domain="sync" state={status.lastError ? 'error' : status.enabled ? 'on' : 'off'} /></div>
+          <div className={styles.heroTitle}><h2>{t('settings.webdav.title')}</h2><StatusBadge dot domain="sync" state={status.lastError ? 'error' : status.enabled ? 'on' : 'off'} />{readiness}</div>
           <p className={styles.heroMeta}>
-            <span className={styles.metaItem} title={last?.absolute}><Icon name="clock" size={14} />{last ? t('settings.webdav.lastSuccess', { time: last.text }) : t('settings.webdav.neverSynced')}</span>
-            {host && <span className={styles.metaItem} title={t('settings.webdav.serverTitle')}><Icon name="globe" size={14} />{host}</span>}
+            <span title={last?.absolute}>{last ? t('settings.webdav.lastSuccess', { time: last.text }) : t('settings.webdav.neverSynced')}</span>
+            {host && <span title={t('settings.webdav.serverTitle')}>{host}</span>}
           </p>
         </div>
-        <Switch className={styles.autoSync} checked={status.enabled} disabled={busy} onChange={() => void toggleEnabled()} title={t('settings.webdav.autoSyncHint')}
-          label={<span className={styles.switchText}><strong>{t('settings.webdav.autoSync')}</strong><small>{t('settings.webdav.autoSyncHint')}</small></span>} />
+        {!status.lastError && <span className={styles.actions}>
+          <Button disabled={busy} onClick={() => onEdit(true)}>{t('settings.webdav.editConnection')}</Button>
+          <Button variant="primary" disabled={busy} icon={<span className={styles.spin} data-active={syncing || undefined}><Icon name="refresh" size={14} /></span>} onClick={() => void syncNow()}>{syncing ? t('settings.webdav.syncing') : t('settings.webdav.syncNow')}</Button>
+        </span>}
       </div>
-      <p className={styles.heroNote}><Icon name="info" size={14} />{t('settings.webdav.localProjectsNote')}</p>
-      {!status.enabled && !status.lastError && <p className={styles.heroNote}><Icon name="ban" size={14} />{t('settings.webdav.pausedNote')}</p>}
+      {!status.enabled && !status.lastError && <p className={styles.heroNote}>{t('settings.webdav.pausedNote')}</p>}
       {status.lastError && <div className={styles.heroError}>
         <Icon name="alert" size={16} />
         <span className={styles.heroErrorText}>{t('settings.webdav.syncFailureDetail', { error: status.lastError })}</span>
@@ -513,14 +513,10 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
           <Button disabled={busy} onClick={() => onEdit(true)}>{t('settings.webdav.editConnection')}</Button>
         </span>
       </div>}
-      {!!status.pendingChanges && <p className={styles.heroNote}><Icon name="upload" size={14} />{t('settings.webdav.pendingUpload', { count: status.pendingChanges })}</p>}
-      <div className={styles.heroFoot}>
-        {readiness}
-        {!status.lastError && <span className={styles.actions}>
-          <Button disabled={busy} icon={<Icon name="pencil" size={14} />} onClick={() => onEdit(true)}>{t('settings.webdav.editConnection')}</Button>
-          <Button variant="primary" disabled={busy} icon={<span className={styles.spin} data-active={syncing || undefined}><Icon name="refresh" size={14} /></span>} onClick={() => void syncNow()}>{syncing ? t('settings.webdav.syncing') : t('settings.webdav.syncNow')}</Button>
-        </span>}
-      </div>
+      {!!status.pendingChanges && <p className={styles.heroNote}>{t('settings.webdav.pendingUpload', { count: status.pendingChanges })}</p>}
+      <Switch className={styles.autoSync} checked={status.enabled} disabled={busy} onChange={() => void toggleEnabled()} title={t('settings.webdav.autoSyncHint')}
+        label={<span className={styles.switchText}><strong>{t('settings.webdav.autoSync')}</strong><small>{t('settings.webdav.autoSyncHint')}</small></span>} />
+      <p className={styles.heroNote}>{t('settings.webdav.localProjectsNote')}</p>
       {/* Diagnostics stay folded: the raw values are only needed when something looks wrong. */}
       <details className={styles.diagnostics}>
         <summary>{t('settings.webdav.diagnostics')}</summary>
@@ -534,16 +530,15 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
       </details>
     </Card> : status ? <Card className={styles.hero} data-tone="idle" data-intro="">
       <div className={styles.heroTop}>
-        <span className={styles.glyph} data-tone="idle" aria-hidden="true"><Icon name="cloud" size={24} /></span>
         <div className={styles.heroCopy}>
           <div className={styles.heroTitle}><h2>{t('settings.webdav.title')}</h2><StatusBadge dot domain="sync" state="not_connected" /></div>
           <p className={styles.heroLead}>{t('settings.webdav.description')}</p>
         </div>
       </div>
       <ul className={styles.features}>
-        <li><span className={styles.featureIcon} aria-hidden="true"><Icon name="shield" size={16} /></span><span><strong>{t('settings.webdav.featureEncrypt')}</strong><small>{t('settings.webdav.featureEncryptDetail')}</small></span></li>
-        <li><span className={styles.featureIcon} aria-hidden="true"><Icon name="refresh" size={16} /></span><span><strong>{t('settings.webdav.featureAuto')}</strong><small>{t('settings.webdav.featureAutoDetail')}</small></span></li>
-        <li><span className={styles.featureIcon} aria-hidden="true"><Icon name="check" size={16} /></span><span><strong>{t('settings.webdav.featureConflict')}</strong><small>{t('settings.webdav.featureConflictDetail')}</small></span></li>
+        <li><Icon name="shield" size={16} /><span><strong>{t('settings.webdav.featureEncrypt')}</strong><small>{t('settings.webdav.featureEncryptDetail')}</small></span></li>
+        <li><Icon name="refresh" size={16} /><span><strong>{t('settings.webdav.featureAuto')}</strong><small>{t('settings.webdav.featureAutoDetail')}</small></span></li>
+        <li><Icon name="check" size={16} /><span><strong>{t('settings.webdav.featureConflict')}</strong><small>{t('settings.webdav.featureConflictDetail')}</small></span></li>
       </ul>
       <div className={styles.heroFoot}>
         {itemIssues ? readiness : <small className={styles.footHint}>{t('settings.webdav.notConnectedHint')}</small>}
@@ -551,7 +546,6 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
       </div>
     </Card> : <Card className={styles.hero} data-tone={error ? 'danger' : 'idle'}>
       <div className={styles.heroTop}>
-        <span className={styles.glyph} data-tone={error ? 'danger' : 'idle'} aria-hidden="true"><Icon name="cloud" size={24} /></span>
         <div className={styles.heroCopy}>
           <div className={styles.heroTitle}><h2>{t('settings.webdav.title')}</h2><Badge tone={error ? 'danger' : 'neutral'}>{error ? t('settings.webdav.statusFailed') : t('settings.webdav.statusLoading')}</Badge></div>
           <p className={styles.heroLead}>{error ? t('settings.webdav.statusUnknownHint') : t('settings.webdav.statusLoading')}</p>
@@ -566,7 +560,6 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
 
     {!!localOnly.length && <Card className={styles.card} data-local-only>
       <header className={styles.cardHead}>
-        <span className={styles.cardIcon} data-tone="warning" aria-hidden="true"><Icon name="info" size={16} /></span>
         <div><h3>{t('settings.webdav.localOnlyTitle')} <Badge tone="warning">{localOnly.length}</Badge></h3><p>{t('settings.webdav.localOnlyHint', { count: localOnly.length })}</p></div>
       </header>
       <ul className={styles.issues}>{visibleLocalOnly.map((item) => <li className={styles.issue} key={item.key}>
@@ -578,7 +571,6 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
 
     {(applyCount > 0 || conflicts.length > 0) && <Card className={styles.card} data-tone="warning">
       <header className={styles.cardHead}>
-        <span className={styles.cardIcon} data-tone="warning" aria-hidden="true"><Icon name="alert" size={16} /></span>
         <div><h3><span>{t('settings.webdav.actionsTitle')}</span><Badge tone="warning">{applyCount + conflicts.length}</Badge></h3><p>{issueWhy}</p></div>
       </header>
       {!!conflicts.length && <section className={styles.issueGroup}>
@@ -621,12 +613,11 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
 
     {status?.configured && <Card className={styles.card}>
       <header className={styles.cardHead}>
-        <span className={styles.cardIcon} aria-hidden="true"><Icon name="records" size={16} /></span>
         <div><h3>{t('settings.webdav.activityTitle')}</h3>{receiptAt && <p title={receiptAt.absolute}>{receiptAt.text}</p>}</div>
         {activity && (hiddenTransfers > 0 || activity.transfers.length > 0) && <Button variant="ghost" size="sm" onClick={() => setReceiptOpen(true)}>{hiddenTransfers > 0 ? t('settings.webdav.moreTransfers', { count: hiddenTransfers }) : t('settings.webdav.viewReceipt')}<Icon name="chevronRight" size={14} /></Button>}
       </header>
       {activitySummary && activity ? <div className={styles.activity}>
-        <div><p className={styles.headline}>{activitySummary.headline}</p><p className={styles.detail}>{activitySummary.detail}</p></div>
+        <p className={styles.headline}><span>{activitySummary.headline}</span><span className={styles.detail}>{activitySummary.detail}</span></p>
         {metrics(activity)}
         {conflicts.length > 0 && activitySummary.moved > 0 && <p className={styles.note}><Icon name="alert" size={14} />{t('settings.webdav.conflictsLeft', { count: conflicts.length })}</p>}
         {!!activity.transfers.length && <TransferList items={activity.transfers} limit={PREVIEW_LIMIT} />}
@@ -640,7 +631,7 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
     <GuideDialog open={!!run?.open} title={run?.running ? t('settings.webdav.progressTitle') : t('settings.webdav.progressDoneTitle')} onClose={closeRun}>
       {run && run.running && <div className={`sync-dialog sync-activity ${styles.dialogBody}`}>
         <div className={styles.runHead}>
-          <span className={styles.runGlyph} aria-hidden="true"><Icon name="cloud" size={26} /></span>
+          <span className={styles.runGlyph} aria-hidden="true" />
           <div className={styles.runCopy}><strong>{progressText(run)}</strong>{run.total > 0 && <small>{t('settings.webdav.progressCount', { done: Math.min(run.done, run.total), total: run.total })}</small>}</div>
         </div>
         <ol className={styles.steps} aria-label={t('settings.webdav.progressTitle')}>{PHASES.map((id, index) => {
