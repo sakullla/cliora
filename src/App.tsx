@@ -330,7 +330,7 @@ export default function App() {
   const [workbenchToken, setWorkbenchToken] = useState(0);
   const [launcherPrefill, setLauncherPrefill] = useState<(LauncherPrefillRequest & { token: number }) | null>(null);
   const openLauncherPrefill = useCallback((prefill: LauncherPrefillRequest) => {
-    void transitionRef.current('sessions', 'local').then((allowed) => {
+    void transitionRef.current('sessions', prefill.targetId ?? 'local').then((allowed) => {
       if (!allowed) return;
       setLauncherPrefill((prev) => ({ ...prefill, token: (prev?.token ?? 0) + 1 }));
     });

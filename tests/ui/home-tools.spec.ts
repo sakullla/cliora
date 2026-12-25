@@ -3,7 +3,7 @@ import { type Locator, type Page } from '@playwright/test';
 import { expect, freshPage, test } from './sharedPage';
 import { cliItem, openCli } from './cli-switcher';
 import { expectReadable } from './text-fit';
-import { openHome } from './loadApp';
+import { chooseProfile, openHome } from './loadApp';
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(installPromptFixtureBridge); });
 
@@ -252,32 +252,30 @@ test('applying a profile reports the native write, and failure keeps the previou
   await page.goto('/');
   await openHome(page);
   const tools = page.getByLabel('受管理工具');
-  const group = tools.getByRole('radiogroup', { name: '切换Codex的配置' });
-  const daily = group.getByRole('radio', { name: '日常' });
-  const work = group.getByRole('radio', { name: '工作' });
-  await expect(daily).toHaveAttribute('aria-checked', 'true');
+  const current = tools.getByRole('button', { name: '切换Codex的配置' });
+  const choose = (name: string) => chooseProfile(tools, '切换Codex的配置', name);
+  await expect(current).toHaveText('日常');
   await page.evaluate(() => (window as unknown as { __holdNextApply: () => void }).__holdNextApply());
-  await work.click();
+  await choose('工作');
   const progress = tools.getByRole('status');
   await expect(progress).toHaveText('正在应用 Codex 的配置。');
   await oneLine(progress);
-  await expect(daily).toBeDisabled();
-  await expect(work).toBeDisabled();
-  await expect(daily).toHaveAttribute('aria-checked', 'true');
+  await expect(current).toBeDisabled();
+  await expect(current).toHaveText('日常');
   await expect(tools.getByRole('button', { name: '启动', exact: true })).toBeDisabled();
   await expect(tools.getByRole('alert')).toHaveCount(0);
   await page.evaluate(() => (window as unknown as { __resolveApply: (ok: boolean) => void }).__resolveApply(true));
   const saved = tools.getByRole('status');
   await expect(saved).toHaveText('Codex 已写入原生文件，下次启动读取。');
   await oneLine(saved);
-  await expect(work).toHaveAttribute('aria-checked', 'true');
+  await expect(current).toHaveText('工作');
   await expect(tools.getByRole('alert')).toHaveCount(0);
 
   await page.evaluate(() => (window as unknown as { __holdNextApply: () => void }).__holdNextApply());
-  await daily.click();
+  await choose('日常');
   await expect(tools.getByRole('status')).toHaveText('正在应用 Codex 的配置。');
   await expect(tools.getByRole('alert')).toHaveCount(0);
-  await expect(work).toHaveAttribute('aria-checked', 'true');
+  await expect(current).toHaveText('工作');
   await page.evaluate(() => (window as unknown as { __resolveApply: (ok: boolean) => void }).__resolveApply(false));
   const alert = tools.getByRole('alert');
   await expect(alert).toContainText('Codex');
@@ -286,14 +284,12 @@ test('applying a profile reports the native write, and failure keeps the previou
   await readableError(alert);
   await expect(tools.getByRole('status')).toHaveCount(0);
   await expect(tools).not.toContainText('已写入原生文件');
-  await expect(work).toHaveAttribute('aria-checked', 'true');
-  await expect(daily).toHaveAttribute('aria-checked', 'false');
-  await expect(group).toBeVisible();
+  await expect(current).toHaveText('工作');
 
-  await daily.click();
+  await choose('日常');
   await expect(tools.getByRole('status')).toHaveText('Codex 已写入原生文件，下次启动读取。');
   await expect(tools.getByRole('alert')).toHaveCount(0);
-  await expect(daily).toHaveAttribute('aria-checked', 'true');
+  await expect(current).toHaveText('日常');
   const calls = await page.evaluate(() => (window as unknown as { __applyCalls: Array<Record<string, unknown>> }).__applyCalls);
   expect(calls.map((call) => ({ toolId: call.toolId, profileId: call.profileId, scope: call.scope, allowTakeover: call.allowTakeover }))).toEqual([
     { toolId: 'codex', profileId: 'work', scope: 'global', allowTakeover: false },
@@ -318,7 +314,7 @@ test('a home switch that differs from the file opens the comparison', async ({ p
     state.__comparedCalls = [];
   });
   const tools = page.getByLabel('受管理工具');
-  await tools.getByRole('radio', { name: '工作' }).click();
+  await chooseProfile(tools, '切换Codex的配置', '工作');
   const dialog = page.getByRole('dialog', { name: '比较当前文件与本次配置' });
   await expect(dialog).toBeVisible();
   const changed = dialog.getByRole('list', { name: '改了什么' });
@@ -329,11 +325,11 @@ test('a home switch that differs from the file opens the comparison', async ({ p
   await expect(dialog.getByText('model = "old"')).toBeVisible();
   await expect(dialog.getByText('model = "new"')).toBeVisible();
   await expect(tools.getByRole('alert')).toHaveCount(0);
-  await expect(tools.getByRole('radio', { name: '日常' })).toHaveAttribute('aria-checked', 'true');
+  await expect(tools.getByRole('button', { name: /Codex/ }).filter({ hasText: '日常' })).toBeVisible();
   await dialog.getByRole('button', { name: '使用本次内容' }).click();
   await expect(dialog).toHaveCount(0);
   await expect(tools.getByRole('status')).toHaveText('Codex 已写入原生文件，下次启动读取。');
-  await expect(tools.getByRole('radio', { name: '工作' })).toHaveAttribute('aria-checked', 'true');
+  await expect(tools.locator('[data-select-trigger]', { hasText: '工作' })).toBeVisible();
   const compared = await page.evaluate(() => (window as unknown as { __comparedCalls: unknown[] }).__comparedCalls);
   expect(compared).toHaveLength(1);
 });
@@ -390,16 +386,16 @@ test('an English takeover error opens the comparison by error code alone', async
     state.__comparedCalls = [];
   });
   const tools = page.getByLabel('Managed tools');
-  await tools.getByRole('radio', { name: '工作' }).click();
+  await chooseProfile(tools, 'Switch Codex profile', '工作');
   const dialog = page.getByRole('dialog', { name: 'Compare the current file with this profile' });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('list', { name: 'What changed' })).toContainText('model');
   await expect(tools.getByRole('alert')).toHaveCount(0);
-  await expect(tools.getByRole('radio', { name: '日常' })).toHaveAttribute('aria-checked', 'true');
+  await expect(tools.getByRole('button', { name: /Codex/ }).filter({ hasText: '日常' })).toBeVisible();
   await dialog.getByRole('button', { name: 'Use incoming content' }).click();
   await expect(dialog).toHaveCount(0);
   await expect(tools.getByRole('status')).toHaveText('Codex written to the native file; the next launch reads it.');
-  await expect(tools.getByRole('radio', { name: '工作' })).toHaveAttribute('aria-checked', 'true');
+  await expect(tools.locator('[data-select-trigger]', { hasText: '工作' })).toBeVisible();
   const compared = await page.evaluate(() => (window as unknown as { __comparedCalls: unknown[] }).__comparedCalls);
   expect(compared).toHaveLength(1);
 });
@@ -536,7 +532,7 @@ test('the project launch menu saves another tool, then launches it with that too
   await expect(menu.getByRole('menuitem', { name: /Codex/ })).toHaveAttribute('aria-current', 'true');
   await expect(menu).not.toContainText('工作台');
   await menu.getByRole('menuitem', { name: /Grok/ }).click();
-  await expect(card.locator('[class*="contextLine"]')).toContainText('Grok');
+  await expect(card.locator('[class*="lead"]')).toContainText('Grok');
   await expect(page.locator('.toast-stack [role="status"]')).toContainText('已向外部终端发送启动 YOLO请求');
   expect(await splitCalls(page)).toEqual([
     ['set_project_tool', { projectId: 'demo', toolId: 'grok' }],
@@ -567,7 +563,7 @@ test('a failed tool save from the launch menu shows the page error and does not 
   const alert = projects.getByRole('alert');
   await expect(alert).toContainText('项目文件被占用');
   await expect(projects.getByRole('status')).toHaveCount(0);
-  await expect(card.locator('[class*="contextLine"]')).toContainText('Codex');
+  await expect(card.locator('[class*="lead"]')).toContainText('Codex');
   await expect(card.getByRole('button', { name: '启动', exact: true })).toBeEnabled();
   expect(await splitCalls(page)).toEqual([['set_project_tool', { projectId: 'demo', toolId: 'grok' }]]);
 });
@@ -582,7 +578,7 @@ test('a remote project changes its preferred tool without launching a session', 
   await trigger.click();
   await page.getByRole('listbox', { name: '远程仓库 的工具' }).getByRole('option', { name: 'Grok' }).click();
   await expect(trigger).toContainText('Grok');
-  await expect(card.locator('[class*="contextLine"]')).toContainText('Grok');
+  await expect(card.locator('[class*="lead"]')).toContainText('Grok');
   await expect(card.getByRole('button', { name: '用其他工具启动 远程仓库' })).toBeEnabled();
   expect(await splitCalls(page)).toEqual([]);
 });
@@ -598,7 +594,7 @@ test('a remote project launches another tool from the menu without saving it', a
   await expect(card.locator('[data-split-variant="secondary"]')).toHaveCount(1);
   await card.getByRole('button', { name: '用其他工具启动 远程仓库' }).click();
   await page.getByRole('menu', { name: '用其他工具启动 远程仓库' }).getByRole('menuitem', { name: /Grok/ }).click();
-  await expect(card.locator('[class*="contextLine"]')).toContainText('Grok');
+  await expect(card.locator('[class*="lead"]')).toContainText('Grok');
   await expect.poll(() => splitCalls(page)).toEqual([
     ['launch_cli', { toolId: 'grok', projectId: 'remote:rp', sessionId: null, mode: 'yolo', directory: null, remoteIntent: { kind: 'new' }, worktreeIntent: 'given' }],
   ]);
@@ -693,10 +689,9 @@ test('many profiles stay in one searchable menu', async ({ page }) => {
   await expect(menu).toHaveAttribute('title', /日常 · m0/);
   const rowHeight = () => menu.evaluate((element) => element.closest('[data-tool-row]')?.getBoundingClientRect().height ?? 999);
   expect(await rowHeight()).toBeLessThan(56);
-  // Beside the repositories on a wide page the switcher takes a second line, never more.
+  // One line on a wide page as well.
   await page.setViewportSize({ width: 1440, height: 768 });
-  await expect.poll(rowHeight).toBeGreaterThan(48);
-  expect(await rowHeight()).toBeLessThanOrEqual(72);
+  await expect.poll(rowHeight).toBeLessThanOrEqual(40);
   await menu.click();
   const list = page.getByRole('listbox', { name: '切换Codex的配置' });
   await expect(list.getByRole('option')).toHaveCount(20);
@@ -931,7 +926,7 @@ test('desktop tools launch directly and an uninstalled editor keeps official gui
     // Desktop tools have no launch directory; their row menu keeps profile creation and the edit entry.
     await row(name).getByRole('button', { name: `${name} 的更多操作` }).click();
     const rowMenu = page.getByRole('menu', { name: `${name} 的更多操作` });
-    await expect(rowMenu.getByRole('menuitem')).toHaveText(['新建配置', '编辑配置']);
+    await expect(rowMenu.getByRole('menuitem')).toHaveText(['收藏并置顶', '新建配置', '编辑配置']);
     await page.keyboard.press('Escape');
     await expect(rowMenu).toHaveCount(0);
     await expect(row(name)).not.toContainText('选择其他目录');
@@ -944,7 +939,9 @@ test('desktop tools launch directly and an uninstalled editor keeps official gui
   const cursor = row('Cursor');
   await expect(cursor.getByRole('button', { name: '重新检测', exact: true })).toBeVisible();
   await expect(cursor.getByRole('button', { name: '启动', exact: true })).toHaveCount(0);
-  await expect(cursor.getByRole('button', { name: 'Cursor 的更多操作' })).toHaveCount(0);
+  await cursor.getByRole('button', { name: 'Cursor 的更多操作' }).click();
+  await expect(page.getByRole('menu', { name: 'Cursor 的更多操作' }).getByRole('menuitem')).toHaveText(['收藏并置顶']);
+  await page.keyboard.press('Escape');
   await expect(cursor).not.toContainText('选择其他目录');
   await expect(cursor).not.toContainText('清除记住的目录');
 
@@ -1322,10 +1319,10 @@ test('home lists the tools in daily use first and folds the rest behind one togg
   await openHome(page);
   const tools = page.getByLabel('受管理工具');
   const rows = tools.locator('[data-tool-row]');
-  // R2: continue working is the first band, tool management follows it.
+  // What to do and what runs come first, the CLIs take a few short lines, and the long list of repositories ends the page.
   const launcher = page.getByRole('region', { name: '项目与启动' });
-  await expect(launcher.getByRole('heading', { name: '项目与快速启动', exact: true })).toBeVisible();
-  expect((await launcher.boundingBox())!.y).toBeLessThan((await tools.boundingBox())!.y);
+  await expect(launcher.getByRole('heading', { name: /^仓库/ })).toBeVisible();
+  expect((await tools.boundingBox())!.y).toBeLessThan((await launcher.boundingBox())!.y);
 
   // Only the configured tool is listed; the other seven fold behind one toggle.
   await expect(tools.getByText('常用工具', { exact: true })).toHaveCount(1);
@@ -1349,7 +1346,7 @@ test('home lists the tools in daily use first and folds the rest behind one togg
     other: (await otherHeading.boundingBox())!,
     otherRow: (await rows.filter({ hasText: 'Tool A' }).boundingBox())!,
   };
-  expect(boxes.common.y).toBeLessThan(boxes.commonRow.y);
+  expect(boxes.common.y).toBeLessThanOrEqual(boxes.commonRow.y);
   expect(boxes.other.y).toBeGreaterThan(boxes.commonRow.y);
   expect(boxes.other.y).toBeLessThan(boxes.otherRow.y);
 
@@ -1414,7 +1411,7 @@ test('a failed compared apply explains itself in the dialog and retries with a f
     };
   });
   const tools = page.getByLabel('受管理工具');
-  await tools.getByRole('radio', { name: '工作' }).click();
+  await chooseProfile(tools, '切换Codex的配置', '工作');
   const dialog = page.getByRole('dialog', { name: '比较当前文件与本次配置' });
   await expect(dialog).toBeVisible();
   const compares = () => page.evaluate(() => (window as unknown as { __compareCount: number }).__compareCount);
@@ -1472,14 +1469,13 @@ test('continue working leads home and every project keeps one launch entry', asy
   await openHome(page);
   const launcher = page.getByRole('region', { name: '项目与启动' });
   const tools = page.getByLabel('受管理工具');
-  await expect(launcher.getByRole('heading', { name: '项目与快速启动', exact: true })).toBeVisible();
+  await expect(launcher.getByRole('heading', { name: /^仓库/ })).toBeVisible();
   const cards = launcher.locator('[data-project-id]');
   await expect(cards).toHaveCount(2);
-  // R2: the project band is authored after the tools list but reads first.
-  expect((await launcher.boundingBox())!.y).toBeLessThan((await tools.boundingBox())!.y);
+  expect((await tools.boundingBox())!.y).toBeLessThan((await launcher.boundingBox())!.y);
   // Recent work comes from the existing last-opened data, and each card has exactly one primary launch.
   for (const card of await cards.all()) {
-    await expect(card.getByText('上次', { exact: false })).toBeVisible();
+    await expect(card.locator('[title*="上次"]')).toBeVisible();
     await expect(card.getByRole('button', { name: '启动', exact: true })).toHaveCount(1);
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
@@ -1583,12 +1579,9 @@ test('recent sessions expose empty and failed reads, then recover to a resumable
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
     await expect(recent.getByRole('button', { name: /继续会话「一段很长/ })).toBeVisible();
-    // Continue working sits beside the launcher on a wide page and leads it on a narrow one.
-    const [side, main] = [(await recent.boundingBox())!, (await page.getByRole('region', { name: '项目与启动' }).boundingBox())!];
-    if (width === 1360) {
-      expect(side.x).toBeGreaterThanOrEqual(main.x + main.width);
-      expect(Math.abs(side.y - main.y)).toBeLessThanOrEqual(1);
-    } else expect(side.y + side.height).toBeLessThanOrEqual(main.y);
+    // Continue working leads the launcher at every width.
+    const [recentBox, main] = [(await recent.boundingBox())!, (await page.getByRole('region', { name: '项目与启动' }).boundingBox())!];
+    expect(recentBox.y + recentBox.height).toBeLessThanOrEqual(main.y);
   }
   await page.setViewportSize({ width: 1360, height: 900 });
   await recent.getByRole('button', { name: '在记录中查看「第二个最近会话」', exact: true }).click();
@@ -1670,7 +1663,9 @@ test('remote project details are keyboard readable and copyable, and the same ho
   // Same name on the same host: the directory label keeps the segment that tells them apart.
   await expect(first.locator('[class*="cardPath"]')).toHaveText('…/team-a/services/api');
   await expect(second.locator('[class*="cardPath"]')).toHaveText('…/team-b/services/api');
-  await expect(first.locator('[class*="contextHost"]')).toHaveText('dev@10.0.0.2');
+  // The heading names the host once; the address is in the tooltips and the details.
+  await expect(projects.getByTitle('dev@10.0.0.2', { exact: true })).toHaveText('测试主机');
+  await expect(first.locator('[class*="cardPath"]')).toHaveAttribute('title', /dev@10\.0\.0\.2/);
 
   // Keyboard only: the more menu opens on 项目信息 and the dialog shows every value in full.
   const more = first.getByRole('button', { name: 'api 的更多操作', exact: true });
@@ -1706,7 +1701,8 @@ test('remote project details are keyboard readable and copyable, and the same ho
   const title = await long.locator('strong').first().evaluate((node) => ({ width: node.getBoundingClientRect().width, card: node.closest('[data-project-id]')!.getBoundingClientRect().width, lines: Math.round(node.getBoundingClientRect().height / parseFloat(getComputedStyle(node).lineHeight)), full: node.getAttribute('title') }));
   expect(title.width).toBeGreaterThan(title.card * 0.25);
   expect(title.lines).toBe(1);
-  // The width there is belongs to the name: it is not cut while its row still has room.
+  // In one column there is room for all of it.
+  await page.setViewportSize({ width: 880, height: 900 });
   expect(await long.locator('strong').first().evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
   expect(title.full).toBe('栖点桌面工具远程开发环境主仓库与发布脚本');
   await long.getByRole('button', { name: /的更多操作$/ }).click();
@@ -1768,7 +1764,7 @@ test('remote project rows keep stable columns and state the YOLO default once', 
   await openHome(page);
   const launcher = page.getByRole('region', { name: '项目与启动' });
   // The same wording as the local list: projects, not directories.
-  await expect(launcher.getByRole('heading', { name: '项目与快速启动', exact: true })).toBeVisible();
+  await expect(launcher.getByRole('heading', { name: /^仓库/ })).toBeVisible();
   await expect(launcher.getByRole('button', { name: '添加项目', exact: true })).toBeVisible();
   const rows = launcher.locator('[data-project-id^="remote:"]');
   await expect(rows).toHaveCount(3);
@@ -1778,22 +1774,21 @@ test('remote project rows keep stable columns and state the YOLO default once', 
   // Only the row whose CLI has no YOLO flag says it launches differently.
   await expect(rows.locator('[data-launch-mode="normal"]')).toHaveCount(1);
   await expect(launcher.locator('[data-project-id="remote:b"] [data-launch-mode="normal"]')).toHaveText('普通');
-  // Tool and host columns have the same width on every row, so paths start at the same x.
+  // Names and paths start at the same x on every row of a column.
   const geometry = await rows.evaluateAll((items) => items.map((item) => {
     const box = (selector: string) => item.querySelector(selector)!.getBoundingClientRect();
-    return { tool: Math.round(box('[class*="contextTool"]').width), host: box('[class*="contextHost"]'), path: box('[class*="cardPath"]').left };
+    const left = item.getBoundingClientRect().left;
+    return { name: Math.round(box('strong').left - left), path: Math.round(box('[class*="cardPath"]').left - left) };
   }));
-  expect(new Set(geometry.map((row) => row.tool)).size).toBe(1);
-  expect(new Set(geometry.map((row) => Math.round(row.host.left))).size).toBe(1);
-  expect(new Set(geometry.map((row) => Math.round(row.host.width))).size).toBe(1);
-  expect(new Set(geometry.map((row) => Math.round(row.path))).size).toBe(1);
+  expect(new Set(geometry.map((row) => row.name)).size).toBe(1);
+  expect(new Set(geometry.map((row) => row.path)).size).toBe(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
 });
 
 test('a path without room for all of it keeps its folder, and same-named folders keep what tells them apart', async ({ page }) => {
   await page.addInitScript(() => {
     const now = Date.now();
-    const paths = ['/Users/demo/work/platform-0/checkout-api', '/Users/demo/work/platform-1/billing', '/Users/demo/work/platform-2/inventory', '/Users/demo/north/services/shared', '/Users/demo/south/services/shared'];
+    const paths = ['/Users/demo/work/platform-0/checkout-api', '/Users/demo/work/platform-1/billing', '/Users/demo/work/platform-2-of-a-long-name/inventory', '/Users/demo/north/services/shared', '/Users/demo/south/services/shared'];
     const tool = (id: string, name: string) => ({ id, name, interfaceFormats: [], launchForm: 'terminal', resume: { state: 'available', reason: '' }, history: { state: 'available', reason: '' } });
     Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: { invoke: async (command: string) => {
       if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'light' }, tools: [{ id: 'codex', name: 'Codex' }] };
@@ -1810,13 +1805,13 @@ test('a path without room for all of it keeps its folder, and same-named folders
   await page.goto('/');
   await openHome(page);
   const recent = page.locator('[data-home-section="recent"]');
-  await expect(recent.getByRole('listitem')).toHaveCount(5);
-  // The accessible text and the tooltip stay whole, whatever is drawn.
-  const paths = recent.locator('[data-mono]');
-  await expect(paths.first()).toHaveText('…/platform-0/checkout-api');
-  await expect(paths.first()).toHaveAttribute('title', '/Users/demo/work/platform-0/checkout-api');
+  // A card names the folder alone, and more of its path when another session's folder has the same name.
+  await expect(recent.getByRole('listitem').nth(0)).toContainText('checkout-api');
+  await expect(recent.getByRole('listitem').nth(0)).not.toContainText('platform-0');
+  await expect(recent.getByRole('listitem').nth(3)).toContainText('services/shared');
+  await expect(recent.getByRole('button', { name: /Session 0/ }).first()).toHaveAttribute('title', /\/Users\/demo\/work\/platform-0\/checkout-api/);
   // Which characters of a path can be seen: on its one line, and not beyond a box that cuts them.
-  const read = () => page.locator('main.content').evaluate((root) => [...root.querySelectorAll<HTMLElement>('[data-home-section="recent"] [data-mono], [class*="cardPath"]')].filter((node) => node.checkVisibility()).map((node) => {
+  const read = () => page.locator('main.content').evaluate((root) => [...root.querySelectorAll<HTMLElement>('[class*="cardPath"]')].filter((node) => node.checkVisibility()).map((node) => {
     const line = node.getBoundingClientRect();
     let seen = '';
     const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
@@ -1833,23 +1828,23 @@ test('a path without room for all of it keeps its folder, and same-named folders
     return { text: node.textContent ?? '', seen, height: line.height };
   }));
   let dropped = 0;
-  for (const width of [720, 1160, 1366, 1440, 1600, 1920]) for (const density of ['compact', 'standard', 'relaxed']) {
+  for (const width of [720, 1040, 1160, 1366, 1440, 1600, 1920]) for (const density of ['compact', 'standard', 'relaxed']) {
     await page.setViewportSize({ width, height: 900 });
     await page.evaluate((value) => new Promise((resolve) => { document.documentElement.dataset.density = value; requestAnimationFrame(() => requestAnimationFrame(resolve)); }), density);
     const lines = await read();
-    expect(lines.length, `${width} ${density}`).toBeGreaterThan(5);
+    expect(lines.length, `${width} ${density}`).toBe(5);
     for (const { text, seen, height } of lines) {
       const where = `${width} ${density} ${text}: ${seen}`;
       const folder = text.split('/').at(-1)!;
       expect(height, where).toBeLessThanOrEqual(20);
       // Two folders named alike are told apart by the part before them, which is what stays there.
       expect(seen.startsWith('…/') && folder === 'shared' || seen.endsWith(folder), where).toBe(true);
-      if (seen === folder) dropped += 1;
+      if (seen !== text) dropped += 1;
     }
   }
   // The narrow places were really narrow.
   expect(dropped).toBeGreaterThan(0);
-  await page.setViewportSize({ width: 1160, height: 900 });
+  await page.setViewportSize({ width: 1020, height: 900 });
   await expect.poll(async () => (await read()).every((line) => line.seen === line.text)).toBe(true);
   await expectReadable(page.locator('main.content'));
 });

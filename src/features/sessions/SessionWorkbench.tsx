@@ -105,7 +105,8 @@ import uploadStyles from './sessionUploads.module.css';
 import { AcpConversation, type AcpConversationBridge, type AcpConversationHandle, type AcpFindMatch, type AcpInspectorSummary } from './AcpConversation';
 import type { AcpPresetStore, AcpServerDraft } from './acpPresetModel';
 import { readTaskStars, TaskHandoffDialog, writeTaskStars } from './TaskCenter';
-import { readProjectChoice, writeProjectChoice } from './projectLaunchChoice';
+import { readLastLaunchTool, readProjectChoice, rememberLaunchTool, writeProjectChoice, type LauncherPrefillRequest } from './projectLaunchChoice';
+import { publishLiveSessions } from './liveSessions';
 import type { TaskEntry } from './taskCenterModel';
 import { visibleMessageText } from './acp/acpView';
 import { WorkbenchLauncher, type LauncherQuickProject, type QuickProjectDirectory } from './WorkbenchLauncher';
@@ -362,15 +363,6 @@ function selectionAfterClose(current: string | null, closed: ReadonlySet<string>
   }
   const rest = remaining.filter((item) => !closed.has(item.id));
   return rest.find((item) => item.running)?.id ?? rest[0]?.id ?? null;
-}
-
-const LAST_TOOL_KEY = 'cliora:workbench-last-tool';
-/** The CLI the last dialog launch used: the next opening starts there instead of the first tool. */
-function readLastLaunchTool(): string {
-  try { return localStorage.getItem(LAST_TOOL_KEY) ?? ''; } catch { return ''; }
-}
-function rememberLaunchTool(toolId: string) {
-  try { localStorage.setItem(LAST_TOOL_KEY, toolId); } catch { /* The choice still holds for this window. */ }
 }
 
 /** Rail display preferences. Only ids and states: never a prompt, a path or a review body. */
@@ -704,7 +696,7 @@ const EMPTY_REMOTE_TARGETS: RemoteTarget[] = [];
 export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onOpenRecords, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
   /** Home-to-Workbench launcher prefill request (e.g. "New Worktree thread", R1). */
-  launcherPrefill?: { projectId?: string; directory?: string; toolId?: string; place?: 'worktree'; token: number } | null;
+  launcherPrefill?: (LauncherPrefillRequest & { token: number }) | null;
   /** The native window frame; set, the session title bar is also the window's title bar. */
   windowChrome?: WindowChrome | null;
   /** Receives the title-bar slot where the app places the window's caption buttons. */
@@ -2991,13 +2983,22 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   useEffect(() => {
     if (!launcherPrefill || appliedLauncherPrefillToken.current === launcherPrefill.token) return;
     appliedLauncherPrefillToken.current = launcherPrefill.token;
-    openNewSessionDialog({
-      projectId: launcherPrefill.projectId,
-      directory: launcherPrefill.directory,
-      toolId: launcherPrefill.toolId,
-      place: launcherPrefill.place,
-    }, 'local');
+    const { token, submit, targetId = 'local', ...prefill } = launcherPrefill;
+    const opened = openNewSessionDialog(prefill, targetId);
+    if (!submit) return;
+    // A project added on the other page a moment ago is missing from the lists read here earlier.
+    const listed = !nativeAvailable ? null
+      : prefill.projectId ? native.listProjects().then((rows) => { if (Array.isArray(rows)) setProjects(rows); })
+      : prefill.remoteProjectId ? native.listRemoteProjects().then((rows) => { if (Array.isArray(rows)) setRemoteProjects(rows); }) : null;
+    void Promise.allSettled([opened, listed]).then(() => setSubmittedPrefill(token));
   }, [launcherPrefill]);
+  // Everything the request chose is in the launcher now: this is its own start button, with its own checks and errors.
+  const [submittedPrefill, setSubmittedPrefill] = useState(0);
+  useEffect(() => {
+    if (!submittedPrefill) return;
+    setSubmittedPrefill(0);
+    if (newDialogOpen && submittedPrefill === appliedLauncherPrefillToken.current) void launchFromDialog();
+  }, [submittedPrefill]);
 
   // A launch elsewhere asks the workbench to focus its new session once. Returning to the
   // page later must keep whatever the user selected since, not jump back to that launch.
@@ -4226,7 +4227,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
   }, [launcherOpen, launchSettings, launchSettingsUnread, effectiveLaunchToolId]);
 
-  function openNewSessionDialog(prefill?: { toolId?: string; projectId?: string; remoteProjectId?: string; directory?: string; place?: 'worktree'; initialPrompt?: string; interaction?: 'terminal' | 'acp'; prefillDraftOnly?: boolean; compare?: boolean }, targetOverride?: string) {
+  /** Resolves once the saved settings have decided what the prefill left open. */
+  function openNewSessionDialog(prefill?: Omit<LauncherPrefillRequest, 'targetId' | 'submit'> & { prefillDraftOnly?: boolean; compare?: boolean }, targetOverride?: string): Promise<void> {
     setWorktreeMenuOpen(false);
     setDialogError('');
     setEndpointId('');
@@ -4245,12 +4247,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const placeOf = (settings: LaunchSettings | null) => settings?.worktreeLaunchError ? 'direct' : settings?.worktreeLaunch === 'worktree' ? 'worktree' : 'direct';
     setDialogPlace(prefill?.place ?? placeOf(launchSettings));
     // An untouched choice follows the settings. When they cannot be read it falls back to normal mode.
-    if (nativeAvailable) void launchSettingsReady().then(({ settings, unread }) => {
+    const settled = !nativeAvailable ? Promise.resolve() : launchSettingsReady().then(({ settings, unread }) => {
       if (unread) setNotice(t('home.launcher.settingsUnreadDefault'));
       if (!dialogPlaceTouched.current) setDialogPlace(placeOf(settings));
       if (!launchModeTouched.current) applyPreferredMode(settings, launchModeBasis.current.target, launchModeBasis.current.toolId);
     });
-    setBaseChoice(null);
+    setBaseChoice(prefill?.base ? { kind: 'reference', reference: prefill.base } : null);
     setBaseDefaultRef(null);
     skipPreviewContext.current = null;
     setBasePreview(null);
@@ -4300,10 +4302,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         }
       } else {
         nextWorkspaceValue = 'custom:' + prefill.directory;
-        setBusinessSelection(null);
+        setBusinessSelection(prefill.selection ?? null);
         setCustomFolderPath(prefill.directory);
         setWorkspaceValue(nextWorkspaceValue);
       }
+    }
+    if (prefill?.home) {
+      nextWorkspaceValue = '__home';
+      setBusinessSelection(null);
+      setWorkspaceValue(nextWorkspaceValue);
     }
     if (prefill?.toolId && terminalTools.some((item) => item.id === prefill.toolId)) nextToolId = prefill.toolId;
     const choice = prefill?.toolId ? null : readProjectChoice(dialogTarget, nextWorkspaceValue);
@@ -4325,6 +4332,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setAcpInitialSettings([]);
     setInteractionChoice(prefill?.interaction ?? choice?.interaction ?? null);
     setNewDialogOpen(true);
+    return settled;
   }
 
   /** Forget saved folders the host says are gone; folders an open session still names are kept. */
@@ -7927,6 +7935,21 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   useEffect(() => {
     onLiveCountChange?.(liveScopedCount);
   }, [onLiveCountChange, liveScopedCount]);
+  // The home page shows the same names and states. While this page is in front nobody reads them.
+  useEffect(() => {
+    if (active) return;
+    publishLiveSessions(scopedSessions.filter((item) => item.running).map((item) => {
+      const state = taskStateOf(item);
+      return {
+        id: item.id, toolId: item.toolId, directory: item.directory, place: railPlaceOf(item),
+        title: splitActivityGlyph(taskTitle(item)).text,
+        state: state === 'needsYou' || state === 'readyReview' ? 'waiting' as const : state === 'error' ? 'failed' as const : state === 'working' ? 'working' as const : 'idle' as const,
+        label: taskLabelOf(item),
+        startedAt: item.startedAt ?? firstSeenAt.current.get(item.id) ?? 0,
+      };
+    }));
+  });
+  useEffect(() => () => publishLiveSessions([]), []);
   // One session that is connected proves the host answers, whatever happened to the others.
   const hostReached = activeTargetId !== 'local' && scopedSessions.some((item) => item.running && item.connectionState === 'connected');
   const lostSession = hostReached ? undefined : scopedSessions.find((item) => item.connectionState === 'disconnected' || item.connectionState === 'unknown');

@@ -1,7 +1,7 @@
 import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixtures.mjs';
 import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
-import { draftCaretSettled, openHome } from './loadApp';
+import { chooseProfile, draftCaretSettled, openHome } from './loadApp';
 import { installWorkbenchMock } from './workbenchMock';
 import { stageMenuAction } from './stageMenu';
 
@@ -296,7 +296,7 @@ for (const [locale, button, yolo, normal] of [['zh', 'YOLO 恢复', '无法读�
     }, locale);
     await page.goto('/');
     await page.getByRole('navigation').getByRole('button', { name: locale === 'zh' ? '首页' : 'Home', exact: true }).click();
-    const home = page.locator('.home-launcher');
+    const home = page.locator('main.content');
     await home.locator('button[aria-expanded]').filter({ hasText: locale === 'zh' ? '恢复指定会话' : /resume/i }).click();
     const section = home.locator('#home-resume-by-id');
     await section.getByRole('textbox').fill('synthetic-session');
@@ -520,11 +520,11 @@ test('home switches the active configuration from the tool row', async ({ page }
   });
   await page.goto('/');
   await openHome(page);
-  const group = page.getByRole('radiogroup', { name: '切换Codex的配置' });
-  await expect(group.getByRole('radio', { name: '日常' })).toHaveAttribute('aria-checked', 'true');
-  await group.getByRole('radio', { name: '工作' }).click();
-  await expect(group.getByRole('radio', { name: '工作' })).toHaveAttribute('aria-checked', 'true');
-  await expect(group.getByRole('radio', { name: '日常' })).toHaveAttribute('aria-checked', 'false');
+  const tools = page.getByLabel('受管理工具');
+  const current = tools.getByRole('button', { name: '切换Codex的配置' });
+  await expect(current).toHaveText('日常');
+  await chooseProfile(tools, '切换Codex的配置', '工作');
+  await expect(current).toHaveText('工作');
   const calls = await page.evaluate(() => (window as unknown as { __switchCalls: Array<Record<string, unknown>> }).__switchCalls);
   expect(calls[0]).toMatchObject({ toolId: 'codex', profileId: 'work', scope: 'global', allowTakeover: false });
 });

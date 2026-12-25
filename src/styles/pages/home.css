@@ -1,14 +1,14 @@
-/* Home: continue recent work, start in a project or repository, then manage tools. A wide page keeps
-   the first and the last beside the repositories instead of stretching every row across it. */
-.home-band { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--region-gap); min-width: 0; }
-.home-band > * { min-width: 0; }
-.home-band .section-heading { min-height: var(--control-h-sm); margin-bottom: var(--space-1_5); }
-@container page (min-width: 1180px) {
-  .home-band { grid-template-columns: minmax(0, 1fr) clamp(336px, 24%, 420px); grid-template-rows: auto 1fr; column-gap: var(--space-8); }
-  .home-band > :is(.home-launcher, .home-secondary) { grid-area: 1 / 1 / span 2; }
-  .home-band > .home-recent { grid-area: 1 / 2; }
-  .home-band > .home-tools { grid-column: 2; }
-}
+/* Home: say what to do, go back to what runs, or start in a repository. One column, in that order, with
+   one heading style; it is as wide as the window up to the width at which a row falls apart. */
+.home { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--region-gap); width: 100%; max-width: 1200px; margin-inline: auto; }
+.home > * { min-width: 0; }
+.home > .home-head { margin-bottom: calc(var(--space-1) * -1); }
+.home > .home-head h1 { font-size: var(--fs-hero); }
+.home .section-heading { justify-content: flex-start; min-height: var(--control-h-sm); margin-bottom: var(--space-1_5); gap: var(--space-1); }
+.home .section-heading h2 { margin-right: auto; font-size: var(--fs-body); font-weight: var(--fw-semibold); letter-spacing: 0; }
+.home .section-heading h2 > small { margin-left: var(--space-1_5); color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
+/* The words of the last quiet button end where the rows below end. */
+.home .section-heading > button:last-child { margin-right: calc(var(--space-2_5) * -1); }
 .home-tools { min-width: 0; container-type: inline-size; }
 .home-secondary { display: flex; flex-direction: column; align-self: stretch; }
 .home-secondary .subtle-panel { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-2); min-height: 156px; padding: var(--space-5); text-align: center; }
@@ -20,8 +20,8 @@
 .subtle-panel p { margin-top: var(--space-1); color: var(--text-2); font-size: var(--fs-body); line-height: 1.55; }
 
 /* First-run checklist stays inline and ahead of all other home tasks: one quiet fill, with the steps as plain rows on it. */
-.onboarding-card { position: relative; margin-bottom: var(--space-5); padding: var(--card-pad); border-radius: var(--radius-lg); background: var(--surface-2); }
-.onboarding-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); padding-bottom: var(--space-3); border-bottom: 1px solid var(--line); }
+.onboarding-card { position: relative; padding: var(--card-pad); border-radius: var(--radius-lg); background: var(--surface-2); }
+.onboarding-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
 .onboarding-head h2 { margin: 0; font-size: var(--fs-title); font-weight: var(--fw-semibold); color: var(--text); }
 .onboarding-head p { max-width: 64ch; margin: var(--space-0_5) 0 0; font-size: var(--fs-control); color: var(--text-3); }
 .onboarding-head-actions { display: flex; flex: none; align-items: center; gap: var(--space-2); }
@@ -40,10 +40,10 @@
 }
 
 /* Browser preview of the tool list (aligned with native ManagedTools hairline surface). */
-.tool-table { overflow: hidden; border-block: 1px solid var(--line); }
+.tool-table { overflow: hidden; }
 .table-head, .tool-row { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(150px, 1.2fr) auto; gap: var(--space-3); align-items: center; padding: var(--space-1) var(--space-3) var(--space-1) var(--space-3_5); }
 .table-head { min-height: 28px; font-size: var(--fs-micro); color: var(--text-3); font-weight: var(--fw-semibold); }
-.tool-row { min-height: calc(var(--row-h) + var(--space-1_5)); border-top: 1px solid var(--line); transition: background-color var(--fast) var(--ease); }
+.tool-row { min-height: var(--row-h); border-radius: var(--radius); transition: background-color var(--fast) var(--ease); }
 .tool-row:hover { background: var(--row-hover); }
 .tool-identity { display: flex; align-items: center; gap: var(--space-2_5); min-width: 0; }
 .tool-identity strong { display: block; font-size: var(--fs-body); font-weight: var(--fw-semibold); }

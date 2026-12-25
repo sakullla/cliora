@@ -1,168 +1,77 @@
-/* Rows share the list's columns, so every action lands in the same column whatever its label width. */
-.list {
-  display: grid;
-  /* The name column sizes to the longest name (capped), so the profile chips get the rest. */
-  grid-template-columns: fit-content(280px) minmax(0, 1fr) repeat(4, auto);
-  min-width: 0;
-  overflow: hidden;
-  container-type: inline-size;
-  padding: 0;
-  border-block: 1px solid var(--line);
-}
-/* Compact hairline rows: one line at --row-h unless a notice or a narrow layout adds a second. */
-.row {
-  position: relative;
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-  align-items: center;
-  gap: var(--space-1) var(--space-3);
-  min-height: calc(var(--row-h) + var(--space-1_5));
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--row-pad-x);
-  border-top: 0;
-  border-radius: 0;
-  transition: background-color var(--fast) var(--ease);
-}
-.row + .row::before { content: ''; position: absolute; top: 0; right: 0; left: 0; height: 1px; background: var(--line); pointer-events: none; }
+/* One line per CLI, side by side: mark and name, the configuration in use, the version. Starting it and
+   its other actions take the place of the version while the line is in use. */
+.list { --tool-name-w: 116px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--space-4); min-width: 0; margin-inline: calc(var(--space-2) * -1); }
+.list > :not(.row, .more) { grid-column: 1 / -1; }
+.row { position: relative; display: grid; grid-template-columns: var(--tool-name-w) minmax(0, 1fr) auto; align-items: center; column-gap: var(--space-2); min-width: 0; min-height: var(--row-h); padding-inline: var(--space-2); border-radius: var(--radius); transition: background-color var(--fast) var(--ease); }
 .row:hover, .row:focus-within { background: var(--row-hover); }
+.name { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.name strong { min-width: 0; overflow: hidden; font-size: var(--fs-body); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
+.pinned { display: inline-flex; flex: none; color: var(--text-3); }
+.pinned svg { fill: currentColor; }
+.status { display: flex; grid-row: 1; grid-column: 3; justify-content: flex-end; font-size: var(--fs-caption); }
+.version { overflow: hidden; max-width: 9em; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.unset { min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
+.status [data-status="managedTool.loading"] > span:first-child { animation: pulse 1.2s ease-in-out infinite; }
 
-.name { display: flex; align-items: center; gap: var(--space-2_5); min-width: 0; }
-.name strong { min-width: 0; overflow: hidden; font-size: var(--fs-body); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
-.status { flex: none; max-width: 112px; }
-/* Star toggle: softly discoverable at rest, full contrast on hover/focus/starred. */
-.favorite,
-.favorite:hover:not(:disabled) { display: grid; place-items: center; flex: none; width: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-3); box-shadow: none; opacity: .45; transition: opacity var(--fast) var(--ease), color var(--fast) var(--ease); }
-.row:hover .favorite, .row:focus-within .favorite, .favorite:focus-visible, .favorite[aria-pressed="true"] { opacity: 1; }
-.favorite:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
-.favorite[aria-pressed="true"], .favorite[aria-pressed="true"]:hover:not(:disabled) { color: var(--warning); }
+.switch { display: flex; min-width: 0; }
+.loadingBar { display: block; width: min(120px, 100%); height: var(--space-2); border-radius: var(--radius-pill); background: var(--surface-3); }
+/* Its name starts where the plain words of the other lines start. */
+.switcher { display: flex; min-width: 0; margin-left: calc(var(--space-1_5) * -1); }
+.switchSelect { flex: 0 1 auto; width: max-content; min-width: 0; max-width: 100%; }
+.switchSelect > button[data-select-trigger], .switchSelect > button[data-select-trigger]:hover:not(:disabled) { min-height: var(--control-h-xs); padding-block: 0; padding-left: var(--space-1_5); border-color: transparent; border-radius: var(--radius-sm); background-color: transparent; color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-regular); }
+.switchSelect > button[data-select-trigger]:hover:not(:disabled) { background-color: var(--row-hover); color: var(--text); }
+
+.rowActions { grid-row: 1; grid-column: 3; justify-self: end; margin-right: calc(var(--space-1) * -1); display: flex; align-items: center; justify-content: flex-end; gap: var(--space-0_5); height: var(--row-h); }
+.rowActions > * { opacity: 0; }
+.row:not([data-missing], [data-attention]):is(:hover, :focus-within) .status, .row:not([data-missing], [data-attention]):has([aria-expanded="true"]) .status { visibility: hidden; }
+.row:hover .rowActions > *, .row:focus-within .rowActions > *, .rowActions:has([aria-expanded="true"]) > *, .rowActions:has([aria-busy="true"]) > * { opacity: 1; }
+.rowActions > button[data-variant="secondary"] { background: var(--surface); }
+.favorite, .favorite:hover:not(:disabled) { display: grid; flex: none; place-items: center; width: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0; border: 0; border-radius: var(--radius); background: transparent; box-shadow: none; color: var(--text-3); }
+.favorite:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
+.favorite:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+.favorite[aria-pressed="true"] { color: var(--text); }
 .favorite[aria-pressed="true"] svg { fill: currentColor; }
-/* A healthy install reads as quiet metadata; badges are kept for states that need attention. */
-.version { flex: none; max-width: 96px; overflow: hidden; color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-regular); text-overflow: ellipsis; white-space: nowrap; }
-/* Beside a long name a part of the version says nothing: it shows whole or not at all, and the name tells it on hover. */
-.name:has(> .version) { flex-wrap: wrap; height: 24px; overflow: hidden; }
-.unset { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
-.status[data-status="managedTool.loading"] > span:first-child { animation: pulse 1.2s ease-in-out infinite; }
 
-.switch { min-width: 0; }
-.loadingBar {
-  display: block;
-  width: min(180px, 100%);
-  height: var(--space-3);
-  border-radius: var(--radius-pill);
-  background: linear-gradient(90deg, var(--surface-2) 0%, var(--surface-3) 40%, var(--surface-2) 80%) 0 0 / 300% 100%;
-  animation: shimmer 1.4s linear infinite;
-}
-/* Profiles stay on one line; extra chips scroll sideways instead of stacking the row taller. */
-.switch > div[role="radiogroup"] { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: var(--space-0_5); width: fit-content; max-width: 100%; padding: var(--space-0_5); overflow-x: auto; border-radius: var(--radius); background: var(--surface-3); scrollbar-width: none; }
-.switch > div[role="radiogroup"]::-webkit-scrollbar { display: none; }
-.switch > div[role="radiogroup"] > button {
-  flex: none;
-  max-width: 220px;
-  min-height: var(--segmented-h-sm);
-  padding: 0 var(--space-2_5);
-  overflow: hidden;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-2);
-  font-size: var(--fs-caption);
-  font-weight: var(--fw-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  box-shadow: none;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
-}
-.switch > div[role="radiogroup"] > button:hover:not(:disabled) { background: var(--row-hover); color: var(--text); box-shadow: none; }
-.switch > div[role="radiogroup"] > button[aria-checked="true"],
-.switch > div[role="radiogroup"] > button[aria-checked="true"]:hover:not(:disabled) { border-color: transparent; background: var(--segment-raised); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-pill-active); }
-.switch > div[role="radiogroup"] > button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+/* Two to a line, under the two columns of the repositories. A half of a narrow page has no room for the
+   star; it is in the menu as well. */
+@container (min-width: 620px) { .list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 859px) { .row:not([data-attention]) .favorite { display: none; } }
 
-/* More than four profiles: one quiet select sized to the current name, styled like the chip group. */
-.switcher { display: flex; align-items: center; min-width: 0; max-width: 100%; }
-.switchSelect { flex: none; width: auto; min-width: 140px; max-width: 260px; }
-.switchSelect > button[data-select-trigger] { min-height: var(--row-h-compact); padding-block: 0; border-color: var(--line); background-color: var(--surface-2); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
-.switchSelect > button[data-select-trigger]:hover:not(:disabled) { border-color: var(--line-strong); background-color: var(--surface); }
+/* Not installed: the state beside the name, and the way to install it always in sight. */
+.row[data-missing] { grid-template-columns: var(--tool-name-w) minmax(0, 1fr) calc(var(--fs-control) * 5); }
+.row[data-missing] .status { grid-column: 2; justify-content: flex-start; min-width: 0; overflow: hidden; }
+.row[data-missing] .rowActions { position: absolute; top: 0; right: var(--space-2); padding-left: var(--space-1_5); border-radius: var(--radius); }
+.row[data-missing]:is(:hover, :focus-within) .rowActions, .row[data-missing]:has([aria-expanded="true"]) .rowActions { background: linear-gradient(var(--row-hover), var(--row-hover)), var(--surface); }
+.row[data-missing] .switch { display: none; }
+.row[data-missing] .rowActions > .recovery { order: 1; opacity: 1; }
+.row[data-missing] .rowActions > :last-child { order: 2; }
+.row[data-missing]:not(:hover, :focus-within) .rowActions > .recovery { transform: translateX(calc(var(--control-h-sm) + var(--space-2_5))); }
 
-.rowActions { display: grid; grid-column: 3 / -1; grid-template-columns: subgrid; align-items: center; justify-items: end; column-gap: var(--space-1_5); }
-.rowActions > .favorite { grid-column: 1; }
-.rowActions > .launch, .rowActions > .recheck { grid-column: 2; justify-self: stretch; }
-.rowActions > .configure { grid-column: 3; }
-.rowActions > .menu { grid-column: 4; }
-.note {
-  grid-column: 1 / -1;
-  justify-self: start;
-  max-width: 100%;
-  min-width: 0;
-  overflow: hidden;
-  margin-bottom: var(--space-1);
-  padding: var(--space-1) var(--space-2_5);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  color: var(--text-2);
-  font-size: var(--fs-caption);
-  font-weight: var(--fw-regular);
-  line-height: 1.4;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  animation: reveal var(--medium) var(--ease);
-}
-.note[data-tone="ok"] { color: var(--text); }
-/* Failure notices carry the native reason, so they wrap and clamp at two lines — the full
-   cause stays readable without a hover; ok/pending notices stay one quiet line. */
-.note[data-tone="error"] {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  background: var(--danger-soft);
-  color: var(--danger);
-  white-space: normal;
-  overflow-wrap: anywhere;
+/* A CLI that needs something has the whole width: its state, what to do and why are all in sight. */
+.row[data-attention] { grid-column: 1 / -1; grid-template-columns: var(--tool-name-w) auto minmax(0, 1fr) auto; }
+.row[data-attention] .status { grid-row: 1; grid-column: 2; min-width: 0; }
+.row[data-attention] .switch { grid-row: 1; grid-column: 3; }
+.row[data-attention] .rowActions { grid-row: 1; grid-column: 4; }
+.row[data-attention] .rowActions > * { opacity: 1; }
+.note { grid-column: 1 / -1; min-width: 0; margin: 0 0 var(--space-1_5) calc(var(--space-4) + var(--space-2_5)); overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.note[data-tone="ok"] { color: var(--success); }
+/* The native reason stays readable without a hover, on two lines at most. */
+.note[data-tone="error"] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--danger); white-space: normal; overflow-wrap: anywhere; }
+@media (hover: none) {
+  .row:not([data-attention]) .status { display: none; }
+  .rowActions > * { opacity: 1; }
 }
 
-/* Fold toggle for the tools outside daily use. */
-.more { grid-column: 1 / -1; border-top: 1px solid var(--line); }
-.more > button,
-.more > button:hover:not(:disabled) { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--row-h-compact); padding: 0 var(--row-pad-x); border: 0; border-radius: 0; background: transparent; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); box-shadow: none; }
-.more > button:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
-
-/* Group heading for the rows that stay visible while the rest fold away. */
-.groupLabel {
-  display: flex;
-  grid-column: 1 / -1;
-  align-items: center;
-  min-height: 28px;
-  padding: var(--space-1) var(--row-pad-x);
-  border-bottom: 1px solid var(--line);
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-}
-.groupLabel + .row::before { display: none; }
-/* The second heading separates the folded rows from the common ones above them. */
-.groupLabelNext { margin-top: 0; border-top: 1px solid var(--line); padding-top: var(--space-1); }
-
-.empty { padding: var(--space-8) var(--space-4); color: var(--text-2); font-size: var(--fs-body); font-weight: var(--fw-regular); text-align: center; }
-
+.more { display: flex; align-items: center; }
+.more > button, .more > button:hover:not(:disabled) { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--row-h); padding: 0 var(--space-2); border: 0; border-radius: var(--radius); background: transparent; box-shadow: none; color: var(--text-3); font-size: var(--fs-control); font-weight: var(--fw-medium); text-align: left; justify-content: flex-start; }
+.more > button:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
+.groupLabel { display: flex; align-items: center; min-height: var(--rail-group-h); padding-inline: var(--space-2); color: var(--text-3); font-size: var(--fs-caption); }
+.empty { padding: var(--space-4); color: var(--text-2); font-size: var(--fs-body); text-align: center; }
 @keyframes pulse { 50% { opacity: .3; } }
-
-@media (prefers-reduced-motion: reduce) {
-  .row,
-  .row:nth-child(n),
-  .note,
-  .status[data-status="managedTool.loading"] > span:first-child,
-  .loadingBar { animation: none; animation-delay: 0ms; }
-}
-
-/* Narrow list: profiles move to their own line, while the actions keep sharing the list's
-   subgrid so every launch button still lands in the same column. `.list` resolves this query
-   against the home column container; its rows resolve it against the list itself. */
-@container (max-width: 640px) {
-  .list { grid-template-columns: minmax(0, 1fr) repeat(4, auto); }
-  .row { row-gap: var(--space-0_5); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2); }
-  .name { grid-column: 1; grid-row: 1; gap: var(--space-2); }
-  .name strong { flex: 0 0 auto; max-width: calc(100% - var(--space-8)); }
-  .switch { display: flex; align-items: center; grid-column: 1 / -1; grid-row: 2; min-height: var(--control-h-sm); padding-left: calc(var(--space-6) + var(--space-2_5)); }
-  .switchSelect > button[data-select-trigger] { min-height: var(--control-h-sm); }
-  .rowActions { grid-column: 2 / -1; grid-row: 1; }
-  .note { grid-row: 3; }
+@media (prefers-reduced-motion: reduce) { .status [data-status="managedTool.loading"] > span:first-child { animation: none; } }
+@container (max-width: 520px) {
+  .row[data-attention] { grid-template-columns: minmax(0, 1fr) auto; }
+  .row[data-attention] .status { grid-column: 2; }
+  .row[data-attention] .switch { grid-row: 2; grid-column: 1; }
+  .row[data-attention] .rowActions { grid-row: 2; grid-column: 2; }
 }

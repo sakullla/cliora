@@ -67,7 +67,7 @@ async function install(page: Page, options: InstallOptions = {}) {
   }, { nameFailure: false, savedHost: '', hostRead: undefined, extraProjects: 0, ...options });
   await page.goto('/');
   await openHome(page);
-  if (!options.savedHost) await expect(page.locator('[data-project-id]')).toHaveCount(Math.min(12, 5 + (options.extraProjects ?? 0)));
+  if (!options.savedHost) await expect(page.locator('[data-project-id]')).toHaveCount(Math.min(24, 5 + (options.extraProjects ?? 0)));
   else await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
 }
 
@@ -146,7 +146,7 @@ test('English navigation labels read whole at every density, the local host incl
 test('home keeps one name read, a search per host, a menu at its button and a search that can be cleared', async ({ page }) => {
   await install(page);
   await test.step('project configuration names use one tool summary and fallback preserves the project', async () => {
-    await expect(page.locator('[data-project-id="p0"] [data-profile-name="resolved"]')).toHaveText('配置 工作配置');
+    await expect(page.locator('[data-project-id="p0"] [data-profile-name="resolved"]')).toHaveText('工作配置');
     const reads = await page.evaluate(() => (window as any).navigationFixture.nameReads);
     expect(reads).toBeLessThanOrEqual(2); // ManagedTools can already have completed its own summary read.
     await search(page).fill('api');
@@ -382,7 +382,7 @@ test('cancelling the draft confirmation for a tray repair keeps the page and arm
 test('a late configuration-name read from an earlier context does not overwrite current names', async ({ page }) => {
   await install(page);
   const name = page.locator('[data-project-id="p0"] [data-profile-name]');
-  await expect(name).toHaveText('配置 工作配置');
+  await expect(name).toHaveText('工作配置');
   const release = () => page.evaluate(() => (window as any).navigationFixture.heldNames.splice(0).forEach((resolve: () => void) => resolve()));
   const held = () => page.evaluate(() => (window as any).navigationFixture.heldNames.length);
   await page.evaluate(() => { (window as any).navigationFixture.nameHold = 'stale'; });
@@ -399,7 +399,7 @@ test('a late configuration-name read from an earlier context does not overwrite 
   await expect(name).not.toHaveAttribute('data-profile-name', 'resolved');
   await expect(name).not.toContainText('过期名称');
   await release();
-  await expect(name).toHaveText('配置 工作配置');
+  await expect(name).toHaveText('工作配置');
 });
 
 test('a late local project list after switching hosts does not replace the remote view or its search state', async ({ page }) => {

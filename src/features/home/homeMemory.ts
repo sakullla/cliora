@@ -1,6 +1,7 @@
-import type { Project } from '../../types/launch';
+import type { GitRootInfo, Project } from '../../types/launch';
 import type { RemoteProject, RemoteTarget } from '../../types/remote';
 import type { HistorySession } from '../../types/history';
+import type { BusinessWorkspace } from '../../types/workspaces';
 
 /**
  * What the home page last showed, for as long as the app runs. The page unmounts when another one
@@ -21,6 +22,12 @@ export const homeMemory: {
   attentionOnly?: boolean;
   /** The last tray repair this page took on; App keeps the request after the page is left. */
   handledRepair?: number;
+  /** The task being written on the home page and what was chosen for it. */
+  composer?: { targetId: string; text: string; place: string; tool: string; branch: string };
+  /** The business projects behind the composer's choices. */
+  workspaces?: BusinessWorkspace[];
+  /** Branches of standalone directories. */
+  branches?: Record<string, GitRootInfo | null>;
   /** Recent sessions, for the managed tools they were read with. */
   sessions?: { tools: string; items: HistorySession[] };
 } = {};

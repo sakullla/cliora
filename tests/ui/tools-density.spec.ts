@@ -4,6 +4,7 @@ import { cliItem, cliSwitcher } from './cli-switcher';
 import { expect, test } from './sharedPage';
 import { expectReadable, textProblems } from './text-fit';
 import { installConfigurationProtocol } from './configuration-workspace-fixture';
+import { chooseProfile } from './loadApp';
 
 // Density contract of the tools page (R8). Synthetic IPC only: two configurations, each with a
 // five-hour and a weekly quota, in the two window sizes of the original report.
@@ -1388,11 +1389,11 @@ test('the home page does not apply during the update either', async ({ page }) =
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true }).click();
   const reason = '正在更新 Claude Code，完成或取消后可切换配置。';
   const tools = page.getByLabel('受管理工具');
-  const other = tools.getByRole('radio', { name: '备用网关' });
+  const other = tools.getByRole('button', { name: '切换Claude Code的配置' });
   await expect(other).toBeDisabled();
-  await expect(other).toHaveAttribute('title', reason);
+  await expect(other).toHaveAttribute('title', new RegExp(reason));
   // Another CLI is not held up.
-  await expect(tools.getByRole('radio', { name: 'Codex 配置 2' })).toBeEnabled();
+  await expect(tools.getByRole('button', { name: '切换Codex的配置' })).toBeEnabled();
   const project = page.locator('[data-tone="pending"]').getByRole('button');
   await expect(project).toBeDisabled();
   await expect(project).toHaveAttribute('title', reason);
@@ -1400,7 +1401,7 @@ test('the home page does not apply during the update either', async ({ page }) =
   await expect(other).toBeEnabled();
   await expect(project).toBeEnabled();
   expect(await appliedIds(page)).toEqual([]);
-  await other.click();
+  await chooseProfile(tools, '切换Claude Code的配置', '备用网关');
   await expect.poll(() => appliedIds(page)).toEqual(['p2']);
 });
 
@@ -1419,7 +1420,7 @@ test('a comparison that is already open on the home page waits for the update as
     };
   });
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true }).click();
-  await page.getByLabel('受管理工具').getByRole('radio', { name: '备用网关' }).click();
+  await chooseProfile(page.getByLabel('受管理工具'), '切换Claude Code的配置', '备用网关');
   const dialog = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: '保留当前文件' }) });
   const use = dialog.locator('.file-conflict-actions button').last();
   await expect(use).toBeEnabled();

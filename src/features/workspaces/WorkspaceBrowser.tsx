@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { native, nativeAvailable } from '../../lib/native';
@@ -11,6 +11,7 @@ import { displayPath } from '../../lib/paths';
 import { Icon } from '../../components/Icon';
 import { FilterSelect } from '../../components/FilterSelect';
 import { SearchField } from '../../components/SearchField';
+import { SkeletonList } from '../../components/Skeleton';
 import { GuideDialog } from '../../components/GuideDialog';
 import { preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
 import { preferredLaunchMode, type Project } from '../../types/launch';
@@ -20,6 +21,7 @@ import { useReveal, type Reveal } from '../home/reveal';
 import type { LaunchSettingsRead } from '../home/useLaunchSettings';
 import { useToastContext } from '../../lib/toast';
 import { lastOpenedMs, relativeTime } from '../home/relativeTime';
+import rowStyles from '../home/RepoRows.module.css';
 import styles from './WorkspaceBrowser.module.css';
 import { WORKSPACES_CHANGED, notifyWorkspacesChanged, changedWorkspace, FOCUS_REFRESH_INTERVAL } from '../../lib/workspaceEvents';
 
@@ -34,7 +36,6 @@ const toolKey = 'cliora:workspace-tool';
 const pathsKey = 'cliora:workspace-paths';
 const viewKey = 'cliora:workspace-view-mode';
 type WorkspaceViewMode = 'grid' | 'list';
-const GRID_AUTO_THRESHOLD = 8;
 const GROUP_BAR_THRESHOLD = 12;
 /** Repositories render in steps as the page scrolls towards the end of the list. */
 const PAGE_STEP = 60;
@@ -88,6 +89,8 @@ function repositoryPrefixGroups(repositories: WorkspaceRepository[]): { key: str
 }
 const stored = (key: string) => { try { return localStorage.getItem(key) ?? ''; } catch { return ''; } };
 const remember = (key: string, value: string) => { try { if (value) localStorage.setItem(key, value); else localStorage.removeItem(key); } catch { /* optional preference */ } };
+/** The project shown last, whether or not it still exists. */
+export const storedWorkspace = () => stored(selectedKey);
 /** Member checkouts read back raw: whether each one still exists is only known beside the project. */
 const readPaths = (): Record<string, string> => {
   try {
@@ -135,7 +138,7 @@ export function commonRoot(paths: string[]): string | null {
   return shared.join(separator);
 }
 
-export function WorkspaceBrowser({ tools = [], projects = [], launchSettingsReady, enablePageSearch = false, spotlightProject = null, onSession, onOpenLauncherPrefill, incomingManifest, onManifestConsumed }: { tools?: AdapterDescriptor[]; /** Launch records of the repositories: where a last-used time comes from. */ projects?: Project[]; /** Settles once the launch settings have been read, or could not be. */ launchSettingsReady?: () => Promise<LaunchSettingsRead>; enablePageSearch?: boolean; spotlightProject?: { id: string; reveal: Reveal } | null; incomingManifest?: WorkspaceManifestPreview | null; onManifestConsumed?: (preview: WorkspaceManifestPreview) => void; onSession?: (id: string) => void; onOpenLauncherPrefill?: (prefill: { projectId?: string; directory?: string; toolId?: string; place?: 'worktree' }) => void }) {
+export function WorkspaceBrowser({ tools = [], projects = [], heading, yoloDefault, hidden = false, onAddDirectory, onWorkspaces, launchSettingsReady, enablePageSearch = false, spotlightProject = null, onSession, onOpenLauncherPrefill, incomingManifest, onManifestConsumed }: { tools?: AdapterDescriptor[]; /** Launch records of the repositories: where a last-used time comes from. */ projects?: Project[]; /** Names this list beside the other places to start in. */ heading?: (count: number) => ReactNode; /** Says that a launch from here skips approvals. */ yoloDefault?: ReactNode; /** The page shows another list; this one keeps its state. */ hidden?: boolean; onAddDirectory?: () => void; /** The projects as last read, and whether that read has ended. */ onWorkspaces?: (workspaces: BusinessWorkspace[], settled: boolean) => void; /** Settles once the launch settings have been read, or could not be. */ launchSettingsReady?: () => Promise<LaunchSettingsRead>; enablePageSearch?: boolean; spotlightProject?: { id: string; reveal: Reveal } | null; incomingManifest?: WorkspaceManifestPreview | null; onManifestConsumed?: (preview: WorkspaceManifestPreview) => void; onSession?: (id: string) => void; onOpenLauncherPrefill?: (prefill: { projectId?: string; directory?: string; toolId?: string; place?: 'worktree' }) => void }) {
   const { t, i18n: { language } } = useTranslation();
   const [workspaces, setWorkspaces] = useState<BusinessWorkspace[]>(() => memory.workspaces);
   const [selectedId, setSelectedId] = useState(() => {
@@ -151,6 +154,9 @@ export function WorkspaceBrowser({ tools = [], projects = [], launchSettingsRead
   const [prefixGroup, setPrefixGroup] = useState(() => memory.prefixGroup);
   const [limits, setLimits] = useState(() => memory.limits);
   useEffect(() => { Object.assign(memory, { workspaces, query, filter, prefixGroup, limits }); }, [workspaces, query, filter, prefixGroup, limits]);
+  /** The first read of this visit has ended; until then the projects are those of the last one. */
+  const [settled, setSettled] = useState(!nativeAvailable);
+  useEffect(() => { onWorkspaces?.(workspaces, settled); }, [workspaces, settled]);
   const [viewPref, setViewPref] = useState<WorkspaceViewMode | ''>(() => {
     const saved = stored(viewKey);
     return saved === 'grid' || saved === 'list' ? saved : '';
@@ -163,8 +169,6 @@ export function WorkspaceBrowser({ tools = [], projects = [], launchSettingsRead
   const [paths, setPaths] = useState<Record<string, string>>(readPaths);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
-  /** The first read of this visit has ended; until then the projects are those of the last one. */
-  const [settled, setSettled] = useState(!nativeAvailable);
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
@@ -492,14 +496,12 @@ export function WorkspaceBrowser({ tools = [], projects = [], launchSettingsRead
     return parent ? `${parent}/${rest}` : displayPath(path);
   };
   const isBroken = (repo: WorkspaceRepository) => !repo.locations.some(location => location.available);
-  /** Decided by the whole project, so a search or further rows never change the layout of the list. */
-  const hasPaths = !!current && allRepositories.some(repo => isBroken(repo) || duplicateNames.has(repo.name) || placeOf(current.id, repo).fallback);
   const favoriteCount = allRepositories.filter(repo => repo.favorite).length;
   const brokenCount = allRepositories.filter(isBroken).length;
   const activeFilter = filter === 'favorites' && !favoriteCount ? 'all' : filter === 'attention' && !brokenCount ? 'all' : filter;
   const prefixGroups = useMemo(() => repositoryPrefixGroups(allRepositories), [allRepositories]);
   const activePrefixGroup = prefixGroups.find(group => group.key === prefixGroup) ?? null;
-  const viewMode: WorkspaceViewMode = viewPref || (allRepositories.length >= GRID_AUTO_THRESHOLD ? 'grid' : 'list');
+  const viewMode: WorkspaceViewMode = viewPref || 'list';
   const needle = deferredQuery.trim().toLowerCase();
   // Favorites lead; everything else keeps the project's own order. Every word must match the
   // name or a path, so `team api` narrows hundreds of repositories in one step.
@@ -596,24 +598,30 @@ export function WorkspaceBrowser({ tools = [], projects = [], launchSettingsRead
     <button type="button" role="menuitem" disabled={busy} onClick={startCreate}>{t('workspaces.create')}</button>
     {current && <button type="button" role="menuitem" disabled={busy} onClick={() => { setRenaming(true); setEditName(current.name); }}>{t('workspaces.rename')}</button>}
     <button type="button" role="menuitem" disabled={busy} onClick={() => void chooseManifest()}>{t('workspaces.openManifest')}</button>
+    {onAddDirectory && <button type="button" role="menuitem" disabled={busy} onClick={onAddDirectory}>{t('home.repos.addDirectory')}</button>}
     {current && !current.manifestPath && <button type="button" role="menuitem" disabled={busy} onClick={() => void publish()}>{t('workspaces.publish')}</button>}
     <button type="button" role="menuitem" disabled={busy || loading} onClick={() => void reload(true)}>{t('workspaces.refresh')}</button>
     {current && <button type="button" role="menuitem" data-danger="true" disabled={busy} onClick={() => void deleteProject()}>{t('workspaces.deleteProject')}</button>}
   </RowMenu>;
-  return <section ref={blockRef} className={styles.block} aria-label={t('workspaces.title')} data-business-workspaces>
+  return <section ref={blockRef} aria-label={t('workspaces.title')} data-business-workspaces>
+    {/* The dialogs below stay outside: a project link may open one while another list is shown. */}
+    <div className={rowStyles.block} hidden={hidden}>
     {workspaces.length > 0 && current ? <>
-      <div className={styles.header}>
-        <h2 className={styles.title}>{t('workspaces.title')}</h2>
-        <FilterSelect variant="title" className={styles.select} disabled={busy || scanBusy || candidates !== null} label={t('workspaces.select')} triggerDetail={false} value={selectedId} options={workspaces.map(item => ({ value: item.id, label: item.name, detail: t('workspaces.repositories', { count: item.repositories.length }) }))} onChange={id => { setSelectedId(id); setQuery(''); setFilter('all'); setPrefixGroup(''); }} />
-        <span className={styles.meta}>
-            <span>{t('workspaces.repositories', { count: allRepositories.length })}</span>
-            {root && <span className={styles.root} title={t('workspaces.rootHint', { path: displayPath(root) })}><Icon name="folder" size={12} /><span>{displayPath(root)}</span></span>}
-            {current.manifestPath
-              ? <span className={styles.linked} title={`${current.manifestPath} · ${t('workspaces.version', { revision: current.manifestRevision })}`}><Icon name="link" size={12} />{t('workspaces.linked')}</span>
-              : <span>{t('workspaces.local')}</span>}
-        </span>
-        <div className={styles.headerActions}>
-          <Button size="sm" data-project-add disabled={busy || scanBusy} icon={<Icon name="plus" size={14} />} onClick={() => void discover(false)}>{t('workspaces.add')}</Button>
+      <div className={rowStyles.head}>
+        {heading ? heading(allRepositories.length) : <h2 className={rowStyles.source} data-current>{t('workspaces.title')}</h2>}
+        <FilterSelect variant="title" className={rowStyles.quiet} disabled={busy || scanBusy || candidates !== null} label={t('workspaces.select')} triggerDetail={false} title={[`${current.name} · ${t(current.manifestPath ? 'workspaces.linked' : 'workspaces.local')}`, root && t('workspaces.rootHint', { path: displayPath(root) })].filter(Boolean).join('\n')} value={selectedId} options={workspaces.map(item => ({ value: item.id, label: item.name, detail: t('workspaces.repositories', { count: item.repositories.length }) }))} onChange={id => { setSelectedId(id); setQuery(''); setFilter('all'); setPrefixGroup(''); }} />
+        {current.manifestPath && <span className={styles.linked} title={`${current.manifestPath} · ${t('workspaces.version', { revision: current.manifestRevision })}`}><Icon name="link" size={13} /><span className="sr-only">{t('workspaces.linked')}</span></span>}
+        {yoloDefault}
+        <div className={rowStyles.headActions}>
+          {allRepositories.length > 0 && <>
+            <div className={rowStyles.search} onKeyDown={event => moveFocus(event, true)}><SearchField size="sm" label={t('workspaces.search')} pageSearch={enablePageSearch} value={query} onChange={setQuery} placeholder={t('home.repos.search')} /></div>
+            {enabledTools.length > 0 && <FilterSelect className={rowStyles.quiet} label={t('workspaces.tool')} title={`${t('workspaces.tool')} · ${launchDescriptor?.name ?? ''}`} value={launchTool} options={enabledTools.map(tool => ({ value: tool.id, label: tool.name, icon: <ToolIcon toolId={tool.id} size={16} /> }))} onChange={id => { setToolId(id); remember(toolKey, id); }} />}
+            {allRepositories.length >= 4 && <Segmented size="sm" label={t('workspaces.viewMode')} value={viewMode} onChange={mode => { setViewPref(mode); remember(viewKey, mode); }} options={[
+              { value: 'list', label: <Icon name="list" size={14} />, ariaLabel: t('workspaces.viewList'), title: t('workspaces.viewList') },
+              { value: 'grid', label: <Icon name="grid" size={14} />, ariaLabel: t('workspaces.viewGrid'), title: t('workspaces.viewGrid') },
+            ]} />}
+          </>}
+          <Button size="sm" variant="ghost" data-project-add disabled={busy || scanBusy} icon={<Icon name="plus" size={14} />} onClick={() => void discover(false)}>{t('workspaces.add')}</Button>
           {projectMenu}
         </div>
       </div>
@@ -621,52 +629,51 @@ export function WorkspaceBrowser({ tools = [], projects = [], launchSettingsRead
       {current.error && <div className={styles.warning} role="alert"><Icon name="alert" size={14} /><span>{t('workspaces.sourceStale')} {current.error}</span></div>}
       {notice && <p className={styles.notice} role="status"><span>{notice}</span><button type="button" className={styles.dismiss} aria-label={t('workspaces.dismiss')} title={t('workspaces.dismiss')} onClick={() => setNotice('')}><Icon name="close" size={13} /></button></p>}
       {allRepositories.length > 0 ? <>
-        <div className={styles.filters}>
-          <div className={styles.search} onKeyDown={event => moveFocus(event, true)}><SearchField label={t('workspaces.search')} pageSearch={enablePageSearch} value={query} onChange={setQuery} placeholder={t('workspaces.search')} /></div>
-          {favoriteCount > 0 && <FilterChip className={styles.favoriteChip} active={activeFilter === 'favorites'} icon={<Icon name="star" size={12} />} onClick={() => setFilter(activeFilter === 'favorites' ? 'all' : 'favorites')}>{t('workspaces.filterFavorites', { count: favoriteCount })}</FilterChip>}
-          {brokenCount > 0 && <FilterChip className={styles.dangerChip} data-tone="danger" active={activeFilter === 'attention'} title={t('workspaces.attentionHint', { count: brokenCount })} icon={<span className={styles.dot} aria-hidden="true" />} onClick={() => setFilter(activeFilter === 'attention' ? 'all' : 'attention')}>{t('workspaces.filterAttention', { count: brokenCount })}</FilterChip>}
-          {filtered && <span className={styles.matchCount} role="status">{t('workspaces.matchCount', { shown: shown.length, total: allRepositories.length })}</span>}
-          {allRepositories.length >= 4 && <Segmented label={t('workspaces.viewMode')} value={viewMode} onChange={mode => { setViewPref(mode); remember(viewKey, mode); }} options={[
-            { value: 'grid', label: <Icon name="grid" size={14} />, ariaLabel: t('workspaces.viewGrid'), title: t('workspaces.viewGrid') },
-            { value: 'list', label: <Icon name="list" size={14} />, ariaLabel: t('workspaces.viewList'), title: t('workspaces.viewList') },
-          ]} />}
-          {enabledTools.length > 0 && <FilterSelect className={styles.toolPick} label={t('workspaces.tool')} title={t('workspaces.tool')} value={launchTool} options={enabledTools.map(tool => ({ value: tool.id, label: tool.name, icon: <ToolIcon toolId={tool.id} size={14} /> }))} onChange={id => { setToolId(id); remember(toolKey, id); }} />}
-        </div>
-        {prefixGroups.length > 0 && <div className={styles.groupBar} role="group" aria-label={t('workspaces.groupFilter')}>
-          <FilterChip size="sm" className={styles.groupChip} active={!activePrefixGroup} count={allRepositories.length} onClick={() => setPrefixGroup('')}>{t('workspaces.groupAll')}</FilterChip>
-          {prefixGroups.map(group => <FilterChip size="sm" key={group.key} className={styles.groupChip} active={activePrefixGroup?.key === group.key} count={group.count} onClick={() => setPrefixGroup(activePrefixGroup?.key === group.key ? '' : group.key)}>{group.key}</FilterChip>)}
+        {(prefixGroups.length > 0 || favoriteCount > 0 || brokenCount > 0 || filtered) && <div className={rowStyles.chips}>
+          {prefixGroups.length > 0 && <div className={styles.groups} role="group" aria-label={t('workspaces.groupFilter')}>
+            <FilterChip size="sm" className={rowStyles.chip} active={!activePrefixGroup} count={allRepositories.length} onClick={() => setPrefixGroup('')}>{t('workspaces.groupAll')}</FilterChip>
+            {prefixGroups.map(group => <FilterChip size="sm" key={group.key} className={rowStyles.chip} active={activePrefixGroup?.key === group.key} count={group.count} onClick={() => setPrefixGroup(activePrefixGroup?.key === group.key ? '' : group.key)}>{group.key}</FilterChip>)}
+          </div>}
+          {favoriteCount > 0 && <FilterChip size="sm" className={rowStyles.chip} active={activeFilter === 'favorites'} icon={<Icon name="star" size={12} />} onClick={() => setFilter(activeFilter === 'favorites' ? 'all' : 'favorites')}>{t('workspaces.filterFavorites', { count: favoriteCount })}</FilterChip>}
+          {brokenCount > 0 && <FilterChip size="sm" className={rowStyles.chip} active={activeFilter === 'attention'} title={t('workspaces.attentionHint', { count: brokenCount })} icon={<span className={rowStyles.dot} aria-hidden="true" />} onClick={() => setFilter(activeFilter === 'attention' ? 'all' : 'attention')}>{t('workspaces.filterAttention', { count: brokenCount })}</FilterChip>}
+          {filtered && <span className={rowStyles.chipNote} role="status">{t('workspaces.matchCount', { shown: shown.length, total: allRepositories.length })}</span>}
         </div>}
-        {shown.length > 0 ? <><div className={styles.list} data-view={viewMode} data-paths={hasPaths || undefined} ref={listRef} aria-label={t('workspaces.previewRepositories')} onKeyDown={event => moveFocus(event)}>
+        {shown.length > 0 ? <><div className={rowStyles.list} data-view={viewMode} ref={listRef} aria-label={t('workspaces.previewRepositories')} onKeyDown={event => moveFocus(event)}>
           {shown.slice(0, limit).map(repo => {
             const { places, available, remembered, path: selectedPath, fallback } = placeOf(current.id, repo);
             const broken = !available;
             const missing = repo.locations[0];
             const shownPath = broken ? (missing?.path ? relativePath(missing.path, repo.name) : '') : relativePath(selectedPath, repo.name);
             const currentBranch = !broken ? available?.worktrees.find(tree => tree.path === selectedPath)?.branch : null;
-            // The path tells same-named repositories apart and explains a missing or replaced checkout.
-            // For any other row it is a detail: the list shows it when there is room, the card in its tooltip.
-            const notice = broken || fallback;
-            const essential = notice || duplicateNames.has(repo.name);
+            // The path tells same-named repositories apart; for any other row it is in the tooltip. A missing or
+            // replaced checkout explains itself on a line of its own.
+            const twin = !broken && !fallback && duplicateNames.has(repo.name);
             const used = usedAt(repo);
             const fullPath = broken ? missing?.path : selectedPath;
-            return <article key={repo.id} className={styles.row} data-repository-id={repo.id} data-state={broken ? 'unavailable' : undefined} data-notice={notice || undefined} data-favorite={repo.favorite || undefined}>
-              <span className={styles.name}>{broken && <span className={styles.dot} aria-hidden="true" />}<strong title={fullPath ? `${repo.name}\n${displayPath(fullPath)}` : repo.name}>{repo.name}</strong>{available?.kind === 'legacy' && <Badge>{t('workspaces.legacy')}</Badge>}</span>
-              <span className={styles.details}>
-                {(notice || shownPath) && <span className={styles.path} data-essential={essential || undefined} title={broken ? [missing?.path && displayPath(missing.path), t('workspaces.unavailable'), missing?.reason].filter(Boolean).join(' · ') : displayPath(selectedPath)}>{broken ? <>{missing?.path ? shownPath && <span>{shownPath}</span> : <span>{t('workspaces.invalid')}</span>}<em>{t('workspaces.unavailable')}{missing?.reason ? ` · ${missing.reason}` : ''}</em></> : <>{shownPath && <span>{shownPath}</span>}{fallback && (places.size > 1
-                // Only a row that shows the picker may promise that choosing replaces the fallback.
-                ? <em className={styles.fallback} title={t('workspaces.worktreeFallbackHint', { path: displayPath(remembered ?? '') })}>{t('workspaces.worktreeFallback')}</em>
-                : <em className={styles.fallback} title={t('workspaces.worktreeFallbackHintSingle', { path: displayPath(remembered ?? '') })}>{t('workspaces.worktreeFallbackSingle', { path: displayPath(selectedPath) })}</em>)}</>}</span>}
-                {places.size > 1
-                  ? <select className={styles.place} aria-label={`${repo.name} ${worktreeLabel}`} title={selectedPath} value={selectedPath} onChange={event => setPaths(previous => ({ ...previous, [placeKey(current.id, repo.id)]: event.target.value }))}>{[...places].map(([path, place]) => <option key={path} value={path}>{place.label}</option>)}</select>
-                  : currentBranch && <span className={styles.branch} title={currentBranch}><Icon name="branch" size={12} /><span>{currentBranch}</span></span>}
-                {used > 0 && <time className={styles.used} dateTime={new Date(used).toISOString()} title={t('workspaces.lastUsed', { when: new Date(used).toLocaleString(language) })}>{relativeTime(used, language)}</time>}
-              </span>
-              <span className={styles.rowActions}>
-                <IconButton size="sm" className={styles.favorite} aria-label={repo.favorite ? unfavoriteLabel : favoriteLabel} title={repo.favorite ? unfavoriteLabel : favoriteLabel} aria-pressed={repo.favorite} icon={<Icon name="star" size={14} />} onClick={() => void toggleFavorite(repo)} />
+            return <article key={repo.id} className={rowStyles.item} data-repository-id={repo.id} data-unavailable={broken || undefined} data-favorite={repo.favorite || undefined}>
+              <div className={rowStyles.row}>
+                <span className={rowStyles.lead} data-favorite={repo.favorite || undefined} aria-hidden="true"><Icon name={repo.favorite ? 'star' : 'folder'} size={15} /></span>
+                <span className={rowStyles.name}><strong title={fullPath ? `${repo.name}\n${displayPath(fullPath)}` : repo.name}>{repo.name}</strong>{twin && shownPath && <span className={rowStyles.twin} title={displayPath(selectedPath)}>{shownPath}</span>}{available?.kind === 'legacy' && <Badge>{t('workspaces.legacy')}</Badge>}</span>
+                <span className={rowStyles.place}>
+                  {places.size > 1
+                    ? <span className={rowStyles.branch}><Icon name="branch" size={12} /><select className={rowStyles.picker} aria-label={`${repo.name} ${worktreeLabel}`} title={displayPath(selectedPath)} value={selectedPath} onChange={event => setPaths(previous => ({ ...previous, [placeKey(current.id, repo.id)]: event.target.value }))}>{[...places].map(([path, place]) => <option key={path} value={path}>{place.label}</option>)}</select></span>
+                    : currentBranch && <span className={rowStyles.branch} title={currentBranch}><Icon name="branch" size={12} /><span>{currentBranch}</span></span>}
+                </span>
+                {used > 0 && <time className={rowStyles.used} dateTime={new Date(used).toISOString()} title={t('workspaces.lastUsed', { when: new Date(used).toLocaleString(language) })}>{relativeTime(used, language, 'narrow')}</time>}
+                {(broken || fallback) && <span className={rowStyles.reason} title={broken ? [missing?.path && displayPath(missing.path), t('workspaces.unavailable'), missing?.reason].filter(Boolean).join(' · ') : displayPath(selectedPath)}>
+                  {broken ? <><em>{t('workspaces.unavailable')}{missing?.reason ? ` · ${missing.reason}` : ''}</em>{missing?.path ? <span>{shownPath || displayPath(missing.path)}</span> : <span>{t('workspaces.invalid')}</span>}</>
+                    : <>{shownPath && <span>{shownPath}</span>}{places.size > 1
+                      // Only a row that shows the picker may promise that choosing replaces the fallback.
+                      ? <em className={rowStyles.fallback} title={t('workspaces.worktreeFallbackHint', { path: displayPath(remembered ?? '') })}>{t('workspaces.worktreeFallback')}</em>
+                      : <em className={rowStyles.fallback} title={t('workspaces.worktreeFallbackHintSingle', { path: displayPath(remembered ?? '') })}>{t('workspaces.worktreeFallbackSingle', { path: displayPath(selectedPath) })}</em>}</>}
+                </span>}
+                <span className={rowStyles.overlay}>
+                <span className={rowStyles.rowActions}>
+                  <IconButton size="sm" className={rowStyles.favorite} aria-label={repo.favorite ? unfavoriteLabel : favoriteLabel} title={repo.favorite ? unfavoriteLabel : favoriteLabel} aria-pressed={repo.favorite} icon={<Icon name="star" size={14} />} onClick={() => void toggleFavorite(repo)} />
                 {!broken && onOpenLauncherPrefill && selectedPath && (
                   <IconButton
                     size="sm"
-                    className={styles.rowActionIcon}
+                    className={rowStyles.extra}
                     data-workspace-worktree-launch={repo.id}
                     disabled={busy}
                     aria-label={t('workspaces.newWorktreeThread')}
@@ -678,7 +685,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], launchSettingsRead
                 {!broken && launchDescriptor?.resumeLatestAvailable && (
                   <IconButton
                     size="sm"
-                    className={styles.rowActionIcon}
+                    className={rowStyles.extra}
                     disabled={busy || !launchTool}
                     aria-label={t('workspaces.resumeLatest')}
                     title={t('workspaces.resumeLatestHint', { name: repo.name })}
@@ -686,7 +693,8 @@ export function WorkspaceBrowser({ tools = [], projects = [], launchSettingsRead
                     onClick={() => void pick(repo, { resumeLatest: true })}
                   />
                 )}
-                <RowMenu className={styles.rowMenu} label={t('workspaces.repoActions', { name: repo.name })}>{() => <>
+                <RowMenu label={t('workspaces.repoActions', { name: repo.name })}>{() => <>
+                  <button type="button" role="menuitem" onClick={() => void toggleFavorite(repo)}>{repo.favorite ? unfavoriteLabel : favoriteLabel}</button>
                   {!broken && onOpenLauncherPrefill && selectedPath && <button type="button" role="menuitem" disabled={busy} onClick={() => onOpenLauncherPrefill({ projectId: available?.projectId ?? undefined, directory: selectedPath, toolId: launchTool || undefined, place: 'worktree' })}>{t('workspaces.newWorktreeThread')}</button>}
                   {!broken && launchDescriptor?.resumeLatestAvailable && <button type="button" role="menuitem" disabled={busy || !launchTool} onClick={() => void pick(repo, { resumeLatest: true })}>{t('workspaces.resumeLatest')}</button>}
                   {!broken && <button type="button" role="menuitem" disabled={busy} onClick={() => void relink(repo)}>{t('workspaces.relink')}</button>}
@@ -694,14 +702,13 @@ export function WorkspaceBrowser({ tools = [], projects = [], launchSettingsRead
                   <button type="button" role="menuitem" data-danger="true" disabled={busy} onClick={() => void remove(repo)}>{t('workspaces.remove')}</button>
                 </>}</RowMenu>
               </span>
-              <span className={styles.primary}>
+              <span className={rowStyles.primary}>
                 {broken
                   ? <Button size="sm" data-row-primary disabled={busy} icon={<Icon name="link" size={13} />} onClick={() => void relink(repo)}>{t('workspaces.relink')}</Button>
                   : enabledTools.length > 1
                     ? <SplitButton
                         size="sm"
                         variant="secondary"
-                        className={styles.launch}
                         data-row-primary
                         loading={launching === repo.id}
                         disabled={busy || !launchTool}
@@ -710,30 +717,37 @@ export function WorkspaceBrowser({ tools = [], projects = [], launchSettingsRead
                         icon={<Icon name="play" size={12} />}
                         menuLabel={t('workspaces.launchMenu', { name: repo.name })}
                         menuDisabled={busy}
-                        menu={enabledTools.map(tool => <button key={tool.id} type="button" role="menuitem" aria-current={tool.id === launchTool || undefined} onClick={() => void pick(repo, { toolOverride: tool.id })}><ToolIcon toolId={tool.id} size={15} /><span>{tool.name}</span>{tool.id === launchTool && <small className={styles.currentTool}>{t('home.launcher.currentTool')}</small>}</button>)}
+                        menu={enabledTools.map(tool => <button key={tool.id} type="button" role="menuitem" aria-current={tool.id === launchTool || undefined} onClick={() => void pick(repo, { toolOverride: tool.id })}><ToolIcon toolId={tool.id} size={15} /><span>{tool.name}</span>{tool.id === launchTool && <small className={rowStyles.currentTool}>{t('home.launcher.currentTool')}</small>}</button>)}
                         onClick={() => void pick(repo)}
                       >{launchShort}</SplitButton>
-                    : <Button size="sm" className={styles.launch} data-row-primary loading={launching === repo.id} disabled={busy || !launchTool} aria-label={launchLabel} title={launchTool ? undefined : t('workspaces.chooseTool')} icon={<Icon name="play" size={12} />} onClick={() => void pick(repo)}>{launchShort}</Button>}
+                    : <Button size="sm" data-row-primary loading={launching === repo.id} disabled={busy || !launchTool} aria-label={launchLabel} title={launchTool ? undefined : t('workspaces.chooseTool')} icon={<Icon name="play" size={12} />} onClick={() => void pick(repo)}>{launchShort}</Button>}
               </span>
+                </span>
+              </div>
             </article>;
           })}
         </div>
-        {hiddenCount > 0 && <div ref={moreRef} className={styles.more}><Button size="sm" variant="ghost" icon={<Icon name="chevronDown" size={14} />} onClick={() => showUpTo(limit)}>{t('home.launcher.showMore', { count: hiddenCount })}</Button></div>}
+        {hiddenCount > 0 && <div ref={moreRef} className={rowStyles.more}><Button size="sm" variant="ghost" icon={<Icon name="chevronDown" size={14} />} onClick={() => showUpTo(limit)}>{t('home.launcher.showMore', { count: hiddenCount })}</Button></div>}
         </> : <StatePanel state="no-results" layout="inline" title={t('workspaces.noMatches')} action={<Button size="sm" variant="ghost" onClick={() => { setQuery(''); setFilter('all'); setPrefixGroup(''); }}>{t('workspaces.clearFilters')}</Button>} />}
       </> : <StatePanel state="empty" layout="inline" icon="folder" title={t('workspaces.emptyRepos')} detail={t('workspaces.emptyReposAction')} action={<Button size="sm" variant="ghost" icon={<Icon name="search" size={13} />} disabled={busy || scanBusy} onClick={() => void discover(true)}>{t('workspaces.discover')}</Button>} />}
     </> : loadError
       ? <StatePanel state="error" layout="inline" title={t('workspaces.loadFailed')} detail={loadError} action={<Button size="sm" loading={loading} onClick={() => void reload(true)}>{t('workspaces.retry')}</Button>} />
+      : !settled && storedWorkspace() ? <>
+        <div className={rowStyles.head}>{heading?.(0)}</div>
+        <SkeletonList count={6} />
+      </>
       : <div className={styles.introBar} data-empty-workspace>
-      <span className={styles.introIcon} aria-hidden="true"><Icon name="folder" size={16} /></span>
+      <span className={styles.introIcon} aria-hidden="true"><Icon name="package" size={15} /></span>
       <div className={styles.introCopy}>
         <strong>{loading ? t('workspaces.loading') : t('workspaces.title')}</strong>
         <span>{t('workspaces.empty')}</span>
       </div>
       {!loading && <div className={styles.headerActions}>
-        <Button size="sm" data-project-add disabled={busy} icon={<Icon name="plus" size={14} />} onClick={startCreate}>{t('workspaces.create')}</Button>
+        <Button size="sm" variant="ghost" data-project-add disabled={busy} icon={<Icon name="plus" size={14} />} onClick={startCreate}>{t('workspaces.create')}</Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => void chooseManifest()}>{t('workspaces.openManifest')}</Button>
       </div>}
     </div>}
+    </div>
     <GuideDialog open={editName !== null} title={t(renaming ? 'workspaces.rename' : 'workspaces.create')} hint={t(renaming ? 'workspaces.renameHint' : 'workspaces.createHint')} closeDisabled={busy} onClose={() => setEditName(null)}>
       <form className={styles.form} onSubmit={event => { event.preventDefault(); void saveProject(); }}>
         <label>{t('workspaces.name')}<input autoFocus value={editName ?? ''} onChange={event => setEditName(event.target.value)} maxLength={160} /></label>

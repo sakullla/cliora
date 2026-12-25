@@ -1,6 +1,6 @@
-/** "10 minutes ago" for a millisecond timestamp, in whole minutes, hours or days. */
-export function relativeTime(stamp: number, language: string): string {
-  const relative = new Intl.RelativeTimeFormat(language || 'zh-CN', { numeric: 'auto' });
+/** "10 minutes ago" for a millisecond timestamp, in whole minutes, hours or days; `narrow` is for a column of them. */
+export function relativeTime(stamp: number, language: string, style: Intl.RelativeTimeFormatStyle = 'long'): string {
+  const relative = new Intl.RelativeTimeFormat(language || 'zh-CN', { numeric: 'auto', style });
   const minutes = Math.round((stamp - Date.now()) / 60000);
   const abs = Math.abs(minutes);
   if (abs < 60) return relative.format(minutes, 'minute');

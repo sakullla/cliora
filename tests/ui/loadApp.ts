@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 /** Retry only the documented network failure; a missing app shell is a test failure. */
 export async function loadApp(page: Page) {
@@ -31,4 +31,10 @@ export async function draftCaretSettled(page: Page) {
 /** Navigate from the default Workbench landing page to Home (works in zh and en). */
 export async function openHome(page: Page) {
   await page.locator('.nav button[aria-label="首页"], .nav button[aria-label="Home"]').click();
+}
+
+/** Switches the configuration of a CLI on the home page: its menu, then the name. */
+export async function chooseProfile(tools: Locator, trigger: string | RegExp, name: string) {
+  await tools.getByRole('button', { name: trigger }).click();
+  await tools.page().getByRole('listbox', { name: trigger }).getByRole('option', { name }).click();
 }

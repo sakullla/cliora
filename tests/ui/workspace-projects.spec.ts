@@ -360,7 +360,7 @@ test('missing repository directories are counted, filterable, and offer relinkin
   const rows = project.locator('[data-repository-id]');
   await expect(rows).toHaveCount(1);
   const moved = project.locator('[data-repository-id="repo-46"]');
-  await expect(moved).toHaveAttribute('data-state', 'unavailable');
+  await expect(moved).toHaveAttribute('data-unavailable', 'true');
   await expect(moved).toContainText('目录失效');
   await expect(moved.getByRole('button', { name: '启动会话', exact: true })).toHaveCount(0);
   await expect(moved).toContainText('目录不存在');
@@ -409,14 +409,16 @@ test('narrow repository rows keep their name, path and worktree from overlapping
   const path = await row.getByText('team-1/api', { exact: true }).boundingBox();
   const rowBox = await row.boundingBox();
   expect(name && path && rowBox).toBeTruthy();
-  expect(path!.y).toBeGreaterThanOrEqual(name!.y + name!.height - 1);
+  // One line: the path follows the name.
+  expect(path!.x).toBeGreaterThanOrEqual(name!.x + name!.width);
+  expect(rowBox!.height).toBeLessThanOrEqual(36);
   expect(path!.y + path!.height).toBeLessThanOrEqual(rowBox!.y + rowBox!.height + 1);
 });
 
 test('hundreds of repositories narrow by several words and favorites update without re-listing', async ({ page }) => {
   await install(page, 400);
   const project = page.locator('[data-business-workspaces]').first();
-  await expect(project.getByText('400 个仓库', { exact: true })).toBeVisible();
+  await expect(project.getByRole('heading', { name: /^仓库\s*400$/ })).toBeVisible();
   // Rows render in steps; reaching the end of the list brings the next ones without a click.
   await expect(project.locator('[data-repository-id]')).toHaveCount(60);
   await project.locator('[data-repository-id="repo-59"]').scrollIntoViewIfNeeded();
@@ -920,7 +922,7 @@ test('a uniquely named repository reads as one line and lines up with its neighb
   expect(Math.abs(await launch('repo-0') - await launch('repo-2'))).toBeLessThanOrEqual(1);
 });
 
-test('large business projects default to multi-column card grid with smart prefix groups and view toggle', async ({ page }) => {
+test('large business projects open as lines in two columns, with smart prefix groups and a card view that is kept', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   await install(page, 48);
   const names = [
@@ -965,8 +967,8 @@ test('large business projects default to multi-column card grid with smart prefi
   const project = page.locator('[data-business-workspaces]').first();
   const list = project.locator('[aria-label="清单中的仓库"]');
   await expect(project.locator('[data-repository-id="r-0"]')).toBeVisible();
-  await expect(list).toHaveAttribute('data-view', 'grid');
-  // Multi-column layout: the first two cards sit side by side on the same row.
+  await expect(list).toHaveAttribute('data-view', 'list');
+  // Two columns: the first two rows sit side by side.
   const first = (await project.locator('[data-repository-id="r-0"]').boundingBox())!;
   const second = (await project.locator('[data-repository-id="r-1"]').boundingBox())!;
   expect(Math.abs(first.y - second.y)).toBeLessThanOrEqual(2);
@@ -982,14 +984,15 @@ test('large business projects default to multi-column card grid with smart prefi
   await groups.getByRole('button', { name: /全部/ }).click();
   await expect(project.locator('[data-repository-id]')).toHaveCount(20);
 
-  // Explicit view switch toggles to list mode and persists.
-  await project.getByRole('radio', { name: '紧凑列表', exact: true }).click();
-  await expect(list).toHaveAttribute('data-view', 'list');
-  await expect.poll(async () => {
-    const firstList = (await project.locator('[data-repository-id="r-0"]').boundingBox())!;
-    const secondList = (await project.locator('[data-repository-id="r-1"]').boundingBox())!;
-    return secondList.y > firstList.y + 20 && Math.abs(secondList.x - firstList.x) <= 2;
-  }).toBe(true);
+  // Cards are one click away, and stay chosen.
+  await project.getByRole('radio', { name: '卡片网格', exact: true }).click();
+  await expect(list).toHaveAttribute('data-view', 'grid');
+  const [card, next] = [(await project.locator('[data-repository-id="r-0"]').boundingBox())!, (await project.locator('[data-repository-id="r-1"]').boundingBox())!];
+  expect(Math.abs(card.y - next.y)).toBeLessThanOrEqual(2);
+  expect(card.height).toBeGreaterThan(first.height);
+  await page.reload();
+  await openHome(page);
+  await expect(list).toHaveAttribute('data-view', 'grid');
 });
 
 /** Repositories, projects and recent sessions that answer late, as the desktop's own reads do. */
@@ -1035,7 +1038,7 @@ test('home returns to exactly the position it was left at, however late its read
       return document.querySelectorAll('[data-repository-id]').length;
     }, share)).toBe(share === 1 ? 99 : 60);
     const before = await main.evaluate(el => el.scrollTop);
-    expect(before).toBeGreaterThan(300);
+    expect(before).toBeGreaterThan(200);
     const known = await reads();
     await nav.getByRole('button', { name: '资料库', exact: true }).click();
     await expect(page.locator('[data-business-workspaces]')).toHaveCount(0);
@@ -1110,11 +1113,10 @@ test('the keyboard alone finds a repository, starts it and reaches its other act
 });
 
 test('the view switch stays inside its track at every density and keeps a saved choice', async ({ page }) => {
-  await page.addInitScript(() => { if (!localStorage.getItem('cliora:workspace-view-mode')) localStorage.setItem('cliora:workspace-view-mode', 'list'); });
+  await page.addInitScript(() => { if (!localStorage.getItem('cliora:workspace-view-mode')) localStorage.setItem('cliora:workspace-view-mode', 'grid'); });
   await install(page);
   const project = page.locator('[data-business-workspaces]').first();
-  // 48 repositories would open as cards; the saved list wins.
-  await expect(project.locator('[data-view]')).toHaveAttribute('data-view', 'list');
+  await expect(project.locator('[data-view]')).toHaveAttribute('data-view', 'grid');
   const views = project.getByRole('radiogroup', { name: '仓库视图' });
   for (const density of ['compact', 'standard', 'relaxed']) {
     await page.evaluate(value => { document.documentElement.dataset.density = value; }, density);
@@ -1213,8 +1215,14 @@ const repositoryLayouts = (page: Page, views: string[] = ['list'], widths: numbe
         narrowest.picker = Math.min(narrowest.picker ?? Infinity, picker.offsetWidth);
         if (picker.offsetWidth < 72) wrong.push(`${id} picker: ${picker.offsetWidth}px`);
       }
-      const parts = [name, ...row.querySelectorAll<HTMLElement>('[class*="path"], [class*="branch"], select, time, [class*="rowActions"], [class*="primary"]')].flatMap(node => getComputedStyle(node).display === 'contents' ? [...node.children] : [node]).filter(node => node.getClientRects().length).map(node => node.getBoundingClientRect());
+      const parts = [name, ...row.querySelectorAll<HTMLElement>('[class*="path"], [class*="branch"], select, time')].flatMap(node => getComputedStyle(node).display === 'contents' ? [...node.children] : [node]).filter((node, index, all) => node.getClientRects().length && !all.some((other, at) => at !== index && node.contains(other))).map(node => node.getBoundingClientRect());
       const outer = row.getBoundingClientRect();
+      // The actions lie over the end of the line while it is in use. The start of the name stays beside them.
+      const overlay = row.querySelector<HTMLElement>('[class*="overlay"]')!.getBoundingClientRect();
+      const start = name.getBoundingClientRect();
+      if (overlay.right > outer.right + 1 || overlay.left < outer.left - 1) wrong.push(`${id}: the actions leave their row`);
+      const button = row.querySelector('[data-row-primary]')?.getBoundingClientRect();
+      if (button && button.top < start.bottom - 1 && overlay.left - start.left < Math.min(120, start.width)) wrong.push(`${id}: the actions cover the name`);
       parts.forEach((a, index) => {
         if (a.right > outer.right + 1 || a.left < outer.left - 1) wrong.push(`${id}: a part leaves its row`);
         for (const b of parts.slice(index + 1)) if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) wrong.push(`${id}: two parts overlap`);
@@ -1270,14 +1278,12 @@ for (const [locale, mixes] of [
     await installRepositoryMixes(page, locale);
     const found: Record<string, string[]> = {};
     for (const mix of mixes) {
-      const kinds: readonly string[] = repositoryMixes[mix];
       await openRepositoryMix(page, mix);
       const check = (where: string, layouts: RepositoryLayout[]) => {
         for (const { view, density, width, columns, lines, wrong } of layouts) {
           if (view === 'list') {
-            // Two lines until a whole name fits beside the rest. Two lists side by side need twice that, and more when
-            // a path must be read.
-            const expected = { lines: width >= 740 ? 1 : 2, columns: width >= (kinds.length ? 1900 : 1140) ? 2 : 1 };
+            // Always one line, and two columns as soon as each has room for a name beside its branch.
+            const expected = { lines: 1, columns: width >= 920 ? 2 : 1 };
             if (lines !== expected.lines || columns !== expected.columns) wrong.push(`${lines} lines in ${columns} columns instead of ${expected.lines} in ${expected.columns}`);
           }
           if (wrong.length) found[`${mix}, ${where}, ${view} ${density} (${width}px)`] = wrong;
@@ -1289,7 +1295,7 @@ for (const [locale, mixes] of [
       }
       // Both sides of every width at which the list changes, and of those at which a card column is added, with the
       // least and the most room beside a name.
-      check('breakpoints', await repositoryLayouts(page, ['list'], [444, 640, 740, 780, 940, 1140, 1500, 1800, 1900].flatMap(width => [width - 1, width]), ['compact', 'relaxed']));
+      check('breakpoints', await repositoryLayouts(page, ['list'], [444, 480, 560, 780, 920, 1080, 1200].flatMap(width => [width - 1, width]), ['compact', 'relaxed']));
       check('breakpoints', await repositoryLayouts(page, ['grid'], [444, 616, 668, 928, 1006, 1240, 1344].flatMap(width => [width - 1, width]), ['compact', 'relaxed']));
     }
     expect(found).toEqual({});
@@ -1302,14 +1308,14 @@ test('searching keeps the repository list layout that fits the whole project', a
   await installRepositoryMixes(page, 'zh');
   const block = page.locator('[data-business-workspaces]').first();
   await switchProject(page, /^same name/);
-  expect((await repositoryLayouts(page))[0].columns).toBe(1);
-  // Only repositories without a path are left, and the list stays as it was.
+  expect((await repositoryLayouts(page))[0].columns).toBe(2);
+  // Fewer repositories are left, and the list stays as it was.
   await block.getByRole('textbox', { name: '搜索仓库名称或路径' }).fill('ax-');
   await expect(block.locator('[data-repository-id]')).toHaveCount(5);
-  expect((await repositoryLayouts(page))[0].columns).toBe(1);
+  expect((await repositoryLayouts(page))[0].columns).toBe(2);
   await switchProject(page, /^replaced checkout/);
-  await expect(block.locator('[data-notice]')).toHaveCount(1);
-  expect((await repositoryLayouts(page))[0].columns).toBe(1);
+  await expect(block.locator('[class*="reason"]')).toHaveCount(1);
+  expect((await repositoryLayouts(page))[0].columns).toBe(2);
 });
 
 /** Opens a project from the command palette, wherever the page currently is. */

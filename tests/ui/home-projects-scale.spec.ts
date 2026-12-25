@@ -39,26 +39,28 @@ test('hundreds of directories render as one compact page, grow on demand and nev
   await install(page);
   const launcher = page.getByRole('region', { name: '项目与启动' });
   const rows = launcher.locator('[data-project-id]');
-  await expect(rows).toHaveCount(12);
+  await expect(rows).toHaveCount(24);
   // Most recently used first.
   await expect(rows.first()).toHaveAttribute('data-project-id', 'p0');
   // Compact rows of one height, each with one secondary split launch control.
   const heights = await rows.evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().height)));
-  expect(Math.max(...heights)).toBeLessThanOrEqual(64);
-  for (const row of await rows.all()) await expect(row.locator('[data-split-variant="secondary"]')).toHaveCount(1);
+  expect(Math.max(...heights)).toBeLessThanOrEqual(36);
+  for (const row of await rows.all()) await expect(row.locator('[data-split-variant="secondary"]')).toHaveCount(await row.getAttribute('data-unavailable') ? 0 : 1);
+  // A folder that is gone cannot be started in; finding it again takes that place.
+  await expect(launcher.locator('[data-project-id="p5"]').getByRole('button', { name: '重新关联', exact: true })).toBeVisible();
   // A long name stays on one line inside its row and keeps the full name in its tooltip.
   const long = rows.filter({ hasText: '最长的项目名称' }).locator('strong').first();
   expect(await long.evaluate((node) => node.getBoundingClientRect().height < 26 && node.getBoundingClientRect().right <= node.closest('[data-project-id]')!.getBoundingClientRect().right)).toBe(true);
   await expect(long).toHaveAttribute('title', /^zz-最长的项目名称/);
-  await launcher.getByRole('button', { name: '显示更多 · 还有 288 个', exact: true }).click();
-  await expect(rows).toHaveCount(60);
+  await launcher.getByRole('button', { name: '显示更多 · 还有 276 个', exact: true }).click();
+  await expect(rows).toHaveCount(72);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
   // Every word must match the name or path; the page limit applies again to the matches.
   await launcher.getByRole('textbox', { name: '搜索项目' }).fill('group3 service-1');
   await expect(rows.first()).toBeVisible();
   const paths = await rows.evaluateAll((nodes) => nodes.map((node) => node.querySelector('[class*="cardPath"]')!.textContent ?? ''));
   expect(paths.length).toBeGreaterThan(1);
-  expect(paths.length).toBeLessThanOrEqual(12);
+  expect(paths.length).toBeLessThanOrEqual(24);
   expect(paths.every((path) => path.includes('group3/service-1'))).toBe(true);
 });
 
@@ -66,7 +68,7 @@ test('pins lead the list across reloads, name order is one click and attention f
   await install(page);
   const launcher = page.getByRole('region', { name: '项目与启动' });
   const rows = launcher.locator('[data-project-id]');
-  await expect(rows).toHaveCount(12);
+  await expect(rows).toHaveCount(24);
   // Pin a row from further down; it moves to the top and stays there after a reload.
   await launcher.getByRole('button', { name: '置顶 service-011', exact: true }).click();
   await expect(rows.first()).toHaveAttribute('data-project-id', 'p11');

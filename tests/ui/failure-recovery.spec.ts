@@ -163,7 +163,7 @@ test('a failed remote refresh keeps the last good list and marks it stale', asyn
   await expect(alert).toHaveAttribute('data-remote-read', 'stale');
   await expect(alert).toContainText('「主机 B」的远程项目刷新失败');
   await expect(projects.locator('[data-project-id="remote:rb"]')).toBeVisible();
-  await expect(projects.locator('[data-project-id="remote:rb"] [class*="contextHost"]')).toHaveText('ops@10.0.0.3:2222');
+  await expect(projects.locator('[data-project-id="remote:rb"] [class*="cardPath"]')).toHaveAttribute('title', /ops@10\.0\.0\.3:2222/);
   await setHome(page, { failRemote: false });
   await alert.getByRole('button', { name: '重新读取远程项目', exact: true }).click();
   await expect(projects.locator('[data-remote-read]')).toHaveCount(0);

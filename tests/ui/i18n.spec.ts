@@ -99,7 +99,7 @@ test('切换英文后逐页无残留硬编码中文', async ({ page }) => {
   ];
   for (const [button, heading] of pages) {
     await navOf(page).getByRole('button', { name: button, exact: true }).click();
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText(heading);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveAccessibleName(heading);
     // The language endonym stays "中文" in English; it is not leftover page copy.
     await expect.poll(async () => {
       const regions = page.locator('main, aside');
