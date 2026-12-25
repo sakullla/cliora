@@ -940,7 +940,7 @@ test('desktop tools launch directly and an uninstalled editor keeps official gui
   await expect(cursor.getByRole('button', { name: '重新检测', exact: true })).toBeVisible();
   await expect(cursor.getByRole('button', { name: '启动', exact: true })).toHaveCount(0);
   await cursor.getByRole('button', { name: 'Cursor 的更多操作' }).click();
-  await expect(page.getByRole('menu', { name: 'Cursor 的更多操作' }).getByRole('menuitem')).toHaveText(['收藏并置顶']);
+  await expect(page.getByRole('menu', { name: 'Cursor 的更多操作' }).getByRole('menuitem')).toHaveText(['重新检测', '收藏并置顶']);
   await page.keyboard.press('Escape');
   await expect(cursor).not.toContainText('选择其他目录');
   await expect(cursor).not.toContainText('清除记住的目录');

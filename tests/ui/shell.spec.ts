@@ -182,7 +182,10 @@ test('native settings result drives the home list and empty management stays rec
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await page.keyboard.press('Escape');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页' }).click();
-  await expect(page.getByRole('button', { name: '去安装 →' })).toHaveCount(1);
+  // One on its row, and one in place of the start button while it is the only CLI there is.
+  await expect(page.locator('[data-tool-row]').getByRole('button', { name: '去安装 →' })).toHaveCount(1);
+  await expect(page.locator('[data-home-composer]').getByRole('button', { name: '去安装 →' })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: '去安装 →' })).toHaveCount(2);
   await expect(page.locator('[aria-label="受管理工具"]')).toContainText('Codex');
 });
 
