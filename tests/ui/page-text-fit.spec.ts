@@ -206,26 +206,22 @@ test('ordinary names, versions and hosts on the home page are never cut to a few
     if (problems.length) found[`${width} ${density}`] = problems;
   }
   expect(found).toEqual({});
-  // The actions of a record go below its title only when they would leave less than 180px of it.
+  // The three icons and the main action of a record stay beside its title, which keeps at least 180px.
   await go(page, 'Records');
   await page.locator('button[data-session-id]').first().click();
   const head = page.locator('[class*="detailHead"]');
   await expect(head).toBeVisible();
-  const lines: number[] = [];
   for (let width = 1000; width <= 1480; width += 32) {
     await page.setViewportSize({ width, height: 900 });
-    const { fits, lines: count } = await head.evaluate((node) => {
+    // The columns beside the reader follow the window one frame later.
+    await expect.poll(() => head.evaluate((node) => {
       const [title, actions] = [node.querySelector('h2')!, node.querySelector('[class*="detailActions"]')!];
       const range = document.createRange();
       range.selectNodeContents(title);
       const [a, b] = [title.getBoundingClientRect(), actions.getBoundingClientRect()];
-      const gap = parseFloat(getComputedStyle(node).columnGap);
-      return { fits: Math.min(180, range.getBoundingClientRect().width) + gap + b.width <= node.clientWidth, lines: b.top < a.bottom && b.bottom > a.top ? 1 : 2 };
-    });
-    expect(count, `${width}`).toBe(fits ? 1 : 2);
-    lines.push(count);
+      return { oneLine: b.top < a.bottom && b.bottom > a.top, room: a.width >= Math.min(180, range.getBoundingClientRect().width) - 1, inside: b.right <= node.getBoundingClientRect().right + 1 };
+    }), `${width}`).toEqual({ oneLine: true, room: true, inside: true });
   }
-  expect(new Set(lines)).toEqual(new Set([1, 2]));
 });
 
 test('a waiting session says its reason in the session list in one line, in both languages', async ({ page }) => {

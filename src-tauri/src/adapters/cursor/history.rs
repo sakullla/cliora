@@ -427,6 +427,7 @@ fn read_child_body(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<Vec<Hist
             timestamp: time,
             timestamp_source: if time.is_some() { source } else { MessageTimeSource::Unknown },
             kind: HistoryMessageKind::Conversation,
+            skill_name: None,
         });
     })?;
     if partial || rejected || !saw_row {

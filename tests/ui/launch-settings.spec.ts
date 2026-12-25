@@ -117,9 +117,9 @@ const openRecord = async (page: Page) => {
 const resumeMode = (page: Page) => page.getByRole('combobox', { name: '恢复模式' });
 /** Picks a mode in the options of the open record and closes them again. */
 async function pickMode(page: Page, ...modes: string[]) {
-  await page.getByText('会话选项', { exact: true }).click();
+  await page.locator('[data-reader-more] > summary').click();
   for (const mode of modes) await resumeMode(page).selectOption(mode);
-  await page.getByText('会话选项', { exact: true }).click();
+  await page.locator('[data-reader-more] > summary').click();
 }
 /** The settings shown on this page are known; from now on they are read again and the answer is held back. */
 async function readAgain(page: Page, name: string, next: Partial<Settings>) {
@@ -140,9 +140,9 @@ for (const interaction of ['terminal', 'acp'] as const) test(`the button of an o
   await detailResume(page).evaluate((button: HTMLButtonElement) => button.click());
   await release(page);
   await expect(detailResume(page)).toBeEnabled();
-  await expect(detailResume(page)).toHaveText(interaction === 'acp' ? /对话.*YOLO/ : /外部终端.*YOLO/);
+  await expect(detailResume(page)).toHaveAccessibleName(interaction === 'acp' ? /以 ACP 对话继续.*YOLO/ : /外部终端.*YOLO/);
   await expect(detailResume(page)).toHaveAttribute('data-resume-interaction', interaction);
-  await page.getByText('会话选项', { exact: true }).click();
+  await page.locator('[data-reader-more] > summary').click();
   await expect(resumeMode(page)).toHaveValue('yolo');
   await expect(page.getByLabel('原生恢复命令')).toHaveText(/yolo/);
   expect(await sent(page)).toEqual([]);
@@ -182,7 +182,7 @@ for (const [shown, next, picked, starts] of [
   await readAgain(page, '记录', { mode: next, interaction: 'acp' });
   if (picked) await pickMode(page, starts);
   await expect(detailResume(page)).toBeEnabled();
-  const label = await detailResume(page).textContent();
+  const label = await detailResume(page).getAttribute('aria-label');
   expect(label).toContain('外部终端');
   expect(/YOLO/.test(label!)).toBe((picked ? starts : shown) === 'yolo');
   await detailResume(page).click();
@@ -195,13 +195,13 @@ test('a record does not open in another place than its button said', async ({ pa
   await open(page);
   await go(page, '记录');
   await openRecord(page);
-  await expect(detailResume(page)).toHaveText(/外部终端/);
+  await expect(detailResume(page)).toHaveAccessibleName(/外部终端/);
   await readAgain(page, '记录', { selected: 'workbench' });
   await expect(detailResume(page)).toBeEnabled();
   await detailResume(page).click();
   await release(page);
   await expect(page.getByText('现在会在工作台继续', { exact: false }).first()).toBeAttached();
-  await expect(detailResume(page)).toHaveText(/工作台/);
+  await expect(detailResume(page)).toHaveAccessibleName(/工作台/);
   await expect(detailResume(page)).toBeEnabled();
   expect(await sent(page)).toEqual([]);
   await detailResume(page).click();
@@ -217,7 +217,7 @@ test('settings that never answer count as unread after a while, and a late answe
   await expect(detailResume(page)).toBeDisabled();
   await page.clock.runFor(8_100);
   await expect(detailResume(page)).toBeEnabled();
-  await expect(detailResume(page)).toHaveText('继续会话');
+  await expect(detailResume(page)).toHaveText('继续对话');
   await expect(detailResume(page)).toHaveAttribute('title', /无法读取启动设置，已默认普通模式/);
   // The launch tries once more, for as long, and then starts in normal mode.
   await detailResume(page).click();
@@ -226,7 +226,7 @@ test('settings that never answer count as unread after a while, and a late answe
   await expect.poll(() => launched(page)).toEqual(['normal']);
   await expect(page.getByText('无法读取启动设置，已按普通模式启动。', { exact: false }).first()).toBeAttached();
   await release(page);
-  await expect(detailResume(page)).toHaveText(/外部终端.*YOLO/);
+  await expect(detailResume(page)).toHaveAccessibleName(/外部终端.*YOLO/);
 });
 
 for (const [what, selector, directory] of [['pick another directory', '[data-missing-dir-pick]', '/work/picked'], ['recreate the directory', '[data-missing-dir-recreate]', null]] as const) {
@@ -323,7 +323,7 @@ test('the button of an open record says when the settings cannot be read', async
   await expect.poll(() => launched(page)).toEqual(['normal']);
   await expect(page.getByText('无法读取启动设置，已按普通模式启动。', { exact: false }).first()).toBeAttached();
   // YOLO picked by hand is still the user's choice.
-  await page.getByText('会话选项', { exact: true }).click();
+  await page.locator('[data-reader-more] > summary').click();
   await page.getByRole('combobox', { name: '恢复模式' }).selectOption('yolo');
   await expect(detailResume(page)).toBeEnabled();
   await detailResume(page).click();

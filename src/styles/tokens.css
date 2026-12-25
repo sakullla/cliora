@@ -168,11 +168,11 @@
   --fw-semibold: 600;
   --fw-bold: 700;
 
-  /* Luminous data-visualization palette (Cobalt / Emerald / Indigo / Violet, >= 3:1 on surface). */
-  --chart-input: #2563eb;
-  --chart-output: #059669;
-  --chart-read: #4f46e5;
-  --chart-write: #9333ea;
+  /* The four parts of token usage: ink, stone, ochre and dusty blue, >= 3:1 on the surface. */
+  --chart-input: #1d1c1a;
+  --chart-output: #44789a;
+  --chart-read: #8c867c;
+  --chart-write: #a8741f;
 
   /* Controls are 8, cards, the content panel and overlays 14; the smaller steps are for parts inside a control. */
   --radius-2xs: 2px;
@@ -481,10 +481,10 @@
   --acp-thumb: rgb(255 255 255 / 16%);
   --acp-shadow: rgb(0 0 0 / 44%);
 
-  --chart-input: #60a5fa;
-  --chart-output: #34d399;
-  --chart-read: #818cf8;
-  --chart-write: #c084fc;
+  --chart-input: #edebe7;
+  --chart-output: #82b6da;
+  --chart-read: #7f796f;
+  --chart-write: #d3a65a;
 
   --shadow-pill-active: 0 1px 3px rgb(0 0 0 / 34%), 0 0 0 1px rgb(255 255 255 / 7%);
   --shadow-md: 0 12px 30px -8px rgb(0 0 0 / 64%), 0 3px 10px -2px rgb(0 0 0 / 40%);

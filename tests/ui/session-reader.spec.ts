@@ -67,7 +67,7 @@ test('reader renders Markdown, copies code, expands full messages and preserves 
   expect(await page.evaluate(() => (window as typeof window & { __reader: { copied: string[] } }).__reader.copied.at(-1))).toBe('const cached = true;\n');
   await reader.getByRole('button', { name: /^展开全文/ }).click();
   await expect(reader.getByText(/END_OF_MESSAGE/)).toBeVisible();
-  await reader.getByText('阅读', { exact: true }).click();
+  await reader.locator('[data-reader-more] > summary').click();
   await reader.getByRole('checkbox', { name: '显示原文', exact: true }).click();
   await expect(reader.getByRole('heading', { name: '检查结果' })).toHaveCount(0);
   await expect(reader).toContainText('## 检查结果');
@@ -87,7 +87,7 @@ test('find navigates matching messages, questions filter preserves context and l
   await page.keyboard.press('Enter');
   await expect(reader.locator('[data-current-match]')).toHaveAttribute('data-message-id', 'm2');
   await expect(reader.locator('mark')).toHaveCount(4);
-  await reader.getByText('阅读', { exact: true }).click();
+  await reader.locator('[data-reader-more] > summary').click();
   await reader.getByRole('checkbox', { name: '只看提问' }).click();
   await expect(reader.locator('article')).toHaveCount(2);
   await expect(reader.getByRole('status')).toHaveText('1 / 1 条');
@@ -95,7 +95,7 @@ test('find navigates matching messages, questions filter preserves context and l
   await expect(reader.getByRole('status')).toHaveText('无匹配');
   await expect(reader.getByRole('button', { name: '下一条匹配' })).toBeDisabled();
   await reader.getByRole('button', { name: '清空会话内查找' }).click();
-  await reader.getByText('阅读', { exact: true }).click();
+  await reader.locator('[data-reader-more] > summary').click();
   await reader.getByRole('checkbox', { name: '只看提问' }).click();
   await reader.getByRole('button', { name: '最新', exact: true }).click();
   await expect(reader.locator('article').last()).toBeInViewport();
@@ -106,6 +106,7 @@ test('find navigates matching messages, questions filter preserves context and l
 });
 
 test('sorting follows keyboard order and failed detail can be retried', async ({ page }) => {
+  await page.getByRole('button', { name: '筛选', exact: true }).click();
   await page.getByLabel('会话排序').selectOption('messages');
   const rows = page.locator('[aria-label="会话列表"] button[data-session-id]');
   await expect(rows.first()).toContainText('完善文档');
@@ -138,9 +139,9 @@ test('refresh updates the open conversation, folds injected context and keeps it
   await expect(page.locator('main').getByLabel('会话列表').getByRole('button').first()).toContainText('请检查缓存策略');
   await expect(reader.getByText('PROJECT_RULE_SENTINEL', { exact: false })).toHaveCount(0);
   await expect(reader.getByText('请修改 AGENTS.md 的文档说明', { exact: true })).toBeVisible();
-  await reader.getByRole('button', { name: '项目说明 展开' }).click();
+  await reader.getByRole('button', { name: /^附带了项目说明/ }).click();
   await expect(reader).toContainText('PROJECT_RULE_SENTINEL');
-  await reader.getByRole('button', { name: '项目说明 收起' }).click();
+  await reader.getByRole('button', { name: /^附带了项目说明/ }).click();
   await reader.getByRole('button', { name: '查找本会话' }).click();
   await reader.getByRole('textbox', { name: '查找本会话' }).fill('PROJECT_RULE_SENTINEL');
   await expect(reader.locator('mark')).toHaveText('PROJECT_RULE_SENTINEL');
@@ -153,7 +154,7 @@ test('custom dates apply atomically, normalize reversed dates and support keyboa
   await page.clock.setFixedTime(new Date('2026-10-02T12:00:00'));
   const range = page.getByRole('group', { name: '会话筛选' }).getByRole('button', { name: '时间范围', exact: true });
   const pickCustom = async () => { await range.click(); await page.getByRole('listbox', { name: '时间范围' }).getByRole('option', { name: '自定义', exact: true }).click(); };
-  await page.getByRole('group', { name: '会话筛选' }).getByRole('button', { name: '更多筛选', exact: true }).click();
+  await page.getByRole('group', { name: '会话筛选' }).getByRole('button', { name: '筛选', exact: true }).click();
   await pickCustom();
   const dialog = page.getByRole('dialog', { name: '自定义时间范围' });
   await expect(dialog.locator('input[type="date"]')).toHaveCount(0);
@@ -194,7 +195,7 @@ test('the session filter bar applies favorite, time and model filters and shows 
   await favorite.click();
   await expect.poll(async () => (await lastFilter())?.favoriteOnly).toBe(false);
 
-  const more = bar.getByRole('button', { name: /^更多筛选/ });
+  const more = bar.getByRole('button', { name: /^筛选(?!工具|项目|模型)/ });
   await expect(bar.getByRole('button', { name: '时间范围', exact: true })).toBeHidden();
   await more.click();
   await expect(bar.getByRole('button', { name: '时间范围', exact: true })).toBeVisible();
@@ -228,16 +229,17 @@ test('long conversations defer distant Markdown and render it when jumping to la
   const reader = page.getByLabel('会话正文');
   await expect(reader).toContainText('164 条消息');
   await expect(reader.getByRole('heading', { name: 'Result 159', exact: true })).toHaveCount(0);
-  await reader.getByText('阅读', { exact: true }).click();
+  await reader.locator('[data-reader-more] > summary').click();
   await reader.getByRole('button', { name: '最新', exact: true }).click();
   await expect(reader.getByRole('heading', { name: 'Result 159', exact: true })).toBeVisible();
+  // Stepping through the questions keeps the menu open.
+  await reader.locator('[data-reader-more] > summary').click();
   await reader.getByRole('button', { name: '上一问', exact: true }).click();
   await expect(reader.getByText('请补充回归测试', { exact: true })).toBeInViewport();
   await reader.getByRole('button', { name: '上一问', exact: true }).click();
   await expect(reader.getByText('请检查缓存策略', { exact: true })).toBeInViewport();
   await reader.getByRole('button', { name: '下一问', exact: true }).click();
   await expect(reader.getByText('请补充回归测试', { exact: true })).toBeInViewport();
-  await reader.getByText('阅读', { exact: true }).click();
   await reader.getByRole('button', { name: '开头', exact: true }).click();
   await expect(reader.getByText('请检查缓存策略', { exact: true })).toBeInViewport();
   await page.getByRole('button', { name: 'demo', exact: true }).click();
@@ -271,7 +273,9 @@ test('child session reader shows only that level and hides favorite, resume and 
   await expect(page.getByRole('button', { name: '在外部终端继续' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '导出 Markdown' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '导出 JSON' })).toHaveCount(0);
-  await expect(page.getByText('会话选项', { exact: true })).toHaveCount(0);
+  // More keeps the reading tools of the child and nothing that acts on the record.
+  await expect(page.getByRole('group', { name: '续接与命令', includeHidden: true })).toHaveCount(0);
+  await expect(page.getByRole('group', { name: '导出与项目', includeHidden: true })).toHaveCount(0);
   await page.getByRole('button', { name: '打开 Nested', exact: true }).click();
   await expect(reader).toContainText('GRAND_ONLY_SENTINEL');
   await expect(reader).not.toContainText('CHILD_ONLY_SENTINEL');

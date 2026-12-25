@@ -13,7 +13,7 @@ use crate::history::{
     ParsedSession, SessionIdentity, UsageAttribution, UsageEvent,
 };
 
-const HISTORY_FIELDS: &[&str] = &["type", "timestamp", "uuid", "message", "sessionId", "cwd", "customTitle", "aiTitle", "requestId", "agentName", "subagentName", "subagent_type"];
+const HISTORY_FIELDS: &[&str] = &["type", "timestamp", "uuid", "message", "sessionId", "cwd", "customTitle", "aiTitle", "requestId", "agentName", "subagentName", "subagent_type", "isMeta"];
 
 pub fn sources(home: &Path) -> Result<Vec<HistorySource>, String> {
     sources_controlled(home, &|| false)
@@ -60,8 +60,9 @@ pub fn sources_controlled(
         descend_sessions,
     )?;
     for source in &mut sources {
-        // v2 rereads sessions once so stored rows gain child bodies and attribution.
-        source.fingerprint = format!("claude-title-v2|{}", source.fingerprint);
+        // v2 rereads sessions once so stored rows gain child bodies and attribution, v3 so skill
+        // instructions and task notifications are told apart from what the user wrote.
+        source.fingerprint = format!("claude-title-v3|{}", source.fingerprint);
         if source.fingerprint_error.is_some() {
             continue;
         }
@@ -203,6 +204,22 @@ fn subagent_fingerprint(
     Ok(Some(crate::hex_lower(&digest.finalize())))
 }
 
+/// What a user row holds when nobody typed it: the instructions of a skill, which Claude Code marks
+/// `isMeta` and opens with the skill's directory, or one whole `<task-notification>`.
+fn injected(role: &str, row: &Value, text: &str) -> (HistoryMessageKind, Option<String>) {
+    let text = text.trim();
+    if role == "user" && row.get("isMeta").and_then(Value::as_bool) == Some(true) {
+        let directory = text.strip_prefix("Base directory for this skill: ").and_then(|rest| rest.split_once('\n')).map(|(path, _)| path.trim());
+        if let Some(name) = directory.and_then(|path| path.rsplit(['/', '\\']).find(|part| !part.is_empty())) {
+            return (HistoryMessageKind::ProjectContext, Some(name.to_owned()));
+        }
+    }
+    let notification = role == "user" && text.strip_prefix("<task-notification>\n<task-id>")
+        .and_then(|rest| rest.strip_suffix("</task-notification>"))
+        .is_some_and(|body| !body.contains("</task-notification>"));
+    (if notification { HistoryMessageKind::AgentNotification } else { HistoryMessageKind::Conversation }, None)
+}
+
 pub fn parse(source: &HistorySource) -> Result<ParsedSession, String> {
     parse_controlled(source, &|| false)
 }
@@ -243,7 +260,10 @@ pub fn parse_controlled(
             .map(str::to_owned)
             .unwrap_or_else(|| format!("line-{line}"));
         if seen.insert(id.clone()) {
-            session.add_message(id, kind, body, time);
+            match injected(kind, &row, &body) {
+                (_, Some(name)) => session.add_skill_message(id, kind, body, time, &name),
+                (class, None) => session.add_classified_message(id, kind, body, time, class),
+            }
         }
         if session.native_id.is_none() {
             session.native_id = row
@@ -307,7 +327,8 @@ pub fn parse_controlled(
                             .map(str::to_owned)
                             .unwrap_or_else(|| format!("line-{line}"));
                         if seen_ids.insert(id.clone()) {
-                            push_child_message(&mut messages, id, kind, body, time);
+                            let injected = injected(kind, &row, &body);
+                            push_child_message(&mut messages, id, kind, body, time, injected);
                         }
                     }
                     if kind != "assistant" {
@@ -451,7 +472,7 @@ pub fn identity_controlled(
                 latest = Some(latest.map_or(time, |value| value.max(time)));
             }
             if kind == "user" && session.title.is_empty() {
-                session.title_from_message(kind, &body, HistoryMessageKind::Conversation);
+                session.title_from_message(kind, &body, injected(kind, &row, &body).0);
             }
         }
     })?;
@@ -533,7 +554,7 @@ fn retarget_child(attributions: &mut BTreeMap<String, Vec<UsageAttribution>>, fr
     }
 }
 
-fn push_child_message(messages: &mut Vec<HistoryMessage>, id: String, role: &str, text: String, time: Option<i64>) {
+fn push_child_message(messages: &mut Vec<HistoryMessage>, id: String, role: &str, text: String, time: Option<i64>, (class, skill_name): (HistoryMessageKind, Option<String>)) {
     if text.trim().is_empty() {
         return;
     }
@@ -543,7 +564,8 @@ fn push_child_message(messages: &mut Vec<HistoryMessage>, id: String, role: &str
         text,
         timestamp: time,
         timestamp_source: if time.is_some() { MessageTimeSource::Native } else { MessageTimeSource::Unknown },
-        kind: HistoryMessageKind::Conversation,
+        kind: class,
+        skill_name,
     });
 }
 
@@ -676,6 +698,27 @@ fn fold_assistant(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_marked_skill_rows_and_whole_task_notifications_are_injected() {
+        let meta = serde_json::json!({"isMeta": true});
+        let typed = serde_json::json!({});
+        let skill = "Base directory for this skill: /fixture/skills/clarify\n\n# Clarify";
+        assert_eq!(injected("user", &meta, skill), (HistoryMessageKind::ProjectContext, Some("clarify".into())));
+        let notice = "<task-notification>\n<task-id>a1</task-id>\n<summary>done</summary>\n</task-notification>";
+        assert_eq!(injected("user", &typed, notice), (HistoryMessageKind::AgentNotification, None));
+        let ordinary = (HistoryMessageKind::Conversation, None);
+        for (role, row, text) in [
+            ("user", &typed, skill.to_owned()),
+            ("assistant", &meta, skill.to_owned()),
+            ("user", &meta, "Base directory for this skill:".to_owned()),
+            ("assistant", &typed, notice.to_owned()),
+            ("user", &typed, format!("{notice}\n请继续")),
+            ("user", &typed, format!("请解释 {notice}")),
+        ] {
+            assert_eq!(injected(role, row, &text), ordinary, "{role}: {text}");
+        }
+    }
 
     /// The light recovery read skips subagents and usage but must return the
     /// same identity fields, including duplicate uuids and the title row.

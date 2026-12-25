@@ -370,6 +370,7 @@ fn push_child_message(
             MessageTimeSource::Unknown
         },
         kind: HistoryMessageKind::Conversation,
+        skill_name: None,
     });
 }
 

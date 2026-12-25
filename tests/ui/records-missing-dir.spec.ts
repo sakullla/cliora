@@ -69,7 +69,8 @@ test('missing original directory keeps native session ID copyable, supports pick
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
 
-  // Native session ID is always visible and copyable even when original directory is missing.
+  // The native session ID stays readable and copyable, in More, when the original directory is missing.
+  await page.locator('[data-reader-more] > summary').click();
   const idButton = page.locator('[data-native-id-copy]');
   await expect(idButton).toBeVisible();
   await expect(idButton).toContainText('019a1234-5678-7abc-def0-1234567890ab');
@@ -430,7 +431,8 @@ test('inline recovery error remains visible if resume fails after recreating the
   await expect(page.locator('[data-missing-dir-error]')).toContainText('终端启动失败：找不到 CLI 二进制');
   await expect(page.locator('[data-missing-dir-error]')).toContainText('native-keep-error-99');
 
-  // Native session ID copy button in header remains visible and copyable.
+  // The native session ID stays copyable, in More.
+  await page.locator('[data-reader-more] > summary').click();
   await page.locator('[data-native-id-copy]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__recreateFailProbe.clipboard)).toEqual(['native-keep-error-99']);
   expect(pageErrors).toEqual([]);

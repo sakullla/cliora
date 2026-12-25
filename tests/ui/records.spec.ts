@@ -94,7 +94,7 @@ test('records show the index before scanning and reuse a fresh usage report unti
   await page.getByRole('tab', { name: '用量', exact: true }).click();
   await expect.poll(async () => (await probe()).reports).toBe(4);
   await page.getByRole('tab', { name: /^会话/ }).click();
-  await page.getByText('会话选项', { exact: true }).click();
+  await page.locator('[data-reader-more] > summary').click();
   await page.getByRole('combobox', { name: '关联会话项目' }).selectOption('project-a');
   await page.getByRole('tab', { name: '用量', exact: true }).click();
   await expect.poll(async () => (await probe()).reports).toBe(5);
@@ -176,6 +176,7 @@ test('records only lists managed CLIs and scopes session reads to them', async (
   }, emptyReport());
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+  await page.getByRole('button', { name: '筛选', exact: true }).click();
   await page.getByLabel('筛选工具').click();
   const list = page.getByRole('listbox', { name: '筛选工具' });
   await expect(list.getByRole('option')).toHaveCount(2);
@@ -252,8 +253,9 @@ test('records keep search, show native resume command and only launch on request
   expect(listLayout.count).toBeGreaterThan(8);
   expect(listLayout.overlaps).toBe(0);
   expect(listLayout.minHeight).toBeGreaterThanOrEqual(44);
-  expect(listLayout.titleLines).toBeGreaterThan(1);
-  expect(listLayout.titleLines).toBeLessThanOrEqual(2.05);
+  // A row is two lines and never more: a long title is cut.
+  expect(listLayout.minHeight).toBeLessThanOrEqual(48);
+  expect(listLayout.titleLines).toBeLessThanOrEqual(1.05);
   // The common filter stays directly reachable; the advanced controls open on request.
   await expect(page.getByText('全部会话 18', { exact: true })).toBeVisible();
   const filterBar = page.getByRole('group', { name: '会话筛选' });
@@ -261,7 +263,7 @@ test('records keep search, show native resume command and only launch on request
   const filterRow = await filterBar.evaluate((bar) => {
     const controls = [...bar.querySelectorAll<HTMLElement>('input, button[data-select-trigger], [aria-pressed], [aria-expanded]:not([data-select-trigger])')]
       .filter((control) => { const box = control.getBoundingClientRect(); return box.width > 0 && box.height > 0; });
-    const barBox = bar.getBoundingClientRect();
+    const barBox = bar.parentElement!.getBoundingClientRect();
     const boxes = controls.map((control) => control.getBoundingClientRect());
     return {
       names: controls.map((control) => control.getAttribute('aria-label') ?? control.textContent?.replace(/[☆★]/g, '').trim()),
@@ -270,15 +272,15 @@ test('records keep search, show native resume command and only launch on request
       inside: boxes.every((box) => box.left >= barBox.left - 1 && box.right <= barBox.right + 1),
     };
   });
-  expect(filterRow).toEqual({ names: ['筛选工具', '只看收藏', '更多筛选'], oneRow: true, leftToRight: true, inside: true });
+  expect(filterRow).toEqual({ names: ['只看收藏', '筛选'], oneRow: true, leftToRight: true, inside: true });
   await expect(filterBar.getByRole('button', { name: '时间范围', exact: true })).toBeHidden();
-  await filterBar.getByRole('button', { name: '更多筛选', exact: true }).click();
+  await filterBar.getByRole('button', { name: '筛选', exact: true }).click();
   await expect(filterBar.getByRole('button', { name: '时间范围', exact: true })).toBeVisible();
   await expect(filterBar.getByRole('button', { name: '筛选项目', exact: true })).toBeVisible();
   await expect(filterBar.getByRole('button', { name: '筛选模型', exact: true })).toBeVisible();
   await expect(page.getByLabel('原生恢复命令')).toContainText("'resume' '1111-2222'");
   await expect(page.getByLabel('原生恢复命令')).toBeHidden();
-  await page.getByText('会话选项', { exact: true }).click();
+  await page.locator('[data-reader-more] > summary').click();
   await page.getByText('查看恢复命令', { exact: true }).click();
   const scrollSplit = await page.evaluate(() => {
     const list = document.querySelector('main [aria-label="会话列表"]');
@@ -308,13 +310,13 @@ test('records keep search, show native resume command and only launch on request
   const resumeOutside = page.getByRole('button', { name: '在外部终端继续' });
   await expect(resumeOutside).toBeVisible();
   await expect(resumeOutside).toHaveAttribute('data-variant', 'primary');
-  const exportDetails = page.locator('details').filter({ has: page.getByText('会话选项', { exact: true }) });
+  const exportDetails = page.locator('details').filter({ has: page.locator('summary[aria-label="更多"]') });
   await expect(exportDetails).toHaveCount(1);
-  await page.getByText('会话选项', { exact: true }).click();
+  await page.locator('[data-reader-more] > summary').click();
   await expect(exportDetails).not.toHaveAttribute('open');
   await expect(exportDetails.getByRole('button', { name: '导出 Markdown' })).toBeHidden();
-  expect(await resumeOutside.evaluate((button) => button.closest('details')?.querySelector('summary')?.textContent?.includes('会话选项') ?? false)).toBe(false);
-  await page.getByText('会话选项', { exact: true }).click();
+  expect(await resumeOutside.evaluate((button) => !!button.closest('details'))).toBe(false);
+  await page.locator('[data-reader-more] > summary').click();
   await page.evaluate(() => { (window as typeof window & { __recordControl: { delayYolo: boolean } }).__recordControl.delayYolo = true; });
   await page.getByRole('combobox', { name: '恢复模式' }).selectOption('yolo');
   await expect(page.getByLabel('原生恢复命令')).toHaveCount(0);
@@ -829,7 +831,7 @@ test('native credits retain billing groups and unknown tokens across detail, rep
   await expect(native).toContainText('原生标记：可计费');
   await expect(native).toContainText('计费状态未知');
   await expect(native).toContainText('5 条记录没有 token');
-  await page.getByText('会话选项', { exact: true }).click();
+  await page.locator('[data-reader-more] > summary').click();
   await page.getByText('查看恢复命令', { exact: true }).click();
   await expect(page.getByLabel('原生恢复命令')).toContainText('qoderclicn -r 11111111-2222-4333-8444-555555555555');
   await expect.poll(() => page.evaluate(() => (window as any).__qoderHistoryCalls.filter((call: any) => call.command === 'resume_history_session').length)).toBe(0);
@@ -992,7 +994,8 @@ test('session detail shows a child on the chat timeline and opens one level at a
   await expect(page.getByRole('button', { name: '在外部终端继续' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '导出 Markdown' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '导出 JSON' })).toHaveCount(0);
-  await expect(page.getByText('会话选项', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('group', { name: '续接与命令', includeHidden: true })).toHaveCount(0);
+  await expect(page.getByRole('group', { name: '导出与项目', includeHidden: true })).toHaveCount(0);
   await reader.getByRole('button', { name: '打开 Nested', exact: true }).click();
   await expect(reader).toContainText('GRAND_BODY');
   await expect(reader).not.toContainText('CHILD_BODY');
@@ -1000,7 +1003,7 @@ test('session detail shows a child on the chat timeline and opens one level at a
   await expect(reader).toContainText('PARENT_ONLY');
   await expect(page.getByRole('button', { name: '收藏会话' })).toBeVisible();
   await expect(page.getByRole('button', { name: '在外部终端继续' })).toBeVisible();
-  await page.getByText('会话选项', { exact: true }).click();
+  await page.locator('[data-reader-more] > summary').click();
   await page.getByText('查看恢复命令', { exact: true }).click();
   await expect(page.getByLabel('原生恢复命令')).toContainText('parent-native-42');
   await expect(page.getByLabel('原生恢复命令')).not.toContainText('child-review');
@@ -1166,7 +1169,7 @@ test('hidden records release message DOM, ignore late detail reads and restore t
   const nav = page.getByRole('navigation', { name: '页面' });
   await nav.getByRole('button', { name: '记录' }).click();
   await expect(page.getByText('RELEASE_THIS_TRANSCRIPT')).toBeVisible();
-  await page.getByText('会话选项', { exact: true }).click();
+  await page.locator('[data-reader-more] > summary').click();
   await page.getByRole('combobox', { name: '恢复模式' }).selectOption('yolo');
   await nav.getByRole('button', { name: '首页' }).click();
   await expect(page.getByText('RELEASE_THIS_TRANSCRIPT')).toHaveCount(0);
@@ -1180,7 +1183,7 @@ test('hidden records release message DOM, ignore late detail reads and restore t
   await nav.getByRole('button', { name: '记录' }).click();
   await expect(page.getByText('RELEASE_THIS_TRANSCRIPT')).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as any).recordMemoryProbe.reads)).toBe(3);
-  await page.getByText('会话选项', { exact: true }).click();
+  await page.locator('[data-reader-more] > summary').click();
   await expect(page.getByRole('combobox', { name: '恢复模式' })).toHaveValue('yolo');
 });
 
@@ -1204,7 +1207,7 @@ test('the resume mode starts from the CLI default mode', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
   await expect(page.getByText('DEFAULT_MODE_TRANSCRIPT')).toBeVisible();
-  await page.getByText('会话选项', { exact: true }).click();
+  await page.locator('[data-reader-more] > summary').click();
   await expect(page.getByRole('combobox', { name: '恢复模式' })).toHaveValue('yolo');
 });
 
@@ -1301,7 +1304,7 @@ test('returning to a conversation restores find, reading options, match and plac
   await page.keyboard.press('Enter');
   await page.keyboard.press('Enter');
   await expect(reader.getByRole('status')).toHaveText('3 / 4 条');
-  await reader.getByText('阅读', { exact: true }).click();
+  await reader.locator('[data-reader-more] > summary').click();
   await reader.getByRole('checkbox', { name: '显示原文', exact: true }).check();
   await page.keyboard.press('Escape');
   // Read from the middle of the conversation, a little into message m20.
@@ -1558,7 +1561,7 @@ test('with conversations preferred, a session the ACP entry can load continues a
   expect(request).toMatchObject({ toolId: 'codex', interaction: 'acp', resumeNativeId: 'thread-1111', directory: 'C:/project', sessionId: null, worktreeIntent: 'given', mode: 'normal' });
 
   // The terminal resume is still there, in the session options.
-  await page.getByText('会话选项').click();
+  await page.locator('[data-reader-more] > summary').click();
   await page.getByRole('button', { name: '改用终端继续' }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__acpResume.map((call: any) => call.command))).toEqual(['launch_cli', 'resume_history_session']);
 });
@@ -1806,8 +1809,8 @@ test('the header has two levels, states each filter once and leaves the first sc
   const layout = await page.evaluate(() => {
     const middle = (node: Element | null) => { const box = node!.getBoundingClientRect(); return (box.top + box.bottom) / 2; };
     const spread = (selectors: string[]) => { const found = selectors.map((selector) => middle(document.querySelector(selector))); return Math.max(...found) - Math.min(...found); };
-    const first = ['main h1', 'main [role="tablist"]', 'input[data-page-search]', '[aria-label="刷新本机记录"]'];
-    const second = ['[aria-label="筛选工具"]', '[aria-controls="records-more-filters"]'];
+    const first = ['main h1', 'main [role="tablist"]', '[aria-label="刷新本机记录"]'];
+    const second = ['input[data-page-search]', '[aria-label="只看收藏"]', '[aria-controls="records-more-filters"]'];
     return {
       first: spread(first), second: spread(second),
       order: middle(document.querySelector(second[0])) - middle(document.querySelector(first[0])),
@@ -1816,13 +1819,13 @@ test('the header has two levels, states each filter once and leaves the first sc
       overflow: document.documentElement.scrollWidth > innerWidth,
     };
   });
-  // Title, tabs and search lead; what narrows the list stands in a row below them.
+  // Title, tabs and refresh lead; search and what narrows the list stand in one row below them.
   expect(layout.first).toBeLessThanOrEqual(3);
   expect(layout.second).toBeLessThanOrEqual(3);
   expect(layout.order).toBeGreaterThan(20);
   // Before the redesign the conversation started at 492 and the list at 392 in this window.
-  expect(layout.firstMessage).toBeLessThan(300);
-  expect(layout.firstRow).toBeLessThan(200);
+  expect(layout.firstMessage).toBeLessThan(160);
+  expect(layout.firstRow).toBeLessThan(150);
   expect(layout.overflow).toBe(false);
 });
 
@@ -1878,6 +1881,13 @@ const LONG_ZH = '果园灌溉计划需要按照地块重新核对每一条支线
 const LONG_EN = 'OrchardIrrigationPlanWithoutAnySpaces'.repeat(8).slice(0, 300);
 const LONG_ID = '0190aaaa-0000-7000-8000-'.repeat(6);
 const LONG_PROJECT = [{ id: 'orchard', name: LONG_EN, path: `/work/${LONG_EN}`, available: true, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {} }];
+/** Opens More when it is closed, and the question list in it. */
+async function openOutline(reader: import('@playwright/test').Locator) {
+  const more = reader.locator('[data-reader-more]');
+  if (await more.getAttribute('open') === null) await more.locator('> summary').click();
+  const list = more.getByRole('button', { name: '提问目录' });
+  if (await list.getAttribute('aria-expanded') !== 'true') await list.click();
+}
 /** What sticks out sideways: page, list, reader column, header rows, or a header control outside its column or the window. */
 const sidewaysOverflow = (page: import('@playwright/test').Page) => page.evaluate(() => {
   const found: string[] = [];
@@ -1903,7 +1913,7 @@ const sidewaysOverflow = (page: import('@playwright/test').Page) => page.evaluat
 
 // The title is one cut line in either language, so each state takes one of them.
 for (const [language, title, state, fixture, control] of [
-  ['Chinese', LONG_ZH, 'ready', {}, '在工作台继续'],
+  ['Chinese', LONG_ZH, 'ready', {}, '继续对话 · 在工作台继续'],
   ['unspaced English', LONG_EN, 'refused', { planError: { message: LONG_EN, launch_stage: 'tool' } }, '前往工具页'],
   ['unspaced English', LONG_EN, 'directory missing', { resumeReason: '原项目目录不存在，请先关联有效目录', resumeBlock: 'missing_directory', detail: { originalCwdMissing: true, effectiveCwd: null } }, '重建原目录并恢复'],
 ] as const) {
@@ -1921,7 +1931,7 @@ for (const [language, title, state, fixture, control] of [
         const where = `${width} ${density}`;
         await expect(main.getByRole('button', { name: control, exact: true }), where).toBeInViewport({ ratio: 1 });
         await expect(page.getByRole('button', { name: '收藏会话', exact: true }), where).toBeInViewport({ ratio: 1 });
-        await expect(page.locator('summary', { hasText: '会话选项' }), where).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('[data-reader-more] > summary'), where).toBeInViewport({ ratio: 1 });
         await expect.poll(() => sidewaysOverflow(page), where).toEqual([]);
         // One line, cut with an ellipsis, with the whole title on hover.
         const line = await heading.evaluate((node) => ({ height: node.getBoundingClientRect().height, line: Number.parseFloat(getComputedStyle(node).lineHeight), cut: node.scrollWidth > node.clientWidth, overflow: getComputedStyle(node).textOverflow, title: node.getAttribute('title') }));
@@ -1929,15 +1939,14 @@ for (const [language, title, state, fixture, control] of [
         expect(line, where).toMatchObject({ overflow: 'ellipsis', title });
         if (title === LONG_EN) expect(line.cut, where).toBe(true);
       }
-      // The menus hold the same long values.
-      for (const name of width < 1900 ? ['会话选项', '提问目录'] : ['会话选项']) {
-        await main.locator('summary', { hasText: name }).click();
-        const panel = main.getByRole('region', { name, exact: true }).or(main.locator('details[open] > div')).first();
-        await expect(panel, `${name} ${width}`).toBeVisible();
-        expect(await panel.evaluate((node) => { const box = node.getBoundingClientRect(); return node.scrollWidth <= node.clientWidth + 1 && box.left >= 0 && box.right <= innerWidth; }), `${name} ${width}`).toBe(true);
-        await page.keyboard.press('Escape');
-        await expect(main.locator('details[open]')).toHaveCount(0);
-      }
+      // The menu holds the same long values, with the questions open in it as well.
+      await main.locator('[data-reader-more] > summary').click();
+      const panel = main.getByRole('region', { name: '更多', exact: true });
+      await expect(panel, `${width}`).toBeVisible();
+      if (width < 1900) await panel.getByRole('button', { name: '提问目录' }).click();
+      expect(await panel.evaluate((node) => { const box = node.getBoundingClientRect(); return node.scrollWidth <= node.clientWidth + 1 && box.left >= 0 && box.right <= innerWidth; }), `${width}`).toBe(true);
+      await page.keyboard.press('Escape');
+      await expect(main.locator('details[open]')).toHaveCount(0);
     }
   });
 }
@@ -2103,21 +2112,21 @@ test('details and questions stand beside a wide reader and move into menus in a 
   await page.setViewportSize({ width: 1160, height: 780 });
   await expect(outline).toHaveCount(0);
   await expect(details).toHaveCount(0);
-  const menu = reader.locator('details').filter({ has: page.locator('summary', { hasText: '提问目录' }) });
-  await menu.locator('summary').click();
+  const menu = reader.locator('[data-reader-more]');
+  await openOutline(reader);
   await menu.getByRole('button', { name: 'Question 5' }).click();
   await expect(menu).not.toHaveAttribute('open');
   await expect(reader.locator('[data-message-id="m8"]')).toBeInViewport();
   const place = await messageTop(page, 'm8');
   // Looking at the details and leaving the page both return to the same place.
-  await reader.getByText('会话选项', { exact: true }).click();
+  await reader.locator('[data-reader-more] > summary').click();
   await expect(reader.getByRole('region', { name: '会话信息' })).toContainText('/work/orchard/core');
   await page.keyboard.press('Escape');
   expect(await messageTop(page, 'm8')).toBe(place);
   await page.setViewportSize({ width: 720, height: 780 });
   if (await page.locator('main').getByLabel('会话列表').isVisible()) await page.locator('[data-session-id="orchard-0"]').click();
-  for (const name of ['会话选项', '提问目录']) {
-    await reader.locator('summary', { hasText: name }).click();
+  {
+    await openOutline(reader);
     const box = (await reader.locator('details[open] > div').boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(16);
     expect(box.x + box.width).toBeLessThanOrEqual(704);
@@ -2125,88 +2134,88 @@ test('details and questions stand beside a wide reader and move into menus in a 
   }
   await page.setViewportSize({ width: 1160, height: 780 });
   await expect(reader.locator('[data-message-id="m8"]')).toBeAttached();
-  await reader.getByText('阅读', { exact: true }).click();
+  await reader.locator('[data-reader-more] > summary').click();
   await reader.getByRole('button', { name: '开头', exact: true }).click();
-  await reader.locator('summary', { hasText: '提问目录' }).click();
+  await openOutline(reader);
   await reader.getByRole('button', { name: 'Question 5' }).click();
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true }).click();
   await openRecords(page);
   await expect.poll(async () => Math.abs((await messageTop(page, 'm8'))! - place!)).toBeLessThanOrEqual(4);
 });
 
-/** The reader's menus at a width where all three of them exist. */
+/** The reader's menu at a width where it holds everything. */
 async function openReaderMenus(page: import('@playwright/test').Page) {
   await page.setViewportSize({ width: 1160, height: 780 });
   await installResume(page, {});
   await page.goto('/');
   await openRecords(page);
   const reader = page.getByLabel('会话正文');
-  const menu = (name: string) => reader.locator('details').filter({ has: page.locator('summary', { hasText: name }) }).first();
-  const open = async (name: string) => { await menu(name).locator('summary').first().click(); await expect(menu(name)).toHaveAttribute('open', ''); };
+  const menu = reader.locator('[data-reader-more]');
+  const open = async () => { await menu.locator('> summary').click(); await expect(menu).toHaveAttribute('open', ''); };
   const focusMain = () => page.evaluate(() => document.getElementById('main')!.focus());
   return { reader, menu, open, focusMain };
 }
 
 test('the words of a reading choice toggle it and the menu stays open', async ({ page }) => {
   const { reader, menu, open } = await openReaderMenus(page);
-  await open('阅读');
+  await open();
   const questions = reader.getByRole('checkbox', { name: '只看提问', exact: true });
   // The reader names the filter as well once it is on.
   const words = reader.locator('label', { hasText: '只看提问' }).getByText('只看提问', { exact: true });
   await words.click();
   await expect(questions).toBeChecked();
-  await expect(menu('阅读')).toHaveAttribute('open', '');
+  await expect(menu).toHaveAttribute('open', '');
   await words.click();
   await expect(questions).not.toBeChecked();
 });
 
 test('plain text and empty space in a reader menu can be pressed and selected without closing it', async ({ page }) => {
   const { reader, menu, open } = await openReaderMenus(page);
-  await open('会话选项');
+  await open();
   const facts = reader.getByRole('region', { name: '会话信息' });
   await facts.getByText('会话信息', { exact: true }).click();
   // Text takes no focus itself: the press hands it to the page around the menu.
   expect(await page.evaluate(() => document.activeElement?.id)).toBe('main');
-  await expect(menu('会话选项')).toHaveAttribute('open', '');
+  await expect(menu).toHaveAttribute('open', '');
   const label = (await facts.locator('dt').first().boundingBox())!;
   await page.mouse.move(label.x + 1, label.y + label.height / 2);
   await page.mouse.down();
   await page.mouse.move(label.x + label.width - 1, label.y + label.height / 2, { steps: 4 });
   await page.mouse.up();
   expect(await page.evaluate(() => getSelection()!.toString().trim())).not.toBe('');
-  await expect(menu('会话选项')).toHaveAttribute('open', '');
+  await expect(menu).toHaveAttribute('open', '');
   // Escape still closes it from there and gives the focus back.
   await page.keyboard.press('Escape');
-  await expect(menu('会话选项')).not.toHaveAttribute('open');
-  await expect(menu('会话选项').locator('summary').first()).toBeFocused();
+  await expect(menu).not.toHaveAttribute('open');
+  await expect(menu.locator('> summary')).toBeFocused();
 
-  await open('提问目录');
+  await openOutline(reader);
   // The panel fills once it is open and slides 3px down into place; the click waits for both, so it lands inside its edge.
   await expect(reader.getByRole('button', { name: 'Question 5' })).toBeVisible();
-  await menu('提问目录').locator('> div').click({ position: { x: 3, y: 3 } });
-  await expect(menu('提问目录')).toHaveAttribute('open', '');
+  await menu.locator('> div').click({ position: { x: 3, y: 3 } });
+  await expect(menu).toHaveAttribute('open', '');
   await reader.getByRole('heading', { name: 'Prune the orchard map' }).click();
-  await expect(menu('提问目录')).not.toHaveAttribute('open');
+  await expect(menu).not.toHaveAttribute('open');
 });
 
 test('a menu button works when the press leaves the focus on the page, as in WKWebView', async ({ page }) => {
   const { reader, menu, open, focusMain } = await openReaderMenus(page);
-  await open('会话选项');
+  await open();
   await reader.getByRole('button', { name: '导出 Markdown' }).hover();
   await page.mouse.down();
   await focusMain();
   await page.mouse.up();
   await expect.poll(() => page.evaluate(() => (window as any).__resume.calls.includes('plugin:dialog|save'))).toBe(true);
-  await expect(menu('会话选项')).toHaveAttribute('open', '');
+  await expect(menu).toHaveAttribute('open', '');
 });
 
 test('tabbing past the last control closes a reader menu', async ({ page }) => {
   const { reader, menu, open } = await openReaderMenus(page);
-  await open('阅读');
-  await reader.getByRole('button', { name: '最新', exact: true }).focus();
-  await expect(menu('阅读')).toHaveAttribute('open', '');
+  await open();
+  await menu.locator('button:visible, select:visible, summary:visible, input:visible').last().focus();
+  await expect(menu).toHaveAttribute('open', '');
   await page.keyboard.press('Tab');
-  await expect(menu('阅读')).not.toHaveAttribute('open');
+  await expect(menu).not.toHaveAttribute('open');
 });
 
 test('the first visit leaves the focus on the page title even while the page is still loading', freshPage('page.route'), async ({ page }) => {
@@ -2261,10 +2270,10 @@ test('a subagent notification is one line that opens formatted and never counts 
   await expect(reader.locator('[data-message-id="q2"]')).toContainText('<subagent_notification>{"agent_path":');
   await expect(reader.locator('[data-message-id="q2"]')).not.toHaveAttribute('data-context');
 
-  await reader.locator('summary', { hasText: '提问目录' }).click();
+  await openOutline(reader);
   await expect(reader.locator('[data-outline-id]')).toHaveCount(2);
   await page.keyboard.press('Escape');
-  await reader.getByText('阅读', { exact: true }).click();
+  await reader.locator('[data-reader-more] > summary').click();
   await reader.getByRole('checkbox', { name: '显示原文', exact: true }).check();
   await expect(notice).toContainText('"agent_path":"/root/orchard_review"');
   await reader.getByRole('checkbox', { name: '只看提问', exact: true }).check();
@@ -2310,7 +2319,7 @@ test('the title, the way to continue and the reading tools stay in view anywhere
       await expect.poll(async () => (await readerScroll(page))!.top, where).toBeGreaterThan(100);
       const bar = page.locator('[data-reader-bar]');
       for (const item of [bar.getByRole('heading', { name: 'Prune the orchard map' }), bar.getByRole('button', { name: '在工作台继续' }), bar.getByRole('button', { name: '查找本会话' }),
-        bar.getByRole('button', { name: '上一问' }), bar.getByRole('button', { name: '下一问' }), bar.locator('summary', { hasText: '会话选项' }), bar.locator('summary', { hasText: '阅读' })]) await expect(item, where).toBeInViewport({ ratio: 1 });
+        bar.getByRole('button', { name: '收藏会话' }), bar.locator('[data-reader-more] > summary')]) await expect(item, where).toBeInViewport({ ratio: 1 });
       await expect.poll(() => sidewaysOverflow(page), where).toEqual([]);
     }
   }
@@ -2333,14 +2342,16 @@ test('rows keep their height and their columns while the way to continue appears
   await page.mouse.move(0, 0);
   await action.focus();
   await expect.poll(opacity).toBe('1');
-  // The open record offers it as well; the times end at one line.
-  await expect(page.locator('[data-row-resume="orchard-0"]')).toHaveCSS('opacity', '1');
+  // The open record has its button in the reader, so its row is as quiet as the others; the times end at one line.
+  await expect(page.locator('[data-row-resume="orchard-0"]')).toHaveCSS('opacity', '0');
+  // A row in use shows its button in place of the time.
+  await action.blur();
   const ends = await page.locator('[data-session-id] time').evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().right)));
   expect(new Set(ends).size).toBe(1);
 });
 
 // English has the longer times and counts beside a project name.
-test('a long result list keeps roomy rows, whole project names and its first screen', freshPage('page.clock'), async ({ page }) => {
+test('a long result list keeps low rows, whole project names and its first screen', freshPage('page.clock'), async ({ page }) => {
   await page.clock.setFixedTime(new Date(FEEDBACK_NOW));
   await page.addInitScript(uiMock, 'light');
   await page.addInitScript(installFeedbackOverrides, { kind: 'records', data: redesignRecords(), language: 'en', storage: { 'cliora:sidebar-collapsed': 'false', 'cliora:interface-density': 'standard' } });
@@ -2352,7 +2363,7 @@ test('a long result list keeps roomy rows, whole project names and its first scr
   await expect(page.locator('[data-session-id^="row"]')).toHaveCount(0);
   await expect(page.locator('[data-session-id="hit4"]')).toBeVisible();
   // Rows whole on the first screen in the reported windows, as before the rows got their room back.
-  for (const [width, height, first] of [[1160, 780, 8], [1366, 780, 8], [1920, 1080, 14]] as const) {
+  for (const [width, height, first] of [[1160, 780, 12], [1366, 780, 12], [1920, 1080, 18]] as const) {
     await page.setViewportSize({ width, height });
     const seen = await rows.evaluateAll((nodes) => {
       const list = nodes[0].closest<HTMLElement>('[aria-label][class]:not(button)')!.getBoundingClientRect();
@@ -2367,7 +2378,8 @@ test('a long result list keeps roomy rows, whole project names and its first scr
       };
     });
     expect(seen.height, `${width}`).toBeGreaterThanOrEqual(44);
-    expect(seen.gap, `${width}`).toBeGreaterThanOrEqual(4);
+    expect(seen.height, `${width}`).toBeLessThanOrEqual(44);
+    expect(seen.gap, `${width}`).toBeGreaterThanOrEqual(0);
     expect(seen.shown, `${width}`).toBeGreaterThanOrEqual(first);
     expect(seen.cut, `${width}`).toEqual([]);
   }
@@ -2382,7 +2394,7 @@ test('a long result list keeps roomy rows, whole project names and its first scr
   expect(room.shown).toBeGreaterThanOrEqual(120);
 });
 
-test('the way to continue stays clear of a two-line title and level with the time', async ({ page }) => {
+test('the way to continue stays clear of a long title and centred in the row', async ({ page }) => {
   await page.setViewportSize({ width: 1160, height: 780 });
   await installResume(page, { session: { title: 'Prune the orchard map, then label every seed tray and write the water schedule for the north rows' } });
   await page.goto('/');
@@ -2394,17 +2406,17 @@ test('the way to continue stays clear of a two-line title and level with the tim
       window.dispatchEvent(new StorageEvent('storage', { key: 'cliora:interface-density', newValue: value }));
     }, density);
     await expect(page.locator('html')).toHaveAttribute('data-density', density);
+    await page.locator('[data-session-id="orchard-0"]').hover();
     await expect(page.locator('[data-row-resume="orchard-0"]')).toHaveCSS('opacity', '1');
     const place = await page.locator('[data-session-id="orchard-0"]').evaluate((row) => {
       const title = row.querySelector('strong')!;
-      const box = title.getBoundingClientRect();
-      const time = row.querySelector('time')!.getBoundingClientRect();
+      const inner = title.getBoundingClientRect().right - parseFloat(getComputedStyle(title).paddingRight);
+      const box = row.getBoundingClientRect();
       const action = document.querySelector('[data-row-resume="orchard-0"]')!.getBoundingClientRect();
-      return { density: document.documentElement.dataset.density, lines: Math.round(box.height / parseFloat(getComputedStyle(title).lineHeight)), gap: action.top - box.bottom, offset: Math.abs((action.top + action.bottom - time.top - time.bottom) / 2) };
+      return { lines: Math.round(title.getBoundingClientRect().height / parseFloat(getComputedStyle(title).lineHeight)), gap: action.left - inner, offset: Math.abs((action.top + action.bottom - box.top - box.bottom) / 2) };
     });
-    expect(place.density).toBe(density);
-    expect(place.lines, density).toBe(2);
-    expect(place.gap, density).toBeGreaterThanOrEqual(1);
+    expect(place.lines, density).toBe(1);
+    expect(place.gap, density).toBeGreaterThanOrEqual(0);
     expect(place.offset, density).toBeLessThanOrEqual(1);
   }
 });
@@ -2415,15 +2427,18 @@ test('a chosen tool is cleared on its own and each condition is on screen once',
   await openRecords(page);
   const bar = page.getByRole('group', { name: '会话筛选' });
   await page.getByRole('textbox', { name: '搜索会话' }).fill('orchard');
+  await bar.getByRole('button', { name: '筛选', exact: true }).click();
   await bar.getByRole('button', { name: '筛选工具', exact: true }).click();
   await page.getByRole('option', { name: 'Codex', exact: true }).click();
   await expect(bar.getByRole('button', { name: '筛选工具', exact: true })).toContainText('Codex');
   await expect(page.getByLabel('已启用的筛选')).toHaveCount(0);
-  await bar.getByRole('button', { name: '清除工具筛选' }).click();
-  await expect(bar.getByRole('button', { name: '筛选工具', exact: true })).toContainText('全部工具');
-  await expect(bar.getByRole('button', { name: '清除工具筛选' })).toHaveCount(0);
+  // Closed, the panel leaves one chip per condition, and the chip clears it.
+  await bar.getByRole('button', { name: /^筛选(?!工具|项目|模型)/ }).click();
+  await expect(bar.getByRole('button', { name: '筛选工具', exact: true })).toBeHidden();
+  await page.getByLabel('已启用的筛选').getByRole('button', { name: /Codex/ }).click();
+  await expect(page.getByLabel('已启用的筛选')).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: '搜索会话' })).toHaveValue('orchard');
-  await bar.getByRole('button', { name: '清除全部筛选' }).click();
+  await page.getByRole('button', { name: '清除全部筛选' }).click();
   await expect(page.getByRole('textbox', { name: '搜索会话' })).toHaveValue('');
 });
 
@@ -2441,14 +2456,63 @@ test('without hover the continue button of a one-line title stays off the date a
       await page.evaluate((value) => { document.documentElement.dataset.density = value; }, density);
       const layout = await button.evaluate((node) => {
         const box = node.getBoundingClientRect();
-        const row = node.parentElement!;
-        const date = row.querySelector('time')!.getBoundingClientRect();
-        const reach = -Number.parseFloat(getComputedStyle(node, '::after').bottom);
-        const x = box.left + box.width / 2;
-        return { width: box.width, height: box.height, reach, gap: date.top - box.bottom - reach, hit: document.elementFromPoint(x, box.bottom + reach - 1) === node };
+        const row = node.parentElement!.getBoundingClientRect();
+        const date = node.parentElement!.querySelector('time')!.getBoundingClientRect();
+        return { size: Math.min(box.width, box.height), gap: box.left - date.right, date: date.width, inside: box.top >= row.top && box.bottom <= row.bottom, hit: node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)) };
       });
-      expect(layout, density).toMatchObject({ width: 30, height: 24, reach: 3, hit: true });
+      expect(layout, density).toMatchObject({ inside: true, hit: true });
+      expect(layout.size, density).toBeGreaterThanOrEqual(28);
+      expect(layout.date, density).toBeGreaterThan(20);
       expect(layout.gap, density).toBeGreaterThanOrEqual(0);
     }
   } finally { await context.close(); }
+});
+
+test('attached skill instructions are one line, open on request and open by themselves when find hits them', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  const skill = `<skill>\n<name>orchard-care</name>\n<path>/skills/orchard-care/SKILL.md</path>\n${'Water the rows.\n'.repeat(40)}SKILL_ONLY\n</skill>`;
+  await installResume(page, { detail: { messages: [
+    { id: 'q1', role: 'user', text: 'Which rows are dry?', timestamp: 1790668800000, kind: 'conversation' },
+    { id: 's1', role: 'user', text: skill, timestamp: 1790668800000, kind: 'project_context', skillName: 'orchard-care' },
+    // The adapter did not mark this one, so it stays what the user wrote.
+    { id: 'q2', role: 'user', text: '<skill> is a tag I am asking about', timestamp: 1790668860000, kind: 'conversation' },
+    { id: 'a1', role: 'assistant', text: 'Two rows.', timestamp: 1790668861000, kind: 'conversation' },
+  ] } });
+  await page.goto('/');
+  await openRecords(page);
+  const reader = page.getByLabel('会话正文');
+  const attached = reader.locator('[data-message-id="s1"]');
+  const toggle = attached.getByRole('button', { name: /^附带了技能说明/ });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle).toContainText('orchard-care');
+  expect((await attached.boundingBox())!.height).toBeLessThanOrEqual(44);
+  await expect(reader).not.toContainText('SKILL_ONLY');
+  await expect(reader.locator('[data-message-id="q2"]')).toContainText('<skill> is a tag I am asking about');
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(attached).toContainText('SKILL_ONLY');
+  await page.keyboard.press('Enter');
+  await expect(reader).not.toContainText('SKILL_ONLY');
+  await reader.getByRole('button', { name: '查找本会话' }).click();
+  await reader.getByRole('textbox', { name: '查找本会话' }).fill('SKILL_ONLY');
+  await expect(attached.locator('mark')).toHaveText('SKILL_ONLY');
+  await page.keyboard.press('Escape');
+  await expect(reader).not.toContainText('SKILL_ONLY');
+});
+
+test('the header and the conversation are one column at every width', async ({ page }) => {
+  await installResume(page, {});
+  await page.goto('/');
+  await openRecords(page);
+  await expect(page.locator('[data-reader-root] [data-message-id="m1"]')).toBeAttached();
+  for (const width of [720, 1160, 1440, 1920, 2560]) {
+    await page.setViewportSize({ width, height: 900 });
+    if (await page.locator('[data-session-id="orchard-0"]').isVisible()) await page.locator('[data-session-id="orchard-0"]').click();
+    await expect(page.locator('[data-reader-bar]')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => {
+      const head = document.querySelector('[data-reader-bar] h2')!.parentElement!.parentElement!.getBoundingClientRect();
+      const text = document.querySelector('[data-reader-root] [data-message-id]')!.getBoundingClientRect();
+      return { left: Math.abs(head.left - text.left) <= 1, right: Math.abs(head.right - text.right) <= 1, oneLine: head.height <= 60 };
+    }), `${width}`).toEqual({ left: true, right: true, oneLine: true });
+  }
 });

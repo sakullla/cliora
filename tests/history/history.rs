@@ -151,7 +151,7 @@ fn codex_agent_notifications_are_reclassified_once_and_keep_user_links() {
     db.with_connection(|conn| {
         conn.execute_batch("INSERT INTO projects(id,name,path) VALUES ('linked-project','Linked','/fixture/elsewhere');
             UPDATE history_sessions SET project_id='linked-project', favorite=1, title='indexed before';
-            UPDATE history_sessions SET source_fingerprint=replace(source_fingerprint,'codex-context-v3|','codex-context-v2|'),
+            UPDATE history_sessions SET source_fingerprint=replace(source_fingerprint,'codex-context-v4|','codex-context-v3|'),
                 messages_json=replace(messages_json,'agent_notification','conversation') WHERE tool='codex';")
             .map_err(|error| error.to_string())
     }).unwrap();
@@ -168,6 +168,28 @@ fn codex_agent_notifications_are_reclassified_once_and_keep_user_links() {
         .map(|_| ()).map_err(|error| error.to_string())).unwrap();
     refresh(&db, &registry, temp.path()).unwrap();
     assert_eq!(detail(&db, &id).unwrap().session.title, "not reread");
+}
+
+/// The body cache holds the name as an optional field, so a release that does not know it keeps reading it.
+#[test]
+fn codex_skill_instructions_are_context_and_never_the_title() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join(".codex/sessions");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("rollout-skill.jsonl");
+    let skill = "<skill>\n<name>demo:clarify</name>\n<path>/fixture/clarify/SKILL.md</path>\n# Clarify\n</skill>";
+    let rows: Vec<String> = [skill, "请核对示例模块"].iter().map(|text| serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}}).to_string()).collect();
+    fs::write(&path, rows.join("\n") + "\n").unwrap();
+    let db = Database::open(&temp.path().join("index.db")).unwrap();
+    let registry = Registry::with_adapters(vec![&CODEX]).unwrap();
+    refresh(&db, &registry, temp.path()).unwrap();
+    let parsed = detail(&db, &indexed_id(&db, &path)).unwrap();
+    assert_eq!(parsed.session.title, "请核对示例模块");
+    assert_eq!(parsed.messages[0].kind, HistoryMessageKind::ProjectContext);
+    assert_eq!(parsed.messages[0].skill_name.as_deref(), Some("demo:clarify"));
+    assert_eq!(parsed.messages[0].text, skill, "text is stored verbatim");
+    assert_eq!(serde_json::to_value(&parsed.messages[0]).unwrap()["skillName"], "demo:clarify");
+    assert!(serde_json::to_value(&parsed.messages[1]).unwrap().get("skillName").is_none());
 }
 
 #[test]
@@ -2121,6 +2143,7 @@ fn transcript(id: &str, role: &str, text: &str) -> HistoryMessage {
         timestamp: Some(FIXTURE_DAY),
         timestamp_source: MessageTimeSource::Native,
         kind: HistoryMessageKind::Conversation,
+        skill_name: None,
     }
 }
 

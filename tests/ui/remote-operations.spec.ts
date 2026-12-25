@@ -124,11 +124,11 @@ test('a remote record resumes on its own host and a record without a native id s
   const reader = page.getByRole('region', { name: '记录内容' });
   // The newest record is opened first: it resumes as a workbench terminal, as the saved setting says.
   await expect(reader.getByRole('heading', { name: '可恢复的远端对话' })).toBeVisible();
-  const resume = reader.getByRole('button', { name: '在工作台继续', exact: true });
+  const resume = reader.getByRole('button', { name: '继续对话 · 在工作台继续', exact: true });
   await expect(resume).toBeVisible();
   expect(await resume.getAttribute('data-resume-interaction')).toBe('terminal');
   // Export and project linking read the local index, so a remote record offers neither.
-  await reader.getByText('会话选项', { exact: true }).click();
+  await reader.locator('[data-reader-more] > summary').click();
   await expect(reader.getByText('查看恢复命令', { exact: true })).toBeVisible();
   await expect(reader.getByRole('button', { name: '导出 Markdown', exact: true })).toHaveCount(0);
   await expect(reader.getByRole('combobox', { name: '关联项目' })).toHaveCount(0);
@@ -147,7 +147,7 @@ test('a remote record resumes on its own host and a record without a native id s
   await page.locator('[data-session-id="remote-native:history-host:codex:unidentified"]').click();
   await expect(reader.getByRole('heading', { name: '没有恢复编号的远端对话' })).toBeVisible();
   await expect(reader.getByText('原始记录没有可验证的恢复 ID', { exact: true })).toBeVisible();
-  await expect(reader.getByRole('button', { name: '在工作台继续', exact: true })).toHaveCount(0);
+  await expect(reader.getByRole('button', { name: '继续对话 · 在工作台继续', exact: true })).toHaveCount(0);
   // Returning to the page confirms the open record again; the unidentified one is never planned.
   expect(await page.evaluate(() => window.__remoteResume.filter(call => call.command === 'copy_remote_history_resume_command').every(call => call.args.id === 'remote-native:history-host:codex:resumable'))).toBe(true);
 });
@@ -211,16 +211,16 @@ test('remote history resumes as an ACP conversation when workbench interaction i
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
   const reader = page.getByRole('region', { name: '记录内容' });
   await expect(reader.getByRole('heading', { name: '远端 Antigravity 对话' })).toBeVisible();
-  const primaryBtn = reader.getByRole('button', { name: '以 ACP 对话继续 · YOLO', exact: true });
+  const primaryBtn = reader.getByRole('button', { name: '继续对话 · 以 ACP 对话继续 · YOLO', exact: true });
   await expect(primaryBtn).toBeVisible();
   expect(await primaryBtn.getAttribute('data-resume-interaction')).toBe('acp');
   await primaryBtn.click();
   expect(await page.evaluate(() => window.__remoteResume.filter(call => call.command === 'resume_remote_history_session').map(call => [call.args.targetId, call.args.id, call.args.mode, call.args.interaction])))
     .toEqual([['history-host', 'remote-native:history-host:antigravity:conv-1', 'yolo', 'acp']]);
 
-  // Explicit terminal fallback inside 会话选项 still launches a terminal session.
+  // Explicit terminal fallback inside 更多 still launches a terminal session.
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
-  await reader.getByText('会话选项', { exact: true }).click();
+  await reader.locator('[data-reader-more] > summary').click();
   await reader.getByRole('button', { name: '改用终端继续', exact: true }).click();
   expect(await page.evaluate(() => window.__remoteResume.filter(call => call.command === 'resume_remote_history_session').map(call => [call.args.id, call.args.interaction])))
     .toEqual([
@@ -232,7 +232,7 @@ test('remote history resumes as an ACP conversation when workbench interaction i
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
   await page.locator('[data-session-id="remote-native:history-host:pi:conv-2"]').click();
   await expect(reader.getByRole('heading', { name: '远端 Pi 对话' })).toBeVisible();
-  const piBtn = reader.getByRole('button', { name: '在工作台继续 · YOLO', exact: true });
+  const piBtn = reader.getByRole('button', { name: '继续对话 · 在工作台继续 · YOLO', exact: true });
   await expect(piBtn).toBeVisible();
   expect(await piBtn.getAttribute('data-resume-interaction')).toBe('terminal');
 });

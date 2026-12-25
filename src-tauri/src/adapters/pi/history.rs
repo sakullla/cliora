@@ -24,8 +24,22 @@ pub fn sources_controlled(
         |path| path.extension().is_some_and(|value| value == "jsonl"),
         cancelled,
     )?;
-    for source in &mut sources { source.fingerprint = format!("pi-native-cost-v2|{}", source.fingerprint); }
+    for source in &mut sources { source.fingerprint = format!("pi-skill-block-v3|{}", source.fingerprint); }
     Ok(sources)
+}
+
+/// `/skill:name` stores the instructions and the words typed after it as one user message:
+/// `<skill name="…" location="…">` on its own line, the instructions, `</skill>`, then a blank line and
+/// the words. Returns the name, the block and those words; any other shape is an ordinary message.
+fn skill_block(text: &str) -> Option<(&str, &str, &str)> {
+    let (name, rest) = text.strip_prefix("<skill name=\"")?.split_once("\" location=\"")?;
+    let (location, body) = rest.split_once("\">\n")?;
+    if [name, location].iter().any(|value| value.trim().is_empty() || value.contains(['"', '\n'])) {
+        return None;
+    }
+    const CLOSE: &str = "\n</skill>";
+    let end = text.len() - body.len() + body.find("\n</skill>\n\n").or_else(|| body.strip_suffix(CLOSE).map(str::len))? + CLOSE.len();
+    Some((name, &text[..end], text[end..].trim()))
 }
 
 fn remember(
@@ -110,12 +124,15 @@ pub fn parse_controlled(
                     .unwrap_or_else(|| format!("line-{line}"));
                 let effective_time = message.get("timestamp").and_then(timestamp).or(time);
                 if role == "user" || role == "assistant" {
-                    session.add_message(
-                        id.clone(),
-                        role,
-                        message.get("content").map(text_content).unwrap_or_default(),
-                        effective_time,
-                    );
+                    let body = message.get("content").map(text_content).unwrap_or_default();
+                    match skill_block(&body).filter(|_| role == "user") {
+                        Some((name, block, "")) => session.add_skill_message(id.clone(), role, block.to_owned(), effective_time, name),
+                        Some((name, block, words)) => {
+                            session.add_skill_message(format!("{id}:skill"), role, block.to_owned(), effective_time, name);
+                            session.add_message(id.clone(), role, words.to_owned(), effective_time);
+                        }
+                        None => session.add_message(id.clone(), role, body, effective_time),
+                    }
                 }
                 let event_model = message
                     .get("model")
@@ -178,6 +195,38 @@ mod tests {
             session.usage.iter().all(|event| event.attributions.is_empty()),
             "不得新增归属跳转"
         );
+    }
+
+    #[test]
+    fn a_skill_command_becomes_its_instructions_and_the_words_after_it() {
+        let block = "<skill name=\"clarify\" location=\"/fixture/clarify/SKILL.md\">\nReferences are relative to /fixture/clarify.\n\n# Clarify\n</skill>";
+        assert_eq!(skill_block(block), Some(("clarify", block, "")));
+        assert_eq!(skill_block(&format!("{block}\n\n请整理需求")), Some(("clarify", block, "请整理需求")));
+        for text in [
+            format!("请解释 {block}"),
+            format!("{block}请整理需求"),
+            block.replace("\n</skill>", ""),
+            block.replace(" location=\"/fixture/clarify/SKILL.md\"", ""),
+            "<skill name=\"clarify\"> 是什么？".into(),
+        ] {
+            assert_eq!(skill_block(&text), None, "{text}");
+        }
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("2026-12-25T00-00-00-000Z_11111111-1111-4111-8111-111111111111.jsonl");
+        let row = |id: &str, role: &str, text: &str| serde_json::json!({"type":"message","id":id,"timestamp":"2026-12-25T00:00:01Z","message":{"role":role,"content":[{"type":"text","text":text}]}}).to_string();
+        fs::write(&path, [
+            serde_json::json!({"type":"session","version":3,"id":"11111111-1111-4111-8111-111111111111","cwd":"/fixture/project","timestamp":"2026-12-25T00:00:00Z"}).to_string(),
+            row("m1", "user", &format!("{block}\n\n请整理需求")),
+            row("m2", "assistant", block),
+        ].join("\n") + "\n").unwrap();
+        let parsed = parse(&HistorySource { path, native_id: None, fingerprint: String::new(), fingerprint_error: None, native_title: None }).unwrap();
+        let shape: Vec<_> = parsed.messages.iter().map(|item| (item.id.as_str(), item.kind, item.skill_name.as_deref())).collect();
+        assert_eq!(shape, [
+            ("m1:skill", crate::history::HistoryMessageKind::ProjectContext, Some("clarify")),
+            ("m1", crate::history::HistoryMessageKind::Conversation, None),
+            ("m2", crate::history::HistoryMessageKind::Conversation, None),
+        ]);
+        assert_eq!(parsed.title, "请整理需求");
     }
 
     #[test]

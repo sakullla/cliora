@@ -83,7 +83,7 @@ export const ChildCard = memo(function ChildCard({
           </div>
         )}
         {reply && (
-          <div className={`${styles.block} ${styles.replyBlock}`}>
+          <div className={styles.block}>
             <span className={styles.blockLabel}>{t('records.association.reply')}</span>
             <p className={styles.reply}>{reply}</p>
           </div>

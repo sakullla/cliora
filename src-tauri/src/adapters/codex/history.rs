@@ -77,7 +77,7 @@ fn discover_sources(home: &Path, cancelled: &dyn Fn() -> bool, metadata: bool) -
         let id = source.path.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.get(stem.len().saturating_sub(36)..));
         source.native_title = id.and_then(|id| titles.get(id)).cloned();
         let title_hash = crate::hex_lower(&Sha256::digest(source.native_title.as_deref().unwrap_or("").as_bytes()));
-        source.fingerprint = format!("codex-context-v3|{title_hash}|{}", source.fingerprint);
+        source.fingerprint = format!("codex-context-v4|{title_hash}|{}", source.fingerprint);
     }
     Ok(sources)
 }
@@ -170,9 +170,25 @@ fn agent_notification(text: &str) -> bool {
         .is_some_and(|body| serde_json::from_str::<serde_json::Map<String, Value>>(body).is_ok())
 }
 
+/// Name of the skill when the whole message is its instructions: one block that opens with the name
+/// and the path of the file. Text beside the block, or a second block, stays an ordinary message.
+fn skill_name(role: &str, text: &str) -> Option<String> {
+    if role != "user" {
+        return None;
+    }
+    let body = text.trim().strip_prefix("<skill>\n<name>")?.strip_suffix("</skill>")?;
+    let (name, rest) = body.split_once("</name>\n<path>")?;
+    let (path, instructions) = rest.split_once("</path>\n")?;
+    let single_line = |value: &str| !value.trim().is_empty() && !value.contains(['\n', '<', '>']);
+    (single_line(name) && single_line(path) && !instructions.contains("</skill>\n<skill>")).then(|| name.trim().to_owned())
+}
+
 fn message_kind(role: &str, text: &str) -> HistoryMessageKind {
     if role != "user" {
         return HistoryMessageKind::Conversation;
+    }
+    if skill_name(role, text).is_some() {
+        return HistoryMessageKind::ProjectContext;
     }
     let text = text.trim();
     if environment_context(text) {
@@ -276,6 +292,10 @@ pub fn parse_controlled(
                         .and_then(Value::as_str)
                         .map(str::to_owned)
                         .unwrap_or_else(|| format!("line-{line}"));
+                    if let Some(name) = skill_name(role, &body) {
+                        session.add_skill_message(id, role, body, time, &name);
+                        return;
+                    }
                     let kind = message_kind(role, &body);
                     session.add_classified_message(id, role, body, time, kind);
                 }
@@ -513,6 +533,28 @@ mod tests {
     }
 
     #[test]
+    fn only_a_whole_skill_block_is_folded_and_named() {
+        let skill = "<skill>\n<name>demo:clarify</name>\n<path>/fixture/skills/clarify/SKILL.md</path>\n---\nname: clarify\n---\n\n# Clarify\n</skill>";
+        for text in [skill.to_owned(), format!("\n{skill}\n")] {
+            assert_eq!(skill_name("user", &text).as_deref(), Some("demo:clarify"), "{text}");
+            assert_eq!(message_kind("user", &text), HistoryMessageKind::ProjectContext, "{text}");
+            assert_eq!(message_kind("assistant", &text), HistoryMessageKind::Conversation, "{text}");
+        }
+        for text in [
+            format!("请解释 {skill}"),
+            format!("{skill}\n请继续"),
+            format!("{skill}\n{skill}"),
+            skill.replace("</skill>", ""),
+            skill.replace("<name>demo:clarify</name>", "<name></name>"),
+            skill.replace("<path>/fixture/skills/clarify/SKILL.md</path>\n", ""),
+            "<skill> 标签有什么用？</skill>".into(),
+        ] {
+            assert_eq!(skill_name("user", &text), None, "{text}");
+            assert_eq!(message_kind("user", &text), HistoryMessageKind::Conversation, "{text}");
+        }
+    }
+
+    #[test]
     fn notification_titles_agree_between_recovery_and_full_parse() {
         let fixture = include_str!("../../../../tests/fixtures/history/codex-subagent-notification.jsonl");
         // Whole file, then only the notification with no question to fall back to.
@@ -594,7 +636,7 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let found = sources(home.path()).unwrap();
         assert_eq!(found.len(), 1, "未核对字段不新增会话源");
-        assert!(found[0].fingerprint.starts_with("codex-context-v3|"));
+        assert!(found[0].fingerprint.starts_with("codex-context-v4|"));
         let parsed = parse(&found[0]).unwrap();
         assert_eq!(parsed.native_id.as_deref(), Some("11111111-1111-4111-8111-111111111111"));
         assert!(parsed.messages.iter().any(|message| message.text == "父会话仍可读"));

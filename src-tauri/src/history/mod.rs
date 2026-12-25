@@ -88,6 +88,10 @@ pub struct HistoryMessage {
     pub timestamp_source: MessageTimeSource,
     #[serde(default)]
     pub kind: HistoryMessageKind,
+    /// The skill whose instructions are this whole message, as its adapter read it from the log. An
+    /// optional field beside `ProjectContext`: a release that does not know it still reads the index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_name: Option<String>,
 }
 
 /// Missing metadata in an old index must not imply a precise native clock.
@@ -294,7 +298,16 @@ impl ParsedSession {
             timestamp: time,
             timestamp_source: if time.is_some() { MessageTimeSource::Native } else { MessageTimeSource::Unknown },
             kind,
+            skill_name: None,
         });
+    }
+    /// Instructions of a skill that the CLI put into the conversation as a message of their own.
+    pub fn add_skill_message(&mut self, id: String, role: &str, text: String, time: Option<i64>, name: &str) {
+        let before = self.messages.len();
+        self.add_classified_message(id, role, text, time, HistoryMessageKind::ProjectContext);
+        if self.messages.len() > before {
+            self.messages[before].skill_name = clean_label(Some(name));
+        }
     }
     /// The title a full parse would keep for this row. A light recovery read
     /// uses it so the picker shows the same title without keeping messages.

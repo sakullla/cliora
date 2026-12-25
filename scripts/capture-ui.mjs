@@ -366,9 +366,11 @@ export const uiAreaDefinitions = {
       {
         name: 'qoder-credits', daily: true, title: '记录 · Qoder CN 原生 Credits', state: 'credits trend without invented cost',
         setup: async (page) => { await page.addInitScript(qoderHistoryFixtures, { unknownAmounts: false }); },
-        run: async (page, { t }) => {
+        run: async (page, { width, t }) => {
           await openPage(page, t, '记录', { exact: false });
           await page.getByRole('button', { name: /Qoder CN · 原生 Credits 与会话/ }).click();
+          // A narrow page shows the conversation in place of the list and its tabs.
+          if (width <= 760) await page.getByRole('button', { name: t('返回会话列表') }).click();
           await page.getByRole('tab', { name: t('用量'), exact: true }).click();
           await waitUsageSettled(page, t);
         },

@@ -1,5 +1,6 @@
 import { NativeUsageSummary } from './NativeUsageSummary';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { native, nativeAvailable } from '../../lib/native';
 import type { AdapterDescriptor } from '../../types/native';
@@ -209,7 +210,9 @@ function Breakdown({ report, toolName, filter, onFilter, onPrice, view, onView }
 
 export type UsageNotify = { status: (text: string, protect?: boolean) => void; alert: (value: unknown) => void; readAlert: (value: unknown) => void; clear: () => void };
 
-export function UsageDashboard({ search, onSearchChange, favoriteOnly, onClearSearch, onClearFavoriteOnly, active, tools, projects, prices, onPricesChange, scanVersion, scanning, lastScanAt, onOpenSession, onOpenConnections, notify }: {
+export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, onClearSearch, onClearFavoriteOnly, active, tools, projects, prices, onPricesChange, scanVersion, scanning, lastScanAt, onOpenSession, onOpenConnections, notify }: {
+  /** Where the page header takes this view's own actions. */
+  actions: HTMLElement | null;
   search: string; onSearchChange: (value: string) => void; favoriteOnly: boolean; onClearSearch: () => void; onClearFavoriteOnly: () => void; active: boolean; tools: AdapterDescriptor[]; projects: Project[]; prices: HistoryPrice[]; onPricesChange: (prices: HistoryPrice[]) => void;
   scanVersion: number; scanning: boolean; lastScanAt: number | null; onOpenSession: (id: string) => void; onOpenConnections?: (toolId?: string) => void; notify: UsageNotify;
 }) {
@@ -352,19 +355,15 @@ export function UsageDashboard({ search, onSearchChange, favoriteOnly, onClearSe
   const headMeta = [scopeLabel, filterNote].filter(Boolean).join(' · ') || t('records.usage.overviewSubtitle');
 
   return <div className={styles.dashboard} data-loading={loading || undefined} aria-busy={loading || undefined}>
-    <div className={styles.overviewHead}>
-      <div className={styles.overviewTitle}>
-        <h2>{t('records.usage.title')}</h2>
-        <span className={styles.overviewMeta}>{headMeta}</span>
-      </div>
-      <div className={styles.overviewActions}>
-        <span className={styles.freshness}>
+    <h2 className="sr-only">{t('records.usage.title')}</h2>
+    {actions && createPortal(<>
+        <span className={styles.overviewMeta} title={headMeta}>{headMeta}</span>
+        <span className={styles.freshness} title={!scanning && !loading && scanned ? t('records.usage.updatedAt', { time: clockTime(scanned) }) : undefined}>
           {scanning || loading ? <><span className="spinner" aria-hidden="true" />{scanning ? t('records.page.syncing') : t('records.usage.updating')}</> : scanned ? t('records.usage.updatedAt', { time: clockTime(scanned) }) : t('records.usage.notScanned')}
         </span>
         {onOpenConnections && <Button variant="ghost" size="sm" icon={<Icon name="connections" size={14} />} onClick={() => onOpenConnections(toolId || undefined)}>{t('records.usage.liveQuotas')}</Button>}
         <Button variant="ghost" size="sm" icon={<Icon name="settings" size={14} />} onClick={() => openPrice()}>{t('records.usage.priceSettings')}</Button>
-      </div>
-    </div>
+    </>, actions)}
     <div className={styles.header} role="group" aria-label={t('records.usage.filterBarAria')}>
       <DateRangeFilter variant="toolbar" value={range} customFrom={customFrom} customTo={customTo} presets={ranges()} onChange={setRange}
         onCustomRange={(from, to) => { setCustomFrom(from); setCustomTo(to); setRange('custom'); }} />
@@ -414,12 +413,12 @@ export function UsageDashboard({ search, onSearchChange, favoriteOnly, onClearSe
           const canSwitch = knownTokens(totals) && totals.cost !== null;
           return <>
             <div className={styles.primary} data-focus={shownMetric === 'tokens' || undefined} data-interactive={canSwitch || undefined} role={canSwitch ? 'button' : undefined} tabIndex={canSwitch ? 0 : undefined} title={canSwitch && shownMetric !== 'tokens' ? t('records.usage.switchMetricTokens') : undefined} onClick={canSwitch ? () => setMetric('tokens') : undefined} onKeyDown={canSwitch ? (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setMetric('tokens'); } } : undefined}>
-              <small><Icon name="sparkle" size={16} />{t(totals.unknownTokenRecords && knownTokens(totals) ? 'records.native.knownTokens' : 'records.usage.totalTokens')}</small>
+              <small>{t(totals.unknownTokenRecords && knownTokens(totals) ? 'records.native.knownTokens' : 'records.usage.totalTokens')}</small>
               <strong>{formatTotalTokens(totals)}</strong>
               <Delta current={totals.unknownTokenRecords ? null : totals.total} previous={previous?.totals.total} label={compare} title={compareTitle} />
             </div>
             <div className={styles.metric} data-focus={shownMetric === 'cost' || undefined} data-interactive={canSwitch || undefined} role={canSwitch ? 'button' : undefined} tabIndex={canSwitch ? 0 : undefined} title={canSwitch && shownMetric !== 'cost' ? t('records.usage.switchMetricCost') : undefined} onClick={canSwitch ? (event) => { if (!(event.target instanceof Element && event.target.closest('button'))) setMetric('cost'); } : undefined} onKeyDown={canSwitch ? (event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); setMetric('cost'); } } : undefined}>
-              <small><Icon name="archive" size={16} />{t(totals.nativeCostUsd != null ? 'records.usage.cost' : 'records.usage.estCost')} <span className={styles.currency}>{report.currency}</span></small>
+              <small>{t(totals.nativeCostUsd != null ? 'records.usage.cost' : 'records.usage.estCost')} <span className={styles.currency}>{report.currency}</span></small>
               <strong title={exactMoney(totals.cost, report.currency)} data-unpriced={totals.cost === null || undefined}>{formatMoney(totals.cost, report.currency)}</strong>
               {/* The unpriced share is stated once, in the data-boundary bar; a partial cost has no fair comparison. */}
               {totals.unpricedTokens === 0 && <Delta current={totals.cost} previous={previous?.totals.cost ?? (previous ? 0 : undefined)} label={compare} title={compareTitle} />}
@@ -427,12 +426,12 @@ export function UsageDashboard({ search, onSearchChange, favoriteOnly, onClearSe
           </>;
         })()}
         <div className={styles.metric}>
-          <small><Icon name="connections" size={16} />{totals.unknownRequestRecords ? t('records.usage.knownCalls') : t('records.usage.calls')}</small>
+          <small>{totals.unknownRequestRecords ? t('records.usage.knownCalls') : t('records.usage.calls')}</small>
           <strong>{totals.requests.toLocaleString()}</strong>
           <span className={styles.metricNote}>{totals.unknownRequestRecords ? t('records.usage.sessionsOnly', { count: totals.sessions }) : t('records.usage.sessionsNote', { count: totals.sessions, detail: totals.unknownTokenRecords ? t('records.native.noTokens') : totals.requests ? t('records.usage.perRequest', { amount: formatTokens(totals.total / totals.requests) }) : t('records.usage.noRequests') })}</span>
         </div>
         <div className={styles.metric}>
-          <small><Icon name="leaf" size={16} />{t('records.usage.cacheHit')}</small>
+          <small>{t('records.usage.cacheHit')}</small>
           <strong title={t('records.usage.cacheHitTitle')}>{knownTokens(totals) ? formatPercent(cacheHitRate(totals)) : t('records.native.unknown')}</strong>
           <span className={styles.metricNote}>{knownTokens(totals) ? t('records.usage.ioNote', { input: formatTokens(totals.input), output: formatTokens(totals.output) }) : t('records.native.noTokens')}</span>
         </div>

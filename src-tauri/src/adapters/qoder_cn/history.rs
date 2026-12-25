@@ -201,6 +201,7 @@ fn push_child_message(messages: &mut Vec<HistoryMessage>, id: String, role: &str
         id, role: role.to_owned(), text, timestamp: time,
         timestamp_source: if time.is_some() { MessageTimeSource::Native } else { MessageTimeSource::Unknown },
         kind: HistoryMessageKind::Conversation,
+        skill_name: None,
     });
 }
 
