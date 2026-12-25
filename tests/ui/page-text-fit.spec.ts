@@ -83,13 +83,20 @@ async function checkNames(page: Page, found: Record<string, string[]>, where: st
 }
 
 for (const locale of ['zh', 'en'] as const) {
-  test(`home, records and library keep long names readable (${locale})`, async ({ page }) => {
+  // One page each: every page is measured at all widths, which together is too much for one test on a slow machine.
+  test(`home keeps long names readable (${locale})`, async ({ page }) => {
     const found: Record<string, string[]> = {};
     await open(page, locale);
     await go(page, names[locale].home);
     await expect(page.locator('[data-repository-id]').first()).toBeVisible();
     await check(page, found, 'home');
     await checkNames(page, found, 'home', '[data-business-workspaces] strong[title], [class*="projectTitle"] strong, [data-home-section="recent"] [class*="title"]');
+    expect(found).toEqual({});
+  });
+
+  test(`records keep long names readable (${locale})`, async ({ page }) => {
+    const found: Record<string, string[]> = {};
+    await open(page, locale);
     await go(page, names[locale].records);
     await expect(page.locator('button[data-session-id]').first()).toBeVisible();
     await page.locator('button[data-session-id]').first().click();
@@ -99,7 +106,12 @@ for (const locale of ['zh', 'en'] as const) {
     await page.setViewportSize({ width: 1160, height: 900 });
     await page.locator('main').getByRole('tab').nth(1).click();
     await check(page, found, 'usage');
-    await page.setViewportSize({ width: 1160, height: 900 });
+    expect(found).toEqual({});
+  });
+
+  test(`the library keeps long names readable (${locale})`, async ({ page }) => {
+    const found: Record<string, string[]> = {};
+    await open(page, locale);
     await go(page, names[locale].library);
     const tabs = page.locator('main').getByRole('tablist').first().getByRole('tab');
     await expect(tabs.nth(4)).toBeVisible();

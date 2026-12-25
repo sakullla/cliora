@@ -21,6 +21,10 @@ if (!Number.isInteger(terminalWorkers) || terminalWorkers < 1) throw new Error('
 export default defineConfig({
   testDir: './tests/ui',
   fullyParallel: true,
+  // The hosted runners take three to four times as long as a desktop for the same layout sweeps, some of which
+  // came within a second of the default 30s. Only the time to finish grows there; every assertion is the same.
+  timeout: process.env.CI ? 60_000 : 30_000,
+  expect: { timeout: process.env.CI ? 10_000 : 5_000 },
   projects: [
     { name: 'terminal-gpu', testMatch: webglSuites, use: softwareGpu, workers: 1 },
     { name: 'terminal', testMatch: terminalSuite, workers: terminalWorkers },

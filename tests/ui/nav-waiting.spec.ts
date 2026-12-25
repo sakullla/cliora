@@ -98,18 +98,19 @@ for (const chrome of ['macos', 'windows'] as const) test(`the folded sidebar sho
     Object.defineProperty(navigator, 'platform', { configurable: true, value: { macos: 'MacIntel', windows: 'Win32' }[chrome] });
     (window as any).__shellVariant = { locale: 'zh', chrome };
   }, chrome);
-  await open(page, 105);
+  await open(page);
   await expect(page.locator('html')).toHaveAttribute('data-native', chrome);
   await page.keyboard.press('ControlOrMeta+2');
   await expect(page.locator('.shell')).not.toHaveAttribute('data-page', 'sessions');
   await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', 'true');
   const live = page.locator('.nav-live-pill');
-  await expect(live).toHaveText('99+');
+  await expect(live).toHaveText(/^\d$/);
   await finish(page, 's-bg');
   await expect(pill(page)).toHaveText('1');
   for (const waiting of ['1', '12', '99+']) for (const density of ['compact', 'standard', 'relaxed']) {
-    // The widest the marker gets.
+    // The widest the markers get; what a hundred sessions really show is checked below.
     await pill(page).evaluate((node, text) => { node.textContent = text; }, waiting);
+    await live.evaluate((node) => { [...node.childNodes].find((item) => item.nodeType === Node.TEXT_NODE)!.textContent = '99+'; });
     await page.evaluate((value) => new Promise((resolve) => { document.documentElement.dataset.density = value; requestAnimationFrame(() => requestAnimationFrame(resolve)); }), density);
     const seen = await entry(page).evaluate((button) => {
       const cross = (a: DOMRect, b: DOMRect) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > .5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > .5;
