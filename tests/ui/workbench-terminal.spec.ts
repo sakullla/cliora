@@ -412,7 +412,7 @@ test('the session rail moves through sessions with vertical arrow keys', async (
   await expect(page.locator('[data-pane-session="s2"] .xterm-helper-textarea')).toBeFocused();
 });
 
-test('keys, copy, paste and the context menus of one terminal act on what is selected and focused', async ({ page }) => {
+test('keys, copy and the context menus of one terminal act on what is selected and focused', async ({ page }) => {
   await openWorkbench(page);
   await test.step('Shift+Enter sends a line feed and Enter still submits', async () => {
     await page.keyboard.type('a');
@@ -491,27 +491,31 @@ test('keys, copy, paste and the context menus of one terminal act on what is sel
     await expect(menu).toHaveCount(0);
     await expect(page.getByRole('tab', { name: /Codex/ })).toBeFocused();
   });
-  await test.step('Ctrl+V pastes text and an invalid image reports an error without sending a shortcut', async () => {
-    await resetTerminal(page);
-    const input = page.locator('.xterm-helper-textarea:visible');
-    await page.keyboard.press('Control+v');
-    await page.waitForTimeout(100);
-    expect(await writes(page)).not.toContain('\u0016');
-    await input.evaluate((node) => {
-      const data = new DataTransfer();
-      data.setData('text/plain', '粘贴的文本');
-      node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-    });
-    await expect.poll(() => writes(page)).toEqual(['粘贴的文本']);
-    await resetWrites(page);
-    await input.evaluate((node) => {
-      const data = new DataTransfer();
-      data.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' }));
-      node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-    });
-    await expect(page.getByRole('alert').filter({ hasText: '剪贴板图片转 PNG 失败' })).toBeVisible();
-    expect(await writes(page)).toEqual([]);
+});
+
+// Apart from the copying above: what that leaves in the clipboard would be pasted here.
+test('Ctrl+V pastes text and an invalid image reports an error without sending a shortcut', async ({ page }) => {
+  await openWorkbench(page);
+  const input = page.locator('.xterm-helper-textarea:visible');
+  await page.keyboard.press('Control+v');
+  await page.waitForTimeout(100);
+  expect(await writes(page)).not.toContain('\u0016');
+  // On Linux the key itself pastes what the browser's clipboard holds, which earlier tests may have filled.
+  await resetWrites(page);
+  await input.evaluate((node) => {
+    const data = new DataTransfer();
+    data.setData('text/plain', '粘贴的文本');
+    node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
   });
+  await expect.poll(() => writes(page)).toEqual(['粘贴的文本']);
+  await resetWrites(page);
+  await input.evaluate((node) => {
+    const data = new DataTransfer();
+    data.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' }));
+    node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  await expect(page.getByRole('alert').filter({ hasText: '剪贴板图片转 PNG 失败' })).toBeVisible();
+  expect(await writes(page)).toEqual([]);
 });
 
 test('the wheel scrolls history, or goes to a CLI that tracks the mouse, and never turns into arrow keys', async ({ page }) => {
