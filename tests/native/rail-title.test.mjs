@@ -10,11 +10,14 @@ import {
   normalizeRailDirectoryKey,
   placeParts,
   projectForSessionDirectory,
+  promptName,
   railPlace,
   railTaskTitle,
+  recordTitleFor,
   remapArchivedIds,
   reorderSubsetInPlace,
   resolveLocalRepoGroup,
+  sessionNames,
   splitActivityGlyph,
   stripPlaceSuffix,
 } from '../../src/features/sessions/railTitle.ts';
@@ -51,6 +54,66 @@ test('the rail falls back to the tool name when the title adds nothing', () => {
   assert.equal(railTaskTitle('Windows PowerShell', 'Kiro', ['C:\\Users\\me\\project\\cliora']), '');
   assert.equal(railTaskTitle('Codex', 'Codex', []), '');
   assert.equal(railTaskTitle('实现文章目录 | site', 'Claude Code', ['', '/home/me/site']), '实现文章目录');
+});
+
+test('a title that is only a mark, one character or the CLI itself names no task', () => {
+  const place = ['/Users/me/shop-api'];
+  // Pi writes "π - folder" until it names the session, then "π - name - folder".
+  assert.equal(railTaskTitle('π - shop-api', 'Pi', place), '');
+  assert.equal(railTaskTitle('π - 修复优惠券叠加 - shop-api', 'Pi', place), '修复优惠券叠加');
+  assert.equal(railTaskTitle('π - Fix the login flow - shop-api', 'Pi', place), 'Fix the login flow');
+  for (const [title, tool] of [['π', 'Pi'], ['✳', 'Claude Code'], ['✳ ✶', 'Claude Code'], ['>_', 'Codex'], ['· —', 'Codex'], ['修', 'Codex'], ['x', 'Codex'], ['✳ Claude Code', 'Claude Code'], ['codex | shop-api', 'Codex'], ['shop-api', 'Pi'], ['', 'Pi']]) {
+    assert.equal(railTaskTitle(title, tool, place), '', title);
+  }
+  // The rule looks at the title, not at the CLI: any tool may use any mark.
+  assert.equal(railTaskTitle('λ - shop-api', 'Some CLI', place), '');
+  assert.equal(railTaskTitle('Some CLI - 整理文档 - shop-api', 'Some CLI', place), '整理文档');
+  for (const title of ['修复', 'v2', '重做结算页布局', '#123 fix login', 'A - B 对照实验', 'Review PR - other']) {
+    assert.notEqual(railTaskTitle(title, 'Codex', place), '', title);
+  }
+  assert.equal(railTaskTitle('Review PR - other', 'Codex', place), 'Review PR - other');
+  assert.equal(railTaskTitle('修复登录 | shop-api', 'Codex', place), '修复登录');
+});
+
+test('a prompt becomes a name by its first line, without secret references', () => {
+  assert.equal(promptName('\n\n  把导出  改成流式 \n第二行'), '把导出 改成流式');
+  assert.equal(promptName('{{cliora-secret:4f6a0c1e-0000-4000-8000-000000000000}}\n检查网关'), '检查网关');
+  assert.equal(promptName('用 {{cliora-secret:4f6a0c1e-0000-4000-8000-000000000000}} 登录'), '用 登录');
+  assert.equal(promptName('—— \n'), '');
+  assert.equal(promptName(null), '');
+  assert.equal([...promptName('长'.repeat(200))].length, 81);
+});
+
+test('a saved record names a terminal only when nothing else could own it', () => {
+  const session = { id: 'a', toolId: 'pi', directory: '/work/shop-api', startedAt: 100_000 };
+  const record = { toolId: 'pi', cwd: '/work/shop-api/', title: '修复优惠券叠加', startedAt: 130_000, updatedAt: 140_000 };
+  assert.equal(recordTitleFor(session, [session], [record]), '修复优惠券叠加');
+  // A resumed record began earlier and was written since.
+  assert.equal(recordTitleFor(session, [session], [{ ...record, startedAt: 10 }]), '修复优惠券叠加');
+  for (const [label, sessions, records] of [
+    ['older record', [session], [{ ...record, updatedAt: 50_000 }]],
+    ['other folder', [session], [{ ...record, cwd: '/work/shop-web' }]],
+    ['other CLI', [session], [{ ...record, toolId: 'codex' }]],
+    ['two records', [session], [record, { ...record, title: '另一条' }]],
+    ['two sessions', [session, { ...session, id: 'b' }], [record]],
+  ]) assert.equal(recordTitleFor(session, sessions, records), '', label);
+  assert.equal(recordTitleFor({ ...session, directory: null }, [session], [record]), '');
+});
+
+test('every session has a name, and rows of one group read differently', () => {
+  const row = (id, extra = {}) => ({ id, group: 'shop-api', toolName: 'Pi', titles: [''], place: 'main', marks: ['14:32', id], ...extra });
+  const names = (rows) => [...sessionNames(rows).values()];
+  assert.deepEqual(names([row('a', { custom: ' 我的会话 ', titles: ['标题'] }), row('b', { titles: ['', '第一条提问'] }), row('c')]), ['我的会话', '第一条提问', 'Pi · main']);
+  assert.deepEqual(names([row('a', { place: null })]), ['Pi']);
+  // Same name in one group: the start time, then the id when that is the same too.
+  assert.deepEqual(names([row('a'), row('b', { marks: ['15:01', 'b'] })]), ['Pi · main · 14:32', 'Pi · main · 15:01']);
+  assert.deepEqual(names([row('a'), row('b')]), ['Pi · main · a', 'Pi · main · b']);
+  assert.deepEqual(names([row('a', { titles: ['修复登录'] }), row('b', { titles: ['修复登录'], marks: ['15:01', 'b'] })]), ['修复登录 · 14:32', '修复登录 · 15:01']);
+  assert.deepEqual(names([row('a'), row('b', { group: 'shop-web' }), row('c', { place: 'dev' })]), ['Pi · main', 'Pi · main', 'Pi · dev']);
+  // What the user typed stays as typed; the other row steps aside.
+  assert.deepEqual(names([row('a', { custom: '登录' }), row('b', { titles: ['登录'] })]), ['登录', '登录 · 14:32']);
+  // A remote session is told apart by its id, which is what its host lists.
+  assert.deepEqual(names([row('a', { toolName: 'Codex', place: 'dev', marks: ['1a2b3c4d'] }), row('b', { toolName: 'Codex', place: 'dev', marks: ['5e6f7a8b'] })]), ['Codex · dev · 1a2b3c4d', 'Codex · dev · 5e6f7a8b']);
 });
 
 test('the rail place is the project name or the folder name', () => {

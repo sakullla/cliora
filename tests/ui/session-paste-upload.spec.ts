@@ -2,6 +2,7 @@ import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixture
 import { loadApp } from './loadApp';
 import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
+import { stageMenuAction } from './stageMenu';
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(installPromptFixtureBridge); });
 
@@ -332,7 +333,7 @@ test('a local pane and its quick composer stage a pasted image and paste its pat
   });
   await test.step('pasting an image inside the quick composer stages and inserts its path into the session', async () => {
     await forgetCalls(page);
-    await page.getByRole('button', { name: '快捷输入', exact: true }).click();
+    await stageMenuAction(page, /^快捷输入/);
     const composer = page.getByRole('region', { name: '多行输入与提示词' }).getByRole('textbox');
     await expect(composer).toBeVisible();
     await composer.evaluate((node) => {

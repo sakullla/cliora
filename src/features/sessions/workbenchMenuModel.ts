@@ -71,6 +71,11 @@ export type SubmenuPosition = MenuPoint & {
 };
 
 export type StageMoreMenuLabels = {
+  quickInput?: string;
+  quickInputShortcut?: string;
+  interrupt?: string;
+  focusMode?: string;
+  focusHint?: string;
   acpHistoryOpen: string;
   acpForkConversation: string;
   acpForkConversationHint: string;
@@ -105,6 +110,9 @@ export type StageMoreMenuLabels = {
 };
 
 export type StageMoreMenuCallbacks = {
+  onQuickInput?: () => void;
+  onInterrupt?: () => void;
+  onToggleFocusMode?: () => void;
   onHistory?: () => void;
   onFork?: () => void;
   onSummary?: () => void;
@@ -151,6 +159,9 @@ export type StageMoreMenuContext = {
   canCompanionTerminal?: boolean;
   companionOpen?: boolean;
   canContinueOnMobile?: boolean;
+  /** A running terminal: its quick input and Ctrl+C. Absent for a conversation. */
+  terminalInput?: { open: boolean; draft: boolean };
+  focusMode?: boolean;
   labels: StageMoreMenuLabels;
   callbacks?: StageMoreMenuCallbacks;
 };
@@ -272,7 +283,8 @@ export type StageMenuGroup = typeof STAGE_MENU_GROUPS[number];
  * - Separates responsibilities cleanly from the session-rail menu and visible top-bar controls
  *   (removes split, global inbox, outline, Twiglane, worktree setup, copy path, open folder,
  *   pin/rename/archive, clone-beside, auto-approve, delete-history, and end-turn).
- * - Keeps level 1 concise (<= 7 entries) and eliminates the old 18-item catch-all submenu.
+ * - Holds what the one-line title bar has no room for: quick input, Ctrl+C and focus mode.
+ * - Keeps level 1 concise (<= 9 entries) and eliminates the old 18-item catch-all submenu.
  * - Every icon is used at most once across the menu.
  */
 export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode[] {
@@ -293,6 +305,29 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
       shortcut: labels.findShortcut,
       dataAttrs: { 'data-stage-menu-find': '' },
       onSelect: callbacks?.onFind,
+    });
+  }
+  if (ctx.terminalInput && labels.quickInput) {
+    nodes.push({
+      kind: 'action',
+      id: 'quick-input',
+      label: labels.quickInput,
+      icon: 'pencil',
+      checked: ctx.terminalInput.open,
+      ariaPressed: ctx.terminalInput.open,
+      shortcut: labels.quickInputShortcut,
+      dataAttrs: { 'data-stage-menu-quick-input': '' },
+      onSelect: callbacks?.onQuickInput,
+    });
+  }
+  if (ctx.terminalInput && labels.interrupt) {
+    nodes.push({
+      kind: 'action',
+      id: 'terminal-interrupt',
+      label: labels.interrupt,
+      icon: 'ban',
+      dataAttrs: { 'data-stage-menu-interrupt': '' },
+      onSelect: callbacks?.onInterrupt,
     });
   }
   if (ctx.isAcp && (ctx.acpIsLive || ctx.declaredList)) {
@@ -418,6 +453,18 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
       shortcut: labels.companionTerminalShortcut,
       dataAttrs: { 'data-stage-menu-companion': '' },
       onSelect: callbacks?.onToggleCompanionTerminal,
+    });
+  }
+
+  if (labels.focusMode) {
+    nodes.push({
+      kind: 'action',
+      id: 'focus-mode',
+      label: labels.focusMode,
+      icon: ctx.focusMode ? 'minimize' : 'maximize',
+      ariaDescription: labels.focusHint,
+      dataAttrs: { 'data-stage-menu-focus': '' },
+      onSelect: callbacks?.onToggleFocusMode,
     });
   }
 

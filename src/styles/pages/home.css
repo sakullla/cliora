@@ -3,7 +3,7 @@
 .home-band { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--region-gap); min-width: 0; }
 .home-band > * { min-width: 0; }
 .home-band .section-heading { min-height: var(--control-h-sm); margin-bottom: var(--space-1_5); }
-@container page (min-width: 1030px) {
+@container page (min-width: 1180px) {
   .home-band { grid-template-columns: minmax(0, 1fr) clamp(336px, 24%, 420px); grid-template-rows: auto 1fr; column-gap: var(--space-8); }
   .home-band > :is(.home-launcher, .home-secondary) { grid-area: 1 / 1 / span 2; }
   .home-band > .home-recent { grid-area: 1 / 2; }

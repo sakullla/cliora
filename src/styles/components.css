@@ -1,4 +1,4 @@
-/* Shared Graphite & Jade Studio components: notices, segmented controls, empty/loading, unified modal/dialog chrome, and toasts. */
+/* Shared components: notices, segmented controls, empty/loading, unified modal/dialog chrome, and toasts. */
 
 /* ---------- Notices ---------------------------------------------------- */
 .environment-banner, .error-banner, .status-banner {
@@ -45,7 +45,7 @@
 
 /* ---------- Shared patterns ------------------------------------------- */
 /* Shared geometry: --control-h and --control-h-sm controls use --radius, --control-h-xs buttons and
-   segments --radius-sm, menus, notices, cards and modals the 12px --radius-lg / --radius-xl. Containers draw a
+   segments --radius-sm, menus, notices, cards and modals the 14px --radius-lg / --radius-xl. Containers draw a
    --line hairline, controls --control-line; focus is always var(--focus-ring). A selected row, card,
    chip or option is --selected plus --fw-semibold and nothing else; Tabs underline, Segmented raises. */
 .muted-copy { color: var(--text-2); font-size: var(--fs-body); font-weight: var(--fw-regular); }
@@ -87,7 +87,7 @@
 /* List skeletons take the height of the rows they stand in for, so arriving content does not move. */
 .skeleton-page[data-layout="list"] { gap: 0; }
 .skeleton-page[data-layout="list"] > .skeleton-line { display: flex; align-items: center; gap: var(--space-2_5); height: var(--row-h); padding: 0 var(--row-pad-x); }
-.skeleton-page[data-layout="list"][data-two-line] > .skeleton-line { height: calc(var(--row-h) + var(--space-3)); }
+.skeleton-page[data-layout="list"][data-two-line] > .skeleton-line { height: var(--row-h-detail); }
 .skeleton-line > .skeleton-block { flex: 1 1 auto; max-width: 46%; height: 10px; border-radius: var(--radius-xs); }
 .skeleton-line:nth-child(even) > .skeleton-block { max-width: 34%; }
 .skeleton-line > .skeleton-block:first-child:not(:only-child) { flex: none; width: var(--control-icon-lg); height: var(--control-icon-lg); }
@@ -161,8 +161,8 @@ dialog[open] ~ .confirmation-dialog::backdrop {
 .command-source-notice > svg { flex: none; color: var(--warning); }
 .command-source-notice > span { flex: 1; min-width: 0; }
 .command-list { min-height: 0; max-height: min(440px, 54dvh); padding: var(--space-2); overflow: auto; overscroll-behavior: contain; }
-.command-group { padding: var(--space-2) var(--space-3) var(--space-1); color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); letter-spacing: .06em; text-transform: uppercase; }
-.command-list > div + div > .command-group { margin-top: var(--space-1); padding-top: var(--space-2_5); border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent); }
+.command-group { padding: var(--space-2) var(--space-3) var(--space-1); color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); }
+.command-list > div + div > .command-group { margin-top: var(--space-1); padding-top: var(--space-2_5); }
 .command-item-wrap { position: relative; display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; border-radius: var(--radius); padding-right: var(--space-1_5); transition: background-color var(--fast) var(--ease); }
 .command-item-wrap:hover:not([data-selected="true"]) { background: var(--surface-hover); }
 .command-item-wrap[data-selected="true"] { background: var(--selected); }
@@ -217,10 +217,9 @@ dialog[open] ~ .confirmation-dialog::backdrop {
 .guide-dialog:has(.shortcut-help) { width: min(520px, calc(100vw - 40px)); }
 .guide-dialog:has(.sync-dialog) { width: min(580px, calc(100vw - 40px)); }
 .shortcut-help { display: grid; gap: var(--space-5); }
-.shortcut-help h3 { margin-bottom: var(--space-1_5); font-size: var(--fs-caption); font-weight: var(--fw-semibold); letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); }
+.shortcut-help h3 { margin-bottom: var(--space-1_5); font-size: var(--fs-caption); font-weight: var(--fw-semibold); color: var(--text-3); }
 .shortcut-help dl { display: grid; margin: 0; }
 .shortcut-help dl > div { display: grid; grid-template-columns: 168px minmax(0, 1fr); align-items: center; column-gap: var(--space-4); min-height: var(--row-h); }
-.shortcut-help dl > div + div { border-top: 1px solid var(--line); }
 .shortcut-help dt { display: flex; gap: var(--space-1); align-items: center; min-width: 0; }
 .shortcut-help dd { margin: 0; color: var(--text-2); font-size: var(--fs-body); line-height: 1.45; }
 .shortcut-help kbd { font-size: var(--fs-caption); line-height: 18px; }

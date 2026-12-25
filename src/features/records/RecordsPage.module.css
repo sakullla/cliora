@@ -133,7 +133,7 @@
 /* Messages */
 .caveat { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin: 0; padding: var(--space-2) var(--page-gutter); border-bottom: 1px solid var(--line); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-regular); line-height: 1.55; }
 .progress { position: relative; flex: 1 1 120px; max-width: 280px; height: 4px; overflow: hidden; border-radius: var(--radius-pill); background: var(--line); }
-.progress > span { position: absolute; inset: 0 auto 0 0; width: 0; border-radius: inherit; background: var(--accent); transition: width 300ms var(--ease); }
+.progress > span { position: absolute; inset: 0 auto 0 0; width: 0; border-radius: inherit; background: var(--live); transition: width 300ms var(--ease); }
 .progress > span[data-indeterminate] { width: 35%; animation: indeterminate 1.2s ease-in-out infinite; }
 @keyframes indeterminate { from { left: -35%; } to { left: 100%; } }
 

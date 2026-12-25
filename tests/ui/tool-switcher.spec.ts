@@ -116,7 +116,7 @@ test('the tool list shows every managed CLI and the sidebar keeps only the pages
   await expect(cliHeading(page, 'Kiro')).toBeVisible();
 
   // A narrow page swaps the list for the switcher and back.
-  for (const [width, listed] of [[1360, true], [900, false], [640, false], [1160, true]] as const) {
+  for (const [width, listed] of [[1360, true], [800, false], [640, false], [1160, true]] as const) {
     await page.setViewportSize({ width, height: 600 });
     await expect(cliList(page)).toHaveCount(listed ? 1 : 0);
     await expect(cliSwitcher(page)).toHaveCount(listed ? 0 : 1);
@@ -125,7 +125,7 @@ test('the tool list shows every managed CLI and the sidebar keeps only the pages
 });
 
 test('the narrow header switcher is searched and driven by keyboard', async ({ page }) => {
-  await page.setViewportSize({ width: 900, height: 900 });
+  await page.setViewportSize({ width: 800, height: 900 });
   await setup(page, tools, { grok: { latest: '1.2.0' }, pi: { missing: true } });
   await page.goto('/');
   await openCli(page, 'Codex');

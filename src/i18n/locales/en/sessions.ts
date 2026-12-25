@@ -2402,6 +2402,7 @@ export default {
   menuSummaryNew: 'New with summary',
   menuSideQuestion: 'Side question',
   menuSwitchTerminal: 'Open in terminal',
+  railFailed: 'Failed',
   railWaitApproval: 'Approval',
   railWaitAnswer: 'Question',
   railWaitLogin: 'Sign-in',

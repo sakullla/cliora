@@ -10,7 +10,7 @@
   color: var(--text);
   transition: background-color var(--fast) var(--ease);
 }
-.row[data-two-line] { min-height: calc(var(--row-h) + var(--space-3)); }
+.row[data-two-line] { min-height: var(--row-h-detail); }
 .row:hover { background: var(--row-hover); }
 .row[data-selected],
 .row[data-selected]:hover { background: var(--selected); }
@@ -37,7 +37,7 @@ button.main:disabled { opacity: .5; }
 .row[data-selected] .meta,
 .row[data-selected] .meta > * { color: var(--text-2); }
 .trailing { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
-/* Only paint is hidden: the space is always taken, and the controls stay in the Tab order. */
+/* Secondary actions show on hover, on focus and on touch. Only paint is hidden: they stay in the Tab order. */
 .actions { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); opacity: 0; transition: opacity var(--fast) var(--ease); }
 .row:hover > .actions,
 .row:focus-within > .actions,

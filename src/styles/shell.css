@@ -1,11 +1,12 @@
-/* Application shell: one sidebar on the chrome tint, and the content as a rounded card beside it.
+/* Application shell: one sidebar on the warm frame, and every page as one rounded panel beside it.
 
-     pages                          workbench
-     | brand            toggle |    | brand            toggle |
-     | pages, by name          |    | session list            |
-     | search ... settings     |    | navigation, one row     |
+     workbench                      other pages
+     | brand            toggle |    | toggle |
+     | sessions, by project    |    | pages  |
+     | navigation, one row     |    | tools  |
 
-   Folded, the pages keep a column of icons; the workbench keeps the session icons and one menu. */
+   The pages have a narrow bar (--nav-rail-w), each entry an icon above its short name, so the room goes
+   to the content. Folded, the workbench keeps the session icons and one menu, the pages their icons. */
 
 .shell {
   width: 100%;
@@ -16,9 +17,11 @@
   grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
   background: var(--sidebar);
-  --side-w: var(--rail-w, 248px);
+  --side-w: var(--nav-rail-w);
 }
-.shell[data-sidebar-collapsed="true"] { --side-w: var(--rail-folded-w); }
+.shell[data-sidebar-collapsed="true"] { --side-w: var(--nav-folded-w); }
+.shell[data-context="workbench"] { --side-w: var(--rail-w, 264px); }
+.shell[data-context="workbench"][data-sidebar-collapsed="true"] { --side-w: var(--rail-folded-w); }
 .shell[data-focus="true"] { --side-w: 0px; }
 .titlebar-drag { display: none; }
 /* Window chrome --------------------------------------------------------
@@ -26,17 +29,21 @@
    on other views, a quiet band above the content card are the title bar. --chrome-h is its height;
    the macOS traffic lights are centred on it. They are wider than the folded sidebar, so whatever
    stands right of it keeps clear of them (--rail-folded-w is what the sidebar already covers). */
-:root { --chrome-h: 40px; --rail-folded-w: 52px; --window-bar-h: 0px; --caption-w: 0px; --mac-lights-w: 76px; }
+:root { --chrome-h: 40px; --rail-folded-w: 52px; --nav-rail-w: 72px; --nav-folded-w: 52px; --window-bar-h: 0px; --caption-w: 0px; --mac-lights-w: 76px; }
 html[data-native] { --window-bar-h: 40px; }
-/* No buttons stand in this band on macOS: it is only as high as the traffic lights need. */
-html[data-native="macos"] { --window-bar-h: 32px; }
+/* macOS has no buttons at this end, so pages keep the panel at the top and its first gap drags the window.
+   The gap scrolls away with the page and never lies over what sticks there. The folded sidebar is as
+   wide as the traffic lights, which would otherwise stand across the panel's corner. */
+html[data-native="macos"] { --window-bar-h: 0px; --rail-folded-w: 72px; }
 html[data-native="windows"] { --caption-w: 138px; }
 html[data-native="linux"] { --caption-w: 112px; }
 html[data-native] .titlebar-drag { display: block; position: absolute; z-index: -1; top: 0; right: 0; left: 0; height: var(--chrome-h); }
 html[data-native="macos"] :is(.brandmark, .brand-name) { display: none; }
 .window-bar { display: none; }
 html[data-native] .window-bar { position: fixed; z-index: var(--z-nav); top: 0; right: 0; left: var(--side-w); display: flex; justify-content: flex-end; height: var(--window-bar-h); }
-html[data-native] .content:not(.content-workbench) > .content-inner { padding-top: var(--space-2); }
+html:is([data-native="windows"], [data-native="linux"]) .content:not(.content-workbench) > .content-inner { padding-top: var(--space-2); }
+html[data-native="macos"] .content { position: relative; }
+html[data-native="macos"] .window-bar { position: absolute; left: 0; height: var(--region-gap); }
 /* An undecorated Linux window has no system edge or shadow; a hairline keeps it apart from the desktop. */
 html[data-native="linux"]:not([data-maximized]) body::after { content: ''; position: fixed; z-index: 2147483647; inset: 0; border: 1px solid var(--line-strong); pointer-events: none; }
 
@@ -60,10 +67,10 @@ html[data-native="linux"]:not([data-maximized]) body::after { content: ''; posit
   top: 10px;
   left: 10px;
   padding: var(--space-1_5) var(--space-3);
-  border: 1px solid var(--accent-line);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius);
   background: var(--surface);
-  color: var(--accent);
+  color: var(--text);
   font-size: var(--fs-control);
   font-weight: var(--fw-semibold);
   opacity: 0;
@@ -112,7 +119,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
   box-shadow: none;
 }
 .host-switcher-trigger:hover:not(:disabled), .host-switcher-trigger[data-open] { border-color: var(--line-strong); background: var(--surface-2); }
-.host-switcher-glyph { position: relative; display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent-ink); }
+.host-switcher-glyph { position: relative; display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); }
 .host-switcher-glyph[data-remote] { background: var(--info-soft); color: var(--info); }
 .host-switcher-copy { display: grid; flex: 1; min-width: 0; line-height: 1.25; }
 .host-switcher-copy strong { overflow: hidden; font-size: var(--fs-control); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
@@ -194,7 +201,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
 /* Sessions, counted at the end of the workbench row: waiting is a filled amber count, running a plain
    one behind a ring. Folded, the two stand above and below the icon. */
 .nav-wait-pill, .nav-live-pill { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; line-height: 18px; }
-.nav-wait-pill { justify-content: center; min-width: 18px; margin-left: auto; padding: 0 var(--space-1_25); border-radius: var(--radius-pill); background: var(--warning); color: var(--on-warning); font-weight: var(--fw-semibold); }
+.nav-wait-pill { justify-content: center; min-width: 18px; margin-left: auto; padding: 0 var(--space-1_25); border-radius: var(--radius-pill); background: var(--warning-soft); color: var(--warning); font-weight: var(--fw-semibold); }
 .nav-live-pill { color: var(--text-3); font-weight: var(--fw-medium); }
 .nav-text + .nav-live-pill { margin-left: auto; }
 .nav-live-pill::before { content: ''; box-sizing: border-box; width: 7px; height: 7px; border: 1.5px solid currentColor; border-radius: 50%; }
@@ -227,7 +234,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
 .content:not(.content-workbench) { --bg: var(--surface); --page-h: calc(100dvh - max(var(--window-bar-h), var(--space-2)) - var(--space-2)); }
 /* The title bar band stands above the card, so what sticks inside a page sticks to its very top. */
 .content > .content-inner { --window-bar-h: 0px; }
-.content-workbench { background: var(--sidebar); }
+.content-workbench { background: var(--surface); }
 .content:not(.content-workbench) > .content-inner { container: page / inline-size; }
 .content-locked { display: flex; flex-direction: column; overflow: hidden; scrollbar-gutter: auto; }
 .content-locked > .content-inner { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; padding-bottom: var(--region-gap); }
@@ -242,7 +249,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
 
 .page-head { display: flex; flex: none; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-2_5) var(--space-5); margin-bottom: var(--space-4); }
 .page-head > * { min-width: 0; }
-.page-head h1 { font-size: var(--fs-page); line-height: 1.2; letter-spacing: -.03em; font-weight: var(--fw-bold); }
+.page-head h1 { font-size: var(--fs-page); line-height: 1.25; letter-spacing: -.02em; font-weight: var(--fw-semibold); }
 .page-head h1:focus { outline: none; }
 .page-head > div { position: relative; }
 .page-head p { margin-top: var(--space-1); max-width: 66ch; color: var(--text-3); font-size: var(--fs-control); font-weight: var(--fw-regular); line-height: 1.5; }
@@ -256,14 +263,18 @@ main.content:focus, main.content:focus-visible { outline: none; }
 .page-head[data-variant="hero"] h1 { font-size: var(--fs-page); }
 
 @media (min-width: 761px) {
-  .content:not(.content-workbench) { margin: var(--space-2) var(--space-2) var(--space-2) var(--space-1); border-radius: var(--radius-lg); box-shadow: 0 0 0 1px var(--line); }
-  .shell[data-window-band] .content { margin-top: var(--window-bar-h); }
+  .content { margin: var(--space-2) var(--space-2) var(--space-2) var(--space-1); border-radius: var(--radius-lg); box-shadow: 0 0 0 1px var(--line); }
+  html:is([data-native="windows"], [data-native="linux"]) .shell[data-window-band] .content { margin-top: var(--window-bar-h); }
+  /* The session title bar holds the caption buttons here: they stay flush with the window's corner. */
+  html:is([data-native="windows"], [data-native="linux"]) .content-workbench { margin-top: 0; margin-right: 0; border-radius: var(--radius-lg) 0 0 var(--radius-lg); }
+  /* Focus mode: the session has the whole window. */
+  .shell[data-focus="true"] .content { margin: 0; border-radius: 0; box-shadow: none; }
   .shell[data-focus="true"] .sidebar { visibility: hidden; }
 
   /* Folded: one column of icons. The traffic lights take the band, so the toggle moves below it. */
   .shell[data-sidebar-collapsed="true"] .brand { padding: 0; }
   .shell[data-sidebar-collapsed="true"] :is(.brandmark, .brand-name) { display: none; }
-  .shell[data-sidebar-collapsed="true"] .sidebar-toggle { right: calc((var(--rail-folded-w) - 36px) / 2); width: 36px; height: 32px; top: 4px; }
+  .shell[data-sidebar-collapsed="true"] .sidebar-toggle { right: calc((var(--side-w) - 36px) / 2); width: 36px; height: 32px; top: 4px; }
   html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .brand { height: calc(var(--chrome-h) + 34px); }
   html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .sidebar-toggle { top: var(--chrome-h); }
   .shell[data-sidebar-collapsed="true"] .nav button { justify-content: center; gap: 0; width: 36px; padding: 0; }
@@ -275,9 +286,34 @@ main.content:focus, main.content:focus-visible { outline: none; }
   .shell[data-sidebar-collapsed="true"] .nav-wait-pill { order: -1; }
   .shell[data-sidebar-collapsed="true"] .nav-live-pill { gap: var(--space-0_75); }
 
-  /* The workbench: the list has the height, the navigation is one row of icons below it. */
+  /* The bar of the pages: an icon above its short name. */
+  .shell:not([data-context="workbench"]) .brand { padding: 0; }
+  .shell:not([data-context="workbench"]) :is(.brandmark, .brand-name) { display: none; }
+  .shell:not([data-context="workbench"]) .sidebar-toggle { top: 4px; right: calc((var(--side-w) - 36px) / 2); width: 36px; height: 32px; }
+  html[data-native="macos"] .shell:not([data-context="workbench"]) .brand { height: calc(var(--chrome-h) + 34px); }
+  html[data-native="macos"] .shell:not([data-context="workbench"]) .sidebar-toggle { top: var(--chrome-h); }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav { padding-inline: var(--space-0_5); }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav button { flex-direction: column; justify-content: center; gap: var(--space-0_5); height: calc(var(--nav-row-h) + 14px); padding: 0; font-size: var(--fs-micro); line-height: 1.25; text-align: center; }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav button.active { font-weight: var(--fw-medium); }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav :is(.nav-hint, .host-switcher-caret),
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .sidebar-update .nav-text { display: none; }
+  /* What to do is the short name of a new version. */
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .sidebar-update .nav-hint { display: block; margin: 0; font-size: var(--fs-micro); }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .host-switcher-copy { flex: none; width: 100%; text-align: center; }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .host-switcher-copy strong { font-size: var(--fs-micro); font-weight: var(--fw-medium); }
+  /* What waits stands right of the icon, what runs left of it. */
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) :is(.nav-wait-pill, .nav-live-pill) { position: absolute; top: 3px; justify-content: center; min-width: 16px; margin: 0; padding: 0 var(--space-0_5); border-radius: var(--radius-pill); font-size: var(--fs-micro); line-height: 16px; }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav-wait-pill { left: calc(50% + 10px); }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav-live-pill { right: calc(50% + 10px); background: var(--live-soft); color: var(--success); }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav-live-pill::before { display: none; }
+  /* Folded to icons it is narrower than the traffic lights: the page keeps clear of them. */
+  html[data-native="macos"] .shell:not([data-context="workbench"], [data-focus="true"])[data-sidebar-collapsed="true"] { --window-bar-h: 32px; }
+  html[data-native="macos"] .shell:not([data-context="workbench"], [data-focus="true"])[data-sidebar-collapsed="true"] .content { position: static; margin-top: var(--window-bar-h); }
+  html[data-native="macos"] .shell:not([data-context="workbench"], [data-focus="true"])[data-sidebar-collapsed="true"] .window-bar { left: var(--side-w); height: var(--window-bar-h); }
+
+  /* The session list has the height; the navigation is one row of icons below it. */
   .shell[data-context="workbench"] .nav { flex: none; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav { display: grid; grid-template-columns: repeat(var(--nav-shown), minmax(0, 1fr)); gap: var(--space-1) 0; margin: 0 var(--space-2); padding: var(--space-1_5) 0 var(--space-2); border-top: 1px solid var(--sidebar-divider); }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav { display: grid; grid-template-columns: repeat(var(--nav-shown), minmax(0, 1fr)); gap: var(--space-1) 0; margin: 0 var(--space-2); padding: var(--space-1) 0 var(--space-2); }
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group { display: contents; }
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > * { grid-row: 3; }
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > button:not(.sidebar-remote, .sidebar-update),

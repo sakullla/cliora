@@ -25,7 +25,7 @@
 .chip svg { flex: none; opacity: .75; }
 .chip:hover:not(:disabled) svg { opacity: 1; }
 .freshness { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.freshness :global(.spinner) { width: 10px; height: 10px; color: var(--accent); }
+.freshness :global(.spinner) { width: 10px; height: 10px; color: var(--success); }
 
 /* Summary */
 .summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); }

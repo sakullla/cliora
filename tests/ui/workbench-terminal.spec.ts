@@ -17,6 +17,7 @@ import {
   writeLog,
   writes,
 } from './workbenchMock';
+import { stageMenuAction } from './stageMenu';
 
 test.beforeEach(async ({ page }) => {
   await installPlatformFixture(page);
@@ -101,7 +102,7 @@ test('terminal and quick input preserve session order while another session stay
   });
   await input.press('b');
   await input.press('Enter');
-  await page.getByRole('button', { name: '快捷输入', exact: true }).click();
+  await stageMenuAction(page, /^快捷输入/);
   const composer = page.getByRole('region', { name: '多行输入与提示词投递' });
   await composer.locator('textarea').fill('quick-command');
   await composer.getByRole('button', { name: '发送', exact: true }).click();
@@ -672,7 +673,8 @@ test('in a split the wheel reaches the hovered pane, on its margin too', async (
   });
   await test.step('the terminal margin continues to deliver the wheel after a pane change', async () => {
     const pane = page.locator('[data-pane-session="s2"]');
-    await expect(pane).toContainText('claude-ready');
+    // The alternate screen of the step before is what the pane shows; its rows are read out again on any refresh.
+    await expect(pane).toContainText('mux-s2');
     await page.evaluate(() => (window as unknown as { __output: (data: string, id: string) => void })
       .__output('\x1b[?1049h\x1b[?1000h\x1b[?1006hmargin-ready', 's2'));
     await expect(pane).toContainText('margin-ready');
@@ -964,7 +966,7 @@ test('long task titles, metadata, and toolbar actions keep their own space at ev
           && pathBox.x + pathBox.width <= toolbarBox.x));
     }).toBe(true);
     await expect.poll(() => toolbar.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
-    for (const name of ['快捷输入', '发送中断 (Ctrl+C)', '专注模式（隐藏侧栏）', '更多终端操作']) {
+    for (const name of ['更多终端操作']) {
       await expect(toolbar.getByRole('button', { name, exact: true })).toBeVisible();
     }
     for (const folded of ['查找输出', '分屏', '切换伴随终端', '在 IDE 打开']) {
@@ -997,7 +999,7 @@ test('the terminal has a slim inset scrollbar and a working return-to-latest act
   });
   await expect.poll(async () => {
     const metrics = await measure();
-    return metrics.hasOverflow && metrics.contentClear && metrics.nativeHidden && metrics.background === 'rgb(247, 248, 250)';
+    return metrics.hasOverflow && metrics.contentClear && metrics.nativeHidden && metrics.background === 'rgb(255, 255, 255)';
   }).toBe(true);
   await expect.poll(async () => (await readScroll(viewport)).remaining).toBe(0);
   const scrollbar = page.getByRole('scrollbar', { name: '终端滚动条', exact: true });
@@ -2160,7 +2162,7 @@ test('double-clicks and Mod+Shift+B toggle the rail and focus mode; middle-click
   await expect(codex).toBeVisible();
 });
 
-test('the one sidebar folds, resizes and hides, keeps its frame between pages, with no card around the terminal', async ({ page }) => {
+test('the one sidebar folds, resizes and hides, gives other pages a narrow bar, with no card around the terminal', async ({ page }) => {
   await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
   await page.setViewportSize({ width: 1360, height: 860 });
   await openWorkbench(page);
@@ -2173,8 +2175,9 @@ test('the one sidebar folds, resizes and hides, keeps its frame between pages, w
   // One column: the sessions above, every page and tool in one row below them.
   await expect(sidebar.getByRole('tablist', { name: '会话列表' })).toBeVisible();
   await expect(workbenchRoot(page).getByRole('tablist', { name: '会话列表' })).toHaveCount(0);
-  expect(await sidebarWidth()).toBe(248);
-  expect((await page.locator('main').boundingBox())!.x).toBe(248);
+  expect(await sidebarWidth()).toBe(264);
+  // The panel floats beside it, a gap away.
+  expect((await page.locator('main').boundingBox())!.x).toBe(268);
   const row = (await nav.getByRole('button').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()))) as DOMRect[];
   expect(row).toHaveLength(8);
   expect(new Set(row.map((box) => box.y)).size).toBe(1);
@@ -2220,10 +2223,10 @@ test('the one sidebar folds, resizes and hides, keeps its frame between pages, w
   for (let step = 0; step < 12; step++) await page.keyboard.press('ArrowLeft');
   await expect.poll(async () => await sidebarWidth()).toBe(216);
   await handle.dblclick();
-  await expect.poll(async () => await sidebarWidth()).toBe(248);
+  await expect.poll(async () => await sidebarWidth()).toBe(264);
 
   // Focus mode hides the sidebar; leaving it brings the pages and sessions back.
-  await stage.getByRole('button', { name: '专注模式（隐藏侧栏）' }).click();
+  await stageMenuAction(page, /^专注模式/);
   await expect(rail).toHaveCount(0);
   await expect(sidebar).toBeHidden();
   await stage.getByRole('button', { name: '退出专注模式（显示侧栏）' }).click();
@@ -2232,14 +2235,19 @@ test('the one sidebar folds, resizes and hides, keeps its frame between pages, w
   await expect.poll(() => page.evaluate(() => localStorage.getItem('cliora:workbench-rail-slim'))).toBe('false');
 
   // Any page is one click away, and one click returns to the session that was open. The frame stays.
-  const toggle = await page.locator('.sidebar-toggle').boundingBox();
   await page.getByRole('tab', { name: /Claude Code/ }).click();
+  await expect(page.locator('[data-pane-session="s2"] .xterm')).toBeVisible();
+  await page.evaluate(() => { (window as any).__terminalNode = document.querySelector('[data-pane-session="s2"] .xterm'); });
   await nav.getByRole('button', { name: '记录', exact: true }).click();
   await expect(page.getByRole('heading', { name: '记录', exact: true })).toBeVisible();
+  // The page has the narrow bar of icons with names; the sessions are listed on the workbench only.
   await expect(rail).toHaveCount(0);
-  expect(await sidebarWidth()).toBe(248);
-  expect(await page.locator('.sidebar-toggle').boundingBox()).toEqual(toggle);
+  expect(await sidebarWidth()).toBe(72);
+  expect((await page.locator('main').boundingBox())!.x).toBe(76);
   await nav.getByRole('button', { name: '工作台', exact: true }).click();
+  expect(await sidebarWidth()).toBe(264);
+  // It is the terminal that was there all along.
+  expect(await page.evaluate(() => { const node = (window as any).__terminalNode; return !!node && node === document.querySelector('[data-pane-session="s2"] .xterm'); })).toBe(true);
   await expect(sidebar.getByRole('tablist', { name: '会话列表' })).toBeVisible();
   await expect(page.getByRole('tab', { name: /Claude Code/ })).toHaveAttribute('aria-selected', 'true');
 
@@ -2369,7 +2377,7 @@ test('a disconnected local CLI stops showing output activity and resumes its ori
   await expect.poll(() => page.evaluate(() => (window as unknown as { __restoreChoice: unknown }).__restoreChoice)).toEqual({ sessionId: 's1', nativeId: null });
   await expect(page.locator('[data-pane-session="resumed-s1"]')).toBeVisible();
   await expect(page.locator('[data-pane-session="s1"]')).toHaveCount(0);
-  await expect(stage.getByRole('button', { name: '快捷输入', exact: true })).toBeEnabled();
+  await expect(stage.getByRole('button', { name: '更多终端操作', exact: true })).toBeEnabled();
   expect(await page.evaluate(() => (window as unknown as { __launches?: unknown[] }).__launches ?? [])).toEqual([]);
 });
 
@@ -2388,7 +2396,7 @@ for (const removal of ['single'] as const) {
       await expect(page.locator(`[data-pane-session="${id}"]`)).toHaveCount(0);
       await expect(page.locator(`[data-pane-session="resumed-${id}"]`)).toBeVisible();
       await page.evaluate(() => (window as unknown as { __reconnectRelease: () => void }).__reconnectRelease());
-      await expect(stage.getByRole('button', { name: '快捷输入', exact: true })).toBeEnabled();
+      await expect(stage.getByRole('button', { name: '更多终端操作', exact: true })).toBeEnabled();
       await expect(page.getByRole('tab', { name: /Codex/ })).toHaveCount(1);
     }
     await page.evaluate(() => (window as unknown as { __exit: (code: number, id: string) => void }).__exit(0, 'resumed-resumed-s1'));
@@ -2878,7 +2886,7 @@ test('GlobalInbox acts as the single waiting trigger across rail, slim rail, foc
   // Focus mode: GlobalInbox moves to StageBar (still strictly 1 trigger).
   await backToCodex();
   await armClaude();
-  await stage.getByRole('button', { name: '专注模式（隐藏侧栏）' }).click();
+  await stageMenuAction(page, /^专注模式/);
   await expect(root).toHaveAttribute('data-focus-mode', 'true');
   await expect(rail).toHaveCount(0);
   await expect(stageInbox).toHaveCount(1);
@@ -3066,7 +3074,7 @@ test('quick input prepares a reference using only local authorization metadata',
       return invoke(command, args);
     };
   });
-  await page.getByRole('button', { name: '快捷输入', exact: true }).click();
+  await stageMenuAction(page, /^快捷输入/);
   const composer = page.getByRole('region', { name: '多行输入与提示词投递' });
   const reference = '{{cliora-secret:1f1f1f1f-aaaa-4bbb-8ccc-dddddddddddd}}';
   await composer.getByRole('textbox').fill(`部署前读取 ${reference}\n其余步骤照旧。`);
@@ -3418,6 +3426,16 @@ test.describe('terminal command phases, progress and colours', () => {
       const darkDefault = await paletteHex(page, '\x1b]4;3;?\x07', ']4;3;');
       expect(darkDefault).not.toBe('#123456');
       expect(darkDefault).not.toBe(lightDefault);
+      // A program that did not ask for theme changes is not told; one that did hears of the next one.
+      expect((await writes(page)).join('')).not.toContain('[?997;');
+      await sendPtyText(page, '\x1b[?2031h');
+      for (const [choice, report] of [['light', '[?997;2n'], ['dark', '[?997;1n']]) {
+        await resetWrites(page);
+        const again = await openAppearanceDialog(page);
+        await again.locator(`[data-theme-choice="${choice}"]`).click();
+        await expect.poll(async () => (await writes(page)).join('')).toContain(report);
+        await page.keyboard.press('Escape');
+      }
       // Setting a colour still applies at once, and resetting returns to the new baseline.
       await sendPtyText(page, '\x1b]4;3;#00ff00\x07');
       expect(await paletteHex(page, '\x1b]4;3;?\x07', ']4;3;')).toBe('#00ff00');

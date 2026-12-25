@@ -71,7 +71,7 @@ test('records show the index before scanning and reuse a fresh usage report unti
   });
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
-  await expect(page.getByLabel('会话列表').getByRole('status').filter({ hasText: '正在加载会话…' })).toBeVisible();
+  await expect(page.locator('main').getByLabel('会话列表').getByRole('status').filter({ hasText: '正在加载会话…' })).toBeVisible();
   expect(await probe()).toEqual({ scans: 0, reports: 0 });
   await page.evaluate(() => (window as unknown as { __loadProbe: { releaseList: () => void } }).__loadProbe.releaseList());
   await expect.poll(async () => (await probe()).scans).toBe(1);
@@ -251,7 +251,7 @@ test('records keep search, show native resume command and only launch on request
   });
   expect(listLayout.count).toBeGreaterThan(8);
   expect(listLayout.overlaps).toBe(0);
-  expect(listLayout.minHeight).toBeGreaterThan(48);
+  expect(listLayout.minHeight).toBeGreaterThanOrEqual(44);
   expect(listLayout.titleLines).toBeGreaterThan(1);
   expect(listLayout.titleLines).toBeLessThanOrEqual(2.05);
   // The common filter stays directly reachable; the advanced controls open on request.
@@ -281,7 +281,7 @@ test('records keep search, show native resume command and only launch on request
   await page.getByText('会话选项', { exact: true }).click();
   await page.getByText('查看恢复命令', { exact: true }).click();
   const scrollSplit = await page.evaluate(() => {
-    const list = document.querySelector('[aria-label="会话列表"]');
+    const list = document.querySelector('main [aria-label="会话列表"]');
     const transcript = document.querySelector('[aria-label="会话正文"]');
     const detail = transcript?.parentElement;
     const command = document.querySelector('[aria-label="原生恢复命令"]');
@@ -428,7 +428,7 @@ test('the empty session list shares the empty state heading spec and localizes u
   expect(headingSpec).toMatchObject({ fontSize: headingSpec.fsHeading, fontWeight: '600', fwSemibold: '600' });
   expect(parseFloat(headingSpec.fontSize)).toBeGreaterThan(parseFloat(headingSpec.fsBody));
   // The note under the empty title interpolates through i18n; zh separates tool and reason with a full-width colon.
-  const list = page.getByLabel('会话列表');
+  const list = page.locator('main').getByLabel('会话列表');
   await expect(list.getByText('Qoder CN：native session history not provided')).toBeVisible();
   // Switching the interface to English re-renders the same note with a half-width colon.
   await page.evaluate(() => { localStorage.setItem('cliora:language', 'en'); });
@@ -476,10 +476,10 @@ test('usage dashboard splits tokens, follows rows into filters and opens heavy s
   await expect(first).toBeFocused();
   await page.setViewportSize({ width: 640, height: 850 });
   await first.click();
-  await expect(page.getByLabel('会话列表')).toBeHidden();
+  await expect(page.locator('main').getByLabel('会话列表')).toBeHidden();
   await page.getByRole('button', { name: '← 返回会话列表' }).click();
   await expect(first).toBeFocused();
-  await expect(page.getByLabel('会话列表')).toBeVisible();
+  await expect(page.locator('main').getByLabel('会话列表')).toBeVisible();
   await page.setViewportSize({ width: 1280, height: 850 });
   await page.getByRole('textbox', { name: '搜索会话' }).fill('First');
   await expect(second).toHaveCount(0);
@@ -1806,13 +1806,13 @@ test('the header has two levels, states each filter once and leaves the first sc
   const layout = await page.evaluate(() => {
     const middle = (node: Element | null) => { const box = node!.getBoundingClientRect(); return (box.top + box.bottom) / 2; };
     const spread = (selectors: string[]) => { const found = selectors.map((selector) => middle(document.querySelector(selector))); return Math.max(...found) - Math.min(...found); };
-    const first = ['main h1', '[role="tablist"]', 'input[data-page-search]', '[aria-label="刷新本机记录"]'];
+    const first = ['main h1', 'main [role="tablist"]', 'input[data-page-search]', '[aria-label="刷新本机记录"]'];
     const second = ['[aria-label="筛选工具"]', '[aria-controls="records-more-filters"]'];
     return {
       first: spread(first), second: spread(second),
       order: middle(document.querySelector(second[0])) - middle(document.querySelector(first[0])),
       firstMessage: document.querySelector('[data-reader-root] [data-message-id]')!.getBoundingClientRect().top,
-      firstRow: document.querySelector('[data-session-id]')!.getBoundingClientRect().top,
+      firstRow: document.querySelector('main [data-session-id]')!.getBoundingClientRect().top,
       overflow: document.documentElement.scrollWidth > innerWidth,
     };
   });
@@ -1883,8 +1883,8 @@ const sidewaysOverflow = (page: import('@playwright/test').Page) => page.evaluat
   const found: string[] = [];
   const wide = (name: string, node: Element | null | undefined) => { if (node && node.scrollWidth > node.clientWidth + 1) found.push(`${name} +${node.scrollWidth - node.clientWidth}`); };
   wide('page', document.documentElement);
-  wide('list', document.querySelector('[aria-label="会话列表"]'));
-  wide('library', document.querySelector('[aria-label="会话列表"]')?.parentElement);
+  wide('list', document.querySelector('main [aria-label="会话列表"]'));
+  wide('library', document.querySelector('main [aria-label="会话列表"]')?.parentElement);
   const column = document.querySelector('[data-reader-root]')?.parentElement;
   if (!column) return ['no reader'];
   wide('detail', column);
@@ -2115,7 +2115,7 @@ test('details and questions stand beside a wide reader and move into menus in a 
   await page.keyboard.press('Escape');
   expect(await messageTop(page, 'm8')).toBe(place);
   await page.setViewportSize({ width: 720, height: 780 });
-  if (await page.getByLabel('会话列表').isVisible()) await page.locator('[data-session-id="orchard-0"]').click();
+  if (await page.locator('main').getByLabel('会话列表').isVisible()) await page.locator('[data-session-id="orchard-0"]').click();
   for (const name of ['会话选项', '提问目录']) {
     await reader.locator('summary', { hasText: name }).click();
     const box = (await reader.locator('details[open] > div').boundingBox())!;
@@ -2366,7 +2366,7 @@ test('a long result list keeps roomy rows, whole project names and its first scr
         cut: shown.map((node) => node.querySelector<HTMLElement>('span:has(+ span time), span[title*="/"]')!).filter((node) => node.scrollWidth > node.clientWidth).map((node) => node.textContent),
       };
     });
-    expect(seen.height, `${width}`).toBeGreaterThanOrEqual(52);
+    expect(seen.height, `${width}`).toBeGreaterThanOrEqual(44);
     expect(seen.gap, `${width}`).toBeGreaterThanOrEqual(4);
     expect(seen.shown, `${width}`).toBeGreaterThanOrEqual(first);
     expect(seen.cut, `${width}`).toEqual([]);

@@ -2,6 +2,7 @@ import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixture
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { openHome } from './loadApp';
+import { stageMenuAction } from './stageMenu';
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(installPromptFixtureBridge); });
 
@@ -303,7 +304,7 @@ test('a remote session composer lists that host library, not this computer', asy
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   const stage = page.getByRole('region', { name: '当前会话' });
   await expect(stage).toContainText('/srv/project');
-  await stage.getByRole('button', { name: '快捷输入', exact: true }).click();
+  await stageMenuAction(page, /^快捷输入/);
   const composer = stage.getByRole('region', { name: '多行输入与提示词投递' });
   await expect(composer.getByRole('button', { name: '远端提示' })).toBeVisible();
   await expect(composer.getByRole('button', { name: 'ui/ux重做' })).toHaveCount(0);
@@ -406,7 +407,7 @@ test('remote composer prompt SWR shows cached prompts immediately after TTL expi
   const nav = page.getByRole('navigation', { name: '页面' });
   await nav.getByRole('button', { name: '工作台', exact: true }).click();
   const stage = page.getByRole('region', { name: '当前会话' });
-  await stage.getByRole('button', { name: '快捷输入', exact: true }).click();
+  await stageMenuAction(page, /^快捷输入/);
   const composer = stage.getByRole('region', { name: '多行输入与提示词投递' });
   await expect(composer.getByRole('button', { name: '远端提示' })).toBeVisible();
 

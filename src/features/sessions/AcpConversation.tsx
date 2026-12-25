@@ -2043,7 +2043,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         composerRef.current?.addFiles(files);
       }}
     >
-      <div className={styles.acpMain} data-acp-main="">
+      <div className={styles.acpMain} data-acp-main="" data-empty={!snapshot.timeline.length || undefined}>
         <span className={acpStyles.srOnly} data-acp-state={snapshot.state} role="status">{t(acpStateKey(snapshot.state))}</span>
         {active && focused && reference?.target === snapshot.id && <HistoryReference sources={reference.sources}
           onClose={() => { setReference(null); composerRef.current?.focus(); }}

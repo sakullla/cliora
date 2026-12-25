@@ -144,7 +144,7 @@ test('R2 & R3 & R4 & R6: sidebar removes kind/status filters, stage bar hides 0-
   await expect(changesBtn).toHaveAttribute('title', /2/);
   await expect(changesBtn).toHaveAttribute('aria-label', /2/);
   await expect(changesBtn).not.toContainText('变更');
-  expect((await changesBtn.innerText()).trim()).toBe('');
+  expect((await changesBtn.innerText()).trim()).toBe('2');
 
   // R3: Clicking opens 2-view Inspector; clearing changes (2 -> 0) drops the change count to 0 while keeping inspector reachable.
   await changesBtn.click();

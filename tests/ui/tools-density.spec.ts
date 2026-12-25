@@ -582,7 +582,7 @@ for (const [locale, width, density, folded, fileState] of [
 });
 
 test('an outdated reading stays on one line and keeps its time in the tooltip', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 780 });
+  await page.setViewportSize({ width: 1260, height: 780 });
   await setup(page, { ...ordinary, locale: 'en', density: 'standard', fileState: 'unknown' });
   const notes = page.locator('[data-quota-summary] small[title*="out of date"]');
   await expect(notes).toHaveCount(2);
@@ -995,7 +995,7 @@ for (const end of ['finish', 'cancel'] as const) test(`another CLI switches its 
 test('the narrow page keeps a long CLI name, its versions and the scope readable', async ({ page }) => {
   await page.setViewportSize({ width: 720, height: 780 });
   await setup(page, { toolName: longNames.en, bridge: true });
-  for (const width of [720, 800, 900]) {
+  for (const width of [720, 780, 800]) {
     await page.setViewportSize({ width, height: 780 });
     await expect(cliSwitcher(page)).toBeVisible();
     await expectReadable(page.locator('[data-workspace-chrome]'), `${width}px`);

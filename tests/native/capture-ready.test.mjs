@@ -93,7 +93,7 @@ test('every gallery area sizes its page through the shared viewport rule', () =>
 });
 
 test('the feedback scenes cover all seven screenshots with the reported amounts of data', () => {
-  assert.deepEqual([...new Set(feedbackScenes.filter((scene) => scene.round !== 2).map((scene) => scene.reported))].sort(), [1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual([...new Set(feedbackScenes.filter((scene) => (scene.round ?? 1) === 1).map((scene) => scene.reported))].sort(), [1, 2, 3, 4, 5, 6, 7]);
   const home = feedbackHome();
   const names = home.workspaces[0].repositories.map((repository) => repository.name);
   assert.equal(new Set(names).size, 99);

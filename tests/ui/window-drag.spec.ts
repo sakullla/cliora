@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { installAcpMock, snapshot } from './acpMock';
 import { openHome } from './loadApp';
+import { stageMenuAction } from './stageMenu';
 
 async function dragCounters(page: import('@playwright/test').Page) {
   return page.evaluate(() => {
@@ -66,7 +67,8 @@ test('Windows titlebar drag regions trigger window_start_dragging without lockin
   let counts = await dragCounters(page);
   expect(counts.dragStarts).toBe(1);
 
-  await page.mouse.click(brandBox!.x + brandBox!.width - 50, brandBox!.y + brandBox!.height / 2);
+  // Beside the button that folds the bar.
+  await page.mouse.click(brandBox!.x + 8, brandBox!.y + brandBox!.height / 2);
   counts = await dragCounters(page);
   expect(counts.dragStarts).toBe(2);
 
@@ -190,31 +192,16 @@ test('macOS keeps native data-tauri-drag-region attributes and does not invoke c
   await page.goto('/');
   await expect(page.locator('html')).toHaveAttribute('data-native', 'macos');
   await expect(page.locator('.brand')).toHaveAttribute('data-tauri-drag-region', 'deep');
-  await expect(page.locator('.window-bar')).toHaveAttribute('data-tauri-drag-region', 'deep');
   await expect(page.locator('[data-window-drag-region="deep"]')).toHaveCount(0);
 
-  // Away from the workbench the band is only as high as the traffic lights need.
+  // The page's panel starts at the top; its first gap, above the title, drags the window.
   await openHome(page);
+  await expect(page.locator('.window-bar')).toHaveAttribute('data-tauri-drag-region', 'deep');
   const windowBarBox = (await page.locator('.window-bar').boundingBox())!;
-  expect(Math.round(windowBarBox.height)).toBe(32);
-  // The page's card follows it closely, and the band reaches the right edge in one colour.
-  expect(Math.round((await page.locator('main.content').boundingBox())!.y)).toBe(32);
-  expect(await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.content-inner')!).paddingTop))).toBeLessThanOrEqual(8);
-  const { width, height } = page.viewportSize()!;
-  const strip = await page.screenshot({ clip: { x: width - 24, y: 4, width: 24, height: 60 } });
-  expect(height).toBeGreaterThan(64);
-  const colours = await page.evaluate(async (data) => {
-    const image = new Image();
-    image.src = `data:image/png;base64,${data}`;
-    await image.decode();
-    const canvas = Object.assign(document.createElement('canvas'), { width: image.width, height: image.height });
-    const context = canvas.getContext('2d')!;
-    context.drawImage(image, 0, 0);
-    const row = (y: number) => Array.from({ length: image.width }, (_, x) => [...context.getImageData(x, y, 1, 1).data]);
-    return [2, 12, 25].map((y) => { const pixels = row(y); return Math.max(...[0, 1, 2].map((channel) => Math.max(...pixels.map((pixel) => pixel[channel])) - Math.min(...pixels.map((pixel) => pixel[channel])))); });
-  }, strip.toString('base64'));
-  // Down to the card's edge, which starts at y = 31.
-  expect(Math.max(...colours), JSON.stringify(colours)).toBeLessThanOrEqual(1);
+  const panel = (await page.locator('main.content').boundingBox())!;
+  expect(Math.round(panel.y)).toBe(8);
+  expect(windowBarBox.height).toBeGreaterThanOrEqual(12);
+  expect(windowBarBox.y + windowBarBox.height).toBeLessThanOrEqual((await page.getByRole('heading', { level: 1 }).first().boundingBox())!.y);
   await page.mouse.click(windowBarBox.x + 60, windowBarBox.y + windowBarBox.height / 2);
   const counts = await dragCounters(page);
   expect(counts.dragStarts).toBe(0);
@@ -234,9 +221,9 @@ test('macOS keeps native data-tauri-drag-region attributes and does not invoke c
   expect(await underLights()).toEqual([]);
   await page.locator('.sidebar-toggle').click();
   await expect(shell).toHaveAttribute('data-sidebar-collapsed', 'true');
-  expect((await page.locator('.sidebar').boundingBox())!.width).toBe(52);
+  expect((await page.locator('.sidebar').boundingBox())!.width).toBe(72);
   expect(await underLights()).toEqual([]);
-  await stageBar.getByRole('button', { name: '专注模式（隐藏侧栏）' }).click();
+  await stageMenuAction(page, /^专注模式/);
   await expect(shell).toHaveAttribute('data-focus', 'true');
   expect(await underLights()).toEqual([]);
   await stageBar.getByRole('button', { name: '退出专注模式（显示侧栏）' }).click();
@@ -244,9 +231,10 @@ test('macOS keeps native data-tauri-drag-region attributes and does not invoke c
   await page.locator('.sidebar').getByRole('button', { name: '新建会话' }).first().click();
   await expect(page.locator('[data-launcher-back]')).toBeVisible();
   expect(await underLights()).toEqual([]);
-  // The workbench is folded here, so its menu leads to the pages; they fold on their own.
+  // Folded, its menu leads to the pages; their bar folds on its own.
   await page.getByRole('button', { name: '菜单' }).click();
   await page.getByRole('menuitem', { name: /首页/ }).click();
+  await expect(shell).toHaveAttribute('data-page', 'home');
   await expect(shell).toHaveAttribute('data-sidebar-collapsed', 'false');
   expect(await underLights()).toEqual([]);
   await page.locator('.sidebar-toggle').click();

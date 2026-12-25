@@ -1749,7 +1749,7 @@
   background: var(--text-3);
 }
 
-.subagentChipDot[data-state='running'] { background: var(--accent); }
+.subagentChipDot[data-state='running'] { background: var(--live); }
 .subagentChipDot[data-state='action'] { background: var(--warning); }
 .subagentChipDot[data-state='failed'] { background: var(--danger); }
 .subagentChipDot[data-state='cancelled'] { background: var(--text-3); }

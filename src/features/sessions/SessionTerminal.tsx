@@ -12,6 +12,7 @@ import type { TerminalSemantics } from '../../adapters/contract';
 import { writeClipboard } from '../../lib/clipboard';
 import { isEditableTarget } from '../../lib/shortcut';
 import { contrastFloor, terminalTheme, type TerminalTheme } from './terminalTheme';
+import { reportColorScheme } from './terminalColorScheme';
 import { registerTerminalLinks, type TerminalLinks } from './terminalLinks';
 import { TerminalScrollbar } from './TerminalScrollbar';
 import { computeScrollbarMatchMarks, findBufferMatches, type ScrollbarMatchMark, type TerminalMatch, type TerminalMatchSpan } from './terminalSearch';
@@ -524,6 +525,8 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
   const findStateRef = useRef<{ matches: TerminalMatch[]; activeIndex: number } | null>(null);
   const [, setScrollVersion] = useState(0);
   const imeRef = useRef<TerminalIme | null>(null);
+  const colorSchemeRef = useRef<ReturnType<typeof reportColorScheme> | null>(null);
+  const reportedThemeRef = useRef(theme);
   const startedAtRef = useRef(startedAt);
   startedAtRef.current = startedAt;
   const activeRef = useRef(active);
@@ -1229,6 +1232,8 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
     };
     handles.current.set(sessionId, handle);
 
+    const colorScheme = reportColorScheme(term, { scheme: () => themeRef.current, send: (reply) => sendToPty(reply), replaying: () => replies.replaying });
+    colorSchemeRef.current = colorScheme;
     const subscription = term.onData((data) => sendToPty(data));
     // xterm emits legacy mouse reports through onBinary. Those bytes are not UTF-8:
     // a column past 95 is 128 or higher, and encoding it as text makes the click
@@ -1577,6 +1582,8 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       ime.dispose();
       if (imeRef.current === ime) imeRef.current = null;
       replies.dispose();
+      colorScheme.dispose();
+      if (colorSchemeRef.current === colorScheme) colorSchemeRef.current = null;
       window.clearTimeout(repaintTimer);
       // An ended session can lose its terminal at once; the workbench must not keep it as active.
       liveOutput.end();
@@ -1673,6 +1680,10 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
     if (!term) return;
     term.options.theme = terminalTheme(theme);
     term.options.minimumContrastRatio = contrastFloor(theme);
+    // After the palette: the program answers by asking for the new colors. A first mount changes nothing.
+    if (reportedThemeRef.current === theme) return;
+    reportedThemeRef.current = theme;
+    colorSchemeRef.current?.changed();
   }, [theme]);
 
   // Runs after React shows or hides the pane and before the next frame, so a

@@ -55,7 +55,8 @@ test('another page shows how many sessions wait, apart from the running count, u
   const live = page.locator('.nav-live-pill');
   const [waiting, running] = await Promise.all([pill(page), live].map((node) => node.evaluate((el) => ({ box: el.getBoundingClientRect().toJSON(), color: getComputedStyle(el).backgroundColor }))));
   expect(waiting.color).not.toBe(running.color);
-  expect(waiting.box.right).toBeLessThanOrEqual(running.box.left);
+  // What runs stands left of the icon, what waits right of it.
+  expect(running.box.right).toBeLessThanOrEqual(waiting.box.left);
 
   // Folded, the numbers stand above and below the glyph, clear of it.
   await page.getByRole('button', { name: '折叠侧栏', exact: true }).click();
@@ -196,7 +197,7 @@ test('three-digit counts leave the workbench glyph recognisable at every density
       });
     });
     expect(covered).toHaveLength(2);
-    // The counts stand at the end of the row.
+    // The counts stand on both sides of the icon.
     for (const one of covered) { expect(one.share, density).toBe(0); expect(one.cut, density).toBe(false); }
   }
 });
@@ -254,3 +255,34 @@ for (const [locale, chrome] of [['en', 'macos'], ['en', 'windows'], ['zh', 'linu
     if (locale === 'zh') await expect(pages.locator('.nav-text:visible')).toHaveCount(5);
   });
 }
+
+test('a session is called by a title that says something, or by its CLI and place, everywhere alike', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await page.addInitScript(() => {
+    const row = (id: string, toolId: string, directory: string, extra = {}) => ({ id, toolId, projectId: null, directory, mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 60_000, ...extra });
+    Object.assign(window, {
+      __sshEnabled: true,
+      __moreSessions: [
+        row('mark', 'pi', 'C:/work/orchard'), row('named', 'pi', 'C:/work/orchard'), row('tool', 'codex', 'C:/work/quarry'),
+        row('letter', 'codex', 'C:/work/meadow'), row('folder', 'codex', 'C:/work/harbor'), row('chinese', 'codex', 'C:/work/harbor'),
+      ],
+    });
+  });
+  await installWorkbenchMock(page);
+  await page.goto('/');
+  const name = (id: string) => page.locator(`[role="tab"][data-session-id="${id}"] strong`);
+  await expect(name('chinese')).toBeVisible();
+  for (const [id, title] of [['mark', 'π - orchard'], ['named', 'π - 检查失效链接 - orchard'], ['tool', 'Codex'], ['letter', 'x'], ['folder', 'harbor'], ['chinese', '整理发布说明']]) await output(page, `\x1b]0;${title}\x07`, id);
+  await expect(name('named')).toHaveText('检查失效链接');
+  await expect(name('chinese')).toHaveText('整理发布说明');
+  // Nothing but a mark, the CLI, one letter or the folder: the CLI names it, never the mark alone.
+  await expect(name('mark')).toHaveText(/^(?!π)\S.*/);
+  for (const id of ['mark', 'letter']) expect((await name(id).innerText()).length, id).toBeGreaterThan(1);
+  for (const id of ['tool', 'letter', 'folder']) await expect(name(id), id).toHaveText(/^Codex/);
+  // The title bar says the same as the list.
+  for (const id of ['named', 'mark', 'chinese']) {
+    const text = await name(id).innerText();
+    await page.locator(`[role="tab"][data-session-id="${id}"]`).click();
+    await expect(page.getByRole('region', { name: '当前会话' }).locator('header h2').first()).toHaveText(text);
+  }
+});

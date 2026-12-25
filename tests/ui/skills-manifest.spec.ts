@@ -2,6 +2,9 @@ import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { expectToastClear } from './toastCover';
 
+// The library as one list; from about 1100px it stands beside the open entry (library-tags and library-rules cover that).
+test.beforeEach(({ page }) => page.setViewportSize({ width: 1104, height: 720 }));
+
 type Manifest = { name: string | null; description: string; license: string | null; compatibility: string | null; metadata: Array<{ key: string; value: string }>; allowedTools: string[]; extra: Array<{ key: string; value: string }>; bodyLine: number; issues: Array<{ code: string; limit: number | null; actual: number | null }> };
 
 const manifest = (fields: Partial<Manifest>): Manifest => ({ name: null, description: '', license: null, compatibility: null, metadata: [], allowedTools: [], extra: [], bodyLine: 0, issues: [], ...fields });

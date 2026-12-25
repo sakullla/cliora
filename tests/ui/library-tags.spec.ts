@@ -2,6 +2,9 @@ import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixture
 import { type Page } from '@playwright/test';
 import { expect, freshPage, test } from './sharedPage';
 
+// The library as one list; from about 1100px it stands beside the open entry (library-tags and library-rules cover that).
+test.beforeEach(({ page }) => page.setViewportSize({ width: 1104, height: 720 }));
+
 test.beforeEach(async ({ page }) => { await page.addInitScript(() => { (window as any).__promptLegacyWorkspaces = true; }); await page.addInitScript(installPromptFixtureBridge); });
 
 test('library category is edited and filtered as tags', async ({ page }) => {
@@ -237,7 +240,7 @@ test('library rows lead with the title, name their source, and stay inside 640',
       },
     });
   });
-  await page.setViewportSize({ width: 1360, height: 900 });
+  await page.setViewportSize({ width: 1104, height: 900 });
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
   const card = page.getByRole('article').filter({ hasText: '超长提示词标题' }).first();
@@ -258,7 +261,7 @@ test('library rows lead with the title, name their source, and stay inside 640',
       titleBeforeActions: !!(title.compareDocumentPosition(launch) & Node.DOCUMENT_POSITION_FOLLOWING),
     };
   })).toEqual({ titleInHead: true, actionsInHead: true, bodyAfterHead: true, titleBeforeActions: true });
-  for (const width of [1360, 900, 640]) {
+  for (const width of [1104, 900, 640]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(card.getByRole('button', { name: '启动会话' })).toBeVisible();
     await expect(card.getByText('#复盘', { exact: true })).toBeVisible();

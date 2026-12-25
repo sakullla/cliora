@@ -142,10 +142,9 @@ export function oklchHex(color: Oklch): string {
 const HUE_ANGLES = [25, 152, 82, 260, 316, 200] as const;
 type HueAngles = readonly [number, number, number, number, number, number];
 const BRIGHT_HUE_TURN = 6;
-// Cool graphite neutrals in both modes, matching the app's neutral tokens: a warm cast reads
-// muddy under night-time colour filters, and the paper canvas stays free of yellow/khaki.
-const DARK_NEUTRAL_HUE = 265;
-const LIGHT_NEUTRAL_HUE = 255;
+// Barely warm neutrals in both modes, like the app's own ink and frame.
+const DARK_NEUTRAL_HUE = 80;
+const LIGHT_NEUTRAL_HUE = 80;
 
 type PaletteSpec = {
   /** Canvas and cursor are the app's own `--term-bg` and `--accent`, so the chrome matches. */
@@ -193,7 +192,7 @@ function generateTheme(spec: PaletteSpec): ITheme {
 }
 
 const DARK_THEME = generateTheme({
-  canvas: '#1a1b1f',
+  canvas: '#1c1b1a',
   ink: [0.93, 0.006, DARK_NEUTRAL_HUE],
   // Raised surface, so `black` fills (status bars, badges) stay visible on the canvas.
   black: [0.27, 0.01, DARK_NEUTRAL_HUE],
@@ -202,19 +201,19 @@ const DARK_THEME = generateTheme({
   hint: [0.68, 0.016, DARK_NEUTRAL_HUE],
   normal: { l: 0.8, c: 0.125 },
   bright: { l: 0.89, c: 0.085 },
-  cursor: '#45b083',
-  selection: ['4d', '24'],
+  cursor: '#edebe7',
+  selection: ['2e', '18'],
 });
 
 /**
- * Light palette on a soft, low-glare paper canvas (`#f7f8fa`, harmonised with Cliora's `--bg`
- * and `--surface`). Deep cool-charcoal ink (`#1a1e24`) keeps long CLI sessions comfortable,
+ * Light palette on the white content panel (`--surface`), so the terminal is the page rather than
+ * a tinted card on it. Warm charcoal ink keeps long CLI sessions comfortable,
  * tuned light-mode hue angles replace muddy olive yellow with warm amber and crisp crimson red,
  * and `brightBlack` / `white` / `brightWhite` step cleanly apart while 256-colour TUI bars
  * remain faint tints on paper.
  */
 const LIGHT_THEME = generateTheme({
-  canvas: '#f7f8fa',
+  canvas: '#ffffff',
   hueAngles: [22, 152, 65, 258, 316, 206],
   ink: [0.235, 0.012, LIGHT_NEUTRAL_HUE],
   black: [0.235, 0.012, LIGHT_NEUTRAL_HUE],
@@ -223,8 +222,8 @@ const LIGHT_THEME = generateTheme({
   hint: [0.485, 0.014, LIGHT_NEUTRAL_HUE],
   normal: { l: 0.48, c: 0.165 },
   bright: { l: 0.52, c: 0.185 },
-  cursor: '#177d58',
-  selection: ['2e', '16'],
+  cursor: '#1d1c1a',
+  selection: ['1f', '12'],
 });
 
 export function terminalTheme(mode: TerminalTheme): ITheme {

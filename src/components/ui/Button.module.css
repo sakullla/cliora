@@ -19,11 +19,12 @@
 .button[data-size="sm"] { min-height: var(--control-h-sm); padding: 0 var(--control-pad-x-sm); }
 .button:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--control-line-hover); }
 .button:active:not(:disabled) { background: var(--surface-pressed); }
-/* One focus ring for every shared control: the accent outline, 2px outside the hairline. */
+/* One focus ring for every shared control: the ink outline, 2px outside the hairline. */
 .button:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 .button:disabled { cursor: not-allowed; opacity: .5; }
 .button[aria-busy="true"] { cursor: progress; }
 
+/* Ink, inverted in the dark theme. A screen has at most one. */
 .button[data-variant="primary"] { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: var(--fw-semibold); }
 .button[data-variant="primary"]:hover:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); }
 .button[data-variant="primary"]:active:not(:disabled) { border-color: var(--accent-hover); background: color-mix(in srgb, var(--accent-hover) 92%, var(--text)); }

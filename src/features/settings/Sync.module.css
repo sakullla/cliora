@@ -188,7 +188,7 @@ label.autoSync:hover { background: var(--surface-2); }
 
 .runHead { display: flex; align-items: center; gap: var(--space-3); }
 .runGlyph { position: relative; display: grid; place-items: center; flex: none; width: 48px; height: 48px; border-radius: 50%; background: var(--surface-3); color: var(--text-2); }
-.runGlyph::after { content: ''; position: absolute; inset: -4px; border: 2px solid transparent; border-top-color: var(--accent); border-radius: 50%; animation: sync-spin 1s linear infinite; }
+.runGlyph::after { content: ''; position: absolute; inset: -4px; border: 2px solid transparent; border-top-color: var(--live); border-radius: 50%; animation: sync-spin 1s linear infinite; }
 .runCopy { display: grid; gap: var(--space-0_5); min-width: 0; }
 .runCopy strong { overflow: hidden; color: var(--text); font-size: var(--fs-title); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .runCopy small { color: var(--text-3); font-size: var(--fs-control); font-variant-numeric: tabular-nums; }
@@ -196,14 +196,14 @@ label.autoSync:hover { background: var(--surface-2); }
 .steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; padding: 0; list-style: none; counter-reset: step; }
 .steps li { position: relative; display: grid; justify-items: center; gap: var(--space-1_5); color: var(--text-3); font-size: var(--fs-control); text-align: center; }
 .steps li + li::before { content: ''; position: absolute; top: 13px; right: calc(50% + 18px); left: calc(-50% + 18px); height: 2px; border-radius: var(--radius-xs); background: var(--line); }
-.steps li[data-state="done"] + li::before, .steps li[data-state="done"] + li[data-state="current"]::before { background: var(--accent); }
+.steps li[data-state="done"] + li::before, .steps li[data-state="done"] + li[data-state="current"]::before { background: var(--live); }
 .stepMark { position: relative; z-index: 1; display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 50%; background: var(--surface); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
 .steps li[data-state="current"] { color: var(--text); font-weight: var(--fw-semibold); }
-.steps li[data-state="current"] .stepMark { border-color: var(--accent); background: var(--accent); color: var(--on-accent); box-shadow: 0 0 0 4px var(--accent-ring); }
+.steps li[data-state="current"] .stepMark { border-color: var(--live); background: var(--live); color: var(--surface); box-shadow: 0 0 0 4px color-mix(in srgb, var(--live) 18%, transparent); }
 .steps li[data-state="done"] { color: var(--text-2); }
-.steps li[data-state="done"] .stepMark { border-color: transparent; background: var(--surface-3); color: var(--accent-ink); }
+.steps li[data-state="done"] .stepMark { border-color: transparent; background: var(--surface-3); color: var(--success); }
 .track { height: 6px; overflow: hidden; border-radius: var(--radius-pill); background: var(--surface-3); }
-.track > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width var(--medium) var(--ease); }
+.track > span { display: block; height: 100%; border-radius: inherit; background: var(--live); transition: width var(--medium) var(--ease); }
 .track[data-indeterminate] > span { width: 38%; animation: sync-slide 1.1s ease-in-out infinite alternate; }
 
 /* ---------- Encrypted bundle ---------- */

@@ -2,6 +2,7 @@ import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { installReviewDesktop, REVIEW_SESSION_A, REVIEW_SESSION_B } from '../../scripts/capture-review-fixtures.mjs';
 import { installConfigurationWorkspace } from './configuration-workspace-fixture';
+import { stageMenuAction } from './stageMenu';
 
 async function startReview(page: Page, sessionId: string) {
   await page.locator(`[data-session-id="${sessionId}"]`).click();
@@ -24,7 +25,7 @@ test('project prompts preserve a draft and reviews return to each original proje
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.locator(`[data-session-id="${REVIEW_SESSION_A}"]`).click();
   const stage = page.getByRole('region', { name: '当前会话' });
-  await stage.getByRole('button', { name: '快捷输入', exact: true }).click();
+  await stageMenuAction(page, /^快捷输入/);
   const pane = stage.getByRole('region', { name: '多行输入与提示词投递' });
   const draft = pane.getByRole('textbox'); await draft.fill('A 保留草稿');
   await pane.getByRole('button', { name: '查找提示词', exact: true }).click();

@@ -119,6 +119,11 @@ test('emphasis and status text stay at WCAG 4.5:1 on their backgrounds', () => {
     ratioAtLeast(wcag(hexBytes(theme['on-accent']), hexBytes(theme.accent)), 4.5, `${name} --on-accent on --accent`);
     ratioAtLeast(wcag(hexBytes(theme['on-warning']), hexBytes(theme.warning)), 4.5, `${name} --on-warning on --warning`);
     ratioAtLeast(wcag(hexBytes(theme['accent-ink']), hexBytes(theme['accent-soft'])), 4.5, `${name} --accent-ink on --accent-soft`);
+    ratioAtLeast(wcag(hexBytes(theme.success), hexBytes(theme['live-soft'])), 4.5, `${name} --success on --live-soft`);
+    // Dots and progress are marks, not text.
+    for (const token of ['live', 'wait']) {
+      for (const surface of ['bg', 'surface']) ratioAtLeast(wcag(hexBytes(theme[token]), hexBytes(theme[surface])), 3, `${name} --${token} on --${surface}`);
+    }
     for (const token of ['accent', 'success', 'warning', 'danger', 'info']) {
       ratioAtLeast(wcag(hexBytes(theme[token]), hexBytes(theme[`${token}-soft`])), 4.5, `${name} --${token} on --${token}-soft`);
     }
@@ -247,7 +252,7 @@ test('conflict diff marks keep body text readable at rest', () => {
   };
   const marks = [
     ['delete', 'danger'],
-    ['insert', 'accent'],
+    ['insert', 'live'],
   ];
   const resting = {};
   for (const [name, theme] of themes) {

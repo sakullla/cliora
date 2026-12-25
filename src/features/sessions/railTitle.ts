@@ -54,14 +54,103 @@ export function stripPlaceSuffix(title: string, places: string[]): string {
   return value;
 }
 
+/** A leading segment and what follows it: "π - Fix login", "Codex | Fix login". A bare hyphen needs its spaces. */
+const LEADING_SEGMENT = /^(\S(?:.*?\S)?)(?:\s*[|·•—–]\s*|\s+-\s+)(\S.*)$/u;
+
+/** One character, symbols only, or the CLI's own name: it brands the window and names no task. */
+function isBrandOnly(text: string, toolName: string): boolean {
+  const value = splitActivityGlyph(text).text;
+  return [...value].length < 2 || !/[\p{L}\p{N}]{2}|[\p{L}\p{N}].*[\p{L}\p{N}]/u.test(value)
+    || value.toLowerCase() === toolName.trim().toLowerCase();
+}
+
 /** The task title the rail shows, or '' when the terminal title adds nothing. */
 export function railTaskTitle(raw: string, toolName: string, places: string[]): string {
-  const title = stripPlaceSuffix(raw, places);
-  if (!title || isShellWindowTitle(title)) return '';
+  let title = stripPlaceSuffix(raw, places);
+  // Some CLIs put their mark in front of the task ("π - task - folder"). Only a mark is dropped.
+  const lead = LEADING_SEGMENT.exec(title);
+  if (lead && isBrandOnly(lead[1], toolName)) title = lead[2].trim();
+  if (!title || isShellWindowTitle(title) || isBrandOnly(title, toolName)) return '';
   const lower = title.toLowerCase();
   // Many CLIs title the window with the folder name, which the rail and header already show.
   if (places.some((place) => baseName(place.trim()).toLowerCase() === lower)) return '';
-  return lower === toolName.trim().toLowerCase() ? '' : title;
+  return title;
+}
+
+/** Longest name taken from a prompt; the row truncates it anyway. */
+const PROMPT_NAME_MAX = 80;
+
+/** A name from the first question asked in a session: its first line, without secret references. */
+export function promptName(prompt: string | null | undefined): string {
+  const line = (prompt ?? '').replace(/\{\{cliora-secret:[^}]*\}\}/g, ' ').split(/\r?\n/)
+    .map((item) => item.replace(/\s+/g, ' ').trim()).find((item) => /[\p{L}\p{N}]/u.test(item)) ?? '';
+  const chars = [...line];
+  return chars.length > PROMPT_NAME_MAX ? `${chars.slice(0, PROMPT_NAME_MAX).join('').trimEnd()}…` : line;
+}
+
+type NamedSession = { id: string; toolId: string; directory?: string | null; startedAt?: number | null };
+type NamedRecord = { toolId: string; cwd: string | null; title: string; startedAt: number | null; updatedAt: number | null };
+
+/** The clocks of a CLI and of the app may disagree by this much. */
+const RECORD_SKEW_MS = 5000;
+
+/**
+ * The saved record that belongs to a running terminal session. A terminal does not report its
+ * record, so a record only counts when nothing else could own it: the same CLI and directory,
+ * written since the session started, one such record and one such session.
+ */
+export function recordTitleFor(session: NamedSession, sessions: readonly NamedSession[], records: readonly NamedRecord[]): string {
+  const directory = normalizeRailDirectoryKey(session.directory);
+  if (!directory || !session.startedAt) return '';
+  const twin = sessions.some((other) => other.id !== session.id && other.toolId === session.toolId && normalizeRailDirectoryKey(other.directory) === directory);
+  if (twin) return '';
+  const since = session.startedAt - RECORD_SKEW_MS;
+  const own = records.filter((record) => record.toolId === session.toolId && normalizeRailDirectoryKey(record.cwd) === directory && (record.updatedAt ?? record.startedAt ?? 0) >= since);
+  return own.length === 1 ? own[0].title : '';
+}
+
+export type SessionNameInput = {
+  id: string;
+  /** Rows of one group must read differently. */
+  group: string;
+  toolName: string;
+  /** The user's own name; kept as typed. */
+  custom?: string;
+  /** Names in order of preference, already reduced to ones that say something. */
+  titles: readonly string[];
+  /** Branch or worktree, for a session nothing else names. */
+  place?: string | null;
+  /** Tells apart sessions with the same name, best first: a start time, then a piece of the id. */
+  marks: readonly string[];
+};
+
+/**
+ * What every session is called: the user's name, else a known title or first question, else the
+ * CLI and its branch. One result for the list, header, inbox, palettes, search and notifications.
+ */
+export function sessionNames(sessions: readonly SessionNameInput[]): Map<string, string> {
+  const base = sessions.map((session) => session.custom?.trim() || session.titles.find(Boolean)
+    || [session.toolName, session.place].filter(Boolean).join(' · '));
+  const key = (group: string, name: string) => `${group}\0${splitActivityGlyph(name).text.toLowerCase()}`;
+  const count = (names: readonly string[]) => {
+    const counts = new Map<string, number>();
+    names.forEach((name, index) => {
+      const at = key(sessions[index].group, name);
+      counts.set(at, (counts.get(at) ?? 0) + 1);
+    });
+    return counts;
+  };
+  let names = base;
+  const marks = Math.max(0, ...sessions.map((session) => session.marks.length));
+  for (let level = 0; level < marks; level += 1) {
+    const counts = count(names);
+    names = names.map((name, index) => {
+      const session = sessions[index];
+      const mark = session.marks[level];
+      return session.custom?.trim() || !mark || (counts.get(key(session.group, name)) ?? 0) < 2 ? name : `${base[index]} · ${mark}`;
+    });
+  }
+  return new Map(sessions.map((session, index) => [session.id, names[index]]));
 }
 
 /** A folder label split for middle truncation: `head` may shrink to an ellipsis, `tail` stays readable. */

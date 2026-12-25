@@ -251,6 +251,50 @@ export function redesignRail(count = 13) {
   };
 }
 
+/**
+ * Paper white: 18 sessions in three repositories, with every way a session gets its name. Pi titles
+ * its window "π - folder" until it names the task: one is named by its record, two only by CLI and branch.
+ */
+export function paperRail() {
+  const base = redesignRail(13);
+  const [console_, gateway, handbook] = railProjects.map((id) => ({ id, path: `${HOME}/${id}` }));
+  const row = (id, project, toolId, title, minutes, extra = {}) => ({ title, working: false, session: { id, toolId, projectId: project.id, directory: project.path, mode: 'normal', running: true, exitCode: null, startedAt: NOW - minutes * MINUTE }, ...extra });
+  const chat = (id, project, toolId, title, state = 'ready', extra = {}) => ({ id, projectId: project.id, title, state, toolId, directory: project.path, ...extra });
+  const line = (text = '') => `${text}\r\n`;
+  return {
+    ...base, toolIds: ['claude_code', 'codex', 'pi'], workspace: redesignTools().workspace, versions: { cli: '2.1.355' },
+    projects: base.projects.slice(0, 3),
+    chats: [
+      chat('c2', console_, 'claude_code', '为导出任务补充进度与取消', 'running'),
+      chat('c3', gateway, 'claude_code', '核对导出文件的保留策略', 'waiting_permission', { pending: ['c3-question'], timeline: [message('u1', 'user', '核对导出文件的保留策略。', 'turn-1'), question('c3')] }),
+      chat('c4', gateway, 'codex', '网关超时重试改为指数退避，并补充边界用例'),
+      chat('c5', handbook, 'codex', '手册目录调整'),
+      chat('c9', handbook, 'claude_code', '补充手册中的部署章节'),
+    ],
+    terminals: [
+      row('p1', console_, 'pi', `π - ${console_.id}`, 9), row('p2', gateway, 'pi', `π - ${gateway.id}`, 42), row('p3', gateway, 'pi', `π - ${gateway.id}`, 6), row('p4', handbook, 'pi', `π - 检查失效链接 - ${handbook.id}`, 3, { working: true }),
+      row('t1', console_, 'codex', '优化订单导出速度', 12, { working: true }), row('t2', console_, 'codex', '清理未使用的图标', 8), row('t3', console_, 'claude_code', '升级构建工具链', 64), row('t4', console_, 'codex', 'Codex', 130),
+      row('t5', gateway, 'codex', '排查连接池耗尽', 28), row('t6', gateway, 'claude_code', '补齐退款接口测试', 190), row('t7', handbook, 'codex', '生成手册插图清单', 3), row('t8', handbook, 'codex', '报表导出性能对比', 75), row('t9', handbook, 'claude_code', '统一术语', 260),
+    ],
+    recent: [{ id: 'record-p1', toolId: 'pi', nativeId: 'n-p1', title: '把首页筛选条件收进一行', cwd: console_.path, model: null, projectId: console_.id, startedAt: NOW - 8 * MINUTE, updatedAt: NOW - MINUTE, favorite: false, partial: false, stale: false, messageCount: 4, usageCount: 0 }, ...redesignRecords().sessions.slice(0, 40)],
+    gitRoots: Object.fromEntries([console_, gateway, handbook].map((project) => [project.path, { mainCheckout: project.path, repository: project.id, branch: 'main', commit: null, worktree: null, isWorktree: false }])),
+    selected: 't1',
+    order: ['t1', 'c2', 'p1', 't2', 't3', 't4', 'c3', 'c4', 'p2', 'p3', 't5', 't6', 'p4', 'c5', 'c9', 't7', 't8', 't9'],
+    transcript: [
+      line('\u001b[2m›\u001b[0m 把导出改成流式，别一次把所有订单读进内存'), line(), line('\u001b[32m•\u001b[0m 我先看一下现在的导出流程。'), line('  \u001b[2m读取 src/export.ts, src/orders/query.ts\u001b[0m'), line(),
+      line('\u001b[32m•\u001b[0m 问题在 loadAllOrders()：它一次读入全部订单。改为按 500 条游标分页，边查边写。'), line(),
+      line('  \u001b[31m- const rows = await loadAllOrders(filter);\u001b[0m'), line('  \u001b[31m- return toCsv(rows);\u001b[0m'), line('  \u001b[32m+ for await (const page of orderPages(filter, 500)) {\u001b[0m'), line('  \u001b[32m+   await out.write(toCsv(page));\u001b[0m'), line('  \u001b[32m+ }\u001b[0m'), line(),
+      line('  \u001b[32m✓\u001b[0m 导出 10 万条订单  峰值内存 86 MB'), line(), line('• \u001b[2mRunning npm test -- export\u001b[0m'), line(), line('› Ask Codex to do anything'), line(),
+    ].join(''),
+  };
+}
+
+/** The same sessions with a conversation that has just been opened. */
+export function paperNewChat() {
+  const base = paperRail();
+  return { ...base, chats: [{ id: 'c0', projectId: base.projects[0].id, title: '', state: 'ready', toolId: 'codex', directory: base.projects[0].path, timeline: [] }, ...base.chats], order: ['c0', ...base.order], selected: 'c0' };
+}
+
 /** An agent reply of exactly 124 lines, long enough to get the fold button at its end. */
 export function redesignReply() {
   const section = (index) => [`## ${index}. ${['目录结构', '构建流程', '缓存策略', '错误处理', '权限检查', '日志格式', '测试范围', '发布步骤', '回滚方案', '后续安排'][index - 1]}`, '', `第 ${index} 部分按现有代码核对，结论如下。`, '', ...Array.from({ length: 6 }, (_, item) => `- 第 ${item + 1} 项：入口、调用方与边界条件一致，无需改动。`), '', '其余内容沿用现有约定。'];
@@ -366,7 +410,7 @@ export function installFeedbackOverrides({ kind, data, storage = {}, language = 
     return { ...value, preferences: { ...value.preferences, remote_ssh_enabled: false, ...(data.toolIds ? { managed_tools: data.toolIds } : {}) } };
   };
   // One probe serves every tool; with a chosen tool list only Claude Code is behind its latest version.
-  const versionOf = (toolId) => ({ codex: '0.160.0', grok: '1.0.46' })[toolId] ?? data.versions.cli;
+  const versionOf = (toolId) => ({ codex: '0.160.0', grok: '1.0.46', pi: '0.99.1' })[toolId] ?? data.versions.cli;
   const workspaceOf = (toolId) => {
     if (!data.toolIds || toolId === 'claude_code') return data.workspace;
     const path = `/opt/homebrew/bin/${toolId}`;

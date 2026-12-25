@@ -124,21 +124,17 @@ test('palette generation is deterministic for an arbitrary theme', () => {
   assert.equal(generateExtendedAnsi(hues, '#000000', '#ffffff')[215], '#ffffff');
 });
 
-test('light theme uses soft paper canvas, warm amber yellow, crisp red, and distinct greyscale steps while keeping dark theme unchanged', () => {
+test('the terminal canvas is the content panel in both themes, with an ink cursor and clear hues', () => {
   const light = terminalTheme('light');
   const dark = terminalTheme('dark');
-
-  // Soft low-glare paper canvas and charcoal ink aligned with Cliora's light surface system.
-  assert.equal(light.background, '#f7f8fa');
-  assert.equal(light.foreground, '#1a1e24');
-  assert.equal(light.black, '#1a1e24');
-  assert.equal(light.cursor, '#177d58');
-  assert.ok(luminance(light.background) > 0.9 && luminance(light.background) < 0.96, `soft paper luminance ${luminance(light.background).toFixed(3)}`);
-
-  // DARK_THEME baseline stays unchanged.
-  assert.equal(dark.background, '#1a1b1f');
-  assert.equal(dark.foreground, '#e6e8ec');
-  assert.equal(dark.cursor, '#45b083');
+  const tokens = readFileSync(new URL('../../src/styles/tokens.css', import.meta.url), 'utf8');
+  const [lightTokens, darkTokens] = tokens.split(':root[data-theme="dark"] {');
+  for (const [theme, css] of [[light, lightTokens], [dark, darkTokens]]) {
+    const token = (name) => css.match(new RegExp(`--${name}:\\s*(#[0-9a-f]{6});`))[1];
+    assert.equal(theme.background, token('surface'));
+    assert.equal(theme.cursor, token('text'));
+    assert.ok(contrast(theme.foreground, theme.background) >= 12, `ink ${contrast(theme.foreground, theme.background).toFixed(1)}`);
+  }
   assert.equal(dark.yellow, '#e6b557');
   assert.equal(dark.red, '#ffa098');
 

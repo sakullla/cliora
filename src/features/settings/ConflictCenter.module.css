@@ -53,7 +53,7 @@
 .why .whyExtra { margin-top: var(--space-1); color: var(--text-2); font-size: var(--fs-control); }
 
 .loading { display: flex; align-items: center; gap: var(--space-2_5); padding: var(--space-4) 0; color: var(--text-2); font-size: var(--fs-body); }
-.spin { display: inline-grid; color: var(--accent); animation: cc-spin 1s linear infinite; }
+.spin { display: inline-grid; color: var(--success); animation: cc-spin 1s linear infinite; }
 
 .previewError { display: grid; justify-items: start; gap: var(--space-2); padding: var(--space-3) calc(var(--space-3) + var(--space-0_5)); border: 1px solid var(--danger-line); border-radius: var(--radius-sm); background: var(--danger-soft); }
 .previewError p { margin: 0; color: var(--danger); font-size: var(--fs-body); font-weight: var(--fw-semibold); }

@@ -3,6 +3,9 @@ import { type Locator, type Page } from '@playwright/test';
 import { holdCommands } from './heldCommands';
 import { expect, test } from './sharedPage';
 
+// The library as one list; from about 1100px it stands beside the open entry (library-tags and library-rules cover that).
+test.beforeEach(({ page }) => page.setViewportSize({ width: 1104, height: 720 }));
+
 test.beforeEach(async ({ page }) => { await page.addInitScript(installPromptFixtureBridge); });
 
 const shortName = 'chrome-devtools-mcp';
@@ -115,7 +118,7 @@ function expectHorizontal(line: Line, label: string) {
 
 test('library MCP details keep long text and all CLI targets without horizontal overflow', async ({ page }) => {
   await installLibrary(page, [mcpDefinition('mcp-chrome', shortName, summary), mcpDefinition('mcp-long', longName, summary)]);
-  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.setViewportSize({ width: 1104, height: 900 });
   await openLibraryMcp(page);
   const workspace = page.getByRole('region', { name: '资料库 MCP' });
   const list = page.getByRole('list', { name: 'MCP 列表' });
@@ -143,7 +146,7 @@ test('library MCP details keep long text and all CLI targets without horizontal 
   expectHorizontal(await readLine(row.locator('strong')), 'narrow name');
   expectHorizontal(await readLine(longRow.locator('strong')), 'narrow long name');
 
-  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.setViewportSize({ width: 1104, height: 900 });
   const extra = marks.getByRole('button', { name: 'CLI Extra · 未写入' });
   await extra.click();
   await expect(marks.getByRole('button', { name: 'CLI Extra · 已生效' })).toBeVisible();
@@ -176,7 +179,7 @@ test('library MCP details keep long text and all CLI targets without horizontal 
 
 test('library MCP empty and no-match states stay distinct', async ({ page }) => {
   await installLibrary(page, []);
-  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.setViewportSize({ width: 1104, height: 900 });
   await openLibraryMcp(page);
   const workspace = page.getByRole('region', { name: '资料库 MCP' });
   await expect(workspace.getByText('还没有 MCP', { exact: true })).toBeVisible();
@@ -221,7 +224,7 @@ test('library MCP read failures never masquerade as empty or clear placements', 
 test('library MCP rows stay in name order through writes, removals and saves', async ({ page }) => {
   // The mock returns rows out of order, as a recently-updated-first list would.
   await installLibrary(page, [mcpDefinition('mcp-zeta', 'zeta', 'npx zeta'), mcpDefinition('mcp-chrome', 'Beta', 'npx beta'), mcpDefinition('mcp-alpha', 'alpha', 'npx alpha')]);
-  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.setViewportSize({ width: 1104, height: 900 });
   await openLibraryMcp(page);
   const list = page.getByRole('list', { name: 'MCP 列表' });
   const order = () => list.locator(':scope > li').evaluateAll(rows => rows.map(row => row.getAttribute('data-mcp-id')));

@@ -20,7 +20,7 @@
    beside a green dot. */
 .badge[data-tone="neutral"] { color: var(--text-2); background: var(--surface-3); }
 .badge[data-tone="accent"] { color: var(--text); background: var(--surface-3); }
-.badge[data-tone="accent"] > .dot { background: var(--accent); }
+.badge[data-tone="accent"] > .dot { background: var(--live); }
 .badge[data-tone="success"] { color: var(--text); background: var(--surface-3); }
 .badge[data-tone="info"] { color: var(--text-2); background: var(--surface-3); }
 .badge[data-tone="warning"] { color: var(--warning); background: var(--warning-soft); }

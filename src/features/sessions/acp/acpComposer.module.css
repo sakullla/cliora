@@ -19,7 +19,7 @@
 }
 .composer[hidden] { display: none; }
 /* The input is the one sculpted studio capsule of the pane: restrained radius,
-   crisp hairline frame, light contour shadow, and clean emerald focus halo. */
+   crisp hairline frame that darkens on focus, and light contour shadow. */
 .composerCard {
   position: relative; z-index: var(--z-acp-base);
   display: flex; flex-direction: column; min-width: 0;
@@ -86,12 +86,12 @@
 .busyFeedback {
   display: flex; align-items: center; gap: var(--space-1_5); margin: 0;
   padding: var(--space-1_5) var(--space-3);
-  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--line));
+  border: 1px solid color-mix(in srgb, var(--live) 38%, var(--line));
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--accent) 8%, var(--acp-surface-subtle));
+  background: color-mix(in srgb, var(--live) 8%, var(--acp-surface-subtle));
   color: var(--text-2); font-size: var(--fs-micro); line-height: 1.45;
 }
-.busyFeedback > svg { flex: none; color: var(--accent); }
+.busyFeedback > svg { flex: none; color: var(--success); }
 .busyFeedback > span { min-width: 0; overflow-wrap: anywhere; }
 
 .button, .iconButton, .toolButton, .settingsTrigger, .trayRemove, .trayPreviewButton, .trayFileButton, .customSegmentOption, .customChoiceCard { appearance: none; box-shadow: none; }
@@ -327,11 +327,11 @@
 .contextRingBtn[data-level='high'] .usageFill { stroke: var(--warning); }
 .rateBadge {
   display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
-  color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap;
+  color: var(--success); font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .rateDot {
   display: inline-block; flex: none; width: 6px; height: 6px;
-  border-radius: 50%; background: var(--accent);
+  border-radius: 50%; background: var(--live);
   animation: acpRatePulse 1.6s var(--ease) infinite;
 }
 @keyframes acpRatePulse {
@@ -402,7 +402,7 @@
 .telemetryLivePill {
   display: inline-flex; flex: none; align-items: center; padding: 0 var(--space-1_5);
   border-radius: var(--radius-pill);
-  background: var(--accent-soft); color: var(--accent-ink);
+  background: var(--live-soft); color: var(--success);
   font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-semibold);
   font-variant-numeric: tabular-nums; line-height: 1.45; white-space: nowrap;
 }
@@ -749,7 +749,7 @@
 .trayItem[data-attachment='reading'] { color: var(--text-3); }
 .trayReading { position: relative; flex: none; width: 38px; height: 38px; border-radius: var(--radius-xs); background: var(--row-hover); }
 .trayReading::after {
-  content: ''; position: absolute; inset: 11px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%;
+  content: ''; position: absolute; inset: 11px; border: 2px solid var(--line); border-top-color: var(--live); border-radius: 50%;
   animation: trayReading 0.9s linear infinite;
 }
 @keyframes trayReading { to { transform: rotate(360deg); } }
@@ -1289,16 +1289,16 @@
   display: flex; align-items: center; gap: var(--space-2_5); min-width: 0;
   margin: 0;
   padding: var(--space-2_5) var(--space-3_5);
-  border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line-strong));
+  border: 1px solid color-mix(in srgb, var(--live) 36%, var(--line-strong));
   border-radius: var(--radius-xl);
-  background: color-mix(in srgb, var(--accent) 7%, var(--acp-surface));
+  background: color-mix(in srgb, var(--live) 7%, var(--acp-surface));
   color: var(--text);
   box-shadow: 0 2px 10px -6px color-mix(in srgb, var(--acp-shadow) 36%, transparent);
 }
 .queuePendingSpinner {
   flex: none; width: 16px; height: 16px;
-  border: 2px solid color-mix(in srgb, var(--accent) 22%, transparent);
-  border-top-color: var(--accent); border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--live) 22%, transparent);
+  border-top-color: var(--live); border-radius: 50%;
   animation: acpQueueSpin .8s linear infinite;
 }
 .queuePendingBody { display: flex; flex: 1 1 auto; flex-direction: column; gap: var(--space-0_5); min-width: 0; }
@@ -1307,9 +1307,9 @@
 .queuePendingBadge {
   display: inline-flex; flex: none; align-items: center;
   padding: 0 var(--space-2); border-radius: var(--radius-pill);
-  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--acp-canvas));
-  color: var(--accent-ink); font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-semibold);
+  border: 1px solid color-mix(in srgb, var(--live) 28%, transparent);
+  background: color-mix(in srgb, var(--live) 12%, var(--acp-canvas));
+  color: var(--success); font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-semibold);
   font-variant-numeric: tabular-nums; line-height: 1.5; white-space: nowrap;
 }
 .queuePendingPreview {
@@ -1318,12 +1318,12 @@
 }
 .queuePendingBar {
   position: absolute; right: 0; bottom: 0; left: 0; height: 2px;
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  background: color-mix(in srgb, var(--live) 16%, transparent);
   overflow: hidden; pointer-events: none;
 }
 .queuePendingBar::after {
   content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 38%;
-  border-radius: var(--radius-pill); background: var(--accent);
+  border-radius: var(--radius-pill); background: var(--live);
   animation: acpQueueSweep 1.35s var(--ease) infinite;
 }
 @keyframes acpQueueSpin { to { transform: rotate(360deg); } }

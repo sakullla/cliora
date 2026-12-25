@@ -1,5 +1,5 @@
 /** One stored width for the expanded sidebar: every page shares it, so its frame never moves between them. */
-export const DEFAULT_SIDEBAR_WIDTH = 248;
+export const DEFAULT_SIDEBAR_WIDTH = 264;
 export const MIN_SIDEBAR_WIDTH = 216;
 export const MAX_SIDEBAR_WIDTH = 392;
 /** The folded sidebar; `--rail-folded-w` in shell.css. */

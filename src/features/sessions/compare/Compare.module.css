@@ -430,8 +430,8 @@
 }
 
 .candidateCard[data-adopted='true'] {
-  border-color: var(--accent-border);
-  box-shadow: 0 0 0 1px var(--accent-border);
+  border-color: var(--live);
+  box-shadow: 0 0 0 1px var(--live);
 }
 
 .cardHead {
@@ -478,8 +478,8 @@
 }
 
 .statusPill[data-status='running'] {
-  color: var(--accent-ink);
-  border-color: var(--accent-line);
+  color: var(--success);
+  border-color: var(--success-line);
 }
 
 .statsRow {

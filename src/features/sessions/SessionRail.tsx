@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { KeyboardEvent, MouseEvent, PointerEvent } from 'react';
 import { Icon } from '../../components/Icon';
@@ -8,7 +8,7 @@ import { ToolIcon } from '../../components/ToolIcon';
 import { altLabel, modLabel } from '../../lib/shortcut';
 import { hasActivityMark, SessionActivityIcon } from './SessionActivityIcon';
 import { SessionTitle, stableTitle } from './SessionTitle';
-import { placeParts, type PlaceParts } from './railTitle';
+import type { PlaceParts } from './railTitle';
 import { useActivityGlyph } from './SessionTerminal';
 import type { WorkbenchSession } from '../../types/launch';
 import type { CompareGroup } from './compare/compareGroupModel';
@@ -336,6 +336,8 @@ export type SessionRailProps = {
   slim: boolean;
   /** Shown inside the app sidebar, whose own toggle folds it. */
   docked?: boolean;
+  /** Keeps the scroll position while another page has the sidebar and the list is not mounted. */
+  scrollMemory?: MutableRefObject<number>;
   /** Shown inside the narrow-window switcher popover drawer. */
   drawer?: boolean;
   busy: boolean;
@@ -360,9 +362,12 @@ export type SessionRailProps = {
  * The session list is memoised: the workbench re-renders for many reasons, and the list only
  * has to follow the facts it shows.
  */
-export const SessionRail = memo(function SessionRail({ sessions, hostSessions, inboxCount, inboxOpen, onToggleInbox, total, inboxSlot, statusFilter = 'all', onStatusFilterChange, onBatchArchive, collapsedProjects, onToggleProjectGroup, compareGroups = [], collapsedCompareGroups, onToggleCompareGroup, onOpenCompareSummary, onFocusCompareGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, drawer = false, busy, canLaunch, endedCollapsed, archivedCollapsed = true, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
+export const SessionRail = memo(function SessionRail({ sessions, hostSessions, inboxCount, inboxOpen, onToggleInbox, total, inboxSlot, statusFilter = 'all', onStatusFilterChange, onBatchArchive, collapsedProjects, onToggleProjectGroup, compareGroups = [], collapsedCompareGroups, onToggleCompareGroup, onOpenCompareSummary, onFocusCompareGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, scrollMemory, drawer = false, busy, canLaunch, endedCollapsed, archivedCollapsed = true, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (scrollMemory && listRef.current) listRef.current.scrollTop = scrollMemory.current;
+  }, [scrollMemory]);
   const press = useRef<DragPress | null>(null);
   const swallowClick = useRef(false);
   const [drag, setDrag] = useState<DragView | null>(null);
@@ -414,7 +419,6 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
   const newTitle = `${t('sessions.newSession')} (${altLabel}+N)`;
   const toggleTitle = `${toggleLabel} (${modLabel}+Shift+B) · ${t('sessions.railToggleHint')}`;
 
-  const places = placeParts(sessions.map((item) => item.place));
   const grouped = groupRailSessions(sessions, {
     endedCollapsed,
     archivedCollapsed,
@@ -607,15 +611,11 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
     const needsYou = railNeedsAttention(item);
     const exitHint = failed ? t('sessions.exitCode', { code: session.exitCode }) : '';
     const unreadHint = item.unread && item.task !== 'working' ? t('sessions.unread') : '';
-    const tooltip = [stableTitle(item.title), item.place, [item.name, modeHint, yolo ? t('sessions.modeYolo') : '', branchHint].filter(Boolean).join(' · '), item.directory, item.taskLabel, item.taskHint, exitHint, item.command?.label ?? '', unreadHint, item.pinned ? t('sessions.railPinned') : '', item.starred ? t('sessions.centerStars') : ''].filter(Boolean).join('\n');
+    const tooltip = [stableTitle(item.title), [item.place, branchHint].filter(Boolean).join(' · '), [item.name, modeHint, yolo ? t('sessions.modeYolo') : ''].filter(Boolean).join(' · '), item.directory, item.taskLabel, item.taskHint, exitHint, item.command?.label ?? '', unreadHint, item.pinned ? t('sessions.railPinned') : '', item.starred ? t('sessions.centerStars') : ''].filter(Boolean).join('\n');
     const pending = !session.running && remoteSessionMayExist(session);
     const rowTone: SessionTone = pending ? 'ended' : command ? command.activityTone : item.tone;
     const stateTone = pending ? 'pending' : rowTone;
-    // The place is said only where the group above does not already say it.
-    const samePlace = !!item.place && item.place.trim().toLowerCase() === groupLabel?.trim().toLowerCase();
-    const worktreeBranch = item.isWorktree ? item.branch ?? '' : '';
-    const headline = item.title ? stableTitle(item.title) : samePlace || !item.place ? item.name : '';
-    const place = !headline ? '' : samePlace ? worktreeBranch : item.place;
+    const headline = stableTitle(item.title || item.name);
     // One state, said once at the end of the row. Idle says nothing; what waits for someone is filled
     // and worded; output is a moving mark; a failure, a command or a lost connection has its words.
     const idle = item.task === 'unknown' && session.running && item.taskLabel === t('sessions.stateIdle');
@@ -626,7 +626,7 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
     const stateWord = pending ? t('sessions.sshNeedsCheck')
       : needsYou && item.task !== 'error' ? waitWord
         : command ? command.label
-          : failed ? exitHint
+          : failed || item.task === 'error' ? t('sessions.railFailed')
             : item.task === 'working' || idle || (item.task === 'ended' && !groupLabel) ? '' : item.taskLabel;
     // At most one icon beside the CLI's own: a pin or a star steps aside for a state.
     const keepMark = marked ? null : item.pinned ? 'pin' : item.starred ? 'star' : null;
@@ -635,7 +635,6 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
       {compact && marked && <SessionActivityIcon tone={rowTone} slot="rail" className={styles.sessionStateDot} />}
       {compact && !!unreadHint && !needsYou && <span className={styles.slimNotice} aria-hidden="true" />}
     </span>;
-    const placeLine = place && <span className={styles.sessionPlace}><PlaceLabel text={place} parts={places.get(place)} /></span>;
     const dragging = drag?.id === session.id;
     const dropMark = drag && !dragging && drag.group === group && drag.target === session.id ? (drag.after ? 'after' : 'before') : undefined;
     const showRemove = !session.running || (narrow && selected);
@@ -682,7 +681,6 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
               }
             }}
           />
-          {placeLine}
         </span>
       </div> : <button type="button" role="tab" tabIndex={session.id === tabbableId ? 0 : -1} data-session-id={session.id} className={styles.session} aria-selected={selected} aria-haspopup="menu" title={compact ? undefined : tooltip} data-tip={compact ? tooltip : undefined} aria-label={compact ? tooltip.split('\n').join(' · ') : undefined}
         onPointerDown={(event) => onPressStart(event, session.id, group)}
@@ -706,16 +704,15 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
         }}>
         {toolIcon}
         <span className={styles.sessionBody}>
-          <strong data-lines={place ? 1 : 2} className={headline ? undefined : styles.placeLine}>{item.title ? <SessionTitle title={headline} /> : headline || <PlaceLabel text={item.place} parts={places.get(item.place)} />}</strong>
-          {placeLine}
-          <span className={styles.srOnly}>{[headline === item.name ? '' : item.name, modeHint, yolo ? t('sessions.modeYolo') : '', item.taskLabel, item.taskHint, exitHint, item.command?.label ?? '', unreadHint].filter(Boolean).join(' · ')}</span>
+          <strong><SessionTitle title={headline} /></strong>
+          <span className={styles.srOnly}>{[headline === item.name ? '' : item.name, branchHint, modeHint, yolo ? t('sessions.modeYolo') : '', item.taskLabel, item.taskHint, exitHint, item.command?.label ?? '', unreadHint].filter(Boolean).join(' · ')}</span>
         </span>
         <span className={styles.sessionMeta} data-tone={stateTone} data-needs={needsYou || undefined} data-task={item.task} data-command={command?.tone} aria-hidden="true">
-          {session.running && item.elapsed && <span className={styles.sessionTime}>{item.elapsed}</span>}
+          {session.running && item.elapsed && !stateWord && <span className={styles.sessionTime}>{item.elapsed}</span>}
           {item.pane != null && <span className={styles.paneTag} title={t('sessions.splitView')}>{item.pane + 1}</span>}
           {(marked || stateWord) && <span className={styles.sessionMark}>
-            {marked && !compact && <SessionActivityIcon tone={rowTone} slot="rail" />}
             {stateWord && <span className={styles.sessionState}>{stateWord}</span>}
+            {marked && !compact && <SessionActivityIcon tone={rowTone} slot="rail" />}
           </span>}
           {idle && !command && <MovingGlyph sessionId={session.id} />}
           {keepMark && <span className={styles.keepMark} data-rail-pinned={item.pinned ? '' : undefined} data-rail-starred={item.starred ? '' : undefined} title={[item.pinned && t('sessions.railPinned'), item.starred && t('sessions.centerStars')].filter(Boolean).join(' · ')}><Icon name={keepMark} size={12} /></span>}
@@ -723,7 +720,6 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
         </span>
       </button>}
       {!isRenaming && <div className={styles.rowActions}>
-        {session.running && item.elapsed && <span className={styles.rowElapsed} aria-hidden="true">{item.elapsed}</span>}
         <IconButton size="sm" className={styles.rowMenuBtn} aria-label={t('sessions.sessionMenu', { name: item.name })} title={t('sessions.moreActions')} icon={<Icon name="more" size={16} />} onClick={(event) => {
           const rect = event.currentTarget.getBoundingClientRect();
           // Closing a row menu hands focus back to the row's tab via fallbackFocusSelector.
@@ -758,12 +754,6 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
           <input type="search" value={search} data-rail-search="" placeholder={t('sessions.railSearchHint')} title={t('sessions.searchPlaceholder')} aria-label={t('sessions.searchPlaceholder')} onChange={(event) => onSearch(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape' && search) { event.preventDefault(); onSearch(''); } }} />
           {search && <button type="button" className={styles.railSearchClear} aria-label={t('sessions.clearFilter')} title={t('sessions.clearFilter')} onClick={() => onSearch('')}><Icon name="close" size={12} /></button>}
         </div>
-        {inboxSlot}
-        {showOrganizeToggle && <RowMenu label={t('sessions.railListMenu')} title={t('sessions.railListMenu')} className={styles.railListMenu}>
-          {() => <button type="button" role="menuitem" data-rail-organize="" onClick={() => { setOrganizing(!organizing); setBatchSelectedIds([]); }}>
-            <Icon name={organizing ? 'check' : 'archive'} size={16} /><span>{organizing ? t('sessions.railOrganizeDone') : t('sessions.railOrganize')}</span>
-          </button>}
-        </RowMenu>}
         {canLaunch && <IconButton variant="primary" className={styles.railNewSquare} aria-label={t('sessions.newSession')} title={`${t('sessions.newSession')} (${altLabel}+N)`} aria-keyshortcuts="Alt+N" onClick={onNewSession} icon={<Icon name="plus" size={16} />} />}
       </div>}
       {/* Always one line, also at zero: a session that starts to wait must not push the list down. */}
@@ -785,6 +775,14 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
               : <span>{t('sessions.railNeedsNone')}</span>}
           </button>}
         {workingCount > 0 && <span className={styles.railWorking}>{t('sessions.railWorking', { count: workingCount })}</span>}
+        <span className={styles.railSummaryTools}>
+          {inboxSlot}
+          {showOrganizeToggle && <RowMenu label={t('sessions.railListMenu')} title={t('sessions.railListMenu')} className={styles.railListMenu}>
+            {() => <button type="button" role="menuitem" data-rail-organize="" onClick={() => { setOrganizing(!organizing); setBatchSelectedIds([]); }}>
+              <Icon name={organizing ? 'check' : 'archive'} size={16} /><span>{organizing ? t('sessions.railOrganizeDone') : t('sessions.railOrganize')}</span>
+            </button>}
+          </RowMenu>}
+        </span>
       </div>}
       {showFilterBar && (
         <div className={styles.railFilterBar} data-rail-filter-bar="">
@@ -873,7 +871,7 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
       )}
     </div>
 
-    <div ref={listRef} className={styles.list} role="tablist" aria-label={t('sessions.listLabel')} aria-orientation={narrow ? 'horizontal' : 'vertical'} data-dragging={drag ? '' : undefined} onKeyDown={onListKeyDown}>
+    <div ref={listRef} className={styles.list} role="tablist" aria-label={t('sessions.listLabel')} aria-orientation={narrow ? 'horizontal' : 'vertical'} data-dragging={drag ? '' : undefined} onScroll={(event) => { if (scrollMemory) scrollMemory.current = event.currentTarget.scrollTop; }} onKeyDown={onListKeyDown}>
       {(() => {
         const compareSessionIds = new Set<string>();
         const renderedCompareGroups = compareGroups

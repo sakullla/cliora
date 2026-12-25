@@ -3,6 +3,7 @@ import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { draftCaretSettled, openHome } from './loadApp';
 import { installWorkbenchMock } from './workbenchMock';
+import { stageMenuAction } from './stageMenu';
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(installPromptFixtureBridge); });
 
@@ -106,7 +107,6 @@ test('full pages are navigable and browser mode never implies native data', asyn
   await expect(page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台' })).toBeFocused();
   for (let index = 0; index < pageNames.length; index += 1) await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: /快速前往/ })).toBeFocused();
-  await expect(page.locator('.brandmark')).toBeVisible();
   await expect(page.locator('.brandmark')).toHaveAttribute('src', /128x128/);
   for (const name of ['首页', '工作台', '工具', '资料库', '记录']) {
     await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name }).click();
@@ -592,7 +592,7 @@ test('desktop shell keeps on-device copy, first-screen actions, and no sideways 
 
 const navEntries = [...pageNames, '设置'];
 
-test('the open sidebar names every entry in place on every page, and pages fill wide windows', async ({ page }) => {
+test('the open bar names every entry in place on every page, and pages fill wide windows', async ({ page }) => {
   await installDesktop(page);
   await page.setViewportSize({ width: 1160, height: 780 });
   await page.goto('/');
@@ -610,9 +610,9 @@ test('the open sidebar names every entry in place on every page, and pages fill 
     expect(entry.name).toBeTruthy();
     expect(entry.cut, entry.label ?? '').toBe(false);
   }
-  // One row each: the name stands beside its icon.
+  // One entry below the other, the name under its icon.
   expect(new Set(reference.map((entry) => entry.y)).size).toBe(reference.length);
-  for (const entry of reference) expect(entry.width).toBeGreaterThan(180);
+  for (const entry of reference) expect(entry.width).toBe(68);
   for (const name of pageNames) {
     await nav.getByRole('button', { name, exact: true }).click();
     await expectPageLanded(page, name);
@@ -626,7 +626,7 @@ test('the open sidebar names every entry in place on every page, and pages fill 
       await nav.getByRole('button', { name, exact: true }).click();
       await expectPageLanded(page, name);
       await expectNoHorizontalScroll(page);
-      expect((await page.locator('.content-inner').boundingBox())!.width).toBeGreaterThan(width - 248 - 40);
+      expect((await page.locator('.content-inner').boundingBox())!.width).toBeGreaterThan(width - 72 - 40);
       expect(await page.locator('.content-inner').evaluate((node) => getComputedStyle(node).containerName)).toBe('page');
       // Exactly one page title, whoever renders it.
       await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
@@ -686,7 +686,7 @@ test('the page sidebar folds from its button to icons that name themselves, and 
   await page.keyboard.press('Enter');
   await expectPageLanded(page, '记录');
   await page.getByRole('button', { name: '展开侧栏', exact: true }).click();
-  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(248);
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(72);
   await expect(tip).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem('cliora:sidebar-collapsed'))).toBe('false');
 });
@@ -714,6 +714,15 @@ test('fifteen sessions in the smallest window: the menu stays in view and every 
   for (const name of navEntries) await expect(nav.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole('button', { name: /快速前往/ })).toBeInViewport({ ratio: 1 });
   await reachEach();
+
+  // Another page has the sidebar for a while; the list comes back where it was.
+  await list.evaluate((node) => { node.scrollTop = 60; });
+  const scrolled = await list.evaluate((node) => node.scrollTop);
+  expect(scrolled).toBeGreaterThan(0);
+  await nav.getByRole('button', { name: '资料库', exact: true }).click();
+  await expect(list).toHaveCount(0);
+  await nav.getByRole('button', { name: '工作台', exact: true }).click();
+  await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBe(scrolled);
 
   // The narrowest sidebar moves what does not fit into a menu; the workbench, home and search stay.
   const edge = page.getByRole('separator', { name: /拖动调整会话栏宽度/ });
@@ -875,13 +884,13 @@ for (const platform of ['MacIntel', 'Win32']) test(`the sidebar shortcut works f
   await expect.poll(width).toBe(52);
   await expect(page.getByRole('button', { name: '展开侧栏', exact: true })).toBeFocused();
   await page.keyboard.press(fold);
-  await expect.poll(width).toBe(248);
+  await expect.poll(width).toBe(264);
   await expect(search).toBeFocused();
   await expect(search).toHaveValue('codex');
   await search.fill('');
 
   // The quick input keeps its draft and the caret.
-  await page.getByRole('button', { name: '快捷输入', exact: true }).click();
+  await stageMenuAction(page, /^快捷输入/);
   const draft = page.getByRole('region', { name: '多行输入与提示词投递' }).locator('textarea');
   await draft.fill('half a thought');
   await page.keyboard.press(fold);
@@ -889,19 +898,19 @@ for (const platform of ['MacIntel', 'Win32']) test(`the sidebar shortcut works f
   await expect(draft).toBeFocused();
   await expect(draft).toHaveValue('half a thought');
   await page.keyboard.press(fold);
-  await expect.poll(width).toBe(248);
+  await expect.poll(width).toBe(264);
 
   // In the terminal Ctrl+\\ is the CLI's (0x1c); Command is not.
   await page.locator('.xterm-helper-textarea:visible').focus();
   await page.keyboard.press('Control+Backslash');
   await expect.poll(() => page.evaluate(() => (window as unknown as { __writes: string[] }).__writes.join(''))).toContain('\x1c');
-  expect(await width()).toBe(248);
+  expect(await width()).toBe(264);
   if (mac) {
     await page.keyboard.press('Meta+Backslash');
     await expect.poll(width).toBe(52);
     await expect(page.locator('.xterm-helper-textarea:visible')).toBeFocused();
     await page.keyboard.press('Meta+Backslash');
-    await expect.poll(width).toBe(248);
+    await expect.poll(width).toBe(264);
   }
 
   // An open dialog keeps the shortcut away; the help says what it does and where it does not.
@@ -911,7 +920,7 @@ for (const platform of ['MacIntel', 'Win32']) test(`the sidebar shortcut works f
   await expect(help).toContainText('折叠或展开侧栏');
   await expect(help).toContainText(mac ? '终端内也可用；Ctrl+\\ 仍发送给终端' : '终端内 Ctrl+\\ 发送给终端');
   await page.keyboard.press(fold);
-  expect(await width()).toBe(248);
+  expect(await width()).toBe(264);
 });
 
 test('command palette scrolls a filtered project into view', async ({ page }) => {
@@ -1389,7 +1398,7 @@ test('workbench separates two sessions, marks a self-exit, and returns to manage
   await expect(claudeOutput).toContainText('claude-ready!');
   await expect(claudeOutput).not.toContainText('claude-readyclaude-ready');
   await page.evaluate(() => { (window as unknown as { __writes: unknown[] }).__writes.length = 0; });
-  await stage.getByRole('button', { name: '快捷输入', exact: true }).click();
+  await stageMenuAction(page, /^快捷输入/);
   const composer = stage.getByRole('region', { name: '多行输入与提示词投递' });
   const composerInput = composer.getByRole('textbox');
   await composerInput.fill('second-session draft');
@@ -1516,7 +1525,7 @@ test('a late session-switch focus frame does not take the keyboard from the quic
   const claude = page.getByRole('tab', { name: /Claude Code/ });
   await codex.click();
   await expect(codex).toHaveAttribute('aria-selected', 'true');
-  await stage.getByRole('button', { name: '快捷输入', exact: true }).click();
+  await stageMenuAction(page, /^快捷输入/);
   const composerInput = stage.getByRole('region', { name: '多行输入与提示词投递' }).getByRole('textbox');
   await composerInput.fill('earlier draft');
   const writes = () => page.evaluate(() => (window as unknown as { __writes: Array<{ sessionId: string; dataBase64: string }> }).__writes.map((item) => ({ sessionId: item.sessionId, text: atob(item.dataBase64) })));
@@ -1670,7 +1679,7 @@ test('workbench modal dialog scales to 40+ CLIs, supports on-demand composer, fi
   await expect(stage).toContainText('1 / 1');
 
   // Toggle Focus Mode
-  await stage.getByRole('button', { name: '专注模式（隐藏侧栏）' }).click();
+  await stageMenuAction(page, /^专注模式/);
   await expect(stage.getByRole('button', { name: '退出专注模式（显示侧栏）' })).toBeVisible();
   await stage.getByRole('button', { name: '退出专注模式（显示侧栏）' }).click();
 
@@ -1888,7 +1897,9 @@ test('home uses compact page header and dark theme keeps clear surface and muted
       text3OnSurface3: contrast(text3, surface3),
     };
   });
-  expect(new Set(tokens.surfaces).size).toBe(6);
+  // The sidebar is part of the frame; the page and every step above it are apart from it and from each other.
+  expect(tokens.surfaces[0]).toBe(tokens.surfaces[1]);
+  expect(new Set(tokens.surfaces).size).toBe(5);
   expect(tokens.line).not.toBe(tokens.surfaces[2]);
   expect(tokens.text3OnSurface3).toBeGreaterThanOrEqual(4.5);
 });

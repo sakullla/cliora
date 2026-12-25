@@ -2,6 +2,7 @@ import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { installWorkspaceFixtures } from '../../scripts/capture-workspace-fixtures.mjs';
 import { installPromptFixtureBridge, installRichPromptFixtures } from '../../scripts/capture-prompt-fixtures.mjs';
+import { stageMenuAction } from './stageMenu';
 
 async function install(page: Page, remote = false, { theme = 'light', language = 'zh' } = {}) {
   await page.addInitScript(({ remote, theme, language }) => {
@@ -40,7 +41,7 @@ async function composer(page: Page) {
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.locator('[data-session-id="s-a"]').click();
   const stage = page.getByRole('region', { name: '当前会话' });
-  await stage.getByRole('button', { name: '快捷输入', exact: true }).click();
+  await stageMenuAction(page, /^快捷输入/);
   return stage.getByRole('region', { name: '多行输入与提示词投递' });
 }
 
@@ -412,7 +413,8 @@ test('quick input failures and notices never cover clear or hide', async ({ page
   const fail = (mode: string) => page.evaluate((value) => { (window as any).__break = value; }, mode);
   await page.getByRole('button', { name: variant.workbench, exact: true }).click();
   await page.locator('[data-session-id="s-a"]').click();
-  await page.getByRole('button', { name: variant.open, exact: true }).click();
+  await page.getByRole('button', { name: 'More terminal actions', exact: true }).click();
+  await page.getByRole('menuitem', { name: new RegExp(`^${variant.open}`) }).click();
   await page.setViewportSize({ width: 900, height: 800 });
   const pane = page.getByRole('region', { name: variant.dock });
   const button = (name: string) => pane.getByRole('button', { name, exact: true });

@@ -694,8 +694,8 @@ test('many profiles stay in one searchable menu', async ({ page }) => {
   const rowHeight = () => menu.evaluate((element) => element.closest('[data-tool-row]')?.getBoundingClientRect().height ?? 999);
   expect(await rowHeight()).toBeLessThan(56);
   // Beside the repositories on a wide page the switcher takes a second line, never more.
-  await page.setViewportSize({ width: 1360, height: 768 });
-  await expect.poll(rowHeight).toBeGreaterThan(56);
+  await page.setViewportSize({ width: 1440, height: 768 });
+  await expect.poll(rowHeight).toBeGreaterThan(48);
   expect(await rowHeight()).toBeLessThanOrEqual(72);
   await menu.click();
   const list = page.getByRole('listbox', { name: '切换Codex的配置' });

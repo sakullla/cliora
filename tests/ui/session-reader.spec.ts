@@ -6,7 +6,7 @@ test('large session lists render progressively and keyboard End reaches the fina
     for (let i = 0; i < 1000; i++) records.push({ ...records[0], id: `large-${i}`, title: `历史会话 ${i}`, updatedAt: 1700000000000 - i });
   });
   await page.getByRole('button', { name: '刷新本机记录' }).click();
-  const rows = page.getByLabel('会话列表').locator('button[data-session-id]');
+  const rows = page.locator('main').getByLabel('会话列表').locator('button[data-session-id]');
   await expect(rows).toHaveCount(80);
   await rows.first().focus();
   await page.keyboard.press('End');
@@ -135,7 +135,7 @@ test('refresh updates the open conversation, folds injected context and keeps it
   const reader = page.getByLabel('会话正文');
   await expect(reader).toContainText('6 条消息');
   await expect(page.getByRole('heading', { name: '请检查缓存策略', exact: true })).toBeVisible();
-  await expect(page.getByLabel('会话列表').getByRole('button').first()).toContainText('请检查缓存策略');
+  await expect(page.locator('main').getByLabel('会话列表').getByRole('button').first()).toContainText('请检查缓存策略');
   await expect(reader.getByText('PROJECT_RULE_SENTINEL', { exact: false })).toHaveCount(0);
   await expect(reader.getByText('请修改 AGENTS.md 的文档说明', { exact: true })).toBeVisible();
   await reader.getByRole('button', { name: '项目说明 展开' }).click();

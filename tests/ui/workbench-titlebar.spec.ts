@@ -253,15 +253,13 @@ test('non-running toolbar collapses, narrow/compact stage bar does not clip, uni
       }).map((button) => button.getAttribute('aria-label') || button.textContent);
     });
     await expect.poll(clipped, `clipped toolbar buttons at ${width}`).toEqual([]);
-
-    // Interrupt button label collapses in tight/narrow/compact widths.
-    const interruptLabelDisplay = await bar.locator('[class*="interruptBtn"] [class*="toolLabel"]').evaluate((el) => getComputedStyle(el).display);
-    expect(interruptLabelDisplay).toBe('none');
   }
 
   // Tiered top-bar ⋯ menu exposes Appearance and Shortcuts inside the "More" submenu (R7).
   await bar.getByRole('button', { name: '更多终端操作', exact: true }).click();
   const moreMenu = page.locator('[data-workbench-menu="root"]');
+  // What the bar has no room for: quick input, the interrupt and focus mode.
+  for (const name of [/^快捷输入/, /发送中断/, /^专注模式/]) await expect(moreMenu.getByRole('menuitem', { name })).toBeVisible();
   await moreMenu.locator('[data-workbench-menu-more]').click();
   const subMenu = page.locator('[data-workbench-menu="submenu"]');
   await expect(subMenu.getByRole('menuitem', { name: '阅读与终端外观' })).toBeVisible();
@@ -269,12 +267,13 @@ test('non-running toolbar collapses, narrow/compact stage bar does not clip, uni
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
 
-  // Switching to an ended session hides .runningActions without shifting title/chip geometry.
+  // An ended session takes no input: what only a running one can do is not offered.
   await page.setViewportSize({ width: 1360, height: 800 });
   await page.getByRole('tab', { name: /Claude Code/ }).click();
-  const runningActions = bar.locator('[class*="runningActions"]');
-  await expect.poll(() => runningActions.evaluate((el) => getComputedStyle(el).visibility)).toBe('hidden');
-  await expect.poll(() => runningActions.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe('none');
+  await expect(stage.getByText('此会话进程已结束')).toBeVisible();
+  await bar.getByRole('button', { name: '更多终端操作', exact: true }).click();
+  await expect(moreMenu).toBeVisible();
+  for (const name of [/^快捷输入/, /发送中断/]) await expect(moreMenu.getByRole('menuitem', { name })).toHaveCount(0);
 });
 
 test('a session in another worktree shows its own folder and branch rather than a sibling worktree project name', async ({ page }) => {
@@ -397,4 +396,52 @@ test('the redesigned More menu stays <= 8 level-1 entries across three groups wi
   );
   const allActionIcons = [...topIcons.filter((icon) => icon !== 'more' && icon !== 'splitPlus'), ...createIcons, ...viewIcons];
   expect(new Set(allActionIcons).size).toBe(allActionIcons.length);
+});
+
+for (const chrome of ['macos', 'windows', 'linux'] as const) test(`the title starts at one place beside a conversation and a terminal, at every width and fold (${chrome})`, async ({ page }) => {
+  await installAcpMock(page, {
+    windowChrome: chrome,
+    conversations: [snapshot({ id: 'chat', directory: 'C:/work/demo', timeline: [agentMessage('m1', 'ready')] } as never)],
+    sessions: [{ id: 'tty', toolId: 'codex', projectId: null, directory: 'C:/work/demo', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 60_000 }],
+  });
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-native', chrome);
+  const shell = page.locator('.shell');
+  const title = page.getByRole('region', { name: '当前会话' }).locator('header h2').first();
+  const starts: Record<string, number[]> = {};
+  for (const folded of [false, true]) {
+    if ((await shell.getAttribute('data-sidebar-collapsed') === 'true') !== folded) await page.locator('.sidebar-toggle').click();
+    await expect(shell).toHaveAttribute('data-sidebar-collapsed', String(folded));
+    for (const width of [1160, 1280, 1920, 2560]) for (const id of ['chat', 'tty']) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.locator(`[role="tab"][data-session-id="${id}"]`).click();
+      await expect(page.locator(id === 'chat' ? '[data-acp-body="chat"]' : '[data-pane-session="tty"]').first()).toBeVisible();
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const [text, panel] = [(await title.boundingBox())!, (await page.locator('main.content').boundingBox())!];
+      (starts[`${folded}`] ??= []).push(Math.round(text.x - panel.x));
+      const bar = page.getByRole('region', { name: '当前会话' }).locator('header').first();
+      expect((await bar.boundingBox())!.height, `${chrome} ${width}`).toBe(40);
+      // The last button ends before the caption buttons, which stand on the bar.
+      const more = (await bar.getByRole('button', { name: '更多终端操作', exact: true }).boundingBox())!;
+      for (const control of await page.locator('.window-control').all()) expect(more.x + more.width).toBeLessThanOrEqual((await control.boundingBox())!.x);
+    }
+  }
+  // Beside the panel's own edge nothing moves it: not the kind of session, the width or the fold.
+  expect(new Set(Object.values(starts).flat()).size, `${chrome} ${JSON.stringify(starts)}`).toBe(1);
+});
+
+test('a new conversation keeps its words and the input together above the middle, and the first message moves the input down', async ({ page }) => {
+  await installAcpMock(page, { conversations: [snapshot({ id: 'fresh', directory: 'C:/work/demo', timeline: [] } as never)] });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openAcpWorkbench(page);
+  const main = page.locator('[data-acp-main]');
+  const card = main.locator('textarea').first();
+  const words = page.locator('[data-acp-empty]');
+  const box = async (node: typeof main) => (await node.boundingBox())!;
+  const [area, input, said] = [await box(main), await box(card), await box(words.locator('h3'))];
+  expect(input.y - said.y).toBeLessThan(180);
+  expect(input.y).toBeLessThan(area.y + area.height * .6);
+  await page.evaluate((item) => (window as any).__acpSessionState('fresh', { seq: 2, timeline: [item] }), agentMessage('m1', 'hello'));
+  await expect(words).toHaveCount(0);
+  await expect.poll(async () => { const [now, room] = [await box(card), await box(main)]; return now.y > room.y + room.height * .75; }).toBe(true);
 });

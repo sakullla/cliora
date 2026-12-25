@@ -3,6 +3,9 @@ import { expect, test } from './sharedPage';
 import { installPromptFixtureBridge, installRichPromptFixtures } from '../../scripts/capture-prompt-fixtures.mjs';
 import { expectToastClear } from './toastCover';
 
+// The library as one list; from about 1100px it stands beside the open entry (library-tags and library-rules cover that).
+test.beforeEach(({ page }) => page.setViewportSize({ width: 1104, height: 720 }));
+
 // The value is a synthetic canary: it may only enter the dedicated secret commands.
 const CANARY = 'canary-ui-4c1d2e';
 const referenceOf = (id: string) => `{{cliora-secret:${id}}}`;

@@ -212,7 +212,7 @@ test('ordinary names, versions and hosts on the home page are never cut to a few
   const head = page.locator('[class*="detailHead"]');
   await expect(head).toBeVisible();
   const lines: number[] = [];
-  for (let width = 1160; width <= 1480; width += 32) {
+  for (let width = 1000; width <= 1480; width += 32) {
     await page.setViewportSize({ width, height: 900 });
     const { fits, lines: count } = await head.evaluate((node) => {
       const [title, actions] = [node.querySelector('h2')!, node.querySelector('[class*="detailActions"]')!];
@@ -228,7 +228,7 @@ test('ordinary names, versions and hosts on the home page are never cut to a few
   expect(new Set(lines)).toEqual(new Set([1, 2]));
 });
 
-test('a waiting session says the whole reason in the session list', async ({ page }) => {
+test('a waiting session says its reason in the session list in one line, in both languages', async ({ page }) => {
   await installAcpMock(page, { conversations: [snapshot({ id: 'wait', state: 'waiting_permission', directory: '/work/project', info: { title: 'Session', updatedAt: null, usage: null } } as never)] });
   await page.goto('/');
   const row = page.locator('[role="tab"][data-session-id="wait"]');
@@ -236,10 +236,12 @@ test('a waiting session says the whole reason in the session list', async ({ pag
   const state = row.locator('[class*="sessionState_"]');
   await page.evaluate(() => { document.documentElement.dataset.density = 'relaxed'; });
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  // The longest wording of this state, in English.
-  await state.evaluate((node) => { node.textContent = 'Waiting for your answer'; });
   // The icon stands for the CLI; its name is in the row's accessible name.
   await expect(row).toHaveAccessibleName(/Codex/);
-  // It may take a second line, but no part of it is cut.
-  expect(await state.evaluate((node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight + 1)).toBe(true);
+  // The words for each kind of waiting are short enough to stand whole beside the name.
+  for (const words of ['等你确认', '等你回答', '等你登录', '等你处理', 'Approval', 'Question', 'Sign-in', 'Waiting']) {
+    await state.evaluate((node, value) => { node.textContent = value; }, words);
+    expect(await state.evaluate((node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight + 1), words).toBe(true);
+  }
+  await expect(row).toHaveAttribute('title', /\S/);
 });

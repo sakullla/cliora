@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import {
-  TICKET, FEEDBACK_NOW, feedbackChanges, feedbackHome, feedbackRecords, feedbackSteps, feedbackTools, feedbackWorkbench, installFeedbackOverrides,
+  paperNewChat, paperRail, TICKET, FEEDBACK_NOW, feedbackChanges, feedbackHome, feedbackRecords, feedbackSteps, feedbackTools, feedbackWorkbench, installFeedbackOverrides,
   RECORDS_QUERY, redesignHome, redesignPatchTurn, redesignRail, redesignRecords, redesignReply, redesignTools, redesignTurns,
 } from './capture-feedback-fixtures.mjs';
 import { installPromptFixtureBridge } from './capture-prompt-fixtures.mjs';
@@ -188,6 +188,26 @@ async function letTurnRun(page) {
   await page.locator('[data-acp-process-time]').last().filter({ hasText: /[1-9]/ }).waitFor();
 }
 
+/** The workbench with every session named, then the page to show. */
+const openPaperPage = (name) => async (page, { width, t }) => {
+  await page.locator('.xterm-screen:visible').first().waitFor();
+  await page.waitForFunction(() => [...document.querySelectorAll('.xterm-rows')].some((rows) => rows.textContent.includes('Ask Codex')));
+  if (width > 760) {
+    const folded = await page.locator('.shell[data-sidebar-collapsed="true"]').count();
+    if (!folded) for (const [id, text] of [['p1', '把首页筛选条件收进一行'], ['p4', '检查失效链接'], ['p2', 'main']]) await page.locator(`[data-session-id="${id}"]`).filter({ hasText: text }).first().waitFor({ state: 'attached' });
+  }
+  if (!name) return;
+  await openPage(page, t, name, { exact: false });
+  await page.locator('#main h1').first().waitFor();
+  await page.locator('#main .skeleton-page:visible').first().waitFor({ state: 'detached' });
+};
+
+const openNewChat = async (page) => {
+  await page.locator('[data-session-id="c0"]').first().click();
+  await page.locator('[data-acp-body="c0"] textarea').first().click();
+  await page.locator('[data-acp-body="c0"] [data-acp-empty]').waitFor();
+};
+
 async function openHomeWithSessions(page, options) {
   // The counts come from the workbench, which reports them once it has been open.
   await waitRail(page, options);
@@ -309,6 +329,15 @@ export const feedbackScenes = [
       await page.getByText('2.1.357').first().waitFor({ state: 'attached' });
     },
   },
+  // The paper-white redesign: the same 18 sessions beside each page.
+  ...[['work', '工作台', null], ['home', '首页', '首页'], ['tools', '工具', '工具'], ['records', '记录', '记录']].map(([name, title, page]) => ({
+    name: `paper-${name}`, round: 3, reported: 0, title: `纸白 · ${title}`, state: '18 sessions in three repositories, four of them Pi', kind: 'workbench', data: paperRail, storage: RAIL_OPEN, railWidth: '264', run: openPaperPage(page),
+  })),
+  { name: 'paper-folded', round: 3, reported: 0, title: '纸白 · 侧栏折叠', state: 'the same sessions, sidebar folded', kind: 'workbench', data: paperRail, storage: RAIL_FOLDED, railWidth: '264', run: openPaperPage(null) },
+  // The user's own window: Windows, 1280x800, the sidebar folded.
+  { name: 'paper-windows-terminal', round: 3, reported: 0, title: '纸白 · Windows 终端，侧栏折叠', state: 'Windows title bar, sidebar folded', kind: 'workbench', windows: true, data: paperRail, storage: RAIL_FOLDED, railWidth: '264', run: openPaperPage(null) },
+  { name: 'paper-windows-new-chat', round: 3, reported: 0, title: '纸白 · Windows 新对话，侧栏折叠', state: 'Windows title bar, sidebar folded, a conversation without a message', kind: 'workbench', windows: true, data: paperNewChat, storage: RAIL_FOLDED, railWidth: '264', run: openNewChat },
+  { name: 'paper-new-chat', round: 3, reported: 0, title: '纸白 · 新对话', state: 'a conversation without a message', kind: 'workbench', data: paperNewChat, storage: RAIL_OPEN, railWidth: '264', run: openNewChat },
   { name: 'redesign-home-sidebar', round: 2, reported: 9, title: '首页 · 侧栏展开，14 个运行中和 1 个待处理', state: '14 live sessions, 1 waiting', kind: 'workbench', data: redesignHome, storage: { ...RAIL_OPEN, 'cliora:sidebar-collapsed': 'false' }, railWidth: '248', run: openHomeWithSessions },
   { name: 'redesign-home-sidebar-folded', round: 2, reported: 9, title: '首页 · 侧栏折叠，14 个运行中和 1 个待处理', state: 'the same with the page navigation folded; a build that cannot fold it shows one layout twice', kind: 'workbench', data: redesignHome, storage: { ...RAIL_OPEN, 'cliora:sidebar-collapsed': 'true' }, railWidth: '248', run: openHomeWithSessions },
 ];
@@ -335,7 +364,7 @@ export async function prepare(page, scene, { theme, language, url, density = '' 
   } else await page.addInitScript(mock, theme);
   await page.addInitScript(installFeedbackOverrides, { kind: scene.kind, data, storage, language });
   await page.addInitScript(installPromptFixtureBridge);
-  await installMacosChrome(page);
+  if (!scene.windows) await installMacosChrome(page);
   await page.goto(url);
 }
 
@@ -372,10 +401,15 @@ export async function runFeedbackCapture({ browser, url, out, themes = ['light']
     try {
       page = await browser.newPage({
         viewport: captureViewport(width, WINDOW_HEIGHT, scene.height), deviceScaleFactor: 1, locale: browserLocale(language), timezoneId: 'Asia/Shanghai', colorScheme: theme, reducedMotion: 'reduce',
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+        userAgent: scene.windows ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140 Safari/537.36' : 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
       });
       page.setDefaultTimeout(30000);
       page.on('pageerror', (error) => shot.pageErrors.push(error.message));
+      if (scene.windows) await page.addInitScript(() => {
+        // Set once the fixture has installed its bridge: the window's own buttons and title bar.
+        let bridge;
+        Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, get: () => bridge, set: (value) => { bridge = value; value.metadata = { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } }; } });
+      });
       await prepare(page, scene, { theme, language, url, density });
       await page.getByText(t('正在读取本机设置')).waitFor({ state: 'hidden' }).catch(() => {});
       await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);

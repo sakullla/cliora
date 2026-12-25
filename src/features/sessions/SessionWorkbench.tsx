@@ -49,7 +49,7 @@ import { DEFAULT_SIDEBAR_WIDTH, FOLDED_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SID
 import { notificationPreferences, type NotificationPreferences } from '../../types/attention';
 import { reviewEvidenceVerified, taskBucketFor, taskStateFor, taskStateHintKey, taskStateLabelKey, type TaskEvidence, type TaskState } from './sessionTaskState';
 import { commandHint, type TerminalCommandState } from './terminalCommandState';
-import { archiveRemoteKey, disambiguateDirectoryLabels, isSessionArchived, lookupGitRoot, migrateCollapsedProjectKeys, normalizeRailDirectoryKey, placeParts, projectForSessionDirectory, railPlace, railTaskTitle, remapArchivedIds, reorderSubsetInPlace, resolveLocalRepoGroup } from './railTitle';
+import { archiveRemoteKey, disambiguateDirectoryLabels, isSessionArchived, lookupGitRoot, migrateCollapsedProjectKeys, normalizeRailDirectoryKey, placeParts, projectForSessionDirectory, promptName, railPlace, railTaskTitle, recordTitleFor, remapArchivedIds, reorderSubsetInPlace, resolveLocalRepoGroup, sessionNames } from './railTitle';
 import { GlobalInboxPanel, GlobalInboxTrigger, type GlobalInboxItem } from './GlobalInboxPopover';
 import { CompanionTerminalDrawer } from './CompanionTerminalDrawer';
 import { OpenInIdeMenu, openSessionWithPreferredIde } from './OpenInIdeMenu';
@@ -767,6 +767,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const writeRecoveryNeeded = useWriteRecoveryNeeded(remoteTargetId);
   const windowVisible = useSyncExternalStore(subscribeVisibility, documentVisible);
   const renderActive = active && windowVisible;
+  /** Where the session list was scrolled to, for when another page has had the sidebar. */
+  const railScroll = useRef(0);
   const [sessions, setSessions] = useState<WorkbenchSession[]>([]);
   const [ptyGrids, setPtyGrids] = useState<Record<string, SessionGridEvent>>({});
   const [reclaimingWidthId, setReclaimingWidthId] = useState<string | null>(null);
@@ -1133,6 +1135,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [activeOutputIds, setActiveOutputIds] = useState<Set<string>>(() => new Set());
   const [scrolledIds, setScrolledIds] = useState<Set<string>>(() => new Set());
   const [titles, setTitles] = useState<Map<string, string>>(() => new Map());
+  /** Saved records, read only while a session has no title of its own. */
+  const [nameRecords, setNameRecords] = useState<HistorySession[]>([]);
+  const firstPrompts = useRef(new Map<string, string>());
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const worktreeMenuRef = useRef<HTMLDivElement>(null);
@@ -3057,6 +3062,22 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return () => window.clearInterval(timer);
   }, [active, hasRunningScoped]);
 
+  // A terminal whose CLI names no task takes the title of its saved record, which appears after the first question.
+  const untitledKey = sessions.filter((item) => item.running && !item.projectId?.startsWith('remote:') && !ownTitle(item)).map((item) => item.id).join('|');
+  useEffect(() => {
+    if (!nativeAvailable || !untitledKey) return;
+    let alive = true;
+    const read = () => {
+      if (document.visibilityState === 'hidden') return;
+      void native.listHistorySessions({ limit: 60 }).then((listed) => {
+        if (alive && Array.isArray(listed)) setNameRecords((current) => JSON.stringify(current) === JSON.stringify(listed) ? current : listed);
+      }).catch(() => { /* The CLI and branch still name the session. */ });
+    };
+    read();
+    const timer = window.setInterval(read, 60_000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [untitledKey]);
+
   useEffect(() => {
     if (!nativeAvailable) { setLoading(false); return; }
     let alive = true;
@@ -3619,21 +3640,22 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return tools.find((item) => item.id === session.toolId)?.name ?? session.toolId;
   }
 
-  function cliTitle(session: WorkbenchSession): string {
-    const custom = customSessionNames[session.id]?.trim();
-    if (custom) return custom;
+  function meaningfulTitle(session: WorkbenchSession, raw: string): string {
     const project = projectForSessionDirectory(session, projects);
+    const remoteProject = remoteProjects.find((item) => `remote:${item.id}` === session.projectId);
     // A CLI in a linked worktree may append the repository's name instead of the checkout folder.
     const git = gitContexts.get(session.id);
-    // A conversation has no terminal title; its title is the one the agent reported.
-    const raw = titles.get(session.id) ?? conversationOf(session.id)?.title ?? '';
-    return railTaskTitle(raw, toolName(session), [project?.name ?? '', session.directory ?? '', git?.repository ?? '', git?.worktree ?? '']);
+    return railTaskTitle(raw, toolName(session), [project?.name ?? '', remoteProject?.name ?? '', session.directory ?? '', git?.repository ?? '', git?.worktree ?? '']);
   }
 
-  /** What a remote session reads as without its id: the CLI title, else its project or directory. */
-  function remoteBaseTitle(session: WorkbenchSession): string {
-    const remoteProject = remoteProjects.find((item) => `remote:${item.id}` === session.projectId);
-    return cliTitle(session) || remoteProject?.name || shortPath(displayPath(session.directory)) || toolName(session);
+  /** The first question of a conversation or of a terminal launched with one, kept in memory only. */
+  function firstPromptOf(id: string): string {
+    const known = firstPrompts.current.get(id);
+    if (known) return known;
+    const message = acpStore.get(id)?.snapshot?.timeline.find((item) => item.kind === 'message' && item.role === 'user' && !item.subagent);
+    const name = message?.kind === 'message' ? promptName(message.text) : '';
+    if (name) firstPrompts.current.set(id, name);
+    return name;
   }
 
   function elapsedOf(session: WorkbenchSession): string {
@@ -3648,14 +3670,38 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return formatDuration(startedAt, endedSeenAt.current.get(session.id) ?? clock);
   }
 
+  /** The title a session has of its own, or '' when only its CLI and place describe it. */
+  function ownTitle(session: WorkbenchSession): string {
+    return customSessionNames[session.id]?.trim()
+      || meaningfulTitle(session, titles.get(session.id) ?? conversationOf(session.id)?.title ?? '')
+      || meaningfulTitle(session, recordTitleFor(session, sessions, nameRecords))
+      || firstPromptOf(session.id);
+  }
+
+  const sessionNameById = useMemo(() => {
+    const rows = [...new Map([...sessions, ...conversationRows].map((session) => [session.id, session])).values()];
+    return sessionNames(rows.map((session) => {
+      const git = gitContexts.get(session.id);
+      const root = session.projectId?.startsWith('remote:') ? undefined : lookupGitRoot(session.directory, gitRoots);
+      const startedAt = session.startedAt ?? firstSeenAt.current.get(session.id);
+      const id = (session.remoteSessionId || session.id).slice(-8);
+      return {
+        id: session.id,
+        group: `${session.projectId?.startsWith('remote:') ? session.projectId : ''}\0${normalizeRailDirectoryKey(root?.mainCheckout || session.directory)}`,
+        toolName: toolName(session),
+        custom: customSessionNames[session.id],
+        titles: [ownTitle(session)],
+        place: git?.branch || root?.branch || git?.worktree || root?.worktree,
+        // A remote session keeps its id: it is what the host lists it under.
+        marks: session.projectId?.startsWith('remote:') || !startedAt ? [id]
+          : [new Date(startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }), id],
+      };
+    }));
+  }, [sessions, conversationRows, projects, remoteProjects, gitContexts, gitRoots, titles, conversations, customSessionNames, nameRecords, tools]);
+
+  /** What a session is called everywhere: list, header, inbox, palettes, search and notifications. */
   function taskTitle(session: WorkbenchSession): string {
-    const title = cliTitle(session);
-    if (!session.projectId?.startsWith('remote:')) return title;
-    // The id suffix only tells apart remote sessions that would otherwise read the same. A lone
-    // session without a CLI title reads like a local one: the tool as its name, the project below.
-    const base = remoteBaseTitle(session);
-    const twin = sessions.some((other) => other.id !== session.id && !!other.projectId?.startsWith('remote:') && other.toolId === session.toolId && remoteBaseTitle(other) === base);
-    return twin ? `${base} · ${(session.remoteSessionId || session.id).slice(-8)}` : title;
+    return sessionNameById.get(session.id) ?? toolName(session);
   }
 
   function railPlaceOf(session: WorkbenchSession): string {
@@ -4780,6 +4826,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         setDialogError('');
         void native.launchCli(tracked).then((result) => {
           const openedId = workbenchSessionId(result);
+          if (openedId && promptText) firstPrompts.current.set(openedId, promptName(promptText));
           if (openedId && launchAcpEnv) acpEnvironmentsRef.current.set(openedId, launchAcpEnv);
           if (openedId && prefillOnly && rawDraft.trim()) writeAcpDraft(openedId, rawDraft);
           void settleWorktreeOperation(operationId, result, watched);
@@ -4793,6 +4840,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (result.warnings?.length) setNotice(result.warnings.join('\n'));
       const opened = await adoptLaunchResult(result);
       if (opened) {
+        if (promptText) firstPrompts.current.set(opened, promptName(promptText));
         if (launchAcpEnv) acpEnvironmentsRef.current.set(opened, launchAcpEnv);
         if (prefillOnly && rawDraft.trim()) writeAcpDraft(opened, rawDraft);
         if (!isCurrent()) return;
@@ -6494,7 +6542,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         ? (targetNameById.get(hostTargetId ?? '') ?? 'SSH')
         : t('sessions.wbPaletteHostLocal');
       const archived = isSessionArchived(row, archivedIds);
-      const titleText = stableTitle(taskTitle(row) || railPlaceOf(row));
+      const titleText = stableTitle(taskTitle(row));
       items.push({
         id: `session:${row.id}`,
         group: t('sessions.wbPaletteGroupSessions'),
@@ -7335,7 +7383,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const ledgerRow = session.directory ? managedLedgerForDirectory(session.directory) : null;
       const branch = git?.branch ?? ledgerRow?.branch ?? gitRoot?.branch ?? null;
 
-      const labelTitle = taskTitle(session) || railPlaceOf(session) || toolName(session);
+      const labelTitle = taskTitle(session);
       const base: GlobalInboxItem = {
         id: itemKey,
         sessionId: session.id,
@@ -7532,7 +7580,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const snap = acpStore.get(id)?.snapshot;
       if (!snap) return [];
       const row = acpSessionRow(id);
-      const rawTitle = row ? (taskTitle(row) || railPlaceOf(row) || toolName(row)) : (snap.info?.title || id);
+      const rawTitle = row ? taskTitle(row) : (snap.info?.title || id);
       return [{
         sessionId: id,
         title: stableTitle(rawTitle),
@@ -7573,7 +7621,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       targetId: host === 'local' ? null : host,
       toolId: item.session.toolId,
       toolName: item.name,
-      title: item.title,
+      title: stableTitle(item.title),
       place: item.place,
       running: conversation ? acpIsLive(conversation) : item.session.running,
       task: item.task,
@@ -7661,7 +7709,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return <div className={styles.paneHead}>
       <SessionActivityIcon tone={paneStatusTone} slot="pane" className={styles.paneDot} label={stateLabel(session, sessionTone(session))} />
       <ToolIcon toolId={session.toolId} size={13} />
-      <strong>{taskTitle(session) ? <><ActivityGlyph sessionId={session.id} /><SessionTitle title={stableTitle(taskTitle(session))} /></> : toolName(session)}</strong>
+      <strong><ActivityGlyph sessionId={session.id} /><SessionTitle title={stableTitle(taskTitle(session))} /></strong>
       <span className={styles.panePlace}>{placeOf(session)}</span>
       {paneStatusText && <span className={styles.paneStatus} data-tone={paneStatusTone} data-command={shownPaneCommand?.tone} title={paneStatusText}>{paneStatusText}</span>}
       {session.mode === 'yolo' && <span className={styles.paneMode} data-mode="yolo" title={t('sessions.modeYoloDesc')}>{modeLabel(session.mode)}</span>}
@@ -8261,7 +8309,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         hostId,
         host: hostId === 'local' ? t('sessions.inboxHostLocal') : target?.name || session.hostLabel || hostId || 'SSH',
         available: hostId === 'local' || Boolean(remoteSshEnabled && target?.enabled && remote),
-        title: stableTitle(taskTitle(session) || railPlaceOf(session) || toolName(session)),
+        title: stableTitle(taskTitle(session)),
         project: remote?.name ?? railPlaceOf(session),
         tool: toolName(session),
         branch: gitContexts.get(session.id)?.branch,
@@ -8275,7 +8323,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
   const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} compareGroups={compareGroups} collapsedCompareGroups={collapsedCompareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onOpenCompareSummary={(groupId) => setCompareSummaryGroupId(groupId)} onFocusCompareGroup={focusCompareGroupInGrid} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     endedCollapsed={endedCollapsed} archivedCollapsed={archivedCollapsed}
-    onToggleEnded={toggleEndedCollapsed} onToggleArchived={toggleArchivedCollapsed} onSearch={setRailSearch} onSelect={railSelect} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onClearArchived={railClearArchived} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
+    onToggleEnded={toggleEndedCollapsed} onToggleArchived={toggleArchivedCollapsed} onSearch={setRailSearch} onSelect={railSelect} scrollMemory={railScroll} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onClearArchived={railClearArchived} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
   return <div ref={rootRef} className={styles.root} data-focus-mode={focusMode || undefined} data-empty={(showEmpty && !listError) || undefined} data-launcher-open={launcherOpen || undefined} data-narrow={narrowFrame || undefined} data-compact={compactFrame || undefined} data-tight={tightFrame || undefined} data-rail-docked={railDocked || undefined} data-rail-slim={(railDocked && railSlim) || undefined}>
     {(focusMode || (showEmpty && !listError)) && <h1 className={styles.srOnly} tabIndex={-1}>{t('common.pages.sessions.title')}</h1>}
@@ -8446,7 +8494,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           const shownCommand = currentCommand && commandReplacesTask(currentTask) ? currentCommand : null;
           const badgeTone: SessionTone = shownCommand ? shownCommand.activityTone : tone;
           const git = current ? gitContexts.get(current.id) ?? null : null;
-          const gitLabel = git ? git.branch ?? git.commit ?? '' : '';
+          // The repository lookup already knows the branch while the session's own reading is on its way.
+          const gitLabel = git ? git.branch ?? git.commit ?? '' : (current && !current.projectId?.startsWith('remote:') ? lookupGitRoot(current.directory, gitRoots)?.branch ?? '' : '');
           const gitTitle = git ? [git.branch ? t('sessions.gitBranch', { name: git.branch }) : t('sessions.gitDetached', { commit: git.commit }), git.worktree ? t('sessions.gitWorktree', { name: git.worktree }) : '', git.repository ? t('sessions.gitRepository', { name: git.repository }) : ''].filter(Boolean).join(' · ') : '';
           const remote = !!current?.projectId?.startsWith('remote:');
           const remoteProject = remote ? remoteProjects.find((project) => `remote:${project.id}` === current?.projectId) : undefined;
@@ -8505,7 +8554,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             '--split-pct': `${(effectiveSplitRatio * 100).toFixed(4)}%`,
           }) as unknown as CSSProperties : undefined;
           return <div className={styles.window} hidden={launcherOpen || (!current && !feedbackPanelHere)} data-split={split ? 'true' : undefined} data-tone={tone}>
-            {current && <header className={styles.stageBar} data-stage-align={currentIsAcp && !split ? 'conversation' : 'terminal'} style={{ '--stage-dock': `${currentInspectorDockedWidth}px` } as CSSProperties} data-window-titlebar={stageWindowChrome ?? undefined} {...windowDragRegionProps(stageWindowChrome)} onDoubleClick={(event) => {
+            {current && <header className={styles.stageBar} data-window-titlebar={stageWindowChrome ?? undefined} {...windowDragRegionProps(stageWindowChrome)} onDoubleClick={(event) => {
               // In a browser, double-clicking the bare title bar toggles focus mode. In the desktop
               // window this bar is the window's title bar, where a double-click maximizes instead.
               if (stageWindowChrome) return;
@@ -8588,11 +8637,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                         disabled={!!busy}
                         onClick={() => { if (!worktreeMenuOpen) setGitReadSeq((seq) => seq + 1); setWorktreeMenuOpen(!worktreeMenuOpen); }}
                       >
-                        <Icon name={remote ? 'server' : 'folder'} size={12} className={styles.contextPillIcon} />
+                        {remote && <Icon name="server" size={12} className={styles.contextPillIcon} />}
                         <span className={styles.contextPillPath}><PathLabel text={stagePlace} /></span>
                         {gitLabel && <>
-                          <span className={styles.contextPillSep} aria-hidden="true">/</span>
-                          <Icon name={git?.worktree ? 'gitWorktree' : 'branch'} size={11} className={styles.contextPillBranchIcon} />
+                          <span className={styles.contextPillSep} aria-hidden="true">·</span>
+                          {git?.worktree && <Icon name="gitWorktree" size={11} className={styles.contextPillBranchIcon} />}
                           <span className={styles.contextPillBranch}>{gitLabel}</span>
                         </>}
                         <Icon name="chevronDown" size={11} className={styles.contextPillCaret} />
@@ -8696,9 +8745,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               </div>
               <div className={styles.stageTail}>
                 <div className={`${styles.terminalActions} ${styles.stageTools}`} role="toolbar" aria-label={t('sessions.terminalMenu')}>
-                  {!currentIsAcp && <span className={`${styles.actionGroup} ${styles.runningActions}`} data-running={current.running || undefined} aria-hidden={current.running ? undefined : true}>
-                    <Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.composerTrigger}`} data-has-draft={hasComposerDraft || undefined} aria-label={t('sessions.composerShort')} aria-pressed={composerOpen} title={(hasComposerDraft ? `${t('sessions.composerShort')} · ${t('sessions.composerDraftReady')}` : t('sessions.composerShort')) + ` (${modLabel}+Shift+M)`} disabled={!current.running} onClick={() => toggleComposer()} icon={<Icon name="pencil" size={14} />}><span className={styles.toolLabel}>{t('sessions.composerShort')}</span>{hasComposerDraft && <span className={styles.composerDraftDot} aria-hidden="true" />}</Button>
-                    <Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.interruptBtn}`} aria-label={t('sessions.sendInterrupt')} title={t('sessions.sendInterrupt')} disabled={!current.running} onClick={() => void sendToSession(current, '\x03')} icon={<Icon name="ban" size={14} />}><span className={styles.toolLabel}>{t('sessions.interruptShort')}</span></Button>
+                  {/* The bar keeps changes, split and More. The quick input shows here only while it is open or holds a draft. */}
+                  {!currentIsAcp && current.running && (composerOpen || hasComposerDraft) && <span className={styles.actionGroup}>
+                    <Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.composerTrigger}`} data-has-draft={hasComposerDraft || undefined} aria-label={t('sessions.composerShort')} aria-pressed={composerOpen} title={(hasComposerDraft ? `${t('sessions.composerShort')} · ${t('sessions.composerDraftReady')}` : t('sessions.composerShort')) + ` (${modLabel}+Shift+M)`} onClick={() => toggleComposer()} icon={<Icon name="pencil" size={14} />}><span className={styles.toolLabel}>{t('sessions.composerShort')}</span>{hasComposerDraft && <span className={styles.composerDraftDot} aria-hidden="true" />}</Button>
                   </span>}
                   {current.running && writeRecoveryNeeded && <span className={styles.actionGroup}><Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.reattachBtn}`} aria-label={t('common.remoteWrite.open')} title={t('common.remoteWrite.unknown')} disabled={!!busy} onClick={() => requestWriteRecovery(remoteTargetId)} icon={<Icon name="alert" size={14} />}><span className={styles.toolLabel}>{t('common.remoteWrite.open')}</span></Button></span>}
                   <span ref={stageToolsAnchorRef} className={styles.actionGroup}>
@@ -8708,19 +8757,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                         compact={tightFrame || compactFrame}
                         items={globalInboxItems}
                         onToggle={toggleInbox}
-                      />
-                    )}
-                    {currentIsAcp && currentIsLocal && (
-                      <IconButton
-                        size="sm"
-                        className={styles.toolButton}
-                        data-tool="companion-terminal"
-                        data-active={companionOpen || undefined}
-                        aria-label={t('sessions.companionToggleLabel')}
-                        aria-pressed={companionOpen}
-                        title={`${t('sessions.companionToggleLabel')} (Ctrl+\`)`}
-                        onClick={() => setCompanionOpen((open) => !open)}
-                        icon={<Icon name="terminal" size={14} />}
                       />
                     )}
                     {currentIsAcp && (
@@ -8746,7 +8782,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                         }}
                         icon={<>
                           <Icon name="gitCompare" size={15} />
-                          {currentChangesCount > 0 && <span className={styles.stageChangesDot} aria-hidden="true" />}
+                          {currentChangesCount > 0 && <span className={styles.stageChangesCount} aria-hidden="true">{currentChangesCount > 99 ? '99+' : currentChangesCount}</span>}
                         </>}
                       />
                     )}
@@ -8758,8 +8794,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       onAddPane={addNextPaneToGrid}
                       onFocusNextPane={() => focusGridDirection('next')}
                     />
-                    <IconButton size="sm" className={`${styles.toolButton} ${styles.focusBtn}`} aria-pressed={focusMode} aria-label={focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')} title={(focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')) + ' · ' + t('sessions.focusHint')} onClick={() => setFocusMode((value) => !value)} icon={<Icon name={focusMode ? 'minimize' : 'maximize'} size={15} />} />
-                    <IconButton size="sm" className={styles.toolButton} data-tool="more" aria-label={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={15} />} />
+                    {focusMode && <IconButton size="sm" className={`${styles.toolButton} ${styles.focusBtn}`} aria-pressed={focusMode} aria-label={t('sessions.exitFocusMode')} title={t('sessions.exitFocusMode')} onClick={() => setFocusMode((value) => !value)} icon={<Icon name="minimize" size={15} />} />}
+                    <IconButton size="sm" className={styles.toolButton} data-tool="more" aria-label={t('sessions.moreActions')} title={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={16} />} />
                     {currentIsLocal && current.directory && (
                       <OpenInIdeMenu
                         headless
@@ -9720,7 +9756,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           canCompanionTerminal: isLocalSession,
           companionOpen,
           canContinueOnMobile: nativeAvailable && !!onOpenMobileHandoff,
+          terminalInput: !conversation && session.running ? { open: composerOpen && selectedId === session.id, draft: !!composerDrafts[session.id]?.trim() } : undefined,
+          focusMode,
           labels: {
+            quickInput: t('sessions.composerShort'),
+            quickInputShortcut: `${modLabel}+Shift+M`,
+            interrupt: t('sessions.sendInterrupt'),
+            focusMode: focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode'),
+            focusHint: stageWindowChrome ? undefined : t('sessions.focusHint'),
             acpDetailView: t('sessions.acpDetailView'),
             acpDetailViewHint: t('sessions.acpDetailViewHint'),
             acpHistoryOpen: t('sessions.acpHistoryOpen'),
@@ -9753,6 +9796,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             closeHint: conversation ? t('sessions.acpCloseHint') : undefined,
           },
           callbacks: {
+            onQuickInput: () => { selectSession(session.id, false); toggleComposer(); },
+            onInterrupt: () => { void sendToSession(session, '\x03'); },
+            onToggleFocusMode: () => setFocusMode((value) => !value),
             onHistory: () => openConversationDialog((acpHandle) => acpHandle.openHistory()),
             onFork: () => openConversationDialog((acpHandle) => {
               void acpHandle.forkCurrent().catch((value) => setActionError(formatFailure(value, t('sessions.acpForkFailed'), t('sessions.failureHint'))));
@@ -9843,7 +9889,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 sessionId: session.id,
                 directory: session.directory,
                 kind: conversation ? 'acp' : 'pty',
-                title: name,
+                title: stableTitle(taskTitle(session)),
               });
             },
             onCopyPath: () => { void copySessionPath(session); },
@@ -9927,7 +9973,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       cleanupOnly={worktreeCloseState?.cleanupOnly ?? false}
       occupants={(worktreeCloseState?.inspection?.otherRunningSessions ?? []).map((id) => {
         const match = [...sessions, ...conversationRows].find((item) => item.id === id);
-        return { id, label: match ? `${toolName(match)} · ${stableTitle(taskTitle(match) || railPlaceOf(match))}` : id };
+        return { id, label: match ? `${toolName(match)} · ${stableTitle(taskTitle(match))}` : id };
       })}
       onClose={() => setWorktreeCloseState(null)}
       onCloseOnly={worktreeCloseState?.session ? () => {

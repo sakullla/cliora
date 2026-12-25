@@ -556,7 +556,7 @@ for (const language of ['zh', 'en'] as const) test(`the question of a turn stays
   }
 });
 
-test('step rows are no lower or closer than they were, in every density', async ({ page }) => {
+test('step rows keep the row height and a gap in every density', async ({ page }) => {
   await page.setViewportSize({ width: 1160, height: 780 });
   await installAcpMock(page, { conversations: [snapshot({ id: 'a1', directory: 'C:/work', timeline: turns(38) as never })] });
   const inspector = await openInspector(page);
@@ -564,8 +564,7 @@ test('step rows are no lower or closer than they were, in every density', async 
   await inspector.getByRole('tab').nth(1).click();
   const rows = inspector.locator('[data-acp-steps-list] > *');
   await expect(rows).toHaveCount(3);
-  // 0.4.290 had 38px rows 6px apart whatever the density.
-  for (const [density, height, gap] of [['compact', 32, 4], ['standard', 38, 6], ['relaxed', 42, 8]] as const) {
+  for (const [density, height, gap] of [['compact', 30, 2], ['standard', 34, 4], ['relaxed', 38, 6]] as const) {
     await page.evaluate((value) => { document.documentElement.dataset.density = value; }, density);
     const boxes = await rows.evaluateAll((nodes) => nodes.map((node) => { const { top, bottom } = node.getBoundingClientRect(); return { top, bottom }; }));
     boxes.forEach((box, index) => {

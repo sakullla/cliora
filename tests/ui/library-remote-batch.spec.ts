@@ -2,6 +2,9 @@ import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixture
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 
+// The library as one list; from about 1100px it stands beside the open entry (library-tags and library-rules cover that).
+test.beforeEach(({ page }) => page.setViewportSize({ width: 1104, height: 720 }));
+
 test.beforeEach(async ({ page }) => { await page.addInitScript(installPromptFixtureBridge); });
 
 const host = {

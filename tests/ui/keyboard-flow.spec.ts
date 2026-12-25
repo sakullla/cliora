@@ -77,7 +77,7 @@ test('the keyboard alone navigates, launches from the split button, closes a dia
 
   // A narrow page switches CLIs in its header: it opens from the keyboard, arrows choose and Enter opens the CLI.
   const size = page.viewportSize()!;
-  await page.setViewportSize({ ...size, width: 900 });
+  await page.setViewportSize({ ...size, width: 800 });
   const picker = cliSwitcher(page);
   await expect(picker).toHaveAccessibleName('Codex，切换 CLI');
   await picker.focus();

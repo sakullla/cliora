@@ -134,7 +134,7 @@
 
 .revalidating svg {
   flex: none;
-  color: var(--accent);
+  color: var(--success);
   animation: remote-agent-spin 1s linear infinite;
 }
 

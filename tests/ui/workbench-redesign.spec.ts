@@ -272,13 +272,13 @@ test('twelve mixed sessions tell their states apart once each beside a whole sea
     expect(Math.max(...icons)).toBeLessThanOrEqual(2);
     // Words only where the mark cannot say it: which request waits, why it stopped.
     const words = (index: number) => row(index).locator('[class*="sessionMeta"]').innerText();
-    expect((await words(4)).trim()).toBe('待批准');
+    expect((await words(4)).trim()).toBe('等你确认');
     expect((await words(11)).trim()).not.toBe('');
     for (const index of [0, 1, 10]) expect((await words(index)).trim()).toBe('');
-    // Only what waits is filled, so it is found without reading the rows.
+    // Only what waits is worded in bold, so it is found without reading the rows.
     const filled = await page.locator('[data-drag-id]').evaluateAll((rows) => rows.filter((node) => {
       const mark = node.querySelector('[class*="sessionMark"]');
-      return mark && getComputedStyle(mark).backgroundColor !== 'rgba(0, 0, 0, 0)';
+      return mark && [...mark.querySelectorAll('[class*="sessionState"]')].some((word) => Number(getComputedStyle(word).fontWeight) >= 600);
     }).map((node) => (node as HTMLElement).dataset.dragId));
     expect(filled.filter((id) => id !== 'm11').sort()).toEqual(['m4', 'm7']);
     await expect(row(4).getByRole('tab')).toHaveAccessibleName(/对话模式.*等待批准/);
@@ -562,15 +562,15 @@ test('an unseen failure stays filled in the folded list, and its exit code and u
   await expect(tab).not.toHaveAccessibleName(/有新输出/);
 });
 
-test('title, conversation and composer share one line in every density, with the list and the inspector beside them', async ({ page }) => {
+test('conversation and composer share one line in every density, with the list and the inspector beside them', async ({ page }) => {
   await installAcpMock(page, { conversations: mixedSessions() });
   await page.setViewportSize({ width: 1920, height: 1080 });
   await openWorkbench(page);
   await page.locator('[data-drag-id="m0"]').getByRole('tab').click();
   const box = async (selector: string) => (await page.locator(selector).filter({ visible: true }).first().boundingBox())!;
   const lefts = async () => {
-    const [icon, message, composer] = [await box('[data-stage-icon]'), await box('[data-acp-body="m0"] [data-item-id="t0"]'), await box('[data-acp-body="m0"] [data-acp-composer-card]')];
-    return Math.max(Math.abs(icon.x - message.x), Math.abs(icon.x - composer.x));
+    const [message, composer] = [await box('[data-acp-body="m0"] [data-item-id="t0"]'), await box('[data-acp-body="m0"] [data-acp-composer-card]')];
+    return Math.abs(message.x - composer.x);
   };
   const use = async (density: string) => {
     await page.evaluate((value) => {

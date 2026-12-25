@@ -309,16 +309,20 @@ fn reason_title(reason: AttentionReason, language: &str) -> &'static str {
     }
 }
 
+/// The name the session list shows, so a notification and its row read alike.
+fn display_name(session: &AttentionSession) -> &str {
+    [&session.title, &session.tool_name, &session.tool_id]
+        .into_iter()
+        .find(|name| !name.is_empty())
+        .map_or("", String::as_str)
+}
+
 fn notification_title(session: &AttentionSession, language: &str) -> String {
-    let tool = if session.tool_name.is_empty() {
-        session.tool_id.clone()
-    } else {
-        session.tool_name.clone()
-    };
+    let name = display_name(session);
     if language == "en" {
-        format!("{tool} needs you")
+        format!("{name} needs you")
     } else {
-        format!("{tool} · 需要你")
+        format!("{name} · 需要你")
     }
 }
 
@@ -335,15 +339,11 @@ fn notification_body(session: &AttentionSession, language: &str) -> String {
 }
 
 fn completion_title(session: &AttentionSession, language: &str) -> String {
-    let tool = if session.tool_name.is_empty() {
-        session.tool_id.clone()
-    } else {
-        session.tool_name.clone()
-    };
+    let name = display_name(session);
     if language == "en" {
-        format!("{tool} finished a turn")
+        format!("{name} finished a turn")
     } else {
-        format!("{tool} · 一轮已完成")
+        format!("{name} · 一轮已完成")
     }
 }
 

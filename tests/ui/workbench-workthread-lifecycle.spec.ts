@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { agentMessage, installAcpMock, openWorkbench as openAcpWorkbench, snapshot, toolItem } from './acpMock';
 import { installPlatformFixture, installWorkbenchMock, openWorkbench } from './workbenchMock';
+import { stageMenuAction } from './stageMenu';
 
 async function openStageMoreMenu(page: Page) {
   await page.locator('[data-tool="more"]').click();
@@ -446,7 +447,7 @@ test('R4 & R5: Companion Terminal drawer is isolated from rail and fills ACP dra
   await expect(changesBtn).toHaveAttribute('title', /2/);
   await expect(changesBtn).not.toContainText('变更');
   await expect(page.locator('[data-stage-outline]')).toHaveCount(0);
-  await expect(page.locator('[data-tool="companion-terminal"]')).toBeVisible();
+  await expect(page.locator('[data-tool="companion-terminal"]')).toHaveCount(0);
   await expect(page.locator('[data-open-ide-primary]')).toHaveCount(0);
   await expect(page.locator('[data-stage-twiglane]')).toHaveCount(0);
   await expect(page.locator('[data-tool="split"]')).toHaveCount(0);
@@ -1039,7 +1040,7 @@ test('R7: Global Inbox hides trigger at 0 items across rail/collapsed/focus/laun
   await expect(page.locator('[data-rail-slim="true"]')).toHaveCount(0);
 
   // 0 items -> no [data-inbox-trigger] in focus mode stage bar.
-  await page.getByRole('button', { name: '专注模式' }).click();
+  await stageMenuAction(page, /^专注模式/);
   await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
   await page.getByRole('button', { name: '退出专注模式' }).click();
 
