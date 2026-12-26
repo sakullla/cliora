@@ -1119,7 +1119,7 @@ test('Safe lightweight Markdown parser extracts code blocks, lists, quotes, inli
 test('Cross-platform path basename extraction, SSH host/UUID noise reduction, and short session IDs (R3)', () => {
   // Windows & POSIX path basenames
   assert.equal(
-    extractDirectoryBasename('C:\\Users\\12976\\project\\nginx-reverse-emby'),
+    extractDirectoryBasename('C:\\Users\\demo\\project\\nginx-reverse-emby'),
     'nginx-reverse-emby',
   );
   assert.equal(extractDirectoryBasename('C:\\Users\\dev\\my-app\\\\'), 'my-app');

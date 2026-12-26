@@ -113,7 +113,7 @@ test('every committed OMP session fixture is exercised by a product test', async
       `${name} 必须在 Rust 模块测试或 verify-omp-native 用例中被读取`,
     );
     const text = await readFile(path.join(historyDirectory, name), 'utf8');
-    assert.doesNotMatch(text, /C:\\Users\\|12976/, `${name} 不得保留本机路径`);
+    assert.doesNotMatch(text, /C:\\Users\\/, `${name} 不得保留本机路径`);
   }
 });
 

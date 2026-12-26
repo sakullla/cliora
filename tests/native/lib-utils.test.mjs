@@ -49,7 +49,7 @@ test('reads do not renew TTL and writes prune expired entries across keys', t =>
 
 const location = (path, extra = {}) => ({ id: path, hostId: 'h', path, projectId: null, targetId: null, available: true, kind: 'repository', reason: null, worktrees: [], ...extra });
 const workspaces = [
-  { id: 'e2e', name: '端到端', revision: 1, manifestPath: null, manifestRevision: null, error: null, repositories: [
+  { id: 'e2e', name: '示例项目', revision: 1, manifestPath: null, manifestRevision: null, error: null, repositories: [
     { id: 'biz', name: 'demo-app-example-service', favorite: false, locations: [location('/Users/me/demo/demo-app-example-service', { projectId: 'p-biz', worktrees: [{ name: 'fix', branch: 'fix', path: '/Users/me/worktrees/fix', current: false }] })] },
     { id: 'root', name: 'demo', favorite: false, locations: [location('/Users/me/demo')] },
   ] },

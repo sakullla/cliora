@@ -5,7 +5,7 @@ import { startInterfaceDensity } from './lib/interfaceDensity';
 import './i18n';
 import './style.css';
 
-// Disable macOS WKWebView native spellcheck / inline autocorrect ("etoe" -> "Toe") across
+// Disable macOS WKWebView native spellcheck / inline autocorrect ("teh" -> "The") across
 // developer inputs (project filters, CLI commands, prompts, code identifiers) unless an
 // element explicitly opts in with spellcheck="true".
 document.addEventListener('focusin', (event) => {
