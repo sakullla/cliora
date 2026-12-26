@@ -308,52 +308,6 @@ main.content:focus, main.content:focus-visible { outline: none; }
   font-weight: var(--fw-regular);
 }
 
-/* Spotlight-style quick search pill in the expanded non-workbench sidebar. */
-.shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command,
-.shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command:hover:not(:disabled) {
-  height: var(--control-h);
-  padding: 0 var(--space-2) 0 var(--space-2_5);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text-3);
-  font-weight: var(--fw-regular);
-  box-shadow: var(--shadow-xs);
-}
-.shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command:hover:not(:disabled) {
-  border-color: var(--control-line-hover);
-  background: var(--surface-hover);
-  color: var(--text-2);
-}
-.shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command .nav-hint {
-  padding: 0 var(--space-1_25);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xs);
-  background: var(--surface-2);
-  color: var(--text-3);
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
-  line-height: 18px;
-}
-
-/* Expanded non-workbench bottom utility row: Settings label on left, icon-only mobile & theme on right. */
-.shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .sidebar-utilities > button:not(.sidebar-remote, .theme-cycle) {
-  flex: 1 1 auto;
-  width: auto;
-  height: var(--control-h);
-}
-.shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .sidebar-utilities > :is(.sidebar-remote, .theme-cycle) {
-  flex: none;
-  justify-content: center;
-  width: var(--control-h);
-  height: var(--control-h);
-  padding: 0;
-  gap: 0;
-}
-.shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .sidebar-utilities > :is(.sidebar-remote, .theme-cycle) :is(.nav-text, .nav-hint) {
-  display: none;
-}
-
 /* Live & waiting session count badges on the Workbench nav entry. */
 .nav-wait-pill,
 .nav-live-pill {
@@ -497,6 +451,52 @@ main.content:focus, main.content:focus-visible { outline: none; }
 .page-head[data-variant="hero"] h1 { font-size: var(--fs-page); }
 
 @media (min-width: 761px) {
+  /* Spotlight-style quick search pill in the expanded non-workbench sidebar. */
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command,
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command:hover:not(:disabled) {
+    height: var(--control-h);
+    padding: 0 var(--space-2) 0 var(--space-2_5);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--text-3);
+    font-weight: var(--fw-regular);
+    box-shadow: var(--shadow-xs);
+  }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command:hover:not(:disabled) {
+    border-color: var(--control-line-hover);
+    background: var(--surface-hover);
+    color: var(--text-2);
+  }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command .nav-hint {
+    padding: 0 var(--space-1_25);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-xs);
+    background: var(--surface-2);
+    color: var(--text-3);
+    font-family: var(--font-mono);
+    font-size: var(--fs-micro);
+    line-height: 18px;
+  }
+
+  /* Expanded non-workbench bottom utility row: Settings label on left, icon-only mobile & theme on right. */
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .sidebar-utilities > button:not(.sidebar-remote, .theme-cycle) {
+    flex: 1 1 auto;
+    width: auto;
+    height: var(--control-h);
+  }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .sidebar-utilities > :is(.sidebar-remote, .theme-cycle) {
+    flex: none;
+    justify-content: center;
+    width: var(--control-h);
+    height: var(--control-h);
+    padding: 0;
+    gap: 0;
+  }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .sidebar-utilities > :is(.sidebar-remote, .theme-cycle) :is(.nav-text, .nav-hint) {
+    display: none;
+  }
+
   .content {
     margin: var(--space-2) var(--space-2) var(--space-2) 0;
     border-radius: var(--radius-lg);
@@ -530,7 +530,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
   .shell[data-sidebar-collapsed="true"] .nav .host-switcher-trigger {
     justify-content: center;
     gap: 0;
-    width: 36px;
+    width: 40px;
     height: 34px;
     padding: 0;
     border-color: transparent;
@@ -554,19 +554,18 @@ main.content:focus, main.content:focus-visible { outline: none; }
   .shell[data-sidebar-collapsed="true"] :is(.nav-wait-pill, .nav-live-pill) {
     height: 16px;
     margin: 0;
-    padding: 0 var(--space-1);
     font-size: var(--fs-micro);
   }
-  .shell[data-sidebar-collapsed="true"] .nav-wait-pill { order: -1; }
-  .shell[data-sidebar-collapsed="true"] .nav-live-pill { gap: var(--space-0_75); }
+  .shell[data-sidebar-collapsed="true"] .nav-wait-pill { order: -1; padding: 0 var(--space-1); }
+  .shell[data-sidebar-collapsed="true"] .nav-live-pill { gap: var(--space-0_75); padding: 0; background: transparent; color: var(--text-3); font-weight: var(--fw-medium); }
 
   /* Workbench expanded: session list occupies the sidebar height; bottom dock holds host + nav icons. */
   .shell[data-context="workbench"] .nav { flex: none; }
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav {
     display: grid;
     grid-template-columns: repeat(var(--nav-shown), minmax(0, 1fr));
-    gap: var(--space-1_5) var(--space-0_5);
-    margin: 0 var(--space-2_5);
+    gap: var(--space-1_5) 0;
+    margin: 0 var(--space-2);
     padding: var(--space-2) 0 var(--space-2_5);
     border-top: 1px solid var(--sidebar-divider);
   }

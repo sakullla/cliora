@@ -96,7 +96,7 @@ const NAV_COUNT = pages.length + 3;
  *  them these go into the "more" menu, in this order; the workbench, home and search always stay. */
 const NAV_YIELD: NavId[] = ['theme', 'library', 'settings', 'records', 'connections'];
 /** The least width of one icon in that row. */
-const NAV_SLOT = 28;
+const NAV_SLOT = 26;
 
 /**
  * 一批审阅意见在原生层是一次性消费（文件随即删除），所以这里持有的预览就是唯一副本。

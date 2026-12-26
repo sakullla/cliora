@@ -4,7 +4,7 @@ import { installWorkbenchMock } from './workbenchMock';
 import { expectReadable } from './text-fit';
 
 const navigation = (page: Page) => page.getByRole('navigation', { name: /^(页面|Pages)$/ });
-const entry = (page: Page) => navigation(page).getByRole('button').first();
+const entry = (page: Page) => navigation(page).getByRole('button', { name: /^(工作台|Workbench)$/ });
 const pill = (page: Page) => page.locator('[data-nav-waiting]');
 const output = (page: Page, text: string, session: string) => page.evaluate(([text, session]) => (window as any).__output(text, session), [text, session]);
 /** A command ran to its end: OSC 133 C, then D. */
@@ -55,12 +55,13 @@ test('another page shows how many sessions wait, apart from the running count, u
   const live = page.locator('.nav-live-pill');
   const [waiting, running] = await Promise.all([pill(page), live].map((node) => node.evaluate((el) => ({ box: el.getBoundingClientRect().toJSON(), color: getComputedStyle(el).backgroundColor }))));
   expect(waiting.color).not.toBe(running.color);
-  // What waits is a badge at the icon's upper right, what runs a line under the name.
+  // On the unified horizontal row, both pills sit cleanly to the right of the label, distinct in tone and clear of the glyph.
   const parts = await entry(page).evaluate((button) => Object.fromEntries(['.nav-glyph svg', '.nav-text'].map((name) => [name, button.querySelector(name)!.getBoundingClientRect().toJSON()])));
-  expect(waiting.box.left).toBeGreaterThanOrEqual(parts['.nav-glyph svg'].left + 8);
-  expect(waiting.box.top).toBeLessThanOrEqual(parts['.nav-glyph svg'].top + 2);
-  expect(waiting.box.bottom).toBeLessThanOrEqual(parts['.nav-text'].top + 2);
-  expect(running.box.top).toBeGreaterThanOrEqual(parts['.nav-text'].bottom - 2);
+  expect(waiting.box.left).toBeGreaterThanOrEqual(parts['.nav-text'].right - 1);
+  expect(running.box.left).toBeGreaterThanOrEqual(waiting.box.right - 1);
+  expect(waiting.box.left).toBeGreaterThan(parts['.nav-glyph svg'].right);
+  expect(Math.abs((waiting.box.top + waiting.box.height / 2) - (parts['.nav-text'].top + parts['.nav-text'].height / 2))).toBeLessThanOrEqual(4);
+  expect(Math.abs((running.box.top + running.box.height / 2) - (parts['.nav-text'].top + parts['.nav-text'].height / 2))).toBeLessThanOrEqual(4);
 
   // Folded, the numbers stand above and below the glyph, clear of it.
   await page.getByRole('button', { name: '折叠侧栏', exact: true }).click();

@@ -221,7 +221,7 @@ test('macOS keeps native data-tauri-drag-region attributes and does not invoke c
   expect(await underLights()).toEqual([]);
   await page.locator('.sidebar-toggle').click();
   await expect(shell).toHaveAttribute('data-sidebar-collapsed', 'true');
-  expect((await page.locator('.sidebar').boundingBox())!.width).toBe(72);
+  expect((await page.locator('.sidebar').boundingBox())!.width).toBe(76);
   expect(await underLights()).toEqual([]);
   await stageMenuAction(page, /^专注模式/);
   await expect(shell).toHaveAttribute('data-focus', 'true');

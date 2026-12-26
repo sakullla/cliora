@@ -98,15 +98,15 @@ test('full pages are navigable and browser mode never implies native data', asyn
   await page.keyboard.press('Enter');
   await expect(page.locator('#main')).toBeFocused();
   await expect(page.locator('#main')).toHaveAttribute('tabindex', '-1');
-  // After the skip link, focus lands on the page list; quick jump follows the last page.
+  // After the skip link, focus lands on the Spotlight quick jump trigger, then the page list.
   await page.reload();
   // Wait for the app to mount again before tabbing: keys pressed mid-mount reset focus.
   await expect(page.getByRole('status')).toContainText('浏览器预览');
   await page.keyboard.press('Tab');
   await page.keyboard.press('Tab');
-  await expect(page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台' })).toBeFocused();
-  for (let index = 0; index < pageNames.length; index += 1) await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: /快速前往/ })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台' })).toBeFocused();
   await expect(page.locator('.brandmark')).toHaveAttribute('src', /128x128/);
   for (const name of ['首页', '工作台', '工具', '资料库', '记录']) {
     await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name }).click();
@@ -600,26 +600,33 @@ test('the open bar names every entry in place on every page, and pages fill wide
   await page.setViewportSize({ width: 1160, height: 780 });
   await page.goto('/');
   const nav = page.getByRole('navigation', { name: '页面' });
+  const sidebar = page.getByLabel('主导航');
   const layout = () => nav.getByRole('button').evaluateAll((buttons) => buttons.map((button) => {
     const box = button.getBoundingClientRect();
     const label = button.querySelector<HTMLElement>('.nav-text');
-    return { name: button.getAttribute('aria-label'), label: label?.textContent, cut: !label || label.scrollWidth > label.clientWidth, x: box.x, y: box.y, width: box.width, height: box.height };
+    const labelVisible = !!label && getComputedStyle(label).display !== 'none';
+    return { name: button.getAttribute('aria-label'), label: label?.textContent, labelVisible, cut: labelVisible && label.scrollWidth > label.clientWidth, x: box.x, y: box.y, width: box.width, height: box.height };
   }));
   await nav.getByRole('button', { name: '首页', exact: true }).click();
   await expectPageLanded(page, '首页');
   const reference = await layout();
-  expect(reference.map((entry) => entry.label)).toEqual(['工作台', '首页', '工具', '资料库', '记录', '搜索', '主题', '设置']);
+  expect(reference.map((entry) => entry.label)).toEqual(['搜索', '工作台', '首页', '工具', '资料库', '记录', '设置', '主题']);
   for (const entry of reference) {
     expect(entry.name).toBeTruthy();
     expect(entry.cut, entry.label ?? '').toBe(false);
   }
-  // One entry below the other, the name under its icon.
-  expect(new Set(reference.map((entry) => entry.y)).size).toBe(reference.length);
-  for (const entry of reference) expect(entry.width).toBe(68);
+  // Unified 240px expanded sidebar: Spotlight search, 5 horizontal page rows, and compact utility footer (Settings + Theme).
+  expect((await sidebar.boundingBox())!.width).toBe(240);
+  const pageRows = reference.slice(1, 6);
+  expect(new Set(pageRows.map((entry) => entry.y)).size).toBe(5);
+  for (const entry of pageRows) {
+    expect(entry.labelVisible).toBe(true);
+    expect(entry.width).toBeGreaterThanOrEqual(216);
+  }
   for (const name of pageNames) {
     await nav.getByRole('button', { name, exact: true }).click();
     await expectPageLanded(page, name);
-    // Without a session to list, the workbench has the same sidebar.
+    // Without a session to list, the workbench has the exact same unified 240px sidebar.
     expect(await layout(), name).toEqual(reference);
   }
   // Pages use the width they get, without a cap and without scrolling sideways.
@@ -629,7 +636,7 @@ test('the open bar names every entry in place on every page, and pages fill wide
       await nav.getByRole('button', { name, exact: true }).click();
       await expectPageLanded(page, name);
       await expectNoHorizontalScroll(page);
-      expect((await page.locator('.content-inner').boundingBox())!.width).toBeGreaterThan(width - 72 - 40);
+      expect((await page.locator('.content-inner').boundingBox())!.width).toBeGreaterThan(width - 240 - 40);
       expect(await page.locator('.content-inner').evaluate((node) => getComputedStyle(node).containerName)).toBe('page');
       // Exactly one page title, whoever renders it.
       await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
@@ -670,17 +677,17 @@ test('the page sidebar folds from its button to icons that name themselves, and 
   const nav = page.getByRole('navigation', { name: '页面' });
   const sidebar = page.getByLabel('主导航');
   await page.getByRole('button', { name: '折叠侧栏', exact: true }).click();
-  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(52);
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(56);
   await page.reload();
   await openHome(page);
-  expect((await sidebar.boundingBox())!.width).toBe(52);
+  expect((await sidebar.boundingBox())!.width).toBe(56);
   for (const name of navEntries) await expect(nav.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 });
   await expect(nav.locator('.nav-text:visible')).toHaveCount(0);
   // Hover and keyboard focus both name an icon, beside the sidebar.
   const tip = page.locator('.sidebar-tip');
   await nav.getByRole('button', { name: '资料库', exact: true }).hover();
   await expect(tip).toContainText('资料库');
-  expect((await tip.boundingBox())!.x).toBeGreaterThanOrEqual(52);
+  expect((await tip.boundingBox())!.x).toBeGreaterThanOrEqual(56);
   await page.mouse.move(700, 400);
   await expect(tip).toHaveCount(0);
   await nav.getByRole('button', { name: '资料库', exact: true }).focus();
@@ -689,7 +696,7 @@ test('the page sidebar folds from its button to icons that name themselves, and 
   await page.keyboard.press('Enter');
   await expectPageLanded(page, '记录');
   await page.getByRole('button', { name: '展开侧栏', exact: true }).click();
-  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(72);
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(240);
   await expect(tip).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem('cliora:sidebar-collapsed'))).toBe('false');
 });
@@ -740,7 +747,7 @@ test('fifteen sessions in the smallest window: the menu stays in view and every 
 
   // Folded: one column with three buttons beside the session icons.
   await page.getByRole('button', { name: '折叠侧栏', exact: true }).click();
-  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(52);
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(56);
   const menu = nav.getByRole('button', { name: '菜单', exact: true });
   await expect(sidebar.getByRole('button')).toHaveCount(3);
   await reachEach();
@@ -783,18 +790,19 @@ test('fifteen sessions in the smallest window: the menu stays in view and every 
   await expectPageLanded(page, '资料库');
   await nav.getByRole('button', { name: '工作台', exact: true }).click();
   await expect(page.locator(`[data-session-id="${open}"]`)).toHaveAttribute('aria-selected', 'true');
-  expect((await sidebar.boundingBox())!.width).toBe(52);
+  expect((await sidebar.boundingBox())!.width).toBe(56);
 });
 
-test('quick jump follows the pages and opens from its button and shortcut at every width', async ({ page }) => {
+test('quick jump leads the sidebar and opens from its button and shortcut at every width', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 768 });
   await page.goto('/');
   const jump = page.getByRole('button', { name: /快速前往/ });
   const nav = page.getByRole('navigation', { name: '页面' });
   const dialog = page.getByRole('dialog', { name: '快速前往' });
   await expect(jump).toBeVisible();
-  const last = (await nav.getByRole('button', { name: '记录', exact: true }).boundingBox())!;
-  expect((await jump.boundingBox())!.y).toBeGreaterThanOrEqual(last.y + last.height);
+  const first = (await nav.getByRole('button', { name: '工作台', exact: true }).boundingBox())!;
+  const jumpBox = (await jump.boundingBox())!;
+  expect(jumpBox.y + jumpBox.height).toBeLessThanOrEqual(first.y + 1);
   await jump.click();
   await expect(dialog).toBeVisible();
   await page.keyboard.press('Escape');
@@ -864,7 +872,7 @@ test('command palette jumps between pages and changes the density, and folds the
   const sidebar = page.getByLabel('主导航');
   const width = (await sidebar.boundingBox())!.width;
   await page.keyboard.press('Control+Backslash');
-  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(52);
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(56);
   expect(await page.evaluate(() => [localStorage.getItem('cliora:sidebar-collapsed'), localStorage.getItem('cliora:workbench-rail-slim')])).toEqual(['true', null]);
   await page.keyboard.press('Control+K');
   await combobox.fill('侧栏');
@@ -894,10 +902,10 @@ for (const platform of ['MacIntel', 'Win32']) test(`the sidebar shortcut works f
   const search = page.locator('[data-rail-search]');
   await search.fill('codex');
   await page.keyboard.press(fold);
-  await expect.poll(width).toBe(52);
+  await expect.poll(width).toBe(56);
   await expect(page.getByRole('button', { name: '展开侧栏', exact: true })).toBeFocused();
   await page.keyboard.press(fold);
-  await expect.poll(width).toBe(264);
+  await expect.poll(width).toBe(240);
   await expect(search).toBeFocused();
   await expect(search).toHaveValue('codex');
   await search.fill('');
@@ -907,23 +915,23 @@ for (const platform of ['MacIntel', 'Win32']) test(`the sidebar shortcut works f
   const draft = page.getByRole('region', { name: '多行输入与提示词投递' }).locator('textarea');
   await draft.fill('half a thought');
   await page.keyboard.press(fold);
-  await expect.poll(width).toBe(52);
+  await expect.poll(width).toBe(56);
   await expect(draft).toBeFocused();
   await expect(draft).toHaveValue('half a thought');
   await page.keyboard.press(fold);
-  await expect.poll(width).toBe(264);
+  await expect.poll(width).toBe(240);
 
   // In the terminal Ctrl+\\ is the CLI's (0x1c); Command is not.
   await page.locator('.xterm-helper-textarea:visible').focus();
   await page.keyboard.press('Control+Backslash');
   await expect.poll(() => page.evaluate(() => (window as unknown as { __writes: string[] }).__writes.join(''))).toContain('\x1c');
-  expect(await width()).toBe(264);
+  expect(await width()).toBe(240);
   if (mac) {
     await page.keyboard.press('Meta+Backslash');
-    await expect.poll(width).toBe(52);
+    await expect.poll(width).toBe(56);
     await expect(page.locator('.xterm-helper-textarea:visible')).toBeFocused();
     await page.keyboard.press('Meta+Backslash');
-    await expect.poll(width).toBe(264);
+    await expect.poll(width).toBe(240);
   }
 
   // An open dialog keeps the shortcut away; the help says what it does and where it does not.
@@ -933,7 +941,7 @@ for (const platform of ['MacIntel', 'Win32']) test(`the sidebar shortcut works f
   await expect(help).toContainText('折叠或展开侧栏');
   await expect(help).toContainText(mac ? '终端内也可用；Ctrl+\\ 仍发送给终端' : '终端内 Ctrl+\\ 发送给终端');
   await page.keyboard.press(fold);
-  expect(await width()).toBe(264);
+  expect(await width()).toBe(240);
 });
 
 test('command palette scrolls a filtered project into view', async ({ page }) => {
