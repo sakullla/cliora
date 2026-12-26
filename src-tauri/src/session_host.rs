@@ -36,6 +36,15 @@ const UNKNOWN: u8 = 4;
 /// the exact remote session this attachment addresses no longer exists.
 const REMOTE_ATTACH_ABSENT_EXIT: i32 = 44;
 
+/// How long a closed terminal's processes may take to leave: first after the hangup, then after SIGTERM.
+#[cfg(unix)]
+const HANGUP_GRACE: Duration = Duration::from_millis(3000);
+#[cfg(unix)]
+const TERMINATE_GRACE: Duration = Duration::from_millis(1500);
+/// Quitting waits for all terminals at once, so its first step is shorter.
+#[cfg(unix)]
+const QUIT_GRACE: Duration = Duration::from_millis(1200);
+
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static SESSIONS: LazyLock<Mutex<HashMap<String, Arc<Session>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static NEXT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -593,6 +602,9 @@ struct Session {
     state_revision: AtomicU64,
     remote_end_result: Mutex<Option<RemoteEndResult>>,
     operation: Mutex<()>,
+    /// The local CLI's process group; none for a remote session, whose processes are not here.
+    #[cfg(unix)]
+    group: Option<ProcessGroup>,
     #[cfg(windows)]
     job: Mutex<Option<process_tree::Job>>,
 }
@@ -698,6 +710,8 @@ pub(crate) fn start_with_baseline(plan: LaunchPlan, credential: Option<&(String,
         .unwrap_or(0);
     #[cfg(windows)]
     let job = child.as_raw_handle().and_then(process_tree::Job::assign);
+    #[cfg(unix)]
+    let group = child.process_id().and_then(ProcessGroup::new);
     let session = Arc::new(Session {
         id: id.clone(),
         sequence: NEXT_SEQUENCE.fetch_add(1, Ordering::SeqCst),
@@ -730,6 +744,8 @@ pub(crate) fn start_with_baseline(plan: LaunchPlan, credential: Option<&(String,
         state_revision: AtomicU64::new(0),
         remote_end_result: Mutex::new(None),
         operation: Mutex::new(()),
+        #[cfg(unix)]
+        group,
         #[cfg(windows)]
         job: Mutex::new(job),
     });
@@ -797,6 +813,8 @@ fn watch_child(session: Arc<Session>, generation: u64) {
         let Ok(mut child) = session.child.lock() else { return };
         if session.transport_generation.load(Ordering::SeqCst) != generation { return; }
         if child.wait().is_err() { let _ = child.kill(); }
+        #[cfg(unix)]
+        if let Some(group) = &session.group { group.reaped.store(true, Ordering::SeqCst); }
     }
     #[cfg(windows)]
     if !session.remote {
@@ -913,6 +931,8 @@ fn open_companion_with_command(
         .unwrap_or(0);
     #[cfg(windows)]
     let job = child.as_raw_handle().and_then(process_tree::Job::assign);
+    #[cfg(unix)]
+    let group = child.process_id().and_then(ProcessGroup::new);
     let session = Arc::new(Session {
         id: id.clone(),
         sequence: NEXT_SEQUENCE.fetch_add(1, Ordering::SeqCst),
@@ -945,6 +965,8 @@ fn open_companion_with_command(
         state_revision: AtomicU64::new(0),
         remote_end_result: Mutex::new(None),
         operation: Mutex::new(()),
+        #[cfg(unix)]
+        group,
         #[cfg(windows)]
         job: Mutex::new(job),
     });
@@ -1571,9 +1593,14 @@ pub fn reattach(id: &str, requested_size: Option<(u16, u16)>) -> Result<(), Stri
 
 pub fn shutdown() {
     let taken: Vec<_> = sessions().drain().map(|(_, session)| session).collect();
-    for session in taken {
-        end_child(&session);
+    #[cfg(unix)]
+    let groups: Vec<i32> = taken.iter().filter_map(|session| session.live_group()).collect();
+    for session in &taken {
+        hang_up(session);
     }
+    // No thread outlives the app, so this is the only chance to see them leave.
+    #[cfg(unix)]
+    stop_groups(groups, QUIT_GRACE);
 }
 
 pub(crate) fn enable_program_resume_checkpoint(db: &crate::database::Database, id: &str) -> Result<(), String> {
@@ -1596,7 +1623,62 @@ fn lookup(id: &str) -> Result<Arc<Session>, String> {
     sessions().get(id).cloned().ok_or_else(|| "会话不存在".into())
 }
 
+/// A CLI in a terminal of ours leads a process group of its own (the PTY starts it with setsid), and
+/// the MCP servers it starts are normally in that group.
+#[cfg(unix)]
+struct ProcessGroup {
+    id: i32,
+    /// The leader is gone and its number may belong to someone else by now.
+    reaped: AtomicBool,
+}
+
+#[cfg(unix)]
+impl ProcessGroup {
+    fn new(pid: u32) -> Option<Self> {
+        i32::try_from(pid).ok().filter(|id| *id > 1).map(|id| Self { id, reaped: AtomicBool::new(false) })
+    }
+}
+
+#[cfg(unix)]
+impl Session {
+    /// The group to stop, only while its leader still holds the number.
+    fn live_group(&self) -> Option<i32> {
+        self.group.as_ref().filter(|group| !self.remote && !group.reaped.load(Ordering::SeqCst)).map(|group| group.id)
+    }
+}
+
+/// Wait for these groups to leave, then insist: SIGTERM, and SIGKILL for what ignores that too. A
+/// group is dropped the moment it is empty, so a number that is used again is never signalled.
+#[cfg(unix)]
+fn stop_groups(mut groups: Vec<i32>, grace: Duration) {
+    for (signal, wait) in [(libc::SIGTERM, grace), (libc::SIGKILL, TERMINATE_GRACE)] {
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            // SAFETY: signal 0 only asks whether the group has a process we may signal.
+            groups.retain(|id| unsafe { libc::kill(-id, 0) } == 0);
+            if groups.is_empty() { return; }
+            if std::time::Instant::now() >= deadline { break; }
+            thread::sleep(Duration::from_millis(50));
+        }
+        for id in &groups {
+            // SAFETY: a plain signal to a group seen alive a moment ago.
+            unsafe { libc::kill(-id, signal); }
+        }
+    }
+}
+
 fn end_child(session: &Session) {
+    #[cfg(unix)]
+    let group = session.live_group();
+    hang_up(session);
+    // The hangup reaches the CLI alone and may be ignored. Closing a tab does not wait for the rest.
+    #[cfg(unix)]
+    if let Some(id) = group {
+        let _ = thread::Builder::new().name("cliora-session-stop".into()).spawn(move || stop_groups(vec![id], HANGUP_GRACE));
+    }
+}
+
+fn hang_up(session: &Session) {
     session.end_secret_access();
     if let Ok(mut killer) = session.killer.lock() {
         let _ = killer.kill();
@@ -2577,6 +2659,55 @@ while ($null -ne [Console]::ReadLine()) {}
         close_with_cleanup(&id, || { called.store(true, Ordering::SeqCst); Ok(()) }).unwrap();
         assert!(called.load(Ordering::SeqCst));
         assert!(lookup(&id).is_err());
+    }
+
+    /// A CLI that ignores the hangup, and a helper of it that does as well.
+    #[cfg(unix)]
+    fn stubborn_terminal(owner: &str, directory: &std::path::Path) -> (CompanionTerminalSnapshot, i32) {
+        let script = "trap '' HUP TERM; (trap '' HUP TERM; while :; do sleep 1; done) & echo READY_$((40+2)); while :; do sleep 1; done";
+        let terminal = open_companion_with_command(owner, directory, "/bin/sh".into(), vec!["-c".into(), script.into()], "stubborn".into()).unwrap();
+        wait_for_replay(&terminal.id, "READY_42").unwrap();
+        let group = lookup(&terminal.id).unwrap().live_group().unwrap();
+        (terminal, group)
+    }
+
+    #[cfg(unix)]
+    fn group_left_within(group: i32, limit: Duration) -> bool {
+        let deadline = std::time::Instant::now() + limit;
+        while std::time::Instant::now() < deadline {
+            if unsafe { libc::kill(-group, 0) } != 0 { return true; }
+            thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_terminal_stops_a_tree_that_ignores_the_hangup_and_leaves_other_sessions() {
+        let _guard = lock_for_tests();
+        let directory = tempfile::tempdir().unwrap();
+        let (closed, group) = stubborn_terminal("owner-stop", directory.path());
+        let (kept, other) = stubborn_terminal("owner-kept", directory.path());
+        let before = std::time::Instant::now();
+        close_companion(&closed.id).unwrap();
+        assert!(before.elapsed() < Duration::from_millis(1000), "closing must not wait for the processes");
+        assert!(group_left_within(group, Duration::from_secs(10)), "the tree outlived its terminal");
+        assert_eq!(unsafe { libc::kill(-other, 0) }, 0, "another session was stopped");
+        close_companion(&kept.id).unwrap();
+        assert!(group_left_within(other, Duration::from_secs(10)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_whose_leader_was_reaped_is_never_signalled() {
+        let _guard = lock_for_tests();
+        let directory = tempfile::tempdir().unwrap();
+        let terminal = open_companion_with_command("owner-gone", directory.path(), "/bin/sh".into(), vec!["-c".into(), "exit 0".into()], "short".into()).unwrap();
+        let session = lookup(&terminal.id).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while session.live_group().is_some() && std::time::Instant::now() < deadline { thread::sleep(Duration::from_millis(20)); }
+        assert!(session.live_group().is_none());
+        close_companion(&terminal.id).unwrap();
     }
 
     #[test]
