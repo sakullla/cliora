@@ -74,6 +74,8 @@ test('回到此处 previews the files, reverts the code, then forks with the pro
   const files = dialog.locator('[data-acp-rewind-files]');
   await expect(files).toContainText('src/retry.ts');
   await expect(files).toContainText('src/metrics.ts');
+  await expect(files.locator('[data-acp-revert-summary]')).toHaveCount(0);
+  await expect(files.getByRole('listitem').filter({ hasText: 'src/metrics.ts' })).toContainText('删除新建文件');
 
   await dialog.locator('[data-acp-rewind-confirm]').click();
   await expect(dialog).toBeHidden();
@@ -92,6 +94,128 @@ test('回到此处 previews the files, reverts the code, then forks with the pro
   await expect(undo).toBeVisible();
   await undo.click();
   await expect.poll(async () => (await acpTest(page)).undos).toEqual([['a1', 'undo-1']]);
+});
+
+test('a short rewind preview keeps deletes, outside edits and confirmation visible while file paths scroll', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  const files = Array.from({ length: 80 }, (_, index) => ({
+    path: 'C:/work/src/' + (index === 0 ? 'long-folder/'.repeat(25) : '') + 'file-' + index + '.ts',
+    action: index % 2 === 0 ? 'restore' as const : 'delete' as const,
+    externalModified: index === 78 || index === 79,
+  }));
+  const view = rewindSnapshot();
+  view.timeline[0] = agentMessage('u1', '检查文件变更 ' + 'README'.repeat(100), { role: 'user', turnId: 'turn-1', protocolBound: true });
+  await installAcpMock(page, {
+    conversations: [view], checkpoints: CHECKPOINTS,
+    revertPreviews: { 'turn-1': { ...PREVIEW['turn-1'], files, hasExternalConflicts: true } },
+  });
+  await openWorkbench(page);
+  const dialog = await openRewind(page, 'u1');
+  const confirm = dialog.locator('[data-acp-rewind-confirm]');
+  await expect(confirm).toBeEnabled();
+  await expect(confirm).toBeInViewport({ ratio: 1 });
+  const summary = dialog.locator('[data-acp-revert-summary]');
+  await expect(summary).toContainText('恢复（40）');
+  await expect(summary).toContainText('删除新建文件（40）');
+  await expect(summary).toContainText('外部修改（2）');
+  const list = dialog.locator('[data-acp-revert-list]');
+  await expect(list.getByRole('listitem')).toHaveCount(80);
+  for (const name of ['file-78.ts', 'file-79.ts']) {
+    const row = list.getByRole('listitem').filter({ hasText: name });
+    await expect(row).toBeInViewport({ ratio: 1 });
+    await expect(row).toContainText('外部修改');
+    await expect(row).toContainText(name === 'file-78.ts' ? '恢复' : '删除');
+  }
+  expect(await list.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  expect(await list.getByRole('listitem').evaluateAll(rows => rows.every(row => row.scrollHeight <= row.clientHeight + 1))).toBe(true);
+  await list.getByRole('listitem').last().scrollIntoViewIfNeeded();
+  await expect(summary).toBeInViewport({ ratio: 1 });
+  await expect(confirm).toBeInViewport({ ratio: 1 });
+  await dialog.locator('[data-acp-rewind-option="conversation"] input').check();
+  await expect(list).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  expect((await acpTest(page)).rewindCalls).toEqual(['acp_preview_revert']);
+});
+
+test('a preview from a closed file dialog cannot enable a failed second preview for the same file', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [rewindSnapshot()], checkpoints: CHECKPOINTS, revertPreviews: PREVIEW,
+  });
+  await openWorkbench(page);
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const invoke = host.invoke;
+    let request = 0;
+    host.invoke = async (command: string, args: any) => {
+      if (command !== 'acp_preview_revert') return invoke(command, args);
+      request++;
+      if (request === 1) {
+        const stale = await invoke(command, args);
+        return new Promise(resolve => { host.resolveFirst = () => resolve(stale); });
+      }
+      if (request === 2) {
+        host.resolveFirst();
+        // The original request completes while the reopened dialog is still loading.
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        throw { message: '检查点已变更' };
+      }
+      const file = { path: args.path, action: 'delete', externalModified: true };
+      return { path: args.path, turnId: args.turnId, files: [file], hasExternalConflicts: true };
+    };
+  });
+  await page.locator('[data-tool="inspector"]').click();
+  const action = page.locator('[data-acp-checkpoint-revert-file]').first();
+  const dialog = page.locator('[data-acp-revert-dialog]');
+  await action.click();
+  await expect(dialog).toBeVisible();
+  await expect.poll(() => page.evaluate(() => typeof (window as any).__TAURI_INTERNALS__.resolveFirst)).toBe('function');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await action.click();
+  await expect(dialog.getByRole('alert')).toContainText('检查点已变更');
+  const confirm = dialog.locator('[data-acp-revert-confirm]');
+  await expect(confirm).toBeDisabled();
+  await expect(dialog.getByRole('listitem')).toHaveCount(0);
+  await dialog.getByRole('button', { name: '重试' }).click();
+  const row = dialog.getByRole('listitem');
+  await expect(row).toContainText('src/retry.ts');
+  await expect(row).toContainText('删除新建文件');
+  await expect(row).toContainText('外部修改');
+  await expect(confirm).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  expect((await acpTest(page)).reverts).toEqual([]);
+});
+
+test('retrying a failed preview never reverts files or sends a prompt', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  await installAcpMock(page, { conversations: [rewindSnapshot()], checkpoints: CHECKPOINTS, revertPreviews: PREVIEW });
+  await openWorkbench(page);
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const invoke = host.invoke;
+    let failed = false;
+    host.invoke = async (command: string, args: any) => {
+      if (command === 'acp_preview_revert' && !failed) {
+        failed = true;
+        throw { message: '读取失败 ' + 'a/very/long/path/'.repeat(55) };
+      }
+      return invoke(command, args);
+    };
+  });
+  const dialog = await openRewind(page, 'u1');
+  await expect(dialog.getByRole('alert')).toContainText('读取失败');
+  const confirm = dialog.locator('[data-acp-rewind-confirm]');
+  await expect(confirm).toBeDisabled();
+  const retry = dialog.getByRole('button', { name: '重试' });
+  await expect(retry).toBeInViewport({ ratio: 1 });
+  await retry.click();
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await expect(dialog.locator('[data-acp-rewind-files]')).toContainText('src/metrics.ts');
+  await expect(confirm).toBeEnabled();
+  await page.keyboard.press('Escape');
+  expect((await acpTest(page)).rewindCalls).toEqual(['acp_preview_revert']);
+  expect((await acpTest(page)).prompts).toEqual([]);
 });
 
 for (const width of [720, 1160, 1920]) test(`the undo notice stays off the message box and can be pressed (${width}px)`, async ({ page }) => {
@@ -245,7 +369,10 @@ test('without a checkpoint for the turn only the conversation can go back, with 
   const dialog = await openRewind(page, 'u1');
   await expect(dialog.locator('[data-acp-rewind-option="both"] input')).toBeDisabled();
   await expect(dialog.locator('[data-acp-rewind-option="code"] input')).toBeDisabled();
-  await expect(dialog.locator('[data-acp-rewind-option="code"] [data-acp-rewind-reason="outside_window"]')).toContainText('只保留最近 40 轮');
+  await expect(dialog.locator('[data-acp-rewind-reason="outside_window"]')).toContainText('只保留最近 40 轮');
+  for (const mode of ['code', 'both']) {
+    await expect(dialog.locator(`[data-acp-rewind-option="${mode}"] input`)).toHaveAccessibleDescription(/只保留最近 40 轮/);
+  }
   await expect(dialog.locator('[data-acp-rewind-option="conversation"] input')).toBeChecked();
   await expect(dialog.locator('[data-acp-rewind-files]')).toHaveCount(0);
 
@@ -261,7 +388,8 @@ test('an SSH conversation offers only the conversation', async ({ page }) => {
   await installAcpMock(page, { conversations: [ssh] });
   await openWorkbench(page);
   const dialog = await openRewind(page, 'u2');
-  await expect(dialog.locator('[data-acp-rewind-option="code"] [data-acp-rewind-reason="remote"]')).toBeVisible();
+  await expect(dialog.locator('[data-acp-rewind-reason="remote"]')).toBeVisible();
+  await expect(dialog.locator('[data-acp-rewind-option="code"] input')).toHaveAccessibleDescription('SSH 会话没有本机检查点');
   await expect(dialog.locator('[data-acp-rewind-option="both"] input')).toBeDisabled();
   await expect(dialog.locator('[data-acp-rewind-option="conversation"] input')).toBeChecked();
 });
@@ -271,7 +399,8 @@ test('a local conversation whose agent cannot fork offers only the code', async 
   await installAcpMock(page, { conversations: [noFork], checkpoints: CHECKPOINTS, revertPreviews: PREVIEW });
   await openWorkbench(page);
   const dialog = await openRewind(page, 'u1');
-  await expect(dialog.locator('[data-acp-rewind-option="conversation"] [data-acp-rewind-reason="no_fork"]')).toBeVisible();
+  await expect(dialog.locator('[data-acp-rewind-reason="no_fork"]')).toBeVisible();
+  await expect(dialog.locator('[data-acp-rewind-option="conversation"] input')).toHaveAccessibleDescription(/不支持分叉/);
   await expect(dialog.locator('[data-acp-rewind-option="both"] input')).toBeDisabled();
   await expect(dialog.locator('[data-acp-rewind-option="code"] input')).toBeChecked();
   await expect(dialog.locator('[data-acp-rewind-files]')).toContainText('src/retry.ts');

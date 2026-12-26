@@ -6,9 +6,9 @@
 .header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .headerFilters { display: flex; flex: 1 1 462px; flex-wrap: wrap; gap: var(--space-1_5); min-width: 0; }
 .headerFilters > * { flex: 0 1 auto; width: auto; max-width: 132px; }
-.headerFilters > .usageSearch.usageSearch { flex: 1 1 110px; width: auto; min-width: 110px; max-width: none; border-color: var(--line); background: var(--surface); box-shadow: var(--shadow-xs); }
+.headerFilters > .usageSearch.usageSearch { flex: 1 1 110px; width: auto; min-width: 110px; max-width: none; border-color: transparent; background: var(--surface-2); box-shadow: none; }
 .headerFilters > .usageSearch.usageSearch:hover:not(:focus-within) { border-color: var(--control-line-hover); }
-.headerFilters > .usageSearch.usageSearch:focus-within { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-ring); }
+.headerFilters > .usageSearch.usageSearch:focus-within { border-color: var(--acp-composer-border-focus); outline: none; box-shadow: none; }
 .activeChips { display: inline-flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; overflow: visible; }
 /* The way out of the filters never hides behind a clipped row. */
 .activeChips > button { flex: none; }
@@ -19,6 +19,7 @@
 .chip:hover:not(:disabled) svg { opacity: 1; }
 .freshness { margin-right: var(--space-1); color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .freshness :global(.spinner) { display: inline-block; margin-right: var(--space-1); vertical-align: -1px; width: 10px; height: 10px; color: var(--success); }
+.shortTime { display: none; }
 
 /* Summary */
 .summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); }
@@ -194,8 +195,8 @@ button.rankMain:hover:not(:disabled), .sessions button:hover:not(:disabled) { ba
   .composition { grid-template-columns: 140px minmax(0, 1fr); align-items: center; }
   .donut { width: 140px; height: 140px; }
   .activeChips { width: 100%; }
-  .headerFilters > * { flex: 1; width: 0; min-width: 110px; }
-  .headerFilters > .usageSearch { flex-basis: 100%; }
+  .headerFilters > * { flex: 1; width: 0; min-width: 110px; max-width: none; }
+  .headerFilters > .usageSearch.usageSearch { flex-basis: 100%; }
 }
 @container (max-width: 520px) {
   .rankMain { grid-template-columns: 22px minmax(0, 1fr) auto auto; }
@@ -205,4 +206,10 @@ button.rankMain:hover:not(:disabled), .sessions button:hover:not(:disabled) { ba
 /* The chosen range is named by the pressed button below; the header keeps the age of the data. */
 @container page (max-width: 760px) {
   .overviewMeta { display: none; }
+  .headerAction[data-size="sm"] { width: var(--control-h-sm); padding: 0; }
+  .headerAction > span:last-child { display: none; }
+}
+@container page (max-width: 580px) {
+  .fullTime { display: none; }
+  .shortTime { display: inline; }
 }

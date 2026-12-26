@@ -1,8 +1,106 @@
 import { expect, freshPage, test } from './sharedPage';
 import { agentMessage, installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
 
+for (const touch of [false, true]) test.describe(`Narrow pane titles on ${touch ? 'touch' : 'desktop'}`, () => {
+  test.use({ hasTouch: touch });
+  test('a focused approval pane keeps the title, permission mode and controls in a four-column grid', freshPage('touch context options'), async ({ page }) => {
+    await page.setViewportSize({ width: 1520, height: 660 });
+    await page.addInitScript(() => localStorage.setItem('cliora:language', 'en'));
+    const name = 'Check compatibility of terminal settings across different operating systems';
+    await installAcpMock(page, { conversations: [
+      snapshot({
+        id: 'approval', directory: 'C:/work/customer/operations-dashboard', mode: 'yolo',
+        info: { title: name, updatedAt: null, usage: null }, state: 'waiting_permission', pending: ['ask'],
+        timeline: [toolItem('build', { title: 'npm run build', toolKind: 'execute', status: 'pending', permission: {
+          requestId: 'ask', subject: 'npm run build', description: '', outcome: null,
+          options: [{ optionId: 'yes', kind: 'allow_once', name: 'Allow once' }],
+        } })],
+      }),
+      ...['b', 'c', 'd'].map(id => snapshot({ id })),
+    ] });
+    await page.goto('/');
+    await page.getByRole('navigation').getByRole('button', { name: 'Workbench', exact: true }).click();
+    await page.evaluate(() => { document.documentElement.dataset.density = 'relaxed'; });
+    await page.locator('[data-grid-picker-trigger]').click();
+    await page.locator('[data-grid-topology-option="4c"]').click();
+    await page.locator('[data-session-id="approval"]').first().click();
+    const pane = page.locator('[data-pane-session="approval"]');
+    await expect(pane).toHaveAttribute('data-focused', 'true');
+    const head = pane.locator('[class*="paneHead"]');
+    const title = head.locator('strong');
+    const swap = head.locator('[data-pane-swap]');
+    await expect(title).toHaveText(name);
+    await expect(head.locator('[data-mode="yolo"]')).toBeVisible();
+    if (!touch) {
+      await page.mouse.move(0, 0);
+      expect((await title.boundingBox())!.width).toBeGreaterThan(145);
+      await swap.focus();
+      await expect(swap).toBeFocused();
+    }
+    expect((await title.boundingBox())!.width).toBeGreaterThan(100);
+    expect(await head.evaluate(el => {
+      const buttons = Array.from(el.querySelectorAll('button'));
+      return {
+        overflow: el.scrollWidth - el.clientWidth,
+        visible: buttons.filter(button => {
+          const rect = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        }).length,
+      };
+    })).toEqual({ overflow: 0, visible: 3 });
+    const close = head.getByRole('button', { name: /Close .* pane/i });
+    if (touch) await close.tap();
+    else {
+      await swap.press('Tab');
+      await expect(close).toBeFocused();
+      await close.press('Enter');
+    }
+    await expect(pane).toBeHidden();
+    await expect(page.locator('[data-session-id="approval"]').first()).toBeVisible();
+  });
+});
+
 test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13 Compare)', () => {
   freshPage('viewport resize tests 1440px -> 720px -> 1440px grid collapse & auto-restore');
+
+  test('the pane picker follows keyboard focus, applies on Enter, and explains a temporary grid', async ({ page }) => {
+    await page.setViewportSize({ width: 1360, height: 720 });
+    await installAcpMock(page, { conversations: ['a', 'b', 'c', 'd'].map(id => snapshot({ id })) });
+    await openWorkbench(page);
+    const trigger = page.locator('[data-grid-picker-trigger]');
+    const picker = page.getByRole('dialog', { name: '分屏布局' });
+    const canvas = page.locator('[data-grid-topology]');
+    const option = (id: string) => picker.locator(`[data-grid-topology-option="${id}"]`);
+    await trigger.press('Enter');
+    await expect(option('1')).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(option('2h')).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(option('2v')).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(option('3m')).toBeFocused();
+    await expect(canvas).toHaveAttribute('data-grid-topology', '1');
+    await page.keyboard.press('End');
+    await expect(option('4c')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(picker).toHaveCount(0);
+    await expect(canvas).toHaveAttribute('data-grid-topology', '4g');
+    await expect(trigger).toBeFocused();
+    await trigger.press('Enter');
+    await expect(option('4c')).toBeFocused();
+    await expect(option('4c')).toHaveAttribute('aria-pressed', 'true');
+    await expect(picker.getByRole('status')).toContainText('四宫格');
+    await expect(picker.locator('[data-grid-add-pane]')).toHaveCount(0);
+    await page.keyboard.press('Home');
+    await expect(option('1')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+    await expect(canvas).toHaveAttribute('data-grid-topology', '4g');
+    await page.setViewportSize({ width: 1680, height: 720 });
+    await expect(canvas).toHaveAttribute('data-grid-topology', '4c');
+    await trigger.click();
+    await expect(picker.getByRole('status')).toHaveCount(0);
+  });
 
   test('R10: 2-4 pane grid mixes ACP & PTY, collapses gracefully at 720px and auto-restores at 1440px', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -62,6 +160,7 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     const beforeSwap = await page.locator('[data-pane-session]:visible').evaluateAll((nodes) =>
       nodes.map((node) => ({ id: (node as HTMLElement).dataset.paneSession, col: (node as HTMLElement).style.gridColumn, row: (node as HTMLElement).style.gridRow })),
     );
+    await page.locator('[data-pane-head]').first().hover();
     await page.locator('[data-pane-swap]').first().click();
     await expect.poll(async () => page.locator('[data-pane-session]:visible').evaluateAll((nodes) =>
       nodes.map((node) => ({ id: (node as HTMLElement).dataset.paneSession, col: (node as HTMLElement).style.gridColumn, row: (node as HTMLElement).style.gridRow })),

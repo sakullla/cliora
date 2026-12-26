@@ -114,7 +114,7 @@ test('the launcher shows a folded host switcher and a failed folder dialog, and 
     await expect(launcher.getByRole('alert')).toHaveCount(0);
     await expect(cliSelect).toContainText('Claude Code');
   });
-  await test.step('the launcher repeats the host switcher only while the sidebar switcher is folded or out of view', async () => {
+  await test.step('the launcher offers one named host switcher in wide and narrow windows', async () => {
     const stage = page.getByRole('region', { name: '当前会话' });
     const launcher = stage.locator('[data-workbench-launcher]');
     await expect(launcher).toBeVisible();
@@ -122,9 +122,20 @@ test('the launcher shows a folded host switcher and a failed folder dialog, and 
     // Wide with the sidebar expanded: one switcher, in the sidebar.
     await expect(page.locator('.sidebar-host').getByRole('button', { name: '运行位置：本机' })).toBeVisible();
     await expect(launcherHost).toHaveCount(0);
-    // Narrow: the sidebar collapses into the top bar, so the launcher offers the named chip again.
+    // The launcher names the target beside its title, without repeating the top-bar icon.
     await page.setViewportSize({ width: 720, height: 800 });
     await expect(launcherHost).toBeVisible();
+    await expect(page.getByRole('button', { name: '运行位置：本机' })).toHaveCount(1);
+    const title = launcher.getByRole('heading', { name: '新建会话' });
+    const [hostBox, titleBox] = await Promise.all([launcherHost.boundingBox(), title.boundingBox()]);
+    expect(Math.abs((hostBox!.y + hostBox!.height / 2) - (titleBox!.y + titleBox!.height / 2))).toBeLessThan(2);
+    await launcherHost.click();
+    await expect(page.getByRole('dialog', { name: '运行位置' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(launcherHost).toBeFocused();
+    await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页' }).click();
+    await expect(page.locator('.sidebar-host').getByRole('button', { name: '运行位置：本机' })).toBeVisible();
+    await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台' }).click();
     await page.setViewportSize({ width: 1280, height: 720 });
     await expect(launcherHost).toHaveCount(0);
   });

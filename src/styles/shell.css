@@ -45,9 +45,11 @@ html[data-native] .titlebar-drag { display: block; position: absolute; z-index: 
 html[data-native="macos"] :is(.brandmark, .brand-name) { display: none; }
 .window-bar { display: none; }
 html[data-native] .window-bar { position: fixed; z-index: var(--z-nav); top: 0; right: 0; left: var(--side-w); display: flex; justify-content: flex-end; height: var(--window-bar-h); }
-html:is([data-native="windows"], [data-native="linux"]) .content:not(.content-workbench) > .content-inner { padding-top: var(--space-2); }
+html:is([data-native="windows"], [data-native="linux"]) .content:not(.content-locked) > .content-inner { padding-top: var(--panel-pad); }
 html[data-native="macos"] .content { position: relative; }
 html[data-native="macos"] .window-bar { position: absolute; left: 0; height: var(--region-gap); }
+/* The split pages have a toolbar of their own. Only the space above its controls can drag. */
+html[data-native="macos"] .content-locked:not(.content-workbench) .window-bar { height: var(--space-2_5); }
 /* An undecorated Linux window has no system edge or shadow; a hairline keeps it apart from the desktop. */
 html[data-native="linux"]:not([data-maximized]) body::after { content: ''; position: fixed; z-index: 2147483647; inset: 0; border: 1px solid var(--line-strong); pointer-events: none; }
 
@@ -195,13 +197,16 @@ main.content:focus, main.content:focus-visible { outline: none; }
 .host-switcher-trigger[data-variant="chip"],
 .host-switcher-trigger[data-variant="chip"]:hover:not(:disabled) {
   width: auto;
-  max-width: 240px;
-  min-height: 28px;
+  max-width: min(220px, 32vw);
+  min-height: var(--control-h-sm);
   gap: var(--space-1_5);
   padding: 0 var(--space-2) 0 var(--space-1);
-  border-radius: var(--radius-pill);
+  border: 0;
+  border-radius: var(--radius-sm);
+  box-shadow: none;
 }
-.host-switcher-trigger[data-variant="chip"] .host-switcher-glyph { width: 20px; height: 20px; border-radius: var(--radius-pill); }
+.host-switcher-trigger[data-variant="chip"]:not(:hover, [data-open]) { background: transparent; color: var(--text-2); }
+.host-switcher-trigger[data-variant="chip"] .host-switcher-glyph { width: auto; height: auto; background: transparent; }
 .host-switcher-trigger[data-variant="chip"] .host-switcher-copy strong { font-size: var(--fs-caption); font-weight: var(--fw-medium); }
 
 /* Navigation layout: Spotlight search pill -> Primary pages -> Bottom utility footer. */
@@ -351,16 +356,16 @@ main.content:focus, main.content:focus-visible { outline: none; }
   height: calc(var(--control-h) + var(--space-1));
   min-height: 0;
   padding: 0 var(--space-2);
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: var(--shadow-xs);
+  background: transparent;
+  color: var(--text-2);
+  box-shadow: none;
 }
 .nav .host-switcher-trigger:hover:not(:disabled),
 .nav .host-switcher-trigger[data-open] {
-  border-color: var(--control-line-hover);
-  background: var(--surface-hover);
+  background: var(--row-hover);
+  color: var(--text);
 }
 .nav .host-switcher-copy { display: block; flex: 1 1 auto; min-width: 0; line-height: inherit; }
 .nav .host-switcher-copy small { display: none; }
@@ -426,10 +431,12 @@ main.content:focus, main.content:focus-visible { outline: none; }
 .content-workbench { background: var(--surface); }
 .content:not(.content-workbench) > .content-inner { container: page / inline-size; }
 .content-locked { display: flex; flex-direction: column; overflow: hidden; scrollbar-gutter: auto; }
-.content-locked > .content-inner { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; padding-bottom: var(--region-gap); }
+/* A locked page owns its insets and scroll areas. Keep the panel flush at every density and window style. */
+.content-locked > .content-inner { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; padding: 0; }
 .content-workbench, .content-workbench > .content-inner { overflow: clip; min-width: 0; min-height: 0; }
-.content-workbench > .content-inner { padding: 0; }
-.content-workbench > .content-inner > :is(.environment-banner, .error-banner, .status-banner) { margin: var(--space-2_5) var(--space-3) 0; }
+.content-locked > .content-inner > :is(.environment-banner, .error-banner, .status-banner) { margin: var(--space-2_5) var(--space-3) 0; }
+.content-locked > .content-inner > :is(.page-head, .skeleton-page, .empty-state),
+.records-shell > :is(.page-head, .skeleton-page) { margin: var(--panel-pad) var(--page-gutter) 0; }
 .records-shell { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .records-shell[hidden] { display: none; }
 .content-inner { width: 100%; padding: var(--region-gap) var(--page-gutter) var(--space-8); }
@@ -451,30 +458,26 @@ main.content:focus, main.content:focus-visible { outline: none; }
 .page-head[data-variant="hero"] h1 { font-size: var(--fs-page); }
 
 @media (min-width: 761px) {
-  /* Spotlight-style quick search pill in the expanded non-workbench sidebar. */
+  /* Match the workbench search field without a second frame around the shortcut. */
   .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command,
   .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command:hover:not(:disabled) {
     height: var(--control-h);
     padding: 0 var(--space-2) 0 var(--space-2_5);
-    border: 1px solid var(--line);
+    border: 0;
     border-radius: var(--radius);
-    background: var(--surface);
+    background: var(--sidebar-well);
     color: var(--text-3);
     font-weight: var(--fw-regular);
-    box-shadow: var(--shadow-xs);
+    box-shadow: none;
   }
   .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command:hover:not(:disabled) {
-    border-color: var(--control-line-hover);
-    background: var(--surface-hover);
+    background: var(--sidebar-well-hover);
     color: var(--text-2);
   }
   .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command .nav-hint {
-    padding: 0 var(--space-1_25);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-xs);
-    background: var(--surface-2);
+    padding: 0;
     color: var(--text-3);
-    font-family: var(--font-mono);
+    font-family: inherit;
     font-size: var(--fs-micro);
     line-height: 18px;
   }
@@ -626,6 +629,8 @@ main.content:focus, main.content:focus-visible { outline: none; }
   .nav-group { flex-direction: row; align-items: center; }
   .nav-group[data-group="pages"] { flex: 0 1 auto; order: 0; margin: 0; padding: 0; overflow: auto hidden; }
   .nav-group[data-group="search"] { order: 1; margin-left: auto; }
+  /* The active launcher already names the host and opens the same picker. */
+  .shell[data-page="sessions"]:has([data-workbench-launcher] .host-switcher-trigger) .sidebar-host { display: none; }
   .nav-group[data-group="app"] { order: 2; margin-top: 0; padding-top: 0; border-top: 0; gap: var(--space-0_5); }
   .sidebar-utilities { display: contents; }
   .nav button,
@@ -664,5 +669,5 @@ main.content:focus, main.content:focus-visible { outline: none; }
   html[data-native="macos"] .window-bar,
   html[data-native="macos"] .brand { display: none; }
   html[data-native="macos"] .sidebar { padding-right: var(--space-2_5); padding-left: var(--mac-lights-w); }
-  html[data-native] .content:not(.content-workbench) > .content-inner { padding-top: var(--region-gap); }
+  html[data-native] .content:not(.content-locked) > .content-inner { padding-top: var(--region-gap); }
 }

@@ -156,6 +156,49 @@ const centre = async (target: Locator) => { const box = (await target.boundingBo
 const layout = (group: Locator) => group.locator('[data-grouped]').evaluateAll((nodes) => nodes.map((node) => [(node as HTMLElement).dataset.acpSubagent, node.getBoundingClientRect().top]));
 const running = (...names: string[]) => names.map((id) => member(id, { title: `任务 ${id}` }));
 
+test('a failed stop is visible on the correct collapsed member and can be retried', async ({ page }) => {
+  const group = await open(page, [user('u1', '并行处理'), ...running('a', 'b')]);
+  await page.evaluate(() => {
+    const api = (window as any).__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    api.invoke = async (command: string, args: unknown) => {
+      if (command === 'acp_cancel_work_item') {
+        api.invoke = invoke;
+        throw new Error('停止失败，请重试');
+      }
+      return invoke(command, args);
+    };
+  });
+  const row = group.locator('[data-acp-subagent="b"]');
+  await stop(group, 'b').click();
+  await expect(row.getByRole('alert')).toContainText('停止失败，请重试');
+  await expect(toggleOf(group, 'b')).toHaveAttribute('aria-expanded', 'false');
+  await expect(stop(group, 'b')).toHaveAccessibleDescription('任务 b');
+  await stop(group, 'b').press('Enter');
+  await expect(row.getByRole('alert')).toHaveCount(0);
+  expect(await cancels(page)).toEqual(['b']);
+});
+
+test('a narrow split keeps the task title and exposes stop and details together on focus', async ({ page }) => {
+  const title = '检查所有仓库配置与历史会话的按键和命令选项是否一致';
+  const group = await open(page, [user('u1', '并行处理'), member('a', { title, summary: '正在核对最近的工作目录' }), ...running('b')]);
+  await page.locator('[data-acp-body="a1"]').evaluate((node) => { node.style.maxWidth = '320px'; });
+  await page.mouse.move(2, 2);
+  await expect(stop(group, 'a')).toHaveCSS('opacity', '0');
+  const button = toggleOf(group, 'a');
+  await button.focus();
+  await expect(stop(group, 'a')).toHaveCSS('opacity', '1');
+  await expect(stop(group, 'b')).toHaveCSS('opacity', '0');
+  await expect(inspectOf(group, 'a')).toHaveCSS('opacity', '1');
+  await expect(inspectOf(group, 'a')).toHaveAccessibleDescription(title);
+  await expect(stop(group, 'a')).toHaveAccessibleName('停止此项');
+  expect(await button.locator('strong').evaluate((node) => node.clientWidth)).toBeGreaterThanOrEqual(140);
+  await button.press('Enter');
+  await expect(button.locator('strong')).toHaveText(title);
+  expect(await button.locator('strong').evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  expect(await group.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+});
+
 test('R16: rows in use by pointer or keyboard stay, so stop hits the intended one, and a stop without purpose does nothing', async ({ page }) => {
   await test.step('R16: the row under the pointer stays while others settle, so stop hits the intended one', async () => {
     const group = await open(page, [user('u1', '并行处理'), ...running('a', 'b', 'c', 'd')]);
@@ -277,6 +320,46 @@ const RESULT = '{"summary":"已核对","concerns":["RAW"]}';
 const mixed = () => [user('u1', '并行处理'), member('a', { title: '任务 a' }), member('b', { title: '任务 b', summary: RESULT }), ...running('c', 'd'), member('ok', { ...settled, title: '完成项' })];
 const changes = { 'sub:a': settled, 'sub:d': { state: 'failed' }, 'sub:ok': { state: 'requires_action' } };
 const inspectOf = (group: Locator, id: string) => group.locator(`[data-acp-subagent-inspect="${id}"]`);
+
+test('the subagent picker keeps the current result on screen, searchable and focused as tasks finish', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 480 });
+  const tasks = Array.from({ length: 18 }, (_, index) => member('task-' + index, {
+    title: '检查多个工作目录和不同配置下的界面布局 ' + (index + 1),
+    summary: '结果 ' + (index + 1) + ' 可供检查',
+    model: 'model-with-a-very-long-name'.repeat(5),
+    workspace: 'C:/work/' + 'folder/'.repeat(25),
+  }));
+  const group = await open(page, [user('u1', '并行检查'), ...tasks]);
+  await inspectOf(group, 'task-0').click();
+  const drawer = page.locator('[data-acp-inspector]');
+  const detail = drawer.locator('[data-acp-subagent-inspector]');
+  await page.locator('[data-acp-inspector-resizer]').press('Home');
+  await expect(detail.getByText('结果 1 可供检查', { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(drawer.getByRole('button', { name: /^关闭/ })).toHaveCount(1);
+  const picker = detail.locator('[data-acp-subagent-switcher] [data-select-trigger]');
+  await expect(picker).toHaveAccessibleName(/切换子任务.*布局 1/);
+  await expect(detail.locator('[data-work-cancel]')).toBeInViewport({ ratio: 1 });
+  await picker.press('Enter');
+  const search = page.locator('[data-select-panel] input');
+  await expect(search).toBeFocused();
+  await patch(page, { 'sub:task-0': settled });
+  await expect(detail).toContainText('已完成');
+  await expect(search).toBeFocused();
+  await search.fill('布局 17');
+  await expect(page.getByRole('option')).toHaveCount(1);
+  await search.press('Enter');
+  await expect(detail).toHaveAttribute('data-selected-subagent', 'task-16');
+  await expect(picker).toBeFocused();
+  await expect(detail.getByText('结果 17 可供检查', { exact: true })).toBeInViewport({ ratio: 1 });
+  const facts = detail.locator('[data-acp-subagent-facts]');
+  await expect(facts.locator('[data-acp-subagent-fact="model"]')).toBeHidden();
+  await facts.locator('summary').press('Enter');
+  await expect(facts.locator('[data-acp-subagent-fact="model"]')).toContainText('model-with');
+  await expect(facts.locator('[data-acp-subagent-fact="workspace"]')).toBeVisible();
+  expect(await detail.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await drawer.locator('[data-acp-inspector-close]').click();
+  await expect(detail).toHaveCount(0);
+});
 const rawOf = (group: Locator, id: string) => group.locator(`[data-acp-subagent="${id}"] [data-acp-subagent-raw] button`);
 const away = (page: Page) => page.mouse.move(2, 2);
 
@@ -406,7 +489,7 @@ test('R16: the list settles beside the inspector, after the window comes back an
     await inspector.hover();
     await patch(page, { 'sub:a': settled, 'sub:d': { state: 'failed' } });
     await expect.poll(() => rows(group)).toEqual(['d', 'b', 'c']);
-    await inspector.getByRole('button', { name: '关闭', exact: false }).first().click();
+    await page.getByRole('button', { name: '关闭子任务详情' }).click();
     await expect(inspector).toHaveCount(0);
     await away(page);
     await patch(page, { 'sub:ok': { state: 'requires_action' } });
@@ -474,6 +557,7 @@ test.describe('without hover', () => {
       const group = await open(page, [user('u1', '并行处理'), member('a', { title: '任务 a' }), member('b', { title: '任务 b' })]);
       expect(await page.evaluate(() => matchMedia('(hover: none)').matches)).toBe(true);
       await expect(group.locator('[data-acp-subagent-inspect="a"]')).toHaveCSS('opacity', '1');
+      await expect(stop(group, 'a')).toHaveCSS('opacity', '1');
     });
     await test.step('R16: a tap does not hold the list for good', async () => {
       const group = await open(page, [user('u1', '并行处理'), ...running('a', 'b', 'c')]);

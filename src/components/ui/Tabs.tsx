@@ -23,6 +23,8 @@ export interface TabsProps<V extends string> {
   onChange: (value: V) => void;
   /** `sm` for a side panel or a card, `md` for a page. */
   size?: 'md' | 'sm';
+  /** A page heading can share the line with a short, unframed tab list. */
+  variant?: 'underline' | 'quiet';
   /** Prefix of the tab and panel ids; see `tabPanelProps`. Without it the tabs name no panel. */
   idBase?: string;
   className?: string;
@@ -39,7 +41,7 @@ export function tabPanelProps(idBase: string, value: string) {
  * One Tab stop; left, right, Home and End move and select. A row too narrow for its tabs scrolls,
  * and keeps the current tab in view.
  */
-export function Tabs<V extends string>({ label, value, options, onChange, size = 'md', idBase, className }: TabsProps<V>) {
+export function Tabs<V extends string>({ label, value, options, onChange, size = 'md', variant = 'underline', idBase, className }: TabsProps<V>) {
   const list = useRef<HTMLDivElement>(null);
   const selectable = options.some((option) => option.value === value && !option.disabled);
   const focusable = selectable ? value : options.find((option) => !option.disabled)?.value;
@@ -54,7 +56,7 @@ export function Tabs<V extends string>({ label, value, options, onChange, size =
     else if (end > row.scrollLeft + row.clientWidth) row.scrollLeft = end - row.clientWidth;
   }, [value]);
 
-  return <div ref={list} role="tablist" aria-label={label} className={cx(styles.tabs, className)} data-size={size} onKeyDown={navigateChoices}>
+  return <div ref={list} role="tablist" aria-label={label} className={cx(styles.tabs, className)} data-size={size} data-variant={variant} onKeyDown={navigateChoices}>
     {options.map((option) => {
       const active = option.value === value;
       return <button

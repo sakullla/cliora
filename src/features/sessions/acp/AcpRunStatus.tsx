@@ -69,7 +69,11 @@ export function AcpRunStatus({ snapshot, toolName, activity = null, active = tru
     && phase.phase !== 'waiting_permission'
     && phase.phase !== 'waiting_answer',
   );
-  useAcpSecond(waitOnAgent && active && !compacting);
+  // The visible running process already has a clock and a command. When the
+  // reader scrolls away, or a queue takes its place, keep them by the input.
+  const commandShown = snapshot.state === 'running' && phase.phase === 'output'
+    && activity?.kind === 'running' && !!liveProcessVisible && !queued;
+  useAcpSecond(waitOnAgent && active && !compacting && !commandShown);
   if (compacting && compaction) {
     return <p
       className={`${styles.runStatus} ${styles.runStatusCompacting}`}
@@ -78,7 +82,6 @@ export function AcpRunStatus({ snapshot, toolName, activity = null, active = tru
       data-compaction-id={compaction.compactionId}
       role="status"
     >
-      <span className={styles.runStatusPulse} aria-hidden="true" />
       <Icon name="refresh" size={12} className={styles.runStatusSpin} />
       <span className={styles.runStatusLabel}>{t('sessions.acpCompactionRunning')}</span>
       {compaction.progress != null && compaction.progress > 0 && (
@@ -91,7 +94,7 @@ export function AcpRunStatus({ snapshot, toolName, activity = null, active = tru
   }
   // Starting is said by the stage bar, the empty card and the input's placeholder: a line
   // here would only repeat "正在连接" (R1).
-  if (snapshot.state === 'ready' || snapshot.state === 'starting' || snapshot.state === 'auth_required' || !acpIsLive(snapshot)) return null;
+  if (commandShown || snapshot.state === 'ready' || snapshot.state === 'starting' || snapshot.state === 'auth_required' || !acpIsLive(snapshot)) return null;
   // The stage bar words every wait for a person as "等你处理"; the line names the wait.
   const lineKey = phase.labelKey === 'sessions.acpStateWaiting' ? 'sessions.taskNeedsApproval' : phase.labelKey;
   const waited = waitOnAgent ? waitedSpan(Date.now() - sinceRef.current) : null;
@@ -102,23 +105,16 @@ export function AcpRunStatus({ snapshot, toolName, activity = null, active = tru
   // command keeps its name, since a long build is still that build.
   const quiet = !!waited && !!activity && (activity.kind === 'replying' || activity.kind === 'thinking');
   const doing = snapshot.state === 'running' && phase.phase === 'output' && activity && activity.kind !== 'waiting' && !quiet ? activity : null;
-  // R2: with the live turn's steps open right above and no long wait to report, the line has
-  // nothing to add.
-  if (liveProcessVisible === 'steps' && !queued && !waited && doing && (doing.kind === 'running' || doing.kind === 'thinking')) {
-    return null;
-  }
-  // The title in sight already names the command, so the line only says that it runs. Above the
-  // queue, or once the title scrolled away, it names the command itself.
+  if (liveProcessVisible === 'steps' && !queued && !waited && doing?.kind === 'thinking') return null;
   const running = doing?.kind === 'running' ? doing.title : null;
-  const named = running !== null && (queued || !liveProcessVisible);
-  const label = !doing ? t(lineKey)
+  const waitingForReply = !doing && waitOnAgent && snapshot.state === 'running';
+  const label = waitingForReply ? t('sessions.acpPhaseWaitingAgent', { tool: toolName })
+    : !doing ? t(lineKey)
     : doing.kind !== 'running' ? t(activityKey(doing))
-      : named ? runningTitleText(runningCall(snapshot.timeline ?? [], doing.title), t)
-        : t('sessions.acpProcessRunningTitle');
+      : runningTitleText(runningCall(snapshot.timeline ?? [], doing.title), t);
   return <p className={styles.runStatus} data-acp-status={phase.phase} data-queued={queued || undefined} data-waited={waited ? `${waited.minutes}m${waited.seconds}s` : undefined}>
     <span className={styles.runStatusPulse} aria-hidden="true" />
-    <span className={styles.runStatusLabel} data-acp-activity={doing?.kind} title={named ? visibleControls(running).slice(0, 400) : undefined}>{label}</span>
-    {waitOnAgent && !doing && <span className={styles.runStatusFor}>{t('sessions.acpPhaseWaitingAgent', { tool: toolName })}</span>}
+    <span className={styles.runStatusLabel} data-acp-activity={doing?.kind} title={running ? visibleControls(running).slice(0, 400) : undefined}>{label}</span>
     {waited && <span className={styles.runStatusWaited} data-acp-waited="">{waited.minutes > 0
       ? t('sessions.acpPhaseWaitedMinutes', { minutes: waited.minutes, seconds: waited.seconds })
       : t('sessions.acpPhaseWaitedSeconds', { count: waited.seconds })}</span>}

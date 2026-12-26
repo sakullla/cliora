@@ -349,6 +349,7 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
   }
 
   const scanned = lastScanAt ?? (report?.scans.length ? Math.max(...report.scans.map((item) => item.scannedAt)) : null);
+  const updatedAt = scanned ? t('records.usage.updatedAt', { time: clockTime(scanned) }) : null;
   const modelOptions = [{ value: '', label: t('records.page.allModels') }, ...(report?.models ?? []).map((item) => ({ value: item, label: item })), ...(model && !(report?.models ?? []).includes(model) ? [{ value: model, label: model }] : [])];
   const scopeLabel = rangeCaption(report, range, now);
   const filterNote = search.trim() || favoriteOnly ? t('records.usage.filtered', { parts: [search.trim() ? t('records.usage.filterSearch', { query: search.trim() }) : '', favoriteOnly ? t('records.page.favoriteOnly') : ''].filter(Boolean).join(' · ') }) : '';
@@ -358,11 +359,21 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
     <h2 className="sr-only">{t('records.usage.title')}</h2>
     {actions && createPortal(<>
         <span className={styles.overviewMeta} title={headMeta}>{headMeta}</span>
-        <span className={styles.freshness} title={!scanning && !loading && scanned ? t('records.usage.updatedAt', { time: clockTime(scanned) }) : undefined}>
-          {scanning || loading ? <><span className="spinner" aria-hidden="true" />{scanning ? t('records.page.syncing') : t('records.usage.updating')}</> : scanned ? t('records.usage.updatedAt', { time: clockTime(scanned) }) : t('records.usage.notScanned')}
+        <span className={styles.freshness} title={!scanning && !loading && updatedAt || undefined}>
+          {scanning || loading ? <><span className="spinner" aria-hidden="true" />{scanning ? t('records.page.syncing') : t('records.usage.updating')}</> : scanned
+            ? <><span className={styles.fullTime}>{updatedAt}</span><time className={styles.shortTime} aria-label={updatedAt ?? undefined}>{clockTime(scanned)}</time></>
+            : t('records.usage.notScanned')}
         </span>
-        {onOpenConnections && <Button variant="ghost" size="sm" icon={<Icon name="connections" size={14} />} onClick={() => onOpenConnections(toolId || undefined)}>{t('records.usage.liveQuotas')}</Button>}
-        <Button variant="ghost" size="sm" icon={<Icon name="settings" size={14} />} onClick={() => openPrice()}>{t('records.usage.priceSettings')}</Button>
+        {onOpenConnections && <Button variant="ghost" size="sm" className={styles.headerAction}
+          aria-label={t('records.usage.liveQuotas')} title={t('records.usage.liveQuotas')}
+          icon={<Icon name="connections" size={14} />} onClick={() => onOpenConnections(toolId || undefined)}>
+          <span>{t('records.usage.liveQuotas')}</span>
+        </Button>}
+        <Button variant="ghost" size="sm" className={styles.headerAction}
+          aria-label={t('records.usage.priceSettings')} title={t('records.usage.priceSettings')}
+          icon={<Icon name="settings" size={14} />} onClick={() => openPrice()}>
+          <span>{t('records.usage.priceSettings')}</span>
+        </Button>
     </>, actions)}
     <div className={styles.header} role="group" aria-label={t('records.usage.filterBarAria')}>
       <DateRangeFilter variant="toolbar" value={range} customFrom={customFrom} customTo={customTo} presets={ranges()} onChange={setRange}

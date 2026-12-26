@@ -128,11 +128,16 @@ export function cleanCommandTitle(title: string): string {
   return cleaned || title;
 }
 
+/** Remove a label such as "Run:" without touching shell wrappers, flags or arguments. */
+export function commandTitleWithoutVerb(title: string): string {
+  const stripped = title.replace(/^\s*(?:运行|执行|正在运行|正在执行|run(?:ning)?|execut(?:e|ing))\s*[:：]?\s+/i, '');
+  return stripped.trim() ? stripped : title;
+}
+
 /** A running command's title as the status line says it: "正在执行 运行 npm run build"
  *  would say the verb twice, so a leading run/execute verb the agent wrote is dropped. */
 export function activityCommandTitle(title: string): string {
-  const stripped = title.replace(/^\s*(?:运行|执行|正在运行|正在执行|run(?:ning)?|execut(?:e|ing))\s*[:：]?\s+/i, '');
-  const base = stripped.trim() ? stripped : title;
+  const base = commandTitleWithoutVerb(title);
   const cleaned = cleanCommandTitle(base);
   return cleaned.trim() ? cleaned : base;
 }

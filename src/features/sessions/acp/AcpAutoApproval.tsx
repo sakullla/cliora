@@ -19,10 +19,10 @@ export type AcpAutoApproveControl = {
   enabled: boolean;
   busy: boolean;
   toggle: (enabled: boolean) => Promise<void>;
-  profile?: AcpPermissionProfile;
-  locked?: boolean;
-  canAutoYolo?: boolean;
-  setProfile?: (profile: AcpPermissionProfile) => Promise<void>;
+  profile: AcpPermissionProfile;
+  locked: boolean;
+  canAutoYolo: boolean;
+  setProfile: (profile: AcpPermissionProfile) => Promise<void>;
 };
 
 export const AcpAutoApproveContext = createContext<AcpAutoApproveControl | null>(null);

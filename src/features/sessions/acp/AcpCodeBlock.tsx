@@ -236,31 +236,7 @@ const AcpSourceCodeBlock = memo(function AcpSourceCodeBlock({
   }));
   const head = <>
     <span className={styles.codeLanguage}>{language || t('sessions.acpCodePlain')}</span>
-    {filePath && (
-      onOpenPath ? (
-        <button
-          type="button"
-          className={styles.codePathBtn}
-          data-code-path={filePath}
-          data-code-path-open=""
-          title={t('sessions.acpLocationOpen', { path: filePath })}
-          onClick={(event) => {
-            event.stopPropagation();
-            onOpenPath(filePath);
-          }}
-        >
-          <Icon name="file" size={11} />
-          <span className={styles.codePathText}>{filePath}</span>
-          <Icon name="arrowUpRight" size={10} />
-        </button>
-      ) : (
-        <span className={styles.codePath} data-code-path={filePath} title={filePath}>
-          <Icon name="file" size={11} />
-          <span className={styles.codePathText}>{filePath}</span>
-        </span>
-      )
-    )}
-    {lineCount > 1 && <span className={styles.codeLines}>{t('sessions.acpCodeLines', { count: lineCount })}</span>}
+    {fold.foldable && <span className={styles.codeLines}>{t('sessions.acpCodeLines', { count: lineCount })}</span>}
     {mermaidStreaming && <span className={styles.codeLines} data-mermaid-streaming="true">{isZh ? '流式输出中…' : 'Streaming…'}</span>}
   </>;
   return <div
@@ -276,21 +252,36 @@ const AcpSourceCodeBlock = memo(function AcpSourceCodeBlock({
     data-mermaid-streaming={mermaidStreaming ? 'true' : undefined}
   >
     <div className={styles.codeHead}>
-      {fold.foldable
-        ? <button
-          type="button"
-          className={styles.codeFold}
-          aria-expanded={!folded}
-          aria-controls={bodyId}
-          title={folded ? t('sessions.acpCodeExpand') : t('sessions.acpCodeCollapse')}
-          data-code-fold=""
-          onClick={() => setFoldChoice(!folded)}
-        >
-          <Icon name="chevronRight" size={12} className={styles.codeFoldChevron} />
-          {head}
-          {folded && foldSummary && <span className={styles.codeSummary} title={foldSummary}>{foldSummary}</span>}
-        </button>
-        : <div className={styles.codeHeadStart}>{head}</div>}
+      <div className={styles.codeHeadStart}>
+        {fold.foldable
+          ? <button
+            type="button"
+            className={styles.codeFold}
+            aria-expanded={!folded}
+            aria-controls={folded ? undefined : bodyId}
+            title={folded ? t('sessions.acpCodeExpand') : t('sessions.acpCodeCollapse')}
+            data-code-fold=""
+            onClick={() => setFoldChoice(!folded)}
+          >
+            <Icon name="chevronRight" size={12} className={styles.codeFoldChevron} />
+            {head}
+            {folded && foldSummary && (!filePath || fold.report) && <span className={styles.codeSummary} title={foldSummary}>{foldSummary}</span>}
+          </button>
+          : head}
+        {filePath && (onOpenPath
+          ? <button
+            type="button"
+            className={styles.codePathBtn}
+            data-code-path={filePath}
+            data-code-path-open=""
+            title={t('sessions.acpLocationOpen', { path: filePath })}
+            onClick={() => onOpenPath(filePath)}
+          >
+            <span className={styles.codePathText}>{filePath}</span>
+            <Icon name="arrowUpRight" size={11} />
+          </button>
+          : <span className={styles.codePath} data-code-path={filePath} title={filePath}>{filePath}</span>)}
+      </div>
       <span className={styles.codeActions}>
         {!folded && <button
           type="button"

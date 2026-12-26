@@ -3,12 +3,11 @@
   align-items: center;
   gap: var(--space-0_5);
   max-width: 100%;
+  min-height: var(--control-h);
   padding: var(--space-0_5);
   overflow-x: auto;
   overflow-y: hidden;
-  border: 1px solid var(--line-subtle);
   border-radius: var(--radius);
-  background: var(--surface-3);
   scrollbar-width: none;
 }
 .segmented::-webkit-scrollbar { display: none; }
@@ -49,10 +48,9 @@
 .segmented > button[data-active="true"],
 .segmented > button[data-active="true"]:hover:not(:disabled) {
   border-color: transparent;
-  background: var(--segment-raised);
-  color: var(--text);
+  background: var(--selected);
+  color: var(--accent-ink);
   font-weight: var(--fw-semibold);
-  box-shadow: var(--shadow-pill-active);
 }
 .segmented > button:focus-visible {
   outline: var(--focus-ring);
@@ -62,6 +60,7 @@
   cursor: not-allowed;
   opacity: .5;
 }
+.segmented[data-size="sm"] { min-height: var(--control-h-sm); }
 .segmented[data-size="sm"] > button {
   min-height: var(--segmented-h-sm);
   padding: 0 var(--space-2_5);
@@ -86,18 +85,14 @@
 }
 .count {
   flex: none;
-  padding: 0 var(--space-1_25);
-  border-radius: var(--radius-pill);
-  background: var(--row-hover);
   color: var(--text-3);
   font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
+  font-weight: var(--fw-regular);
   font-variant-numeric: tabular-nums;
   line-height: 16px;
 }
 .segmented > button[data-active="true"] .count,
 .segmented > button[aria-selected="true"] .count,
 .segmented > button[aria-checked="true"] .count {
-  background: var(--accent-soft);
   color: var(--accent-ink);
 }

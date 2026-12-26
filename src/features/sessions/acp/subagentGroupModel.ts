@@ -161,7 +161,7 @@ export function subagentTitle(segment: SubagentSegment): string {
 
 /** Titles of a list: a role several unnamed members share does not tell them apart, so
  *  their task joins it. */
-function listTitles(subagents: readonly SubagentSegment[]): string[] {
+export function subagentListTitles(subagents: readonly SubagentSegment[]): string[] {
   const roles = new Map<string, number>();
   const roleOf = (segment: SubagentSegment) => (ownName(segment.item.title) ? '' : ownName(segment.item.role));
   for (const segment of subagents) {
@@ -261,7 +261,7 @@ export function buildSubagentList(
   options: SubagentListOptions,
   hold?: SubagentHold,
 ): SubagentList {
-  const titles = listTitles(subagents);
+  const titles = subagentListTitles(subagents);
   const counts: SubagentCounts = { action: 0, failed: 0, running: 0, cancelled: 0, stopped: 0, done: 0 };
   const placeOf = (id: string, bucket: SubagentBucket): SubagentPlace => {
     if (!hold) return bucket;

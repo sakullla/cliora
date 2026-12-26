@@ -28,7 +28,6 @@ export function AcpSuggestions({ suggestions, onAccept }: {
       onClick={() => onAccept(suggestion)}
     >
       <span className={styles.suggestionLabel}>{visibleControls(suggestion.label)}</span>
-      {index === 0 && <kbd className={styles.suggestionKey} aria-hidden="true">Tab</kbd>}
     </button>)}
   </div>;
 }

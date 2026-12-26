@@ -48,7 +48,7 @@ const WorktreeSettings = lazy(() => import('./features/settings/WorktreeSettings
 const ToolWorkspacePage = lazy(() => import('./features/tools/ToolWorkspace').then((module) => ({ default: module.ToolWorkspacePage })));
 import type { WorkspaceOpenIntent } from './features/tools/ToolWorkspace';
 import type { LibraryMcpSpotlight, LibrarySkillSpotlight } from './features/library/LibraryPage';
-import { failedInWorkbench, historyConversationRequest, workbenchSessionId, type WorkbenchFailure } from './features/sessions/workbenchLaunch';
+import { failedInWorkbench, recentResumePlan, withinSettingsLimit, workbenchSessionId, type WorkbenchFailure } from './features/sessions/workbenchLaunch';
 import sessionStyles from './features/sessions/SessionWorkbench.module.css';
 import { applyStoredLanguage, readStoredLanguage } from './i18n';
 import { acp, mobileRemote, native, nativeAvailable, onMobileRemoteChanged } from './lib/native';
@@ -66,9 +66,9 @@ import type { ApiError, Bootstrap, Theme } from './types/domain';
 import type { NotificationPreferences } from './types/attention';
 import type { HistorySession } from './types/history';
 import type { Project, TrayRepairTarget, TwiglaneFeedbackPreview, TwiglaneReviewSignal, WorkbenchSession } from './types/launch';
-import { preferredLaunchMode } from './types/launch';
+import type { LaunchMode } from './types/launch';
 import type { LibraryTitle, LibraryKind } from './types/library';
-import { launchYoloSupport, preferredYoloAvailable, type AdapterCatalog, type AdapterDescriptor } from './types/native';
+import type { AdapterCatalog, AdapterDescriptor } from './types/native';
 import type { RemoteTarget } from './types/remote';
 import type { MobileRemoteStatus } from './types/mobileRemote';
 
@@ -986,20 +986,16 @@ export default function App() {
   }
 
   /** Resume an indexed conversation; the palette and the home recents share this flow. */
-  async function resumePaletteSession(id: string, known?: HistorySession): Promise<'workbench' | 'terminal' | 'failed'> {
+  async function resumePaletteSession(id: string, known?: HistorySession, shown?: LaunchMode): Promise<'workbench' | 'terminal' | 'failed'> {
     // Like 恢复指定会话, a resume follows the CLI default mode when that CLI has one.
     const session = known ?? paletteSessions.find((item) => item.id === id);
     const knownToolId = session?.toolId;
     const descriptor = (catalog?.registered ?? []).find((item) => item.id === knownToolId);
     // A failed read is not replaced by older settings: normal mode, and it is said.
     let unread = false;
-    const settings = await native.getLaunchSettings().catch(() => { unread = true; return null; });
+    const settings = await withinSettingsLimit(native.getLaunchSettings()).catch(() => { unread = true; return null; });
     if (unread) toasts.showWarning(t('home.launcher.settingsUnreadMode'));
-    // With conversations preferred, a session the CLI's ACP entry can load continues as a
-    // conversation; anything else is the terminal resume it always was.
-    const conversationMode = preferredLaunchMode(settings, 'cli', launchYoloSupport(descriptor, 'acp').available);
-    const request = session ? historyConversationRequest(descriptor, settings, session, conversationMode) : null;
-    const mode = request ? conversationMode : preferredLaunchMode(settings, 'cli', preferredYoloAvailable(descriptor, settings, { resume: true }));
+    const { request, mode } = recentResumePlan(descriptor, settings, session, shown);
     try {
       const result = request ? await native.launchCli(request) : await native.resumeHistorySession(id, mode);
       const opened = workbenchSessionId(result);
@@ -1547,7 +1543,6 @@ export default function App() {
       {loading ? <PageSkeleton /> : !loaded ? loadFailure : <>
         {page === 'home' && <HomePage
           title={title[0]}
-          subtitle={title[1]}
           tools={visibleDescriptors}
           previewTools={visible}
           remoteTargetId={remoteTargetId}
@@ -1570,7 +1565,7 @@ export default function App() {
           onNewSession={canStartSession ? startNewSession : undefined}
           onManageTools={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })}
           onOpenTool={(id, intent) => { setTool(id); setToolIntent(intent ?? null); setToolOpenSequence((value) => value + 1); void go('connections'); }}
-          onResumeSession={(session) => resumePaletteSession(session.id, session)}
+          onResumeSession={(session, mode) => resumePaletteSession(session.id, session, mode)}
           onOpenSessionRecord={(session) => { setRecordsTabIntent({ tab: 'sessions', sessionId: session.id, token: Date.now() }); void go('records'); }}
           onOpenRecords={openRecordsPage}
           onOpenLauncherPrefill={openLauncherPrefill}

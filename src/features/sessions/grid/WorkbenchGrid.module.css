@@ -56,134 +56,69 @@
   background: var(--selected-hover);
 }
 
-.pickerTrigger[data-collapsed='true'] {
-  border-style: dashed;
-  border-color: var(--line-strong);
-}
-
-.pickerBadge {
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  line-height: 1;
-}
+.pickerBadge { font-variant-numeric: tabular-nums; }
 
 .pickerPopover {
   position: fixed;
   z-index: var(--z-popover);
-  width: min(256px, calc(100vw - var(--space-4)));
+  width: min(272px, calc(100vw - var(--space-4)));
   overflow-y: auto;
-  padding: var(--space-2_5);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-xl);
+  overscroll-behavior: contain;
+  padding: var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
   background: var(--surface-raised);
-  box-shadow: var(--shadow-lg);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.pickerHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  color: var(--text);
+  box-shadow: var(--shadow-md);
 }
 
 .pickerHint {
-  font-size: var(--fs-micro);
-  color: var(--text-3);
-  line-height: 1.4;
-}
-
-.pickerCollapsedNotice {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-1_5);
+  margin: 0;
   padding: var(--space-1_5) var(--space-2);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
+  font-size: var(--fs-caption);
   color: var(--text-2);
-  font-size: var(--fs-micro);
-  line-height: 1.4;
+  line-height: 1.5;
 }
 
-.topologyGrid {
+.topologyGrid,
+.pickerFooter {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-1_5);
+  gap: var(--space-0_5) var(--space-1);
 }
-
-.topologyOption {
+.topologyOption:first-child,
+.pickerAction:only-child { grid-column: 1 / -1; }
+.topologyOption, .pickerAction {
   display: flex;
   align-items: center;
+  min-height: var(--control-h);
   gap: var(--space-2);
-  padding: var(--space-1_5) var(--space-2);
-  border: 1px solid var(--control-line);
+  padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-sm);
-  background: var(--surface);
   color: var(--text-2);
-  font-size: var(--fs-micro);
+  font-size: var(--fs-caption);
   text-align: left;
-  cursor: pointer;
-  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-
-.topologyOption:hover:not(:disabled) {
-  background: var(--surface-2);
+:is(.topologyOption, .pickerAction):hover:not(:disabled) {
+  background: var(--row-hover);
   color: var(--text);
 }
-
-.topologyOption[data-selected='true'] {
-  border-color: transparent;
+.topologyOption[data-selected='true'],
+.topologyOption[data-selected='true']:hover:not(:disabled) {
   background: var(--selected);
   color: var(--accent-ink);
   font-weight: var(--fw-semibold);
 }
-
-.topologyOption:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.topologyOption:focus-visible, .pickerAction:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
 }
-
-.topologyGlyph {
-  flex: none;
-  display: block;
-}
-
+.topologyGlyph, .pickerAction svg { flex: none; }
 .pickerFooter {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-1_5);
-  padding-top: var(--space-1_5);
+  margin-top: var(--space-1);
+  padding-top: var(--space-1);
   border-top: 1px solid var(--line);
 }
-
-.pickerAction {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--control-line);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-2);
-  font-size: var(--fs-micro);
-  cursor: pointer;
-}
-
-.pickerAction:hover:not(:disabled) {
-  background: var(--surface-2);
-  color: var(--text);
-}
-
-.pickerAction:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
+.pickerAction > svg { width: 16px; height: 16px; }
 
 /* Vertical 2-pane resizer */
 .rowResizer {

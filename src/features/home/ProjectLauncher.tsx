@@ -1,6 +1,6 @@
 import type { BusinessWorkspace, WorkspaceManifestPreview } from '../../types/workspaces';
 import { storedWorkspace, WorkspaceBrowser } from '../workspaces/WorkspaceBrowser';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { listen } from '@tauri-apps/api/event';
@@ -12,7 +12,7 @@ import type { GitRootInfo } from '../../types/launch';
 import { cappedLaunchMode, preferredLaunchMode, versionInRange, worktreeIntentForNewWorkbench } from '../../types/launch';
 import { preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
 import type { RemoteProject, RemoteTarget } from '../../types/remote';
-import { displayPath, shortPath } from '../../lib/paths';
+import { displayPath, distinctPaths, shortPath } from '../../lib/paths';
 import { writeClipboard } from '../../lib/clipboard';
 import { FilterSelect } from '../../components/FilterSelect';
 import { SearchField } from '../../components/SearchField';
@@ -30,14 +30,83 @@ import { ProjectInfoDialog, type ProjectInfoRow } from './ProjectInfoDialog';
 import { homeMemory } from './homeMemory';
 import { PathLabel, sharedFolders } from './PathLabel';
 import { beginReveal, type Reveal } from './reveal';
-import { useLaunchSettings } from './useLaunchSettings';
+import type { LaunchPreferences } from './useLaunchSettings';
 import { lastOpenedMs, relativeTime } from './relativeTime';
-import type { LaunchTargets } from './launchTargets';
+import { canCompose, directoryValue, remoteValue, type ComposeTarget, type LaunchTargets } from './launchTargets';
+import { RepoName } from './RepoName';
 import { RepoSources, type RepoSource } from './RepoSources';
 import type { LauncherPrefillRequest } from '../sessions/projectLaunchChoice';
 import { useCliUpdate } from '../tools/cliUpdate';
 import rowStyles from './RepoRows.module.css';
 import styles from './ProjectLauncher.module.css';
+
+/** Both forms explain the mode Enter will use and offer normal approval whenever YOLO is the default. */
+function ResumeById({ project, value, onChange, mode, onResume, onClose, busy, loading, picker, offerYolo, children }: {
+  project?: { name: string; reason: string; available: boolean };
+  value: string;
+  onChange: (value: string) => void;
+  mode: LaunchMode;
+  onResume: (mode: LaunchMode | 'preferred') => void;
+  onClose?: () => void;
+  busy: boolean;
+  loading: boolean;
+  picker?: ReactNode;
+  offerYolo?: boolean;
+  children?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const noteId = useId();
+  const group = useRef<HTMLDivElement>(null);
+  const available = project ? project.available : !!picker;
+  const disabled = busy || !available || !value.trim();
+  const yolo = mode === 'yolo';
+  useLayoutEffect(() => {
+    // Focusing just the input can leave the actual action below a short window.
+    group.current?.scrollIntoView({ block: 'nearest' });
+  }, []);
+  function close() {
+    if (project) group.current?.closest('article')?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')?.focus();
+    onClose?.();
+  }
+  const hint = project
+    ? t(!available ? 'home.launcher.dirUnavailable' : yolo ? 'home.launcher.projectResumeYolo' : 'home.launcher.projectSessionHint')
+    : t(!available ? 'home.launcher.resumeNone' : yolo ? 'home.launcher.resumeDescYolo' : offerYolo ? 'home.launcher.resumeDescNormal' : 'home.launcher.resumeOriginal');
+  return <div id={project ? undefined : 'home-resume-by-id'}
+    className={project ? `${rowStyles.below} ${styles.quick} ${styles.projectResume}` : styles.quick}
+    role="group" aria-label={t('home.launcher.resumeById')} ref={group}
+    onKeyDown={event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || !onClose) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }}>
+    <div className={styles.quickHead}>
+      <span id={noteId} data-yolo={yolo || undefined}>{hint}{project?.reason && ` ${project.reason}`}</span>
+      {onClose && <IconButton size="sm" autoFocus={!available} aria-label={t('common.dialog.close')}
+        onClick={close} icon={<Icon name="close" size={14} />} />}
+    </div>
+    {available && <div className={styles.quickContent}>
+      <input autoFocus aria-label={project ? t('home.launcher.projectSessionAria', { name: project.name }) : t('home.launcher.resumeIdLabel')}
+        aria-describedby={noteId} value={value} placeholder={t('home.launcher.resumeIdPlaceholder')} spellCheck={false}
+        onChange={event => onChange(event.target.value)}
+        onKeyDown={event => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.repeat || disabled) return;
+          event.preventDefault();
+          onResume('preferred');
+        }} />
+      {picker}
+      <div className={styles.actions}>
+        <Button size="sm" data-resume-default={mode} loading={loading} disabled={disabled} onClick={() => onResume('preferred')}>
+          {t(yolo ? 'home.launcher.resumeYolo' : 'home.launcher.resume')}
+        </Button>
+        {yolo ? <Button size="sm" variant="ghost" disabled={disabled} onClick={() => onResume('normal')}>{t('home.launcher.resumeNormal')}</Button>
+          : offerYolo && <Button size="sm" variant="ghost" disabled={disabled} title={t('home.tools.launchYolo')}
+              onClick={() => onResume('yolo')}>{t('home.launcher.resumeYolo')}</Button>}
+      </div>
+    </div>}
+    {children}
+  </div>;
+}
 
 /** Remote reads keep their own outcome so a failed read never looks like an empty host. */
 type RemoteRead = { state: 'idle' | 'loading' | 'ready' | 'failed'; error: string; loaded: boolean; failures: number };
@@ -46,27 +115,6 @@ const remoteIdle: RemoteRead = { state: 'idle', error: '', loaded: false, failur
 /** Same address form as the host switcher: the default SSH port is implied. */
 function remoteAddress(target: RemoteTarget): string {
   return `${target.user}@${target.host}${target.port && target.port !== 22 ? `:${target.port}` : ''}`;
-}
-
-/**
- * Directory labels keep the most telling tail of each path. Two segments by default; more
- * segments are kept only while another project in the same list ends the same way.
- */
-function distinctPaths(paths: string[]): Map<string, string> {
-  const items = [...new Set(paths)].map((path) => {
-    const normal = displayPath(path);
-    const sep = normal.includes('\\') ? '\\' : '/';
-    return { path, normal, sep, parts: normal.split(/[\\/]/).filter(Boolean) };
-  });
-  const tail = (item: typeof items[number], count: number) => item.parts.slice(-count).join('/');
-  const labels = new Map<string, string>();
-  for (const item of items) {
-    if (/^https?:\/\//i.test(item.normal)) { labels.set(item.path, shortPath(item.path)); continue; }
-    let count = Math.min(2, item.parts.length);
-    while (count < item.parts.length && items.some((other) => other !== item && tail(other, count) === tail(item, count))) count += 1;
-    labels.set(item.path, count >= item.parts.length ? item.normal : `…${item.sep}${item.parts.slice(-count).join(item.sep)}`);
-  }
-  return labels;
 }
 
 /** The home search's rule for local projects; an empty query keeps every project. Every word must
@@ -94,7 +142,27 @@ function readSort(): ProjectSort {
 
 export type { LauncherPrefillRequest };
 
-export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQueryChange: setProjectQuery, remoteSshEnabled = false, remoteTargetId = 'local', onWorkbenchSession, onWorkbenchFailure, onOpenLauncherPrefill, onTargets, resumeSlot = null, onCloseResume, incomingManifest, onManifestConsumed }: { /** Everything a session can start in, as last read. */ onTargets?: (targets: LaunchTargets) => void; /** Where the form for one session id opens; null while it is closed. */ resumeSlot?: HTMLElement | null; onCloseResume?: () => void; onManifestConsumed?: (preview: WorkspaceManifestPreview) => void; incomingManifest?: WorkspaceManifestPreview | null; tools: AdapterDescriptor[]; projectQuery: string; onQueryChange: (query: string) => void; repair?: TrayRepairTarget | null; spotlight?: { id: string; token: number } | null; remoteSshEnabled?: boolean; remoteTargetId?: string; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void; onOpenLauncherPrefill?: (prefill: LauncherPrefillRequest) => void }) {
+export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, projectQuery, onQueryChange: setProjectQuery, remoteSshEnabled = false, remoteTargetId = 'local', onWorkbenchSession, onWorkbenchFailure, onOpenLauncherPrefill, onTargets, onChooseTarget, resumeSlot = null, onCloseResume, incomingManifest, onManifestConsumed }: {
+  launchPreferences: LaunchPreferences;
+  /** Everything a session can start in, as last read. */
+  onTargets?: (targets: LaunchTargets) => void;
+  onChooseTarget?: (target: ComposeTarget) => void;
+  /** Where the form for one session ID opens, null while it is closed. */
+  resumeSlot?: HTMLElement | null;
+  onCloseResume?: () => void;
+  onManifestConsumed?: (preview: WorkspaceManifestPreview) => void;
+  incomingManifest?: WorkspaceManifestPreview | null;
+  tools: AdapterDescriptor[];
+  projectQuery: string;
+  onQueryChange: (query: string) => void;
+  repair?: TrayRepairTarget | null;
+  spotlight?: { id: string; token: number } | null;
+  remoteSshEnabled?: boolean;
+  remoteTargetId?: string;
+  onWorkbenchSession?: (sessionId: string) => void;
+  onWorkbenchFailure?: (failure: WorkbenchFailure) => void;
+  onOpenLauncherPrefill?: (prefill: LauncherPrefillRequest) => void;
+}) {
   const { t, i18n } = useTranslation();
   const toasts = useToastContext();
   const projectNext = t('home.launcher.projectNext');
@@ -121,7 +189,7 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
   const [feedback, setFeedback] = useState('');
   const [dialogError, setDialogError] = useState('');
   const [dialogFeedback, setDialogFeedback] = useState('');
-  const { settings: launchSettings, ready: launchSettingsReady } = useLaunchSettings();
+  const { settings: launchSettings, ready: launchSettingsReady } = launchPreferences;
   const [remoteTargets, setRemoteTargets] = useState<RemoteTarget[]>(() => homeMemory.remoteTargets ?? []);
   const [remoteProjects, setRemoteProjects] = useState<RemoteProject[]>(() => homeMemory.remoteProjects ?? []);
   const [remoteRead, setRemoteRead] = useState<RemoteRead>(() => ({ ...remoteIdle, loaded: !!homeMemory.remoteProjects }));
@@ -579,7 +647,7 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
     const remote = !!projectId?.startsWith('remote:');
     const resume = resumeLatest || !!resumeId?.trim();
     const modeOf = (from: typeof settings) => projectId
-      ? preferredLaunchMode(from, 'project', preferredYoloAvailable(descriptor, from, { remote }))
+      ? preferredLaunchMode(from, 'project', preferredYoloAvailable(descriptor, from, { remote, resume }))
       : preferredLaunchMode(from, 'cli', preferredYoloAvailable(descriptor, from, { resume: true }));
     // `launchSettings` is what the page showed at the click.
     const chosenMode = mode !== 'preferred' ? mode : cappedLaunchMode(modeOf(launchSettings), modeOf(settings));
@@ -701,7 +769,7 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
   // The project default launch mode is stated once beside the heading; a row only carries a mode badge when it
   // launches differently (its CLI has no confirmed YOLO flag), so YOLO is not repeated on every row.
   const defaultYolo = launchSettings?.projectMode === 'yolo';
-  const yoloBadge = defaultYolo && <Badge tone="warning" data-launch-default="yolo" title={t('home.launcher.yoloDefaultHint')}>{t('home.launcher.yoloDefault')}</Badge>;
+  const yoloBadge = defaultYolo && <span className={rowStyles.mode} data-launch-default="yolo" title={t('home.launcher.yoloDefaultHint')}>{t('home.launcher.yoloDefault')}</span>;
   const fallbackBadge = (toolId: string, mode: 'normal' | 'yolo') => defaultYolo && toolId && mode !== 'yolo'
     ? <Badge className={styles.modeBadge} data-launch-mode="normal" title={t('home.tools.launchYoloFallback')}>{t('home.launcher.normalFallback')}</Badge> : null;
   const businessCount = (workspaces.find((item) => item.id === storedWorkspace()) ?? workspaces[0])?.repositories.length ?? 0;
@@ -712,15 +780,18 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
     {error && <div className={styles.error} role="alert" aria-busy={listLoading || undefined}><span className={styles.errorText}>{error}</span>{listFailed && reloadFailures > 0 && !listLoading && <span className={styles.errorHint}>{t('home.launcher.reloadFailed')}</span>}{listFailed && <Button size="sm" variant="ghost" className={styles.errorAction} loading={listLoading} disabled={listLoading || !!busy} onClick={() => void refresh()}>{t('home.launcher.reload')}</Button>}</div>}
     {feedback && <div className={styles.feedback} role="status">{feedback}</div>}
     {remoteFailed && <div className={styles.error} role="alert" aria-busy={remoteLoading || undefined} data-remote-read={remoteRead.loaded ? 'stale' : 'failed'}><span className={styles.errorText}><strong className={styles.errorTitle}>{remoteRead.loaded ? t('home.remote.refreshFailed', { host: remoteHostLabel }) : t('home.remote.readFailed', { host: remoteHostLabel })}</strong> {remoteRead.error}</span>{remoteRead.failures > 0 && !remoteLoading && <span className={styles.errorHint}>{t('home.launcher.reloadFailed')}</span>}<Button size="sm" variant="ghost" className={styles.errorAction} loading={remoteLoading} disabled={remoteLoading} onClick={() => void loadRemote(true)}>{t('home.remote.retry')}</Button></div>}
-    {!managed.length && <p className={styles.note}>{t('home.launcher.enableFirst')}</p>}
-    {!!managed.length && resumeSlot && createPortal(<div id="home-resume-by-id" className={styles.quick}><div className={styles.quickContent}>
-      {resumable.length ? <><div><strong>{t('home.launcher.resumeById')}</strong><span>{directMode === 'yolo' ? t('home.launcher.resumeDescYolo') : t('home.launcher.resumeDescNormal')}</span></div>
-      <FilterSelect className={styles.quickTool} label={t('home.launcher.resumeTool')} value={resumeTool} options={toolOptions(resumable)} placeholder={t('home.launcher.pickTool')} searchLabel={t('home.launcher.searchTool')} onChange={setGlobalTool} />
-      <input autoFocus aria-label={t('home.launcher.resumeIdLabel')} value={sessionId} placeholder={t('home.launcher.resumeIdPlaceholder')} onChange={(event) => setSessionId(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape' && onCloseResume) { event.preventDefault(); onCloseResume(); return; } if (event.key === 'Enter' && !event.nativeEvent.isComposing && !busy && sessionId.trim() && resumeTool) { event.preventDefault(); void launch(resumeTool, null, 'preferred', sessionId); } }} />
-      <div className={styles.actions}><Button loading={launching === 'global'} disabled={!!busy || !sessionId.trim() || !resumeTool} onClick={() => void launch(resumeTool, null, 'preferred', sessionId)}>{t('home.launcher.resume')}</Button>{directMode === 'yolo' ? <Button variant="ghost" disabled={!!busy || !sessionId.trim() || !resumeTool} onClick={() => void launch(resumeTool, null, 'normal', sessionId)}>{t('home.launcher.resumeNormal')}</Button> : <Button variant="ghost" disabled={!!busy || !sessionId.trim() || !resumeTool || !resumeYolo} title={resumeYolo ? t('home.tools.launchYolo') : t('home.launcher.yoloUnavailable')} onClick={() => void launch(resumeTool, null, 'yolo', sessionId)}>{t('home.launcher.resumeYolo')}</Button>}{onCloseResume && <Button variant="ghost" onClick={onCloseResume}>{t('common.dialog.close')}</Button>}</div></> : !unindexedResume.length && <p>{t('home.launcher.resumeNone')}</p>}
-      {unindexedResume.map((item) => <p key={item.id}>{item.name}：{item.history.reason} {t('home.launcher.resumeOnProject')}</p>)}
-      {!resumable.length && managed.filter((item) => item.resume != null && item.resume.state !== 'available').map((item) => <p key={item.id}>{item.name}：{item.resume.reason}</p>)}
-    </div></div>, resumeSlot)}
+    {!managed.length && (totalProjects > 0 || businessCount > 0) && <p className={styles.note}>{t('home.launcher.enableFirst')}</p>}
+    {resumeSlot && !remoteScope && managed.length > 0 && createPortal(
+      <ResumeById value={sessionId} onChange={setSessionId} mode={directMode} offerYolo={resumeYolo}
+        busy={!!busy} loading={launching === 'global'} onClose={onCloseResume}
+        onResume={mode => void launch(resumeTool, null, mode, sessionId)}
+        picker={resumable.length > 0 && <FilterSelect variant="quiet" className={styles.quickTool} label={t('home.launcher.resumeTool')}
+          value={resumeTool} options={toolOptions(resumable)} placeholder={t('home.launcher.pickTool')}
+          searchLabel={t('home.launcher.searchTool')} onChange={setGlobalTool} />}>
+        {unindexedResume.map(item => <p key={item.id}>{item.name} · {item.history.reason} {t('home.launcher.resumeOnProject')}</p>)}
+        {!resumable.length && managed.filter(item => item.resume != null && item.resume.state !== 'available')
+          .map(item => <p key={item.id}>{item.name} · {item.resume.reason}</p>)}
+      </ResumeById>, resumeSlot)}
     <div className={rowStyles.block} hidden={source !== 'directories'}>
     <div className={rowStyles.head}>
       <RepoSources source="directories" counts={{ business: businessCount, directories: totalProjects }} onChange={bothSources ? chooseSource : undefined} />
@@ -752,6 +823,8 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
       const pendingProfile = !!project.selectedProfiles[toolId] && project.selectedProfiles[toolId] !== project.appliedProfiles[toolId];
       const projectYolo = preferredYoloAvailable(descriptor, launchSettings);
       const projectMode = preferredLaunchMode(launchSettings, 'project', projectYolo);
+      const resumeMode = preferredLaunchMode(launchSettings, 'project', preferredYoloAvailable(descriptor, launchSettings, { resume: true }));
+      const resumeLatest = t(resumeMode === 'yolo' ? 'home.launcher.resumeLatestYolo' : 'home.launcher.resumeLatest');
       const marked = repair?.projectId === project.id || spotlight?.id === project.id;
       const pasteExpanded = project.id in pasteOpen ? !!pasteOpen[project.id] : repair?.projectId === project.id;
       const used = lastUsed(project.lastOpened);
@@ -766,7 +839,7 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
       return <article ref={repair?.projectId === project.id ? repairCard : undefined} tabIndex={marked ? -1 : undefined} data-project-id={project.id} data-pinned={pinned.includes(project.id) || undefined} data-unavailable={!project.available || undefined} data-located={marked || undefined} className={rowStyles.item} key={project.id}>
         <div className={rowStyles.row}>
           <span className={rowStyles.lead} title={descriptor?.name}>{toolId ? <ToolIcon toolId={toolId} size={16} /> : <Icon name="folder" size={15} />}{descriptor && <span className="sr-only">{descriptor.name}</span>}</span>
-          <span className={rowStyles.name}><strong title={project.path ? `${project.name}\n${displayPath(project.path)}` : project.name}>{project.name}</strong>{(duplicates.has(project.name) || !project.available) && !!branch && <span className={rowStyles.twin}>{pathLabel}</span>}{pinned.includes(project.id) && <span className={styles.pinned} aria-hidden="true"><Icon name="star" size={12} /></span>}{!project.available && <Badge tone="warning" title={t('home.launcher.dirUnavailable')}>{t('home.launcher.dirMissing')}</Badge>}{fallbackBadge(toolId, projectMode)}</span>
+          <span className={rowStyles.name}><RepoName name={project.name} path={project.path} onChoose={onChooseTarget && project.available && project.path && !project.workspaceBacked && canCompose(descriptor) ? () => onChooseTarget({ place: directoryValue(project.id), tool: toolId }) : undefined} />{(duplicates.has(project.name) || !project.available) && !!branch && <span className={rowStyles.twin}>{pathLabel}</span>}{pinned.includes(project.id) && <span className={styles.pinned} aria-hidden="true"><Icon name="star" size={12} /></span>}{!project.available && <Badge tone="warning" title={t('home.launcher.dirUnavailable')}>{t('home.launcher.dirMissing')}</Badge>}{fallbackBadge(toolId, projectMode)}</span>
           <span className={rowStyles.place}>
             {!toolId && <span className={styles.missingTool} data-missing title={t(project.preferredTool ? 'home.launcher.toolUnmanaged' : 'home.launcher.toolMissing')}>{t('home.launcher.pickTool')}</span>}
             {branch ? <span className={rowStyles.branch} title={branch}><Icon name="branch" size={12} /><span>{branch}</span></span> : <span className={styles.cardPath} title={project.path ? displayPath(project.path) : ''}>{pathLabel}</span>}
@@ -788,10 +861,10 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
                 onClick={() => onOpenLauncherPrefill({ projectId: project.id, directory: project.path ?? undefined, toolId: toolId || undefined, place: 'worktree' })}
               />
             )}
-            {descriptor?.resumeLatestAvailable && <IconButton size="sm" className={rowStyles.extra} disabled={!!busy || !project.available || !toolId} aria-label={t('home.launcher.resumeLatest')} title={t('home.launcher.resumeLatest')} icon={<Icon name="clock" size={14} />} onClick={() => void launch(toolId, project.id, 'preferred', undefined, 'page', true)} />}
+            {descriptor?.resumeLatestAvailable && <IconButton size="sm" className={rowStyles.extra} disabled={!!busy || !project.available || !toolId} aria-label={resumeLatest} title={resumeLatest} icon={<Icon name="clock" size={14} />} onClick={() => void launch(toolId, project.id, 'preferred', undefined, 'page', true)} />}
             <RowMenu label={t('home.launcher.moreActions', { name: project.name })}>
               {onOpenLauncherPrefill && project.available && project.path && <button type="button" role="menuitem" disabled={!!busy} onClick={() => onOpenLauncherPrefill({ projectId: project.id, directory: project.path ?? undefined, toolId: toolId || undefined, place: 'worktree' })}><Icon name="gitWorktree" size={14} /><span>{t('home.launcher.newWorktreeThread')}</span></button>}
-              {descriptor?.resumeLatestAvailable && <button type="button" role="menuitem" disabled={!!busy || !project.available || !toolId} onClick={() => void launch(toolId, project.id, 'preferred', undefined, 'page', true)}><Icon name="clock" size={14} /><span>{t('home.launcher.resumeLatest')}</span></button>}
+              {descriptor?.resumeLatestAvailable && <button type="button" role="menuitem" disabled={!!busy || !project.available || !toolId} onClick={() => void launch(toolId, project.id, 'preferred', undefined, 'page', true)}><Icon name="clock" size={14} /><span>{resumeLatest}</span></button>}
               {descriptor?.resume?.state === 'available' && descriptor.history?.state === 'unsupported' && <button type="button" role="menuitem" disabled={!!busy || !project.available} onClick={() => setResumeIdProject((current) => current === project.id ? null : project.id)}><Icon name="terminal" size={14} /><span>{t('home.launcher.resumeById')}</span></button>}
               <button type="button" role="menuitem" onClick={() => setEditingId(project.id)}><Icon name="pencil" size={14} /><span>{t('home.launcher.edit')}</span></button>
               <button type="button" role="menuitem" onClick={() => setInfoId(project.id)}><Icon name="info" size={14} /><span>{t('home.launcher.info')}</span></button>
@@ -806,7 +879,12 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
           </span>
         </div>
         {cardError?.id === project.id && <div className={`${rowStyles.below} ${styles.cardError}`} role="alert"><span>{cardError.message}</span><button type="button" className={styles.cardErrorClose} aria-label={t('home.launcher.dismissError')} title={t('home.launcher.dismissError')} onClick={() => setCardError(null)}><Icon name="close" size={13} /></button></div>}
-        {resumeIdProject === project.id && descriptor?.resume?.state === 'available' && descriptor.history?.state === 'unsupported' && <div className={`${rowStyles.below} ${styles.extra}`}><label>{t('home.launcher.projectSessionLabel')}<input autoFocus aria-label={t('home.launcher.projectSessionAria', { name: project.name })} value={projectSessions[project.id] ?? ''} placeholder={t('home.launcher.resumeIdPlaceholder')} disabled={!!busy || !project.available} onChange={(event) => setProjectSessions((old) => ({ ...old, [project.id]: event.target.value }))} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); setResumeIdProject(null); return; } if (event.key === 'Enter' && !event.nativeEvent.isComposing && !busy && project.available && toolId && (projectSessions[project.id] ?? '').trim()) { event.preventDefault(); void launch(toolId, project.id, 'preferred', projectSessions[project.id], 'page', false); } }} /></label><Button size="sm" disabled={!!busy || !project.available || !toolId || !(projectSessions[project.id] ?? '').trim()} title={!project.available ? t('home.launcher.dirUnavailable') : descriptor.history.reason} onClick={() => void launch(toolId, project.id, 'preferred', projectSessions[project.id], 'page', false)}>{t('home.launcher.resumeById')}</Button><IconButton size="sm" aria-label={t('common.dialog.close')} title={t('common.dialog.close')} icon={<Icon name="close" size={13} />} onClick={() => setResumeIdProject(null)} /><span>{t('home.launcher.projectSessionHint', { reason: descriptor.history.reason })}</span></div>}
+        {resumeIdProject === project.id && descriptor?.resume?.state === 'available' && descriptor.history?.state === 'unsupported' &&
+          <ResumeById project={{ name: project.name, reason: descriptor.history.reason, available: project.available }}
+            mode={resumeMode} busy={!!busy} loading={launching === project.id}
+            value={projectSessions[project.id] ?? ''} onChange={value => setProjectSessions(old => ({ ...old, [project.id]: value }))}
+            onResume={mode => void launch(toolId, project.id, mode, projectSessions[project.id])}
+            onClose={() => setResumeIdProject(null)} />}
         {pendingProfile && <div className={`${rowStyles.below} ${styles.extra}`} data-tone="pending"><span>{project.reapplyProfiles?.[toolId] ? t('home.launcher.reapplyRelinked') : t('home.launcher.pendingProfile')}</span><Button size="sm" disabled={!!busy || !project.available || !!updateBlocks(toolId)} title={updateBlocks(toolId) || undefined} onClick={() => void applySelected(project, toolId)}>{t('home.launcher.apply')}</Button></div>}
         <GuideDialog open={editingId === project.id} title={t('home.launcher.editTitle', { name: project.name })} hint={t('home.launcher.editHint')} onClose={() => { setEditingId(null); setDialogError(''); setDialogFeedback(''); }}>
           {dialogError && <div className={styles.error} role="alert">{dialogError}</div>}
@@ -855,11 +933,11 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
         return <article className={rowStyles.item} key={`remote:${project.id}`} data-project-id={`remote:${project.id}`} data-pinned={pinned.includes(`remote:${project.id}`) || undefined}>
           <div className={rowStyles.row}>
             <span className={rowStyles.lead} title={descriptor?.name}>{toolId ? <ToolIcon toolId={toolId} size={16} /> : <Icon name="globe" size={15} />}{descriptor && <span className="sr-only">{descriptor.name}</span>}</span>
-            <span className={rowStyles.name}><strong title={project.name}>{project.name}</strong>{pinned.includes(`remote:${project.id}`) && <span className={styles.pinned} aria-hidden="true"><Icon name="star" size={12} /></span>}{fallbackBadge(toolId, projectMode)}</span>
+            <span className={rowStyles.name}><RepoName name={project.name} path={project.path} onChoose={onChooseTarget && canCompose(descriptor) ? () => onChooseTarget({ place: remoteValue(project.id), tool: toolId }) : undefined} />{pinned.includes(`remote:${project.id}`) && <span className={styles.pinned} aria-hidden="true"><Icon name="star" size={12} /></span>}{fallbackBadge(toolId, projectMode)}</span>
             <span className={`${rowStyles.place} ${styles.remotePlace}`}><span className={styles.cardPath} title={[target && remoteAddress(target), displayPath(project.path)].filter(Boolean).join('\n')}><PathLabel path={project.path} label={pathLabels.get(project.path) ?? shortPath(project.path)} shared={shared} /></span></span>
             <span className={rowStyles.overlay}>
             <span className={rowStyles.rowActions}>
-            <FilterSelect className={styles.toolSelect} label={t('home.launcher.toolFor', { name: project.name })} value={toolId} options={[{ value: '', label: t('home.launcher.pickTool') }, ...toolOptions(managed)]} placeholder={t('home.launcher.pickTool')} disabled={!!busy || !managed.length} searchLabel={t('home.launcher.searchTool')} onChange={(value) => setRemoteProjects((items) => items.map((item) => item.id === project.id ? { ...item, preferredTool: value || null } : item))} />
+            <FilterSelect variant="quiet" className={styles.toolSelect} label={t('home.launcher.toolFor', { name: project.name })} value={toolId} options={[{ value: '', label: t('home.launcher.pickTool') }, ...toolOptions(managed)]} placeholder={t('home.launcher.pickTool')} disabled={!!busy || !managed.length} searchLabel={t('home.launcher.searchTool')} onChange={(value) => setRemoteProjects((items) => items.map((item) => item.id === project.id ? { ...item, preferredTool: value || null } : item))} />
               {pinButton(`remote:${project.id}`, project.name)}
               <RowMenu label={t('home.launcher.moreActions', { name: project.name })}>
                 <button type="button" role="menuitem" onClick={() => setInfoId(`remote:${project.id}`)}><Icon name="info" size={14} /><span>{t('home.launcher.info')}</span></button>
@@ -884,7 +962,7 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
     : <div className={styles.emptyProjects}><span className={styles.emptyIcon} aria-hidden="true"><Icon name="folder" size={18} /></span><span className={styles.emptyCopy}><strong>{t(remoteScope ? 'home.launcher.emptyTitle' : 'workspaces.directoryEmpty')}</strong><span>{t(remoteScope ? 'home.launcher.emptyDetail' : 'workspaces.directoryEmptyDetail')}</span></span><Button size="sm" icon={<Icon name="plus" size={14} />} disabled={!!busy} onClick={() => void chooseDirectory()}>{t(remoteScope ? 'home.launcher.addProject' : 'workspaces.directoryAdd')}</Button></div>}
     </div>
     </div>
-    {remoteTargetId === 'local' && <WorkspaceBrowser hidden={workspaces.length > 0 && source !== 'business'} heading={(count) => <RepoSources source="business" counts={{ business: count, directories: scopedProjects.length }} onChange={chooseSource} />} yoloDefault={yoloBadge} onAddDirectory={() => { chooseSource('directories'); void chooseDirectory(); }} onWorkspaces={adoptWorkspaces} tools={tools} projects={projects} launchSettingsReady={launchSettingsReady} enablePageSearch={source === 'business'} spotlightProject={located && spotlight?.token === located.token && inBrowser(located.id) ? located : null} onSession={onWorkbenchSession} onOpenLauncherPrefill={onOpenLauncherPrefill} incomingManifest={incomingManifest} onManifestConsumed={onManifestConsumed} />}
+    {remoteTargetId === 'local' && <WorkspaceBrowser hidden={workspaces.length > 0 && source !== 'business'} heading={(count) => <RepoSources source="business" counts={{ business: count, directories: scopedProjects.length }} onChange={chooseSource} />} launchPreferences={launchPreferences} onChooseTarget={onChooseTarget} onAddDirectory={() => { chooseSource('directories'); void chooseDirectory(); }} onWorkspaces={adoptWorkspaces} tools={tools} projects={projects} enablePageSearch={source === 'business'} spotlightProject={located && spotlight?.token === located.token && inBrowser(located.id) ? located : null} onSession={onWorkbenchSession} onOpenLauncherPrefill={onOpenLauncherPrefill} incomingManifest={incomingManifest} onManifestConsumed={onManifestConsumed} />}
     {remotePicker.element}
   </section>;
 }

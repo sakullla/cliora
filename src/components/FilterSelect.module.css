@@ -34,6 +34,26 @@
 .triggerCopy > span { flex: 0 1 auto; min-width: 3em; }
 .triggerCopy > small { flex: 0 1000 auto; min-width: 0; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 
+/* A secondary choice in a toolbar. The value and chevron stay visible at rest. */
+.trigger[data-variant="quiet"] {
+  min-height: var(--control-h-sm);
+  padding: 0 var(--space-6) 0 var(--space-2);
+  border: 0;
+  background-color: transparent;
+  background-position: right 6px center;
+  box-shadow: none;
+  color: var(--text-2);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+}
+.trigger[data-variant="quiet"]:hover:not(:disabled),
+.trigger[data-variant="quiet"][data-open="true"] {
+  background-color: var(--row-hover);
+  background-position: right 6px center;
+  color: var(--text);
+}
+.trigger[data-variant="quiet"] .triggerCopy > span { min-width: 0; }
+
 .trigger[data-variant="accent"] {
   min-height: var(--control-h-sm);
   padding: var(--space-1) calc(var(--space-6) + var(--space-1)) var(--space-1) var(--space-2_5);

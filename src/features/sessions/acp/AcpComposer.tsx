@@ -2,8 +2,8 @@ import { reviewReceipt, reconcileReviewQueue } from './diffCommentsModel';
 import { deliveryUncertain } from './acpBatchApproval';
 import { useRunningSend } from '../../../components/RunningSend';
 import type { TurnAction } from '../../../lib/acpSendPolicy';
-import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
-import { displayPath } from '../../../lib/paths';
+import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import { displayPath, distinctPaths } from '../../../lib/paths';
 import { createPortal } from 'react-dom';
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
 import { useTranslation } from 'react-i18next';
@@ -48,7 +48,7 @@ function changeAcpQueue(sessionId: string, op: AcpQueueOp): Promise<AcpQueueChan
   return acp.queue(sessionId, op);
 }
 import {
-  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, availableMentionCategories, baseName, buildMultiCategoryMentions, composePromptWithContexts, composerAttachmentsFromDraft, composerPlaceholder, draftAttachmentsOf, draftReferences, expandTextBlock, expandTextBlocks, fileReferenceTag, filesUnavailableKey, findFileReferences, foldsPastedText,
+  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, availableMentionCategories, baseName, buildMultiCategoryMentions, composePromptWithContexts, composerAttachmentsFromDraft, composerCapabilities, composerPlaceholder, draftAttachmentsOf, draftReferences, expandTextBlock, expandTextBlocks, fileReferenceTag, filesUnavailableKey, findFileReferences, foldsPastedText,
   formatGitDiffContextContent, formatTerminalContextContent, imageAttachmentLabel, imageDataUrl, imageReferenceTag, insertFileReference, insertImageReference, insertMention, insertTextBlock, isImagePath, matchCommands,
   mentionHeadKey, mentionLabelMono, mentionQuery, nextFileIndex, nextImageIndex, nextRateFits, pastedFirstLine, promptHistory, readBase64, remapFileReferences, remapImageReferences, removeFileReference, removeImageReference, removeMentionToken, removeReference, removeTextBlock, slashQuery, stripFileReferences, stripImageReferences, submittedAttachmentText, withImageDataUrl,
   type ComposerAttachment, type MentionCategory, type MentionOption, type PastedTextBlock, type TextBlockLabels,
@@ -59,6 +59,7 @@ import {
 } from './acpRate';
 import { acpRunPhase } from './acpView';
 import { useImeGuard } from './useImeGuard';
+import { useComposerPopover } from './useComposerPopover';
 import styles from './acpComposer.module.css';
 
 /** Below this pane width (one half of a split), or in a window this narrow, the
@@ -343,6 +344,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const menuListRef = useRef<HTMLDivElement | null>(null);
+  const trayRef = useRef<HTMLUListElement | null>(null);
   /** Where the pointer stood when a hover last took the selection. */
   const hoverPointRef = useRef<{ x: number; y: number } | null>(null);
   const promptPickerRef = useRef<PromptPickerHandle | null>(null);
@@ -423,9 +425,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** The token the person dismissed with Escape; its menu stays closed until it changes. */
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
-  const [addMenuStyle, setAddMenuStyle] = useState<CSSProperties | null>(null);
   const [secretPickerOpen, setSecretPickerOpen] = useState(false);
-  const [secretPickerStyle, setSecretPickerStyle] = useState<CSSProperties | null>(null);
   const [secretItems, setSecretItems] = useState<PromptSecret[]>([]);
   const [secretLoading, setSecretLoading] = useState(false);
   const [secretError, setSecretError] = useState('');
@@ -633,7 +633,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** `@` needs a target-side read channel: the host publishes one for a local
    *  session and for an SSH target whose channel verified this attempt, and says
    *  why not for an endpoint or a target that did not answer. */
-  const canListFiles = snapshot.services?.files ?? !snapshot.projectId?.startsWith('remote:');
+  const capabilities = composerCapabilities(snapshot);
+  const { files: canListFiles, image: imageAllowed } = capabilities;
   /** Whether the conversation runs on this local machine (so local non-image
    *  file paths can be attached directly). Remote SSH and endpoint sessions
    *  still accept local images because images are sent inline as base64 bytes. */
@@ -641,7 +642,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const isLocalSession = sessionTarget ? sessionTarget === 'local' : !snapshot.projectId?.startsWith('remote:');
   /** Why this target cannot list files; said instead of a made-up local list. */
   const fileTargetReason = snapshot.services?.reason ?? null;
-  const imageAllowed = !!snapshot.agent?.promptCapabilities?.image;
   const commands = snapshot.commands ?? [];
   /** The one phase the status line and the main button both read (R21). */
   const phase = acpRunPhase(snapshot);
@@ -661,10 +661,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     const maxH = Math.min(240, Math.max(160, Math.round(viewportH * 0.28)));
     const height = Math.min(maxH, Math.max(40, raw));
     node.style.height = `${height}px`;
-    const scrollable = raw > height;
-    node.style.overflowY = scrollable ? 'auto' : 'hidden';
-    if (scrollable && prevScrollTop > 0) node.scrollTop = prevScrollTop;
     if (wrap) wrap.style.minHeight = '';
+    // A plan, queue or attachment tray can also shrink the draft below this height.
+    node.style.overflowY = 'auto';
+    if (prevScrollTop > 0) node.scrollTop = prevScrollTop;
   }
 
   useLayoutEffect(() => {
@@ -672,6 +672,25 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     if (!node) return;
     fitInput(node);
   }, [draft, composerWidth]);
+
+  // When other rows take space from the draft, keep the last line visible only
+  // for a writer who was already there. Leave a scrolled-back draft alone.
+  useLayoutEffect(() => {
+    const node = inputRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    let height = node.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const next = node.clientHeight;
+      if (!next) return;
+      if (next < height && node.selectionStart === node.value.length
+        && node.scrollTop + height >= node.scrollHeight - 2) {
+        node.scrollTop = node.scrollHeight;
+      }
+      height = next;
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
 
   useLayoutEffect(() => {
     const node = rootRef.current;
@@ -881,62 +900,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     };
   }, [secretPickerOpen]);
 
+  const secretPickerStyle = useComposerPopover(secretPickerOpen, secretPickerRef, () => addMenuBtnRef.current?.getBoundingClientRect(), 320, 360);
   useLayoutEffect(() => {
-    if (!secretPickerOpen) {
-      setSecretPickerStyle(null);
-      return undefined;
-    }
-    const place = () => {
-      const anchor = addMenuBtnRef.current;
-      if (!anchor) return;
-      const rect = anchor.getBoundingClientRect();
-      const margin = 12;
-      const gap = 8;
-      const width = Math.min(320, Math.max(240, window.innerWidth - margin * 2));
-      const left = Math.min(Math.max(margin, rect.left), Math.max(margin, window.innerWidth - width - margin));
-      const aboveRoom = rect.top - margin - gap;
-      const belowRoom = window.innerHeight - rect.bottom - margin - gap;
-      const next: CSSProperties = (aboveRoom >= 160 || aboveRoom >= belowRoom)
-        ? {
-          position: 'fixed',
-          left,
-          bottom: Math.max(margin, window.innerHeight - rect.top + gap),
-          top: 'auto',
-          width,
-          maxHeight: Math.min(360, Math.max(140, aboveRoom)),
-        }
-        : {
-          position: 'fixed',
-          left,
-          top: rect.bottom + gap,
-          bottom: 'auto',
-          width,
-          maxHeight: Math.min(360, Math.max(140, belowRoom)),
-        };
-      setSecretPickerStyle((current) => (
-        current
-        && current.left === next.left
-        && current.top === next.top
-        && current.bottom === next.bottom
-        && current.width === next.width
-        && current.maxHeight === next.maxHeight
-      ) ? current : next);
-    };
-    const onScroll = (event: Event) => {
-      if (event.target instanceof Node && secretPickerRef.current?.contains(event.target)) return;
-      place();
-    };
-    place();
-    const frame = requestAnimationFrame(() => {
-      secretSearchRef.current?.focus({ preventScroll: true });
-    });
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', onScroll, true);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', onScroll, true);
-    };
+    if (!secretPickerOpen) return;
+    const frame = requestAnimationFrame(() => secretSearchRef.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
   }, [secretPickerOpen]);
 
   useEffect(() => {
@@ -950,63 +918,36 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     return () => document.removeEventListener('pointerdown', close, true);
   }, [addMenuOpen]);
 
+  const addMenuStyle = useComposerPopover(addMenuOpen, addMenuRef, () => addMenuBtnRef.current?.getBoundingClientRect(), 272, 360);
   useLayoutEffect(() => {
-    if (!addMenuOpen) {
-      setAddMenuStyle(null);
-      return undefined;
-    }
-    const place = () => {
-      const button = addMenuBtnRef.current;
-      if (!button) return;
-      const rect = button.getBoundingClientRect();
-      const margin = 12;
-      const gap = 8;
-      const width = Math.min(272, Math.max(220, window.innerWidth - margin * 2));
-      const left = Math.min(Math.max(margin, rect.left), Math.max(margin, window.innerWidth - width - margin));
-      const aboveRoom = rect.top - margin - gap;
-      const belowRoom = window.innerHeight - rect.bottom - margin - gap;
-      const next: CSSProperties = (aboveRoom >= 140 || aboveRoom >= belowRoom)
-        ? {
-          position: 'fixed',
-          left,
-          bottom: Math.max(margin, window.innerHeight - rect.top + gap),
-          top: 'auto',
-          width,
-          maxHeight: Math.min(360, Math.max(120, aboveRoom)),
-        }
-        : {
-          position: 'fixed',
-          left,
-          top: rect.bottom + gap,
-          bottom: 'auto',
-          width,
-          maxHeight: Math.min(360, Math.max(120, belowRoom)),
-        };
-      setAddMenuStyle((current) => (
-        current
-        && current.left === next.left
-        && current.top === next.top
-        && current.bottom === next.bottom
-        && current.width === next.width
-        && current.maxHeight === next.maxHeight
-      ) ? current : next);
-    };
-    const onScroll = (event: Event) => {
-      if (event.target instanceof Node && addMenuRef.current?.contains(event.target)) return;
-      place();
-    };
-    place();
+    if (!addMenuOpen) return;
     const frame = requestAnimationFrame(() => {
       addMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
     });
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', onScroll, true);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', onScroll, true);
-    };
+    return () => cancelAnimationFrame(frame);
   }, [addMenuOpen]);
+
+  // Keep the picker above the caret, even when the queue or attachment tray
+  // fills the space between the draft and the timeline.
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    const pane = input?.closest<HTMLElement>('[data-acp-main]');
+    const root = rootRef.current;
+    if (!menuOpen || hidden || !input || !pane || !root) return;
+    const measure = () => {
+      const room = input.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+      root.style.setProperty('--acp-picker-room', `${Math.floor(room)}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(pane);
+    observer.observe(root);
+    observer.observe(input);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty('--acp-picker-room');
+    };
+  }, [menuOpen, hidden]);
 
   // Reveal the active option when the list opens, its results change or the
   // selection moves — a wrap from one end to the other lands outside the visible
@@ -2588,7 +2529,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     }
   }
 
-  const placeholder = composerPlaceholder({ commands: commands.length > 0, files: canListFiles, image: imageAllowed }, {
+  const inputHint = composerPlaceholder(capabilities, {
     base: t('sessions.acpPlaceholderBase'), command: t('sessions.acpPlaceholderCommand'), file: t('sessions.acpPlaceholderFile'), image: t('sessions.acpPlaceholderImage'),
     lead: t('sessions.acpPlaceholderLead'), separator: t('sessions.acpPlaceholderSeparator'),
   });
@@ -2759,20 +2700,36 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     }
   };
 
-  const hasContextChips = attachments.length > 0 || textBlocks.length > 0 || reading.length > 0 || pendingImages.length > 0 || looseReferences.length > 0;
+  const fileLabels = useMemo(() => distinctPaths(attachments.flatMap(item => item.type === 'file' ? [item.path] : []), 1), [attachments]);
+  const chipCount = attachments.length + textBlocks.length + reading.length + pendingImages.length + looseReferences.length;
+  const previousTray = useRef({ count: 0, blocks: 0, arrival: 0 });
+  useLayoutEffect(() => {
+    const previous = previousTray.current;
+    previousTray.current = { count: chipCount, blocks: textBlocks.length, arrival: arrivedPaths.seq };
+    const tray = trayRef.current;
+    if (!tray || tray.scrollHeight <= tray.clientHeight) return;
+    // A second drop can point to an existing attachment far above the last row.
+    // Reveal the affected chip without moving the reader's place on every edit.
+    if (arrivedPaths.seq !== previous.arrival) {
+      const arrived = tray.querySelectorAll('[data-arrived]');
+      arrived[arrived.length - 1]?.scrollIntoView({ block: 'nearest' });
+    } else if (textBlocks.length > previous.blocks) {
+      tray.children[textBlocks.length - 1]?.scrollIntoView({ block: 'nearest' });
+    } else if (chipCount > previous.count) {
+      tray.scrollTop = tray.scrollHeight;
+    }
+  }, [chipCount, textBlocks.length, arrivedPaths.seq]);
   const terminalCount = snapshot.terminals?.length ?? 0;
   const gitChangeCount = effectiveWorktree?.available ? effectiveWorktree.files.length : 0;
 
-  return <div ref={rootRef} className={styles.composer} data-acp-composer="" data-drag={dragActive || undefined} hidden={hidden}>
-    {menuOpen && <div
-      className={`${styles.menu}${slashOpen ? '' : ` ${styles.menuMention}`}`}
+  const inputMenu = menuOpen && <div
+      className={styles.menu}
       data-acp-menu={slashOpen ? 'commands' : canListFiles ? 'files' : 'context'}
       onMouseDown={(event) => event.preventDefault()}
     >
-      <p className={styles.menuHead}>
-        <Icon name={slashOpen ? 'command' : 'file'} size={12} />
-        <span data-acp-menu-head={slashOpen ? 'commands' : mentionCategory}>{slashOpen ? t('sessions.acpCommandsLabel') : t(mentionHeadKey(mentionCategory, canListFiles))}</span>
-        {!slashOpen && mention && onHistoryReference && <button type="button" className={styles.menuTab}
+      {!slashOpen && <p className={styles.menuHead}>
+        <span data-acp-menu-head={mentionCategory}>{t(mentionHeadKey(mentionCategory, canListFiles))}</span>
+        {mention && onHistoryReference && <button type="button" className={styles.menuTab}
           data-mention-history="" onMouseDown={event => event.preventDefault()} onClick={() => {
             setDismissed(mentionKey);
             onHistoryReference(text => {
@@ -2785,9 +2742,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
               setText(inserted + draft.slice(caret), inserted.length);
             });
           }}><Icon name="clock" size={12} />{t('sessions.referenceHistory')}</button>}
-        {!slashOpen && canListFiles && fileState.truncated && <span className={styles.menuNote}>{t('sessions.acpFilesTruncated')}</span>}
-      </p>
-      {!slashOpen && <div className={styles.menuTabsBar}><div className={styles.menuTabs} role="tablist" aria-label={isZh ? '引用类别' : 'Mention categories'} data-acp-mention-categories="">
+      </p>}
+      {!slashOpen && <div className={styles.menuTabs} role="tablist" aria-label={isZh ? '引用类别' : 'Mention categories'} data-acp-mention-categories="">
         {mentionCategories.map((cat) => <button
           key={cat.id}
           type="button"
@@ -2801,14 +2757,14 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         >
           {mentionCategoryLabel(cat.id)}
         </button>)}
-      </div></div>}
+      </div>}
       {slashOpen ? <div ref={menuListRef} id={listId} role="listbox" aria-label={t('sessions.acpCommandsLabel')} className={styles.menuList}>
         {slashMatches.map((command, index) => <div key={`${command.name}:${index}`} id={`${listId}-option-${index}`} role="option" aria-selected={index === activeIndex} className={styles.menuOption}
           data-acp-command={command.name}
           onMouseDown={(event) => event.preventDefault()} onMouseMove={(event) => hoverSelect(index, event)} onClick={() => choose(index)}>
           <span className={styles.menuLabel} data-mono="">/{highlightRuns(command.name, slash ?? '').map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
           {command.description && <span className={styles.menuDetail} title={command.description}>{command.description}</span>}
-          {command.hint && <span className={styles.menuHint}>{command.hint}</span>}
+          {command.hint && <span className={styles.menuHint} title={command.hint}>{command.hint}</span>}
         </div>)}
         {!slashMatches.length && <p className={styles.menuEmpty} role="status" data-acp-commands-empty="">{t('sessions.acpCommandsEmpty')}</p>}
       </div> : <div ref={menuListRef} id={listId} role="listbox" aria-label={t(mentionHeadKey(mentionCategory, canListFiles))} aria-busy={(filesExpected && fileState.loading) || undefined} className={styles.menuList}>
@@ -2817,7 +2773,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           className={styles.menuOption} data-mention-kind={option.kind} data-mention-path={option.path}
           onMouseDown={(event) => event.preventDefault()} onMouseMove={(event) => hoverSelect(index, event)} onClick={() => choose(index)}>
           <Icon name={mentionOptionIcon(option.kind)} size={12} className={styles.menuGlyph} />
-          <span className={`${styles.menuLabel} ${styles.menuPath}`} data-mono={mentionLabelMono(option) || undefined} title={option.label ?? option.path}>{option.runs.map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
+          <span className={styles.menuLabel} data-mono={mentionLabelMono(option) || undefined} title={option.label ?? option.path}>
+            <bdi dir="ltr">{option.runs.map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</bdi>
+          </span>
           {option.detail && <span className={styles.menuDetail} title={option.detail}>{option.detail}</span>}
           {option.recent && option.kind !== 'prompt' && <span className={styles.menuHint}>{t('sessions.acpFilesRecent')}</span>}
         </div>)}
@@ -2837,12 +2795,15 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                   : mentionCategory === 'prompts'
                     ? (isZh ? '暂无匹配的 Prompt 模板' : 'No matching prompt templates')
                     : t('sessions.acpFilesEmpty')}</span>
-              {filesExpected && fileState.truncated && <span>{t('sessions.acpFilesTruncated')}</span>}
               {filesExpected && <span className={styles.menuEmptyHint}>{t('sessions.acpFilesNarrow')}</span>}
             </p> : null}
       </div>}
-      <p className={styles.menuFoot} data-acp-menu-keys="" aria-hidden="true">{t('sessions.acpMenuKeys')}</p>
-    </div>}
+      {mentionOpen && filesExpected && mentionReady && fileState.truncated && !fileState.error
+        ? <p className={styles.menuFoot} role="status">{t('sessions.acpFilesTruncated')}</p>
+        : <p className={styles.menuFoot} data-acp-menu-keys="" aria-hidden="true">{t('sessions.acpMenuKeys')}</p>}
+    </div>;
+
+  return <div ref={rootRef} className={styles.composer} data-acp-composer="" data-drag={dragActive || undefined} hidden={hidden}>
     {notices.length > 0 && <div className={styles.notice} role="alert" data-acp-attach-notice="">
       <Icon name="info" size={12} />
       <span className={styles.noticeText}>
@@ -2982,7 +2943,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     })()}
     <AcpSuggestions suggestions={shownSuggestions} onAccept={acceptSuggestion} />
     <div className={styles.composerCard} data-acp-composer-card="">
-      {hasContextChips && <ul
+      {chipCount > 0 && <ul
+        ref={trayRef}
         className={styles.tray}
         aria-label={t('sessions.acpContextBar')}
         data-acp-context-bar=""
@@ -3045,7 +3007,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                   </span>
                 </button>}
               <div className={styles.trayImageMeta}>
-                <span className={styles.trayIndexPill}>{indexLabel}</span>
+                <span className={styles.trayImageLabel}>{indexLabel}</span>
                 {metaText && <span className={styles.trayImageSub} title={[item.name, sizeText].filter(Boolean).join(' · ')}>{metaText}</span>}
               </div>
               <div className={styles.trayImageActions}>
@@ -3076,57 +3038,46 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
               </button>
             </li>;
           }
-          const fileIndex = item.type === 'file' ? item.index : undefined;
-          const fileReferenced = item.type === 'file'
-            && ((fileIndex != null && referencedFileIndices.has(fileIndex)) || referencedPaths.has(item.path));
+          const fileIndex = item.index;
+          const fileReferenced = (fileIndex != null && referencedFileIndices.has(fileIndex)) || referencedPaths.has(item.path);
           const filePathLabel = displayPath(item.path);
+          const name = fileLabels.get(item.path) || item.name;
+          const fileLabel = <>
+            {fileIndex != null && <span className={styles.trayFileIndex}>{t('sessions.acpFileNumbered', { index: fileIndex })}</span>}
+            <span className={styles.trayName}><bdi dir="ltr">{name}</bdi></span>
+          </>;
           return <li
-            key={item.type === 'file' && arrivedPaths.paths.has(item.path) ? `${item.id}:${arrivedPaths.seq}` : item.id}
+            key={item.id}
             className={styles.trayItem}
             data-attachment={item.type}
             data-file-index={fileIndex}
             data-referenced={fileReferenced ? '' : undefined}
             data-missing={item.missing || undefined}
-            data-attachment-path={item.type === 'file' ? item.path : undefined}
-            data-arrived={item.type === 'file' && arrivedPaths.paths.has(item.path) ? '' : undefined}
+            data-attachment-path={item.path}
+            data-arrived={arrivedPaths.paths.has(item.path) ? '' : undefined}
             title={item.missing ? t('sessions.acpDraftAttachmentMissing', { path: filePathLabel }) : undefined}
           >
             {item.missing || fileIndex == null ? (
-              <span className={styles.trayFileMain}>
+              <span className={styles.trayFileMain} title={item.missing ? undefined : filePathLabel}>
                 <Icon name={item.missing ? 'alert' : 'file'} size={12} />
-                {fileIndex != null && <span className={styles.trayFileIndex}>{t('sessions.acpFileNumbered', { index: fileIndex })}</span>}
-                <span className={styles.trayName} title={filePathLabel}>{item.name}</span>
+                {fileLabel}
               </span>
             ) : (
               <button
                 type="button"
                 className={styles.trayFileButton}
                 data-acp-file-ref-trigger={fileIndex}
-                aria-label={t('sessions.acpFileRefInsert', { index: fileIndex, name: item.name })}
+                aria-label={t('sessions.acpFileRefInsert', { index: fileIndex, name })}
                 title={`${filePathLabel}\n${t('sessions.acpFileRefInsertHint', { index: fileIndex })}`}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => insertFileRefs([fileIndex])}
               >
-                <Icon name="file" size={12} />
-                <span className={styles.trayFileIndex}>{t('sessions.acpFileNumbered', { index: fileIndex })}</span>
-                <span className={styles.trayName}>{item.name}</span>
+                <Icon name="quote" size={12} />
+                {fileLabel}
               </button>
             )}
             {item.missing && <span className={styles.trayContextTag} data-acp-attachment-missing="">{t('sessions.acpDraftAttachmentMissingTag')}</span>}
-            {!item.missing && fileIndex != null && (
-              <button
-                type="button"
-                className={styles.trayInsertRef}
-                data-acp-insert-file-ref={fileIndex}
-                aria-label={t('sessions.acpFileRefInsert', { index: fileIndex, name: item.name })}
-                title={t('sessions.acpFileRefInsert', { index: fileIndex, name: item.name })}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => insertFileRefs([fileIndex])}
-              >
-                <Icon name="quote" size={11} />
-              </button>
-            )}
-            <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpAttachmentRemove', { name: item.name })} title={t('sessions.acpAttachmentRemove', { name: item.name })} onClick={() => removeAttachment(item)}>
+            <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpAttachmentRemove', { name })} title={t('sessions.acpAttachmentRemove', { name })} onClick={() => removeAttachment(item)}>
               <Icon name="close" size={10} />
             </button>
           </li>;
@@ -3146,7 +3097,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         </li>)}
         {looseReferences.map((reference) => <li key={`${reference.start}:${reference.path}`} className={styles.trayItem} data-attachment="reference" data-reference={reference.path}>
           <Icon name="file" size={12} />
-          <span className={styles.trayName} title={displayPath(reference.path)}>{displayPath(reference.path)}</span>
+          <span className={styles.trayName} title={displayPath(reference.path)}><bdi dir="ltr">{displayPath(reference.path)}</bdi></span>
           <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpReferenceRemove', { path: reference.path })} title={t('sessions.acpReferenceRemove', { path: reference.path })}
             onClick={() => {
               const next = removeReference(draftRef.current, reference);
@@ -3161,10 +3112,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         <span>{t(filesUnavailableKey(fileTargetReason))} {t('sessions.acpFilesTargetHint')}</span>
       </p>}
       <div className={styles.inputWrap} data-acp-input-wrap="">
+      {inputMenu}
       <textarea
         ref={inputRef}
         className={styles.input}
         aria-label={t('sessions.acpMessageLabel', { tool: toolName })}
+        aria-description={menuOpen ? t('sessions.acpMenuKeys') : live && !starting ? inputHint : undefined}
         role={commands.length || live ? 'combobox' : undefined}
         aria-autocomplete={commands.length || live ? 'list' : undefined}
         aria-haspopup={commands.length || live ? 'listbox' : undefined}
@@ -3172,7 +3125,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         aria-controls={menuOpen ? listId : undefined}
         aria-activedescendant={activeId}
         placeholder={!live ? t('sessions.acpEndedPlaceholder') : starting ? t('sessions.acpStartingComposerHint')
-          : shownSuggestions.length ? t('sessions.acpSuggestionPlaceholder', { prompt: suggestionPreview(shownSuggestions[0].prompt) }) : placeholder}
+          : shownSuggestions.length ? t('sessions.acpSuggestionPlaceholder', { prompt: suggestionPreview(shownSuggestions[0].prompt) }) : t('sessions.acpPlaceholderBase')}
         value={draft}
         rows={1}
         disabled={!live}
@@ -3306,7 +3259,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                 role="menu"
                 aria-label={t('sessions.acpAddContext')}
                 className={styles.contextMenu}
-                style={addMenuStyle ?? undefined}
+                style={addMenuStyle}
                 data-acp-context-menu=""
                 onKeyDown={handleAddMenuKeyDown}
               >
@@ -3316,6 +3269,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                   className={styles.contextMenuItem}
                   data-acp-attach-image=""
                   data-acp-context-item="upload"
+                  title={t(isLocalSession ? (imageAllowed ? 'sessions.acpContextUploadHint' : 'sessions.acpAttachFilePickHint') : 'sessions.acpAttachImageHint')}
                   onClick={() => {
                     setAddMenuOpen(false);
                     openAttachmentPicker();
@@ -3325,9 +3279,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                   <span className={styles.contextMenuCopy}>
                     <span className={styles.contextMenuLabel}>
                       {t(isLocalSession ? (imageAllowed ? 'sessions.acpAttachFileOrImage' : 'sessions.acpAttachFilePick') : 'sessions.acpAttachImage')}
-                    </span>
-                    <span className={styles.contextMenuHint}>
-                      {t(isLocalSession ? (imageAllowed ? 'sessions.acpContextUploadHint' : 'sessions.acpAttachFilePickHint') : 'sessions.acpAttachImageHint')}
                     </span>
                   </span>
                 </button>}
@@ -3352,7 +3303,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                   role="menuitem"
                   className={styles.contextMenuItem}
                   data-acp-context-item="git"
-                  disabled={Boolean(effectiveWorktree && !effectiveWorktree.available)}
                   onClick={() => {
                     setAddMenuOpen(false);
                     triggerMentionCategory('git');
@@ -3388,6 +3338,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                   role="menuitem"
                   className={styles.contextMenuItem}
                   data-acp-context-item="prompts"
+                  title={t('sessions.acpInsertPromptHint')}
                   onClick={() => {
                     // Move focus to the persistent `+` trigger before unmounting the menu item so
                     // GuideDialog restores focus cleanly when the user cancels with Esc.
@@ -3399,7 +3350,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                   <Icon name="library" size={13} className={styles.contextMenuIcon} />
                   <span className={styles.contextMenuCopy}>
                     <span className={styles.contextMenuLabel}>{t('sessions.acpInsertPrompt')}</span>
-                    <span className={styles.contextMenuHint}>{t('sessions.acpInsertPromptHint')}</span>
                   </span>
                 </button>}
                 {nativeAvailable && <button
@@ -3442,7 +3392,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                 role="dialog"
                 aria-label={t('sessions.acpSecretPickerTitle')}
                 className={styles.secretPicker}
-                style={secretPickerStyle ?? undefined}
+                style={secretPickerStyle}
                 data-acp-secret-picker=""
               >
                 <div className={styles.secretPickerHead}>

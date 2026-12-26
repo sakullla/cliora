@@ -439,6 +439,26 @@ test('computeRootMenuPosition & computeSubmenuPosition flip left at right edge a
   assert.ok(bottomSub.top + 220 <= 640 - 8);
 });
 
+test('Find skips replies suppressed on replay but keeps the same reply in a later round', () => {
+  const reply = 'The desktop startup check has finished.';
+  const snapshot = makeSnapshot('one', [
+    userMsg('u1', 'Check the application'),
+    agentMsg('a1', reply),
+    agentMsg('a2', reply),
+    agentMsg('a3', 'Ready.'),
+    agentMsg('a4', reply),
+    userMsg('u2', 'Check again'),
+    agentMsg('a5', reply),
+  ]);
+  const single = searchAcpTimeline(snapshot, 'startup');
+  const all = searchOpenAcpSessions([
+    { sessionId: 'one', title: 'Test', toolId: 'test', toolName: 'Test', projectId: null, directory: '/work', snapshot },
+  ], 'startup');
+  assert.deepEqual(single.map(hit => hit.itemId), ['a1', 'a5']);
+  assert.equal(all.totalMatches, 2);
+  assert.deepEqual(all.groups[0].matches.map(hit => hit.itemId), ['a1', 'a5']);
+});
+
 test('searchOpenAcpSessions searches across multiple open ACP conversations, orders active first, and matches searchAcpTimeline indices', () => {
   const snapA = makeSnapshot('sess-a', [
     userMsg('u1', 'Please check the deployment pipeline config'),

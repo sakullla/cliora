@@ -6,6 +6,7 @@
 .split[data-bare] > .listColumn { background: var(--surface); }
 .tools { display: grid; flex: none; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; padding: var(--space-3) var(--space-3) var(--space-2); }
 .split[data-bare] .tools { width: var(--library-w); }
+.split[data-bare] .tools :global(.search-field)[data-field-frame] { background: var(--surface-2); }
 .state { display: grid; flex: 1 1 auto; align-content: start; min-width: 0; min-height: 0; padding: 0 var(--space-3); overflow: auto; }
 .state > :global(.empty-state:not([data-layout="inline"])) { margin-top: var(--space-12); }
 .state > [data-state="loading"] { width: var(--library-w); padding: 0; }
@@ -42,14 +43,14 @@
 .actions { display: flex; flex: none; align-items: center; gap: var(--space-1_5); }
 .body { flex: 1 1 auto; min-height: 0; padding: var(--space-5) var(--space-6) var(--space-8); overflow: hidden auto; overscroll-behavior: contain; }
 .body:focus-visible { outline: var(--focus-ring); outline-offset: -2px; border-radius: var(--radius); }
-.facts { display: grid; align-content: start; gap: var(--space-2); min-width: 0; max-width: 760px; margin: 0; padding: var(--space-3_5) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); }
+.facts { display: grid; align-content: start; gap: var(--space-3); min-width: 0; max-width: 760px; margin: 0; }
 .facts > div { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: baseline; gap: var(--space-3); min-width: 0; }
 .facts dt { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
 .facts dd { min-width: 0; margin: 0; color: var(--text); font-size: var(--fs-control); line-height: 1.5; overflow-wrap: anywhere; }
 .facts dd code { padding: 0; background: none; color: inherit; font-size: var(--fs-caption); white-space: pre-wrap; overflow-wrap: anywhere; }
 .facts + .content { margin-top: var(--space-4); }
 .content { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--space-3); min-width: 0; }
-.text { max-width: 760px; margin: 0; padding: var(--space-4) var(--space-5); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); color: var(--text); font-family: inherit; font-size: var(--fs-body); line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+.text { max-width: 760px; margin: 0; padding: 0; background: transparent; color: var(--text); font-family: inherit; font-size: var(--fs-body); line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
 .text[aria-busy="true"] { color: var(--text-3); }
 .back { display: none; }
 

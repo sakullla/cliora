@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FocusEvent as ReactFocusEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpUsage } from '../../../types/acp';
 import { formatAcpRate, type AcpRateReading } from './acpRate';
 import { formatTokens, usageLevel } from './acpView';
+import { useComposerPopover } from './useComposerPopover';
 import styles from './acpComposer.module.css';
 
 const RADIUS = 6;
@@ -44,7 +45,6 @@ export function AcpContextRing({
   const rootRef = useRef<HTMLSpanElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
-  const [popoverStyle, setPopoverStyle] = useState<CSSProperties | null>(null);
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const suppressFocusOpenRef = useRef(false);
@@ -87,33 +87,15 @@ export function AcpContextRing({
     if (!visible) closePopover();
   }, [visible, closePopover]);
 
-  useLayoutEffect(() => {
-    if (!open) {
-      setPopoverStyle(null);
-      return undefined;
-    }
-    const place = () => {
-      const trigger = triggerRef.current;
-      if (!trigger) return;
-      const rect = trigger.getBoundingClientRect();
-      const margin = 12;
-      const vw = window.innerWidth;
-      const maxWidth = Math.min(336, Math.max(220, vw - margin * 2));
-      const popWidth = Math.min(maxWidth, Math.max(240, popoverRef.current?.offsetWidth ?? 280));
-      const left = Math.min(Math.max(margin, rect.right - popWidth), Math.max(margin, vw - popWidth - margin));
-      const bottom = Math.max(margin, window.innerHeight - rect.top + 8);
-      setPopoverStyle({ position: 'fixed', left, right: 'auto', bottom, maxWidth });
-    };
-    place();
-    const frame = requestAnimationFrame(place);
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place, true);
-    };
-  }, [open, compact, usage?.used, usage?.size]);
+  // This panel opens on hover. Its actions must never cover the draft where
+  // someone may be about to place the caret.
+  const popoverStyle = useComposerPopover(open, popoverRef, () => {
+    const button = triggerRef.current;
+    if (!button) return null;
+    const { top, bottom, left, width } = button.getBoundingClientRect();
+    const draft = button.closest('[data-acp-composer-card]')?.querySelector('[data-acp-input-wrap]');
+    return { top: draft?.getBoundingClientRect().top ?? top, bottom, left, width };
+  }, 336, 480, 'end');
 
   useEffect(() => {
     if (!open) return undefined;
@@ -310,142 +292,145 @@ export function AcpContextRing({
           ref={popoverRef}
           id={popoverId}
           className={styles.contextRingPopover}
-          style={popoverStyle ?? undefined}
+          style={popoverStyle}
+          data-placement={popoverStyle?.bottom != null ? 'above' : 'below'}
           data-acp-context-popover=""
           data-pinned={pinned || undefined}
           role="dialog"
           aria-label={usage ? t('sessions.acpTelemetryContext') : t('sessions.acpTelemetryRate')}
         >
-          {usage && (
-            <div className={styles.contextRingStats}>
-              <div className={styles.telemetryTipHead}>
-                <span className={styles.telemetryTipHeading}>{t('sessions.acpTelemetryContext')}</span>
+          <div className={styles.contextRingDetails}>
+            {usage && (
+              <div className={styles.contextRingStats}>
+                <div className={styles.telemetryTipHead}>
+                  <span className={styles.telemetryTipHeading}>{t('sessions.acpTelemetryContext')}</span>
+                  {high && (
+                    <span className={styles.telemetryHighBadge} data-acp-context-high="">
+                      {t('sessions.acpUsageHigh')}
+                    </span>
+                  )}
+                </div>
+                <span className={styles.telemetryTipLine}>{exact}</span>
+                {ratio != null && (
+                  <span className={styles.telemetryBar} aria-hidden="true">
+                    <span
+                      className={styles.telemetryBarFill}
+                      data-level={high ? 'high' : 'normal'}
+                      style={{ width: `${Math.min(100, Math.max(2, Math.round(ratio * 100)))}%` }}
+                    />
+                  </span>
+                )}
+                {(remaining != null || cost) && (
+                  <div className={styles.telemetryTipRow}>
+                    {remaining != null && (
+                      <span className={styles.telemetryTipMeta} data-acp-context-remaining="">
+                        {t('sessions.acpUsageRemaining', { remaining: remaining.toLocaleString() })}
+                      </span>
+                    )}
+                    {cost && (
+                      <span className={styles.telemetryTipMeta} data-acp-context-cost="">
+                        {cost}
+                      </span>
+                    )}
+                  </div>
+                )}
                 {high && (
-                  <span className={styles.telemetryHighBadge} data-acp-context-high="">
-                    {t('sessions.acpUsageHigh')}
+                  <span className={styles.telemetryTipWarning}>
+                    {t('sessions.acpContextNoticeHint')}
                   </span>
                 )}
               </div>
-              <span className={styles.telemetryTipLine}>{exact}</span>
-              {ratio != null && (
-                <span className={styles.telemetryBar} aria-hidden="true">
-                  <span
-                    className={styles.telemetryBarFill}
-                    data-level={high ? 'high' : 'normal'}
-                    style={{ width: `${Math.min(100, Math.max(2, Math.round(ratio * 100)))}%` }}
-                  />
-                </span>
-              )}
-              {(remaining != null || cost) && (
-                <div className={styles.telemetryTipRow}>
-                  {remaining != null && (
-                    <span className={styles.telemetryTipMeta} data-acp-context-remaining="">
-                      {t('sessions.acpUsageRemaining', { remaining: remaining.toLocaleString() })}
-                    </span>
-                  )}
-                  {cost && (
-                    <span className={styles.telemetryTipMeta} data-acp-context-cost="">
-                      {cost}
+            )}
+
+            {hasUsageMeta && (
+              <div className={styles.contextRingMetaSection} data-acp-context-meta="">
+                <div className={styles.telemetryTipHead}>
+                  <span className={styles.telemetryTipHeading}>{t('sessions.acpUsageQuotaHeading')}</span>
+                  {metaTier && (
+                    <span className={styles.telemetryTierPill} data-acp-usage-tier={metaTier}>
+                      {t('sessions.acpUsageTier', { tier: metaTier })}
                     </span>
                   )}
                 </div>
-              )}
-              {high && (
-                <span className={styles.telemetryTipWarning}>
-                  {t('sessions.acpContextNoticeHint')}
-                </span>
-              )}
-            </div>
-          )}
-
-          {hasUsageMeta && (
-            <div className={styles.contextRingMetaSection} data-acp-context-meta="">
-              <div className={styles.telemetryTipHead}>
-                <span className={styles.telemetryTipHeading}>{t('sessions.acpUsageQuotaHeading')}</span>
-                {metaTier && (
-                  <span className={styles.telemetryTierPill} data-acp-usage-tier={metaTier}>
-                    {t('sessions.acpUsageTier', { tier: metaTier })}
+                {hasTurnMeta && (
+                  <span className={styles.telemetryTipMeta} data-acp-usage-turn="">
+                    {t('sessions.acpUsageTurnTokens', {
+                      input: formatTokens(meta?.turnInputTokens ?? 0),
+                      output: formatTokens(meta?.turnOutputTokens ?? 0),
+                    })}
                   </span>
                 )}
-              </div>
-              {hasTurnMeta && (
-                <span className={styles.telemetryTipMeta} data-acp-usage-turn="">
-                  {t('sessions.acpUsageTurnTokens', {
-                    input: formatTokens(meta?.turnInputTokens ?? 0),
-                    output: formatTokens(meta?.turnOutputTokens ?? 0),
-                  })}
-                </span>
-              )}
-              {hasSubagentMeta && (
-                <span className={styles.telemetryTipMeta} data-acp-usage-subagent="">
-                  {t('sessions.acpUsageSubagentTokens', { tokens: formatTokens(meta!.subagentTokens!) })}
-                </span>
-              )}
-              {metaModels.length > 0 && (
-                <div className={styles.telemetryModelList} data-acp-usage-models="">
-                  {metaModels.map((entry) => {
-                    const tokensSummary = entry.inputTokens != null || entry.outputTokens != null
-                      ? t('sessions.acpUsageModelTokens', {
-                        input: formatTokens(entry.inputTokens ?? 0),
-                        output: formatTokens(entry.outputTokens ?? 0),
-                      })
-                      : entry.totalTokens != null
-                        ? formatTokens(entry.totalTokens)
+                {hasSubagentMeta && (
+                  <span className={styles.telemetryTipMeta} data-acp-usage-subagent="">
+                    {t('sessions.acpUsageSubagentTokens', { tokens: formatTokens(meta!.subagentTokens!) })}
+                  </span>
+                )}
+                {metaModels.length > 0 && (
+                  <div className={styles.telemetryModelList} data-acp-usage-models="">
+                    {metaModels.map((entry) => {
+                      const tokensSummary = entry.inputTokens != null || entry.outputTokens != null
+                        ? t('sessions.acpUsageModelTokens', {
+                          input: formatTokens(entry.inputTokens ?? 0),
+                          output: formatTokens(entry.outputTokens ?? 0),
+                        })
+                        : entry.totalTokens != null
+                          ? formatTokens(entry.totalTokens)
+                          : '';
+                      const cachedSummary = typeof entry.cachedTokens === 'number' && entry.cachedTokens > 0
+                        ? t('sessions.acpUsageModelCached', { cached: formatTokens(entry.cachedTokens) })
                         : '';
-                    const cachedSummary = typeof entry.cachedTokens === 'number' && entry.cachedTokens > 0
-                      ? t('sessions.acpUsageModelCached', { cached: formatTokens(entry.cachedTokens) })
-                      : '';
-                    const modelCost = entry.cost
-                      ? `${entry.cost.amount.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${entry.cost.currency}`
-                      : '';
-                    const detail = [tokensSummary, cachedSummary, modelCost].filter(Boolean).join(' · ');
-                    return (
-                      <div key={entry.model} className={styles.telemetryModelRow} data-acp-usage-model={entry.model}>
-                        <span className={styles.telemetryModelName} title={entry.model}>{entry.model}</span>
-                        {detail && <span className={styles.telemetryModelStats}>{detail}</span>}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {hasRateDetails && (
-            <div className={styles.contextRingRateSection} data-acp-context-rate="">
-              <div className={styles.telemetryTipHead}>
-                <span className={styles.telemetryTipHeading}>{t('sessions.acpTelemetryRate')}</span>
-                {hasLiveRate && (
-                  <span className={styles.telemetryLivePill} data-acp-popover-live-rate="">
-                    {t('sessions.acpRateValue', { rate: liveFormatted })}
-                  </span>
+                      const modelCost = entry.cost
+                        ? `${entry.cost.amount.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${entry.cost.currency}`
+                        : '';
+                      const detail = [tokensSummary, cachedSummary, modelCost].filter(Boolean).join(' · ');
+                      return (
+                        <div key={entry.model} className={styles.telemetryModelRow} data-acp-usage-model={entry.model}>
+                          <span className={styles.telemetryModelName} title={entry.model}>{entry.model}</span>
+                          {detail && <span className={styles.telemetryModelStats}>{detail}</span>}
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
-              {hasLiveRate && (
-                <span className={styles.telemetryTipLine}>
-                  {t('sessions.acpRateLive', { rate: liveFormatted })}
-                </span>
-              )}
-              {turnAvgFormatted ? (
-                <span className={styles.telemetryTipLine} data-acp-rate-average="turn">
-                  {t('sessions.acpRateTurnAverage', { rate: turnAvgFormatted })}
-                </span>
-              ) : prevAvgFormatted ? (
-                <span className={styles.telemetryTipLine} data-acp-rate-average="previous">
-                  {t('sessions.acpRatePreviousAverage', { rate: prevAvgFormatted })}
-                </span>
-              ) : null}
-              {turnTokens > 0 ? (
-                <span className={styles.telemetryTipMeta}>
-                  {t('sessions.acpRateTurnTokens', { tokens: formatTokens(turnTokens) })} · {t('sessions.acpRateEstimateNote')}
-                </span>
-              ) : prevTokens > 0 ? (
-                <span className={styles.telemetryTipMeta}>
-                  {t('sessions.acpRatePreviousTokens', { tokens: formatTokens(prevTokens) })} · {t('sessions.acpRateEstimateNote')}
-                </span>
-              ) : null}
-            </div>
-          )}
+            )}
+
+            {hasRateDetails && (
+              <div className={styles.contextRingRateSection} data-acp-context-rate="">
+                <div className={styles.telemetryTipHead}>
+                  <span className={styles.telemetryTipHeading}>{t('sessions.acpTelemetryRate')}</span>
+                  {hasLiveRate && (
+                    <span className={styles.telemetryLivePill} data-acp-popover-live-rate="">
+                      {t('sessions.acpRateValue', { rate: liveFormatted })}
+                    </span>
+                  )}
+                </div>
+                {hasLiveRate && (
+                  <span className={styles.telemetryTipLine}>
+                    {t('sessions.acpRateLive', { rate: liveFormatted })}
+                  </span>
+                )}
+                {turnAvgFormatted ? (
+                  <span className={styles.telemetryTipLine} data-acp-rate-average="turn">
+                    {t('sessions.acpRateTurnAverage', { rate: turnAvgFormatted })}
+                  </span>
+                ) : prevAvgFormatted ? (
+                  <span className={styles.telemetryTipLine} data-acp-rate-average="previous">
+                    {t('sessions.acpRatePreviousAverage', { rate: prevAvgFormatted })}
+                  </span>
+                ) : null}
+                {turnTokens > 0 ? (
+                  <span className={styles.telemetryTipMeta}>
+                    {t('sessions.acpRateTurnTokens', { tokens: formatTokens(turnTokens) })} · {t('sessions.acpRateEstimateNote')}
+                  </span>
+                ) : prevTokens > 0 ? (
+                  <span className={styles.telemetryTipMeta}>
+                    {t('sessions.acpRatePreviousTokens', { tokens: formatTokens(prevTokens) })} · {t('sessions.acpRateEstimateNote')}
+                  </span>
+                ) : null}
+              </div>
+            )}
+          </div>
 
           {((canCompact && onCompact) || onSummary) && (
             <div className={styles.contextRingActions}>

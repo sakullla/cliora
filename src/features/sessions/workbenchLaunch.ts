@@ -1,7 +1,7 @@
 import { native, nativeAvailable } from '../../lib/native';
 import type { HistorySession } from '../../types/history';
-import type { LaunchMode, LaunchRequest, LaunchResult } from '../../types/launch';
-import { launchYoloSupport, type AdapterDescriptor } from '../../types/native';
+import { cappedLaunchMode, preferredLaunchMode, type LaunchMode, type LaunchRequest, type LaunchResult, type LaunchSettings } from '../../types/launch';
+import { launchYoloSupport, preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
 
 export type WorkbenchRetry =
   | { kind: 'launch'; request: LaunchRequest }
@@ -20,6 +20,23 @@ export function workbenchSessionId(result: LaunchResult): string | null {
 /** A conversation is not a PTY session: it publishes its own snapshot. */
 export function isAcpLaunch(result: LaunchResult): boolean {
   return result.status === 'acp_started' || result.interaction === 'acp';
+}
+
+/** Home and the workbench preview the same route they launch. A later read can only reduce permissions. */
+export function recentResumePlan(
+  descriptor: AdapterDescriptor | undefined,
+  settings: LaunchSettings | null,
+  session: HistorySession | undefined,
+  shown?: LaunchMode,
+) {
+  const modeFor = (available: boolean) => {
+    const mode = preferredLaunchMode(settings, 'cli', available);
+    return shown ? cappedLaunchMode(shown, mode) : mode;
+  };
+  const conversationMode = modeFor(launchYoloSupport(descriptor, 'acp').available);
+  const request = session ? historyConversationRequest(descriptor, settings, session, conversationMode) : null;
+  const mode = request ? conversationMode : modeFor(preferredYoloAvailable(descriptor, settings, { resume: true }));
+  return { request, mode };
 }
 
 /**

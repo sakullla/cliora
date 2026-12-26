@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { useTranslation } from 'react-i18next';
 import { open as openNativeDialog } from '@tauri-apps/plugin-dialog';
 import { native, nativeAvailable } from '../../lib/native';
-import { displayPath, shortPath } from '../../lib/paths';
+import { displayPath, distinctPaths, shortPath } from '../../lib/paths';
 import { modLabel } from '../../lib/shortcut';
 import { FilterSelect, type FilterSelectOption } from '../../components/FilterSelect';
 import { GuideDialog } from '../../components/GuideDialog';
@@ -393,6 +393,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
   const attachmentSeqRef = useRef(0);
   const [caret, setCaret] = useState(0);
   const [attachError, setAttachError] = useState('');
+  const [promptStatusHost, setPromptStatusHost] = useState<HTMLDivElement | null>(null);
   const [dropHover, setDropHover] = useState(false);
   const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
   const [mentionActiveIdx, setMentionActiveIdx] = useState(0);
@@ -402,6 +403,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
   const [mentionPrompts, setMentionPrompts] = useState<PromptSummary[]>([]);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [slashActiveIdx, setSlashActiveIdx] = useState(0);
+  const quickPaths = useMemo(() => distinctPaths(recentProjects.map(project => project.path)), [recentProjects]);
+  const sessionFolders = useMemo(() => distinctPaths(recentSessions.flatMap(session => session.cwd ? [session.cwd] : []), 1), [recentSessions]);
   const [inlineCopyOpen, setInlineCopyOpen] = useState(false);
   const [inlinePrepareOpen, setInlinePrepareOpen] = useState(false);
   const toolNameById = useMemo(
@@ -942,6 +945,16 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
   const yoloDisabledHint = dialogYolo.available
     ? t('sessions.modeYoloDesc')
     : t(dialogYolo.reason === 'acp' ? 'sessions.launchYoloUnavailableAcp' : 'sessions.launchYoloUnavailableTerminal', { tool: toolLabel });
+  const hostSwitcher = remoteEnabled && showHostSwitcher && onTargetChange && (
+    <HostSwitcher
+      variant="chip"
+      targets={remoteTargets}
+      value={activeTargetId}
+      onChange={onTargetChange}
+      onManage={onManageHosts}
+    />
+  );
+  const hostInTitle = !windowChrome && !canClose && !inboxSlot && terminalTools.length > 0;
 
   return (
     <div
@@ -955,8 +968,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
         else if (canSubmitCompare) onLaunchCompare?.();
       }}
     >
-      {/* Chrome band over the stage: back-to-session at the top-left, native drag region, host chip and captionSlotRef. */}
-      <header
+      {(windowChrome || canClose || inboxSlot || (hostSwitcher && !hostInTitle)) && <header
         className={styles.chromeBar}
         data-window-titlebar={windowChrome ?? undefined}
         {...windowDragRegionProps(windowChrome)}
@@ -977,18 +989,10 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
         </div>
         <div className={styles.chromeTail}>
           {inboxSlot}
-          {remoteEnabled && showHostSwitcher && onTargetChange && (
-            <HostSwitcher
-              variant="chip"
-              targets={remoteTargets}
-              value={activeTargetId}
-              onChange={onTargetChange}
-              onManage={onManageHosts}
-            />
-          )}
+          {!hostInTitle && hostSwitcher}
         </div>
         {captionSlotRef && <span ref={captionSlotRef} className={styles.captionSlot} data-chrome={windowChrome ?? undefined} />}
-      </header>
+      </header>}
 
       <div className={styles.stageScroll} data-launcher-scroll="">
         <div className={styles.stageInner}>
@@ -1010,7 +1014,25 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
             <>
               <header className={styles.hero}>
                 <h2>{t('sessions.launcherTitle')}</h2>
-                <p>{draftOnly ? t('sessions.launchDraftOnly') : t('sessions.launcherSubtitle')}</p>
+                {hostInTitle && hostSwitcher}
+                {draftOnly && <p>{t('sessions.launchDraftOnly')}</p>}
+                {!draftOnly && !endpointId && accessOption && !comparing && (
+                  <span data-launcher-interaction="">
+                    <Segmented<'acp' | 'terminal'>
+                      size="sm"
+                      label={t('sessions.launchInteractionLabel')}
+                      value={dialogInteraction}
+                      options={[
+                        { value: 'acp', label: t('sessions.acpModeChat'), icon: <Icon name="chat" size={12} /> },
+                        { value: 'terminal', label: t('sessions.acpModeTerminal'), icon: <Icon name="terminal" size={12} /> },
+                      ]}
+                      onChange={(next) => {
+                        onSelectInteraction(next);
+                        onClearDialogError();
+                      }}
+                    />
+                  </span>
+                )}
               </header>
 
               {/* In-place launch error banner preserving prompt draft */}
@@ -1366,6 +1388,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                     {/* Where it runs and with what, as in the home page's box. */}
                     {!endpointId && <FilterSelect
                       className={styles.chip}
+                      variant="quiet"
                       label={t('sessions.pickWorkspaceLabel')}
                       value={workspaceValue}
                       options={workspaceOptionsWithFallback}
@@ -1378,6 +1401,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                     />}
                     {!endpointId && !comparing && <FilterSelect
                       className={styles.chip}
+                      variant="quiet"
                       label={t('sessions.pickToolLabel')}
                       value={selectedToolId}
                       options={cliSelectOptions}
@@ -1388,12 +1412,18 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                     />}
                     <PromptPicker
                       active={active && open}
+                      fit
+                      statusHost={promptStatusHost}
                       className={styles.promptPicker}
                       labelClassName={styles.promptPickerLabel}
                       context={promptContext}
                       sourceKey={`launcher:${workspaceValue}:${activeTargetId}`}
                       workspaces={businessWorkspaces}
-                      onPick={(prompt) => onChangeInitialPrompt(initialPrompt ? `${initialPrompt}\n${prompt.body}` : prompt.body)}
+                      onPick={(prompt) => {
+                        const text = initialPrompt ? `${initialPrompt}\n${prompt.body}` : prompt.body;
+                        onChangeInitialPrompt(text);
+                        scheduleCaret(text, text.length);
+                      }}
                     />
                   </div>
                   {comparing ? (
@@ -1424,6 +1454,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   </div>}
                 </div>
               </div>
+
+              <div className={styles.promptStatus} ref={setPromptStatusHost} />
 
               {!endpointId && goneRemovable.length > 0 && activeRemoteTarget && (
                 <p className={styles.goneNotice} role="status" data-remote-gone="">
@@ -1563,35 +1595,16 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                 </div>
               )}
 
-              {/* Grouped direct option pills below the composer card */}
+              {/* Keep approval and checkout choices in view before launch. */}
               {!comparing && <div className={styles.optionsRow}>
                 <div className={styles.optionsGroup} data-options-group="runtime" aria-label={t('sessions.launcherGroupRuntime')}>
-                  {/* Chat / Terminal segmented control */}
-                  {!draftOnly && !endpointId && accessOption && !comparing && (
-                    <span data-launcher-interaction="">
-                      <Segmented<'acp' | 'terminal'>
-                        size="sm"
-                        label={t('sessions.launchInteractionLabel')}
-                        value={dialogInteraction}
-                        options={[
-                          { value: 'acp', label: t('sessions.acpModeChat'), icon: <Icon name="chat" size={12} /> },
-                          { value: 'terminal', label: t('sessions.acpModeTerminal'), icon: <Icon name="terminal" size={12} /> },
-                        ]}
-                        onChange={(next) => {
-                          onSelectInteraction(next);
-                          onClearDialogError();
-                        }}
-                      />
-                    </span>
-                  )}
-
                   {/* Normal / YOLO segmented control (capability-gated) */}
                   <Segmented<LaunchMode>
                     size="sm"
                     label={t('sessions.launchModeLabel')}
                     value={launchMode}
                     options={[
-                      { value: 'normal', label: t('sessions.modeNormal') },
+                      { value: 'normal', label: t('sessions.modeNormal'), title: t('sessions.modeNormalDesc') },
                       { value: 'yolo', label: t('sessions.modeYolo'), disabled: !dialogYolo.available, title: yoloDisabledHint },
                     ]}
                     onChange={onChooseMode}
@@ -1604,8 +1617,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                       label={t('sessions.worktreePlace')}
                       value={dialogPlace}
                       options={[
-                        { value: 'direct', label: t('sessions.launcherPlaceDirect'), icon: <Icon name="folder" size={12} /> },
-                        { value: 'worktree', label: t('sessions.launcherPlaceWorktree'), icon: <Icon name="gitWorktree" size={12} /> },
+                        { value: 'direct', label: t('sessions.launcherPlaceDirect'), title: t('sessions.worktreePlaceDirectDesc') },
+                        { value: 'worktree', label: t('sessions.launcherPlaceWorktree'), title: t('sessions.worktreePlaceNewDesc') },
                       ]}
                       onChange={onChoosePlace}
                     />
@@ -1643,7 +1656,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                       <Icon name="sliders" size={13} />
                       <span>{t('sessions.launcherAdvancedDrawer')}</span>
                       {launchSummary.activeCount > 0 && (
-                        <span className={styles.advancedDot} data-advanced-count={launchSummary.activeCount}>
+                        <span className={styles.advancedCount} data-advanced-count={launchSummary.activeCount}>
                           {launchSummary.activeCount}
                         </span>
                       )}
@@ -1841,20 +1854,20 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   {recentProjects.length > 0 && (
                     <section className={styles.quickSection} aria-label={t('sessions.launcherQuickProjects')}>
                       <div className={styles.quickHead}>
-                        <span className={styles.quickTitle}>
-                          <span>{t('sessions.launcherQuickProjects')}</span>
-                        </span>
+                        <h3 className={styles.quickTitle}>{t('sessions.launcherQuickProjects')}</h3>
                         {onOpenHome && (
                           <button type="button" className={styles.quickLink} data-launcher-all-projects="" onClick={onOpenHome}>
                             <span>{t('sessions.launcherAllProjects')}</span>
-                            <Icon name="arrowRight" size={11} />
                           </button>
                         )}
                       </div>
                       <div className={styles.quickList}>
                         {recentProjects.map((project) => {
                           const busyItem = quickBusyId === `project:${project.id}`;
-                          const target = [project.toolName, t(project.interaction === 'acp' ? 'sessions.acpModeChat' : 'sessions.acpModeTerminal'), project.mode === 'yolo' ? t('sessions.modeYolo') : ''].filter(Boolean).join(' · ');
+                          const sameName = recentProjects.some(other => other.id !== project.id && other.name === project.name);
+                          const target = [project.toolName, t(project.interaction === 'acp' ? 'sessions.acpModeChat' : 'sessions.acpModeTerminal')].filter(Boolean).join(' · ');
+                          const mode = project.mode === 'yolo' ? t('sessions.modeYolo') : '';
+                          const description = [target, mode, displayPath(project.path)].filter(Boolean).join('\n');
                           return (
                             <button
                               key={`${project.isRemote ? 'remote:' : 'local:'}${project.id}`}
@@ -1863,7 +1876,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                               data-launcher-quick-project={project.id}
                               disabled={launching || (!!quickBusyId && !busyItem)}
                               aria-label={t('sessions.launcherQuickProjectAria', { name: project.name })}
-                              title={`${project.name}\n${displayPath(project.path)}\n${target}`}
+                              aria-description={description}
+                              title={`${project.name}\n${description}`}
                               onClick={() => onQuickLaunchProject?.(project)}
                             >
                               <span className={styles.quickIcon} aria-hidden="true">
@@ -1871,7 +1885,11 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                               </span>
                               <span className={styles.quickCopy}>
                                 <strong>{project.name}</strong>
-                                <small>{target} · {shortPath(displayPath(project.path))}</small>
+                                {sameName && <small title={displayPath(project.path)}>{quickPaths.get(project.path)}</small>}
+                              </span>
+                              <span className={styles.quickTarget}>
+                                <span>{target}</span>
+                                {mode && <strong>{mode}</strong>}
                               </span>
                               <span className={styles.quickAction} aria-hidden="true">
                                 <span>{busyItem ? t('sessions.loading') : project.unavailable ? t('sessions.pickToolLabel') : t('sessions.launcherQuickLaunch')}</span>
@@ -1887,13 +1905,10 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   {recentSessions.length > 0 && (
                     <section className={styles.quickSection} aria-label={t('sessions.launcherQuickSessions')}>
                       <div className={styles.quickHead}>
-                        <span className={styles.quickTitle}>
-                          <span>{t('sessions.launcherQuickSessions')}</span>
-                        </span>
+                        <h3 className={styles.quickTitle}>{t('sessions.launcherQuickSessions')}</h3>
                         {onOpenRecords && (
                           <button type="button" className={styles.quickLink} data-launcher-all-records="" onClick={onOpenRecords}>
                             <span>{t('sessions.launcherAllRecords')}</span>
-                            <Icon name="arrowRight" size={11} />
                           </button>
                         )}
                       </div>
@@ -1902,6 +1917,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                           const title = session.title.trim() || t('sessions.launcherQuickUntitled');
                           const time = formatRelativeTime(session.updatedAt);
                           const toolLabelText = toolNameById.get(session.toolId) ?? session.toolId;
+                          const mode = quickSessionMode?.(session) === 'yolo' ? t('sessions.modeYolo') : '';
+                          const description = [toolLabelText, mode, session.cwd && displayPath(session.cwd)].filter(Boolean).join('\n');
                           const busyItem = quickBusyId === `session:${session.id}`;
                           return (
                             <button
@@ -1911,7 +1928,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                               data-launcher-quick-session={session.id}
                               disabled={launching || (!!quickBusyId && !busyItem)}
                               aria-label={t('sessions.launcherQuickSessionAria', { title })}
-                              title={[title, toolLabelText, session.cwd ? displayPath(session.cwd) : ''].filter(Boolean).join('\n')}
+                              aria-description={description}
+                              title={`${title}\n${description}`}
                               onClick={() => onQuickResumeSession?.(session)}
                             >
                               <span className={styles.quickIcon} aria-hidden="true">
@@ -1919,9 +1937,11 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                               </span>
                               <span className={styles.quickCopy}>
                                 <strong>{title}</strong>
-                                <small>
-                                  {[toolLabelText, quickSessionMode?.(session) === 'yolo' ? t('sessions.modeYolo') : '', time, session.cwd ? shortPath(displayPath(session.cwd)) : ''].filter(Boolean).join(' · ')}
-                                </small>
+                                {session.cwd && <small title={displayPath(session.cwd)}>{sessionFolders.get(session.cwd)}</small>}
+                              </span>
+                              <span className={styles.quickTarget}>
+                                <span>{time}</span>
+                                {mode && <strong>{mode}</strong>}
                               </span>
                               <span className={styles.quickAction} aria-hidden="true">
                                 <span>{busyItem ? t('sessions.loading') : t('sessions.launcherQuickResume')}</span>

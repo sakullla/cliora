@@ -1,4 +1,4 @@
-import type { AcpAttachment, AcpDraftAttachment, AcpAvailableCommand, AcpConfigOption, AcpElicitationField, AcpElicitationSchema, AcpSessionConfig } from '../../../types/acp';
+import type { AcpAttachment, AcpDraftAttachment, AcpAvailableCommand, AcpConfigOption, AcpElicitationField, AcpElicitationSchema, AcpSessionConfig, AcpSessionSnapshot } from '../../../types/acp';
 import { terminalText, visibleControls } from './acpView.ts';
 import { safeTruncatePreservingSecrets } from './acpSummary.ts';
 
@@ -397,11 +397,19 @@ function ordered(settings: AcpSetting[]): AcpSetting[] {
     .map((entry) => entry.setting);
 }
 
-/** What the agent can take besides text, which the input's placeholder mentions. */
+/** Shared by the empty conversation, the input and its context menu. */
 export type ComposerCapabilities = { commands: boolean; files: boolean; image: boolean };
 
+export function composerCapabilities(snapshot: Pick<AcpSessionSnapshot, 'commands' | 'services' | 'projectId' | 'agent'>): ComposerCapabilities {
+  return {
+    commands: (snapshot.commands?.length ?? 0) > 0,
+    files: snapshot.services?.files ?? !snapshot.projectId?.startsWith('remote:'),
+    image: !!snapshot.agent?.promptCapabilities?.image,
+  };
+}
+
 /**
- * The input's placeholder: it names only what this agent and this session offer, so a
+ * The input description names only what this agent and this session offer, so a
  * `/` is mentioned only with declared commands, `@` only where files can be looked up,
  * and pictures only when the agent accepts images.
  */
@@ -577,6 +585,8 @@ export function listboxPlacement(input: {
   margin?: number;
   /** The least height a list may be squeezed to; below this it flips instead. */
   minHeight?: number;
+  /** An action above the draft may need to leave the input below it uncovered. */
+  preferAbove?: boolean;
 }): { top: number; left: number; placement: 'below' | 'above'; maxHeight: number; width: number } {
   const gap = input.gap ?? 4;
   const margin = input.margin ?? 8;
@@ -587,7 +597,7 @@ export function listboxPlacement(input: {
   const left = Math.min(Math.max(margin, input.anchor.left), Math.max(margin, viewportWidth - width - margin));
   const below = viewportHeight - input.anchor.bottom - gap - margin;
   const above = input.anchor.top - gap - margin;
-  const fitsBelow = input.popup.height <= below || below >= above || above < minHeight;
+  const fitsBelow = above < minHeight || (!input.preferAbove && (input.popup.height <= below || below >= above));
   const room = Math.max(minHeight, fitsBelow ? below : above);
   const maxHeight = Math.min(input.popup.height, room);
   const top = fitsBelow ? input.anchor.bottom + gap : Math.max(margin, input.anchor.top - gap - maxHeight);

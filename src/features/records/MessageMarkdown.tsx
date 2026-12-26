@@ -29,7 +29,7 @@ function CodeBlock({ language, value, children }: { language: string; value: str
     <div className={styles.codeBlock} data-wrapped={wrapped || undefined}>
       <div className={styles.codeHead}>
         <span className={styles.codeLanguage}>{language || t('records.markdown.code')}</span>
-        {lineCount > 1 && <span className={styles.codeLines}>{t('records.markdown.codeLines', { count: lineCount })}</span>}
+        {lineCount > 12 && <span className={styles.codeLines}>{t('records.markdown.codeLines', { count: lineCount })}</span>}
         <span className={styles.codeActions}>
           <button
             type="button"

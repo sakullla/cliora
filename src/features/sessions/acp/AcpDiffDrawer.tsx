@@ -3,6 +3,7 @@ import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMe
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { writeClipboard } from '../../../lib/clipboard';
+import { distinctPaths } from '../../../lib/paths';
 import type { AcpDiffChange, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, GitHunkActionResult } from '../../../types/acp';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDiff, type AcpDiffHunkReview } from './AcpDiff';
@@ -53,30 +54,13 @@ const DRAWER_FILTER_THRESHOLD = 12;
 /** Standalone docked drawer width bounds (matches CSS min/default and pointer resize). */
 const DIFF_DRAWER_MIN_WIDTH = 320;
 const DIFF_DRAWER_DEFAULT_MAX_WIDTH = 620;
-/**
- * Below this drawer width the toolbar's secondary actions always fold into the "⋯" menu
- * (ADR-8). Above it the toolbar measures its start group and folds by need: first the
- * scope keep/reject actions, then the whole compact layout (see `ToolbarFit`).
- */
-export const DIFF_TOOLBAR_COMPACT_WIDTH = 760;
-/** Below this drawer width the inline secondary actions drop their labels except Twiglane's. */
-export const DIFF_TOOLBAR_LABELED_WIDTH = 1200;
-
-/**
- * Measured fold widths of the toolbar for one content key: below `scopeAt` the scope
- * keep/reject actions move into "⋯", below `compactAt` the toolbar turns compact.
- * 0 means not measured yet (assume it fits). A content change resets both.
- */
-type ToolbarFit = { key: string; scopeAt: number; compactAt: number };
 
 type DrawerSecondaryAction = {
-  id: 'revert-file' | 'twiglane' | 'open-external' | 'scope-reject';
+  id: 'revert-file' | 'open-external' | 'file-keep' | 'file-reject' | 'scope-reject';
   label: string;
   title?: string;
-  icon: 'records' | 'branch' | 'arrowUpRight' | 'close';
+  icon: 'records' | 'arrowUpRight' | 'check' | 'close';
   disabled: boolean;
-  /** Only offered from the "⋯" menu; wide toolbars show it elsewhere. */
-  menuOnly?: boolean;
   tone?: 'danger';
   run: () => void;
 };
@@ -118,6 +102,7 @@ export type AcpDiffDrawerProps = {
   /** Optional scope switch between current turn, all conversation files, and real Git worktree changes. */
   scope?: AcpFilesScope;
   availableScopes?: readonly AcpFilesScope[];
+  filesByScope?: Record<AcpFilesScope, readonly ChangedFileEntry[]>;
   allFilesCount?: number;
   worktreeFilesCount?: number;
   worktreeBranch?: string | null;
@@ -126,7 +111,7 @@ export type AcpDiffDrawerProps = {
   worktreeDiffError?: string | null;
   onRefreshWorktree?: () => void;
   onRetryWorktreeDiff?: (path: string) => void;
-  onChangeScope?: (scope: AcpFilesScope) => void;
+  onChangeScope?: (scope: AcpFilesScope, path?: string) => void;
   onToggleScope?: () => void;
   onSelectPath: (path: string) => void;
   onClose: () => void;
@@ -160,6 +145,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   onBackToOverview,
   scope,
   availableScopes,
+  filesByScope,
   allFilesCount = 0,
   worktreeFilesCount = 0,
   worktreeBranch = null,
@@ -191,6 +177,9 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const commentsCtx = useContext(AcpDiffCommentsContext);
   const comments = commentsCtx?.comments ?? [];
   const [commentsListOpen, setCommentsListOpen] = useState(false);
+  const [commentTarget, setCommentTarget] = useState<{ id: string; path: string; scope: AcpFilesScope } | null>(null);
+  const clearCommentTarget = useCallback(() => setCommentTarget(null), []);
+  const [confirmClear, setConfirmClear] = useState(false);
   const [commentsNotice, setCommentsNotice] = useState<'' | 'inserted' | 'failed' | 'changed'>('');
   const [checkingComments, setCheckingComments] = useState(false);
   const [copyCommentsResult, setCopyCommentsResult] = useState<'' | 'copied' | 'failed'>('');
@@ -199,6 +188,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
 
   const drawerRef = useRef<HTMLElement | null>(null);
   const fileListRef = useRef<HTMLDivElement | null>(null);
+  const fileStripRef = useRef<HTMLDivElement | null>(null);
   const listId = useId();
   const [filter, setFilter] = useState('');
   const [openError, setOpenError] = useState('');
@@ -208,13 +198,8 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const [customWidth, setCustomWidth] = useState<number | null>(null);
   const [parentWidth, setParentWidth] = useState(0);
   const [resizing, setResizing] = useState(false);
-  const [drawerWidth, setDrawerWidth] = useState(0);
+  const [compact, setCompact] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [toolbarFit, setToolbarFit] = useState<ToolbarFit>({ key: '', scopeAt: 0, compactAt: 0 });
-  const toolbarStartRef = useRef<HTMLDivElement | null>(null);
-  const scopeActionsRef = useRef<HTMLSpanElement | null>(null);
-  /** What the last render laid out: its content key, drawer width and fold level (0 full, 1 scope folded, 2 compact). */
-  const toolbarLayoutRef = useRef<{ key: string; width: number; level: 0 | 1 | 2 } | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [errorCopyResult, setErrorCopyResult] = useState<'' | 'copied' | 'failed'>('');
@@ -228,6 +213,10 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     [files, filter, directory, repositoryRoot, scope],
   );
 
+  // Tabs have no second line for the folder. Keep the shortest unique suffix
+  // stable even when filtering temporarily removes one of two matching names.
+  const tabNames = useMemo(() => distinctPaths(files.map(entry => entry.path), 1), [files]);
+
   const activeEntry = useMemo(() => {
     if (!files.length) return null;
     if (activePath) {
@@ -238,6 +227,12 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   }, [files, filtered, activePath]);
 
   const activeIndex = activeEntry ? filtered.findIndex((entry) => entry.path === activeEntry.path) : -1;
+
+  useEffect(() => {
+    if (commentTarget && (!open || activeEntry?.path !== commentTarget.path || (scope ?? 'all') !== commentTarget.scope)) {
+      clearCommentTarget();
+    }
+  }, [open, activeEntry?.path, scope, commentTarget, clearCommentTarget]);
 
   // Checkpoint-net diff of the active file (ADR-1): reloaded whenever the scope,
   // the file or the review revision changes; the last answer stays shown
@@ -299,12 +294,14 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
 
   useEffect(() => {
     setOpenError('');
+    setOpenErrorKind('');
   }, [activeEntry?.path, open, reviewScope]);
 
   const rejectHunk = useCallback((range: DiffHunkRange) => {
     const current = reviewRef.current;
-    if (!current || !netDiff || pendingHash) return;
+    if (!current || !netDiff || pendingHash || stagingHash) return;
     setOpenError('');
+    setOpenErrorKind('');
     setPendingHash(range.hash);
     const hunk: AcpHunkRange = { oldStart: range.oldStart, oldCount: range.oldCount, newStart: range.newStart, newCount: range.newCount };
     void current.revertHunk(current.scope, netDiff, hunk)
@@ -320,13 +317,14 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         setReloadNonce((value) => value + 1);
       })
       .finally(() => setPendingHash(null));
-  }, [netDiff, pendingHash, t]);
+  }, [netDiff, pendingHash, stagingHash, t]);
 
   const runGitHunkAction = useCallback((kind: 'stage' | 'unstage', range: DiffHunkRange) => {
     const current = reviewRef.current;
     const fn = kind === 'stage' ? current?.stageHunk : current?.unstageHunk;
     if (!current || !fn || !netDiff || pendingHash || stagingHash) return;
     setOpenError('');
+    setOpenErrorKind('');
     setStagingHash(range.hash);
     const hunk: AcpHunkRange = { oldStart: range.oldStart, oldCount: range.oldCount, newStart: range.newStart, newCount: range.newCount };
     void fn(netDiff, hunk)
@@ -360,38 +358,19 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       onStage: review.stageHunk ? (range) => runGitHunkAction('stage', range) : undefined,
       onUnstage: review.unstageHunk ? (range) => runGitHunkAction('unstage', range) : undefined,
       onHunks: setActiveHunks,
-      fileActions: activeHunks.length > 0 ? <>
-        <button
-          type="button"
-          className={styles.diffHunkActionBtn}
-          data-tone="keep"
-          data-diff-file-keep=""
-          title={t('sessions.acpDiffFileKeepHint')}
-          disabled={activeHunks.every((range) => keptHashes.has(range.hash))}
-          onClick={() => keepDiffHunks(sessionId, activeHunks.map((range) => ({ path: keptPath, hash: range.hash })))}
-        >
-          <Icon name="check" size={10} />
-          <span>{t('sessions.acpDiffFileKeep')}</span>
-        </button>
-        {!onRevertFile && review.onRejectFile && <button
-          type="button"
-          className={styles.diffHunkActionBtn}
-          data-tone="danger"
-          data-diff-file-reject=""
-          aria-disabled={Boolean(review.busyReason) || undefined}
-          title={review.busyReason || t('sessions.acpDiffFileRejectHint')}
-          onClick={() => { if (!review.busyReason && activeEntry) review.onRejectFile?.(activeEntry.path); }}
-        >
-          <Icon name="close" size={10} />
-          <span>{t('sessions.acpDiffFileReject')}</span>
-        </button>}
-      </> : undefined,
     };
-  }, [netDiff, review, keptHashes, pendingHash, rejectHunk, activeHunks, sessionId, activeEntry, onRevertFile, t]);
+  }, [netDiff, review, keptHashes, pendingHash, stagingHash, rejectHunk, runGitHunkAction, sessionId]);
 
   useEffect(() => {
     if (!comments.length) setCommentsListOpen(false);
+    setConfirmClear(false);
   }, [comments.length]);
+
+  useEffect(() => {
+    if (!confirmClear) return undefined;
+    const timer = window.setTimeout(() => setConfirmClear(false), 3200);
+    return () => window.clearTimeout(timer);
+  }, [confirmClear]);
 
   useEffect(() => {
     if (!commentsNotice) return undefined;
@@ -399,11 +378,20 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     return () => window.clearTimeout(timer);
   }, [commentsNotice]);
 
-  useEffect(() => {
-    if (!open || !activeEntry) return;
-    const item = fileListRef.current?.querySelector<HTMLElement>('[data-selected="true"]');
-    item?.scrollIntoView({ block: 'nearest' });
-  }, [open, activeEntry?.path]);
+  const revealSelectedFile = useCallback(() => {
+    const strip = fileStripRef.current;
+    const tab = strip?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (tab && tab.offsetWidth) {
+      if (strip?.contains(document.activeElement)) tab.focus({ preventScroll: true });
+      tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } else {
+      fileListRef.current?.querySelector<HTMLElement>('[data-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (open && activeIndex >= 0) revealSelectedFile();
+  }, [open, activeEntry?.path, activeIndex, revealSelectedFile]);
 
   useEffect(() => {
     if (!open) {
@@ -415,85 +403,33 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   }, [open]);
 
   const hasActiveEntry = Boolean(activeEntry);
-  // The toolbar folds its secondary actions by the drawer's own width, which differs
-  // from the viewport when docked beside the conversation or inside the Inspector.
+  // CSS shrinks the toolbar in the same frame as the drawer. React only needs
+  // to move the external editor command when the menu layout changes.
   useLayoutEffect(() => {
     if (!open || !hasActiveEntry) return undefined;
     const drawer = drawerRef.current;
     if (!drawer) return undefined;
-    const measure = () => setDrawerWidth(Math.round(drawer.getBoundingClientRect().width));
+    const measure = () => {
+      const toolbar = drawer.querySelector<HTMLElement>('[data-acp-diff-toolbar]');
+      setCompact(Boolean(toolbar && getComputedStyle(toolbar).getPropertyValue('--diff-compact').trim() === '1'));
+      revealSelectedFile();
+    };
     measure();
     if (typeof ResizeObserver === 'undefined') return undefined;
     const observer = new ResizeObserver(measure);
     observer.observe(drawer);
     return () => observer.disconnect();
-  }, [open, hasActiveEntry]);
-
-  // Fold by need: when the start group's content (with the hover-only scope actions
-  // counted even while hidden) does not fit, remember the width it needs and fold one
-  // level. Runs before paint, so a too-wide layout is never shown.
-  const hasScopeReject = Boolean(review?.onRejectScope);
-  const hasBackToOverview = Boolean(onBackToOverview);
-  const hasRevertFile = Boolean(onRevertFile);
-  const hasOpenTwiglane = Boolean(onOpenTwiglane);
-  const hasOpenPath = Boolean(onOpenPath);
-  const hasLocateStep = Boolean(onLocateStep);
-  const hasRefreshWorktree = Boolean(onRefreshWorktree);
-  useLayoutEffect(() => {
-    const layout = toolbarLayoutRef.current;
-    const start = toolbarStartRef.current;
-    if (!open || !hasActiveEntry || !layout || !start || layout.level === 2 || layout.width <= 0) return;
-    // Lay the hidden scope actions out in the row (still invisible) just for this read,
-    // so the file name shrinks exactly as it would on hover; restored before paint.
-    const actions = scopeActionsRef.current;
-    if (actions) actions.style.position = 'static';
-    const shortfall = start.scrollWidth - start.clientWidth;
-    if (actions) actions.style.position = '';
-    if (shortfall <= 1) return;
-    const foldAt = layout.width + Math.ceil(shortfall);
-    setToolbarFit((prev) => {
-      const base = prev.key === layout.key ? prev : { key: layout.key, scopeAt: 0, compactAt: 0 };
-      if (layout.level === 0) return foldAt > base.scopeAt ? { ...base, scopeAt: foldAt } : base;
-      return foldAt > base.compactAt ? { ...base, compactAt: foldAt } : base;
-    });
-  }, [
-    open,
-    hasActiveEntry,
-    drawerWidth,
-    activeEntry?.path,
-    activeEntry?.change,
-    activeEntry?.added,
-    activeEntry?.removed,
-    netRevertedAbsent,
-    activeHunks.length,
-    scope,
-    worktreeBranch,
-    reviewScope,
-    hasScopeReject,
-    files.length,
-    filtered.length,
-    activeIndex,
-    isZh,
-    hasBackToOverview,
-    hasRevertFile,
-    hasOpenTwiglane,
-    openingTwiglane,
-    hasOpenPath,
-    hasLocateStep,
-    hasRefreshWorktree,
-    toolbarFit.key,
-    toolbarFit.scopeAt,
-    toolbarFit.compactAt,
-  ]);
+  }, [open, hasActiveEntry, revealSelectedFile]);
 
   useEffect(() => {
     setMoreOpen(false);
     setErrorCopyResult('');
   }, [activeEntry?.path, open]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!moreOpen) return undefined;
-    moreMenuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+    const menu = moreMenuRef.current;
+    (menu?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? menu)?.focus({ preventScroll: true });
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (target && (moreMenuRef.current?.contains(target) || moreButtonRef.current?.contains(target))) return;
@@ -625,21 +561,30 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     if (next && next.path !== activeEntry?.path) onSelectPath(next.path);
   }
 
-  /** The pill strip is one tablist: the arrow keys move between the files. */
   function handlePillKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if (!filtered.length) return;
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || !filtered.length) return;
     event.preventDefault();
     event.stopPropagation();
     const last = filtered.length - 1;
-    const base = activeIndex >= 0 ? activeIndex : 0;
-    const nextIndex = event.key === 'ArrowLeft' ? Math.max(0, base - 1) : Math.min(last, base + 1);
+    const base = Math.max(0, activeIndex);
+    const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? last
+      : event.key === 'ArrowLeft' ? Math.max(0, base - 1) : Math.min(last, base + 1);
     const next = filtered[nextIndex];
     if (next && next.path !== activeEntry?.path) onSelectPath(next.path);
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLElement>) {
+    if (moreOpen && (event.key === 'Escape' || event.key === 'Tab')) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        moreButtonRef.current?.focus({ preventScroll: true });
+      }
+      setMoreOpen(false);
+      return;
+    }
+    if (moreOpen) return;
     if (event.key === 'Escape') {
       const target = event.target as HTMLElement | null;
       if (target?.tagName === 'TEXTAREA' || target?.tagName === 'INPUT' || target?.tagName === 'SELECT') return;
@@ -652,7 +597,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && !event.ctrlKey && !event.metaKey) {
       const target = event.target as HTMLElement | null;
       const inInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.tagName === 'SELECT';
-      const inDiffContent = !!target?.closest('[data-acp-diff-content]');
+      const inDiffContent = !!target?.closest('[data-acp-diff-content], [data-acp-diff-comments-list]');
       if (!event.altKey && (inInput || inDiffContent)) return;
       if (filtered.length > 1) {
         event.preventDefault();
@@ -683,6 +628,14 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           event.preventDefault();
           event.stopPropagation();
           button.click();
+        } else {
+          // A single hunk has no previous/next controls but F7 still locates it.
+          const only = drawerRef.current?.querySelector<HTMLElement>('[data-diff-hunk-index="0"]');
+          if (only) {
+            event.preventDefault();
+            event.stopPropagation();
+            only.scrollIntoView({ block: 'center', inline: 'nearest' });
+          }
         }
       }
     }
@@ -731,79 +684,55 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const showMultiScopeSwitch = Boolean(availableScopes && availableScopes.length > 1 && onChangeScope && scope);
   const showToggleScope = Boolean(!showMultiScopeSwitch && onToggleScope && scope && allFilesCount > 0);
   const hasScopeControl = showMultiScopeSwitch || showToggleScope;
-  const labeledWidth = !(drawerWidth > 0 && drawerWidth < DIFF_TOOLBAR_LABELED_WIDTH);
-  // Everything that changes the start group's or the bar's natural width.
-  const toolbarFitKey = [
-    activeEntry.path, activeEntry.change, netRevertedAbsent, shownAdded, shownRemoved,
-    isWorktreeScope ? worktreeBranch ?? '' : '', review?.scope ?? '', Boolean(review?.onRejectScope),
-    hasScopeControl, scope ?? '', hasMultiple, activeIndex, filtered.length, labeledWidth, isZh,
-    Boolean(onBackToOverview), Boolean(onRevertFile), Boolean(onOpenTwiglane), openingTwiglane, Boolean(onOpenPath),
-    Boolean(canLocateEntry && onLocateStep), Boolean(isWorktreeScope && onRefreshWorktree),
-  ].join('\u0000');
-  const fit = toolbarFit.key === toolbarFitKey ? toolbarFit : null;
-  const compact = drawerWidth > 0 && (drawerWidth < DIFF_TOOLBAR_COMPACT_WIDTH || Boolean(fit && drawerWidth < fit.compactAt));
-  const foldScope = compact || Boolean(fit && drawerWidth < fit.scopeAt);
-  toolbarLayoutRef.current = { key: toolbarFitKey, width: drawerWidth, level: compact ? 2 : foldScope ? 1 : 0 };
-  const iconOnly = compact || !labeledWidth;
-
-  // Right-hand group: refresh, locate and close stay in the bar; these fold into "⋯" when narrow.
-  const secondaryActions: DrawerSecondaryAction[] = [];
-  if (onRevertFile) {
-    secondaryActions.push({
-      id: 'revert-file',
-      label: isZh ? '回退该文件' : 'Revert file',
-      title: isZh ? '预览并回退该文件至 Checkpoint 快照' : 'Preview & revert this file to checkpoint',
-      icon: 'records',
-      disabled: revertBusy,
-      run: () => onRevertFile(activeEntry.path),
+  const updatingHunk = Boolean(pendingHash || stagingHash);
+  const menuActions: DrawerSecondaryAction[] = [];
+  if (compact && onOpenPath) menuActions.push({
+    id: 'open-external',
+    label: t('sessions.acpDiffDrawerOpenExternal'),
+    icon: 'arrowUpRight',
+    disabled: opening,
+    run: () => handleExternalOpen(activeEntry),
+  });
+  if (netDiff && review && activeHunks.length > 0) {
+    menuActions.push({
+      id: 'file-keep',
+      label: t('sessions.acpDiffFileKeep'),
+      title: t('sessions.acpDiffFileKeepHint'),
+      icon: 'check',
+      disabled: updatingHunk || activeHunks.every((range) => keptHashes.has(range.hash)),
+      run: () => keepDiffHunks(sessionId, activeHunks.map((range) => ({ path: netDiff.path, hash: range.hash }))),
     });
-  }
-  if (onOpenPath) {
-    secondaryActions.push({
-      id: 'open-external',
-      label: t('sessions.acpDiffDrawerOpenExternal'),
-      icon: 'arrowUpRight',
-      disabled: opening,
-      run: () => handleExternalOpen(activeEntry),
-    });
-  }
-
-  if (foldScope && review?.onRejectScope) {
-    const currentReview = review;
-    secondaryActions.push({
-      id: 'scope-reject',
-      label: t(currentReview.scope === 'turn' ? 'sessions.acpDiffScopeRejectTurn' : 'sessions.acpDiffScopeRejectAll'),
-      title: currentReview.busyReason || undefined,
+    if (!onRevertFile && review.onRejectFile) menuActions.push({
+      id: 'file-reject',
+      label: t('sessions.acpDiffFileReject'),
+      title: review.busyReason || t('sessions.acpDiffFileRejectHint'),
       icon: 'close',
-      disabled: Boolean(currentReview.busyReason),
-      menuOnly: true,
       tone: 'danger',
-      run: () => { currentReview.onRejectScope?.(currentReview.scope); },
+      disabled: updatingHunk || Boolean(review.busyReason),
+      run: () => review.onRejectFile?.(activeEntry.path),
     });
   }
-  const inlineActions = secondaryActions.filter((action) => !action.menuOnly);
-  // Compact: every secondary action; scope folded only: just the scope review action.
-  const menuActions = compact ? secondaryActions : secondaryActions.filter((action) => action.menuOnly);
-
-  function secondaryActionAttr(id: DrawerSecondaryAction['id']): Record<string, string> {
-    if (id === 'revert-file') return { 'data-acp-diff-drawer-revert-file': '' };
-    if (id === 'twiglane') return { 'data-acp-diff-drawer-twiglane': '' };
-    if (id === 'scope-reject') return { 'data-acp-diff-scope-reject': '' };
-    return { 'data-acp-diff-drawer-open-external': '' };
-  }
+  if (onRevertFile) menuActions.push({
+    id: 'revert-file',
+    label: isZh ? '回退该文件' : 'Revert file',
+    title: isZh ? '预览并回退该文件至 Checkpoint 快照' : 'Preview & revert this file to checkpoint',
+    icon: 'records',
+    disabled: updatingHunk || revertBusy,
+    run: () => onRevertFile(activeEntry.path),
+  });
+  if (review?.onRejectScope) menuActions.push({
+    id: 'scope-reject',
+    label: t(review.scope === 'turn' ? 'sessions.acpDiffScopeRejectTurn' : 'sessions.acpDiffScopeRejectAll'),
+    title: review.busyReason || undefined,
+    icon: 'close',
+    disabled: updatingHunk || Boolean(review.busyReason),
+    tone: 'danger',
+    run: () => review.onRejectScope?.(review.scope),
+  });
 
   /** The "⋯" menu keeps focus inside: arrows move, Esc and Tab close it. */
   function handleMoreMenuKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
     const items = Array.from(moreMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
-    if (event.key === 'Escape' || event.key === 'Tab') {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        moreButtonRef.current?.focus({ preventScroll: true });
-      }
-      setMoreOpen(false);
-      return;
-    }
     if (!items.length) return;
     const index = items.indexOf(document.activeElement as HTMLButtonElement);
     let next = -1;
@@ -815,25 +744,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     event.preventDefault();
     event.stopPropagation();
     items[next]?.focus();
-  }
-
-  function renderInlineAction(action: DrawerSecondaryAction) {
-    const labeled = !iconOnly || action.id === 'twiglane';
-    return <button
-      key={action.id}
-      type="button"
-      className={labeled
-        ? `${styles.diffDrawerActionBtn}${action.id === 'twiglane' ? ` ${styles.diffDrawerTwiglaneBtn}` : ''}`
-        : styles.iconAction}
-      {...secondaryActionAttr(action.id)}
-      disabled={action.disabled}
-      aria-label={action.id === 'twiglane' ? t('sessions.acpDiffDrawerTwiglane') : action.label}
-      title={action.title ?? action.label}
-      onClick={action.run}
-    >
-      <Icon name={action.icon} size={12} />
-      {labeled && <span>{action.label}</span>}
-    </button>;
   }
 
   /** "发送全部批注": one Markdown block into the composer draft; nothing is sent. */
@@ -883,7 +793,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         onClick={() => setCommentsListOpen((value) => !value)}
       >
         <Icon name="chevronRight" size={11} className={inspectorStyles.commentsBarChevron} />
-        <Icon name="chat" size={12} />
         <span className={inspectorStyles.commentsBarCount} data-acp-diff-comments-count={comments.length}>
           {t('sessions.acpDiffCommentsCount', { count: comments.length })}
           {staleCommentCount > 0 && <> · {t('sessions.acpReviewStaleCount', { count: staleCommentCount })}</>}
@@ -921,12 +830,26 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           className={inspectorStyles.commentsBarBtn}
           data-tone="danger"
           data-acp-diff-comments-clear=""
-          aria-label={t('sessions.acpDiffCommentsClearAria')}
+          data-confirming={confirmClear ? '' : undefined}
+          aria-label={t(confirmClear ? 'sessions.acpDiffCommentsConfirmClear' : 'sessions.acpDiffCommentsClearAria')}
           title={t('sessions.acpDiffCommentsClearAria')}
-          onClick={() => commentsCtx.clearComments()}
+          onBlur={() => setConfirmClear(false)}
+          onKeyDown={event => {
+            if (event.key !== 'Escape' || !confirmClear) return;
+            event.stopPropagation();
+            setConfirmClear(false);
+          }}
+          onClick={() => {
+            if (comments.length > 1 && !confirmClear) {
+              setConfirmClear(true);
+              return;
+            }
+            setConfirmClear(false);
+            commentsCtx.clearComments();
+          }}
         >
           <Icon name="trash" size={11} />
-          <span>{t('sessions.acpDiffCommentsClear')}</span>
+          <span>{t(confirmClear ? 'sessions.acpDiffCommentsConfirmClear' : 'sessions.acpDiffCommentsClear')}</span>
         </button>
       </div>
     </div>
@@ -937,15 +860,32 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     {commentsListOpen && <ul className={inspectorStyles.commentsPreviewList} data-acp-diff-comments-list="">
       {comments.map((comment) => {
         const relPath = normalizeReviewPath(comment.path, directory);
-        const matchingFile = files.find((entry) => entry.path === comment.path || normalizeReviewPath(entry.path, directory) === relPath);
+        const line = t(comment.side === 'old' ? 'sessions.acpDiffCommentOldLine' : 'sessions.acpDiffCommentLine', { line: comment.line });
+        const location = <><span>{relPath}</span><span>{line}</span></>;
+        const targetScope = comment.scope ?? scope ?? 'all';
+        const changeScope = targetScope !== (scope ?? 'all');
+        const candidates = changeScope
+          ? onChangeScope && availableScopes?.includes(targetScope) && filesByScope?.[targetScope]
+          : files;
+        const matchingFile = candidates && candidates.find(entry => entry.path === comment.path || normalizeReviewPath(entry.path, directory) === relPath);
         return <li key={comment.id} className={inspectorStyles.commentsPreviewItem} data-comment-id={comment.id} data-sent={comment.sentAt ? '' : undefined}>
           <div className={inspectorStyles.commentsPreviewMeta}>
             {matchingFile
-              ? <button type="button" className={inspectorStyles.commentsPreviewPathBtn} title={`${relPath}:${comment.line}`} onClick={() => onSelectPath(matchingFile.path)}>
-                {relPath}:{comment.line}
+              ? <button
+                type="button"
+                className={inspectorStyles.commentsPreviewPathBtn}
+                title={`${relPath} · ${line}`}
+                onClick={() => {
+                  setFilter('');
+                  setCommentsListOpen(false);
+                  setCommentTarget(comment.stale ? null : { id: comment.id, path: matchingFile.path, scope: targetScope });
+                  if (changeScope) onChangeScope?.(targetScope, matchingFile.path);
+                  else onSelectPath(matchingFile.path);
+                }}
+              >
+                {location}
               </button>
-              : <span className={inspectorStyles.commentsPreviewPath} title={`${relPath}:${comment.line}`}>{relPath}:{comment.line}</span>}
-            {comment.stale && <span data-acp-comment-stale="">{t('sessions.acpReviewChanged')}</span>}
+              : <span className={inspectorStyles.commentsPreviewPath} title={`${relPath} · ${line}`}>{location}</span>}
             {comment.delivery && <span className={inspectorStyles.commentsPreviewSent}>{reviewStatus(comment.delivery, isZh)}</span>}
             <button
               type="button"
@@ -958,6 +898,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
               <Icon name="close" size={10} />
             </button>
           </div>
+          {comment.stale && <span data-acp-comment-stale="">{t('sessions.acpReviewChanged')}</span>}
           {comment.stale && <code className={inspectorStyles.commentsPreviewBody}>{comment.codeExcerpt}</code>}
           <p className={inspectorStyles.commentsPreviewBody}>{comment.body}</p>
         </li>;
@@ -1003,12 +944,11 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       onDoubleClick={() => setCustomWidth(null)}
     />}
     <div
-      className={`${styles.diffDrawerHead} ${inspectorStyles.diffHeadRefined} ${inspectorStyles.diffToolbar}`}
+      className={inspectorStyles.diffToolbar}
       data-acp-diff-toolbar=""
-      data-compact={compact || undefined}
-      data-icon-only={iconOnly || undefined}
+      data-multiple={hasMultiple || undefined}
     >
-      <div ref={toolbarStartRef} className={`${styles.diffDrawerHeading} ${inspectorStyles.diffToolbarStart}`} data-acp-diff-toolbar-group="start">
+      <div className={inspectorStyles.diffToolbarStart} data-acp-diff-toolbar-group="start">
         {onBackToOverview && <button
           type="button"
           className={inspectorStyles.diffBackBtn}
@@ -1020,14 +960,13 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           <Icon name="arrowLeft" size={12} />
           <span className={inspectorStyles.diffBackLabel}>{t('sessions.acpInspectorBackChanges')}</span>
         </button>}
-        <Icon name="file" size={14} className={styles.diffDrawerGlyph} />
-        <div className={`${styles.diffDrawerPathGroup} ${inspectorStyles.diffToolbarPath}`} title={activeEntry.path} data-acp-diff-toolbar-path="">
+        <div className={inspectorStyles.diffToolbarPath} title={activeEntry.path} data-acp-diff-toolbar-path="">
           <strong className={styles.diffDrawerName}>{activeName}</strong>
           {activeFolder && <span className={styles.diffDrawerFolder}>{activeFolder}</span>}
         </div>
-        <AcpCopyButton text={shownPath} label={t('sessions.acpDiffDrawerCopyPath')} className={styles.diffDrawerCopyPath} />
+        <AcpCopyButton text={shownPath} label={t('sessions.acpDiffDrawerCopyPath')} className={inspectorStyles.diffCopyPath} />
         <span
-          className={`${styles.changedFileBadge} ${inspectorStyles.diffToolbarChip}`}
+          className={inspectorStyles.diffToolbarChip}
           data-change={netRevertedAbsent ? 'delete' : activeEntry.change}
           data-acp-diff-reverted-badge={netRevertedAbsent || undefined}
           data-acp-diff-toolbar-status=""
@@ -1041,20 +980,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         {(shownAdded > 0 || shownRemoved > 0) && <span className={`${styles.changedFilesStats} ${inspectorStyles.diffToolbarStats}`} data-acp-diff-drawer-stats="">
           {shownAdded > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: shownAdded })}</span>}
           {shownRemoved > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: shownRemoved })}</span>}
-        </span>}
-        {review?.onRejectScope && !foldScope && <span ref={scopeActionsRef} className={`${styles.diffScopeReviewActions} ${inspectorStyles.diffToolbarScopeActions}`} data-acp-diff-scope-actions="">
-          <button
-            type="button"
-            className={styles.diffHunkActionBtn}
-            data-tone="danger"
-            data-acp-diff-scope-reject=""
-            aria-disabled={Boolean(review.busyReason) || undefined}
-            title={review.busyReason || undefined}
-            onClick={() => { if (!review.busyReason) review.onRejectScope?.(review.scope); }}
-          >
-            <Icon name="close" size={10} />
-            <span>{t(review.scope === 'turn' ? 'sessions.acpDiffScopeRejectTurn' : 'sessions.acpDiffScopeRejectAll')}</span>
-          </button>
         </span>}
       </div>
       {(hasScopeControl || hasMultiple) && <div className={inspectorStyles.diffToolbarCenter} data-acp-diff-toolbar-group="center">
@@ -1108,7 +1033,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           </button>
         </div>}
       </div>}
-      <div className={`${styles.diffDrawerActions} ${inspectorStyles.diffToolbarEnd}`} data-acp-diff-toolbar-group="end">
+      <div className={inspectorStyles.diffToolbarEnd} data-acp-diff-toolbar-group="end">
         {isWorktreeScope && onRefreshWorktree && <button
           type="button"
           className={styles.iconAction}
@@ -1125,7 +1050,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           className={`${styles.diffDrawerActionBtn} ${styles.diffDrawerTwiglaneBtn}`}
           data-acp-diff-drawer-twiglane=""
           data-primary="true"
-          data-compact={compact || undefined}
           disabled={openingTwiglane}
           aria-label={t('sessions.acpDiffDrawerTwiglane')}
           title={t('sessions.reviewHint')}
@@ -1134,19 +1058,29 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           <Icon name="branch" size={12} />
           <span>{openingTwiglane ? t('sessions.acpDiffDrawerTwiglaneOpening') : t('sessions.acpDiffDrawerTwiglane')}</span>
         </button>}
-        {!compact && inlineActions.filter((action) => action.id !== 'open-external').map(renderInlineAction)}
         {canLocateEntry && onLocateStep && <button
           type="button"
-          className={iconOnly ? styles.iconAction : styles.diffDrawerActionBtn}
+          className={styles.diffDrawerActionBtn}
           data-acp-diff-drawer-locate=""
           aria-label={t('sessions.acpDiffDrawerLocate')}
           title={t('sessions.acpDiffDrawerLocate')}
           onClick={() => onLocateStep(activeEntry.lastStepId || activeEntry.stepId)}
         >
           <Icon name="arrowDown" size={12} />
-          {!iconOnly && <span>{t('sessions.acpDiffDrawerLocate')}</span>}
+          <span>{t('sessions.acpDiffDrawerLocate')}</span>
         </button>}
-        {!compact && inlineActions.filter((action) => action.id === 'open-external').map(renderInlineAction)}
+        {!compact && onOpenPath && <button
+          type="button"
+          className={styles.diffDrawerActionBtn}
+          data-acp-diff-drawer-open-external=""
+          disabled={opening}
+          aria-label={t('sessions.acpDiffDrawerOpenExternal')}
+          title={t('sessions.acpDiffDrawerOpenExternal')}
+          onClick={() => handleExternalOpen(activeEntry)}
+        >
+          <Icon name="arrowUpRight" size={12} />
+          <span>{t('sessions.acpDiffDrawerOpenExternal')}</span>
+        </button>}
         {menuActions.length > 0 && <span className={inspectorStyles.diffMoreWrap}>
           <button
             ref={moreButtonRef}
@@ -1166,6 +1100,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
             className={inspectorStyles.diffMoreMenu}
             data-acp-diff-drawer-more-menu=""
             role="menu"
+            tabIndex={-1}
             aria-label={t('sessions.acpDiffDrawerMore')}
             onKeyDown={handleMoreMenuKeyDown}
           >
@@ -1175,7 +1110,11 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
               role="menuitem"
               className={inspectorStyles.diffMoreItem}
               data-tone={action.tone}
-              {...secondaryActionAttr(action.id)}
+              data-acp-diff-drawer-revert-file={action.id === 'revert-file' ? '' : undefined}
+              data-acp-diff-drawer-open-external={action.id === 'open-external' ? '' : undefined}
+              data-acp-diff-scope-reject={action.id === 'scope-reject' ? '' : undefined}
+              data-diff-file-keep={action.id === 'file-keep' ? '' : undefined}
+              data-diff-file-reject={action.id === 'file-reject' ? '' : undefined}
               data-acp-diff-more-item={action.id}
               disabled={action.disabled}
               title={action.title}
@@ -1260,6 +1199,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         </div>
       </div>}
       <div
+        ref={fileStripRef}
         className={inspectorStyles.diffFileStrip}
         data-acp-diff-file-strip=""
         role="tablist"
@@ -1276,18 +1216,17 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
             id={pillId(index)}
             aria-controls={contentPanelId}
             aria-selected={selected}
-            tabIndex={selected ? 0 : -1}
+            tabIndex={selected || (activeIndex < 0 && index === 0) ? 0 : -1}
             className={inspectorStyles.diffFilePill}
             data-selected={selected || undefined}
             title={entry.path}
             onClick={() => onSelectPath(entry.path)}
           >
             <span className={inspectorStyles.diffStatusMark} data-change={entry.change} data-untracked={untrackedPaths?.has(entry.path) || undefined} aria-hidden="true">
-              <span className={styles.diffDrawerChangeDot} data-change={entry.change} />
               <span className={inspectorStyles.diffStatusLetter}>{diffChangeLetter(entry.change, untrackedPaths?.has(entry.path))}</span>
             </span>
             <span className={styles.srOnly}>{t(changeBadgeKey(entry.change))}</span>
-            <span className={inspectorStyles.diffFilePillName}>{name}</span>
+            <span className={inspectorStyles.diffFilePillName}>{tabNames.get(entry.path) || name}</span>
           </button>;
         }) : <span className={inspectorStyles.diffStripEmpty}>{t('sessions.acpProcessFilesEmpty')}</span>}
       </div>
@@ -1350,7 +1289,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                     data-acp-diff-file-status={diffChangeLetter(entry.change, untrackedPaths?.has(entry.path))}
                     aria-hidden="true"
                   >
-                    <span className={styles.diffDrawerChangeDot} data-change={entry.change} />
                     <span className={inspectorStyles.diffStatusLetter}>{diffChangeLetter(entry.change, untrackedPaths?.has(entry.path))}</span>
                   </span>
                   <span className={styles.srOnly}>{t(changeBadgeKey(entry.change))}</span>
@@ -1423,6 +1361,8 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
               hunkReview={hunkReview}
               commentScope={reviewScope ?? scope}
               commentsEnabled
+              focusCommentId={commentTarget?.id}
+              onCommentFocused={clearCommentTarget}
             />
           </div>
           : netRevertedAbsent
@@ -1498,8 +1438,10 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                     onOpenPath={onOpenPath}
                     onOpenTwiglane={onOpenTwiglane ? handleOpenTwiglane : undefined}
                     twiglaneBusy={openingTwiglane}
-                    commentScope={scope}
+                    commentScope={scope ?? 'all'}
                     commentsEnabled={index === activeEntry.diffs.length - 1}
+                    focusCommentId={!netFileKey || net?.fileKey === netFileKey ? commentTarget?.id : undefined}
+                    onCommentFocused={clearCommentTarget}
                   />}
               </div>;
             })
@@ -1533,8 +1475,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                   </button>}
                   {onOpenPath && <button
                     type="button"
-                    className={styles.action}
-                    data-variant="secondary"
+                    className={styles.diffDrawerActionBtn}
                     data-acp-diff-error-open=""
                     disabled={opening}
                     onClick={() => handleExternalOpen(activeEntry)}
@@ -1544,8 +1485,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                   </button>}
                   <button
                     type="button"
-                    className={styles.action}
-                    data-variant="secondary"
+                    className={styles.diffDrawerActionBtn}
                     data-acp-diff-error-copy=""
                     data-copy-result={errorCopyResult || undefined}
                     onClick={handleCopyErrorPath}

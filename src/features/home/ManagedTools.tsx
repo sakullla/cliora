@@ -7,7 +7,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { nativeAvailable } from '../../lib/native';
 import { useToastContext } from '../../lib/toast';
 import type { LaunchRequest } from '../../types/launch';
-import { useLaunchSettings } from './useLaunchSettings';
+import type { LaunchPreferences } from './useLaunchSettings';
 import { cappedLaunchMode, preferredLaunchMode, worktreeIntentForNewWorkbench } from '../../types/launch';
 import { preferredYoloAvailable, type AdapterDescriptor, type ApplyComparison, type RegisteredToolWorkspace, type ToolProbe } from '../../types/native';
 import type { RemoteCliProbe } from '../../types/remote';
@@ -131,7 +131,7 @@ function ProfileMenu({ label, profiles, selected, appliedCurrent, disabled, titl
   // One line like the chip group: the model stays in the tooltip and the open list.
   const hover = [selected ? profileLabel(selected.name, selected.connection) : '', title].filter(Boolean).join(t('home.tools.titleSeparator'));
   return <div className={styles.switcher}>
-    <FilterSelect className={styles.switchSelect} label={label} value={selected?.id ?? ''} options={options} placeholder={t('home.tools.pickProfile')} disabled={disabled} title={hover || undefined} variant="accent" triggerDetail={false} searchLabel={t('home.tools.searchProfile')} searchPlaceholder={t('home.tools.searchProfilePlaceholder')} onChange={(value) => { if (value !== selected?.id || !appliedCurrent) onSwitch(value); }} onTriggerKeyDown={onTriggerKey} />
+    <FilterSelect className={styles.switchSelect} label={label} value={selected?.id ?? ''} options={options} placeholder={t('home.tools.pickProfile')} disabled={disabled} title={hover || undefined} variant="quiet" triggerDetail={false} searchLabel={t('home.tools.searchProfile')} searchPlaceholder={t('home.tools.searchProfilePlaceholder')} onChange={(value) => { if (value !== selected?.id || !appliedCurrent) onSwitch(value); }} onTriggerKeyDown={onTriggerKey} />
   </div>;
 }
 
@@ -139,7 +139,16 @@ function ProfileMenu({ label, profiles, selected, appliedCurrent, disabled, titl
  *  `rechecking` was missing when it was last read. */
 export type ToolInstalls = Record<string, 'installed' | 'missing' | 'rechecking'>;
 
-export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', onInstalls, onOpenTool, onWorkbenchSession, onWorkbenchFailure }: { tools: AdapterDescriptor[]; visible?: boolean; remoteTargetId?: string; onInstalls?: (installs: ToolInstalls) => void; onOpenTool: (toolId: string, intent?: WorkspaceOpenIntent) => void; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void }) {
+export function ManagedTools({ tools, launchPreferences, visible = true, remoteTargetId = 'local', onInstalls, onOpenTool, onWorkbenchSession, onWorkbenchFailure }: {
+  tools: AdapterDescriptor[];
+  launchPreferences: LaunchPreferences;
+  visible?: boolean;
+  remoteTargetId?: string;
+  onInstalls?: (installs: ToolInstalls) => void;
+  onOpenTool: (toolId: string, intent?: WorkspaceOpenIntent) => void;
+  onWorkbenchSession?: (sessionId: string) => void;
+  onWorkbenchFailure?: (failure: WorkbenchFailure) => void;
+}) {
   const { t } = useTranslation();
   const remoteReads = useRemoteReads(remoteTargetId, tools.map(item => item.id).join('|'), visible);
   const native = remoteReads.native;
@@ -148,7 +157,7 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
     const workspace = cached ?? null;
     return workspace ? [[tool.id, { workspace, error: null, busy: false, activity: null, notice: null }]] : [];
   })));
-  const { settings: launchSettings, ready: launchSettingsReady } = useLaunchSettings();
+  const { settings: launchSettings, ready: launchSettingsReady } = launchPreferences;
   const toasts = useToastContext();
   const [conflict, setConflict] = useState<{ toolId: string; toolName: string; profileName: string; comparison: ApplyComparison } | null>(null);
   const [conflictError, setConflictError] = useState('');
@@ -563,7 +572,7 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
       const version = statusState !== 'ok' ? null : isRemote ? remote?.version || null : workspace?.probe.installations.find((item) => item.path === workspace.probe.selectedPath)?.version ?? null;
       const status = version
         ? <span className={styles.version} data-status="managedTool.ok" title={t('home.tools.versionTitle', { version })}>{version}</span>
-        : <StatusBadge dot domain="managedTool" state={statusState} />;
+        : <StatusBadge dot={statusState !== 'missing'} domain="managedTool" state={statusState} />;
       // Install guidance and the edit entry after a failure are recovery paths, so they stay on the row;
       // for a healthy tool the edit entry sits in the row menu.
       const recovery = (workspace && !installed) || !!loaded?.error || line?.tone === 'error';

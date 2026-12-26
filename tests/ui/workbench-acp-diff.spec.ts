@@ -175,6 +175,7 @@ test('worktree scope reports clear non-Git, SSH unverified, and unsupported endp
 });
 
 test('worktree diff read failure displays error card and retries cleanly back to loaded diff', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
   await installAcpMock(page, {
     conversations: [diffSnapshot()],
     worktreeChanges: {
@@ -204,7 +205,7 @@ test('worktree diff read failure displays error card and retries cleanly back to
     win.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
       if (command === 'acp_worktree_file_diff' && !failedOnce) {
         failedOnce = true;
-        throw { message: '临时读取工作树 Diff 失败' };
+        throw { message: '临时读取工作树 Diff 失败 ' + 'nested/path/'.repeat(64) };
       }
       return origInvoke(command, args);
     };
@@ -218,9 +219,12 @@ test('worktree diff read failure displays error card and retries cleanly back to
 
   const errorCard = page.locator('[data-acp-diff-error-card]');
   await expect(errorCard).toBeVisible();
+  await page.locator('[data-acp-body]').first().evaluate(node => { node.style.maxWidth = '320px'; });
   await expect(errorCard).toContainText('临时读取工作树 Diff 失败');
   const retryBtn = errorCard.locator('[data-acp-diff-error-retry]');
-  await expect(retryBtn).toBeVisible();
+  await expect(retryBtn).toBeInViewport({ ratio: 1 });
+  await expect(errorCard.locator('[data-acp-diff-error-copy]')).toBeInViewport({ ratio: 1 });
+  expect(await errorCard.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
   await retryBtn.click();
 
   await expect(errorCard).toHaveCount(0);
@@ -273,9 +277,132 @@ async function openFileDrawer(page: Page, path: string): Promise<Locator> {
   return drawer;
 }
 
+test('a full-pane review keeps the draft and plan out of the tab order and returns to the reviewed file', async ({ page }) => {
+  await page.setViewportSize({ width: 1560, height: 920 });
+  await installAcpMock(page, { conversations: [diffSnapshot({
+    plan: [{ content: '核对输入', priority: 'high', status: 'completed' }],
+  })] });
+  await openWorkbench(page);
+  const main = page.locator('[data-acp-main]');
+  const plan = main.locator('[data-acp-plan]');
+  const input = main.locator('[data-acp-input-wrap] textarea');
+  await input.fill('保留这段草稿');
+  await plan.locator('summary').click();
+  await expect(plan).toHaveAttribute('open', '');
+  const drawer = await openFileDrawer(page, 'C:/work/src/math.ts');
+  await expect(drawer).toBeFocused();
+  await expect(main).toBeHidden();
+  await input.evaluate(node => node.focus());
+  await expect(drawer).toBeFocused();
+  await page.keyboard.press('Escape');
+  const file = page.locator('[data-acp-inspector-file="C:/work/src/math.ts"]');
+  await expect(file).toBeFocused();
+  await expect(plan).toBeVisible();
+  await expect(plan).toHaveAttribute('open', '');
+  await expect(input).toHaveValue('保留这段草稿');
+  await file.press('Enter');
+  await drawer.locator('[data-acp-diff-drawer-close]').click();
+  await expect(input).toBeFocused();
+});
+
+test('locating a step from a review reveals the conversation even with a docked inspector', async ({ page }) => {
+  await page.setViewportSize({ width: 1560, height: 920 });
+  await installAcpMock(page, { conversations: [diffSnapshot()] });
+  await openWorkbench(page);
+  const drawer = await openFileDrawer(page, 'C:/work/src/math.ts');
+  await drawer.getByRole('button', { name: '定位到步骤', exact: true }).first().click();
+  await expect(drawer).toHaveCount(0);
+  await expect(page.locator('[data-acp-inspector]')).toHaveAttribute('data-mode', 'overview');
+  await expect(page.locator('[data-acp-main]')).toBeVisible();
+  await expect(page.getByRole('log').locator(':focus')).toHaveCount(1);
+});
+
 function intersects(a: { x: number; y: number; width: number; height: number }, b: { x: number; y: number; width: number; height: number }) {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
+
+test('the focused diff keeps the filename, Back and Close accessible across small panes without hover jumps', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 640 });
+  await installAcpMock(page, REVIEW_MOCK);
+  await openWorkbench(page);
+  const drawer = await openFileDrawer(page, 'C:/work/src/values.ts');
+  const body = page.locator('[data-acp-body="a1"]');
+  const toolbar = drawer.locator('[data-acp-diff-toolbar]');
+  const code = drawer.locator('[data-op]').first();
+  await expect(drawer.locator('[data-diff-hunk-group]')).toHaveCount(2);
+  const before = (await code.boundingBox())!.y;
+  await drawer.locator('[data-diff-wrap]').hover();
+  expect((await code.boundingBox())!.y).toBe(before);
+  // A resize can cross both breakpoints in a single paint, before ResizeObserver runs.
+  const overflow = await body.evaluate(node => {
+    node.style.maxWidth = '320px';
+    const bar = node.querySelector<HTMLElement>('[data-acp-diff-toolbar]')!;
+    return bar.scrollWidth - bar.clientWidth;
+  });
+  expect(overflow).toBeLessThanOrEqual(1);
+  await page.setViewportSize({ width: 720, height: 480 });
+  await expect.poll(() => toolbar.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await expect(drawer.locator('[data-acp-diff-toolbar-path] strong')).toHaveText('values.ts');
+  for (const selector of ['[data-acp-inspector-back]', '[data-acp-diff-toolbar-path] strong',
+    '[data-acp-diff-drawer-twiglane]', '[data-acp-diff-drawer-more]', '[data-acp-diff-drawer-close]']) {
+    const item = drawer.locator(selector);
+    await expect(item).toBeInViewport({ ratio: 1 });
+    expect(await item.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+    })).toBe(true);
+  }
+  const more = drawer.locator('[data-acp-diff-drawer-more]');
+  await more.press('Enter');
+  const keep = drawer.locator('[data-diff-file-keep]');
+  await expect(keep).toBeInViewport({ ratio: 1 });
+  await keep.press('Escape');
+  await expect(more).toBeFocused();
+  await more.press('Enter');
+  await keep.click();
+  await expect(drawer.locator('[data-diff-reviewed]')).toHaveAttribute('data-diff-reviewed', '2/2');
+  await expect(more).toBeFocused();
+  expect(await page.evaluate(() => (window as any).__acpTest.hunkReverts)).toEqual([]);
+  await drawer.locator('[data-acp-diff-drawer-close]').click();
+  await expect(drawer).toHaveCount(0);
+});
+
+test('the file tabs distinguish matching names and follow the keyboard and toolbar across a narrow review', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 540 });
+  const paths = Array.from({ length: 12 }, (_, i) => 'C:/work/src/module-' + i + '/index.ts');
+  await installAcpMock(page, { conversations: [diffSnapshot({
+    timeline: [
+      agentMessage('u1', '核对目录中的入口。', { role: 'user' }),
+      ...paths.map((path, i) => toolItem('file-' + i, {
+        title: '核对 ' + path, toolKind: 'edit', status: 'completed', turnId: 'turn-1',
+        content: [{ type: 'diff', path, oldText: 'before', newText: 'after' }],
+        locations: [{ path, line: 1 }],
+      })),
+    ],
+  })] });
+  await openWorkbench(page);
+  const drawer = await openFileDrawer(page, paths[0]);
+  const strip = drawer.locator('[data-acp-diff-file-strip]');
+  const tabs = strip.getByRole('tab');
+  await expect(tabs).toHaveCount(12);
+  await expect(tabs.first()).toContainText('module-0/index.ts');
+  await expect(tabs.last()).toContainText('module-11/index.ts');
+  await expect(drawer.locator('[data-diff-hunk-nav]')).toHaveCount(0);
+  await tabs.first().press('End');
+  await expect(tabs.last()).toBeFocused();
+  await expect(tabs.last()).toHaveAttribute('aria-selected', 'true');
+  await expect(tabs.last()).toBeInViewport({ ratio: 1 });
+  await tabs.last().press('ArrowLeft');
+  await expect(tabs.nth(10)).toBeFocused();
+  await tabs.nth(10).press('Home');
+  await expect(tabs.first()).toBeFocused();
+  const next = drawer.locator('[data-acp-diff-drawer-next]');
+  for (let i = 1; i < 8; i++) await next.click();
+  await expect(tabs.nth(7)).toHaveAttribute('aria-selected', 'true');
+  await expect(tabs.nth(7)).toBeInViewport({ ratio: 1 });
+  await expect(next).toBeFocused();
+  expect(await drawer.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+});
 
 test('keeping a hunk folds it to its header, counts the file as reviewed, and survives a reload; hunk actions sit in the header, not on the code', async ({ page }) => {
   await installAcpMock(page, REVIEW_MOCK);
@@ -322,6 +449,157 @@ test('keeping a hunk folds it to its header, counts the file as reviewed, and su
   await keptGroup.locator('[data-diff-hunk-unkeep]').click();
   await expect(drawer.locator('[data-diff-reviewed]')).toHaveAttribute('data-diff-reviewed', '0/2');
   await expect(keptGroup.locator('[data-diff-hunk-keep]')).toBeVisible();
+});
+
+test('a pending hunk revert blocks repeat and competing actions and recovers after a conflict', async ({ page }) => {
+  await installAcpMock(page, REVIEW_MOCK);
+  await openWorkbench(page);
+  const drawer = await openFileDrawer(page, 'C:/work/src/values.ts');
+  await page.evaluate(() => {
+    const win = window as any;
+    const invoke = win.__TAURI_INTERNALS__.invoke;
+    win.revertCalls = 0;
+    win.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (command !== 'acp_revert_hunk' || ++win.revertCalls !== 1) return invoke(command, args);
+      await new Promise<void>(resolve => { win.finishRevert = resolve; });
+      return { status: 'conflict', reason: 'file_changed', path: args.path, undoId: null };
+    };
+  });
+  const reject = drawer.locator('[data-diff-hunk-reject]');
+  await reject.first().click();
+  await expect(reject.first()).toHaveAttribute('aria-busy', 'true');
+  await expect(reject.last()).toBeDisabled();
+  await expect(drawer.locator('[data-diff-hunk-keep]').first()).toBeDisabled();
+  await reject.first().press('Enter');
+  await reject.last().press('Enter');
+  await drawer.locator('[data-acp-diff-drawer-more]').click();
+  await expect(drawer.locator('[data-diff-file-keep]')).toBeDisabled();
+  await expect(drawer.locator('[data-acp-diff-drawer-revert-file]')).toBeDisabled();
+  await expect(drawer.locator('[data-acp-diff-scope-reject]')).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(drawer.locator('[data-acp-diff-drawer-more]')).toBeFocused();
+  expect(await page.evaluate(() => (window as any).revertCalls)).toBe(1);
+  await page.evaluate(() => (window as any).finishRevert());
+  await expect(drawer.locator('[data-acp-diff-drawer-error]')).toContainText('未写入任何内容');
+  await expect(reject.first()).toBeEnabled();
+  await reject.first().click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.hunkReverts.length)).toBe(1);
+  await expect(drawer.locator('[data-acp-diff-drawer-error]')).toHaveCount(0);
+});
+
+test.describe('touch review', () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test('a virtualized review keeps the last line number legible and can reopen a comment beyond the first page', freshPage('touch context options'), async ({ page }) => {
+    await page.setViewportSize({ width: 720, height: 480 });
+    const path = 'C:/work/src/values.ts';
+    const currentText = Array.from({ length: 520 }, (_, i) => 'export const value' + (i + 1) + ' = 1;').join('\n') + '\n';
+    await installAcpMock(page, {
+      ...REVIEW_MOCK,
+      reviewFiles: { [path]: { baseText: '', currentText } },
+    });
+    await openWorkbench(page);
+    const drawer = await openFileDrawer(page, path);
+    const rows = drawer.locator('[data-virtualized]').first();
+    await drawer.locator('[data-diff-more]').click();
+    await rows.evaluate(node => { node.scrollTop = node.scrollHeight; });
+    const add = drawer.locator('[data-diff-comment-add][data-line="520"]');
+    const gap = await add.evaluate(node => {
+      const range = document.createRange();
+      range.selectNodeContents(node.parentElement!.firstChild!);
+      return range.getBoundingClientRect().left - node.querySelector('svg')!.getBoundingClientRect().right;
+    });
+    expect(gap).toBeGreaterThanOrEqual(0);
+    await add.tap();
+    const input = drawer.locator('[data-diff-comment-input]');
+    await input.fill('核对最后一行');
+    await input.press('Control+Enter');
+    await drawer.locator('[data-acp-diff-drawer-close]').click();
+    await openFileDrawer(page, path);
+    const note = drawer.locator('[data-diff-comment-card]').filter({ hasText: '核对最后一行' });
+    for (let i = 0; i < 2; i += 1) {
+      await rows.evaluate(node => { node.scrollTop = 0; });
+      await expect(note).toHaveCount(0);
+      await drawer.locator('[data-acp-diff-comments-toggle]').tap();
+      await drawer.locator('[data-acp-diff-comments-list]').getByRole('button').first().tap();
+      await expect(note).toBeFocused();
+      await expect(note).toBeInViewport({ ratio: 1 });
+    }
+  });
+
+  test('line comments stay reachable without hover in a short split pane', freshPage('touch context options'), async ({ page }) => {
+    await page.setViewportSize({ width: 720, height: 480 });
+    await installAcpMock(page, REVIEW_MOCK);
+    await openWorkbench(page);
+    const drawer = await openFileDrawer(page, 'C:/work/src/values.ts');
+    await page.locator('[data-acp-body="a1"]').evaluate(node => { node.style.maxWidth = '320px'; });
+    for (const side of ['old', 'new']) {
+      const add = drawer.locator('[data-diff-comment-add][data-side="' + side + '"][data-line="2"]');
+      await expect(add).toHaveCSS('opacity', '1');
+      await add.tap();
+      const input = drawer.locator('[data-diff-comment-input]');
+      await expect(input).toBeFocused();
+      await input.fill('核对第 2 行 ' + side);
+      const save = drawer.locator('[data-diff-comment-save]');
+      await expect(save).toBeInViewport({ ratio: 1 });
+      await save.tap();
+      await expect(drawer.locator('[data-diff-comment-card]').filter({ hasText: side })).toBeInViewport({ ratio: 1 });
+    }
+    await drawer.locator('[data-acp-diff-comments-toggle]').tap();
+    const list = drawer.locator('[data-acp-diff-comments-list]');
+    await expect(list).toContainText('旧版第 2 行');
+    const content = drawer.locator('[data-acp-diff-content]');
+    expect((await content.boundingBox())!.height).toBeGreaterThan(130);
+    const clear = drawer.locator('[data-acp-diff-comments-clear]');
+    await clear.tap();
+    await expect(drawer.locator('[data-diff-comment-card]')).toHaveCount(2);
+    await expect(clear).toHaveAttribute('data-confirming', '');
+    await clear.tap();
+    await expect(drawer.locator('[data-diff-comment-card]')).toHaveCount(0);
+  });
+});
+
+test('a review comment reopens its scope, folded change and original line without discarding drafts', async ({ page }) => {
+  const path = 'C:/work/src/values.ts';
+  await page.setViewportSize({ width: 720, height: 480 });
+  await installAcpMock(page, {
+    ...REVIEW_MOCK,
+    worktreeChanges: { available: true, reason: null, branch: 'main', truncated: false,
+      files: [{ path, oldPath: null, status: 'modify', staged: false, unstaged: true, additions: 2, deletions: 1 }] },
+    worktreeDiffs: { [path]: { path, oldPath: null, change: 'modify', oldText: REVIEW_OLD, newText: REVIEW_NEW, isBinary: false, truncated: false } },
+  });
+  await openWorkbench(page);
+  const drawer = await openFileDrawer(page, path);
+  async function start(line: number, body: string) {
+    const add = drawer.locator('[data-diff-comment-add][data-side="new"][data-line="' + line + '"]');
+    await add.focus();
+    await add.press('Enter');
+    const input = drawer.locator('[data-diff-comment-input]');
+    await input.fill(body);
+    return input;
+  }
+  await (await start(2, '核对常量')).press('Control+Enter');
+  const first = drawer.locator('[data-diff-hunk-group="0"]');
+  await first.locator('[data-diff-hunk-keep]').click();
+  await drawer.locator('[data-diff-skip-expand]').first().click();
+  await (await start(6, '核对上下文')).press('Control+Enter');
+  await drawer.locator('[data-acp-diff-drawer-scope="worktree"]').click();
+  await expect(drawer.locator('[data-diff-hunk-group]')).toHaveCount(2);
+  const unsaved = await start(11, '保留我未保存的意见');
+  const toggle = drawer.locator('[data-acp-diff-comments-toggle]');
+  for (const note of ['核对常量', '核对上下文']) {
+    await toggle.click();
+    const preview = drawer.locator('[data-acp-diff-comments-list] li').filter({ hasText: note });
+    await preview.getByRole('button').first().press('Enter');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(drawer.locator('[data-acp-diff-drawer-scope="all"]')).toHaveAttribute('aria-pressed', 'true');
+    const card = drawer.locator('[data-diff-comment-card]').filter({ hasText: note });
+    await expect(card).toBeFocused();
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await expect(first).toHaveAttribute('data-kept', 'true');
+  }
+  await drawer.locator('[data-acp-diff-drawer-scope="worktree"]').click();
+  await expect(unsaved).toHaveValue('保留我未保存的意见');
+  await expect(page.locator('[data-acp-input-wrap] textarea')).toHaveValue('');
 });
 
 test('switching comment lines and reopening the drawer preserves unsaved text', async ({ page }) => {
@@ -373,7 +651,7 @@ test('line comments can be added with Ctrl+Enter, edited and deleted, and "send 
   const card = drawer.locator('[data-diff-comment-card]');
   await expect(card).toHaveCount(1);
   await expect(card).toContainText('改成 20 的原因需要写进注释');
-  await expect(drawer.locator('[data-diff-file-comment-count]')).toHaveAttribute('data-diff-file-comment-count', '1');
+  await expect(drawer.locator('[data-diff-file-comment-count]')).toHaveCount(0);
   await expect(drawer.locator('[data-acp-diff-comments-count]')).toContainText('1 条批注');
 
   // Edit.
@@ -462,6 +740,10 @@ test('composer revalidates all review files before sending and blocks relocated 
   await drawer.locator('[data-acp-diff-drawer-next]').click();
   await expect(drawer).toContainText('other.ts');
   await add('second note');
+  await expect(drawer.locator('[data-diff-file-comment-count]')).toHaveAttribute('data-diff-file-comment-count', '1');
+  await drawer.locator('[data-acp-diff-comments-toggle]').click();
+  await drawer.locator('[data-acp-diff-comments-list] li').filter({ hasText: 'first note' }).getByRole('button').first().click();
+  await expect(drawer.locator('[data-diff-comment-card]').filter({ hasText: 'first note' })).toBeFocused();
   await drawer.locator('[data-acp-diff-comments-send]').click();
   await expect(composer).toHaveValue(/first note[\s\S]*second note/);
   await drawer.locator('[data-acp-diff-drawer-close]').click();
@@ -630,7 +912,7 @@ test('remote SSH and HTTP endpoint sessions never expose local Companion Termina
   }
 });
 
-test('R3/R4: worktree scope supports hunk stage/unstage/revert, auto-refreshes on focus, and large diffs virtualize rows', async ({ page }) => {
+test('worktree scope supports hunk revert, refreshes on focus and virtualizes large diffs', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
@@ -994,4 +1276,58 @@ test('R3: worktree hunk-review netDiff reloads on manual refresh and changed aut
   await expect(refreshBtn).toBeEnabled();
 
   expect(pageErrors).toEqual([]);
+});
+
+test('numbers pressed during review never answer a permission hidden behind it', async ({ page }) => {
+  const permission = {
+    requestId: 'read-changes',
+    subject: 'git status',
+    description: '',
+    options: [
+      { optionId: 'allow-once', name: '允许一次', kind: 'allow_once' },
+      { optionId: 'reject', name: '拒绝', kind: 'reject_once' },
+    ],
+    outcome: null,
+  };
+  const conversation = diffSnapshot();
+  await installAcpMock(page, {
+    conversations: [{
+      ...conversation,
+      state: 'waiting_permission',
+      pending: [permission.requestId],
+      timeline: [...conversation.timeline, toolItem('read', { title: '读取改动', toolKind: 'execute', status: 'pending', permission })],
+    }],
+  });
+  await openWorkbench(page);
+  const dock = page.locator('[data-acp-ask-dock="expanded"]');
+  await expect(dock).toBeVisible();
+  const drawer = await openFileDrawer(page, 'C:/work/src/math.ts');
+  await expect(drawer).toBeFocused();
+  const answers = () => page.evaluate(() => (window as any).__acpTest.answers);
+  await page.keyboard.press('1');
+  await page.keyboard.press('2');
+  expect(await answers()).toEqual([]);
+  await drawer.locator('[data-acp-diff-drawer-close]').click();
+  await expect(dock).toBeVisible();
+  await expect(dock.locator(':focus')).toHaveCount(1);
+  await openFileDrawer(page, 'C:/work/src/math.ts');
+  await page.keyboard.press('Control+.');
+  await expect(drawer).toHaveCount(0);
+  await expect(dock.locator(':focus')).toHaveCount(1);
+  expect(await answers()).toEqual([]);
+  await page.keyboard.press('1');
+  await expect.poll(answers).toEqual([['a1', 'read-changes', 'allow-once']]);
+});
+
+test('starting a conversation search while reviewing a file reveals the match in the timeline', async ({ page }) => {
+  await installAcpMock(page, { conversations: [diffSnapshot()] });
+  await openWorkbench(page);
+  const drawer = await openFileDrawer(page, 'C:/work/src/math.ts');
+  await expect(drawer).toBeFocused();
+  await page.keyboard.press('Control+Shift+F');
+  const query = page.locator('[role="search"][data-find-mode]').getByRole('searchbox');
+  await expect(query).toBeFocused();
+  await query.fill('加固');
+  await expect(page.locator('[data-acp-main] mark[data-find-current="true"]').first()).toBeVisible();
+  await expect(drawer).toHaveCount(0);
 });

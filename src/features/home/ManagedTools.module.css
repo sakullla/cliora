@@ -1,10 +1,10 @@
-/* Structured CLI cards: generous room for full tool names, uniform subtle config dropdown chrome,
-   tabular version numerals, refined semantic status pills, and crisp Cobalt install links. */
+/* Two columns of CLI rows when both can keep their names and controls. */
 .list {
   --tool-name-w: clamp(154px, 38%, 192px);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-1_5) var(--space-2_5);
+  column-gap: var(--group-gap);
+  margin-inline: calc(var(--space-2) * -1);
   min-width: 0;
 }
 .list > :not(.row, .more) { grid-column: 1 / -1; }
@@ -16,19 +16,12 @@
   align-items: center;
   column-gap: var(--space-2_5);
   min-width: 0;
-  min-height: calc(var(--row-h) + var(--space-0_5));
-  padding-inline: var(--space-3);
-  border: 1px solid var(--line);
+  min-height: var(--row-h);
+  padding-inline: var(--space-2);
   border-radius: var(--radius);
-  background: var(--surface);
-  box-shadow: var(--shadow-xs);
-  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease);
 }
-.row:hover, .row:focus-within {
-  border-color: var(--control-line-hover);
-  background: var(--surface-2);
-  box-shadow: var(--shadow-card);
-}
+.row:hover, .row:focus-within { background: var(--row-hover); }
 
 .name { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .name strong { min-width: 0; overflow: hidden; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
@@ -36,11 +29,12 @@
 .pinned svg { fill: currentColor; }
 
 .status { display: flex; grid-row: 1; grid-column: 3; justify-content: flex-end; font-size: var(--fs-caption); }
+.row .status [data-tone] { padding: 0; background: transparent; }
+.row .status [data-status="managedTool.missing"] { color: var(--text-3); font-weight: var(--fw-regular); }
 .version {
   overflow: hidden;
   max-width: 10em;
   color: var(--text-3);
-  font-family: var(--font-mono);
   font-size: var(--fs-micro);
   font-variant-numeric: tabular-nums;
   letter-spacing: -.01em;
@@ -50,40 +44,12 @@
 .unset { min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
 .status [data-status="managedTool.loading"] > span:first-child { animation: pulse 1.2s ease-in-out infinite; }
 
-/* Uniform subtle config dropdown styling: selected and placeholder triggers share the same crisp pill chrome. */
 .switch { display: flex; align-items: center; min-width: 0; }
 .loadingBar { display: block; width: min(120px, 100%); height: var(--space-2); border-radius: var(--radius-pill); background: var(--surface-3); }
 .switcher { display: flex; min-width: 0; }
 .switchSelect { flex: 0 1 auto; width: max-content; min-width: 0; max-width: 100%; }
-.switchSelect > button[data-select-trigger][data-variant="accent"],
-.switchSelect > button[data-select-trigger][data-variant="accent"][data-empty="true"] {
-  min-height: var(--control-h-xs);
-  padding: 0 calc(var(--space-6) + var(--space-0_5)) 0 var(--space-2);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background-color: var(--surface-2);
-  background-position: right 8px center;
-  box-shadow: none;
-  color: var(--text-2);
-  font-size: var(--fs-caption);
-  font-weight: var(--fw-medium);
-}
-.switchSelect > button[data-select-trigger][data-variant="accent"][data-empty="true"] {
-  color: var(--text-3);
-  font-weight: var(--fw-regular);
-}
-.switchSelect > button[data-select-trigger][data-variant="accent"]:hover:not(:disabled),
-.switchSelect > button[data-select-trigger][data-variant="accent"][data-empty="true"]:hover:not(:disabled) {
-  border-color: var(--control-line-hover);
-  background-color: var(--surface);
-  color: var(--text);
-}
-.switchSelect > button[data-select-trigger][data-variant="accent"][data-open="true"] {
-  border-color: var(--accent);
-  background-color: var(--surface);
-  color: var(--text);
-  box-shadow: 0 0 0 3px var(--accent-ring);
-}
+.switchSelect > button[data-select-trigger] { min-height: var(--control-h-xs); font-size: var(--fs-control); }
+.switchSelect > button[data-empty="true"] { font-weight: var(--fw-regular); }
 
 .rowActions {
   grid-row: 1;
@@ -124,22 +90,11 @@
 .favorite[aria-pressed="true"] { color: var(--wait); }
 .favorite[aria-pressed="true"] svg { fill: currentColor; }
 
-/* Two cards per row once each card keeps generous room for full tool names and controls. */
 @container (min-width: 740px) { .list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container (max-width: 940px) { .row:not([data-attention]) .favorite, .row[data-missing] .recheck { display: none; } }
 
-/* Not installed: quiet recessed card, status pill beside the name, Cobalt install link + menu in their own column. */
-.row[data-missing] {
-  grid-template-columns: var(--tool-name-w) minmax(0, 1fr) auto;
-  border-color: var(--line-subtle);
-  background: var(--surface-2);
-  box-shadow: none;
-}
-.row[data-missing]:hover, .row[data-missing]:focus-within {
-  border-color: var(--control-line-hover);
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
-}
+/* A missing CLI keeps the install action visible. */
+.row[data-missing] { grid-template-columns: minmax(120px, var(--tool-name-w)) max-content auto; }
 .row[data-missing] .status { grid-column: 2; justify-content: flex-start; min-width: 0; overflow: hidden; }
 .row[data-missing] .switch { display: none; }
 .row[data-missing] .favorite { display: none; }
@@ -164,8 +119,6 @@
 .row[data-attention] {
   grid-column: 1 / -1;
   grid-template-columns: var(--tool-name-w) auto minmax(0, 1fr) auto;
-  border-color: var(--line-strong);
-  background: var(--surface);
 }
 .row[data-attention] .status { grid-row: 1; grid-column: 2; min-width: 0; }
 .row[data-attention] .switch { grid-row: 1; grid-column: 3; }
@@ -192,7 +145,6 @@
 @media (hover: none) {
   .row:not([data-attention], [data-missing]) .status { display: none; }
   .rowActions > * { opacity: 1; }
-  .row[data-missing] { grid-template-columns: var(--tool-name-w) minmax(0, 1fr) auto; }
   .row[data-missing] .rowActions { position: static; }
   .row[data-missing] :is(.favorite, .recheck) { display: none; }
 }
@@ -202,12 +154,12 @@
   align-items: center;
   gap: var(--space-2_5);
   min-height: var(--rail-group-h);
+  padding-inline: var(--space-2);
   margin-top: var(--space-1);
   color: var(--text-3);
   font-size: var(--fs-caption);
   font-weight: var(--fw-semibold);
 }
-.groupLabel::after { content: ''; flex: 1; height: 1px; background: var(--line); }
 
 .more { grid-column: 1 / -1; display: flex; align-items: center; margin-top: var(--space-0_5); }
 .more > button, .more > button:hover:not(:disabled) {
@@ -217,10 +169,10 @@
   gap: var(--space-1_5);
   width: auto;
   min-height: var(--control-h-sm);
-  padding: 0 var(--space-2_5);
-  border: 1px solid var(--line);
+  padding: 0 var(--space-2);
+  border: 0;
   border-radius: var(--radius);
-  background: var(--surface-2);
+  background: transparent;
   box-shadow: none;
   color: var(--text-2);
   font-size: var(--fs-caption);
@@ -228,7 +180,7 @@
   text-align: left;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.more > button:hover:not(:disabled) { border-color: var(--control-line-hover); background: var(--surface); color: var(--text); }
+.more > button:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
 .more > button:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 
 .empty { padding: var(--space-4); color: var(--text-2); font-size: var(--fs-body); text-align: center; }

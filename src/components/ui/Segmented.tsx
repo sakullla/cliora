@@ -27,9 +27,7 @@ export interface SegmentedProps<V extends string> {
 }
 
 /**
- * Unified single-row segmented control and tab switcher (density-sized segments, crisp
- * recessed track, elevated active pill, inset focus ring). Single Tab stop; ←/→/Home/End
- * move and select.
+ * One Tab stop per group. Arrow keys, Home and End move and select.
  */
 export function Segmented<V extends string>({
   label,

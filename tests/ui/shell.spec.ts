@@ -900,6 +900,8 @@ for (const platform of ['MacIntel', 'Win32']) test(`the sidebar shortcut works f
 
   // The session search goes away with the list; its text and the keyboard come back with it.
   const search = page.locator('[data-rail-search]');
+  await sidebar.getByRole('button', { name: /搜索会话/ }).click();
+  await expect(search).toBeFocused();
   await search.fill('codex');
   await page.keyboard.press(fold);
   await expect.poll(width).toBe(56);

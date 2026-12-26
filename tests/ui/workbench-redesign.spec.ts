@@ -308,6 +308,72 @@ test('twelve mixed sessions tell their states apart once each beside a whole sea
   });
 });
 
+test('the narrow switcher starts on the current row and keeps keyboard navigation in view', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  await installAcpMock(page, { conversations: mixedSessions() });
+  await openWorkbench(page);
+  const trigger = page.locator('[data-narrow-session-trigger]');
+  const list = page.locator('[data-narrow-session-popover]');
+  const current = list.getByRole('tab', { selected: true });
+  await trigger.press('Enter');
+  await expect(current).toBeFocused();
+  await expect(trigger.locator('[data-activity-icon="bell"]')).toBeVisible();
+  await page.keyboard.press('End');
+  const last = list.getByRole('tab').last();
+  await expect(last).toBeFocused();
+  await expect(last).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Enter');
+  await expect(list).toHaveCount(0);
+  await trigger.click();
+  await expect(last).toBeFocused();
+  await expect(last).toBeInViewport({ ratio: 0.99 });
+  await page.keyboard.press('ArrowUp');
+  await expect(last).toHaveAttribute('aria-selected', 'false');
+  await expect(current).toBeFocused();
+  const search = list.getByRole('searchbox');
+  await search.fill('Reply 2');
+  await expect(list.getByRole('tab')).toHaveCount(1);
+  await search.press('ArrowDown');
+  await expect(list.getByRole('tab')).toBeFocused();
+  await search.press('Escape');
+  await expect(search).toHaveValue('');
+  await expect(list).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(list).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+});
+
+test('a single chat keeps new session and search one step away without a redundant activity summary', async ({ page }) => {
+  await installAcpMock(page, { conversations: [snapshot({ id: 'single', state: 'running', info: { title: 'Check trees' } })] });
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await openWorkbench(page);
+  const rail = page.getByRole('complementary', { name: '会话列表' });
+  const start = rail.getByRole('button', { name: '新建会话', exact: true });
+  await expect(start).toHaveText('新建会话');
+  await expect(rail.locator('[data-rail-summary]')).not.toContainText('正在输出 1');
+  await expect(rail.locator('[data-rail-search]')).toHaveCount(0);
+  const toggle = rail.getByRole('button', { name: /搜索会话/ });
+  await toggle.click();
+  const search = rail.getByRole('searchbox');
+  await expect(search).toBeFocused();
+  await search.fill('missing');
+  const chat = rail.locator('[data-session-id="single"]');
+  await expect(chat).toHaveCount(0);
+  await search.press('Escape');
+  await expect(chat).toBeVisible();
+  await expect(search).toBeFocused();
+  await search.press('Escape');
+  await expect(toggle).toBeFocused();
+  await toggle.click();
+  await expect(search).toBeFocused();
+  await chat.click();
+  await expect(start).toHaveText('新建会话');
+  await toggle.click();
+  await expect(search).toBeFocused();
+  await start.click();
+  await expect(page.locator('[data-launcher-input]')).toBeVisible();
+});
+
 test('a session that starts and stops waiting moves no row, and a finished one nobody has looked at points to the inbox', async ({ page }) => {
   await page.addInitScript(() => Object.assign(window, { __twoSessions: true }));
   await page.setViewportSize({ width: 1160, height: 780 });
@@ -316,7 +382,8 @@ test('a session that starts and stops waiting moves no row, and a finished one n
     const tops = () => page.locator('[data-drag-id]').evaluateAll((nodes) => nodes.map((node) => [(node as HTMLElement).dataset.dragId, Math.round(node.getBoundingClientRect().top)]));
     const output = (text: string) => page.evaluate((value) => (window as unknown as { __output: (text: string, id: string) => void }).__output(value, 's2'), text);
     const before = await tops();
-    await expect(page.locator('[data-rail-needs]')).toBeDisabled();
+    await expect(page.locator('[data-rail-needs]')).toHaveCount(0);
+    await expect(page.locator('[data-rail-summary]')).toContainText('会话列表');
     await output('step\r\n');
     await expect(page.locator('[data-drag-id="s2"]')).toHaveAttribute('data-task', 'working');
     expect(await tops()).toEqual(before);
@@ -324,21 +391,21 @@ test('a session that starts and stops waiting moves no row, and a finished one n
     await expect(page.locator('[data-rail-needs]')).toHaveText('需要处理 1');
     expect(await tops()).toEqual(before);
     await page.locator('[data-rail-needs]').click();
-    await expect(page.locator('[data-rail-needs]')).toBeDisabled();
+    await expect(page.locator('[data-rail-needs]')).toHaveCount(0);
     expect(await tops()).toEqual(before);
   });
   await test.step('a finished session nobody has looked at points to the inbox, and nothing is said only when both are empty', async () => {
     await page.locator('[role="tab"][data-session-id="s1"]').click();
     await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
-    await expect(needsLine(page)).toHaveText(NOTHING);
-    await expect(needsLine(page)).toBeDisabled();
+    await expect(needsLine(page)).toHaveCount(0);
+    await expect(page.locator('[data-rail-summary]')).not.toContainText(NOTHING);
     await page.evaluate(() => (window as unknown as { __exit: (code: number, id: string) => void }).__exit(0, 's2'));
     await expect(page.locator('[data-inbox-count]').first()).toHaveAttribute('data-inbox-count', '1');
-    await expect(needsLine(page)).toHaveText('此主机需要处理 0 · 全局待办 1');
+    await expect(needsLine(page)).toHaveText('全局待办 1');
     await needsLine(page).click();
     await page.locator('[data-global-inbox] [data-inbox-mark-all]').click();
-    await expect(needsLine(page)).toHaveText(NOTHING);
-    await expect(needsLine(page)).toBeDisabled();
+    await expect(needsLine(page)).toHaveCount(0);
+    await expect(page.locator('[data-rail-summary]')).not.toContainText(NOTHING);
   });
 });
 
@@ -413,7 +480,8 @@ test('a session waiting on another host is never reported as nothing to handle, 
   await openWorkbench(page);
   await expect(page.locator('[role="tab"][data-session-id="here"]')).toBeVisible();
   await expect(page.locator('[role="tab"][data-session-id="m4"]')).toHaveCount(0);
-  await expect(needsLine(page)).toHaveText('此主机需要处理 0 · 全局待办 1');
+  await expect(needsLine(page)).toHaveText('全局待办 1');
+  await expect(needsLine(page)).toHaveAccessibleName('此主机需要处理 0 · 全局待办 1');
   await expect(needsLine(page).locator('[data-icon="check"]')).toHaveCount(0);
   await expect(page.getByText(NOTHING)).toHaveCount(0);
   await needsLine(page).click();

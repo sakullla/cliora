@@ -146,8 +146,6 @@ export type AcpDiffHunkReview = {
   /** Optional Git worktree single-hunk stage / unstage handlers (R3). */
   onStage?: (hunk: DiffHunkRange) => void;
   onUnstage?: (hunk: DiffHunkRange) => void;
-  /** File-level review actions shown in the diff header. */
-  fileActions?: ReactNode;
   /** Reports the file's hunks so file actions can address them. */
   onHunks?: (hunks: readonly DiffHunkRange[]) => void;
 };
@@ -170,7 +168,7 @@ function VirtualizedDiffRows({
   count: number;
   renderItem: (index: number) => ReactNode;
   scrollTargetRow: number | null;
-  scrollNonce: number;
+  scrollNonce: number | string;
   className: string;
   nowrap: boolean;
   viewMode: 'unified' | 'split';
@@ -184,9 +182,12 @@ function VirtualizedDiffRows({
     estimateSize: () => 22,
     overscan: 16,
   });
-  const lastNonceRef = useRef(-1);
+  const lastNonceRef = useRef<number | string>(-1);
   useEffect(() => {
-    if (scrollTargetRow == null || scrollTargetRow < 0 || scrollTargetRow >= count) return;
+    if (scrollTargetRow == null || scrollTargetRow < 0 || scrollTargetRow >= count) {
+      lastNonceRef.current = -1;
+      return;
+    }
     if (scrollNonce === lastNonceRef.current) return;
     lastNonceRef.current = scrollNonce;
     virtualizer.scrollToIndex(scrollTargetRow, { align: 'center' });
@@ -391,6 +392,8 @@ export function AcpDiff({
   hunkReview,
   commentsEnabled = false,
   commentScope = '',
+  focusCommentId,
+  onCommentFocused,
 }: {
   path: string;
   oldText: string | null;
@@ -433,6 +436,8 @@ export function AcpDiff({
   /** Offers line-level review comments when an `AcpDiffCommentsContext` is provided. */
   commentsEnabled?: boolean;
   commentScope?: string;
+  focusCommentId?: string;
+  onCommentFocused?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
@@ -462,6 +467,7 @@ export function AcpDiff({
   const [draftBody, setDraftBody] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingBody, setEditingBody] = useState('');
+  const justSaved = useRef<string | null>(null);
   const [detached, setDetached] = useState<ReviewDraft | null>(null);
   const draftKey = JSON.stringify([commentsCtx?.sessionId, commentScope, normalizeReviewPath(path, commentDirectory)]);
   const commentIme = useImeGuard();
@@ -559,6 +565,22 @@ export function AcpDiff({
     return map;
   }, [fileComments]);
 
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    if (justSaved.current) {
+      const card = Array.from(root.querySelectorAll<HTMLElement>('[data-diff-comment-card]'))
+        .find(node => node.dataset.diffCommentCard === justSaved.current);
+      justSaved.current = null;
+      card?.focus({ preventScroll: true });
+      card?.scrollIntoView({ block: 'nearest' });
+    } else if (draftTarget || editingId) {
+      // autoFocus only reveals the textarea. Include its Save and Cancel buttons.
+      root.querySelector('[data-diff-comment-input], [data-diff-comment-edit-input]')
+        ?.closest('[data-diff-comment-composer], [data-diff-comment-card]')?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [draftTarget, editingId]);
+
   function openDraftComposer(target: CommentDraftTarget) {
     setEditingId(null);
     setEditingBody('');
@@ -591,13 +613,19 @@ export function AcpDiff({
       codeExcerpt: draftTarget.codeExcerpt,
       body: draftBody,
     });
-    if (created) closeDraftComposer();
+    if (created) {
+      justSaved.current = created.id;
+      closeDraftComposer();
+    }
   }
 
   function saveEditedComment(commentId: string) {
     if (!commentsCtx || !editingBody.trim()) return;
     const updated = commentsCtx.updateComment(commentId, editingBody);
-    if (updated) closeEditedComment(updated);
+    if (updated) {
+      justSaved.current = updated.id;
+      closeEditedComment(updated);
+    }
   }
 
   function deleteComment(commentId: string) {
@@ -696,6 +724,44 @@ export function AcpDiff({
     () => (effectiveViewMode === 'split' ? buildSplitHunkRowMap(splitRows) : null),
     [effectiveViewMode, splitRows],
   );
+
+  // Review links identify a side and line. Reveal hidden context and kept changes
+  // before asking a virtualized table to mount the destination row.
+  const focusComment = focusCommentId && fileComments.find(note => note.id === focusCommentId && !note.stale);
+  const focusRow = focusComment ? displayRows.findIndex(row => {
+    const old = focusComment.side === 'old';
+    if (row.kind !== 'skip') return (old ? row.oldLine : row.newLine) === focusComment.line;
+    return (old ? row.oldStart : row.newStart) <= focusComment.line && (old ? row.oldEnd : row.newEnd) >= focusComment.line;
+  }) : -1;
+  const focusViewRow = focusComment && effectiveViewMode === 'split'
+    ? splitRows.findIndex(row => row.kind === 'pair' && (focusComment.side === 'old' ? row.left : row.right)?.line === focusComment.line)
+    : focusRow;
+  useLayoutEffect(() => {
+    if (!focusComment || focusRow < 0) return;
+    const row = displayRows[focusRow];
+    if (row.kind === 'skip') {
+      if (canExpandSkip) setExpandedSkips(prev => ({ ...prev, [row.skipKey]: (prev[row.skipKey] ?? 0) + row.count }));
+      return;
+    }
+    if (pendingScrollHunk) {
+      setPendingScrollHunk(null);
+      lastScrolledNonceRef.current = -1;
+    }
+    if (focusRow >= effectiveLimit) setRowLimit(Math.ceil((focusRow + 1) / ROW_LIMIT) * ROW_LIMIT);
+    const index = unifiedHunkLookup.hunkByRow.get(focusRow);
+    if (index === undefined) return;
+    setActiveHunkIndex(index);
+    const hash = hunkRanges[index]?.hash;
+    if (hash && hunkReview?.kept.has(hash) && !revealedKept.has(hash)) {
+      setRevealedKept(previous => new Set(previous).add(hash));
+    }
+  }, [focusComment, focusRow, displayRows, canExpandSkip, setExpandedSkips, effectiveLimit, setRowLimit, unifiedHunkLookup, hunkRanges, hunkReview, revealedKept, pendingScrollHunk]);
+  const focusCommentCard = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    node.focus({ preventScroll: true });
+    node.scrollIntoView({ block: 'center', inline: 'nearest' });
+    onCommentFocused?.();
+  }, [onCommentFocused]);
 
   const jumpToHunk = useCallback((targetIndex: number) => {
     if (!hunks.length) return;
@@ -800,8 +866,7 @@ export function AcpDiff({
 
   const heading = label ?? (oldText == null ? t('sessions.acpDiffNew', { path }) : t('sessions.acpDiffEdit', { path }));
   const canOpenPath = !!onOpenPath && !!directory && insideDirectory(directory, path);
-  // The heading reads in words with only the path in mono; a path inside the session
-  // directory is shown relative to it (the hover text keeps it whole). While finding,
+  // A path inside the session directory is shown relative to it. While finding,
   // the whole path stays so every hit the count includes is visible.
   const pathAt = heading.lastIndexOf(path);
   const shownPath = searchQuery.trim() ? path : displayPath(directory, path);
@@ -835,7 +900,7 @@ export function AcpDiff({
     }
   }
 
-  const hunkNav = canNavigateHunks ? <span
+  const hunkNav = canNavigateHunks && hunks.length > 1 ? <span
     className={inspectorStyles.diffHunkNav}
     role="group"
     aria-label={isZh ? '改动块导航' : 'Diff hunk navigation'}
@@ -985,7 +1050,7 @@ export function AcpDiff({
       title={label}
       onClick={() => openDraftComposer(target)}
     >
-      <Icon name="plus" size={9} />
+      <Icon name="chat" size={10} />
       <span>{t('sessions.acpDiffCommentAdd')}</span>
     </button>;
   }
@@ -1014,7 +1079,14 @@ export function AcpDiff({
       <div role="cell" className={styles.diffCommentThreadCell}>
         {rowComments.map((comment) => {
           const isEditing = editingId === comment.id;
-          return <div key={comment.id} className={styles.diffCommentCard} data-diff-comment-card={comment.id} data-sent={comment.sentAt ? '' : undefined}>
+          return <div
+            key={comment.id}
+            ref={comment === focusComment ? focusCommentCard : undefined}
+            className={styles.diffCommentCard}
+            tabIndex={-1}
+            data-diff-comment-card={comment.id}
+            data-sent={comment.sentAt ? '' : undefined}
+          >
             <div className={styles.diffCommentCardHead}>
               <span className={styles.diffCommentLineTag} data-kind={comment.lineKind}>{commentLineLabel(comment.side, comment.line)}</span>
               {comment.delivery && <span className={styles.diffCommentSentTag} data-diff-comment-sent={comment.sentAt ? '' : undefined} data-delivery={comment.delivery}>{reviewStatus(comment.delivery, isZh)}</span>}
@@ -1285,6 +1357,7 @@ export function AcpDiff({
    */
   function renderHunkGroup(range: DiffHunkRange, rows: ReactNode[], virtualizeConfig?: {
     count: number;
+    start: number;
     renderItem: (localIndex: number) => ReactNode;
     viewMode: 'unified' | 'split';
   }): ReactNode {
@@ -1296,7 +1369,8 @@ export function AcpDiff({
     const folded = kept && !revealedKept.has(range.hash);
     const pending = hunkReview.pendingHash === range.hash;
     const staging = hunkReview.stagingHash === range.hash;
-    const blocked = Boolean(hunkReview.disabledReason) || Boolean(hunkReview.pendingHash) || Boolean(hunkReview.stagingHash);
+    const updating = Boolean(hunkReview.pendingHash || hunkReview.stagingHash);
+    const blocked = Boolean(hunkReview.disabledReason) || updating;
     const label = t('sessions.acpDiffHunkLabel', { index: range.index + 1, total: hunks.length });
     return <div
       key={`hunk:${range.index}`}
@@ -1321,9 +1395,9 @@ export function AcpDiff({
               <Icon name={folded ? 'chevronRight' : 'chevronDown'} size={11} />
               <Icon name="check" size={11} className={styles.diffHunkKeptGlyph} />
               <span>{t('sessions.acpDiffHunkKept')}</span>
-              <span className={styles.diffHunkHeadLabel}>{label}</span>
+              {hunks.length > 1 && <span className={styles.diffHunkHeadLabel}>{label}</span>}
             </button>
-            : <span className={styles.diffHunkHeadLabel}>{label}</span>}
+            : hunks.length > 1 && <span className={styles.diffHunkHeadLabel}>{label}</span>}
           <span className={styles.diffHunkHeadStats}>
             {added > 0 && <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: added })}</span>}
             {removed > 0 && <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: removed })}</span>}
@@ -1360,6 +1434,7 @@ export function AcpDiff({
                 type="button"
                 className={styles.diffHunkActionBtn}
                 data-diff-hunk-unkeep=""
+                disabled={updating}
                 aria-label={`${t('sessions.acpDiffHunkUnkeep')} · ${label}`}
                 onClick={() => hunkReview.onUnkeep(range)}
               >
@@ -1385,6 +1460,7 @@ export function AcpDiff({
                   className={styles.diffHunkActionBtn}
                   data-tone="keep"
                   data-diff-hunk-keep=""
+                  disabled={updating}
                   aria-label={`${t('sessions.acpDiffHunkKeep')} · ${label}`}
                   title={t('sessions.acpDiffHunkKeepHint')}
                   onClick={() => hunkReview.onKeep(range)}
@@ -1400,8 +1476,8 @@ export function AcpDiff({
         ? <VirtualizedDiffRows
           count={virtualizeConfig.count}
           renderItem={virtualizeConfig.renderItem}
-          scrollTargetRow={null}
-          scrollNonce={0}
+          scrollTargetRow={focusComment ? focusViewRow - virtualizeConfig.start : null}
+          scrollNonce={focusComment ? focusComment.id : 0}
           className={virtualizeConfig.viewMode === 'split' ? `${styles.diffRows} ${styles.diffRowsSplit}` : styles.diffRows}
           nowrap={!wrap}
           viewMode={virtualizeConfig.viewMode}
@@ -1434,6 +1510,7 @@ export function AcpDiff({
         const startIdx = index;
         out.push(renderHunkGroup(range, [], {
           count: hunkLen,
+          start: startIdx,
           renderItem: (localIdx) => render(rows[startIdx + localIdx], startIdx + localIdx),
           viewMode,
         }));
@@ -1448,16 +1525,16 @@ export function AcpDiff({
   }
 
   const keptCount = hunkReview ? hunkRanges.filter((range) => hunkReview.kept.has(range.hash)).length : 0;
-  const reviewedChip = hunkReview && expanded && hunkRanges.length > 0 ? <span
+  const reviewedChip = hunkReview && expanded && hunkRanges.length > 1 ? <span
     className={styles.diffReviewedChip}
     data-diff-reviewed={`${keptCount}/${hunkRanges.length}`}
     data-complete={keptCount === hunkRanges.length || undefined}
     title={t('sessions.acpDiffReviewedHint', { kept: keptCount, total: hunkRanges.length })}
   >
-    <Icon name="check" size={10} />
+    {keptCount === hunkRanges.length && <Icon name="check" size={10} />}
     <span>{t('sessions.acpDiffReviewedCount', { kept: keptCount, total: hunkRanges.length })}</span>
   </span> : null;
-  const fileCommentChip = canComment && fileComments.length > 0 ? <span
+  const fileCommentChip = canComment && fileComments.length > 0 && fileComments.length !== allComments?.length ? <span
     className={styles.diffCommentBadge}
     data-diff-file-comment-count={fileComments.length}
     title={t('sessions.acpDiffFileCommentCount', { count: fileComments.length })}
@@ -1479,7 +1556,7 @@ export function AcpDiff({
 
   return <div
     ref={rootRef}
-    className={`${styles.diff} ${inspectorStyles.diffCardRefined}`}
+    className={styles.diff}
     data-content="diff"
     data-open={expanded || undefined}
     data-embedded={embedded || undefined}
@@ -1501,13 +1578,13 @@ export function AcpDiff({
     </div>}
     {embedded
       ? <div
-        className={`${styles.diffHeadEmbedded} ${inspectorStyles.diffCardHeadRefined}`}
+        className={styles.diffHeadEmbedded}
         data-compact-head={(!label && hidePath) || undefined}
       >
-        {(label || !hidePath) && <span className={styles.diffPath} title={label || path}>
-          <span className={label ? styles.diffPieceTitle : styles.diffPathName}>{label ?? shownPath}</span>
-        </span>}
-        <span className={`${styles.diffHeadTools} ${inspectorStyles.diffHeadToolsRefined}`}>
+        <span className={styles.diffContext}>
+          {(label || !hidePath) && <span className={styles.diffPath} title={label || path}>
+            <span className={label ? styles.diffPieceTitle : styles.diffPathName}>{label ?? shownPath}</span>
+          </span>}
           {!hideStats && diff && (diff.added > 0 || diff.removed > 0) && <span className={styles.diffStats}>
             {diff.added > 0 && <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: diff.added })}</span>}
             {diff.removed > 0 && <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: diff.removed })}</span>}
@@ -1515,17 +1592,16 @@ export function AcpDiff({
           {reviewedChip}
           {fileCommentChip}
           {hunkNav}
+        </span>
+        <span className={styles.diffHeadTools}>
           {viewModeToggle}
           {wrapButton}
           {copyPatchButton}
           {embeddedActions}
           <AcpCopyButton text={newText} label={t('sessions.acpDiffCopyNew')} />
-          {hunkReview?.fileActions && <span className={styles.diffFileReviewActions} data-diff-file-actions="">
-            {hunkReview.fileActions}
-          </span>}
         </span>
       </div>
-      : <div className={`${styles.diffHead} ${inspectorStyles.diffCardHeadRefined}`}>
+      : <div className={styles.diffHead}>
         <button
           type="button"
           className={styles.diffToggle}
@@ -1534,12 +1610,11 @@ export function AcpDiff({
           onClick={() => setExpanded((value) => !value)}
         >
           <Icon name="chevronRight" size={12} className={styles.disclosure} />
-          <Icon name="file" size={12} className={styles.diffGlyph} />
           <span className={styles.diffPath} title={path}>
             {headingView}
           </span>
         </button>
-        <span className={`${styles.diffHeadTools} ${inspectorStyles.diffHeadToolsRefined}`}>
+        <span className={styles.diffHeadTools}>
           {badge}
           {diff && (diff.added > 0 || diff.removed > 0) && <span className={styles.diffStats}>
             {diff.added > 0 && <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: diff.added })}</span>}
@@ -1573,7 +1648,7 @@ export function AcpDiff({
         data-diff-split-fallback=""
         role="status"
       >
-        {isZh ? '容器较窄（< 560px），已自动回退为单栏 Unified 视图' : 'Narrow viewport (< 560px) — automatically switched to Unified view'}
+        {isZh ? '当前宽度使用单栏，加宽后恢复双栏。' : 'Showing a unified diff until the pane is wide enough for split view.'}
       </p>}
       {diff.tooLarge
         ? <div className={styles.diffFallbackBanner} data-acp-diff-too-large="">
@@ -1606,8 +1681,8 @@ export function AcpDiff({
           : (() => {
             const isSplit = effectiveViewMode === 'split';
             const rowClassName = isSplit
-              ? `${styles.diffRows} ${styles.diffRowsSplit} ${inspectorStyles.diffRowsRefined}`
-              : `${styles.diffRows} ${inspectorStyles.diffRowsRefined}`;
+              ? `${styles.diffRows} ${styles.diffRowsSplit}`
+              : styles.diffRows;
             const moreFooter = hidden > 0 ? <div className={styles.diffMoreBar}>
               <span className={styles.note}>{t('sessions.acpDiffMoreRows', { count: hidden })}</span>
               <button
@@ -1622,8 +1697,8 @@ export function AcpDiff({
             const activeRowCount = isSplit ? splitRows.length : shown.length;
             const useVirtualized = !hunkReview && !searchQuery.trim() && activeRowCount > VIRTUAL_DIFF_ROW_THRESHOLD;
             if (useVirtualized) {
-              const targetHunk = pendingScrollHunk ? hunks[pendingScrollHunk.index] : null;
-              let scrollTargetRow: number | null = null;
+              const targetHunk = !focusComment && pendingScrollHunk ? hunks[pendingScrollHunk.index] : null;
+              let scrollTargetRow: number | null = focusComment ? focusViewRow : null;
               if (targetHunk) {
                 if (isSplit && splitHunkLookup) {
                   for (const [rowIdx, hIdx] of splitHunkLookup.startByRow.entries()) {
@@ -1637,7 +1712,7 @@ export function AcpDiff({
                 count={activeRowCount}
                 renderItem={(idx) => (isSplit ? renderSplitRow(splitRows[idx], idx) : renderUnifiedRow(shown[idx], idx))}
                 scrollTargetRow={scrollTargetRow}
-                scrollNonce={pendingScrollHunk?.nonce ?? 0}
+                scrollNonce={focusComment ? focusComment.id : pendingScrollHunk?.nonce ?? 0}
                 className={rowClassName}
                 nowrap={!wrap}
                 viewMode={effectiveViewMode}

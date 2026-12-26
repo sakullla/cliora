@@ -48,3 +48,23 @@
 .tabs > button[aria-selected="true"] > .icon { color: var(--accent); }
 .count { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
 .tabs > button[aria-selected="true"] > .count { color: var(--accent-ink); font-weight: var(--fw-medium); }
+
+.tabs[data-variant="quiet"] { align-items: center; gap: var(--space-0_5); box-shadow: none; }
+.tabs[data-variant="quiet"] > button {
+  height: var(--control-h-sm);
+  padding-inline: var(--space-2_5);
+  border-radius: var(--radius-sm);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.tabs[data-variant="quiet"] > button::after { content: none; }
+.tabs[data-variant="quiet"] > button:hover:not(:disabled) { background: var(--row-hover); }
+.tabs[data-variant="quiet"] > button[aria-selected="true"],
+.tabs[data-variant="quiet"] > button[aria-selected="true"]:hover:not(:disabled) {
+  background: var(--selected);
+  color: var(--accent-ink);
+  font-weight: var(--fw-semibold);
+}
+@container page (max-width: 760px) {
+  .tabs[data-variant="quiet"] > button { padding-inline: var(--space-2); }
+  .tabs[data-variant="quiet"] .count { display: none; }
+}

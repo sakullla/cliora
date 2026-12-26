@@ -3,7 +3,7 @@
    view and takes both columns; the title and the tabs do not move between the two. Widths follow the
    page container, not the window. */
 
-.page { --library-w: clamp(312px, 31%, 380px); display: flex; flex: 1; flex-direction: column; gap: var(--space-2); min-width: 0; min-height: 0; margin: calc(var(--region-gap) * -1) calc(var(--page-gutter) * -1); overflow: hidden; }
+.page { --library-w: clamp(312px, 31%, 380px); display: flex; flex: 1; flex-direction: column; gap: var(--space-2); min-width: 0; min-height: 0; overflow: hidden; }
 .page > :not(.board) { flex: none; margin: var(--space-2) var(--space-4) 0; }
 .board { position: relative; display: grid; flex: 1; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: var(--library-w) minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; }
 .usagePane { display: flex; flex: 1; grid-row: 2; grid-column: 1 / -1; min-width: 0; min-height: 0; background: var(--surface); }
@@ -13,17 +13,12 @@
 /* Two rows: where you are, then what to look for. The filters open below them. */
 .toolbar.toolbar { display: flex; grid-row: 1; grid-column: 1; flex-wrap: wrap; align-content: start; align-items: center; justify-content: flex-start; gap: var(--space-1_5) var(--space-1_5); min-width: 0; margin: 0; padding: var(--space-2_5) var(--space-3) var(--space-1); background: var(--surface-2); }
 .toolbar > h1 { flex: none; margin-right: var(--space-2_5); padding-left: var(--space-1); letter-spacing: -.02em; }
-.tabs.tabs { flex: none; align-items: center; gap: var(--space-0_5); padding: var(--space-0_5); border: 1px solid var(--line-subtle); border-radius: var(--radius); background: var(--surface); box-shadow: none; }
-.tabs.tabs > button { height: var(--control-h-sm); padding: 0 var(--space-2_5); border-radius: var(--radius-sm); color: var(--text-2); font-weight: var(--fw-medium); transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
-.tabs.tabs > button::after, .tabs.tabs > button:hover:not(:disabled)::after { content: none; }
-.tabs.tabs > button:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
-.tabs.tabs > button[aria-selected="true"], .tabs.tabs > button[aria-selected="true"]:hover:not(:disabled) { background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
+.tabs { flex: none; }
 .refresh.refresh { flex: none; margin-left: auto; }
-.toolbar > .searchBox.searchBox { flex: 1 1 calc(100% - 3 * var(--control-h)); width: auto; min-width: 0; border-color: var(--line); background: var(--surface); box-shadow: var(--shadow-xs); }
+.toolbar > .searchBox.searchBox { flex: 1 1 calc(100% - 3 * var(--control-h)); width: auto; min-width: 0; border-color: transparent; background: var(--surface); box-shadow: none; }
 .toolbar > .searchBox.searchBox:hover:not(:focus-within) { border-color: var(--control-line-hover); }
-.toolbar > .searchBox.searchBox:focus-within { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-ring); }
+.toolbar > .searchBox.searchBox:focus-within { border-color: var(--acp-composer-border-focus); outline: none; box-shadow: none; }
 .toolbar[data-view="usage"] { grid-column: 1 / -1; padding: var(--space-3) var(--space-5); border-bottom: 1px solid var(--line); background: var(--surface); }
-.toolbar[data-view="usage"] .tabs.tabs { background: var(--surface-2); }
 .usageActions { display: flex; flex: 1 1 0; align-items: center; justify-content: flex-end; gap: var(--space-1); min-width: 0; }
 .usageActions > button { flex: none; }
 .usageActions > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -68,7 +63,7 @@
 .list, .detail { min-width: 0; min-height: 0; }
 .list { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr); align-content: start; grid-auto-rows: max-content; gap: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 0 0 var(--space-2) var(--space-2); }
 .group { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: var(--space-1_5); min-height: var(--row-h-compact); padding: var(--space-1_5) var(--space-2) var(--space-1); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-semibold); line-height: 1.35; }
-.group > span { padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--surface-3); color: var(--text-3); font-weight: var(--fw-medium); font-variant-numeric: tabular-nums; line-height: 18px; }
+.group > span { color: var(--text-3); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
 .listSentinel { padding: var(--space-2_5); text-align: center; color: var(--text-3); font-size: var(--fs-caption); }
 
 /* A record is two lines and never more: its title, then where, how much and when. */
@@ -113,7 +108,7 @@
 /* Continuing lies over the time while the row is pointed at or focused; the title gives way with its ellipsis. */
 .rowResume,
 .rowResume:hover:not(:disabled) { position: absolute; top: 50%; right: var(--space-1_5); display: grid; place-items: center; width: var(--control-h); height: var(--control-h); min-height: 0; padding: 0; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-2); opacity: 0; pointer-events: none; transform: translateY(-50%); transition: opacity var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease), border-color var(--fast) var(--ease); }
-.rowResume:hover:not(:disabled) { border-color: var(--line); background: var(--surface); color: var(--accent-ink); box-shadow: var(--shadow-xs); }
+.rowResume:hover:not(:disabled) { background: var(--surface); color: var(--accent-ink); }
 .rowResume:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .sessionRow:is(:hover, :focus-within) .rowResume { opacity: 1; pointer-events: auto; }
 .sessionRow[data-resumable]:is(:hover, :focus-within) :is(.rowTitle, .rowMeta) { margin-right: var(--control-h); }
@@ -219,12 +214,15 @@
 .detailSkeleton[data-size="short"] { width: 35%; height: 12px; }
 .detailSkeleton[data-size="block"] { width: 100%; height: 120px; margin-top: var(--space-2); border-radius: var(--radius); }
 /* One place at a time: a page this narrow shows the list, and the conversation in its stead once opened. */
-@container page (max-width: 700px) {
+@container page (max-width: 760px) {
   .board { grid-template-columns: minmax(0, 1fr); }
-  .toolbar > .searchBox.searchBox { flex-basis: 140px; }
   .readerArea { display: none; grid-row: 1 / -1; grid-column: 1; border-left: 0; }
   .page[data-mobile-detail] .board[data-view="sessions"] > :is(.toolbar, .columns > .sessionLibrary) { display: none; }
   .page[data-mobile-detail] .sessionLibrary { display: none; }
   .page[data-mobile-detail] .readerArea { display: flex; }
   .backToList { display: inline-flex; flex: none; align-self: flex-start; margin: var(--space-2) var(--space-2) 0; }
+}
+/* Keep both filter buttons beside the search box. */
+@container page (min-width: 640px) and (max-width: 760px) {
+  .toolbar > .searchBox.searchBox { flex-basis: 180px; }
 }

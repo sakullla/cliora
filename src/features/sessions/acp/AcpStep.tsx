@@ -40,7 +40,6 @@ type StepStatus = AcpToolCall['status'] | 'interrupted';
 function statusIcon(status: StepStatus): IconName {
   switch (status) {
     case 'in_progress': return 'refresh';
-    case 'completed': return 'check';
     case 'failed': return 'alert';
     case 'interrupted': return 'ban';
     default: return 'clock';
@@ -146,7 +145,7 @@ const LONG_NOTE_LINES = 4;
 /** Whether a one-line title is cut off with an ellipsis, re-read when its width changes:
  *  the full command block under an open step only repeats a title the line already shows whole.
  *  Only observes while open so hundreds of folded steps hold zero ResizeObservers. */
-export function useTitleCut(enabled: boolean): [(node: HTMLElement | null) => void, boolean] {
+function useTitleCut(enabled: boolean, title: string): [(node: HTMLElement | null) => void, boolean] {
   const [cut, setCut] = useState(false);
   const nodeRef = useRef<HTMLElement | null>(null);
   const ref = useCallback((node: HTMLElement | null) => {
@@ -161,7 +160,7 @@ export function useTitleCut(enabled: boolean): [(node: HTMLElement | null) => vo
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [enabled]);
+  }, [enabled, title]);
   return [ref, enabled && cut];
 }
 
@@ -267,6 +266,13 @@ export const AcpStep = memo(function AcpStep({
     if (forceOpen) setOverride(true);
   }
   const findState = findActive ? 'active' : undefined;
+  // A host can label a single terminal with a sentence such as “Start server”.
+  // Show the label in full on expansion and copy the command from the terminal.
+  const terminal = item.kind === 'tool' ? item.content.find((entry) => entry.type === 'terminal') : undefined;
+  const terminalCommand = terminal ? acpTerminal(snapshot, terminal.terminalId)?.command : undefined;
+  const terminalLabel = !!terminalCommand && item.kind === 'tool' && item.toolKind === 'execute'
+    && !terminalCommand.trim().startsWith(item.title.trim()) && toolHeadline(item).kind === 'text'
+    && item.content.filter((entry) => entry.type === 'terminal').length === 1;
   // A tool step answers a right-click like a tool card, interim text and thoughts like a
   // message (ADR-6); a terminal or a path inside answers for itself. Read when a menu opens.
   const contextRef = useAcpContextTarget<HTMLDivElement>(() => {
@@ -278,11 +284,10 @@ export const AcpStep = memo(function AcpStep({
     }
     if (item.kind !== 'tool') return { kind: 'message' };
     const shown = override ?? ((!!item.permission && acpCardAnswerable(snapshot, item.permission.requestId)) || detail);
-    const terminal = item.content.find((content) => content.type === 'terminal');
-    const terminalCommand = terminal && terminal.type === 'terminal' ? snapshot.terminals?.find((entry) => entry.terminalId === terminal.terminalId)?.command : undefined;
     return {
       kind: 'tool',
-      command: toolKindOf(item) === 'execute' || toolHeadline(item).kind === 'patch' ? (toolDetail(item, terminalCommand).text || undefined) : (terminalCommand || undefined),
+      command: !terminalLabel && (toolKindOf(item) === 'execute' || toolHeadline(item).kind === 'patch')
+        ? toolDetail(item, terminalCommand).text || undefined : terminalCommand || undefined,
       output: toolOutputText(item, snapshot) || undefined,
       open: { on: shown, toggle: () => setOverride(!shown) },
     };
@@ -424,6 +429,12 @@ export const AcpStep = memo(function AcpStep({
   const waitingApproval = !ended && stepRunning(call.status) && (awaiting || answerable);
   const title = headlineText(headline, t);
   const fullTitle = call.title || call.callId;
+  // A long directory can leave every command looking identical. Only shorten
+  // the directory visually, and never while running, reviewing or searching.
+  const command = kind === 'execute' && !patch && !terminalLabel;
+  const splitCommand = command && !open && !searchQuery.trim() && (status === 'completed' || status === 'failed')
+    ? /^(cd (?:[\w./~:@-]+|"[^"$`]+"|'[^']+')) && (.+)$/.exec(title)
+    : null;
   // A relative place reads at a glance; while finding, the whole path stays so every hit shows.
   const summary = stepSummaryShown(call, toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory));
   // A failed call names its exit on the status chip, always visible (ADR-4).
@@ -433,12 +444,12 @@ export const AcpStep = memo(function AcpStep({
   const arriving = acpInputStreaming(call);
   // The object's own capability list decides: a report without `cancel` removes
   // the action, and a settled step offers nothing to stop.
-  const stoppable = !!onCancelWorkItem && (call.capabilities ?? []).includes('cancel')
+  const stoppable = !ended && !!onCancelWorkItem && (call.capabilities ?? []).includes('cancel')
     && (call.status === 'pending' || call.status === 'in_progress' || call.status === 'paused');
   const statusWord = waitingApproval
     ? t(call.permission?.userQuestion && answerable ? 'sessions.taskNeedsAnswer' : 'sessions.taskNeedsApproval')
     : status === 'interrupted' ? t('sessions.acpStepInterrupted') : failedStatus ? failedStatus.label : t(toolStatusKey(call.status));
-  const [titleRef, titleCut] = useTitleCut(open);
+  const [titleRef, titleCut] = useTitleCut(open && !terminalLabel, title);
   // The word gives way to the title in a narrow drawer; its icon, and an exit code, stay.
   const failedWord = `${t('sessions.acpToolFailed')} · `;
   const statusText = failedStatus?.exit && statusWord.startsWith(failedWord)
@@ -458,26 +469,50 @@ export const AcpStep = memo(function AcpStep({
     data-find-hit={findState}
     data-located={located || undefined}
   >
-    <button ref={toggleRef} type="button" className={styles.stepToggle} aria-expanded={open} aria-controls={bodyId} title={fullTitle.length > TITLE_HINT ? `${fullTitle.slice(0, TITLE_HINT)}…` : fullTitle} onClick={() => setOverride(!open)}>
+    <button ref={toggleRef} type="button" className={styles.stepToggle} aria-expanded={open} aria-controls={bodyId}
+      aria-description={status === 'completed' ? statusWord : undefined}
+      title={fullTitle.length > TITLE_HINT ? `${fullTitle.slice(0, TITLE_HINT)}…` : fullTitle} onClick={() => setOverride(!open)}>
       <Icon name="chevronRight" size={11} className={`${styles.disclosure} ${styles.stepChevron}`} />
       <span className={styles.stepIcon} role="img" aria-label={t(view.key)}><Icon name={view.icon} size={12} /></span>
-      <span ref={titleRef} className={styles.stepTitle} data-mono={(kind === 'execute' && !patch) || undefined}>{renderRuns(title, searchQuery, searchCase)}</span>
+      <span ref={titleRef} className={styles.stepTitle} data-terminal-label={terminalLabel || undefined} data-mono={command || undefined}>
+        {splitCommand
+          ? <><span className={styles.stepDirectory}>{splitCommand[1]}</span>{' && '}<span>{splitCommand[2]}</span></>
+          : renderRuns(title, searchQuery, searchCase)}
+      </span>
       {/* Why it failed comes before where: the reason never gives way to a path. */}
       {failHint && <span className={styles.stepSummary} data-failed-hint="">{renderRuns(failHint, searchQuery, searchCase)}</span>}
       {!open && summary && <span className={styles.stepSummary} data-named={titleNames(title, call) || undefined} title={fullSummary !== summary ? fullSummary : undefined}>{renderRuns(summary, searchQuery, searchCase)}</span>}
       {/* The write parameter is still arriving: say how much has (R24). */}
       {arriving && <span className={styles.toolInput} data-acp-raw-progress={call.rawInput?.length ?? 0}>{t('sessions.acpToolInputProgress', { count: call.rawInput?.length ?? 0 })}</span>}
     </button>
-    {status === 'completed'
-      ? <span className={styles.stepStatus} data-status={status} role="img" aria-label={statusWord}><Icon name="check" size={12} /></span>
-      : waitingApproval
-        ? <span className={styles.stepStatus} data-status="waiting" data-acp-step-awaiting="">
-            <Icon name="shield" size={12} />{statusWord}
+    {status !== 'completed' && (waitingApproval
+        ? <span className={styles.stepStatus} data-status="waiting" data-acp-step-awaiting="" title={statusWord}>
+            <Icon name="shield" size={12} /><span className={styles.stepStatusWord}>{statusWord}</span>
           </span>
-        : <span className={styles.stepStatus} data-status={status} data-active={(latest && status === 'in_progress') || undefined} data-acp-tool-exit={failedStatus?.exit ?? undefined}>
+        : <span className={styles.stepStatus} data-status={status} title={statusWord} data-active={(latest && status === 'in_progress') || undefined} data-acp-tool-exit={failedStatus?.exit ?? undefined}>
             <Icon name={statusIcon(status)} size={12} />{statusText}
-          </span>}
+          </span>)}
     {!waitingApproval && <AcpDuration sessionId={snapshot.id} id={call.id} running={!ended && stepRunning(call.status)} kind="step" />}
+    {stoppable && <button
+      type="button"
+      className={styles.workItemStop}
+      aria-label={t('sessions.acpCancelItem')}
+      aria-description={title}
+      title={`${t('sessions.acpCancelItem')} · ${title}`}
+      disabled={stopping}
+      data-work-cancel="tool"
+      onClick={() => {
+        setStopping(true);
+        setStopError('');
+        void onCancelWorkItem('tool', call.callId, call.subagent)
+          .catch((value) => setStopError(String((value as { message?: string })?.message ?? value)))
+          .finally(() => setStopping(false));
+      }}
+    >
+      <Icon name="square" size={12} />
+      <span>{t('sessions.acpCancelItem')}</span>
+    </button>}
+    {stopError && <p className={styles.error} role="alert">{stopError}</p>}
     {open && <div className={styles.stepBodyRail}>
       <button
         type="button"
@@ -500,16 +535,5 @@ export const AcpStep = memo(function AcpStep({
         searchCase={searchCase}
       />
     </div>}
-    {stoppable && <div className={styles.cardActions}>
-      <button type="button" className={styles.action} data-variant="quiet" disabled={stopping} data-work-cancel="tool"
-        onClick={() => {
-          setStopping(true);
-          setStopError('');
-          void onCancelWorkItem('tool', call.callId, call.subagent)
-            .catch((value) => setStopError(String((value as { message?: string })?.message ?? value)))
-            .finally(() => setStopping(false));
-        }}>{t('sessions.acpCancelItem')}</button>
-    </div>}
-    {stopError && <p className={styles.error} role="alert">{stopError}</p>}
   </div>;
 });

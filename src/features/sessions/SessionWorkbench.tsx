@@ -31,7 +31,7 @@ import type { GitRootInfo, LaunchMode, LaunchRequest, LaunchResult, LaunchSettin
 import { cappedLaunchMode, preferredLaunchMode } from '../../types/launch';
 import type { PromptContext } from '../../types/prompts';
 import { inferWorkspaceScope } from '../../lib/workspaceScope';
-import { defaultAcpProtocol, launchInteraction, launchYoloSupport, preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
+import { defaultAcpProtocol, launchInteraction, launchYoloSupport, type AdapterDescriptor } from '../../types/native';
 import type { HistorySession } from '../../types/history';
 import type { TerminalSemantics } from '../../adapters/contract';
 import type { RemoteProject, RemoteTarget } from '../../types/remote';
@@ -39,10 +39,11 @@ import { SessionTitle, stableTitle } from './SessionTitle';
 import { clearActivityGlyph, SessionTerminal, ActivityGlyph, backgroundScrollbackRows, cleanTerminalTitle, encodeBase64, keyboardMovedToField, popupOwnsFocus, publishActivityGlyph, type OutputChunk, type TerminalBridge, type TerminalHandle, type TerminalMatch } from './SessionTerminal';
 import { PendingTerminalOutput } from './pendingOutput';
 import { SessionActivityIcon } from './SessionActivityIcon';
+import { SessionFind } from './SessionFind';
 import { splitActivityGlyph } from './railTitle';
 import type { TerminalTheme } from './terminalTheme';
 import { TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT, getTerminalPreferences, setTerminalCursorBlink, setTerminalDensity, setTerminalFontSize, setTerminalScrollSpeed, setTerminalSoundEnabled, setTerminalThemePreference, useTerminalPreferences, type TerminalDensity, type TerminalScrollSpeed, type TerminalThemePreference } from '../../lib/terminalPreferences';
-import { commandActivityTone, commandReplacesTask, groupRailSessions, PlaceLabel, SessionRail, type RailProjectPrefill, type RailSession, type RailStatusFilter, type SessionCommand, type SessionTone } from './SessionRail';
+import { commandActivityTone, commandReplacesTask, groupRailSessions, PlaceLabel, SessionRail, shortWaitLabel, type RailProjectPrefill, type RailSession, type RailStatusFilter, type SessionCommand, type SessionTone } from './SessionRail';
 import { remoteSessionMayExist, sessionConfirmedEnded } from './sessionState';
 import { buildAttentionSnapshot, completedTurns } from '../../lib/attention';
 import { DEFAULT_SIDEBAR_WIDTH, FOLDED_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, readSidebarWidth, storeSidebarWidth } from '../../lib/sidebarWidth';
@@ -57,16 +58,18 @@ import { TwiglaneDeliveryBanner } from './TwiglaneDeliveryBanner';
 import type { CommandItem } from '../../components/CommandPalette';
 import type { LaunchStage, Theme } from '../../types/domain';
 import { WorktreeCloseDialog } from './WorktreeCloseDialog';
-import { WorkbenchGridPicker } from './grid/WorkbenchGrid';
+import { TOPOLOGY_LABEL_KEY, WorkbenchGridPicker } from './grid/WorkbenchGrid';
 import gridStyles from './grid/WorkbenchGrid.module.css';
 import {
   addPaneToGrid,
+  ALL_GRID_TOPOLOGIES,
   clampGridRatio,
   closePaneFromGrid,
   cycleSwapGridPane,
   focusAdjacentPane,
   GRID_MIN_PANE_HEIGHT,
   GRID_MIN_PANE_WIDTH,
+  hasGridRoom,
   normalizeGridState,
   openSessionsInGrid,
   paneGridPlacement,
@@ -160,7 +163,7 @@ import { requestWriteRecovery, useWriteRecoveryNeeded } from '../remote/writeRec
 const RemoteSshSettings = lazy(() => import('../settings/GeneralSettings').then((m) => ({ default: m.RemoteSshSettings })));
 import styles from './SessionWorkbench.module.css';
 
-import { historyConversationRequest, isAcpLaunch, workbenchSessionId, type WorkbenchFailure, type RemoteWorkbenchIntent } from './workbenchLaunch';
+import { isAcpLaunch, recentResumePlan, workbenchSessionId, type WorkbenchFailure, type RemoteWorkbenchIntent } from './workbenchLaunch';
 
 type WorkbenchFindMatch = { kind: 'terminal'; match: TerminalMatch } | { kind: 'acp'; match: AcpFindMatch };
 
@@ -286,8 +289,6 @@ export function libraryHostId(projectId: string | null | undefined, remoteProjec
   return remoteProjects.find((item) => `remote:${item.id}` === projectId)?.targetId ?? null;
 }
 
-/** A title this short always fits, so the title bar need not reserve room for it to shrink into. */
-const SHORT_STAGE_TITLE = 10;
 /** How long a host the reader has left may go on connecting (ms). */
 const LEFT_HOST_GRACE = 5_000;
 /** A host that answered before gets this long (ms) before the launcher says it is connecting. */
@@ -1209,7 +1210,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [quickBusyId, setQuickBusyId] = useState<string | null>(null);
   const [quickError, setQuickError] = useState<{ message: string; stage?: LaunchStage | null; toolId?: string; fallbackProject?: LauncherQuickProject } | null>(null);
   const stageRef = useRef<HTMLElement | null>(null);
-  const [splitRoom, setSplitRoom] = useState(true);
+  const splitRoom = hasGridRoom(stageWidth, canvasWidth);
 
   const [newDialogOpen, setNewDialogOpen] = useState(false);
   const dialogPrefillDraftOnly = useRef(false);
@@ -1938,10 +1939,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const effectiveGrid = useMemo(
     () => resolveEffectiveGrid(gridLayout, {
       stageWidth,
+      canvasWidth,
       focusedSessionId: selectedId,
       availableSessionIds: availableScopedIds,
     }),
-    [gridLayout, stageWidth, selectedId, availableScopedIds],
+    [gridLayout, stageWidth, canvasWidth, selectedId, availableScopedIds],
   );
   const split = effectiveGrid.multiPane ? effectiveGrid.visiblePanes : null;
   const visibleIds = effectiveGrid.visiblePanes;
@@ -2147,7 +2149,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // The header lives in the stage column, so its room depends on the usable stage bar width
       // after subtracting desktop caption buttons, not the outer window width.
       setTightFrame((current) => current === nextTight ? current : nextTight);
-      setSplitRoom((current) => current === width >= 860 ? current : width >= 860);
       setStageWidth((current) => current === width ? current : width);
       const nextCanvasWidth = canvasRef.current?.clientWidth || stageWidth;
       setCanvasWidth((current) => current === nextCanvasWidth ? current : nextCanvasWidth);
@@ -5727,7 +5728,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
   }
 
-  function stepFindMatch(delta: -1 | 1) {
+  function stepFindMatch(delta: -1 | 0 | 1) {
     if (!findMatches.length || !selectedId) return;
     const next = (findIndexRef.current + delta + findMatches.length) % findMatches.length;
     findIndexRef.current = next;
@@ -6906,28 +6907,19 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         contextBoost: 7,
         run: () => toggleSplit(),
       });
-      const gridPresets: Array<{ topology: WorkbenchGridTopology; labelKey: string }> = [
-        { topology: '1', labelKey: 'sessions.gridLayout1' },
-        { topology: '2h', labelKey: 'sessions.gridLayout2h' },
-        { topology: '2v', labelKey: 'sessions.gridLayout2v' },
-        { topology: '3c', labelKey: 'sessions.gridLayout3c' },
-        { topology: '3m', labelKey: 'sessions.gridLayout3m' },
-        { topology: '4g', labelKey: 'sessions.gridLayout4g' },
-        { topology: '4c', labelKey: 'sessions.gridLayout4c' },
-      ];
-      for (const preset of gridPresets) {
+      for (const topology of ALL_GRID_TOPOLOGIES) {
         items.push({
-          id: `action:grid-${preset.topology}`,
+          id: `action:grid-${topology}`,
           group: actionGroup,
           category: 'actions',
-          label: `${t('sessions.gridLayoutTitle')}: ${t(preset.labelKey)}`,
-          keywords: `grid layout split pane ${preset.topology} 网格 分屏 布局 四列`,
+          label: `${t('sessions.gridLayoutTitle')} · ${t(TOPOLOGY_LABEL_KEY[topology])}`,
+          keywords: `grid layout split pane ${topology} 网格 分屏 布局 四列`,
           icon: 'grid',
-          badge: gridLayout.topology === preset.topology ? '●' : undefined,
-          badgeTone: gridLayout.topology === preset.topology ? 'accent' : 'neutral',
+          badge: gridLayout.topology === topology ? '●' : undefined,
+          badgeTone: gridLayout.topology === topology ? 'accent' : 'neutral',
           contextBoost: 6,
           searchOnly: true,
-          run: () => selectGridTopology(preset.topology),
+          run: () => selectGridTopology(topology),
         });
       }
     }
@@ -7759,55 +7751,54 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     : copiedState === 'output' ? t('sessions.outputCopied')
       : copiedState === 'selection' ? t('sessions.selectionCopied') : t('sessions.outputEmpty');
 
-  /** The one task wording of a session: title bar, panes and the peek cover all read it. */
-  function stateLabel(session: WorkbenchSession, tone: SessionTone): string {
-    void tone;
-    return taskLabelOf(session);
-  }
-
   /** The pane head shared by both session kinds, so a multi-pane grid reads the same way. */
   function paneHeader(session: WorkbenchSession, paneIndex = 0) {
-    // Slim 28px focus indicator strip shared by both session kinds in multi-pane view.
     const focused = renderActive && session.id === selectedId;
-    const paneCommand = commandOf(session);
-    const paneTask = taskStateOf(session);
-    const shownPaneCommand = paneCommand && commandReplacesTask(paneTask) ? paneCommand : null;
-    const paneStatusText = shownPaneCommand
-      ? shownPaneCommand.label
-      : (paneTask === 'needsYou' || paneTask === 'error' ? taskLabelOf(session) : '');
-    const paneStatusTone = shownPaneCommand ? shownPaneCommand.activityTone : sessionTone(session);
+    const row = hostRailSessions.find(item => item.session.id === session.id);
+    const title = stableTitle(row?.title || taskTitle(session));
+    const place = row?.groupLabel || railPlaceOf(session);
+    const paneTask = row?.task ?? taskStateOf(session);
+    const command = commandReplacesTask(paneTask) ? row?.command ?? commandOf(session) : null;
+    const status = command?.label || row?.taskLabel || taskLabelOf(session);
+    const tone = command?.activityTone ?? row?.tone ?? sessionTone(session);
     const paneIsAcp = conversations.has(session.id);
     const paneInspector = inspectorStates[session.id];
     const paneInspectorOpen = paneInspector?.open ?? false;
     const paneChangesCount = paneInspector?.changesCount ?? paneInspector?.badgeCount ?? 0;
-    return <div className={styles.paneHead}>
-      <SessionActivityIcon tone={paneStatusTone} slot="pane" className={styles.paneDot} label={stateLabel(session, sessionTone(session))} />
+    const description = [row?.directory || place, row?.branch, status, focused && t('sessions.paneFocused')].filter(Boolean).join(' · ');
+    return <div className={styles.paneHead} data-pane-head="" role="group" aria-label={title} aria-description={description}>
       <ToolIcon toolId={session.toolId} size={13} />
-      <strong><ActivityGlyph sessionId={session.id} /><SessionTitle title={stableTitle(taskTitle(session))} /></strong>
-      <span className={styles.panePlace}>{placeOf(session)}</span>
-      {paneStatusText && <span className={styles.paneStatus} data-tone={paneStatusTone} data-command={shownPaneCommand?.tone} title={paneStatusText}>{paneStatusText}</span>}
-      {session.mode === 'yolo' && <span className={styles.paneMode} data-mode="yolo" title={t('sessions.modeYoloDesc')}>{modeLabel(session.mode)}</span>}
-      {focused && <span className={styles.paneFocus}>{t('sessions.paneFocused')}</span>}
-      {paneIsAcp && (
-        <button
-          type="button"
-          className={styles.paneAction}
-          data-pane-inspector={session.id}
-          data-active={paneInspectorOpen || undefined}
-          aria-pressed={paneInspectorOpen}
-          aria-label={t('sessions.acpInspectorViews')}
-          title={paneChangesCount > 0 ? t('sessions.stageChangesTooltip', { count: paneChangesCount }) : t('sessions.acpInspectorViews')}
-          onClick={(event) => {
-            event.stopPropagation();
-            toggleInspectorFor(session.id);
-          }}
-        >
-          <Icon name="gitCompare" size={11} />
-          {paneChangesCount > 0 && <span className={styles.paneChangesCount}>{paneChangesCount}</span>}
-        </button>
-      )}
-      <button type="button" className={styles.paneAction} data-pane-swap="" aria-label={t('sessions.splitSwap')} title={t('sessions.splitSwap')} onClick={(event) => { event.stopPropagation(); swapSplitPanes(paneIndex); }}><Icon name="migration" size={11} /></button>
-      <button type="button" className={styles.paneClose} aria-label={t('sessions.closePane', { name: toolName(session) })} title={t('sessions.closePane', { name: toolName(session) })} onClick={(event) => { event.stopPropagation(); closePane(session.id); }}><Icon name="close" size={11} /></button>
+      <strong title={`${title}\n${description}`}><ActivityGlyph sessionId={session.id} /><SessionTitle title={title} /></strong>
+      {place && place !== title && <span className={styles.panePlace} title={row?.directory || place}>{place}</span>}
+      <span className={styles.paneMeta} title={status} data-tone={tone}>
+        <SessionActivityIcon tone={tone} slot="pane" className={styles.paneDot} label={status} />
+        {(command || paneTask === 'needsYou' || paneTask === 'error') && <span className={styles.paneStatus} data-command={command?.tone} aria-hidden="true">
+          {paneTask === 'needsYou' && row && !command ? shortWaitLabel(row, t) : status}
+        </span>}
+        {session.mode === 'yolo' && <span className={styles.paneMode} data-mode="yolo" title={t('sessions.modeYoloDesc')}>{modeLabel(session.mode)}</span>}
+      </span>
+      <span className={styles.paneTools} data-open={paneInspectorOpen || undefined}>
+        {paneIsAcp && (
+          <button
+            type="button"
+            className={styles.paneAction}
+            data-pane-inspector={session.id}
+            data-active={paneInspectorOpen || undefined}
+            aria-pressed={paneInspectorOpen}
+            aria-label={t('sessions.acpInspectorViews')}
+            title={paneChangesCount > 0 ? t('sessions.stageChangesTooltip', { count: paneChangesCount }) : t('sessions.acpInspectorViews')}
+            onClick={(event) => {
+              event.stopPropagation();
+              toggleInspectorFor(session.id);
+            }}
+          >
+            <Icon name="gitCompare" size={11} />
+            {paneChangesCount > 0 && <span className={styles.paneChangesCount}>{paneChangesCount}</span>}
+          </button>
+        )}
+        <button type="button" className={styles.paneAction} data-pane-swap="" aria-label={t('sessions.splitSwap')} title={t('sessions.splitSwap')} onClick={(event) => { event.stopPropagation(); swapSplitPanes(paneIndex); }}><Icon name="migration" size={11} /></button>
+        <button type="button" className={styles.paneClose} aria-label={t('sessions.closePane', { name: toolName(session) })} title={t('sessions.closePane', { name: toolName(session) })} onClick={(event) => { event.stopPropagation(); closePane(session.id); }}><Icon name="close" size={11} /></button>
+      </span>
     </div>;
   }
 
@@ -8040,6 +8031,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }, [railHost, railWidth]);
   // Narrow-viewport switcher button still reflects whether any background session needs attention.
   const narrowAttentionCount = hostRailSessions.filter((item) => item.bucket === 'attention' && item.session.id !== selectedId).length;
+  const narrowSwitcherLabel = narrowAttentionCount > 0
+    ? t('sessions.narrowSwitcherAttention', { count: scopedSessions.length, attention: narrowAttentionCount })
+    : t('sessions.narrowSwitcherLabel', { count: scopedSessions.length });
   function selectSession(id: string, focusTerminal = true) {
     pendingCrossActionRef.current = null;
     if (focusTerminal) setNarrowRailOpen(false);
@@ -8064,10 +8058,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const frame = requestAnimationFrame(() => {
       const popover = narrowPopoverRef.current;
       if (!popover) return;
-      // Inline rename focuses its own input; do not steal focus away from it.
-      if (popover.querySelector('[data-session-rename-input]')) return;
-      const target = popover.querySelector<HTMLElement>('[role="tab"][tabindex="0"], [role="tab"], input, button');
-      target?.focus({ preventScroll: true });
+      // A rename or a click inside the drawer may already have taken focus.
+      if (popover.contains(document.activeElement) || popover.querySelector('[data-session-rename-input]')) return;
+      const target = popover.querySelector<HTMLElement>('[role="tab"][tabindex="0"]')
+        ?? popover.querySelector<HTMLElement>('input, button:not(:disabled)');
+      target?.focus();
     });
     return () => cancelAnimationFrame(frame);
   }, [narrowRailOpen]);
@@ -8258,13 +8253,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
   }
 
-  /** How a recent session continues with these settings: as a conversation when they prefer one, else in a terminal. */
-  function quickResumePlan(session: HistorySession, settings: LaunchSettings | null, limit: LaunchMode = 'yolo') {
-    const descriptor = terminalTools.find((item) => item.id === session.toolId);
-    const conversationMode = cappedLaunchMode(limit, preferredLaunchMode(settings, 'cli', launchYoloSupport(descriptor, 'acp').available));
-    const request = historyConversationRequest(descriptor, settings, session, conversationMode);
-    const mode = request ? conversationMode : cappedLaunchMode(limit, preferredLaunchMode(settings, 'cli', preferredYoloAvailable(descriptor, settings, { resume: true })));
-    return { request, mode };
+  function quickSessionMode(session: HistorySession) {
+    const descriptor = terminalTools.find(item => item.id === session.toolId);
+    return recentResumePlan(descriptor, launchSettings, session).mode;
   }
 
   async function resumeQuickHistorySession(session: HistorySession) {
@@ -8284,7 +8275,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (updated) { setLaunchSettings(updated); settings = updated; }
       }
       // The row names the mode; the newest settings can only make it stricter.
-      const { request, mode } = quickResumePlan(session, settings, quickResumePlan(session, launchSettings).mode);
+      const { request, mode } = recentResumePlan(descriptor, settings, session, quickSessionMode(session));
       if (request?.interaction === 'acp' && !await ensureAcpDependency(descriptor, 'local', () => launchSelection.current.open && launchSelection.current.host === activeTargetId)) return;
       const result = request ? await native.launchCli(request) : await native.resumeHistorySession(session.id, mode);
       if (result.warnings?.length) setNotice(noticeLines(unreadNote, ...result.warnings));
@@ -8579,7 +8570,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           const currentIsAcp = !!current && !!conversationOf(current.id);
           const tone = current ? sessionTone(current) : 'ended';
           const title = current ? taskTitle(current) : '';
-          const currentStateLabel = current ? stateLabel(current, tone) : '';
+          const currentStateLabel = current ? taskLabelOf(current) : '';
           const currentCommand = current ? commandOf(current) : null;
           const currentTask = current ? taskStateOf(current) : 'unknown';
           const shownCommand = currentCommand && commandReplacesTask(currentTask) ? currentCommand : null;
@@ -8616,7 +8607,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           const currentInspectorOpen = currentInspector?.open ?? false;
           const currentChangesCount = currentInspector?.changesCount ?? currentInspector?.badgeCount ?? 0;
           const currentInspectorBadgeWarning = currentInspector?.badgeWarning ?? false;
-          const currentInspectorDockedWidth = current && currentIsAcp && !split
+          const currentInspectorDockedWidth = current && currentIsAcp
             ? Math.max(0, Math.round(currentInspector?.dockedWidth ?? 0))
             : 0;
           const currentSnap = current ? acpStore.get(current.id)?.snapshot : null;
@@ -8663,19 +8654,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       data-attention={narrowAttentionCount > 0 || undefined}
                       aria-haspopup="dialog"
                       aria-expanded={narrowRailOpen}
-                      aria-label={narrowAttentionCount > 0
-                        ? t('sessions.narrowSwitcherAttention', { count: scopedSessions.length, attention: narrowAttentionCount })
-                        : t('sessions.narrowSwitcherLabel', { count: scopedSessions.length })}
-                      title={narrowAttentionCount > 0
-                        ? t('sessions.narrowSwitcherAttention', { count: scopedSessions.length, attention: narrowAttentionCount })
-                        : t('sessions.narrowSwitcherLabel', { count: scopedSessions.length })}
+                      aria-label={narrowSwitcherLabel}
+                      title={narrowSwitcherLabel}
                       onClick={() => setNarrowRailOpen((value) => !value)}
                     >
-                      <SessionActivityIcon
-                        tone={narrowAttentionCount > 0 ? 'bell' : (shownCommand ? badgeTone : tone)}
-                        slot="stage"
-                        className={styles.narrowSwitcherDot}
-                      />
+                      {narrowAttentionCount > 0 && <SessionActivityIcon tone="bell" slot="stage" className={styles.narrowSwitcherDot} />}
                       <span className={styles.narrowSwitcherCount}>{scopedSessions.length}</span>
                       <Icon name="chevronDown" size={11} className={styles.narrowSwitcherCaret} />
                     </button>
@@ -8708,12 +8691,21 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     )}
                   </div>
                 )}
-                <span className={styles.stageIcon} role="img" aria-label={toolName(current)} data-tone={shownCommand ? badgeTone : tone} data-stage-icon="" data-tauri-drag-region="false" data-window-drag-region="false" title={[toolName(current), currentStateLabel, t('sessions.stageIconHint')].filter(Boolean).join(' · ')} onDoubleClick={(event) => { event.stopPropagation(); toggleRail(); }}><ToolIcon toolId={current.toolId} size={18} /><SessionActivityIcon tone={shownCommand ? badgeTone : tone} slot="stage" className={styles.stageIconDot} /></span>
+                <span className={styles.stageIcon} role="img" aria-label={toolName(current)} aria-description={currentStateLabel}
+                  data-tone={badgeTone} data-stage-icon="" data-tauri-drag-region="false" data-window-drag-region="false"
+                  title={[toolName(current), currentStateLabel, t('sessions.stageIconHint')].filter(Boolean).join(' · ')}
+                  onDoubleClick={(event) => { event.stopPropagation(); toggleRail(); }}>
+                  <ToolIcon toolId={current.toolId} size={18} />
+                  {(!currentIsAcp || badgeTone !== 'live') && <SessionActivityIcon tone={badgeTone} slot="stage" className={styles.stageIconDot} />}
+                </span>
                 <div className={styles.identityText}>
-                  <div className={styles.identityTitleRow} data-short={(title ? stableTitle(title) : toolName(current)).length <= SHORT_STAGE_TITLE || undefined}><h2 className={styles.stageTitle} title={title ? toolName(current) + ' · ' + stableTitle(title) : toolName(current)}>{title ? <><ActivityGlyph sessionId={current.id} /><SessionTitle title={stableTitle(title)} /></> : toolName(current)}</h2></div>
-                  <div className={`${styles.identitySub} ${styles.stageMeta}`}>
-                    <span className={styles.identitySubAnchor} aria-hidden="true" />
-                    {/* Merged Path / Git Branch capsule: opens portaled Git/Worktree & Twiglane panel when Git or remote is active, else copies path. */}
+                  <div className={styles.identityTitleRow}>
+                    <h2 className={styles.stageTitle} title={title ? toolName(current) + ' · ' + stableTitle(title) : toolName(current)}>
+                      {title ? <><ActivityGlyph sessionId={current.id} /><SessionTitle title={stableTitle(title)} /></> : toolName(current)}
+                    </h2>
+                  </div>
+                  <div className={styles.identitySub}>
+                    {/* The project opens Git and review actions, or copies the path when neither is available. */}
                     {canOpenGitMenu ? <span ref={worktreeSwitchRef} className={styles.worktreeSwitch} onKeyDown={worktreeMenuKeys}>
                       <button
                         ref={gitChipRef}
@@ -8907,7 +8899,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               {!launcherOpen && wideShell && captionSlotRef && <span ref={captionSlotRef} className={styles.captionSlot} data-chrome={stageWindowChrome ?? undefined} />}
             </header>}
 
-            <div className={styles.screen} data-has-progress={currentProgress?.kind} style={splitStyle}>
+            <div className={styles.screen} style={splitStyle}>
               {currentProgress && <div className={styles.termProgressBar} data-terminal-progress={currentProgress.kind} data-progress-percent={currentProgress.percent ?? undefined} aria-hidden="true" style={currentProgress.percent != null ? { '--term-progress': `${currentProgress.percent}%` } as CSSProperties : undefined}><span className={styles.termProgressFill} /></div>}
               {showDeliveryBanner && current && review && (
                 <TwiglaneDeliveryBanner
@@ -9035,106 +9027,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   </ol>
                 </section>;
               })()}
-              {current && findOpen && (() => {
-                const canCrossSearch = conversations.size > 0;
-                const activeFindMode = canCrossSearch && findMode === 'all' ? 'all' : 'current';
-                const navDisabled = activeFindMode !== 'current' || !findMatches.length;
-                const findPlaceholder = t(currentIsAcp || activeFindMode === 'all' ? 'sessions.acpFindPlaceholder' : 'sessions.findPlaceholder');
-                return <div className={styles.findLayer} data-split={split ? 'true' : undefined} data-pane={split ? split.indexOf(current.id) : undefined} style={currentInspectorDockedWidth > 0 ? { '--find-right-inset': `${currentInspectorDockedWidth}px` } as CSSProperties : undefined}>
-                  <div className={styles.findPanel} role="search" data-find-mode={activeFindMode}>
-                    <div className={styles.findBar}>
-                      {canCrossSearch && (
-                        <div className={styles.findModeSwitch} role="group" aria-label={t('sessions.acpFindConversation')}>
-                          <button
-                            type="button"
-                            className={styles.findModeBtn}
-                            data-find-mode-btn="current"
-                            aria-pressed={activeFindMode === 'current'}
-                            onClick={() => setFindMode('current')}
-                          >
-                            {t('sessions.findModeCurrent')}
-                          </button>
-                          <button
-                            type="button"
-                            className={styles.findModeBtn}
-                            data-find-mode-btn="all"
-                            aria-pressed={activeFindMode === 'all'}
-                            onClick={() => setFindMode('all')}
-                          >
-                            {t('sessions.findModeAllOpen')}
-                          </button>
-                        </div>
-                      )}
-                      <div className={styles.findField} data-field-frame=""><Icon name="search" size={14} /><input ref={findInputRef} type="search" value={findQuery} placeholder={findPlaceholder} aria-label={findPlaceholder} onChange={(event) => setFindQuery(event.target.value)} onKeyDown={(event) => {
-                        if (event.key === 'Enter' && activeFindMode === 'current') { event.preventDefault(); stepFindMatch(event.shiftKey ? -1 : 1); }
-                        else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeFind(); }
-                      }} /><span className={styles.findCount} data-empty={(findQuery.trim() && (activeFindMode === 'current' ? !findMatches.length : !(crossSessionSearch?.totalMatches ?? 0))) || undefined}>{!findQuery.trim() ? '' : activeFindMode === 'all' ? (crossSessionSearch && crossSessionSearch.totalMatches > 0 ? t('sessions.findCrossSummary', { sessions: crossSessionSearch.matchedSessionCount, matches: crossSessionSearch.totalMatches }) : t('sessions.findNoMatch')) : findMatches.length > 0 ? t('sessions.findMatchCount', { current: findIndex + 1, total: findMatches.length }) : t('sessions.findNoMatch')}</span></div>
-                      <Button variant="ghost" size="sm" className={styles.findToggle} aria-pressed={findCase} aria-label={t('sessions.findCase')} title={t('sessions.findCase')} onClick={() => { setFindCase((value) => !value); findInputRef.current?.focus(); }}>Aa</Button>
-                      {activeFindMode === 'current' && <>
-                        <span className={styles.findDivider} aria-hidden="true" />
-                        <IconButton size="sm" className={styles.iconBtn} disabled={navDisabled} aria-label={t('sessions.findPrev')} title={t('sessions.findPrev') + ' (Shift+Enter)'} onClick={() => stepFindMatch(-1)} icon={<Icon name="arrowUp" size={14} />} />
-                        <IconButton size="sm" className={styles.iconBtn} disabled={navDisabled} aria-label={t('sessions.findNext')} title={t('sessions.findNext') + ' (Enter)'} onClick={() => stepFindMatch(1)} icon={<Icon name="arrowDown" size={14} />} />
-                      </>}
-                      <IconButton size="sm" className={styles.iconBtn} aria-label={t('common.dialog.close')} title={t('common.dialog.close') + ' (Esc)'} onClick={closeFind} icon={<Icon name="close" size={14} />} />
-                    </div>
-                    {activeFindMode === 'all' && findQuery.trim() && (
-                      <div className={styles.findCrossResults} data-cross-find-results="">
-                        {crossSessionSearch && crossSessionSearch.groups.length > 0 ? (
-                          <>
-                            {crossSessionSearch.truncated && (
-                              <p className={styles.findCrossNote}>{t('sessions.findCrossTruncated', { shown: crossSessionSearch.shownMatches })}</p>
-                            )}
-                            {crossSessionSearch.groups.map((group) => (
-                              <div key={group.sessionId} className={styles.findCrossGroup} data-cross-group={group.sessionId}>
-                                <header className={styles.findCrossGroupHead}>
-                                  <ToolIcon toolId={group.toolId} size={13} />
-                                  <strong>{group.title}</strong>
-                                  {group.directory && (
-                                    <span className={styles.findCrossGroupSub} title={displayPath(group.directory)}>
-                                      {folderName(group.directory) || shortPath(displayPath(group.directory))}
-                                    </span>
-                                  )}
-                                  <em>{group.totalMatches}</em>
-                                </header>
-                                <ul className={styles.findCrossList}>
-                                  {group.matches.map((hit, hitIdx) => {
-                                    const before = hit.snippet.slice(0, hit.matchStart);
-                                    const matched = hit.snippet.slice(hit.matchStart, hit.matchStart + hit.matchLength);
-                                    const after = hit.snippet.slice(hit.matchStart + hit.matchLength);
-                                    return (
-                                      <li key={`${hit.sessionId}:${hit.itemId}:${hit.occurrence}:${hitIdx}`}>
-                                        <button
-                                          type="button"
-                                          className={styles.findCrossHit}
-                                          data-cross-hit={`${hit.sessionId}:${hit.itemId}`}
-                                          onClick={() => jumpToCrossSessionMatch(hit)}
-                                        >
-                                          <span>{before}<mark>{matched}</mark>{after}</span>
-                                        </button>
-                                      </li>
-                                    );
-                                  })}
-                                </ul>
-                              </div>
-                            ))}
-                          </>
-                        ) : (
-                          <p className={styles.findCrossEmpty}>{t('sessions.findCrossEmpty')}</p>
-                        )}
-                        <footer className={styles.findCrossFoot}>
-                          <span>{t('sessions.findCrossOfflineHint')}</span>
-                          {onOpenRecords && (
-                            <button type="button" className={styles.findCrossRecordsBtn} onClick={() => { closeFind(); onOpenRecords(); }}>
-                              {t('sessions.findCrossOpenRecords')}
-                            </button>
-                          )}
-                        </footer>
-                      </div>
-                    )}
-                  </div>
-                </div>;
-              })()}
-
               <div
                 ref={canvasRef}
                 className={styles.canvas}
@@ -9143,6 +9035,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 data-grid-collapsed={effectiveGrid.collapsedByWidth ? 'true' : undefined}
                 onKeyDownCapture={(event) => {
                   if (!menuKey(event)) return;
+                  if (event.target instanceof Element && event.target.closest('[data-find-mode]')) return;
                   const host = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-pane-session]') : null;
                   const target = scopedSessions.find((item) => item.id === (host?.dataset.paneSession ?? selectedId)) ?? current;
                   event.preventDefault();
@@ -9156,12 +9049,33 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   if (id && id !== selectedIdRef.current && visibleIdsRef.current.includes(id)) setSelectedId(id);
                 }}
                 onContextMenu={(event) => {
+                  if (event.target instanceof Element && event.target.closest('[data-find-mode]')) return;
                   const id = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-pane-session]')?.dataset.paneSession : undefined;
                   const target = scopedSessions.find((item) => item.id === id) ?? current;
                   if (target && conversationOf(target.id) && isEditableTarget(event.target)) return;
                   event.preventDefault();
                   if (target) openTerminalMenu(target, event.clientX, event.clientY, null, true, event.target instanceof Element ? event.target : null);
                 }}>
+                {current && findOpen && <SessionFind
+                  inputRef={findInputRef}
+                  placement={split ? paneGridPlacement(effectiveGrid.effectiveTopology, split.indexOf(current.id)) : undefined}
+                  inspectorWidth={currentInspectorDockedWidth}
+                  conversation={currentIsAcp}
+                  canCrossSearch={conversations.size > 0}
+                  mode={findMode}
+                  query={findQuery}
+                  matchCase={findCase}
+                  index={findIndex}
+                  total={findMatches.length}
+                  results={crossSessionSearch}
+                  onMode={setFindMode}
+                  onQuery={setFindQuery}
+                  onMatchCase={setFindCase}
+                  onStep={stepFindMatch}
+                  onJump={jumpToCrossSessionMatch}
+                  onOpenRecords={onOpenRecords}
+                  onClose={closeFind}
+                />}
                 {mountedSessions.map((session) => {
                   const pane = visibleIds.indexOf(session.id);
                   const visible = renderActive && pane >= 0;
@@ -9342,7 +9256,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           onOpenRecords={onOpenRecords}
           recentProjects={launcherRecentProjects}
           recentSessions={launcherRecentHistory}
-          quickSessionMode={(session) => quickResumePlan(session, launchSettings).mode}
+          quickSessionMode={quickSessionMode}
           quickBusyId={quickBusyId}
           quickError={quickError?.message ?? ''}
           quickErrorStage={quickError?.stage ?? null}

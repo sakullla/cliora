@@ -8,6 +8,11 @@ import { acpProtocolLoginMethods } from '../acpSession';
 import { visibleControls } from './acpView';
 import styles from './acpComposer.module.css';
 
+/** Agent-supplied method names can already be complete actions. */
+function loginLabel(name: string, fallback: string): string {
+  return /登录|\b(?:log|sign)[ -]?in\b/i.test(name) ? name : fallback;
+}
+
 function errorText(value: unknown): string {
   return String((value as { message?: string })?.message ?? value);
 }
@@ -106,29 +111,38 @@ export function AcpAuthPanel({ snapshot, toolName, onAuthenticate, onLoginTermin
 
   return <section className={styles.auth} data-acp-auth="" data-card="auth" aria-label={t('sessions.acpLoginTitle', { tool: toolName })}>
     <div className={styles.authHead}>
-      <strong className={styles.authTitle}><Icon name="lock" size={13} />{t('sessions.acpLoginTitle', { tool: toolName })}</strong>
-      <span className={styles.authTag}>{t('sessions.acpCardAuth')}</span>
+      <strong className={styles.authTitle}><Icon name="lock" size={14} />{t('sessions.acpLoginTitle', { tool: toolName })}</strong>
+      <p className={styles.authHint}>{t('sessions.acpLoginHint', { tool: toolName })}</p>
     </div>
-    <p className={styles.authHint}>{t('sessions.acpLoginHint')}</p>
     {reason && <p className={styles.error} role="alert" data-acp-auth-error="">{visibleControls(reason)}</p>}
     {outcome && <p className={styles.authDetail} role="status" data-acp-auth-outcome="">{outcome}</p>}
     {methods.length > 0 ? <ul className={styles.authMethods}>
-      {methods.map((method) => <li key={method.id} className={styles.authMethod}>
-        <button type="button" className={styles.button} data-variant="primary" disabled={!!busy} aria-busy={busy === method.id || undefined} onClick={() => void login(method.id)}>
-          {busy === method.id ? t('sessions.acpLoginRunning') : t('sessions.acpLoginWith', { name: method.name || method.id })}
-        </button>
-        {method.description && <span className={styles.authDetail}>{visibleControls(method.description)}</span>}
-      </li>)}
+      {methods.map((method) => {
+        const name = visibleControls(method.name || method.id);
+        return <li key={method.id} className={styles.authMethod}>
+          <button
+            type="button"
+            className={styles.button}
+            data-variant={methods.length === 1 ? 'primary' : 'secondary'}
+            disabled={!!busy}
+            aria-busy={busy === method.id || undefined}
+            onClick={() => void login(method.id)}
+          >
+            {busy === method.id ? t('sessions.acpLoginRunning') : loginLabel(name, t('sessions.acpLoginWith', { name }))}
+          </button>
+          {method.description && <span className={styles.authDetail}>{visibleControls(method.description)}</span>}
+        </li>;
+      })}
     </ul> : <p className={styles.authHint}>{t('sessions.acpLoginNoMethods', { tool: toolName })}</p>}
     {others.length > 0 && <ul className={styles.authOthers}>
-      {others.map((method) => <li key={method.id}>{t('sessions.acpLoginTerminalMethod', { name: method.name || method.id })}{method.description ? ` · ${visibleControls(method.description)}` : ''}</li>)}
+      {others.map((method) => <li key={method.id}>{t('sessions.acpLoginTerminalMethod', { name: visibleControls(method.name || method.id) })}{method.description ? ` · ${visibleControls(method.description)}` : ''}</li>)}
     </ul>}
     {onLoginTerminal && <div className={styles.authTerminal}>
-      <button type="button" className={styles.button} disabled={!!busy} onClick={() => void terminal()}><Icon name="terminal" size={12} />{t('sessions.acpLoginTerminal')}</button>
+      <button type="button" className={styles.button} data-variant={methods.length ? 'quiet' : 'primary'} disabled={!!busy} onClick={() => void terminal()}><Icon name="terminal" size={12} />{t('sessions.acpLoginTerminal')}</button>
       <span className={styles.authDetail}>{t('sessions.acpLoginTerminalHint', { tool: toolName })}</span>
     </div>}
     {maySignOut && <div className={styles.authTerminal}>
-      <button type="button" className={styles.button} disabled={!!busy} onClick={() => void signOut()}><Icon name="arrowLeft" size={12} />{t('sessions.acpLogout')}</button>
+      <button type="button" className={styles.button} data-variant="quiet" disabled={!!busy} onClick={() => void signOut()}><Icon name="arrowLeft" size={12} />{t('sessions.acpLogout')}</button>
       <span className={styles.authDetail}>{t('sessions.acpLogoutHint', { tool: toolName })}</span>
     </div>}
   </section>;

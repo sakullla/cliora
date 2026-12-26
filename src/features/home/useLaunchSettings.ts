@@ -5,6 +5,7 @@ import { withinSettingsLimit } from '../sessions/workbenchLaunch';
 
 /** `unread`: the settings could not be read, so a launch cannot know what the user prefers. */
 export type LaunchSettingsRead = { settings: LaunchSettings | null; unread: boolean };
+export type LaunchPreferences = Pick<ReturnType<typeof useLaunchSettings>, 'settings' | 'ready'>;
 
 /**
  * The launch settings for display, and `ready` for a launch: it waits for the read that is under way,

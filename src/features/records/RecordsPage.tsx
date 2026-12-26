@@ -1220,7 +1220,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const refreshing = scanning || remoteLoading;
   const header = active && <header className={`page-head ${styles.toolbar}`} data-view={tab}>
     <h1 tabIndex={-1} ref={headingRef}>{t('common.pages.records.title')}</h1>
-    <Tabs className={styles.tabs} label={t('records.page.typesAria')} idBase="records" value={tab} onChange={setTab} options={[
+    <Tabs variant="quiet" className={styles.tabs} label={t('records.page.typesAria')} idBase="records" value={tab} onChange={setTab} options={[
       { value: 'sessions', label: t('records.page.sessions') },
       ...(remoteTargetId === 'local' ? [{ value: 'usage' as const, label: t('records.page.usage') }] : []),
     ]} />

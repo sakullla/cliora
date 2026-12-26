@@ -29,17 +29,47 @@ async function loadNative() {
 }
 
 async function loadWorkbenchLaunch() {
-  const [launchCode, nativeTypesCode] = await Promise.all([
+  const [launchCode, nativeTypesCode, launchTypesCode] = await Promise.all([
     transpilePath('../../src/features/sessions/workbenchLaunch.ts'),
     transpilePath('../../src/types/native.ts'),
+    transpilePath('../../src/types/launch.ts'),
   ]);
   const code = launchCode.replace(/^import .+;$/gm, line => {
-    if (line.includes('../../types/native')) return `const { launchYoloSupport } = await import('${moduleUrl(nativeTypesCode)}');`;
+    if (line.includes('../../types/native')) return `const { launchYoloSupport, preferredYoloAvailable } = await import('${moduleUrl(nativeTypesCode)}');`;
+    if (line.includes('../../types/launch')) return `const { cappedLaunchMode, preferredLaunchMode } = await import('${moduleUrl(launchTypesCode)}');`;
     if (line.includes('../../lib/native')) return 'const native = {}; const nativeAvailable = true;';
-    return '';
+    throw new Error(`Unexpected runtime dependency: ${line}`);
   });
   return import(moduleUrl(code));
 }
+
+test('recent resumes use the permission available for the actual route and never exceed the mode on screen', async () => {
+  const { recentResumePlan } = await loadWorkbenchLaunch();
+  const session = { toolId: 'example', nativeId: 'thread-1', cwd: '/work', projectId: 'p1' };
+  const settings = { interaction: 'acp', cliMode: 'yolo' };
+  const descriptor = {
+    launchForm: 'terminal',
+    yoloAvailable: false,
+    acp: { state: 'ready', entry: { capabilities: { resume: true }, yolo: { modeId: 'fast' } } },
+  };
+  const shown = recentResumePlan(descriptor, settings, session);
+  assert.equal(shown.mode, 'yolo');
+  assert.equal(shown.request.mode, shown.mode);
+  assert.equal(shown.request.interaction, 'acp');
+  assert.equal(shown.request.resumeNativeId, 'thread-1');
+  for (const [cliMode, limit] of [['yolo', 'normal'], ['normal', 'yolo']]) {
+    const plan = recentResumePlan(descriptor, { ...settings, cliMode }, session, limit);
+    assert.equal(plan.mode, 'normal');
+    assert.equal(plan.request.mode, plan.mode);
+  }
+  const fallback = recentResumePlan(descriptor, settings, { ...session, cwd: '' }, shown.mode);
+  assert.deepEqual(fallback, { request: null, mode: 'normal' });
+
+  const terminal = { ...descriptor, yoloAvailable: true, acp: { state: 'unsupported' } };
+  assert.deepEqual(recentResumePlan(terminal, settings, session), { request: null, mode: 'yolo' });
+  assert.deepEqual(recentResumePlan(terminal, settings, session, 'normal'), { request: null, mode: 'normal' });
+  assert.deepEqual(recentResumePlan(terminal, null, session, 'yolo'), { request: null, mode: 'normal' });
+});
 
 test('historyConversationRequest prioritizes directoryOverride, then effectiveCwd, then session.cwd', async () => {
   const { historyConversationRequest } = await loadWorkbenchLaunch();

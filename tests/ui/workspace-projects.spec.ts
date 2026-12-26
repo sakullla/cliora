@@ -1203,7 +1203,7 @@ const repositoryLayouts = (page: Page, views: string[] = ['list'], widths: numbe
         if (node.clientWidth < node.scrollWidth) narrowest[what] = Math.min(narrowest[what] ?? Infinity, node.clientWidth);
         if (node.clientWidth < Math.min(node.scrollWidth, least)) wrong.push(`${id} ${what}: ${node.clientWidth} of ${node.scrollWidth}px`);
       };
-      need(name, 140, 'name');
+      need(name.querySelector('button') ?? name, 140, 'name');
       for (const path of row.querySelectorAll<HTMLElement>('[data-essential] > span')) need(path, 140, 'path');
       // Elsewhere the path is a detail, but a few letters of one are only noise.
       need(row.querySelector('[class*="path"]:not([data-essential]) > span'), 60, 'extra path');

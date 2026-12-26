@@ -1,0 +1,191 @@
+/* An overlay in the same grid area as the focused session. Opening it cannot
+   change a terminal's row or column count. */
+.layer {
+  position: absolute;
+  z-index: var(--z-acp-popover);
+  inset: var(--space-3) calc(var(--space-4) + var(--find-inset)) var(--space-3) var(--space-4);
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-start;
+  pointer-events: none;
+  container: session-find / size;
+}
+.layer[data-split] {
+  top: calc(var(--pane-head-h) + var(--space-2));
+  left: var(--space-2);
+  right: calc(var(--space-2) + var(--find-inset));
+  bottom: var(--space-2);
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  min-width: 0;
+  max-height: 100%;
+  padding: var(--space-1_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-md);
+  color: var(--text);
+  pointer-events: auto;
+}
+.panel:not(:has(.scope)) { width: min(420px, 100%); }
+.bar, .field, .scope, .navigation, .footer, .groupHead, .hit {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.bar { flex: none; gap: var(--space-1); }
+.field {
+  flex: 1 1 0;
+  height: var(--control-h);
+  padding-inline: var(--space-2);
+  color: var(--text-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.field:focus-within { border-color: var(--acp-composer-border-focus); background: var(--surface); }
+.field input[type='search'] {
+  flex: 1 1 0;
+  width: 0;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: var(--text);
+  font-size: var(--fs-control);
+}
+.count {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+}
+.scope, .navigation, .bar button { flex: none; }
+.navigation .count { margin-inline: var(--space-1); }
+.scope { gap: var(--space-0_5); }
+.scope button, .footer button {
+  min-height: var(--control-h-sm);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+}
+.scope button:hover, .footer button:hover { background: var(--row-hover); color: var(--text); }
+.bar .matchCase[data-size] {
+  min-width: var(--control-h-sm);
+  padding-inline: var(--space-1);
+  color: var(--text-2);
+  font-size: var(--fs-control);
+}
+.scope button[aria-pressed='true'],
+.bar .matchCase[data-variant][aria-pressed='true'] {
+  color: var(--accent-ink);
+  background: var(--selected);
+  font-weight: var(--fw-semibold);
+}
+
+.results {
+  flex: 1 1 auto;
+  max-height: clamp(120px, 36cqh, 320px);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--acp-thumb) transparent;
+}
+.results:empty { display: none; }
+.results ul { list-style: none; margin: 0; padding: 0; }
+.group { padding-top: var(--space-1_5); }
+.groupHead {
+  gap: var(--space-2);
+  min-height: var(--control-h-sm);
+  padding-inline: var(--space-2);
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+}
+.groupHead > :is(img, svg) { flex: none; }
+.groupHead strong,
+.groupHead span:not(.count) {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.groupHead strong { flex: 1 1 auto; color: var(--text); font-weight: var(--fw-semibold); }
+.groupHead span:not(.count) { flex: 0 0 auto; max-width: 30%; }
+.hit {
+  width: 100%;
+  min-height: var(--row-h-compact);
+  justify-content: start;
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  font-size: var(--fs-control);
+  text-align: left;
+}
+.hit:hover, .hit:focus-visible { background: var(--row-hover); color: var(--text); }
+.hit:focus-visible { outline-offset: -2px; }
+/* Clip the distant ends of the context. Keep the actual match visible, even
+   when a long path or an unbroken word comes first. */
+.hit > * { min-width: 0; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.before { direction: rtl; }
+.hit mark {
+  flex: none;
+  max-width: 100%;
+  background: var(--warning-soft);
+  border-radius: var(--radius-2xs);
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+.footer, .note { font-size: var(--fs-caption); color: var(--text-3); }
+.note { padding: var(--space-1_5) var(--space-2); margin: 0; }
+.footer {
+  flex: none;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) 0 0 var(--space-2);
+  font-variant-numeric: tabular-nums;
+}
+.footer button { color: var(--accent-ink); }
+
+@container session-find (width < 530px) {
+  .bar:has(.scope) { flex-wrap: wrap; }
+  .bar:has(.scope) .field { flex-basis: calc(100% - 2 * var(--control-h-sm) - 2 * var(--space-1)); }
+  .bar:has(.scope) .scope, .bar:has(.scope) .navigation { order: 1; }
+  .scope { margin-right: auto; }
+  .bar .matchCase[data-size], .bar .close[data-size] {
+    width: var(--control-h-sm);
+    min-width: var(--control-h-sm);
+  }
+}
+@container session-find (width < 390px) {
+  .bar:not(:has(.scope)) { flex-wrap: wrap; }
+  .bar:not(:has(.scope)) .field { flex-basis: 100%; }
+  .bar:not(:has(.scope)) .navigation { margin-left: auto; }
+  .groupHead span:not(.count) { display: none; }
+  .navigation:has([data-empty]) button { display: none; }
+  .scope button { padding-inline: var(--space-1_5); }
+}
+/* In a short split, leave the few visible lines of the transcript free. */
+@container session-find (height < 280px) {
+  .panel[data-conversation][data-find-mode="current"] { align-self: flex-end; }
+}
+@container session-find (height < 235px) {
+  .panel { padding: var(--space-1); }
+  .bar { row-gap: var(--space-0_5); }
+  .field { height: var(--control-h-sm); }
+  .group { padding-top: 0; }
+  .groupHead { min-height: var(--control-h-xs); }
+  .hit { min-height: var(--control-h-sm); }
+  .footer { padding-top: 0; }
+}

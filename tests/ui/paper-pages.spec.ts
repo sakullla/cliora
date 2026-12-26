@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { mock } from '../../scripts/capture-ui-mock.mjs';
 import { expect, test } from './sharedPage';
 import { installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
 
@@ -7,6 +8,90 @@ const opacity = (page: Page, selector: string) => page.locator(selector).first()
   let value = 1;
   for (let at: Element | null = node; at; at = at.parentElement) value *= Number(getComputedStyle(at).opacity);
   return value;
+});
+
+for (const platform of ['windows', 'linux', 'macos'] as const) test(`library and records headers clear the window drag region (${platform})`, async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await page.addInitScript(mock, 'dark');
+  await page.addInitScript((system) => {
+    (window as any).__TAURI_INTERNALS__.metadata = { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } };
+    const os = { windows: 'Windows NT 10.0; Win64; x64', linux: 'X11; Linux x86_64', macos: 'Macintosh; Intel Mac OS X 10_15_7' }[system];
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: `Mozilla/5.0 (${os}) AppleWebKit/537.36 Chrome/140 Safari/537.36` });
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: { windows: 'Win32', linux: 'Linux x86_64', macos: 'MacIntel' }[system] });
+  }, platform);
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-native', platform);
+  const nav = page.getByRole('navigation');
+  const main = page.getByRole('main');
+  const checkHeader = async () => {
+    // Intersection with the viewport alone misses a transparent drag region over a button.
+    const clipped = await main.evaluate((panel) => {
+      const edge = Math.max(panel.getBoundingClientRect().top, panel.querySelector('.window-bar')!.getBoundingClientRect().bottom);
+      return [...panel.querySelectorAll('header h1, header [role="tab"], header > button, [data-reader-bar] h2, [data-resume-interaction], [data-sides] aside h3')]
+        .filter((element) => element.getClientRects().length && element.getBoundingClientRect().top < edge)
+        .map((element) => element.textContent);
+    });
+    expect.soft(clipped).toEqual([]);
+  };
+  await nav.getByRole('button', { name: '资料库' }).click();
+  await main.getByRole('tab', { name: /^MCP/ }).click();
+  await expect(main.getByRole('button', { name: '新建 MCP' })).toBeVisible();
+  await checkHeader();
+  await nav.getByRole('button', { name: '记录' }).click();
+  await main.locator('[data-session-id="s1"]').click();
+  await expect(main.locator('[data-reader-bar] h2')).toBeVisible();
+  await checkHeader();
+  await main.getByRole('tab', { name: '用量' }).click();
+  await expect(main.locator('header[data-view="usage"]')).toBeVisible();
+  await checkHeader();
+});
+
+test('the last library tab and usage actions stay reachable just above the top-bar breakpoint', async ({ page }) => {
+  await page.addInitScript(mock, 'light');
+  await page.addInitScript(() => {
+    const ipc = (window as any).__TAURI_INTERNALS__;
+    const invoke = ipc.invoke;
+    ipc.invoke = async (command: string, args: unknown) => {
+      const value = await invoke(command, args);
+      if (command === 'get_bootstrap') value.preferences.language = 'en';
+      return value;
+    };
+  });
+  await page.goto('/');
+  const nav = page.getByRole('navigation');
+  await nav.getByRole('button', { name: 'Library' }).click();
+  const last = page.locator('#library-tab-secrets');
+  await last.click();
+  await page.evaluate(() => { document.documentElement.dataset.density = 'relaxed'; });
+  await page.setViewportSize({ width: 761, height: 520 });
+  const header = page.locator('main header:has(h1)');
+  const check = async () => {
+    const lost = await header.evaluate(node => [...node.querySelectorAll('button')].filter(button => {
+      const box = button.getBoundingClientRect();
+      return box.width && !button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+    }).map(button => button.id || button.ariaLabel || button.textContent));
+    expect.soft(lost).toEqual([]);
+  };
+  await check();
+  await expect.soft(last).toBeInViewport({ ratio: 1, timeout: 1200 });
+  await nav.getByRole('button', { name: 'Records' }).click();
+  const usage = page.locator('#records-tab-usage');
+  const search = header.locator('input');
+  const filter = header.locator('[aria-controls="records-more-filters"]');
+  const middle = async (item: typeof search) => {
+    const box = (await item.boundingBox())!;
+    return box.y + box.height / 2;
+  };
+  expect.soft(Math.abs(await middle(search) - await middle(filter))).toBeLessThan(2);
+  await usage.click();
+  const prices = header.getByRole('button', { name: 'Set estimated prices' });
+  await expect(prices).toBeVisible();
+  await check();
+  await prices.click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await usage.press('ArrowLeft');
+  await expect(page.locator('#records-tab-sessions')).toHaveAttribute('aria-selected', 'true');
 });
 
 test('settings rows stay low, no line parts them, and the page behind is dimmed without a blur', async ({ page }) => {

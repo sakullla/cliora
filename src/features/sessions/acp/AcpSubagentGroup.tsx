@@ -279,25 +279,23 @@ export const AcpSubagentGroup = memo(function AcpSubagentGroup({
       }}
     >
       <Icon name="chevronRight" size={12} className={styles.disclosure} />
-      <Icon name="gitWorktree" size={12} className={styles.subagentGroupIcon} />
-      {groupState === 'running' && <span className={styles.subagentPulse} aria-hidden="true" />}
       <strong className={styles.subagentGroupTitle}>
         {t('sessions.acpSubagentGroupTitle', { count: segment.subagents.length })}
       </strong>
       <span className={styles.subagentGroupCounts}>
-        {counts.running > 0 && <span className={styles.subagentGroupBadge} data-state="running">
+        {counts.running > 0 && <span data-state="running">
           {t('sessions.acpSubagentGroupRunning', { count: counts.running })}
         </span>}
-        {counts.action > 0 && <span className={styles.subagentGroupBadge} data-state="action">
+        {counts.action > 0 && <span data-state="action">
           {t('sessions.acpSubagentGroupAction', { count: counts.action })}
         </span>}
-        {!open && counts.done > 0 && <span className={styles.subagentGroupBadge} data-state="done">
+        {!open && counts.done > 0 && <span data-state="done">
           {t('sessions.acpSubagentGroupDone', { count: counts.done })}
         </span>}
-        {counts.cancelled > 0 && <span className={styles.subagentGroupBadge} data-state="cancelled">
+        {counts.cancelled > 0 && <span data-state="cancelled">
           {t('sessions.acpSubagentGroupCancelled', { count: counts.cancelled })}
         </span>}
-        {counts.failed > 0 && <span className={styles.subagentGroupBadge} data-state="failed">
+        {counts.failed > 0 && <span data-state="failed">
           {t('sessions.acpSubagentGroupFailed', { count: counts.failed })}
         </span>}
       </span>

@@ -35,6 +35,7 @@ import type { AccessAnswer } from './AcpAccessCard';
 import { AcpDiffDrawer, type AcpDiffDrawerReview } from './AcpDiffDrawer';
 import type { ElicitationAction } from './AcpElicitationForm';
 import { AcpFileRow } from './AcpFileRow';
+import { AcpPreviewError, AcpRevertFiles } from './AcpRevertFiles';
 import { AcpStepsInspector } from './AcpStepsInspector';
 import {
   extractLatestAgentEditedPath,
@@ -51,7 +52,6 @@ import {
   createChangedFilesExtractor,
   extractChangedFiles,
   filterChangedFiles,
-  summarizeChangedFiles,
   untrackedWorktreePaths,
   worktreeChangesToEntries,
   type AcpFilesScope,
@@ -215,6 +215,7 @@ export const AcpInspector = memo(function AcpInspector({
   const scopePanelId = useId();
 
   const asideRef = useRef<HTMLElement | null>(null);
+  const returnToFile = useRef<string | null>(null);
   const [parentWidth, setParentWidth] = useState(0);
   const chosenWidth = useInspectorWidth();
   const repositoryRoot = useContext(AcpRepositoryRootContext);
@@ -308,20 +309,22 @@ export const AcpInspector = memo(function AcpInspector({
     ? filesScope
     : defaultScope;
 
-  const scopedFiles = useMemo<readonly ChangedFileEntry[]>(() => {
-    if (effectiveFilesScope === 'worktree') return worktreeEntries;
-    if (effectiveFilesScope === 'turn') return filesSection.currentTurn;
-    return filesSection.all;
-  }, [effectiveFilesScope, worktreeEntries, filesSection]);
+  const filesByScope = useMemo(() => ({
+    worktree: worktreeEntries,
+    turn: filesSection.currentTurn,
+    all: filesSection.all,
+  }), [worktreeEntries, filesSection]);
+  const scopedFiles = filesByScope[effectiveFilesScope];
 
-  const scopedSummary = useMemo(() => summarizeChangedFiles(scopedFiles), [scopedFiles]);
+  const canFilterFiles = scopedFiles.length > INSPECTOR_FILES_FILTER_THRESHOLD;
+  const filteringFiles = canFilterFiles && Boolean(filesFilter.trim());
   const filteredFiles = useMemo(
-    () => (scopedFiles.length > INSPECTOR_FILES_FILTER_THRESHOLD
+    () => (filteringFiles
       ? filterChangedFiles(scopedFiles, filesFilter, snapshot.directory, (path) => (
         changedFileLabel(changedFilePath(snapshot.directory, repositoryRoot, path, effectiveFilesScope === 'worktree'))
       ))
       : scopedFiles),
-    [scopedFiles, filesFilter, snapshot.directory, repositoryRoot, effectiveFilesScope],
+    [scopedFiles, filteringFiles, filesFilter, snapshot.directory, repositoryRoot, effectiveFilesScope],
   );
 
   // Follow Mode auto-tracking when agent edits files while drawer is open on changes view.
@@ -421,6 +424,15 @@ export const AcpInspector = memo(function AcpInspector({
 
   const diffActive = Boolean(open && diffState && view === 'changes');
   const drawerMode: 'overview' | 'diff' = diffActive ? 'diff' : 'overview';
+  useLayoutEffect(() => {
+    if (diffActive || !returnToFile.current) return;
+    const path = returnToFile.current;
+    returnToFile.current = null;
+    const list = asideRef.current;
+    if (!list) return;
+    const file = list.querySelector<HTMLButtonElement>(`[data-acp-inspector-file="${CSS.escape(path)}"]`);
+    (file ?? list.querySelector<HTMLButtonElement>('[data-acp-inspector-close]'))?.focus();
+  }, [diffActive]);
   // Only the overview is resizable: a diff covers the whole conversation pane.
   const resolvedWidth = clampInspectorWidth(
     chosenWidth ?? defaultInspectorWidth('overview', parentWidth),
@@ -475,16 +487,21 @@ export const AcpInspector = memo(function AcpInspector({
 
   const openRevertPreview = useCallback((turnId: string, path: string | null) => {
     if (!onPreviewRevert) return;
-    setRevertDialog({ turnId, path, loading: true, reverting: false, preview: null, error: '' });
+    // Reopening the same file starts a new request. A late response must not
+    // provide the file plan (or enable confirm) for a different dialog.
+    const request = { turnId, path, loading: true, reverting: false, preview: null, error: '' };
+    setRevertDialog(request);
     void onPreviewRevert(turnId, path).then(
-      (preview) => setRevertDialog((cur) => (cur && cur.turnId === turnId && cur.path === path ? { ...cur, loading: false, preview } : cur)),
-      (err) => setRevertDialog((cur) => (cur && cur.turnId === turnId && cur.path === path
-        ? { ...cur, loading: false, error: String((err as { message?: string })?.message ?? err) } : cur)),
+      (preview) => setRevertDialog(cur => cur === request ? { ...cur, loading: false, preview } : cur),
+      (err) => {
+        const error = String((err as { message?: string })?.message ?? err ?? '').trim() || t('sessions.acpRetryFailed');
+        setRevertDialog(cur => cur === request ? { ...cur, loading: false, error } : cur);
+      },
     );
-  }, [onPreviewRevert]);
+  }, [onPreviewRevert, t]);
 
   const confirmRevertCheckpoint = useCallback(async () => {
-    if (!revertDialog || !onRevertCheckpoint) return;
+    if (!revertDialog?.preview?.files.length || revertDialog.reverting || turnBusy || !onRevertCheckpoint) return;
     setRevertDialog((cur) => (cur ? { ...cur, reverting: true, error: '' } : cur));
     try {
       await onRevertCheckpoint(revertDialog.turnId, revertDialog.path);
@@ -496,7 +513,7 @@ export const AcpInspector = memo(function AcpInspector({
         error: String((err as { message?: string })?.message ?? err),
       } : cur));
     }
-  }, [revertDialog, onRevertCheckpoint]);
+  }, [revertDialog, onRevertCheckpoint, turnBusy]);
 
   const handleOpenTwiglane = useCallback(() => {
     if (!onOpenTwiglane || openingTwiglane) return;
@@ -549,6 +566,9 @@ export const AcpInspector = memo(function AcpInspector({
   }, [followState.enabled, pauseFollowByUser, onDiffStateChange, effectiveFilesScope, worktreeEntries]);
 
   if (!open) return null;
+  const showingSubagent = view === 'steps' && !!selectedSubagentId;
+  const closeLabel = t(showingSubagent ? 'sessions.acpSubagentInspectorClose' : 'sessions.acpDiffDrawerClose');
+  const closeView = showingSubagent && onCloseSubagent ? onCloseSubagent : onClose;
 
   // Narrow drawers show short labels whole; the full wording stays as the accessible name.
   const labelled = <V extends string>(value: V, full: string, short: string) => (
@@ -618,7 +638,7 @@ export const AcpInspector = memo(function AcpInspector({
         onKeyDown={(event) => {
           if (event.key === 'Escape' && !diffActive) {
             event.preventDefault();
-            onClose();
+            closeView();
           }
         }}
       >
@@ -647,9 +667,13 @@ export const AcpInspector = memo(function AcpInspector({
               files={resolvedDiffFiles}
               activePath={activeDiffPath}
               directory={snapshot.directory}
-              onBackToOverview={onOpenOverview}
+              onBackToOverview={() => {
+                returnToFile.current = activeDiffPath;
+                onOpenOverview();
+              }}
               scope={diffState.scope}
               availableScopes={availableScopes}
+              filesByScope={filesByScope}
               allFilesCount={filesSection.all.length}
               worktreeFilesCount={worktreeEntries.length}
               worktreeBranch={worktreeChanges?.branch ?? null}
@@ -662,13 +686,10 @@ export const AcpInspector = memo(function AcpInspector({
                 setWorktreeRetryNonce((n) => n + 1);
                 onLoadWorktreeFileDiff?.(path);
               }}
-              onChangeScope={(nextScope) => {
+              onChangeScope={(nextScope, path) => {
                 setFilesScope(nextScope);
-                const nextFiles = nextScope === 'worktree'
-                  ? worktreeEntries
-                  : nextScope === 'turn'
-                    ? filesSection.currentTurn
-                    : filesSection.all;
+                const nextFiles = filesByScope[nextScope];
+                if (path && followState.enabled) pauseFollowByUser();
                 if (nextFiles.length === 0) {
                   onDiffStateChange(null);
                 } else {
@@ -676,7 +697,7 @@ export const AcpInspector = memo(function AcpInspector({
                     scope: nextScope,
                     segmentId: null,
                     files: nextScope === 'worktree' ? worktreeEntries : undefined,
-                    activePath: nextFiles[0]?.path ?? null,
+                    activePath: path ?? nextFiles[0]?.path ?? null,
                   });
                 }
               }}
@@ -730,12 +751,14 @@ export const AcpInspector = memo(function AcpInspector({
                   {view === 'changes' && (
                     <button
                       type="button"
-                      className={styles.followBtn}
+                      className={styles.iconBtn}
                       data-acp-follow-toggle=""
                       data-active={followState.enabled || undefined}
                       data-paused={(followState.enabled && followState.paused) || undefined}
                       aria-pressed={followState.enabled}
-                      title={t('sessions.acpFollowActiveHint')}
+                      aria-label={t('sessions.acpFollowToggle')}
+                      title={t(!followState.enabled ? 'sessions.acpFollowEnableHint'
+                        : followState.paused ? 'sessions.acpFollowPausedBanner' : 'sessions.acpFollowActiveHint')}
                       onClick={toggleFollowMode}
                     >
                       <Icon name={followState.enabled ? 'eye' : 'eyeOff'} size={12} />
@@ -758,9 +781,9 @@ export const AcpInspector = memo(function AcpInspector({
                     type="button"
                     className={styles.iconBtn}
                     data-acp-inspector-close=""
-                    aria-label={t('sessions.acpDiffDrawerClose')}
-                    title={t('sessions.acpDiffDrawerClose')}
-                    onClick={onClose}
+                    aria-label={closeLabel}
+                    title={closeLabel}
+                    onClick={closeView}
                   >
                     <Icon name="close" size={13} />
                   </button>
@@ -778,7 +801,6 @@ export const AcpInspector = memo(function AcpInspector({
                 selectedSubagentId={selectedSubagentId}
                 onSelectProcess={onSelectProcess}
                 onSelectSubagent={onSelectSubagent}
-                onCloseSubagent={onCloseSubagent}
                 onLocateItem={onLocateItem}
                 onOpenDiff={(files, activePath, segmentId) => {
                   onViewChange?.('changes');
@@ -801,7 +823,7 @@ export const AcpInspector = memo(function AcpInspector({
               />
             ) : (
               <>
-                {(availableScopes.length > 1 || onOpenTwiglane || scopedSummary.files > 0) && (
+                {(availableScopes.length > 1 || onOpenTwiglane) && (
                   <div className={styles.scopeBar} data-acp-inspector-scopes="">
                     {availableScopes.length > 1 && (
                       <Segmented<AcpFilesScope>
@@ -818,6 +840,7 @@ export const AcpInspector = memo(function AcpInspector({
                         className={styles.twiglaneBtn}
                         data-acp-inspector-twiglane=""
                         disabled={openingTwiglane}
+                        aria-label={t('sessions.acpDiffDrawerTwiglane')}
                         title={t('sessions.reviewHint')}
                         onClick={handleOpenTwiglane}
                       >
@@ -828,12 +851,12 @@ export const AcpInspector = memo(function AcpInspector({
                   </div>
                 )}
 
-                {effectiveFilesScope === 'worktree' && worktreeChanges?.available && worktreeChanges.branch && (
+                {effectiveFilesScope === 'worktree' && worktreeChanges?.available && (worktreeChanges.branch || worktreeChanges.truncated) && (
                   <div className={styles.branchRow}>
-                    <span className={styles.worktreeBranchChip} data-acp-worktree-branch="" title={worktreeChanges.branch}>
+                    {worktreeChanges.branch && <span className={styles.worktreeBranchChip} data-acp-worktree-branch="" title={worktreeChanges.branch}>
                       <Icon name="branch" size={11} />
                       <span>{worktreeChanges.branch}</span>
-                    </span>
+                    </span>}
                     {worktreeChanges.truncated && (
                       <span className={styles.branchNote}>{isZh ? '仅展示部分变更' : 'Showing partial changes'}</span>
                     )}
@@ -873,7 +896,7 @@ export const AcpInspector = memo(function AcpInspector({
                   </div>
                 )}
 
-                {scopedFiles.length > INSPECTOR_FILES_FILTER_THRESHOLD && (
+                {canFilterFiles && (
                   <div className={styles.filterWrap} data-acp-inspector-filter="">
                     <SearchField
                       size="sm"
@@ -889,7 +912,6 @@ export const AcpInspector = memo(function AcpInspector({
                 <div id={scopePanelId} className={styles.body} data-acp-inspector-body="">
                   {effectiveFilesScope === 'worktree' && worktreeLoading && !worktreeChanges ? (
                     <div className={styles.emptyState} data-acp-worktree-loading="">
-                      <Icon name="refresh" size={16} />
                       <p>{isZh ? '正在读取 Git 工作树变更…' : 'Loading Git worktree changes…'}</p>
                     </div>
                   ) : effectiveFilesScope === 'worktree' && worktreeError ? (
@@ -905,7 +927,6 @@ export const AcpInspector = memo(function AcpInspector({
                     </div>
                   ) : effectiveFilesScope === 'worktree' && worktreeChanges && !worktreeChanges.available ? (
                     <div className={styles.emptyState} data-acp-worktree-unavailable={worktreeChanges.reason ?? 'unknown'}>
-                      <Icon name="info" size={16} />
                       <p>{worktreeUnavailableMessage(worktreeChanges.reason, isZh)}</p>
                     </div>
                   ) : filteredFiles.length > 0 ? (
@@ -941,9 +962,8 @@ export const AcpInspector = memo(function AcpInspector({
                     </div>
                   ) : (
                     <div className={styles.emptyState} data-acp-inspector-empty="">
-                      <Icon name="file" size={18} />
-                      <p>{filesFilter ? t('sessions.acpProcessFilesEmpty') : (isZh ? '暂无代码变更' : 'No code changes yet')}</p>
-                      {!filesFilter && effectiveFilesScope === 'all' && hasWorktreeSection && (
+                      <p>{filteringFiles ? t('sessions.acpProcessFilesEmpty') : (isZh ? '暂无代码变更' : 'No code changes yet')}</p>
+                      {!filteringFiles && effectiveFilesScope === 'all' && hasWorktreeSection && (
                         <button
                           type="button"
                           className={styles.retryBtn}
@@ -968,44 +988,23 @@ export const AcpInspector = memo(function AcpInspector({
           title={revertDialog.path
             ? (isZh ? '回退文件至快照' : 'Revert file to checkpoint')
             : (isZh ? '回退变更至快照' : 'Revert changes to checkpoint')}
-          hint={revertDialog.path ? displayPath(snapshot.directory, revertDialog.path) : undefined}
+          hint={revertDialog.path && !revertDialog.preview?.files.length ? displayPath(snapshot.directory, revertDialog.path) : undefined}
+          closeDisabled={revertDialog.reverting}
           onClose={() => { if (!revertDialog.reverting) setRevertDialog(null); }}
         >
           <div className={styles.revertDialogBody} data-acp-revert-dialog="">
             {revertDialog.loading ? (
               <p className={styles.revertNote}>{isZh ? '正在计算回退影响…' : 'Calculating revert preview…'}</p>
-            ) : revertDialog.error ? (
-              <p className={styles.errorBanner} role="alert">{revertDialog.error}</p>
-            ) : revertDialog.preview ? (() => {
-              const restoreFiles = revertDialog.preview.files.filter((file) => file.action === 'restore');
-              const deleteFiles = revertDialog.preview.files.filter((file) => file.action === 'delete');
-              const conflictFiles = revertDialog.preview.files.filter((file) => file.externalModified);
-              return (
-                <>
-                  {restoreFiles.length > 0 && (
-                    <div className={styles.revertGroup}>
-                      <strong>{isZh ? `恢复 (${restoreFiles.length})` : `Restore (${restoreFiles.length})`}</strong>
-                      <ul>{restoreFiles.map((file) => <li key={file.path}><code>{displayPath(snapshot.directory, file.path)}</code></li>)}</ul>
-                    </div>
-                  )}
-                  {deleteFiles.length > 0 && (
-                    <div className={styles.revertGroup}>
-                      <strong>{isZh ? `删除新建文件 (${deleteFiles.length})` : `Delete created (${deleteFiles.length})`}</strong>
-                      <ul>{deleteFiles.map((file) => <li key={file.path}><code>{displayPath(snapshot.directory, file.path)}</code></li>)}</ul>
-                    </div>
-                  )}
-                  {conflictFiles.length > 0 && (
-                    <div className={styles.revertGroup} data-tone="warning">
-                      <strong>{isZh ? `存在外部修改冲突 (${conflictFiles.length})` : `Conflicts (${conflictFiles.length})`}</strong>
-                      <ul>{conflictFiles.map((file) => <li key={file.path}><code>{displayPath(snapshot.directory, file.path)}</code></li>)}</ul>
-                    </div>
-                  )}
-                  {revertDialog.preview.files.length === 0 && (
-                    <p className={styles.revertNote}>{isZh ? '文件内容与快照一致，无需回退。' : 'Files already match the checkpoint.'}</p>
-                  )}
-                </>
-              );
-            })() : null}
+            ) : revertDialog.preview ? (
+              <div className={styles.rewindFiles}>
+                {revertDialog.preview.files.length > 0
+                  ? <AcpRevertFiles directory={snapshot.directory} files={revertDialog.preview.files} />
+                  : <p className={styles.revertNote}>{isZh ? '文件内容与快照一致，无需回退。' : 'Files already match the checkpoint.'}</p>}
+              </div>
+            ) : null}
+            {revertDialog.error && (revertDialog.preview
+              ? <p className={styles.errorBanner} role="alert">{revertDialog.error}</p>
+              : <AcpPreviewError error={revertDialog.error} retry={() => openRevertPreview(revertDialog.turnId, revertDialog.path)} />)}
             <div className={styles.revertActions}>
               <button
                 type="button"
@@ -1024,6 +1023,7 @@ export const AcpInspector = memo(function AcpInspector({
                 disabled={
                   revertDialog.loading
                   || revertDialog.reverting
+                  || turnBusy
                   || !revertDialog.preview
                   || revertDialog.preview.files.length === 0
                 }

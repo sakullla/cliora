@@ -49,7 +49,7 @@ export type FilterSelectDataAttributes = Partial<Record<`data-${string}`, string
 /** A listed row plus the free-text row `creatable` adds; `create` is never part of the public option shape. */
 type RowOption = FilterSelectOption & { create?: boolean };
 
-export function FilterSelect({ label, value, options, placeholder, disabled = false, title, searchable = true, forceSearch = false, searchLabel, searchPlaceholder, emptyText, onChange, variant = 'default', highlighted = false, className, panelClassName, triggerRef, triggerData, onTriggerKeyDown, onPickFolder, pickFolderLabel, onPickRemote, pickRemoteLabel, triggerDetail = true, creatable = false, createLabel, createDetail, createIcon }: {
+export function FilterSelect({ label, value, options, placeholder, disabled = false, title, searchable = true, searchValues = true, forceSearch = false, searchLabel, searchPlaceholder, emptyText, onChange, variant = 'default', highlighted = false, className, panelClassName, triggerRef, triggerData, onTriggerKeyDown, onPickFolder, pickFolderLabel, onPickRemote, pickRemoteLabel, triggerDetail = true, creatable = false, createLabel, createDetail, createIcon }: {
   label: string;
   value: string;
   options: FilterSelectOption[];
@@ -57,12 +57,14 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
   disabled?: boolean;
   title?: string;
   searchable?: boolean;
+  /** Exclude opaque identifiers when only the labels and keywords make sense to search. */
+  searchValues?: boolean;
   forceSearch?: boolean;
   searchLabel?: string;
   searchPlaceholder?: string;
   emptyText?: string;
   onChange: (value: string) => void;
-  variant?: 'default' | 'accent' | 'title' | 'setting';
+  variant?: 'default' | 'accent' | 'title' | 'setting' | 'quiet';
   highlighted?: boolean;
   className?: string;
   /** Extra class on the portalled panel: `className` only reaches the trigger, so rows need this to be restyled. */
@@ -121,7 +123,7 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
     if (!tokens.length) return soleHeading(item) ? false : !item.parent || standsAlone(item) || expanded.has(item.parent);
     // A search flattens the tree: a heading only groups, its children carry the parent's name.
     if (item.group) return false;
-    const haystack = `${item.label} ${item.detail ?? ''} ${item.note ?? ''} ${item.keywords ?? ''} ${item.parent ? labels.get(item.parent) ?? '' : ''} ${item.value}`.toLowerCase();
+    const haystack = `${item.label} ${item.detail ?? ''} ${item.note ?? ''} ${item.keywords ?? ''} ${item.parent ? labels.get(item.parent) ?? '' : ''} ${searchValues ? item.value : ''}`.toLowerCase();
     return tokens.every((token) => matchesFilterToken(haystack, token));
   });
   // What was typed leads the list unless an option already is exactly that value, so Enter
@@ -153,7 +155,8 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
       const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
       const below = window.innerHeight - rect.bottom - 12;
       const above = rect.top - 12;
-      const upward = below < 220 && above > below;
+      // Leave enough room for the search field and several complete results.
+      const upward = below < (showSearch ? maxCap : 220) && above > below;
       const next = { left, width, maxHeight: Math.max(180, Math.min(maxCap, upward ? above : below)), top: upward ? undefined : rect.bottom + 4, bottom: upward ? window.innerHeight - rect.top + 4 : undefined };
       // Scrolling the list itself also reaches this capture listener; an unchanged box must not re-render.
       setBox((current) => current && current.left === next.left && current.width === next.width && current.maxHeight === next.maxHeight && current.top === next.top && current.bottom === next.bottom ? current : next);
@@ -162,7 +165,7 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
     window.addEventListener('resize', place);
     window.addEventListener('scroll', place, true);
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
-  }, [open, hasTree, hasDetail, density]);
+  }, [open, hasTree, hasDetail, showSearch, density]);
 
   useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
   useLayoutEffect(() => {

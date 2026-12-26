@@ -228,10 +228,181 @@ test('AcpPlan starts compactly collapsed, ignores progress ticks without popping
   await expect(plan).toHaveAttribute('data-finished', 'true');
   await expect(plan).toContainText('计划 · 5/5');
   await expect(progress).toHaveAttribute('aria-valuenow', '5');
+  // Keep the accessible progress value without an always-full track next to the same count.
+  await expect.poll(() => progress.evaluate(node => node.getBoundingClientRect().width)).toBeLessThanOrEqual(1);
 
   // Reader can still expand a finished plan on demand.
   await plan.locator('summary').click();
   await expect(plan).toHaveJSProperty('open', true);
+});
+
+test('a long checklist keeps the current step, reply and composer in a short window', async ({ page }) => {
+  const plan = Array.from({ length: 40 }, (_, index) => ({
+    content: `检查仓库 ${index + 1} 的构建结果`,
+    priority: 'medium' as const,
+    status: index < 36 ? 'completed' as const : index === 36 ? 'in_progress' as const : 'pending' as const,
+  }));
+  await page.setViewportSize({ width: 720, height: 520 });
+  await installAcpMock(page, { conversations: [
+    snapshot({ id: 'a1', state: 'running', plan, timeline: [agentMessage('reply', '检查仍在进行中。')] }),
+  ] });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  const details = body.locator('[data-acp-plan]');
+  const summary = details.locator('summary');
+  await summary.press('Enter');
+  await expect(details).toHaveJSProperty('open', true);
+  await expect(summary).toBeInViewport({ ratio: 1 });
+  await expect(details.locator('li[data-status="in_progress"]')).toBeInViewport({ ratio: 1 });
+  await expect(body.getByText('检查仍在进行中。')).toBeInViewport({ ratio: 1 });
+  await expect(body.locator('[data-acp-composer-card]')).toBeInViewport({ ratio: 1 });
+  await summary.press('Enter');
+  await expect(details).toHaveJSProperty('open', false);
+});
+
+test('background tasks open above a short queued conversation without moving the draft', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  const items = Array.from({ length: 22 }, (_, index) => ({
+    kind: 'tool', id: 'watch-' + index, title: 'npm run watch -- project-' + index,
+    state: index === 0 ? 'failed' : index % 2 ? 'running' : 'completed', session: null,
+  }));
+  await installAcpMock(page, { conversations: [snapshot({
+    id: 'a1', state: 'running', background: { known: true, items },
+    plan: FIVE_STEP_PLAN,
+    queue: { items: Array.from({ length: 6 }, (_, index) => ({
+      id: 'q' + index, text: '继续检查 ' + index, attachments: [], labels: [], immediate: false, editing: false,
+    })), paused: false, error: '' },
+    timeline: [
+      agentMessage('question', '检查各个项目。', { role: 'user' }),
+      ...items.map((item) => toolItem(item.id, { title: item.title, toolKind: 'execute',
+        status: item.state === 'running' ? 'in_progress' : item.state, capabilities: ['cancel'] })),
+      agentMessage('reply', '检查仍在进行。'),
+    ] as never,
+  })] });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  const bar = body.locator('[data-acp-background-bar]');
+  const toggle = bar.locator('[data-acp-background-toggle]');
+  const list = bar.locator('[data-acp-background-list]');
+  const input = body.locator('[data-acp-input-wrap] textarea');
+  const stop = body.locator('[data-acp-actions-row] [data-variant="stop"]');
+  const before = await input.boundingBox();
+  await toggle.press('Enter');
+  await expect(list).toBeVisible();
+  await expect(input).toBeInViewport({ ratio: 1 });
+  await expect(stop).toBeInViewport({ ratio: 1 });
+  expect(await input.boundingBox()).toEqual(before);
+  await expect(toggle).toContainText('1 失败');
+  expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight && el.scrollWidth <= el.clientWidth)).toBe(true);
+  const last = list.locator('[data-acp-background-cancel="watch-21"]');
+  await last.focus();
+  await expect(last).toBeInViewport({ ratio: 1 });
+  await expect(last).toHaveAccessibleDescription(items[21].title);
+  await last.press('Escape');
+  await expect(toggle).toBeFocused();
+  await expect(list).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__acpTest.workItemCancels)).toEqual([]);
+  await body.locator('[data-acp-plan] summary').click();
+  await body.evaluate((node) => { node.style.maxWidth = '320px'; });
+  await toggle.click();
+  await expect(list).toBeInViewport({ ratio: 1 });
+  const bottom = (await list.boundingBox())!;
+  expect(bottom.y + bottom.height).toBeLessThanOrEqual((await toggle.boundingBox())!.y);
+  await expect(stop).toBeInViewport({ ratio: 1 });
+  expect(await body.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await input.click();
+  await expect(list).toHaveCount(0);
+  await expect(input).toBeFocused();
+  await toggle.click();
+  await last.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.workItemCancels)).toEqual([['a1', 'tool', 'watch-21', null]]);
+});
+
+test('a short pane keeps the active plan step, queue editor and end of a long draft reachable together', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  const plan = Array.from({ length: 16 }, (_, index) => ({
+    content: '核对步骤 ' + index, priority: 'medium' as const,
+    status: index < 10 ? 'completed' as const : index === 10 ? 'in_progress' as const : 'pending' as const,
+  }));
+  const items = Array.from({ length: 6 }, (_, index) => ({
+    id: 'q' + index, text: '检查 ' + index, attachments: [], labels: [], immediate: false, editing: false,
+  }));
+  await installAcpMock(page, { conversations: [snapshot({
+    id: 'a1', directory: 'C:/work', state: 'running', plan,
+    queue: { items, paused: false, error: '' },
+    timeline: [agentMessage('question', '继续核对。', { role: 'user' }), planItem('p1', plan), agentMessage('reply', '已通过十项。')] as never,
+  })] });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  const input = body.locator('[data-acp-input-wrap] textarea');
+  const stop = body.locator('[data-acp-actions-row] [data-variant="stop"]');
+  const summary = body.locator('[data-acp-plan] summary');
+  const current = body.locator('[data-acp-plan] li[data-status="in_progress"]');
+  await summary.click();
+  await expect(stop).toBeInViewport({ ratio: 1 });
+  const draft = '核对项目说明\n'.repeat(14);
+  await input.fill(draft);
+  await input.press('Control+End');
+  await input.press('X');
+  const atEnd = () => input.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop);
+  await expect.poll(atEnd).toBeLessThanOrEqual(2);
+  const box = (await input.boundingBox())!;
+  await page.evaluate(({ x, y }) => {
+    const paths = Array.from({ length: 14 }, (_, index) => 'C:/work/project/ConversationSettings-' + index + '.module.css');
+    (window as any).__acpDrop(paths, { x: x + 12, y: y + 12 });
+  }, box);
+  await expect(body.locator('[data-attachment="file"]')).toHaveCount(14);
+  await expect.poll(atEnd).toBeLessThanOrEqual(2);
+  await expect(current).toBeInViewport({ ratio: 0.98 });
+  await expect(body.getByText('已通过十项。', { exact: true }).first()).toBeInViewport();
+  await expect(body.locator('[data-acp-composer-card]')).toBeInViewport({ ratio: 1 });
+  await expect(stop).toBeInViewport({ ratio: 1 });
+  const edit = body.locator('[data-acp-queue-edit]').first();
+  await edit.click();
+  const editor = body.locator('[data-acp-queue-editor] textarea');
+  await editor.fill('临时编辑\n'.repeat(20));
+  await body.locator('[data-acp-queue-cancel]').click();
+  await expect(edit).toBeFocused();
+  await expect(body.locator('[data-acp-queue-text]').first()).toHaveText('检查 0');
+  await expect(input).toHaveValue(draft + 'X');
+  await summary.click();
+  await input.evaluate(node => { node.scrollTop = 0; });
+  await summary.click();
+  await expect(current).toBeInViewport({ ratio: 0.98 });
+  expect(await input.evaluate(node => node.scrollTop)).toBe(0);
+});
+
+test('a paused queue explains a long error without promising automatic delivery or covering resume', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  const error = '无法连接。' + '请检查路径和工作目录。'.repeat(35) + '保留最后一条详细信息。';
+  const items = Array.from({ length: 4 }, (_, index) => ({
+    id: 'q' + index, text: '排队发送 ' + index, attachments: [], labels: [], immediate: false, editing: false,
+  }));
+  await installAcpMock(page, { conversations: [snapshot({
+    id: 'a1', state: 'running', queue: { items, paused: true, error },
+    timeline: [agentMessage('reply', '本次请求未发出。')],
+  })] });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  await body.evaluate(node => { node.style.maxWidth = '320px'; });
+  const queue = body.locator('[data-acp-queue]');
+  const message = queue.locator('[data-acp-queue-error]');
+  const resume = queue.locator('[data-acp-queue-resume]');
+  await expect(queue).toContainText('队列已暂停');
+  await expect(queue).not.toContainText('本轮结束后依次发送');
+  await expect(resume).toHaveAccessibleName('继续发送');
+  await message.locator('summary').press('Enter');
+  await expect(message.locator('p')).toHaveText(error);
+  await expect(resume).toBeInViewport({ ratio: 1 });
+  await expect(body.locator('[data-acp-actions-row] [data-variant="stop"]')).toBeInViewport({ ratio: 1 });
+  await queue.locator('[data-acp-queue-edit]').last().click();
+  const editor = queue.locator('[data-acp-queue-editor] textarea');
+  await editor.fill('已编辑');
+  await queue.locator('[data-acp-queue-save]').click();
+  await expect(queue.locator('[data-acp-queue-text]').last()).toHaveText('已编辑');
+  await resume.click();
+  await expect(queue).toContainText('本轮结束后依次发送');
+  await expect(message).toHaveCount(0);
 });
 
 test('R4: AcpBackgroundBar stays absent when snapshot.background is empty and surfaces running/done items with capability-gated stop controls', async ({ page }) => {

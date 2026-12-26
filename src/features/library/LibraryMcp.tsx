@@ -22,7 +22,7 @@ import type { Project } from '../../types/launch';
 import type { AdapterDescriptor, Scope } from '../../types/native';
 import type { McpDefinition, McpDraft, McpDraftTargetRequest, McpPlacement, McpTargetRequest, McpTargetResult, NativeMcpEntry } from '../../types/resources';
 import { McpDistribution, type McpConfirmation, type McpDistributeHandle } from './McpDistribution';
-import { Badge, Button, IconButton, InlineMeta, StatePanel } from '../../components/ui';
+import { Button, IconButton, InlineMeta, StatePanel } from '../../components/ui';
 import { LibraryDetail, LibrarySplit, useLibraryCurrent } from './LibrarySplit';
 import { RowMenu } from '../../components/RowMenu';
 import i18n from '../../i18n';
@@ -553,7 +553,7 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
     const remote = isRemoteMcp(item.transport);
     const env = namesOf(item.env);
     const headers = namesOf(item.headers);
-    return <LibraryDetail key={item.id} title={item.name} badges={<Badge tone={remote ? 'info' : 'neutral'}>{mcpTransportBadge(item.transport)}</Badge>}
+    return <LibraryDetail key={item.id} title={item.name} badges={<span className={styles.transport}>{mcpTransportBadge(item.transport)}</span>}
       actions={<><Button size="sm" disabled={busy} icon={<Icon name="pencil" size={14} />} onClick={() => editMcp(item)}>{t('library.resources.edit')}</Button>{menuOf(item)}</>}
       facts={[
         { label: t('library.detail.targets'), value: marksOf(item, placementsByDefinition.get(item.id) ?? []) },

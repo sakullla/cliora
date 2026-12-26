@@ -5,12 +5,13 @@
 
 .layout { display: flex; gap: var(--space-2); flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
 .toolbar { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
-.searchBox.searchBox { flex: 1 1 0; min-width: 0; border-color: var(--line); background: var(--surface); box-shadow: var(--shadow-xs); }
+.searchBox.searchBox { flex: 1 1 0; min-width: 0; border-color: transparent; background: var(--surface); box-shadow: none; }
 .searchBox.searchBox:hover:not(:focus-within) { border-color: var(--control-line-hover); }
-.searchBox.searchBox:focus-within { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-ring); }
+.searchBox.searchBox:focus-within { border-color: var(--acp-composer-border-focus); outline: none; box-shadow: none; }
 .marks { min-width: 0; }
 
 .namesOnly { display: block; margin-top: var(--space-0_5); color: var(--text-3); font-size: var(--fs-caption); }
+.transport { color: var(--text-3); font-size: var(--fs-caption); }
 .emptyActions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); margin-top: var(--space-2_5); }
 .error { margin: 0; padding: var(--space-2_5) var(--space-3); border: 1px solid var(--danger-line); border-radius: var(--radius-sm); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-body); line-height: 1.55; animation: reveal var(--medium) var(--ease); }
 .dirty { display: inline-flex; align-items: center; gap: var(--space-1_5); color: var(--text-3); font-size: var(--fs-body); }

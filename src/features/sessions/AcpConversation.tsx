@@ -65,7 +65,6 @@ import {
   type AcpRewindMode,
 } from './acp/rewindModel';
 import { AcpPendingBar } from './acp/AcpPendingBar';
-import { AcpUnsentQueue } from './acp/AcpQueue.tsx';
 import { queueOf } from './acp/acpQueue.ts';
 import { AcpRunStatus } from './acp/AcpRunStatus';
 import { AcpSessionContext, AcpToolContext } from './acp/acpImageCache';
@@ -823,7 +822,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     ),
   );
   const inspectorEffectiveOpen = resolveInspectorOpen(explicitInspectorPref, inspectorShowingDiff);
-  const reportedDockedWidth = inspectorEffectiveOpen && !inspectorShowingDiff && inspectorLayout === 'docked'
+  const reviewingDiff = inspectorEffectiveOpen && diffState !== null && inspectorView === 'changes';
+  const reportedDockedWidth = inspectorEffectiveOpen && !reviewingDiff && inspectorLayout === 'docked'
     ? inspectorDockedWidth
     : 0;
   const runPhase = acpRunPhase(snapshot);
@@ -842,9 +842,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     && (runPhase.waitingFor === 'approval' || runPhase.waitingFor === 'answer');
   // Active context compaction always surfaces in Layer-2 status (R5).
   const hideRunStatus = !compacting && hideDuplicateWaitingStatus;
-  // Queued prompts wait for this very turn, so the line above the tray always says what it is
-  // doing, also while the timeline shows the same step (R4).
+  // The queue always names its running command. Keep just the step summary in the
+  // timeline then, except when the status line is busy with an approval or compaction.
   const promptsQueued = live && !login && queueOf(snapshot).items.length > 0;
+  const commandInStatus = promptsQueued && snapshot.state === 'running'
+    && runPhase.phase === 'output' && !compacting && activity?.kind === 'running';
 
   const setInspectorPreference = useCallback((next: boolean) => {
     if (inspectorOpen !== undefined) {
@@ -856,6 +858,12 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
 
   const inspectorStateRef = useRef({ open: inspectorEffectiveOpen });
   inspectorStateRef.current = { open: inspectorEffectiveOpen };
+
+  // Explicit navigation must reveal its target, including under a full-width file review.
+  const revealConversation = useCallback(() => {
+    setDiffState(null);
+    if (inspectorLayout === 'overlay' && inspectorStateRef.current.open) setInspectorPreference(false);
+  }, [inspectorLayout, setInspectorPreference]);
 
   useEffect(() => {
     bridge.current.inspectorState?.(sessionId, {
@@ -1730,6 +1738,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         });
         return;
       }
+      if (options?.repeat) revealConversation();
       setSearchState((current) => {
         const revealedFor = `${current.caseSensitive ? 'case' : 'any'}\n${current.query}`;
         const shown = current.active;
@@ -1742,8 +1751,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       });
     },
     locatePendingOrAsk: requestId => locatePendingOrAskRef.current(requestId),
-    locateItem: itemId => timelineRef.current?.scrollToItem(itemId),
-  }), [onSend, onRevokeGrants, setInspectorPreference, handleForkSession, openSummaryNewForTurn, openChanges, openSteps]);
+    locateItem: itemId => {
+      revealConversation();
+      timelineRef.current?.scrollToItem(itemId);
+    },
+  }), [onSend, onRevokeGrants, setInspectorPreference, handleForkSession, openSummaryNewForTurn, openChanges, openSteps, revealConversation]);
   handleRef.current = handle;
   useImperativeHandle(ref, () => handle, [handle]);
   useEffect(() => {
@@ -1757,6 +1769,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const locatePendingOrAskRef = useRef<(requestId?: string) => boolean>(() => false);
   locatePendingOrAskRef.current = requestId => {
     if (requestId && !dockItems.some(item => pendingRequest(item) === requestId)) return false;
+    if (dockItems.length || waitingApprovals.length) revealConversation();
     if (dockItems.length > 0) {
       const firstId = requestId ?? pendingRequest(dockItems[0]) ?? dockItems[0].id;
       setDockFocus((current) => ({ requestId: firstId, nonce: current.nonce + 1 }));
@@ -1890,11 +1903,21 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     setInspectorPreference(true);
   }, [setInspectorPreference]);
 
+  const restoreAfterReview = useRef(false);
   const handleCloseInspector = useCallback(() => {
+    restoreAfterReview.current = reviewingDiff;
     inspectedSubagentWatchRef.current = null;
     setDiffState(null);
     setInspectorPreference(false);
-  }, [setInspectorPreference]);
+  }, [reviewingDiff, setInspectorPreference]);
+
+  useEffect(() => {
+    if (inspectorEffectiveOpen || !restoreAfterReview.current) return;
+    restoreAfterReview.current = false;
+    if (!viewActive || document.activeElement !== document.body) return;
+    const dock = bodyRef.current?.querySelector<HTMLElement>('[data-acp-ask-dock="expanded"]');
+    if (!dock || !handle.locatePendingOrAsk(dock.dataset.activeRequestId)) handle.focus();
+  }, [inspectorEffectiveOpen, viewActive, handle]);
 
   const isSubagentTreeLive = useCallback((seg: SubagentSegment, isTurnOpen: boolean): boolean => {
     const st = seg.item.state?.trim().toLowerCase() ?? '';
@@ -1954,7 +1977,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     const pendingSet = new Set(snapshot.pending ?? []);
     if (subagentSegmentHasPendingBlockingCard(found.segment, pendingSet)) return;
     const inspectorEl = bodyRef.current?.querySelector<HTMLElement>('[data-acp-inspector]');
-    if (inspectorEl && document.activeElement && inspectorEl.contains(document.activeElement)) return;
+    // The selector's listbox and search field are portalled outside the drawer.
+    if (inspectorEl?.contains(document.activeElement) || inspectorEl?.querySelector('[data-select-trigger][aria-expanded="true"]')) return;
     inspectedSubagentWatchRef.current = null;
     setInspectedSubagentId(null);
     setInspectorView('changes');
@@ -1962,12 +1986,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   }, [inspectorEffectiveOpen, inspectorView, inspectedSubagentId, snapshot, isSubagentTreeLive, setInspectorPreference]);
 
   const locateFromInspector = useCallback((itemId: string) => {
-    if (inspectorLayout === 'overlay') {
-      setDiffState(null);
-      setInspectorPreference(false);
-    }
-    timelineRef.current?.scrollToItem(itemId);
-  }, [inspectorLayout, setInspectorPreference]);
+    revealConversation();
+    timelineRef.current?.scrollToItem(itemId, { focus: true });
+  }, [revealConversation]);
 
   const endedDraft = !live ? (composerRef.current?.draftText() || readAcpDraft(snapshot.id)) : '';
   // Prefer native protocol `session/compact` when declared; fall back to `/compact` slash prompt.
@@ -2013,7 +2034,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       data-acp-body={snapshot.id}
       data-acp-detail={detailView.detail ? '' : undefined}
       data-inspector-open={inspectorEffectiveOpen ? '' : undefined}
-      data-diff-open={inspectorShowingDiff ? '' : undefined}
+      data-diff-open={reviewingDiff ? '' : undefined}
       data-drop-active={showDropOverlay || undefined}
       onKeyDown={(event) => {
         if (event.defaultPrevented) return;
@@ -2043,7 +2064,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         composerRef.current?.addFiles(files);
       }}
     >
-      <div className={styles.acpMain} data-acp-main="" data-empty={!snapshot.timeline.length || undefined}>
+      <div className={styles.acpMain} data-acp-main="" inert={reviewingDiff} data-empty={!snapshot.timeline.length || undefined}>
         <span className={acpStyles.srOnly} data-acp-state={snapshot.state} role="status">{t(acpStateKey(snapshot.state))}</span>
         {active && focused && reference?.target === snapshot.id && <HistoryReference sources={reference.sources}
           onClose={() => { setReference(null); composerRef.current?.focus(); }}
@@ -2062,6 +2083,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         {timelineVisited && <AcpTimeline
           ref={timelineRef}
           onActivity={setActivity}
+          commandInStatus={commandInStatus}
           onLiveProcessVisible={setLiveProcessVisible}
           onInspectSubagent={openSubagentInspector}
           onPendingVisibility={setVisiblePending}
@@ -2071,6 +2093,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           busyKey={pending}
           dockedAskUser={dockedApprovals}
           dockedApprovals={dockedApprovals}
+          actionDockExpanded={focusedApprovalActive}
           onFocusActionDock={focusActionDock}
           onAnswer={(requestId, optionId) => void run(requestId, () => onAnswer(requestId, optionId))}
           onAnswerAccess={(accessId, decision) => void run(accessId, () => onAnswerAccess(accessId, decision))}
@@ -2110,7 +2133,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           {/* Layer 1: High-focus blocking & recovery cards (permissions 1/2/3, access, elicitation, auth, reconnect, ended) */}
           {needsEndpointResume && !login && <div className={styles.acpEndpointResumeBanner} data-acp-endpoint-resume-banner="" role="status">
             <span className={styles.acpEndpointResumeCopy}>
-              <Icon name="clock" size={13} />
               <span>{t(!canResumeEndpoint ? 'sessions.acpResumeUnsupported'
                 : pending === 'resumeHistory' ? 'sessions.acpEndpointResuming' : 'sessions.acpEndpointReconnectedBanner')}</span>
             </span>
@@ -2144,7 +2166,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           {live && !login && <AcpActionDock
             snapshot={snapshot}
             toolName={toolName}
-            active={active && focused}
+            active={active && focused && !reviewingDiff && !(inspectorEffectiveOpen && inspectorLayout === 'overlay')}
             busyKey={pending}
             dockApprovals={dockedApprovals}
             onAnswerPermission={answerDockedPermission}
@@ -2163,36 +2185,33 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
             focusNonce={dockFocus.nonce}
             onExpandedChange={setActionDockExpanded}
           />}
-          {!live && <>
-            <AcpUnsentQueue queue={queueOf(snapshot)} />
-            <AcpEndedBar
-              snapshot={snapshot}
-              reattaching={reattaching}
-              busy={!!pending}
-              draft={endedDraft}
-              onResume={snapshot.hasSshOwner && snapshot.nativeSessionId
-                ? onReattachRemote
-                : resumableId ? () => onResumeNative(resumableId) : undefined}
-              onNewConversation={onNewConversation}
-              onOpenTerminal={onOpenTerminal ?? onLoginTerminal}
-              onReconnect={endpoint ? () => run('reconnect', onReconnect) : undefined}
-              onResumeHistory={canResumeEndpoint ? () => run('resumeHistory', onResumeHistory) : undefined}
-              onExportMarkdown={(snapshot.timeline?.length ?? 0) > 0 ? () => setExportOpen(true) : undefined}
-              onOpenDiagnostics={() => setDiagnosticsOpen(true)}
-            />
-          </>}
+          {!live && <AcpEndedBar
+            snapshot={snapshot}
+            reattaching={reattaching}
+            busy={!!pending}
+            draft={endedDraft}
+            onResume={snapshot.hasSshOwner && snapshot.nativeSessionId
+              ? onReattachRemote
+              : resumableId ? () => onResumeNative(resumableId) : undefined}
+            onNewConversation={onNewConversation}
+            onOpenTerminal={onOpenTerminal ?? onLoginTerminal}
+            onReconnect={endpoint ? () => run('reconnect', onReconnect) : undefined}
+            onResumeHistory={canResumeEndpoint ? () => run('resumeHistory', onResumeHistory) : undefined}
+            onExportMarkdown={(snapshot.timeline?.length ?? 0) > 0 ? () => setExportOpen(true) : undefined}
+            onOpenDiagnostics={() => setDiagnosticsOpen(true)}
+          />}
 
           {/* Layer 2: Single calm conditional status / background / error bar */}
           {showStatusBar && <div className={styles.statusLayer} data-acp-status-layer="">
-            {hasBackgroundItems && <AcpBackgroundBar
-              background={snapshot.background}
-              timeline={snapshot.timeline}
-              terminals={snapshot.terminals}
-              onLocateItem={(itemId) => timelineRef.current?.scrollToItem(itemId)}
-              onCancelWorkItem={live ? onCancelWorkItem : undefined}
-            />}
             <div className={acpStyles.statusDock} data-acp-dock="">
               {!hideRunStatus && <AcpRunStatus snapshot={snapshot} toolName={toolName} activity={activity} active={viewActive} liveProcessVisible={liveProcessVisible} queued={promptsQueued} />}
+              {hasBackgroundItems && <AcpBackgroundBar
+                background={snapshot.background}
+                timeline={snapshot.timeline}
+                terminals={snapshot.terminals}
+                onLocateItem={(itemId) => timelineRef.current?.scrollToItem(itemId)}
+                onCancelWorkItem={live ? onCancelWorkItem : undefined}
+              />}
               {resumeKey && <AcpResumeHint key={`${snapshot.resume}:${resumeKey}`} resume={snapshot.resume} resumeKey={resumeKey} mark={snapshot.timeline.length} busy={turnBusy} />}
               {error && <p className={styles.acpError} role="alert">
                 <span>{error}</span>
@@ -2200,10 +2219,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
                   <Icon name="close" size={11} />
                 </button>
               </p>}
-              <div className={styles.statusDockPills} data-acp-dock-pills="">
-                {/* Changed files are said once, inline in the turn's process row (D13). */}
-                <AcpPendingBar count={dockedApprovals ? 0 : waitingApprovals.length} offscreen={dockedApprovals ? 0 : offscreenApprovals.length} onLocate={locatePending} />
-              </div>
+              {!dockedApprovals && <AcpPendingBar
+                count={waitingApprovals.length}
+                offscreen={offscreenApprovals.length}
+                onLocate={locatePending}
+              />}
             </div>
           </div>}
 

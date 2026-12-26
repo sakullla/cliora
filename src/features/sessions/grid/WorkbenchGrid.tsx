@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
@@ -10,7 +10,7 @@ import {
 } from './workbenchGridModel';
 import styles from './WorkbenchGrid.module.css';
 
-const TOPOLOGY_LABEL_KEY: Record<WorkbenchGridTopology, string> = {
+export const TOPOLOGY_LABEL_KEY: Record<WorkbenchGridTopology, string> = {
   '1': 'sessions.gridLayout1',
   '2h': 'sessions.gridLayout2h',
   '2v': 'sessions.gridLayout2v',
@@ -77,10 +77,28 @@ export type WorkbenchGridPickerProps = {
   onFocusNextPane?: () => void;
 };
 
-/**
- * Compact stage-bar grid layout picker for switching between 1, 2h, 2v, 3c, 3m, 4g, and 4c
- * topologies (R10). Shows narrow-width collapse state honestly when < 860px.
- */
+// Single pane spans the first row. The following rows each pair two layouts
+// with the same number of panes. Arrow keys preview focus, Enter applies.
+function moveLayoutFocus(event: ReactKeyboardEvent<HTMLDivElement>) {
+  if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+  const options = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+  const current = options.indexOf(event.target as HTMLButtonElement);
+  if (current < 0) return;
+  let next: number;
+  switch (event.key) {
+    case 'Home': next = 0; break;
+    case 'End': next = options.length - 1; break;
+    case 'ArrowRight': next = current + 1; break;
+    case 'ArrowLeft': next = current - 1; break;
+    case 'ArrowDown': next = current === 0 ? 1 : current + 2; break;
+    case 'ArrowUp': next = Math.max(0, current - 2); break;
+    default: return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  options[next]?.focus();
+}
+
 export function WorkbenchGridPicker({
   effective,
   sessionCount,
@@ -91,6 +109,7 @@ export function WorkbenchGridPicker({
 }: WorkbenchGridPickerProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const dialogId = useId();
   const wrapRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -105,7 +124,7 @@ export function WorkbenchGridPicker({
       const rect = triggerRef.current?.getBoundingClientRect();
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const width = Math.min(256, vw - 16);
+      const width = popoverRef.current?.offsetWidth ?? 0;
       const margin = 8;
       if (!rect) {
         setPopoverBox({ top: 44, left: Math.max(margin, vw - width - margin), maxHeight: Math.max(180, vh - 56) });
@@ -123,6 +142,9 @@ export function WorkbenchGridPicker({
       setPopoverBox({ top, left, maxHeight });
     };
     updatePosition();
+    const popover = popoverRef.current;
+    const selected = popover?.querySelector<HTMLButtonElement>('[aria-pressed="true"]:not(:disabled)');
+    (selected ?? popover?.querySelector<HTMLButtonElement>('button:not(:disabled)'))?.focus({ preventScroll: true });
     window.addEventListener('resize', updatePosition);
     window.addEventListener('scroll', updatePosition, true);
     return () => {
@@ -159,6 +181,11 @@ export function WorkbenchGridPicker({
 
   const activeCount = effective.multiPane ? effective.visiblePanes.length : 1;
   const requestedCount = maxPanesForTopology(effective.requestedTopology);
+  const hint = effective.collapsedByWidth ? t('sessions.gridCollapsedHint')
+    : effective.adaptedByWidth ? t('sessions.gridAdaptedHint', { layout: t(TOPOLOGY_LABEL_KEY[effective.effectiveTopology]) })
+    : activeCount < requestedCount ? t('sessions.gridLimitedHint', { count: sessionCount }) : '';
+  const showAdd = canAddPane && !!onAddPane;
+  const showNext = effective.multiPane && !!onFocusNextPane;
   const triggerTopology: WorkbenchGridTopology = effective.collapsedByWidth
     ? effective.requestedTopology
     : effective.multiPane
@@ -187,9 +214,10 @@ export function WorkbenchGridPicker({
         data-active={effective.multiPane || effective.collapsedByWidth ? 'true' : undefined}
         data-collapsed={effective.collapsedByWidth ? 'true' : undefined}
         aria-expanded={open}
-        aria-haspopup="menu"
+        aria-controls={open ? dialogId : undefined}
+        aria-haspopup="dialog"
         aria-label={triggerAriaLabel}
-        title={effective.collapsedByWidth ? t('sessions.gridCollapsedHint') : t('sessions.gridLayoutHint')}
+        title={hint || t('sessions.gridLayoutHint')}
         onClick={() => setOpen((current) => !current)}
       >
         <TopologyGlyph topology={triggerTopology} size={15} />
@@ -198,30 +226,24 @@ export function WorkbenchGridPicker({
 
       {open && portalTarget && createPortal(
         <div
+          id={dialogId}
           ref={popoverRef}
           className={styles.pickerPopover}
           role="dialog"
           aria-label={t('sessions.gridLayoutTitle')}
           data-grid-picker-popover=""
           data-workbench-popover="open"
+          onBlur={(event) => {
+            if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== triggerRef.current) setOpen(false);
+          }}
           style={popoverBox ? { top: popoverBox.top, left: popoverBox.left, maxHeight: popoverBox.maxHeight } : { top: 44, right: 12 }}
         >
-          <div className={styles.pickerHeader}>
-            <span>{t('sessions.gridLayoutTitle')}</span>
-          </div>
-
-          {effective.collapsedByWidth && (
-            <div className={styles.pickerCollapsedNotice} role="status" data-grid-collapsed-notice="">
-              <Icon name="info" size={13} />
-              <span>{t('sessions.gridCollapsedHint')}</span>
-            </div>
-          )}
-
-          <div className={styles.topologyGrid}>
+          <div className={styles.topologyGrid} onKeyDown={moveLayoutFocus}>
             {ALL_GRID_TOPOLOGIES.map((topology) => {
               const required = maxPanesForTopology(topology);
               const disabled = topology !== '1' && sessionCount < 2;
               const selected = effective.requestedTopology === topology;
+              const label = t(TOPOLOGY_LABEL_KEY[topology]);
               return (
                 <button
                   key={topology}
@@ -229,40 +251,40 @@ export function WorkbenchGridPicker({
                   className={styles.topologyOption}
                   data-grid-topology-option={topology}
                   data-selected={selected ? 'true' : undefined}
+                  aria-pressed={selected}
                   disabled={disabled}
-                  title={disabled ? t('sessions.splitNeedsTwo') : t(TOPOLOGY_LABEL_KEY[topology])}
+                  title={disabled ? t('sessions.splitNeedsTwo') : sessionCount < required ? t('sessions.gridLimitedHint', { count: sessionCount }) : label}
                   onClick={() => {
                     onSelectTopology(topology);
                     setOpen(false);
+                    triggerRef.current?.focus();
                   }}
                 >
                   <TopologyGlyph topology={topology} />
-                  <span>{t(TOPOLOGY_LABEL_KEY[topology])}</span>
-                  {required > sessionCount && topology !== '1' && !disabled && (
-                    <span className={styles.pickerHint}>({sessionCount}/{required})</span>
-                  )}
+                  <span>{label}</span>
                 </button>
               );
             })}
           </div>
 
-          <div className={styles.pickerFooter}>
-            {onAddPane && (
+          {hint && <p className={styles.pickerHint} role="status" data-grid-collapsed-notice={effective.collapsedByWidth ? '' : undefined}>{hint}</p>}
+          {(showAdd || showNext) && <div className={styles.pickerFooter}>
+            {showAdd && (
               <button
                 type="button"
                 className={styles.pickerAction}
                 data-grid-add-pane=""
-                disabled={!canAddPane}
                 onClick={() => {
                   onAddPane();
                   setOpen(false);
+                  triggerRef.current?.focus();
                 }}
               >
                 <Icon name="plus" size={11} />
                 <span>{t('sessions.gridAddPane')}</span>
               </button>
             )}
-            {onFocusNextPane && effective.multiPane && (
+            {showNext && (
               <button
                 type="button"
                 className={styles.pickerAction}
@@ -276,7 +298,7 @@ export function WorkbenchGridPicker({
                 <span>{t('sessions.gridNextPane')}</span>
               </button>
             )}
-          </div>
+          </div>}
         </div>,
         portalTarget,
       )}

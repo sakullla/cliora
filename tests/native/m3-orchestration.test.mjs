@@ -77,6 +77,15 @@ test('R10 grid collapses gracefully to 1-pane at 720px narrow width and auto-res
   assert.equal(medium.adaptedByWidth, true);
   assert.equal(medium.collapsedByWidth, false);
 
+  // Opening a wide sidebar can leave less than a column per pane even in a wide frame.
+  const besideRail = (canvasWidth) => resolveEffectiveGrid(saved, {
+    stageWidth: 1320, canvasWidth, focusedSessionId: 'acp-3', availableSessionIds: sessions,
+  });
+  assert.equal(besideRail(1120).effectiveTopology, '4g');
+  assert.equal(besideRail(1280).effectiveTopology, '4c');
+  assert.equal(besideRail(630).effectiveTopology, '1');
+  assert.deepEqual(besideRail(1280).visiblePanes, sessions);
+
   // Narrow desktop (720px): collapses to 1-pane showing the focused session while preserving saved state.
   const narrow = resolveEffectiveGrid(saved, { stageWidth: 720, focusedSessionId: 'acp-3', availableSessionIds: sessions });
   assert.equal(narrow.effectiveTopology, '1');

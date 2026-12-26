@@ -4,9 +4,10 @@ import { PromptTagInput } from '../prompts/PromptTagInput';
 import { notifyPromptsChanged } from '../prompts/usePromptQuery';
 import { useRemoteReads, RemoteReadStatus } from '../../lib/remoteReads';
 import { StatusBanner } from '../../components/StatusBanner';
+import { BreakablePath } from '../../components/BreakablePath';
 import { CodeEditor } from '../../components/CodeEditor';
 import { ConflictCompare } from '../../components/configuration/ConflictCompare';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { writeClipboard } from '../../lib/clipboard';
 import { useTranslation } from 'react-i18next';
 import { nativeAvailable } from '../../lib/native';
@@ -134,14 +135,6 @@ function mergeRuleRows(existing: RuleSyncResult[], incoming: RuleSyncResult[]): 
 
 function ruleReportSettled(report: RuleReport) {
   return report.outcome === 'done' && report.rows.every((row) => row.status === 'written' || row.status === 'unchanged');
-}
-
-/** A path that may wrap after each separator instead of in the middle of a directory name. */
-function breakablePath(path: string) {
-  const parts = path.split(/([\\/])/);
-  const segments: string[] = [];
-  for (let index = 0; index < parts.length; index += 2) segments.push(parts[index] + (parts[index + 1] ?? ''));
-  return segments.filter(Boolean).map((segment, index, all) => <Fragment key={index}>{segment}{index < all.length - 1 && <wbr />}</Fragment>);
 }
 
 /** Locate request emitted by the command palette; consumed once per token. */
@@ -948,7 +941,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
         <Icon name={row.status === 'written' || row.status === 'unchanged' ? 'check' : 'alert'} size={14} />
         <strong title={toolName(row.toolId)}>{toolName(row.toolId)}</strong>
         <span className={styles.resultState}>{t(`library.page.ruleTargetState.${row.status}`)}</span>
-        {row.path && <small className={styles.resultPath} title={displayPath(row.path)}>{breakablePath(displayPath(row.path))}</small>}
+        {row.path && <small className={styles.resultPath} title={displayPath(row.path)}><BreakablePath path={displayPath(row.path)} /></small>}
         {(row.status === 'failed' || row.status === 'conflict') && row.detail && <small className={styles.resultDetail}>{row.detail}</small>}
       </li>)}</ul>}
     </section>;
@@ -1056,7 +1049,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
   const createHidden = (section === 'secrets' && remoteTargetId !== 'local') || (section === 'skill' && remoteTargetId !== 'local' && !scopedTools.some(tool => tool.remoteResources ? !!tool.remoteResources.skillRoot : tool.management?.skills === true));
   const header = active && <header className={styles.header}>
     <h1 tabIndex={-1}>{t('common.pages.library.title')}</h1>
-    <Tabs className={styles.sectionTabs} label={t('library.page.typesAria')} idBase="library" value={section} onChange={(next) => void openSection(next)} options={sectionTabs.map(([id, label]) => ({ value: id, label, count: countBadge(id) }))} />
+    <Tabs variant="quiet" className={styles.sectionTabs} label={t('library.page.typesAria')} idBase="library" value={section} onChange={(next) => void openSection(next)} options={sectionTabs.map(([id, label]) => ({ value: id, label, count: countBadge(id) }))} />
     {!createHidden && <Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => { if (section === 'rule') start(kind); else setCreateSignal((value) => value + 1); }}>{section === 'mcp' ? t('library.resources.newMcp') : section === 'skill' ? t('tools.skills.add') : section === 'secrets' ? t('library.secrets.create') : t('library.page.new', { kind: kindName(kind) })}</Button>}
   </header>;
   return <section className={styles.page} aria-label={t('library.page.label')} data-host-target={remoteTargetId}>{header}

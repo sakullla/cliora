@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
 import { AcpCopyButton } from './AcpCopyButton';
+import { AcpUnsentMessages } from './AcpQueue.tsx';
+import { queueOf } from './acpQueue.ts';
 import { visibleControls } from './acpView';
 import styles from './acpComposer.module.css';
 
@@ -97,8 +99,8 @@ export function AcpEndedBar({
   /** Opens the diagnostics dialog: the agent's error output, connection and protocol. */
   onOpenDiagnostics?: () => void;
 }) {
-  const { t, i18n } = useTranslation();
-  const isZh = (i18n.language || '').toLowerCase().startsWith('zh');
+  const { t } = useTranslation();
+  const queue = queueOf(snapshot);
   const [action, setAction] = useState<'' | 'resume' | 'new' | 'terminal' | 'reconnect' | 'resumeHistory'>('');
   const [error, setError] = useState('');
 
@@ -121,13 +123,17 @@ export function AcpEndedBar({
   const showExport = !!onExportMarkdown && (snapshot.timeline?.length ?? 0) > 0;
   const hasPrimaryRecovery = Boolean(onResume || showEndpointReconnect || showEndpointResumeHistory);
   const title = t(hostedDisconnect ? 'sessions.sshDisconnectedTitle'
-    : failed ? 'sessions.acpFailedTitle' : 'sessions.acpEndedTitle');
-  const detail = failed
-    ? t('sessions.acpEndedFailedDetail')
-    : disconnected
-      ? t(hostedDisconnect ? 'sessions.acpReattachHint' : 'sessions.acpEndedDisconnected')
-      : t('sessions.acpEndedHint');
+    : failed ? 'sessions.acpFailedTitle'
+      : disconnected ? 'sessions.acpEndedDisconnected' : 'sessions.acpEndedTitle');
+  const detail = hostedDisconnect ? t('sessions.acpReattachHint')
+    : failed ? t('sessions.acpEndedFailedDetail')
+      : disconnected ? '' : t('sessions.acpEndedHint');
+  const unsupported = isEndpoint && !showEndpointResumeHistory;
   const disabled = busy || reattaching || !!action;
+  const terminalLabel = t(action === 'terminal' ? 'sessions.acpOpeningTerminal' : 'sessions.acpOpenTerminalShort');
+  const diagnosticsLabel = snapshot.diagnostics?.length
+    ? t('sessions.acpDiagnostics', { count: snapshot.diagnostics.length })
+    : t('sessions.acpEndedDiagnostics');
 
   async function runAction(kind: 'resume' | 'new' | 'terminal' | 'reconnect' | 'resumeHistory', task: () => Promise<void> | void) {
     if (disabled) return;
@@ -150,15 +156,13 @@ export function AcpEndedBar({
     aria-label={title}
   >
     <div className={styles.endedMain}>
-      <span className={styles.endedGlyph} aria-hidden="true">
-        <Icon name={failed || disconnected ? 'alert' : 'info'} size={15} />
-      </span>
       <div className={styles.endedCopy}>
-        <span className={styles.endedTitleRow}>
+        <p className={styles.endedTitleRow}>
+          {(failed || disconnected) && <Icon name="alert" size={14} className={styles.endedGlyph} />}
           <strong className={styles.endedTitle}>{title}</strong>
-          {unfinished && <span className={styles.endedTag} data-acp-ended-turn={unfinished.reason}>{t('sessions.acpEndedTurnUnfinished')}</span>}
-        </span>
-        <p className={styles.endedDetail}>{detail}{isEndpoint && !showEndpointResumeHistory && <> {t('sessions.acpResumeUnsupported')}</>}</p>
+          {unfinished && <span className={styles.endedTurn} data-acp-ended-turn={unfinished.reason}>{t('sessions.acpEndedTurnUnfinished')}</span>}
+        </p>
+        {(detail || unsupported) && <p className={styles.endedDetail}>{unsupported ? t('sessions.acpResumeUnsupported') : detail}</p>}
       </div>
       <div className={styles.endedActions}>
         {showEndpointResumeHistory && onResumeHistory && <button
@@ -204,63 +208,68 @@ export function AcpEndedBar({
           className={styles.button}
           data-variant={hasPrimaryRecovery ? 'secondary' : 'primary'}
           data-acp-ended-new=""
+          title={t('sessions.acpRestoreReopen')}
           disabled={disabled}
           aria-busy={action === 'new' || undefined}
           onClick={() => void runAction('new', onNewConversation)}
         >
           <Icon name={hasPrimaryRecovery ? 'plus' : 'refresh'} size={13} />
-          {action === 'new'
-            ? t('sessions.acpReopening')
-            : t(hasPrimaryRecovery ? 'sessions.acpEndedNewConversation' : 'sessions.acpRestoreReopen')}
+          {t(action === 'new' ? 'sessions.acpReopening' : 'sessions.acpEndedNewConversation')}
         </button>}
         {onOpenTerminal && <button
           type="button"
-          className={styles.button}
+          className={`${styles.button} ${styles.endedTool}`}
+          data-variant="quiet"
+          data-acp-ended-terminal=""
+          title={terminalLabel}
+          aria-label={terminalLabel}
           disabled={disabled}
           aria-busy={action === 'terminal' || undefined}
           onClick={() => void runAction('terminal', onOpenTerminal)}
         >
           <Icon name="terminal" size={13} />
-          {action === 'terminal' ? t('sessions.acpOpeningTerminal') : t('sessions.acpOpenTerminalShort')}
+          <span>{terminalLabel}</span>
         </button>}
         {showExport && onExportMarkdown && <button
           type="button"
-          className={styles.button}
+          className={`${styles.button} ${styles.endedTool}`}
+          data-variant="quiet"
+          title={t('sessions.acpExportMarkdownHint')}
+          aria-label={t('sessions.acpExportMarkdown')}
           data-acp-ended-export=""
           disabled={busy}
           onClick={onExportMarkdown}
         >
           <Icon name="download" size={13} />
-          {isZh ? '导出 Markdown' : 'Export Markdown'}
+          <span>{t('sessions.acpExportMarkdown')}</span>
         </button>}
         {onOpenDiagnostics && <button
           type="button"
-          className={styles.button}
+          className={`${styles.button} ${styles.endedTool}`}
           data-variant="quiet"
+          aria-label={diagnosticsLabel}
           data-acp-ended-diagnostics=""
           title={t('sessions.acpEndedDiagnosticsHint')}
           onClick={onOpenDiagnostics}
         >
           <Icon name="info" size={13} />
-          {snapshot.diagnostics?.length ? t('sessions.acpDiagnostics', { count: snapshot.diagnostics.length }) : t('sessions.acpEndedDiagnostics')}
+          <span>{t('sessions.acpEndedDiagnostics')}</span>
         </button>}
       </div>
     </div>
-    {errorDetail && <details className={styles.endedError} data-acp-ended-error="">
-      <summary className={styles.endedErrorSummary}>
-        <Icon name="chevronRight" size={12} className={styles.endedErrorChevron} />
-        <span>{t('sessions.acpEndedErrorDetails')}</span>
-      </summary>
-      <div className={styles.endedErrorBody}>
-        <pre className={styles.endedErrorText}>{visibleControls(errorDetail)}</pre>
-        <AcpCopyButton className={styles.endedErrorCopy} text={errorDetail} label={t('sessions.acpCopyError')} />
-      </div>
-    </details>}
     {error && <p className={styles.error} role="alert">{visibleControls(error)}</p>}
-    {draft.trim() && <div className={styles.endedDraft} data-acp-ended-draft="">
-      <span className={styles.endedDraftLabel}>{t('sessions.acpEndedDraftLabel')}</span>
-      <p className={styles.endedDraftText}>{draft}</p>
-      <AcpCopyButton className={styles.endedDraftCopy} text={draft} label={t('sessions.acpEndedDraftCopy')} />
+    {(errorDetail || draft.trim() || queue.items.length > 0) && <div className={styles.endedExtras} data-acp-ended-content="">
+      {errorDetail && <details className={styles.endedError} data-acp-ended-error="">
+        <summary className={styles.endedErrorSummary}>
+          <Icon name="chevronRight" size={12} className={styles.endedErrorChevron} />
+          <span>{t('sessions.acpEndedErrorDetails')}</span>
+        </summary>
+        <div className={styles.endedErrorBody}>
+          <pre className={styles.endedErrorText}>{visibleControls(errorDetail)}</pre>
+          <AcpCopyButton className={styles.endedErrorCopy} text={errorDetail} label={t('sessions.acpCopyError')} />
+        </div>
+      </details>}
+      <AcpUnsentMessages draft={draft} queue={queue} />
     </div>}
   </section>;
 }

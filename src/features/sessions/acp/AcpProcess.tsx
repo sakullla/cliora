@@ -78,6 +78,7 @@ type StepWindow = { start: number; end: number | null };
  */
 export const AcpProcess = memo(function AcpProcess({
   segment,
+  commandInStatus,
   snapshot,
   toolName = '',
   renderMarkdown = true,
@@ -110,6 +111,7 @@ export const AcpProcess = memo(function AcpProcess({
   searchCase = false,
 }: {
   segment: ProcessSegment;
+  commandInStatus: boolean;
   snapshot: AcpTimelineRowState;
   toolName?: string;
   renderMarkdown?: boolean;
@@ -561,15 +563,21 @@ export const AcpProcess = memo(function AcpProcess({
     return '';
   }, [running, segment.activity, entries, t]);
 
+  // A request pauses the work it belongs to. Independent commands and agents can still run.
+  const waiting = segment.activity?.kind === 'waiting' && !entries.some((entry) => {
+    if (entry.kind === 'subagent') return entry.item.state === 'running';
+    if (entry.kind === 'compaction') return entry.status === 'running';
+    return entry.kind === 'tool' && entry.status === 'in_progress' && !segment.awaiting?.includes(entry.id);
+  });
   const processHeading = running
-    ? (liveActivityText || t('sessions.acpProcessRunningTitle'))
+    ? commandInStatus || waiting ? t('sessions.acpProcessTitle') : liveActivityText || t('sessions.acpProcessRunningTitle')
     : summary.steps > 0
       ? t('sessions.acpProcessSummary', { count: summary.steps })
       : totalSubagents > 0
         ? t('sessions.acpProcessDoneTitle')
         : t('sessions.acpProcessTitle');
 
-  const subagentBadgeText = running && runningSubagentCount > 0
+  const subagentBadgeText = running && !waiting && runningSubagentCount > 0
     ? t('sessions.acpProcessSubagentsRunning', { count: runningSubagentCount })
     : totalSubagents > 0
       ? t('sessions.acpProcessSubagents', { count: totalSubagents })
@@ -581,46 +589,34 @@ export const AcpProcess = memo(function AcpProcess({
     // several landmarks that all read "工作过程" are indistinguishable when navigating by landmark.
     role="group"
     data-acp-process={segment.id}
-    data-state={running ? 'running' : interrupted ? 'interrupted' : 'ended'}
+    data-state={waiting ? 'waiting' : running ? 'running' : interrupted ? 'interrupted' : 'ended'}
     data-reason={segment.reason || undefined}
     data-open={open || undefined}
     aria-label={t('sessions.acpProcessTitle')}
   >
     <div ref={headRef} className={styles.processHead}>
       <button ref={toggleRef} type="button" className={styles.processToggle} aria-expanded={open} aria-controls={bodyId} onClick={toggle}>
-        {running
-          ? <span className={styles.processPulseDot} aria-hidden="true" />
+        {running && !waiting && !commandInStatus
+          ? <span className={styles.processPulseDot} data-acp-process-running="" role="img" aria-label={t('sessions.acpProcessRunningTitle')} />
           : <Icon name="chevronRight" size={12} className={styles.disclosure} />}
         <span className={styles.processLine}>
-          <span className={styles.processTitle}>{processHeading}</span>
+          <span className={styles.processTitle} title={liveActivityText || undefined}>{processHeading}</span>
           <span className={styles.processMeta}>
-          {running && summary.steps > 0 && <span className={styles.processKinds}>{' · '}{t('sessions.acpSubagentSteps', { count: summary.steps })}</span>}
-          {subagentBadgeText && <span className={styles.processSubagents} data-acp-process-subagents="">{' · '}{subagentBadgeText}</span>}
-          {summary.failed > 0 && <>{' · '}<span
-            className={styles.processFailed}
-            data-acp-process-failed=""
-            title={t('sessions.acpProcessFailedHint', { count: summary.failed })}
-          >
-            {t('sessions.acpProcessFailed', { count: summary.failed })}
-          </span></>}
-          {/* Fallback count when files were touched without structured diff entries. */}
-          {summary.files > 0 && changedFiles.length === 0 && <>{' · '}<span className={styles.processFiles}>{t('sessions.acpProcessFiles', { count: summary.files })}</span></>}
-          <AcpDuration sessionId={snapshot.id} id={`proc:${segment.id}`} running={running} kind="process" />
+            {running && summary.steps > 0 && <span className={styles.processKinds}>{' · '}{t('sessions.acpSubagentSteps', { count: summary.steps })}</span>}
+            {subagentBadgeText && <span className={styles.processSubagents} data-acp-process-subagents="">{' · '}{subagentBadgeText}</span>}
+            {summary.failed > 0 && <>{' · '}<span
+              className={styles.processFailed}
+              data-acp-process-failed=""
+              title={t('sessions.acpProcessFailedHint', { count: summary.failed })}
+            >
+              {t('sessions.acpProcessFailed', { count: summary.failed })}
+            </span></>}
+            {/* Fallback count when files were touched without structured diff entries. */}
+            {summary.files > 0 && changedFiles.length === 0 && <>{' · '}<span className={styles.processFiles}>{t('sessions.acpProcessFiles', { count: summary.files })}</span></>}
+            {!waiting && <AcpDuration sessionId={snapshot.id} id={`proc:${segment.id}`} running={running} kind="process" />}
           </span>
         </span>
       </button>
-
-      {onInspectProcess && <button
-        type="button"
-        className={styles.processInspectBtn}
-        data-acp-process-inspect={segment.id}
-        title={t('sessions.acpInspectorStepsTab')}
-        aria-label={t('sessions.acpInspectorStepsTab')}
-        onClick={() => onInspectProcess(segment.id)}
-      >
-        <Icon name="sliders" size={11} />
-        <span>{t('sessions.acpInspectorStepsShort')}</span>
-      </button>}
 
       {changedFiles.length > 0 && <button
         type="button"
@@ -637,13 +633,24 @@ export const AcpProcess = memo(function AcpProcess({
           }
         }}
       >
-        <Icon name="file" size={11} />
         <span>{t('sessions.acpProcessFiles', { count: changedSummary.files })}</span>
         {(changedSummary.added > 0 || changedSummary.removed > 0) && <span className={styles.changedFilesStats}>
           {changedSummary.added > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: changedSummary.added })}</span>}
           {changedSummary.removed > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: changedSummary.removed })}</span>}
         </span>}
         <Icon name="chevronRight" size={10} />
+      </button>}
+
+      {onInspectProcess && <button
+        type="button"
+        className={styles.processInspectBtn}
+        data-acp-process-inspect={segment.id}
+        title={t('sessions.acpInspectorStepsTab')}
+        aria-label={t('sessions.acpInspectorStepsTab')}
+        onClick={() => onInspectProcess(segment.id)}
+      >
+        <Icon name="arrowUpRight" size={13} />
+        <span>{t('sessions.acpInspectorStepsShort')}</span>
       </button>}
     </div>
 
@@ -669,7 +676,6 @@ export const AcpProcess = memo(function AcpProcess({
             title={t('sessions.acpProcessFilterHint')}
             onClick={() => toggleKindFilter(kind)}
           >
-            <Icon name={kind === 'thought' ? 'sparkle' : toolKindView(kind).icon} size={11} />
             <span>{kind === 'thought' ? t('sessions.acpRoleThought') : t(toolKindView(kind).key)}</span>
             <span className={styles.processJumpCount}>{count}</span>
           </button>;
@@ -684,7 +690,6 @@ export const AcpProcess = memo(function AcpProcess({
           title={t('sessions.acpProcessFilterHint')}
           onClick={() => toggleKindFilter('failed')}
         >
-          <Icon name="alert" size={11} />
           <span>{t('sessions.acpProcessFilterFailed')}</span>
           <span className={styles.processJumpCount}>{summary.failed}</span>
         </button>}

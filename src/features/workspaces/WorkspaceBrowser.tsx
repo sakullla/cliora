@@ -14,11 +14,13 @@ import { SearchField } from '../../components/SearchField';
 import { SkeletonList } from '../../components/Skeleton';
 import { GuideDialog } from '../../components/GuideDialog';
 import { preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
-import { preferredLaunchMode, type Project } from '../../types/launch';
+import { cappedLaunchMode, preferredLaunchMode, type Project } from '../../types/launch';
 import type { BusinessWorkspace, WorkspaceCandidate, WorkspaceManifestPreview, WorkspaceRepository } from '../../types/workspaces';
 import i18n from '../../i18n';
 import { useReveal, type Reveal } from '../home/reveal';
-import type { LaunchSettingsRead } from '../home/useLaunchSettings';
+import { canCompose, repositoryValue, type ComposeTarget } from '../home/launchTargets';
+import { RepoName } from '../home/RepoName';
+import type { LaunchPreferences } from '../home/useLaunchSettings';
 import { useToastContext } from '../../lib/toast';
 import { lastOpenedMs, relativeTime } from '../home/relativeTime';
 import rowStyles from '../home/RepoRows.module.css';
@@ -138,7 +140,26 @@ export function commonRoot(paths: string[]): string | null {
   return shared.join(separator);
 }
 
-export function WorkspaceBrowser({ tools = [], projects = [], heading, yoloDefault, hidden = false, onAddDirectory, onWorkspaces, launchSettingsReady, enablePageSearch = false, spotlightProject = null, onSession, onOpenLauncherPrefill, incomingManifest, onManifestConsumed }: { tools?: AdapterDescriptor[]; /** Launch records of the repositories: where a last-used time comes from. */ projects?: Project[]; /** Names this list beside the other places to start in. */ heading?: (count: number) => ReactNode; /** Says that a launch from here skips approvals. */ yoloDefault?: ReactNode; /** The page shows another list; this one keeps its state. */ hidden?: boolean; onAddDirectory?: () => void; /** The projects as last read, and whether that read has ended. */ onWorkspaces?: (workspaces: BusinessWorkspace[], settled: boolean) => void; /** Settles once the launch settings have been read, or could not be. */ launchSettingsReady?: () => Promise<LaunchSettingsRead>; enablePageSearch?: boolean; spotlightProject?: { id: string; reveal: Reveal } | null; incomingManifest?: WorkspaceManifestPreview | null; onManifestConsumed?: (preview: WorkspaceManifestPreview) => void; onSession?: (id: string) => void; onOpenLauncherPrefill?: (prefill: { projectId?: string; directory?: string; toolId?: string; place?: 'worktree' }) => void }) {
+export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPreferences, onChooseTarget, hidden = false, onAddDirectory, onWorkspaces, enablePageSearch = false, spotlightProject = null, onSession, onOpenLauncherPrefill, incomingManifest, onManifestConsumed }: {
+  tools?: AdapterDescriptor[];
+  /** Launch records of the repositories: where a last-used time comes from. */
+  projects?: Project[];
+  /** Names this list beside the other places to start in. */
+  heading?: (count: number) => ReactNode;
+  launchPreferences: LaunchPreferences;
+  onChooseTarget?: (target: ComposeTarget) => void;
+  /** Keep the list's state while another list is shown. */
+  hidden?: boolean;
+  onAddDirectory?: () => void;
+  /** The projects as last read, and whether that read has ended. */
+  onWorkspaces?: (workspaces: BusinessWorkspace[], settled: boolean) => void;
+  enablePageSearch?: boolean;
+  spotlightProject?: { id: string; reveal: Reveal } | null;
+  incomingManifest?: WorkspaceManifestPreview | null;
+  onManifestConsumed?: (preview: WorkspaceManifestPreview) => void;
+  onSession?: (id: string) => void;
+  onOpenLauncherPrefill?: (prefill: { projectId?: string; directory?: string; toolId?: string; place?: 'worktree' }) => void;
+}) {
   const { t, i18n: { language } } = useTranslation();
   const [workspaces, setWorkspaces] = useState<BusinessWorkspace[]>(() => memory.workspaces);
   const [selectedId, setSelectedId] = useState(() => {
@@ -212,6 +233,10 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, yoloDefau
   const enabledTools = tools.filter(tool => tool.launch?.state !== 'unsupported' && tool.launch?.state !== 'planned');
   const launchTool = enabledTools.find(tool => tool.id === toolId)?.id ?? enabledTools[0]?.id ?? '';
   const launchDescriptor = enabledTools.find(tool => tool.id === launchTool);
+  const { settings: launchSettings } = launchPreferences;
+  const yolo = preferredLaunchMode(launchSettings, 'project', preferredYoloAvailable(launchDescriptor, launchSettings)) === 'yolo';
+  const resumeMode = preferredLaunchMode(launchSettings, 'project', preferredYoloAvailable(launchDescriptor, launchSettings, { resume: true }));
+  const resumeLabel = t(resumeMode === 'yolo' ? 'home.launcher.resumeLatestYolo' : 'workspaces.resumeLatest');
   const reload = useCallback(async (refreshSource = false) => {
     if (!nativeAvailable) return;
     const seq = ++sequence.current;
@@ -424,14 +449,15 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, yoloDefau
     setLaunching(repository.id);
     await operate(async () => {
       // Mode follows the user's settings, so a click before they are read waits; unreadable means no YOLO.
-      const { settings, unread } = await launchSettingsReady?.() ?? { settings: null, unread: false };
+      const { settings, unread } = await launchPreferences.ready();
       if (unread) toasts?.showWarning(t('home.launcher.settingsUnreadMode'));
+      const preferred = preferredLaunchMode(settings, 'project', preferredYoloAvailable(chosenDescriptor, settings, { resume: options?.resumeLatest }));
       const result = await native.launchCli({
         ...selection,
         toolId: chosenTool,
         projectId: available.projectId,
         sessionId: null,
-        mode: preferredLaunchMode(settings, 'project', preferredYoloAvailable(chosenDescriptor, settings)),
+        mode: options?.resumeLatest ? cappedLaunchMode(resumeMode, preferred) : preferred,
         ...(options?.resumeLatest ? { resumeLatest: true } : {}),
         worktreeIntent: 'given',
       });
@@ -609,13 +635,13 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, yoloDefau
     {workspaces.length > 0 && current ? <>
       <div className={rowStyles.head}>
         {heading ? heading(allRepositories.length) : <h2 className={rowStyles.source} data-current>{t('workspaces.title')}</h2>}
-        <FilterSelect variant="title" className={rowStyles.quiet} disabled={busy || scanBusy || candidates !== null} label={t('workspaces.select')} triggerDetail={false} title={[`${current.name} · ${t(current.manifestPath ? 'workspaces.linked' : 'workspaces.local')}`, root && t('workspaces.rootHint', { path: displayPath(root) })].filter(Boolean).join('\n')} value={selectedId} options={workspaces.map(item => ({ value: item.id, label: item.name, detail: t('workspaces.repositories', { count: item.repositories.length }) }))} onChange={id => { setSelectedId(id); setQuery(''); setFilter('all'); setPrefixGroup(''); }} />
+        <FilterSelect variant="quiet" className={rowStyles.quiet} disabled={busy || scanBusy || candidates !== null} label={t('workspaces.select')} triggerDetail={false} title={[`${current.name} · ${t(current.manifestPath ? 'workspaces.linked' : 'workspaces.local')}`, root && t('workspaces.rootHint', { path: displayPath(root) })].filter(Boolean).join('\n')} value={selectedId} options={workspaces.map(item => ({ value: item.id, label: item.name, detail: t('workspaces.repositories', { count: item.repositories.length }) }))} onChange={id => { setSelectedId(id); setQuery(''); setFilter('all'); setPrefixGroup(''); }} />
         {current.manifestPath && <span className={styles.linked} title={`${current.manifestPath} · ${t('workspaces.version', { revision: current.manifestRevision })}`}><Icon name="link" size={13} /><span className="sr-only">{t('workspaces.linked')}</span></span>}
-        {yoloDefault}
+        {yolo && <span className={rowStyles.mode} data-launch-default="yolo" title={t('home.tools.launchYolo')}>{t('home.launcher.yoloDefault')}</span>}
         <div className={rowStyles.headActions}>
           {allRepositories.length > 0 && <>
             <div className={rowStyles.search} onKeyDown={event => moveFocus(event, true)}><SearchField size="sm" label={t('workspaces.search')} pageSearch={enablePageSearch} value={query} onChange={setQuery} placeholder={t('home.repos.search')} /></div>
-            {enabledTools.length > 0 && <FilterSelect className={rowStyles.quiet} label={t('workspaces.tool')} title={`${t('workspaces.tool')} · ${launchDescriptor?.name ?? ''}`} value={launchTool} options={enabledTools.map(tool => ({ value: tool.id, label: tool.name, icon: <ToolIcon toolId={tool.id} size={16} /> }))} onChange={id => { setToolId(id); remember(toolKey, id); }} />}
+            {enabledTools.length > 0 && <FilterSelect variant="quiet" className={rowStyles.quiet} label={t('workspaces.tool')} title={`${t('workspaces.tool')} · ${launchDescriptor?.name ?? ''}`} value={launchTool} options={enabledTools.map(tool => ({ value: tool.id, label: tool.name, icon: <ToolIcon toolId={tool.id} size={16} /> }))} onChange={id => { setToolId(id); remember(toolKey, id); }} />}
             {allRepositories.length >= 4 && <Segmented size="sm" label={t('workspaces.viewMode')} value={viewMode} onChange={mode => { setViewPref(mode); remember(viewKey, mode); }} options={[
               { value: 'list', label: <Icon name="list" size={14} />, ariaLabel: t('workspaces.viewList'), title: t('workspaces.viewList') },
               { value: 'grid', label: <Icon name="grid" size={14} />, ariaLabel: t('workspaces.viewGrid'), title: t('workspaces.viewGrid') },
@@ -631,8 +657,8 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, yoloDefau
       {allRepositories.length > 0 ? <>
         {(prefixGroups.length > 0 || favoriteCount > 0 || brokenCount > 0 || filtered) && <div className={rowStyles.chips}>
           {prefixGroups.length > 0 && <div className={styles.groups} role="group" aria-label={t('workspaces.groupFilter')}>
-            <FilterChip size="sm" className={rowStyles.chip} active={!activePrefixGroup} count={allRepositories.length} onClick={() => setPrefixGroup('')}>{t('workspaces.groupAll')}</FilterChip>
-            {prefixGroups.map(group => <FilterChip size="sm" key={group.key} className={rowStyles.chip} active={activePrefixGroup?.key === group.key} count={group.count} onClick={() => setPrefixGroup(activePrefixGroup?.key === group.key ? '' : group.key)}>{group.key}</FilterChip>)}
+            <FilterChip size="sm" className={rowStyles.chip} active={!activePrefixGroup} onClick={() => setPrefixGroup('')}>{t('workspaces.groupAll')}</FilterChip>
+            {prefixGroups.map(group => <FilterChip size="sm" key={group.key} className={rowStyles.chip} active={activePrefixGroup?.key === group.key} title={t('workspaces.repositories', { count: group.count })} onClick={() => setPrefixGroup(activePrefixGroup?.key === group.key ? '' : group.key)}>{group.key}</FilterChip>)}
           </div>}
           {favoriteCount > 0 && <FilterChip size="sm" className={rowStyles.chip} active={activeFilter === 'favorites'} icon={<Icon name="star" size={12} />} onClick={() => setFilter(activeFilter === 'favorites' ? 'all' : 'favorites')}>{t('workspaces.filterFavorites', { count: favoriteCount })}</FilterChip>}
           {brokenCount > 0 && <FilterChip size="sm" className={rowStyles.chip} active={activeFilter === 'attention'} title={t('workspaces.attentionHint', { count: brokenCount })} icon={<span className={rowStyles.dot} aria-hidden="true" />} onClick={() => setFilter(activeFilter === 'attention' ? 'all' : 'attention')}>{t('workspaces.filterAttention', { count: brokenCount })}</FilterChip>}
@@ -653,7 +679,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, yoloDefau
             return <article key={repo.id} className={rowStyles.item} data-repository-id={repo.id} data-unavailable={broken || undefined} data-favorite={repo.favorite || undefined}>
               <div className={rowStyles.row}>
                 <span className={rowStyles.lead} data-favorite={repo.favorite || undefined} aria-hidden="true"><Icon name={repo.favorite ? 'star' : 'folder'} size={15} /></span>
-                <span className={rowStyles.name}><strong title={fullPath ? `${repo.name}\n${displayPath(fullPath)}` : repo.name}>{repo.name}</strong>{twin && shownPath && <span className={rowStyles.twin} title={displayPath(selectedPath)}>{shownPath}</span>}{available?.kind === 'legacy' && <Badge>{t('workspaces.legacy')}</Badge>}</span>
+                <span className={rowStyles.name}><RepoName name={repo.name} path={fullPath} onChoose={onChooseTarget && !broken && selectedPath && canCompose(launchDescriptor) ? () => onChooseTarget({ place: repositoryValue(current.id, repo.id), tool: launchTool, checkout: selectedPath }) : undefined} />{twin && shownPath && <span className={rowStyles.twin} title={displayPath(selectedPath)}>{shownPath}</span>}{available?.kind === 'legacy' && <Badge>{t('workspaces.legacy')}</Badge>}</span>
                 <span className={rowStyles.place}>
                   {places.size > 1
                     ? <span className={rowStyles.branch}><Icon name="branch" size={12} /><select className={rowStyles.picker} aria-label={`${repo.name} ${worktreeLabel}`} title={displayPath(selectedPath)} value={selectedPath} onChange={event => setPaths(previous => ({ ...previous, [placeKey(current.id, repo.id)]: event.target.value }))}>{[...places].map(([path, place]) => <option key={path} value={path}>{place.label}</option>)}</select></span>
@@ -687,8 +713,8 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, yoloDefau
                     size="sm"
                     className={rowStyles.extra}
                     disabled={busy || !launchTool}
-                    aria-label={t('workspaces.resumeLatest')}
-                    title={t('workspaces.resumeLatestHint', { name: repo.name })}
+                    aria-label={resumeLabel}
+                    title={resumeMode === 'yolo' ? resumeLabel : t('workspaces.resumeLatestHint', { name: repo.name })}
                     icon={<Icon name="clock" size={13} />}
                     onClick={() => void pick(repo, { resumeLatest: true })}
                   />
@@ -696,7 +722,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, yoloDefau
                 <RowMenu label={t('workspaces.repoActions', { name: repo.name })}>{() => <>
                   <button type="button" role="menuitem" onClick={() => void toggleFavorite(repo)}>{repo.favorite ? unfavoriteLabel : favoriteLabel}</button>
                   {!broken && onOpenLauncherPrefill && selectedPath && <button type="button" role="menuitem" disabled={busy} onClick={() => onOpenLauncherPrefill({ projectId: available?.projectId ?? undefined, directory: selectedPath, toolId: launchTool || undefined, place: 'worktree' })}>{t('workspaces.newWorktreeThread')}</button>}
-                  {!broken && launchDescriptor?.resumeLatestAvailable && <button type="button" role="menuitem" disabled={busy || !launchTool} onClick={() => void pick(repo, { resumeLatest: true })}>{t('workspaces.resumeLatest')}</button>}
+                  {!broken && launchDescriptor?.resumeLatestAvailable && <button type="button" role="menuitem" disabled={busy || !launchTool} onClick={() => void pick(repo, { resumeLatest: true })}>{resumeLabel}</button>}
                   {!broken && <button type="button" role="menuitem" disabled={busy} onClick={() => void relink(repo)}>{t('workspaces.relink')}</button>}
                   {current.manifestPath && !broken && <button type="button" role="menuitem" disabled={busy} onClick={() => void openInTwiglane(repo)}>{t('workspaces.openInTwiglane')}</button>}
                   <button type="button" role="menuitem" data-danger="true" disabled={busy} onClick={() => void remove(repo)}>{t('workspaces.remove')}</button>

@@ -246,11 +246,13 @@ test('collectBatchablePermissions excludes ambiguous multi-allow_once permission
 
 test('AcpAskUserDock batch buttons never bind single-key shortcuts and mountedRef resets on StrictMode remount', () => {
   const dockSource = readFileSync(new URL('../../src/features/sessions/acp/AcpAskUserDock.tsx', import.meta.url), 'utf8');
-  const allowMatch = dockSource.match(/<button[\s\S]*?data-acp-batch-allow=""[\s\S]*?>/);
-  const rejectMatch = dockSource.match(/<button[\s\S]*?data-acp-batch-reject=""[\s\S]*?>/);
+  // Match each button on its own. The dock's minimize button advertises Esc.
+  const buttons = dockSource.match(/<button\b[\s\S]*?<\/button>/g) ?? [];
+  const allowMatch = buttons.find(button => button.includes('data-acp-batch-allow=""'));
+  const rejectMatch = buttons.find(button => button.includes('data-acp-batch-reject=""'));
   assert.ok(allowMatch, 'AcpAskUserDock should render data-acp-batch-allow button');
   assert.ok(rejectMatch, 'AcpAskUserDock should render data-acp-batch-reject button');
-  for (const snippet of [allowMatch[0], rejectMatch[0]]) {
+  for (const snippet of [allowMatch, rejectMatch]) {
     assert.equal(/aria-keyshortcuts|data-shortcut/.test(snippet), false, 'batch button must not bind single-key shortcuts');
   }
   assert.match(

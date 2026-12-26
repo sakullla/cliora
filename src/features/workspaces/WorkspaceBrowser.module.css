@@ -4,11 +4,7 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: var(--control-h-xs);
-  height: var(--control-h-xs);
-  border-radius: var(--radius-sm);
-  background: var(--info-soft);
-  color: var(--info);
+  color: var(--text-3);
 }
 .groups { display: flex; flex-wrap: wrap; gap: var(--space-1); min-width: 0; }
 
@@ -16,7 +12,7 @@
 .empty { padding: var(--space-4) 0; text-align: center; }
 div.empty { display: flex; align-items: center; justify-content: center; gap: var(--space-2); }
 
-/* No project yet: one quiet framed card that says what a project is for. */
+/* A single row for creating or linking a project. */
 .introBar {
   display: flex;
   flex-wrap: wrap;
@@ -24,10 +20,8 @@ div.empty { display: flex; align-items: center; justify-content: center; gap: va
   gap: var(--space-1_5) var(--space-2_5);
   min-width: 0;
   min-height: var(--row-h);
-  padding: var(--space-2_5) var(--space-3_5);
-  border: 1px dashed var(--line-strong);
-  border-radius: var(--radius-lg);
-  background: var(--surface-2);
+  margin-top: var(--space-2);
+  padding-block: var(--space-1_5);
 }
 .introIcon { display: grid; flex: none; place-items: center; width: var(--control-icon-lg); color: var(--text-3); }
 .headerActions { display: flex; flex: none; align-items: center; gap: var(--space-1_5); }

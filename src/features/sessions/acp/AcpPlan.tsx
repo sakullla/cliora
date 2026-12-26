@@ -4,16 +4,10 @@ import { Icon } from '../../../components/Icon';
 import type { AcpPlanEntry } from '../../../types/acp';
 import { normalizePlanStatus, planPriorityKey, planStatusIcon, planStatusKey, visibleControls } from './acpView';
 import styles from './acp.module.css';
-import inspectorStyles from './AcpInspector.module.css';
 
 const MarkdownView = lazy(() => import('../../../components/MarkdownView').then((module) => ({ default: memo(module.default) })));
 
-/**
- * Compact single-line progress capsule for the active plan (R4).
- * Defaults to collapsed so progress updates never pop open and interrupt reading.
- * Clicking expands the full 5-state step list (and optional markdown); completing all
- * entries automatically folds the panel back to its quiet single-line summary.
- */
+/** The current step stays in view while the plan runs. Completing it folds the steps once. */
 export function AcpPlan({
   entries,
   markdown = null,
@@ -36,7 +30,6 @@ export function AcpPlan({
   const settled = done + skipped;
   const finished = normalized.length > 0 && failed === 0 && settled === normalized.length;
   const current = normalized.find((entry) => entry.status === 'in_progress') ?? null;
-  // R4: Always start collapsed as a single-line compact progress capsule; never auto-pop open on ticks.
   const [open, setOpen] = useState(false);
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const prevFinishedRef = useRef(finished);
@@ -63,7 +56,8 @@ export function AcpPlan({
       const head = panel.querySelector<HTMLElement>('summary')?.offsetHeight ?? 0;
       const top = row.getBoundingClientRect().top - panel.getBoundingClientRect().top + panel.scrollTop;
       if (top - head < panel.scrollTop || top + row.offsetHeight > panel.scrollTop + panel.clientHeight) {
-        panel.scrollTop = Math.max(0, top - head - row.offsetHeight);
+        const context = panel.clientHeight - head >= 2 * row.offsetHeight ? row.offsetHeight : 0;
+        panel.scrollTop = Math.max(0, top - head - context);
       }
     };
     reveal();
@@ -78,7 +72,7 @@ export function AcpPlan({
 
   return <details
     ref={detailsRef}
-    className={`${styles.plan} ${inspectorStyles.inlinePlanRefined}`}
+    className={styles.plan}
     open={open}
     data-acp-plan=""
     data-plan-id={planId || undefined}
@@ -90,15 +84,14 @@ export function AcpPlan({
   >
     <summary className={styles.planHead}>
       <Icon name="chevronRight" size={11} className={styles.disclosure} />
-      <span className={styles.planIcon} aria-hidden="true"><Icon name={failed > 0 ? 'alert' : finished ? 'check' : 'list'} size={12} /></span>
-      <span className={styles.planCount}>{t('sessions.acpPlan', { done, total: normalized.length })}</span>
+      <span className={styles.planCount}>{normalized.length ? t('sessions.acpPlan', { done, total: normalized.length }) : t('sessions.acpPlanTitle')}</span>
       {failed > 0 && <span className={styles.planSummaryBadge} data-tone="failed" data-acp-plan-failed="">{t('sessions.acpPlanFailedCount', { count: failed })}</span>}
       {skipped > 0 && <span className={styles.planSummaryBadge} data-tone="skipped" data-acp-plan-skipped="">{t('sessions.acpPlanSkippedCount', { count: skipped })}</span>}
       {!open && current && <span className={styles.planCurrent} data-acp-plan-current="" title={current.content}>
         <span className={styles.planCurrentDot} aria-hidden="true" />
         <span className={styles.planCurrentText}>{t('sessions.acpPlanCurrent', { step: current.content })}</span>
       </span>}
-      {normalized.length > 0 && <span className={styles.planMeter} role="progressbar" aria-label={t('sessions.acpPlanProgress')} aria-valuemin={0} aria-valuemax={normalized.length} aria-valuenow={settled}>
+      {normalized.length > 0 && <span className={finished ? styles.srOnly : styles.planMeter} role="progressbar" aria-label={t('sessions.acpPlanProgress')} aria-valuemin={0} aria-valuemax={normalized.length} aria-valuenow={settled}>
         <span style={{ width: `${Math.round((settled / normalized.length) * 100)}%` }} />
       </span>}
     </summary>

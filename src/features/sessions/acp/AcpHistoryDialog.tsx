@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { displayPath } from '../../../lib/paths';
 import { useTranslation } from 'react-i18next';
 import { GuideDialog } from '../../../components/GuideDialog';
@@ -19,11 +19,27 @@ function errorText(value: unknown): string {
   return String((value as { message?: string })?.message ?? value);
 }
 
-function when(value: string | null, locale: string, short = false): string | null {
-  if (!value) return null;
-  const time = Date.parse(value);
-  if (Number.isNaN(time)) return value;
-  try { return new Date(time).toLocaleString(locale, short ? { dateStyle: 'short', timeStyle: 'short' } : undefined); } catch { return value; }
+/** Compute dates once per page, so marking another row never reformats the list. */
+function historyTimes(sessions: AcpNativeSession[], locale: string) {
+  const times = new Map<string, { short: string; full: string }>();
+  if (!sessions.length) return times;
+  const today = new Date();
+  const clock = new Intl.DateTimeFormat(locale, { timeStyle: 'short' });
+  const recent = new Intl.DateTimeFormat(locale, { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const dated = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' });
+  const full = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' });
+  for (const { nativeId, updatedAt } of sessions) {
+    if (!updatedAt) continue;
+    const date = new Date(updatedAt);
+    if (Number.isNaN(date.getTime())) {
+      times.set(nativeId, { short: visibleControls(updatedAt), full: visibleControls(updatedAt) });
+      continue;
+    }
+    const format = date.getFullYear() !== today.getFullYear() ? dated
+      : date.getMonth() === today.getMonth() && date.getDate() === today.getDate() ? clock : recent;
+    times.set(nativeId, { short: format.format(date), full: full.format(date) });
+  }
+  return times;
 }
 
 /** The sessions by directory, each directory where its first session stands. */
@@ -87,6 +103,7 @@ export function AcpHistoryDialog({
   const deletable = !!capabilities?.delete;
   const supportsFork = !!capabilities?.fork;
   const [sessions, setSessions] = useState<AcpNativeSession[]>([]);
+  const times = useMemo(() => historyTimes(sessions, i18n.language), [sessions, i18n.language]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [cancelled, setCancelled] = useState(false);
@@ -347,13 +364,21 @@ export function AcpHistoryDialog({
 
   function renderRow(item: AcpNativeSession) {
     const title = item.title ? visibleControls(item.title) : t('sessions.acpHistoryUntitled');
-    const updated = when(item.updatedAt, i18n.language);
+    const updated = times.get(item.nativeId);
+    const timestamp = updated ? t('sessions.acpHistoryUpdated', { time: updated.full }) : undefined;
     const asking = confirm === item.nativeId;
     const isCurrent = Boolean(item.current);
     const isOpenElsewhere = !isCurrent && Boolean(item.nativeId && openNativeIds?.has(item.nativeId));
     const isCopied = copiedId === item.nativeId;
     const canFork = supportsFork && !!onFork;
     const canDelete = deletable && !isCurrent && !isOpenElsewhere;
+    const action = isOpenElsewhere ? t('sessions.acpHistorySwitchTo') : t('sessions.acpHistoryResume');
+    const resuming = busy === `resume:${item.nativeId}`;
+    const heading = <>
+      <strong className={styles.historyTitle} title={title}>{title}</strong>
+      {isCurrent && <span className={styles.historyState}>{t('sessions.acpHistoryCurrent')}</span>}
+      {isOpenElsewhere && <span className={styles.historyState} data-acp-history-open-badge="">{t('sessions.acpHistoryOpenElsewhere')}</span>}
+    </>;
     return <li
       key={item.nativeId}
       className={styles.historyRow}
@@ -367,22 +392,25 @@ export function AcpHistoryDialog({
       onMouseMove={(event) => { if (event.movementX || event.movementY) setActiveId(item.nativeId); }}
     >
       {asking ? <span className={styles.historyAsk} role="status">{t('sessions.acpHistoryDeleteAsk', { title })}</span> : <>
-        <strong className={styles.historyTitle} title={title}>{title}</strong>
-        {isCurrent && <span className={styles.historyBadge}>
-          <span className={styles.historyBadgeDot} aria-hidden="true" />
-          {t('sessions.acpHistoryCurrent')}
-        </span>}
-        {isOpenElsewhere && <span className={`${styles.historyBadge} ${styles.historyBadgeOpen}`} data-acp-history-open-badge="">
-          <span className={styles.historyBadgeDot} aria-hidden="true" />
-          {t('sessions.acpHistoryOpenElsewhere')}
-        </span>}
-        {updated && <span className={styles.historyTime} title={t('sessions.acpHistoryUpdated', { time: updated })}>{when(item.updatedAt, i18n.language, true)}</span>}
+        {isCurrent ? <div className={styles.historyMain} aria-current="true">{heading}</div> : <button
+          type="button"
+          className={styles.historyMain}
+          aria-label={`${action} ${title}`}
+          aria-description={timestamp}
+          title={timestamp}
+          aria-busy={resuming || undefined}
+          disabled={!!busy}
+          data-acp-history-action={isOpenElsewhere ? 'switch' : 'resume'}
+          onClick={() => void resume(item)}
+        >{heading}</button>}
+        {updated && <span className={styles.historyTime} title={timestamp}>{updated.short}</span>}
       </>}
       <div className={styles.historyActions}>
         {asking ? <>
           <Button size="sm" variant="danger" disabled={!!busy} onClick={() => void remove(item)}>{t('sessions.acpHistoryDeleteConfirm')}</Button>
-          <Button size="sm" variant="secondary" data-acp-history-keep="" disabled={!!busy} onClick={() => cancelRemove(item)}>{t('sessions.acpHistoryDeleteCancel')}</Button>
+          <Button size="sm" variant="ghost" data-acp-history-keep="" disabled={!!busy} onClick={() => cancelRemove(item)}>{t('sessions.acpHistoryDeleteCancel')}</Button>
         </> : <>
+          {!isCurrent && busy !== `fork:${item.nativeId}` && <span className={styles.historyCue} aria-hidden="true">{resuming ? t('sessions.acpEndpointResuming') : action}</span>}
           {item.nativeId && <button
             type="button"
             className={styles.historyCopyIdBtn}
@@ -402,19 +430,7 @@ export function AcpHistoryDialog({
           >
             <Icon name={isCopied ? 'check' : 'copy'} size={12} aria-hidden="true" />
           </button>}
-          {/* The conversation this dialog was opened from is already here; a session
-              open in another tab offers a direct switch instead of a conflicting launch. */}
-          {!isCurrent && <Button
-            size="sm"
-            variant="secondary"
-            disabled={!!busy}
-            loading={busy === `resume:${item.nativeId}`}
-            data-acp-history-action={isOpenElsewhere ? 'switch' : 'resume'}
-            onClick={() => void resume(item)}
-          >
-            {isOpenElsewhere ? t('sessions.acpHistorySwitchTo') : t('sessions.acpHistoryResume')}
-          </Button>}
-          {busy === `fork:${item.nativeId}` && <span className={styles.historyTime} role="status">{t('sessions.acpHistoryForking')}</span>}
+          {busy === `fork:${item.nativeId}` && <span className={styles.historyCue} role="status">{t('sessions.acpHistoryForking')}</span>}
           {(canFork || canDelete) && <RowMenu label={t('sessions.acpHistoryRowMenu', { title })} className={styles.historyMenuBtn}>
             {canFork && <button type="button" role="menuitem" disabled={!!busy} data-acp-history-fork="" onClick={() => void fork(item)}><Icon name="branch" size={14} /><span>{t('sessions.acpHistoryFork')}</span></button>}
             {canDelete && <button type="button" role="menuitem" data-danger="true" disabled={!!busy} onClick={() => setConfirm(item.nativeId)}><Icon name="trash" size={14} /><span>{t('sessions.acpHistoryDelete')}</span></button>}
@@ -554,7 +570,6 @@ export function AcpHistoryDialog({
           <span>{rowError}</span>
         </div>}
         {!loadError && !loading && !cancelled && !sessions.length && <div className={styles.historyEmpty} role="status">
-          <span className={styles.historyEmptyIcon} aria-hidden="true"><Icon name="clock" size={18} /></span>
           <p className={styles.historyEmptyText}>{t('sessions.acpHistoryEmpty')}</p>
           {onNewConversation && <Button size="sm" variant="primary" disabled={!!busy} onClick={() => void startNew()} icon={<Icon name="plus" size={12} />}>{t('sessions.acpNewConversation')}</Button>}
         </div>}
@@ -605,7 +620,7 @@ export function AcpHistoryDialog({
             {t('sessions.acpHistoryKeyHint', { defaultValue: '↑↓ 选择 · Enter 恢复' })}
           </span>}
           <div className={styles.historyMoreActions}>
-            {cursor && !loadError && <Button size="sm" variant="secondary" onClick={() => void load(cursor)}>{t('sessions.acpHistoryMore')}</Button>}
+            {cursor && !loadError && <Button size="sm" variant="ghost" onClick={() => void load(cursor)}>{t('sessions.acpHistoryMore')}</Button>}
             {sessions.length > 0 && <Button size="sm" variant="ghost" data-acp-history-retry="" disabled={!!busy} onClick={() => void load(null)} icon={<Icon name="refresh" size={12} />}>{t('sessions.acpHistoryRefresh')}</Button>}
           </div>
         </div>}

@@ -1,8 +1,9 @@
-import { memo, useId, useMemo, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
 import type { AcpBackground, AcpBackgroundItem, AcpTerminal, AcpTimelineItem } from '../../../types/acp';
 import { visibleControls } from './acpView';
+import { useComposerPopover } from './useComposerPopover';
 import styles from './acp.module.css';
 
 const SETTLED_STATES = new Set([
@@ -94,8 +95,24 @@ export const AcpBackgroundBar = memo(function AcpBackgroundBar({
   const { t } = useTranslation();
   const listId = useId();
   const [open, setOpen] = useState(false);
-  const [stoppingId, setStoppingId] = useState<string | null>(null);
+  const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
   const [error, setError] = useState('');
+  const rootRef = useRef<HTMLDivElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const listStyle = useComposerPopover(open, listRef, () => toggleRef.current?.getBoundingClientRect(), 440, 320, 'end', true);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !rootRef.current?.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside, true);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside, true);
+    };
+  }, [open]);
 
   const items = background?.items ?? [];
   const terminalCancelById = useMemo(() => {
@@ -106,19 +123,34 @@ export const AcpBackgroundBar = memo(function AcpBackgroundBar({
     return map;
   }, [terminals]);
 
-  const { runningCount, doneCount } = useMemo(() => {
-    let running = 0;
-    let done = 0;
+  const { runningCount, failedCount } = useMemo(() => {
+    let runningCount = 0;
+    let failedCount = 0;
     for (const item of items) {
-      if (isBackgroundRunning(item.state)) running += 1;
-      else done += 1;
+      if (isBackgroundFailed(item.state)) failedCount += 1;
+      else if (isBackgroundRunning(item.state)) runningCount += 1;
     }
-    return { runningCount: running, doneCount: done };
+    return { runningCount, failedCount };
   }, [items]);
 
   if (!items.length) return null;
 
+  const title = t('sessions.acpBackgroundTasks', { count: items.length });
+  const runningLabel = t('sessions.acpBackgroundRunningCount', { count: runningCount });
+  const failedLabel = t('sessions.acpSubagentGroupFailed', { count: failedCount });
+  const doneCount = items.length - runningCount - failedCount;
+  const doneLabel = t('sessions.acpBackgroundDoneCount', { count: doneCount });
+  const summary = [title, runningCount && runningLabel, failedCount && failedLabel, doneCount && doneLabel].filter(Boolean).join(' · ');
+
   return <div
+    ref={rootRef}
+    onKeyDown={(event) => {
+      if (!open || event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      toggleRef.current?.focus({ preventScroll: true });
+    }}
     className={styles.backgroundBar}
     data-acp-background-bar=""
     data-count={items.length}
@@ -127,7 +159,10 @@ export const AcpBackgroundBar = memo(function AcpBackgroundBar({
   >
     <button
       type="button"
+      ref={toggleRef}
       className={styles.backgroundToggle}
+      title={summary}
+      aria-description={summary}
       data-acp-background-toggle=""
       aria-expanded={open}
       aria-controls={listId}
@@ -135,17 +170,18 @@ export const AcpBackgroundBar = memo(function AcpBackgroundBar({
       onClick={() => setOpen((current) => !current)}
     >
       <Icon name="chevronRight" size={11} className={styles.disclosure} />
-      {runningCount > 0 && <span className={styles.backgroundPulse} aria-hidden="true" />}
-      <Icon name="clock" size={12} className={styles.backgroundIcon} />
-      <span className={styles.backgroundTitle}>{t('sessions.acpBackgroundTasks', { count: items.length })}</span>
-      <span className={styles.backgroundCounts}>
-        {runningCount > 0 && <span className={styles.backgroundCountRunning}>{t('sessions.acpBackgroundRunningCount', { count: runningCount })}</span>}
-        {doneCount > 0 && <span className={styles.backgroundCountDone}>{t('sessions.acpBackgroundDoneCount', { count: doneCount })}</span>}
-      </span>
+      <span className={styles.backgroundTitle}>{title}</span>
+      {runningCount > 0 && <span className={styles.backgroundCountRunning}>{runningLabel}</span>}
+      {failedCount > 0 && <span className={styles.backgroundCountFailed}>{failedLabel}</span>}
+      {!runningCount && !failedCount && <span>{doneLabel}</span>}
     </button>
 
-    {open && <div id={listId} className={styles.backgroundList} data-acp-background-list="">
+    {open && <div ref={listRef} style={listStyle} id={listId} className={styles.backgroundList}
+      role="region" aria-label={title} tabIndex={0} data-acp-background-list="">
+      {error && <p className={styles.error} role="alert">{error}</p>}
       {items.map((item) => {
+        const key = JSON.stringify([item.kind, item.session, item.id]);
+        const name = visibleControls(item.title || item.id);
         const running = isBackgroundRunning(item.state);
         const failed = isBackgroundFailed(item.state);
         const linked = findLinkedTimelineItemId(item, timeline);
@@ -164,7 +200,7 @@ export const AcpBackgroundBar = memo(function AcpBackgroundBar({
             : t('sessions.acpBackgroundDone');
 
         return <div
-          key={`${item.kind}:${item.id}`}
+          key={key}
           className={styles.backgroundRow}
           data-acp-background-item={item.id}
           data-kind={item.kind}
@@ -173,9 +209,7 @@ export const AcpBackgroundBar = memo(function AcpBackgroundBar({
           <span className={styles.backgroundRowIcon} aria-hidden="true">
             <Icon name={backgroundKindIcon(item.kind)} size={12} />
           </span>
-          <span className={styles.backgroundRowTitle} title={item.title || item.id}>
-            {visibleControls(item.title || item.id)}
-          </span>
+          <span className={styles.backgroundRowTitle} title={name}>{name}</span>
           <span className={styles.backgroundRowState} data-state={tone}>{stateText}</span>
           <span className={styles.backgroundRowActions}>
             {linked.itemId && onLocateItem && <button
@@ -184,7 +218,12 @@ export const AcpBackgroundBar = memo(function AcpBackgroundBar({
               data-acp-background-locate={item.id}
               title={t('sessions.acpBackgroundLocate')}
               aria-label={t('sessions.acpBackgroundLocate')}
-              onClick={() => onLocateItem(linked.itemId!)}
+              aria-description={name}
+              onClick={() => {
+                setOpen(false);
+                toggleRef.current?.focus({ preventScroll: true });
+                onLocateItem(linked.itemId!);
+              }}
             >
               <Icon name="arrowUpRight" size={11} />
             </button>}
@@ -195,23 +234,31 @@ export const AcpBackgroundBar = memo(function AcpBackgroundBar({
                 className={styles.backgroundActionBtn}
                 data-acp-background-cancel={item.id}
                 data-tone="danger"
-                disabled={stoppingId === item.id}
+                disabled={stopping.has(key)}
+                aria-label={t('sessions.acpBackgroundStop')}
+                aria-description={name}
                 title={t('sessions.acpBackgroundStop')}
                 onClick={() => {
-                  setStoppingId(item.id);
+                  setStopping((current) => new Set(current).add(key));
                   setError('');
                   void onCancelWorkItem!(cancelKind, item.id, item.session)
-                    .catch((value) => setError(String((value as { message?: string })?.message ?? value ?? '')))
-                    .finally(() => setStoppingId((curr) => (curr === item.id ? null : curr)));
+                    .catch((value) => {
+                      setError(`${name} · ${String((value as { message?: string })?.message ?? value ?? '')}`);
+                      if (listRef.current) listRef.current.scrollTop = 0;
+                    })
+                    .finally(() => setStopping((current) => {
+                      const next = new Set(current);
+                      next.delete(key);
+                      return next;
+                    }));
                 }}
               >
-                {t('sessions.acpBackgroundStop')}
+                <Icon name="square" size={12} />
               </button>;
             })()}
           </span>
         </div>;
       })}
-      {error && <p className={styles.error} role="alert">{error}</p>}
     </div>}
   </div>;
 });

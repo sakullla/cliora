@@ -28,7 +28,6 @@ import type { ChangedFileEntry } from './changedFilesModel';
 import { subagentAttention, subagentCurrentAction, subagentSummaryParts, subagentTitle, subagentTreeOutcome } from './subagentGroupModel';
 import type { SubagentSegment } from './timelineModel';
 import styles from './acp.module.css';
-import inspectorStyles from './AcpInspector.module.css';
 
 export { abnormalStopReasonKey };
 
@@ -197,6 +196,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
 }) {
   const { t } = useTranslation();
   const bodyId = useId();
+  const titleId = useId();
   const headRef = useRef<HTMLButtonElement | null>(null);
   const { item, children, dispatch, nestedSubagents = [] } = segment;
 
@@ -526,7 +526,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   }
 
   return <section
-    className={`${styles.subagent} ${inspectorStyles.inlineSubagentRefined}`}
+    className={styles.subagent}
     data-item-id={item.id}
     data-acp-subagent={item.sessionId}
     data-state={item.state ?? undefined}
@@ -543,7 +543,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
       <button
         ref={headRef}
         type="button"
-        className={`${styles.subagentToggle} ${inspectorStyles.inlineSubagentToggleRefined}`}
+        className={styles.subagentToggle}
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={() => setChoice(!open)}
@@ -552,7 +552,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
         <span className={styles.subagentStateIcon} data-state={outcome} title={stateLabel} aria-hidden="true">
           {outcome === 'running' ? <span className={styles.subagentPulse} /> : <Icon name={OUTCOME_ICON[outcome]} size={12} />}
         </span>
-        <strong className={styles.subagentTitle} title={title}>{renderRuns(title, searchQuery, searchCase)}</strong>
+        <strong id={titleId} className={styles.subagentTitle} title={title}>{renderRuns(title, searchQuery, searchCase)}</strong>
         <span className={quietState ? styles.srOnly : styles.subagentState} data-state={outcome}>{stateLabel}</span>
         {!open && livePreview && <span className={styles.subagentLivePreview} data-acp-subagent-action="" title={livePreview}>
           {renderRuns(livePreview, searchQuery, searchCase)}
@@ -562,9 +562,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
             {t('sessions.acpSubagentNestedCount', { count: nestedSubagents.length })}
           </span>}
           {open && stepCount > 0 && <span className={styles.subagentMetric}>{t('sessions.acpSubagentSteps', { count: stepCount })}</span>}
-          <span className={inspectorStyles.inlineSubagentDuration}>
-            <AcpDuration sessionId={snapshot.id} id={item.id} running={running} kind="card" />
-          </span>
+          <AcpDuration sessionId={snapshot.id} id={item.id} running={running} kind="card" />
           {open && item.usage && item.usage.used > 0 && <span className={styles.subagentMetric} title={t('sessions.acpSubagentTokens', { value: formatTokens(item.usage.used) })}>{formatTokens(item.usage.used)}</span>}
         </span>
       </button>
@@ -574,6 +572,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
           className={styles.subagentInspectBtn}
           data-acp-subagent-inspect={item.sessionId}
           aria-label={t('sessions.acpSubagentInspectTitle')}
+          aria-describedby={titleId}
           title={t('sessions.acpSubagentInspectTitle')}
           onClick={() => onInspectSubagent(item.sessionId)}
         >
@@ -581,7 +580,10 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
         </button>}
         {stopShown && <button
           type="button"
-          className={styles.subagentStopBtn}
+          className={styles.workItemStop}
+          aria-label={t('sessions.acpCancelItem')}
+          aria-describedby={titleId}
+          title={`${t('sessions.acpCancelItem')} · ${title}`}
           aria-disabled={busy || !stopper || undefined}
           data-work-cancel="session"
           onClick={() => {
@@ -593,11 +595,13 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
               .finally(() => setBusy(false));
           }}
         >
-          {t('sessions.acpCancelItem')}
+          <Icon name="square" size={12} />
+          <span>{t('sessions.acpCancelItem')}</span>
         </button>}
       </div>
     </div>
 
+    {failure && stopper && <p className={styles.error} role="alert">{failure}</p>}
     {open && <div id={bodyId} className={styles.subagentBody}>
       {dispatch && dispatch.text.trim() && (dispatchFindActive || dispatchLocated) && (
         <div
@@ -701,7 +705,6 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
         </button>
       </div>}
       {abnormalStopKey && <p className={styles.subagentStopNote} data-acp-subagent-stop-reason="">{t(abnormalStopKey)}</p>}
-      {failure && <p className={styles.error} role="alert">{failure}</p>}
     </div>}
   </section>;
 });

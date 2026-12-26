@@ -121,6 +121,7 @@ test('multiple concurrent ordinary permissions expose batch approval and resolve
 
   const batchBar = page.locator('[data-acp-batch-bar]');
   await expect(batchBar).toBeVisible();
+  await expect(batchBar.locator('button[aria-keyshortcuts], button[data-shortcut]')).toHaveCount(0);
   await page.locator('[data-acp-batch-allow]').click();
   const confirmation = page.locator('dialog[open]').filter({ has: page.locator('#confirmation-message') });
   await expect(confirmation).toContainText('src/a.ts');
@@ -304,9 +305,50 @@ test('CLI auth required panel hides composer, triggers authentication, and surfa
   await expect(auth).toBeVisible();
   await expect(page.locator('[data-acp-composer]')).toBeHidden();
 
-  await auth.getByRole('button', { name: /浏览器登录/ }).click();
+  await expect(auth.locator('button[data-variant="primary"]')).toHaveCount(1);
+  await auth.getByRole('button', { name: '浏览器登录', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.authentications)).toEqual([['a1', 'oauth']]);
   await expect(auth.locator('[data-acp-auth-error]')).toContainText('登录令牌已过期');
+});
+
+test('a long list of login methods stays scrollable in a split pane and keeps terminal and sign-out confirmations', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  const agent = snapshot({ id: 'a1' }).agent!;
+  await installAcpMock(page, {
+    loginPreview: { program: 'test-cli', args: ['login', '--profile', 'My project'], directory: 'C:/work/project' },
+    conversations: [snapshot({
+      id: 'a1', state: 'auth_required', directory: 'C:/work/project',
+      agent: { ...agent, logout: true, authMethods: Array.from({ length: 10 }, (_, i) => ({
+        id: `method-${i}`, name: `账号 ${i + 1}`, type: 'agent' as const, description: '使用浏览器完成授权',
+      })) },
+      timeline: [agentMessage('m1', '请重新登录后继续。')],
+    })],
+  });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  await body.evaluate(node => { node.style.maxWidth = '320px'; });
+  const auth = body.locator('[data-acp-auth]');
+  await expect(auth.getByText('Codex 需要登录', { exact: true })).toBeVisible();
+  await expect(auth.getByText('需要登录', { exact: true })).toHaveCount(0);
+  await expect(auth.locator('button[data-variant="primary"]')).toHaveCount(0);
+  await expect(body.getByRole('log')).toBeInViewport({ ratio: 1 });
+  expect(await auth.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true);
+  const terminal = auth.getByRole('button', { name: '用终端登录' });
+  await terminal.focus();
+  await expect(terminal).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('test-cli');
+  await expect(dialog).toContainText('["login","--profile","My project"]');
+  await expect(dialog).toContainText('C:/work/project');
+  await page.keyboard.press('Escape');
+  await expect(auth.getByRole('status')).toHaveText('没有打开登录终端。');
+  await auth.getByRole('button', { name: '退出登录' }).click();
+  await expect(dialog).toContainText('C:/work/project');
+  await page.keyboard.press('Escape');
+  await expect(auth.getByRole('status')).toHaveText('没有退出登录。');
+  expect(await page.evaluate(() => (window as any).__acpTest.logouts)).toEqual([]);
+  expect(await page.evaluate(() => (window as any).__acpTest.launches)).toEqual([]);
 });
 
 test('an endpoint without negotiated resume offers reconnect only at desktop width in English', async ({ page }) => {
@@ -485,6 +527,33 @@ test('a docked permission names its action, shows the command once and badges ev
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.answers)).toEqual([['a1', 'perm-v', 'reject-once']]);
 });
 
+test('approval keeps distinct command prefixes and lets the reader check the last input parameter', async ({ page }) => {
+  const rawInput = JSON.stringify({
+    command: 'npm run build', description: 'reason '.repeat(220), cwd: 'C:/work/secondary',
+  });
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1', state: 'waiting_permission', pending: ['perm-build'],
+      timeline: [toolItem('call-build', {
+        title: '运行 npm run build:mac', toolKind: 'execute', status: 'pending', rawInput,
+        permission: { requestId: 'perm-build', subject: 'npm run', options: [
+          { optionId: 'allow', name: '允许本次', kind: 'allow_once' }, { optionId: 'reject', name: '拒绝', kind: 'reject_once' },
+        ] },
+      })],
+    })],
+  });
+  await openWorkbench(page);
+  const dock = page.locator('[data-acp-ask-dock="expanded"]');
+  await expect(dock.locator('[data-permission-title]')).toHaveText('运行 npm run build:mac');
+  await expect(dock.locator('[data-permission-subject]')).toHaveText('npm run');
+  await expect(dock.locator('[data-permission-params]')).toContainText('command=npm run build ·');
+  await dock.locator('[data-permission-preview-toggle]').click();
+  const details = dock.locator('[data-permission-preview-details]');
+  await expect(details).toContainText('C:/work/secondary');
+  expect(JSON.parse(await details.innerText())).toEqual(JSON.parse(rawInput));
+  expect(await page.evaluate(() => (window as any).__acpTest.answers)).toEqual([]);
+});
+
 test('an ended conversation says its end once: one bar with the unfinished turn, folded error details and diagnostics', async ({ page }) => {
   await installAcpMock(page, {
     conversations: [
@@ -543,6 +612,63 @@ test('an ended conversation says its end once: one bar with the unfinished turn,
   await expect(ended.locator('[data-acp-ended-export]')).toBeVisible();
   await ended.locator('[data-acp-ended-diagnostics]').click();
   await expect(page.locator('[data-acp-diagnostics-dialog]')).toContainText('agent exited with code 1');
+});
+
+test('recovery keeps the draft, queue and error accessible in a short split without sending anything', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  const draft = Array.from({ length: 9 }, (_, index) => `草稿第 ${index + 1} 行`).join('\n');
+  const texts = ['先检查工作区。'.repeat(40), ...Array.from({ length: 8 }, (_, index) => `待处理任务 ${index + 2}`)];
+  await page.addInitScript(text => {
+    localStorage.setItem('cliora:acp-drafts', JSON.stringify({ a1: text }));
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { writeText: async (value: string) => { (window as any).__copiedRecovery = value; } },
+    });
+  }, draft);
+  await installAcpMock(page, { conversations: [snapshot({
+    id: 'a1', state: 'closed', nativeSessionId: 'native-r', endReason: 'exited', lastTurnReason: 'disconnected',
+    timeline: [
+      agentMessage('m1', '先完成了项目检查。'),
+      { kind: 'notice', id: 'n1', level: 'error', code: 'disconnect', text: 'connection closed\n'.repeat(20), turnId: 'turn-1' },
+      { kind: 'turn', id: 'turn', reason: 'disconnected', turnId: 'turn-1' },
+    ],
+    queue: { paused: false, error: '', items: texts.map((text, index) => ({ id: `q${index}`, text, labels: [], attachments: [], immediate: false, editing: false })) },
+  })] });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  await body.evaluate(node => { node.style.maxWidth = '320px'; });
+  const ended = body.locator('[data-acp-ended]');
+  const primary = ended.locator('button[data-variant="primary"]');
+  const unsent = ended.locator('[data-acp-unsent]');
+  const draftRow = ended.locator('[data-acp-ended-draft]');
+  const copied = () => page.evaluate(() => (window as any).__copiedRecovery);
+  await expect(ended).toBeInViewport({ ratio: 1 });
+  await expect(primary).toBeInViewport({ ratio: 1 });
+  await expect(unsent).toBeInViewport({ ratio: 1 });
+  await expect(draftRow).toBeInViewport({ ratio: 1 });
+  await expect(ended.getByRole('button', { name: '导出 Markdown' })).toBeInViewport({ ratio: 1 });
+  await draftRow.getByRole('button', { name: '复制草稿' }).click();
+  await expect.poll(copied).toBe(draft);
+  await unsent.getByRole('button', { name: '全部复制' }).click();
+  await expect.poll(copied).toBe(texts.join('\n\n'));
+  await ended.locator('[data-acp-ended-error] summary').click();
+  await expect(ended.locator('[data-acp-ended-error] pre')).toBeVisible();
+  const expandedPosition = await primary.boundingBox();
+  await draftRow.locator('[aria-expanded]').click();
+  await expect(draftRow.locator('p')).toHaveText(draft);
+  await unsent.locator('[aria-expanded]').click();
+  const rows = unsent.locator('[data-acp-unsent-item]');
+  await expect(rows).toHaveCount(texts.length);
+  await rows.first().getByRole('button', { name: '展开' }).click();
+  await expect(rows.first().locator('p')).toHaveText(texts[0]);
+  await rows.last().getByRole('button', { name: '复制这条消息' }).click();
+  await expect.poll(copied).toBe(texts.at(-1));
+  await expect(primary).toBeInViewport({ ratio: 1 });
+  expect(await primary.boundingBox()).toEqual(expandedPosition);
+  expect((await body.getByRole('log').boundingBox())!.height).toBeGreaterThan(90);
+  const main = body.locator('[data-acp-main]');
+  expect(await main.evaluate(node => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1);
+  expect(await page.evaluate(() => (window as any).__acpTest.launches)).toEqual([]);
+  expect(await page.evaluate(() => (window as any).__acpTest.prompts)).toEqual([]);
 });
 
 test('single AskUser card uses adaptive large layout, places title and full description above options, and supports 1-9 selection', async ({ page }) => {
@@ -1324,6 +1450,12 @@ test('R2: docked edit/write permission approval card renders compact inline diff
 
   const dock = page.locator('[data-acp-ask-dock="expanded"]');
   await expect(dock).toBeVisible();
+  // The tool location, diff path and raw path identify a single target.
+  await expect(dock.locator('[data-permission-target]')).toHaveText(['src/auth.ts:1']);
+  await expect(dock.locator('[data-permission-params]')).toContainText('old_string=5000');
+  await dock.locator('[data-permission-preview-toggle]').click();
+  await expect(dock.locator('[data-permission-preview-details]')).toContainText('"file_path": "src/auth.ts"');
+  await dock.locator('[data-permission-preview-toggle]').click();
   // Inline diff preview is visible immediately WITHOUT clicking expand!
   const inlineDiff = dock.locator('[data-permission-inline-diff]');
   await expect(inlineDiff).toBeVisible();
@@ -1345,6 +1477,113 @@ test('R2: docked edit/write permission approval card renders compact inline diff
     ['a1', 'perm-edit-diff', 'allow_once'],
   ]);
   expect(pageErrors).toEqual([]);
+});
+
+test('a split pane keeps long question and approval tabs reachable without pushing the answers out of view', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  const questions = Object.fromEntries(Array.from({ length: 25 }, (_, index) => [`field${index}`, {
+    type: 'string', title: 'Choose a rollout strategy', enum: ['Gradual', 'Preview only', 'Full release'],
+  }]));
+  const options = [
+    { optionId: 'once-read', name: 'Allow read', kind: 'allow_once' },
+    { optionId: 'once-write', name: 'Allow write', kind: 'allow_once' },
+    { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+  ];
+  const ids = Array.from({ length: 9 }, (_, index) => 'p' + index);
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1', state: 'waiting_permission', pending: ['q1', ...ids],
+      timeline: [
+        agentMessage('intro', 'The preview is ready.'),
+        { kind: 'elicitation', id: 'el1', requestId: 'q1', mode: 'form', message: 'Confirm release settings',
+          toolCallId: null, elicitationId: null, url: null, site: null, detail: null, decision: 'pending',
+          requestedSchema: { type: 'object', properties: questions }, turnId: 'turn-1', subagent: null },
+        ...ids.map((id, index) => toolItem(id, {
+          title: `Run node --test tests/native/layout-${index}.test.mjs`, toolKind: 'execute', status: 'pending',
+          rawInput: JSON.stringify({ directory: 'C:/work/' + 'long-path/'.repeat(16) }),
+          permission: { requestId: id, options },
+        })),
+      ],
+    })],
+  });
+  await page.addInitScript(() => localStorage.setItem('cliora:language', 'en'));
+  await page.goto('/');
+  await page.getByRole('navigation').getByRole('button', { name: 'Workbench', exact: true }).first().click();
+  const body = page.locator('[data-acp-body="a1"]');
+  await body.evaluate(node => { node.style.maxWidth = '320px'; });
+  const dock = body.locator('[data-acp-ask-dock="expanded"]');
+  await dock.locator('[data-dock-section="ask"]').click();
+  await dock.getByRole('tab').first().focus();
+  await page.keyboard.press('End');
+  await expect(dock.getByRole('tab').last()).toBeInViewport({ ratio: 1 });
+  await expect(dock.getByRole('radio').first()).toBeInViewport({ ratio: 1 });
+  const prev = dock.locator('[data-acp-ask-prev]');
+  await expect(prev).toHaveAccessibleName('Previous');
+  await expect(prev.locator('svg')).toBeVisible();
+  const skip = (await dock.locator('[data-acp-ask-skip]').boundingBox())!;
+  expect(Math.abs(skip.y - (await prev.boundingBox())!.y)).toBeLessThan(2);
+
+  await dock.locator('[data-dock-section="approvals"]').click();
+  const panel = dock.locator('[data-acp-ask-body]');
+  await panel.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  expect(await panel.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+  await dock.getByRole('tab').first().focus();
+  await page.keyboard.press('End');
+  const last = dock.getByRole('tab').last();
+  await expect(last).toHaveAccessibleName(/layout-8/);
+  await expect(last).toBeFocused();
+  await expect(last).toBeInViewport({ ratio: 1 });
+  await expect(dock.locator('[data-permission-title]')).toBeInViewport({ ratio: 1 });
+  await expect(dock.locator('[data-option-kind="allow_once"]')).toHaveCount(2);
+  await expect(dock.locator('[data-variant="primary"]')).toHaveCount(0);
+  await expect(dock.getByRole('button', { name: 'Reject', exact: true })).toBeInViewport({ ratio: 1 });
+  expect(await dock.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  expect(await panel.evaluate(node => node.scrollTop)).toBe(0);
+  expect(await page.evaluate(() => (window as any).__acpTest.answers)).toEqual([]);
+});
+
+test('approval targets preserve distinct line numbers and allow reviewing every path before answering', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  const outside = '/shared/' + 'a-long-folder-name/'.repeat(9) + 'release.txt';
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'waiting_permission',
+      pending: ['perm-many'],
+      timeline: [
+        toolItem('edit', {
+          title: '编辑配置', toolKind: 'edit', status: 'pending',
+          locations: [
+            { path: 'src/a.ts', line: null }, { path: 'C:/work/src/a.ts', line: 0 },
+            { path: 'src/a.ts', line: 17 }, { path: 'src/a.ts', line: 17 },
+            { path: 'src/b.ts', line: null }, { path: 'src/c.ts', line: null },
+            { path: outside, line: null },
+          ],
+          rawInput: JSON.stringify({ path: 'src/a.ts', mode: 'create' }),
+          permission: { requestId: 'perm-many', options: [{ optionId: 'no', name: '拒绝', kind: 'reject_once' }] },
+        }),
+      ],
+    })],
+  });
+  await openWorkbench(page);
+  const dock = page.locator('[data-acp-ask-dock="expanded"]');
+  const targets = dock.locator('[data-permission-target]');
+  await expect(targets).toHaveText(['src/a.ts:0', 'src/a.ts:17', 'src/b.ts']);
+  const toggle = dock.locator('[data-permission-targets-toggle]');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(targets).toHaveText(['src/a.ts:0', 'src/a.ts:17', 'src/b.ts', 'src/c.ts', outside]);
+  expect((await dock.boundingBox())!.height).toBeLessThan(480 / 2);
+  const scrollBody = dock.locator('[data-acp-ask-body]');
+  expect(await scrollBody.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true);
+  await targets.last().scrollIntoViewIfNeeded();
+  expect(await targets.last().evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  await expect(dock.getByRole('button', { name: '拒绝' })).toBeInViewport({ ratio: 1 });
+  await toggle.click();
+  await expect(targets).toHaveCount(3);
+  expect(await page.evaluate(() => (window as any).__acpTest.answers)).toEqual([]);
 });
 
 test('a turn that failed because a needed program did not start says so and what to do', async ({ page }) => {

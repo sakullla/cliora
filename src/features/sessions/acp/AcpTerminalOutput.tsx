@@ -121,7 +121,6 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
   const state = running ? 'running' : failed ? 'failed' : exit ? 'succeeded' : 'ended';
   return <div ref={contextRef} className={styles.terminal} data-content="terminal" data-acp-ctx="terminal" data-terminal-id={terminalId} data-state={state} data-running={running || undefined} data-failed={failed || undefined} data-agent-owned={terminal.agentOwned || undefined}>
     <div className={styles.terminalHead}>
-      <Icon name="terminal" size={12} />
       {sameCommand(terminal.command, shownCommand)
         ? <span className={styles.terminalLabel} title={terminal.cwd}>{t('sessions.acpTerminalOutputLabel')}</span>
         : <code className={styles.terminalCommand} title={terminal.cwd}>{renderRuns(visibleControls(terminal.command), searchQuery, searchCase)}</code>}

@@ -271,6 +271,53 @@ test('single-column @ mention menu lists workspace files without dual-pane previ
   await expect(page.locator('[data-acp-menu="files"]')).toContainText('README.md');
 });
 
+test('empty chat offers only available shortcuts, copies the full directory and keeps the input at the bottom', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  const directory = `C:/work/${'nested-projects/'.repeat(12)}desktop`;
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (value: string) => { (window as any).__copiedPath = value; } },
+  }));
+  const services = { kind: 'local', fs: true, terminal: true, files: false, reason: null };
+  await installAcpMock(page, { conversations: [snapshot({ id: 'a1', directory, services })] });
+  await openWorkbench(page);
+  const empty = page.locator('[data-acp-empty]');
+  const input = page.locator('[data-acp-input-wrap] textarea');
+  const mention = empty.locator('[data-acp-empty-trigger="mention"]');
+  const slash = empty.locator('[data-acp-empty-trigger="slash"]');
+  const path = empty.getByRole('button', { name: /复制工作目录路径/ });
+  await expect(input).toHaveAttribute('placeholder', '输入消息');
+  await expect(input).toHaveAccessibleDescription('输入消息');
+  await expect(mention).toHaveCount(0);
+  await expect(slash).toHaveCount(0);
+  await expect(path).toHaveAttribute('title', directory);
+  const start = (await input.boundingBox())!.y;
+  await path.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__copiedPath)).toBe(directory);
+  expect(await empty.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+
+  await page.evaluate((local) => (window as any).__acpSessionState('a1', {
+    services: { ...local, files: true },
+    commands: [{ name: 'review', description: '审查改动', inputHint: null }],
+    seq: 2,
+  }), services);
+  await expect(input).toHaveAccessibleDescription('输入消息，/ 使用命令、@ 引用文件');
+  await expect(mention).toBeInViewport({ ratio: 1 });
+  await expect(slash).toBeInViewport({ ratio: 1 });
+  await mention.click();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('@');
+  await expect(page.locator('[data-acp-menu="files"]')).toBeVisible();
+  await input.press('Escape');
+  await input.fill('');
+  await slash.click();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('/');
+  await expect(page.locator('[data-acp-menu="commands"]')).toContainText('/review');
+  await input.press('Escape');
+  expect(Math.abs((await input.boundingBox())!.y - start)).toBeLessThanOrEqual(1);
+});
+
 test('slash command menu filters declared commands and inserts selected command', async ({ page }) => {
   await installAcpMock(page, {
     conversations: [
@@ -419,6 +466,9 @@ test('context ring opens on hover with grace bridge, supports click-to-pin, Esc,
   await expect(popover).toContainText('200,000');
   await expect(popover.locator('[data-acp-context-remaining]')).toContainText('116,000');
   await expect(popover.locator('[data-acp-context-cost]')).toContainText('0.18');
+  const draft = page.locator('[data-acp-input-wrap] textarea');
+  const box = (await popover.boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual((await draft.boundingBox())!.y);
 
   // Moving pointer from trigger into the popover keeps it open so /compact is directly clickable.
   const compactBtn = popover.locator('[data-acp-context-compact]');
@@ -587,6 +637,12 @@ test('running turn supports queueing follow-ups, Stop, and 6-second Force-Stop e
   });
   await openWorkbench(page);
 
+  // A quiet agent has one wait label. It must not also claim to be streaming.
+  const status = page.locator('[data-acp-body="a1"] [data-acp-status]');
+  await expect(status).toHaveText('等待 Codex 回复');
+  await page.clock.fastForward(12_000);
+  await expect(status.locator('[data-acp-waited]')).toHaveText(/已等待 \d+ 秒/);
+
   // While running, submitting queues the message in the composer queue.
   const input = page.locator('[data-acp-input-wrap] textarea');
   await input.fill('下一条跟进任务');
@@ -605,6 +661,7 @@ test('running turn supports queueing follow-ups, Stop, and 6-second Force-Stop e
   await page.evaluate(() => {
     (window as any).__acpSessionState('a1', { state: 'stopping', stoppingSince: Date.now() - 7000, seq: 3 });
   });
+  await expect(status).toHaveText('正在停止');
   await page.clock.fastForward(6500);
 
   const forceBtn = page.locator('[data-acp-actions] button[data-variant="force-stop"]');
@@ -755,6 +812,47 @@ test('the / and @ menus share one width with one-line rows; @ names its category
   expect(family).not.toBe(monoFamily.trim());
 });
 
+test('a long queued draft keeps the @ list in the pane and shows the matching filename', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 560 });
+  const prefix = 'src/features/conversations/desktop-workbench/command-palette/components/';
+  const files = Array.from({ length: 16 }, (_, index) => prefix + 'PopoverItem-' + String(index).padStart(2, '0') + '.tsx');
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'running',
+      queue: {
+        items: files.slice(0, 4).map((text, index) => ({
+          id: 'q' + index, text, attachments: [], labels: [], immediate: false, editing: false,
+        })),
+        paused: false,
+        error: '',
+      },
+    })],
+    files,
+  });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  const input = body.locator('[data-acp-input-wrap] textarea');
+  const draft = '请核对这组修改\n'.repeat(12);
+  await input.fill(draft + '@Popover');
+  const menu = body.locator('[data-acp-menu="files"]');
+  const options = menu.getByRole('option');
+  await expect(options).toHaveCount(files.length);
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  expect((await menu.boundingBox())!.y).toBeGreaterThanOrEqual((await body.boundingBox())!.y);
+  await input.press('End');
+  const last = options.last();
+  await expect(last).toHaveAttribute('aria-selected', 'true');
+  await expect(last).toBeInViewport({ ratio: 0.98 });
+  await expect(last.locator('mark').last()).toBeInViewport();
+  const path = (await last.getAttribute('data-mention-path'))!;
+  await expect(last.locator('span[title]').first()).toHaveAttribute('title', path);
+  await input.press('Enter');
+  await expect(input).toHaveValue(draft + '@' + path + ' ');
+  await expect(menu).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__acpTest.prompts)).toEqual([]);
+});
+
 test('at 720px the input, dock and timeline share edges, the thought level keeps its sparkle and auto-approve stays in sight while on', async ({ page }) => {
   await page.setViewportSize({ width: 720, height: 860 });
   await installAcpMock(page, {
@@ -789,11 +887,134 @@ test('at 720px the input, dock and timeline share edges, the thought level keeps
   await expect(page.locator('[data-acp-auto-approve-switch]')).toHaveCount(0);
   await page.keyboard.press('Escape');
 
-  // Turning it off folds it into the menu.
+  // Turning it off leaves a single control in the profile list.
   await page.evaluate(() => (window as any).__acpSessionState('a1', { autoApprove: false, seq: 2 }));
   await expect(pill).toHaveCount(0);
   await trigger.click();
-  await expect(page.locator('[data-acp-auto-approve-switch]')).toBeVisible();
+  const group = page.locator('[data-acp-permission-profile-group]');
+  await expect(group.getByRole('radio')).toHaveCount(3);
+  await expect(page.locator('[data-acp-auto-approve-switch]')).toHaveCount(0);
+  const manual = group.locator('[data-profile-option="manual"]');
+  await expect(manual).toHaveAttribute('aria-checked', 'true');
+  await manual.press('ArrowUp');
+  const yolo = group.locator('[data-profile-option="auto_yolo"]');
+  await expect(yolo).toBeFocused();
+  await expect(yolo).toContainText('目录外访问');
+  expect(await page.evaluate(() => (window as any).__acpTest.permissionProfileChanges)).toEqual([]);
+  await yolo.press('Enter');
+  await expect(yolo).toHaveAttribute('aria-checked', 'true');
+  await expect(pill).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await pill.click();
+  await expect(pill).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__acpTest.autoApproveChanges)).toEqual([['a1', false]]);
+});
+
+test('a settings search isolates the match, and a startup-only YOLO choice cannot be activated', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 560 });
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      autoApprove: false,
+      autoApproveToggle: false,
+      permissionProfile: 'manual',
+      config: {
+        modes: null, models: null,
+        options: Array.from({ length: 8 }, (_, index) => ({
+          id: 'item-' + index, name: '开关 ' + index, description: null, category: 'custom', type: 'boolean',
+          currentValue: index === 0, options: [],
+        })),
+      },
+    })],
+  });
+  await openWorkbench(page);
+  const trigger = page.locator('[data-acp-settings="menu"] > button[aria-haspopup]').first();
+  await trigger.click();
+  const menu = page.locator('[data-acp-settings-popover]');
+  const filter = menu.locator('[data-acp-settings-filter]');
+  await expect(filter).toBeFocused();
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  expect((await menu.boundingBox())!.y).toBeGreaterThanOrEqual((await page.locator('[data-acp-main]').boundingBox())!.y);
+  const group = menu.locator('[data-acp-permission-profile-group]');
+  await expect(group).toContainText('只能在启动时开启 YOLO');
+  await expect(group.locator('[data-profile-option="auto_yolo"]')).toBeDisabled();
+  await filter.fill('开关 6');
+  await expect(group).toHaveCount(0);
+  await expect(menu.getByRole('switch')).toHaveCount(1);
+  await expect(menu.getByRole('switch')).toHaveAccessibleName('开关 6');
+  await filter.fill('工作区安全');
+  await expect(menu.getByRole('switch')).toHaveCount(0);
+  const manual = group.locator('[data-profile-option="manual"]');
+  await manual.press('ArrowUp');
+  const safe = group.locator('[data-profile-option="workspace_safe"]');
+  await expect(safe).toBeFocused();
+  await safe.press('Space');
+  await expect(safe).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('[data-acp-permission-profile-pill]')).toBeVisible();
+  await expect(page.locator('[data-acp-auto-approve-pill]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  expect(await page.evaluate(() => (window as any).__acpTest.permissionProfileChanges)).toEqual([['a1', 'workspace_safe']]);
+});
+
+test('composer popovers stay inside a narrow split when the pane resizes', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 620 });
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      autoApproveToggle: true,
+      commands: [{ name: 'compact', description: '压缩上下文', inputHint: null }],
+      info: { title: '分屏会话', updatedAt: null, usage: { used: 165000, size: 200000, cost: { amount: 0.18, currency: 'USD' } } },
+      config: {
+        modes: null, models: null,
+        options: [{
+          id: 'effort', name: '思考强度', category: 'thought_level', type: 'select', currentValue: 'high', description: null,
+          options: Array.from({ length: 14 }, (_, index) => ({
+            name: '档位 ' + index, value: index ? String(index) : 'high', description: '选项说明 '.repeat(7), group: null,
+          })),
+        }],
+      },
+    })],
+  });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  const pane = body.locator('[data-acp-main]');
+  const limit = (width: number) => body.evaluate((el, width) => { (el as HTMLElement).style.maxWidth = width + 'px'; }, width);
+  const fits = async (selector: string) => {
+    const panel = body.locator(selector);
+    await expect(panel).toBeVisible();
+    await expect.poll(() => panel.evaluate(el => {
+      const bounds = el.closest('[data-acp-main]')!.getBoundingClientRect();
+      const rect = el.getBoundingClientRect();
+      return rect.left >= bounds.left && rect.right <= bounds.right && rect.top >= bounds.top && rect.bottom <= bounds.bottom
+        && el.scrollWidth <= el.clientWidth + 1;
+    })).toBe(true);
+  };
+  await limit(410);
+  const settings = pane.locator('[data-acp-settings="menu"] > button[aria-haspopup]').first();
+  await settings.click();
+  await fits('[data-acp-settings-popover]');
+  await limit(320);
+  await fits('[data-acp-settings-popover]');
+  await pane.locator('[data-acp-settings-popover] [data-setting] button').first().click();
+  await fits('[data-acp-picker]');
+  await page.keyboard.press('Escape');
+  await pane.locator('[data-acp-context-trigger]').click();
+  await fits('[data-acp-context-popover]');
+  const usage = (await pane.locator('[data-acp-context-popover]').boundingBox())!;
+  const input = pane.locator('[data-acp-input-wrap] textarea');
+  expect(usage.y + usage.height).toBeLessThanOrEqual((await input.boundingBox())!.y);
+  await input.click();
+  await expect(input).toBeFocused();
+  await expect(pane.locator('[data-acp-context-popover]')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__acpTest.prompts)).toEqual([]);
+  await pane.locator('[data-acp-add-context]').click();
+  await fits('[data-acp-context-menu]');
+  await pane.locator('[data-acp-context-item="secrets"]').click();
+  await fits('[data-acp-secret-picker]');
+  await page.keyboard.press('Escape');
+  await expect(pane.locator('[data-acp-secret-picker]')).toHaveCount(0);
 });
 
 /** A running conversation whose input holds a draft, with pickers that fill the action row. */
@@ -1004,7 +1225,7 @@ test('Switching, cancelling, then confirming an interrupt preserves the draft un
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.cancels)).toEqual(['a1']);
 });
 
-test('file attachments show numbered chips, insert inline refs on click/quote without auto-inserting, clean up on removal, and renumber on send', async ({ page }) => {
+test('file attachments show numbered chips, insert inline refs on click or Enter, clean up on removal, and renumber on send', async ({ page }) => {
   await installAcpMock(page, {
     conversations: [snapshot({ id: 'a1', directory: 'C:/work' })],
   });
@@ -1045,9 +1266,9 @@ test('file attachments show numbered chips, insert inline refs on click/quote wi
   await expect(chip1).toHaveAttribute('data-referenced', '');
   await expect(chip2).not.toHaveAttribute('data-referenced', '');
 
-  // Type connector and click chip 2 quote button to insert [文件 2].
+  // The same action can be reached once by keyboard.
   await input.type('和');
-  await chip2.locator('[data-acp-insert-file-ref="2"]').click();
+  await chip2.getByRole('button', { name: /插入引用/ }).press('Enter');
   await expect(input).toHaveValue('请对比 [文件 1] 和 [文件 2] ');
   await expect(chip2).toHaveAttribute('data-referenced', '');
 
@@ -1061,6 +1282,49 @@ test('file attachments show numbered chips, insert inline refs on click/quote wi
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.prompts.at(-1))).toEqual(['a1', '请对比 和 [文件 1]']);
   const sentAttachments = await page.evaluate(() => (window as any).__acpTest.attachments.at(-1)?.[1]);
   expect(sentAttachments).toEqual([{ type: 'file', path: 'C:/work/示例印务入刊计划导入模板-20300111.xlsx' }]);
+});
+
+test('attachment lists preserve the reply, distinguish matching names and keep insert and remove reachable', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 560 });
+  await installAcpMock(page, {
+    conversations: [snapshot({ id: 'a1', directory: 'C:/work', timeline: [agentMessage('m1', '待核对的文件。')] })],
+  });
+  await openWorkbench(page);
+  const card = page.locator('[data-acp-composer-card]');
+  const input = card.locator('[data-acp-input-wrap] textarea');
+  const drop = async (paths: string[]) => {
+    const box = (await input.boundingBox())!;
+    await page.evaluate(({ paths, x, y }) => {
+      (window as any).__acpDrop(paths, { x, y });
+    }, { paths, x: box.x + 12, y: box.y + 12 });
+  };
+  const draft = '检查内容和更新日期\n'.repeat(10);
+  await input.fill(draft);
+  await drop(['C:/work/desktop/src/index.ts', 'C:/work/web/src/index.ts']);
+  const tray = card.locator('[data-acp-context-bar]');
+  const items = tray.locator('[data-attachment="file"]');
+  await expect(items.first()).toContainText('desktop/src/index.ts');
+  await expect(items.last()).toContainText('web/src/index.ts');
+  await expect(items.first().getByRole('button', { name: /插入引用/ })).toHaveCount(1);
+  await drop(Array.from({ length: 12 }, (_, index) => 'C:/work/SessionWorkbenchConversationSettings-' + index + '.module.css'));
+  await expect(items).toHaveCount(14);
+  await expect(items.last()).toBeInViewport({ ratio: 0.98 });
+  await expect(card).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText('待核对的文件。', { exact: true }).first()).toBeInViewport();
+  const dimensions = await tray.evaluate(el => ({ height: el.clientHeight, total: el.scrollHeight, extra: el.scrollWidth - el.clientWidth }));
+  expect(dimensions.total).toBeGreaterThan(dimensions.height);
+  expect(dimensions.extra).toBeLessThanOrEqual(1);
+  // Dropping an existing file again should reveal it without adding a duplicate.
+  await drop(['C:/work/desktop/src/index.ts']);
+  await expect(items.first()).toBeInViewport({ ratio: 0.98 });
+  await expect(items).toHaveCount(14);
+  const insert = items.first().getByRole('button', { name: /插入引用/ });
+  await insert.focus();
+  await insert.press('Enter');
+  await expect(input).toHaveValue(/\[文件 1\]/);
+  await items.first().getByRole('button', { name: /移除附件/ }).click();
+  await expect(items.first()).not.toContainText('web/src/');
+  await expect(input).not.toHaveValue(/\[文件 1\]/);
 });
 
 test('typing inside a multi-line draft never collapses composer height or jitters the timeline scroll above', async ({ page }) => {
@@ -1309,6 +1573,10 @@ test('R4: the run status stays above one or more queued prompts while its proces
     expect((await body.getByRole('log').boundingBox())!.height).toBeGreaterThanOrEqual(160);
   }
 
+  const processTitle = proc.locator('button[aria-expanded]').first();
+  await expect(processTitle).toContainText('工作过程 · 2 步');
+  await expect(processTitle).not.toContainText('npm run verify');
   await page.evaluate((next) => (window as any).__acpSessionState('a1', { queue: next, seq: 30 }), queue(0));
   await expect(status).toHaveCount(0);
+  await expect(processTitle).toContainText('npm run verify');
 });

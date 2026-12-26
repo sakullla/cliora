@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { FoldButton } from '../../../components/ui';
 import type { MarkdownFence, MarkdownFileLinks } from '../../../components/MarkdownView';
-import { ToolIcon } from '../../../components/ToolIcon';
 import { isFileLinkHref, splitAnchor } from '../../../lib/markdownLinks';
 import type { AcpMediaRecord, AcpMessage as Message } from '../../../types/acp';
 import { findTerminalLinks, oscTerminalLink } from '../terminalLinkDetection';
@@ -12,7 +11,7 @@ import { AcpCopyButton } from './AcpCopyButton';
 import { useAcpContextTarget } from './acpContextTarget';
 import { AcpInboundImages, AcpUserImages } from './AcpImagePreview';
 import { AcpDetailContext } from './acpDetailContext';
-import { AcpSessionContext, AcpToolContext, imageFileName } from './acpImageCache';
+import { AcpSessionContext, imageFileName } from './acpImageCache';
 import { mediaFailure, readAcpMedia, useAcpMedia } from './acpMediaCache';
 import { TimelineFollowContext, useRevealOnce, useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
@@ -72,15 +71,6 @@ function formatClockTime(epochMs: number): string {
   const mm = String(date.getMinutes()).padStart(2, '0');
   return `${hh}:${mm}`;
 }
-
-/** The agent's icon in front of its name, so a reply reads as that CLI's at a glance
- *  (the same mark as the pane header and the session list). Without a known CLI the
- *  name keeps its accent dot. */
-export const AcpAgentMark = memo(function AcpAgentMark() {
-  const toolId = useContext(AcpToolContext);
-  if (!toolId) return <span className={styles.agentDot} aria-hidden="true" />;
-  return <span className={styles.agentMark} data-acp-agent-mark="" aria-hidden="true"><ToolIcon toolId={toolId} size={16} /></span>;
-});
 
 /**
  * Throttle Markdown re-parsing while an agent reply is actively streaming so a
@@ -520,6 +510,10 @@ export const AcpMessage = memo(function AcpMessage({
   );
 
   const role = message.role;
+  const agentLineCount = useMemo(
+    () => (role === 'agent' && !streaming && message.text ? message.text.split(/\r?\n/).length : 0),
+    [role, streaming, message.text],
+  );
   const roleLabel = role === 'user' ? t('sessions.acpRoleUser')
     : role === 'thought' ? t('sessions.acpRoleThought')
       : role === 'session' ? t('sessions.acpRoleSession')
@@ -528,7 +522,7 @@ export const AcpMessage = memo(function AcpMessage({
   const cursor = streaming && !quiet && <span className={styles.cursor} role="img" aria-label={t('sessions.acpStreaming')}>
     <span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" />
   </span>;
-  const copy = message.text ? <AcpCopyButton text={message.text} label={t('sessions.acpCopyMessage')} className={styles.messageCopy} /> : null;
+  const copy = message.text ? <AcpCopyButton text={message.text} label={t('sessions.acpCopyMessage')} /> : null;
   const hasMatch = findActive || containsQuery(message.text, searchQuery, searchCase);
   const findState = findActive ? 'active' : hasMatch ? 'match' : undefined;
 
@@ -572,12 +566,12 @@ export const AcpMessage = memo(function AcpMessage({
         }}
       >
         <Icon name="chevronRight" size={12} className={styles.disclosure} />
-        <Icon name="sparkle" size={12} />
-        <span className={styles.thoughtLabel}>{roleLabel}</span>
-        {streaming && <span className={styles.thinking} role="status">
-          <span className={styles.thoughtPulse} aria-hidden="true" />
-          {t('sessions.acpThinking')}
-        </span>}
+        {streaming
+          ? <span className={styles.thinking} role="status">
+            <span className={styles.thoughtPulse} aria-hidden="true" />
+            {t('sessions.acpThinking')}
+          </span>
+          : <span className={styles.thoughtLabel}>{roleLabel}</span>}
         {!thoughtOpen && preview && <span className={styles.thoughtPreview} data-acp-thought-preview="">
           {renderRuns(preview, searchQuery, searchCase)}
         </span>}
@@ -599,9 +593,9 @@ export const AcpMessage = memo(function AcpMessage({
 
   // Per prompt: shown only when its code or its conversation can go back (ADR-6).
   const showRewind = !!rewind && rewindableMessage(message) && rewind.offered(storedMessage);
-  const rewindButton = (className: string) => (showRewind ? <button
+  const rewindButton = showRewind ? <button
     type="button"
-    className={className}
+    className={styles.iconAction}
     data-acp-rewind=""
     disabled={!!rewind.disabledReason}
     aria-label={t('sessions.acpRewind')}
@@ -609,7 +603,57 @@ export const AcpMessage = memo(function AcpMessage({
     onClick={() => rewind.open(storedMessage)}
   >
     <Icon name="records" size={12} />
-  </button> : null);
+  </button> : null;
+  const showReuse = role === 'user' && canReuse && !!onReuse && message.text.trim().length > 0;
+  const showBranch = role === 'user' && !message.subagent && canBranch && !!onBranch;
+  const userActions = role === 'user' && (showReuse || showBranch || showRewind || copy)
+    ? <>
+      {showReuse && <button
+        type="button"
+        className={styles.iconAction}
+        data-acp-reuse=""
+        aria-label={t('sessions.acpRefillMessage')}
+        title={t('sessions.acpRefillMessage')}
+        onClick={() => onReuse(message.text)}
+      >
+        <Icon name="pencil" size={12} />
+      </button>}
+      {showBranch && <button
+        type="button"
+        className={styles.iconAction}
+        data-acp-branch=""
+        disabled={branchDisabled}
+        aria-label={t('sessions.acpBranchFromHere')}
+        title={branchTitle || t('sessions.acpBranchFromHere')}
+        onClick={() => onBranch(message)}
+      >
+        <Icon name="branch" size={12} />
+      </button>}
+      {rewindButton}
+      {copy}
+    </>
+    : null;
+  const imageAttachments = role === 'user' ? (message.attachments?.filter((attachment) => attachment.type === 'image') ?? []) : [];
+  const files = role === 'user' ? (message.attachments?.filter((attachment) => attachment.type !== 'image') ?? []) : [];
+  const hasUserMedia = role === 'user' && (imageAttachments.length > 0 || files.length > 0
+    || media.some((record) => record.kind === 'image' && record.messageId === message.id));
+  const userMedia = hasUserMedia && <>
+    <AcpUserImages messageId={message.id} count={imageAttachments.length} media={media} names={imageAttachments.map((attachment) => imageFileName(attachment.name))} />
+    {files.length > 0 && <ul className={styles.attachments} aria-label={t('sessions.acpAttachments')}>
+      {(() => {
+        let fileOrder = 0;
+        return files.map((attachment, index) => {
+          const fileIndex = attachment.type === 'file' ? ++fileOrder : null;
+          return <li key={index} className={styles.attachment} data-type={attachment.type} data-file-index={fileIndex ?? undefined}>
+            <Icon name="file" size={12} />
+            {fileIndex != null && <span className={styles.attachmentIndex}>{t('sessions.acpFileNumbered', { index: fileIndex })}</span>}
+            <span className={styles.attachmentName}>{renderRuns(attachment.name, searchQuery, searchCase)}</span>
+            {attachment.delivery && <span className={styles.attachmentNote}>{t(attachment.delivery === 'embedded' ? 'sessions.acpAttachmentEmbedded' : 'sessions.acpAttachmentLink')}</span>}
+          </li>;
+        });
+      })()}
+    </ul>}
+  </>;
 
   // Structured collapsible card for `role === 'session'` dispatches or long command/skill envelopes (R6).
   if (classification.category === 'session' || (classification.collapsible && (classification.category === 'command' || classification.category === 'skill'))) {
@@ -621,13 +665,6 @@ export const AcpMessage = memo(function AcpMessage({
         : t('sessions.acpMessageBadgeCommand');
     const metaChips = sessionMeta?.chips ?? [];
     const headSummary = sessionMeta ? sessionMeta.summary : classification.summary;
-    const showReuse = role === 'user' && canReuse && !!onReuse && message.text.trim().length > 0;
-    const showBranch = role === 'user' && !message.subagent && canBranch && !!onBranch;
-    const imageAttachments = role === 'user' ? (message.attachments?.filter((attachment) => attachment.type === 'image') ?? []) : [];
-    const imageCount = imageAttachments.length;
-    const userMediaRecords = role === 'user' ? media.filter((record) => record.kind === 'image' && record.messageId === message.id) : [];
-    const files = role === 'user' ? (message.attachments?.filter((attachment) => attachment.type !== 'image') ?? []) : [];
-    const hasUserMedia = role === 'user' && (imageCount > 0 || userMediaRecords.length > 0 || files.length > 0);
     const plain = <PlainBody text={message.text} query={searchQuery} caseSensitive={searchCase} />;
     return <section
       ref={contextRef}
@@ -648,15 +685,12 @@ export const AcpMessage = memo(function AcpMessage({
           type="button"
           className={styles.structuredMessageToggle}
           aria-expanded={structuredOpen}
-          aria-controls={structuredBodyId}
+          aria-controls={structuredOpen ? structuredBodyId : undefined}
           onClick={() => setStructuredOpen(!structuredOpen)}
         >
           <Icon name="chevronRight" size={12} className={styles.disclosure} />
-          <span className={styles.structuredBadge} data-category={classification.category}>
-            <Icon name={isSession ? 'branch' : classification.category === 'skill' ? 'sparkle' : 'command'} size={11} />
-            {badgeText}
-          </span>
-          {classification.token && <code className={styles.structuredToken}>{classification.token}</code>}
+          <span className={classification.token ? styles.srOnly : styles.structuredBadge}>{badgeText}</span>
+          {classification.token && <code className={styles.structuredToken} title={classification.token}>{classification.token}</code>}
           {metaChips.map((chip) => <span
             key={chip.kind}
             className={styles.metaChip}
@@ -667,53 +701,13 @@ export const AcpMessage = memo(function AcpMessage({
             {chip.kind === 'concerns' && <span className={styles.metaChipKey}>{t(META_LABEL[chip.kind])}</span>}
             {renderRuns(chip.value, searchQuery, searchCase)}
           </span>)}
-          {!structuredOpen && headSummary && <span className={styles.structuredSummary}>
+          {!structuredOpen && headSummary && headSummary !== classification.token && <span className={styles.structuredSummary} title={headSummary}>
             {renderRuns(headSummary, searchQuery, searchCase)}
           </span>}
         </button>
-        <div className={styles.structuredActions}>
-          {showReuse && <button
-            type="button"
-            className={styles.iconAction}
-            data-acp-reuse=""
-            aria-label={t('sessions.acpRefillMessage')}
-            title={t('sessions.acpRefillMessage')}
-            onClick={() => onReuse(message.text)}
-          >
-            <Icon name="pencil" size={12} />
-          </button>}
-          {showBranch && <button
-            type="button"
-            className={styles.iconAction}
-            data-acp-branch=""
-            disabled={branchDisabled}
-            aria-label={t('sessions.acpBranchFromHere')}
-            title={branchTitle || t('sessions.acpBranchFromHere')}
-            onClick={() => onBranch(message)}
-          >
-            <Icon name="branch" size={12} />
-          </button>}
-          {role === 'user' && rewindButton(styles.iconAction)}
-          {message.text && <AcpCopyButton text={message.text} label={t('sessions.acpCopyMessage')} />}
-        </div>
+        {(userActions || copy) && <div className={styles.structuredActions}>{userActions || copy}</div>}
       </div>
-      {hasUserMedia && <div className={styles.structuredMessageMedia}>
-        <AcpUserImages messageId={message.id} count={imageCount} media={media} names={imageAttachments.map((attachment) => imageFileName(attachment.name))} />
-        {files.length > 0 && <ul className={styles.attachments} aria-label={t('sessions.acpAttachments')}>
-          {(() => {
-            let fileOrder = 0;
-            return files.map((attachment, index) => {
-              const fileIndex = attachment.type === 'file' ? ++fileOrder : null;
-              return <li key={index} className={styles.attachment} data-type={attachment.type} data-file-index={fileIndex ?? undefined}>
-                <Icon name="file" size={12} />
-                {fileIndex != null && <span className={styles.attachmentIndex}>{t('sessions.acpFileNumbered', { index: fileIndex })}</span>}
-                <span className={styles.attachmentName}>{renderRuns(attachment.name, searchQuery, searchCase)}</span>
-                {attachment.delivery && <span className={styles.attachmentNote}>{t(attachment.delivery === 'embedded' ? 'sessions.acpAttachmentEmbedded' : 'sessions.acpAttachmentLink')}</span>}
-              </li>;
-            });
-          })()}
-        </ul>}
-      </div>}
+      {userMedia && <div className={styles.structuredMessageMedia}>{userMedia}</div>}
       {structuredOpen && <div id={structuredBodyId} className={styles.structuredMessageBody}>
         {role === 'user'
           ? <p className={styles.plainText}>{renderRuns(message.text, searchQuery, searchCase)}{truncated}</p>
@@ -733,13 +727,8 @@ export const AcpMessage = memo(function AcpMessage({
   }
 
   if (role === 'user') {
-    const showReuse = canReuse && !!onReuse && message.text.trim().length > 0;
-    const showBranch = !message.subagent && canBranch && !!onBranch;
     const longMessage = userFoldCandidate && userOverflows;
     const userTextId = `${structuredBodyId}-user`;
-    const imageAttachments = message.attachments?.filter((attachment) => attachment.type === 'image') ?? [];
-    const imageCount = imageAttachments.length;
-    const files = message.attachments?.filter((attachment) => attachment.type !== 'image') ?? [];
     const hasInlineBadge = classification.category === 'command' || classification.category === 'skill';
     return <div
       ref={contextRef}
@@ -755,11 +744,10 @@ export const AcpMessage = memo(function AcpMessage({
       <div className={styles.userBubble}>
         <span className={styles.srOnly}>{roleLabel}</span>
         {hasInlineBadge && <div className={styles.userCommandHead}>
-          <span className={styles.structuredBadge} data-category={classification.category}>
-            <Icon name={classification.category === 'skill' ? 'sparkle' : 'command'} size={11} />
+          <span className={classification.token ? styles.srOnly : styles.structuredBadge}>
             {classification.category === 'skill' ? t('sessions.acpMessageBadgeSkill') : t('sessions.acpMessageBadgeCommand')}
           </span>
-          {classification.token && <code className={styles.structuredToken}>{classification.token}</code>}
+          {classification.token && <code className={styles.structuredToken} title={classification.token}>{classification.token}</code>}
         </div>}
         <div ref={userTextRef} id={userTextId} className={styles.userMessageText} data-acp-user-text="" data-collapsed={longMessage && !userOpen ? '' : undefined}>
           {(() => {
@@ -779,47 +767,9 @@ export const AcpMessage = memo(function AcpMessage({
           aria-controls={userTextId}
           onClick={() => setUserOpen(!userOpen)}
         >{t(userOpen ? 'sessions.acpMessageCollapse' : 'sessions.acpMessageExpand')}</FoldButton>}
-        <AcpUserImages messageId={message.id} count={imageCount} media={media} names={imageAttachments.map((attachment) => imageFileName(attachment.name))} />
-        {files.length > 0 && <ul className={styles.attachments} aria-label={t('sessions.acpAttachments')}>
-          {(() => {
-            let fileOrder = 0;
-            return files.map((attachment, index) => {
-              const fileIndex = attachment.type === 'file' ? ++fileOrder : null;
-              return <li key={index} className={styles.attachment} data-type={attachment.type} data-file-index={fileIndex ?? undefined}>
-                <Icon name="file" size={12} />
-                {fileIndex != null && <span className={styles.attachmentIndex}>{t('sessions.acpFileNumbered', { index: fileIndex })}</span>}
-                <span className={styles.attachmentName}>{renderRuns(attachment.name, searchQuery, searchCase)}</span>
-                {attachment.delivery && <span className={styles.attachmentNote}>{t(attachment.delivery === 'embedded' ? 'sessions.acpAttachmentEmbedded' : 'sessions.acpAttachmentLink')}</span>}
-              </li>;
-            });
-          })()}
-        </ul>}
+        {userMedia}
       </div>
-      {(copy || showReuse || showBranch || showRewind) && <div className={styles.messageTools}>
-        {showReuse && <button
-          type="button"
-          className={`${styles.iconAction} ${styles.messageAction}`}
-          data-acp-reuse=""
-          aria-label={t('sessions.acpRefillMessage')}
-          title={t('sessions.acpRefillMessage')}
-          onClick={() => onReuse(message.text)}
-        >
-          <Icon name="pencil" size={12} />
-        </button>}
-        {showBranch && <button
-          type="button"
-          className={`${styles.iconAction} ${styles.messageAction}`}
-          data-acp-branch=""
-          disabled={branchDisabled}
-          aria-label={t('sessions.acpBranchFromHere')}
-          title={branchTitle || t('sessions.acpBranchFromHere')}
-          onClick={() => onBranch(message)}
-        >
-          <Icon name="branch" size={12} />
-        </button>}
-        {rewindButton(`${styles.iconAction} ${styles.messageAction}`)}
-        {copy}
-      </div>}
+      {userActions && <div className={styles.messageTools}>{userActions}</div>}
     </div>;
   }
 
@@ -842,7 +792,7 @@ export const AcpMessage = memo(function AcpMessage({
   }
   const quote = showQuote ? <button
     type="button"
-    className={`${styles.iconAction} ${styles.messageAction}`}
+    className={styles.iconAction}
     data-acp-quote=""
     aria-label={t('sessions.acpQuoteSelection')}
     title={t('sessions.acpQuoteSelection')}
@@ -851,10 +801,6 @@ export const AcpMessage = memo(function AcpMessage({
   >
     <Icon name="quote" size={12} />
   </button> : null;
-  const agentLineCount = useMemo(
-    () => (role === 'agent' && message.text ? message.text.split(/\r?\n/).length : 0),
-    [role, message.text],
-  );
   const longAgentReply = role === 'agent' && !streaming
     && (message.text.length > LONG_AGENT_FOLD_CHARS || agentLineCount > LONG_AGENT_FOLD_LINES);
   const effectiveAgentFolded = longAgentReply && agentFolded && !hasMatch;
@@ -864,8 +810,8 @@ export const AcpMessage = memo(function AcpMessage({
     data-acp-agent-fold=""
     onClick={() => setAgentFolded(!effectiveAgentFolded)}
   >{t(effectiveAgentFolded ? 'sessions.acpMessageExpand' : 'sessions.acpMessageCollapse')}</FoldButton> : null;
-  const showTurnMeta = role === 'agent' && !streaming && Boolean(turnMeta || longAgentReply);
   const replyTools = (copy || quote) ? <>{quote}{copy}</> : null;
+  const showTime = role === 'agent' && !streaming && turnMeta;
 
   const plain = <PlainBody text={message.text} query={searchQuery} caseSensitive={searchCase} />;
   return <div
@@ -880,9 +826,9 @@ export const AcpMessage = memo(function AcpMessage({
     data-located={located || undefined}
     data-head={head || undefined}
   >
-    {head && <div className={styles.messageHead}>
-      <span className={styles.roleLabel} data-acp-agent-head={role === 'agent' ? '' : undefined}>{role === 'agent' && <AcpAgentMark />}{roleLabel}</span>
-    </div>}
+    {head && (role === 'agent'
+      ? <span className={styles.srOnly} data-acp-agent-head="">{roleLabel}</span>
+      : <div className={styles.messageHead}><span className={styles.roleLabel}>{roleLabel}</span></div>)}
     <div
       className={styles.agentBody}
       data-typing={(!!cursor && renderMarkdown && !!markdownText) || undefined}
@@ -897,19 +843,17 @@ export const AcpMessage = memo(function AcpMessage({
       <AcpInboundImages messageId={message.id} media={media} />
       {openError && <p className={styles.error} role="alert">{openError}</p>}
     </div>
-    {(showTurnMeta || foldAgentButton) && <div className={styles.turnMetaBar} data-acp-turn-meta="">
+    {(foldAgentButton || showTime || replyTools) && <div
+      className={styles.turnMetaBar}
+      data-acp-turn-meta={foldAgentButton || showTime ? '' : undefined}
+    >
       {foldAgentButton}
-      {turnMeta && (
-        <span className={styles.turnMetaText}>
-          {turnMeta.durationMs != null ? formatTurnDuration(turnMeta.durationMs) : ''}
-          {turnMeta.durationMs != null ? ' · ' : ''}
-          {formatClockTime(turnMeta.completedAt)}
-        </span>
-      )}
-      {longAgentReply && (
-        <span className={styles.turnMetaText}>{t('sessions.acpCodeLines', { count: agentLineCount })}</span>
-      )}
+      {effectiveAgentFolded && <span className={styles.turnMetaText}>{t('sessions.acpCodeLines', { count: agentLineCount })}</span>}
+      {showTime && <span className={styles.turnMetaText}>
+        {turnMeta.durationMs != null && `${formatTurnDuration(turnMeta.durationMs)} · `}
+        {formatClockTime(turnMeta.completedAt)}
+      </span>}
+      {replyTools && <div className={styles.messageFooterTools} data-acp-message-actions="">{replyTools}</div>}
     </div>}
-    {replyTools && <div className={styles.messageFooterTools} data-acp-message-actions="">{replyTools}</div>}
   </div>;
 });

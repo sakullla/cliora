@@ -46,7 +46,7 @@ export const AcpDuration = memo(function AcpDuration({ sessionId, id, running, k
   const { t } = useTranslation();
   useAcpSecond(running);
   const took = rememberStep(`${sessionId}:${id}`, running ? 'in_progress' : 'completed', Date.now());
-  if (took == null || (kind !== 'step' && took < 1000)) return null;
+  if (took == null || took < 1000) return null;
   const seconds = Math.max(0, Math.round(took / 1000));
   const time = stepTime(seconds, running);
   if (kind === 'process') return <>{' · '}<span className={styles.processDuration} data-acp-process-time="">{time}</span></>;

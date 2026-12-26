@@ -93,38 +93,31 @@
 .prose[data-tone='terminal'] hr { margin: var(--space-5) 0; border-top-color: color-mix(in srgb, var(--line) 80%, transparent); }
 .prose[data-tone='chat'] :not(pre) > code,
 .prose[data-tone='terminal'] :not(pre) > code {
-  padding: 1px var(--space-1_5); border-radius: var(--radius-xs);
+  padding: 1px var(--space-1_25); border-radius: var(--radius-xs);
   background: var(--acp-code-bg);
   color: var(--text);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 82%, transparent);
+  box-shadow: none;
   font-size: max(.87em, var(--fs-micro));
 }
 .prose[data-tone='chat'] .codeBlock,
 .prose[data-tone='terminal'] .codeBlock {
   margin: var(--space-3_5) 0; padding: var(--space-3_5) var(--space-4);
-  border-color: color-mix(in srgb, var(--line) 82%, transparent);
-  border-radius: var(--radius-lg);
+  border: 0; border-radius: var(--radius-lg);
   background: var(--acp-code-bg);
 }
 .prose[data-tone='chat'] .codeBlock code,
 .prose[data-tone='terminal'] .codeBlock code { color: var(--text); }
-.prose[data-tone='chat'] .tableScroll,
-.prose[data-tone='terminal'] .tableScroll {
-  margin: var(--space-3_5) 0;
-  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent); border-radius: var(--radius-lg);
-  background: var(--acp-canvas);
-  overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
+.prose:is([data-tone='chat'], [data-tone='terminal']) .tableScroll {
+  margin: var(--space-3_5) 0; scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
 }
-.prose[data-tone='chat'] .tableScroll table,
-.prose[data-tone='terminal'] .tableScroll table { width: max-content; min-width: 100%; border-style: hidden; }
-.prose[data-tone='chat'] .tableScroll th, .prose[data-tone='chat'] .tableScroll td,
-.prose[data-tone='terminal'] .tableScroll th, .prose[data-tone='terminal'] .tableScroll td { padding: var(--space-2) var(--space-3_5); border-color: color-mix(in srgb, var(--line) 82%, transparent); overflow-wrap: break-word; }
-.prose[data-tone='chat'] .tableScroll th,
-.prose[data-tone='terminal'] .tableScroll th { background: var(--acp-surface-subtle); color: var(--text); font-weight: var(--fw-semibold); white-space: nowrap; }
-.prose[data-tone='chat'] .tableScroll tbody tr:nth-child(even) td,
-.prose[data-tone='terminal'] .tableScroll tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--acp-surface-subtle) 55%, transparent); }
-.prose[data-tone='chat'] .tableScroll tbody tr:hover td,
-.prose[data-tone='terminal'] .tableScroll tbody tr:hover td { background: var(--row-hover); }
+.prose:is([data-tone='chat'], [data-tone='terminal']) .tableScroll :is(th, td) {
+  padding: var(--space-2) var(--space-3_5); border: 0;
+}
+.prose:is([data-tone='chat'], [data-tone='terminal']) .tableScroll th {
+  border-bottom: 1px solid var(--line); background: transparent; color: var(--text);
+}
+.prose:is([data-tone='chat'], [data-tone='terminal']) .tableScroll tbody tr + tr td { border-top: 1px solid var(--line-subtle); }
+.prose:is([data-tone='chat'], [data-tone='terminal']) .tableScroll tbody tr:hover td { background: var(--row-hover); }
 .prose[data-tone='chat'] .imageNote,
 .prose[data-tone='terminal'] .imageNote { border-color: var(--line); color: var(--text-3); }
 .prose[data-tone='chat'] .externalLink, .prose[data-tone='chat'] .wikiLink, .prose[data-tone='chat'] .fileLink,
@@ -140,18 +133,17 @@
 .prose[data-tone='chat'] .codeLink > code,
 .prose[data-tone='terminal'] .codeLink > code {
   color: var(--accent-ink);
-  box-shadow: inset 0 0 0 1px var(--line);
+  box-shadow: none;
   text-decoration: underline;
   text-decoration-color: var(--accent-line);
   text-underline-offset: 3px;
 }
 .prose[data-tone='chat'] .codeLink:hover > code,
-.prose[data-tone='terminal'] .codeLink:hover > code { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-line); text-decoration-color: var(--accent); }
+.prose[data-tone='terminal'] .codeLink:hover > code { background: var(--accent-soft); box-shadow: none; text-decoration-color: var(--accent); }
 .findMark { padding: 0 1px; border-radius: var(--radius-2xs); background: color-mix(in srgb, var(--warning) 30%, transparent); color: inherit; }
 .prose[data-tone='chat'] .findMark,
 .prose[data-tone='terminal'] .findMark { background: color-mix(in srgb, var(--warning) 30%, transparent); }
-.prose[data-tone='chat'] .findMark[data-find-current='true'],
-.prose[data-tone='terminal'] .findMark[data-find-current='true'] { background: color-mix(in srgb, var(--accent) 36%, transparent); box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 72%, transparent); }
+.prose .findMark[data-find-current] { background: var(--accent); color: var(--on-accent); }
 
 /* KaTeX math rendering: inherit theme text color and keep wide equations scrollable. */
 .mathInline { display: inline-block; max-width: 100%; overflow-x: auto; overflow-y: hidden; vertical-align: middle; color: inherit; }

@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { GuideDialog } from '../../../components/GuideDialog';
 import type { AcpRevertPreview } from '../../../types/acp';
-import { displayPath, previewText } from './acpView';
+import { previewText } from './acpView';
+import { AcpPreviewError, AcpRevertFiles } from './AcpRevertFiles';
 import {
   REWIND_REASON_KEYS,
   resolveRewindMode,
@@ -74,7 +75,7 @@ export function AcpRewindDialog({
   const [preview, setPreview] = useState<{ loading: boolean; data: AcpRevertPreview | null; error: string }>({ loading: false, data: null, error: '' });
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<{ error: string } | null>(null);
-  const requested = useRef(false);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
   const onLeaveUndoRef = useRef(onLeaveUndo);
   onLeaveUndoRef.current = onLeaveUndo;
 
@@ -86,25 +87,22 @@ export function AcpRewindDialog({
     if (pending) onLeaveUndoRef.current(pending.undoId, pending.error);
   }, []);
 
-  // The file list is read once, as soon as the code part is known to be possible.
+  // Changing modes keeps the same preview. Only an explicit retry requests it again.
   useEffect(() => {
-    if (!codeAvailable || requested.current) return;
-    requested.current = true;
+    if (!codeAvailable) return;
     setPreview({ loading: true, data: null, error: '' });
     let alive = true;
     loadPreview()
       .then((data) => { if (alive) setPreview({ loading: false, data, error: '' }); })
       .catch((value) => {
-        if (alive) setPreview({ loading: false, data: null, error: String((value as { message?: string })?.message ?? value ?? '') });
+        const error = String((value as { message?: string })?.message ?? value ?? '').trim() || t('sessions.acpRetryFailed');
+        if (alive) setPreview({ loading: false, data: null, error });
       });
     return () => { alive = false; };
-  }, [codeAvailable, loadPreview]);
+  }, [codeAvailable, loadPreview, previewAttempt, t]);
 
   const touchesCode = rewindTouchesCode(mode);
   const files = preview.data?.files ?? [];
-  const restoreFiles = files.filter((file) => file.action === 'restore');
-  const deleteFiles = files.filter((file) => file.action === 'delete');
-  const conflictFiles = files.filter((file) => file.externalModified);
   const canConfirm = !!mode && !busy && (!touchesCode || (!!preview.data && !preview.loading))
     && !(mode === 'code' && files.length === 0);
 
@@ -152,10 +150,7 @@ export function AcpRewindDialog({
     onClose();
   }
 
-  const group = (label: string, items: typeof files, tone?: 'warning') => (items.length > 0 && <div className={styles.revertGroup} data-tone={tone}>
-    <strong>{label}</strong>
-    <ul>{items.map((file) => <li key={file.path}><code>{displayPath(directory, file.path)}</code></li>)}</ul>
-  </div>);
+  const reasons = shownOptions.filter(option => option.mode !== 'both' && !option.available && option.reason);
 
   return createPortal(<GuideDialog open title={t('sessions.acpRewind')} hint={previewText(prompt) || undefined} closeDisabled={busy} onClose={dismiss}>
     <div className={styles.revertDialogBody} data-acp-rewind-dialog="">
@@ -173,27 +168,26 @@ export function AcpRewindDialog({
             value={option.mode}
             checked={mode === option.mode}
             disabled={!option.available || busy}
+            aria-describedby={option.reason ? `${groupName}-${option.reason}` : undefined}
             onChange={() => setChosen(option.mode)}
           />
-          <span className={styles.rewindOptionCopy}>
-            <span>{t(MODE_LABEL_KEYS[option.mode])}</span>
-            {!option.available && option.reason && <small data-acp-rewind-reason={option.reason}>{t(REWIND_REASON_KEYS[option.reason])}</small>}
-          </span>
+          <span>{t(MODE_LABEL_KEYS[option.mode])}</span>
         </label>)}
       </div>
+
+      {reasons.map(option => option.reason && <p key={option.reason} className={styles.revertNote}
+        id={`${groupName}-${option.reason}`} data-acp-rewind-reason={option.reason}>
+        {t(REWIND_REASON_KEYS[option.reason])}
+      </p>)}
 
       {touchesCode && <div className={styles.rewindFiles} data-acp-rewind-files="">
         {preview.loading
           ? <p className={styles.revertNote}>{t('sessions.acpRewindPreviewLoading')}</p>
           : preview.error
-            ? <p className={styles.errorBanner} role="alert">{preview.error}</p>
+            ? <AcpPreviewError error={preview.error} retry={() => setPreviewAttempt(value => value + 1)} />
             : preview.data && (files.length === 0
               ? <p className={styles.revertNote}>{t('sessions.acpRewindNoFiles')}</p>
-              : <>
-                {group(t('sessions.acpRewindRestore', { count: restoreFiles.length }), restoreFiles)}
-                {group(t('sessions.acpRewindDelete', { count: deleteFiles.length }), deleteFiles)}
-                {group(t('sessions.acpRewindConflicts', { count: conflictFiles.length }), conflictFiles, 'warning')}
-              </>)}
+              : <AcpRevertFiles directory={directory} files={files} />)}
       </div>}
 
       {failure && <div className={styles.errorBanner} role="alert" data-acp-rewind-error="">

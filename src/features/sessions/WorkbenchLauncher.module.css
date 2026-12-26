@@ -1,6 +1,4 @@
-/* Direct-chat main-canvas launcher: Quiet Studio single-screen launch stage with
-   native window chrome support, unified floating composer card, one-click option pills
-   and an on-demand slide-over advanced configuration drawer. */
+/* The launcher shares the window chrome with the workbench. */
 
 .launcher {
   container: launcher / inline-size;
@@ -167,23 +165,22 @@
   position: relative;
   margin: var(--chrome-h) var(--space-2) var(--space-2) var(--space-1);
   padding: 0 var(--space-6);
-  --launcher-stage-top: var(--space-6);
+  --launcher-stage-top: clamp(var(--space-6), 22vh - 104px, 240px);
 }
 
 .stageInner {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2_5);
-  width: min(756px, 100%);
+  gap: var(--space-3);
+  width: min(760px, 100%);
   margin: 0 auto;
   padding-top: var(--launcher-stage-top);
   padding-bottom: var(--space-12);
   min-width: 0;
 }
 
-/* Restrained, focused studio header */
-.hero { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-3); min-width: 0; padding: 0 var(--space-0_5); }
-
+.hero { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-width: 0; margin-bottom: var(--space-1); }
+.hero > [data-launcher-interaction] { display: inline-flex; margin-left: auto; }
 
 .modeRow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
 .modeRow > button { margin-left: auto; }
@@ -212,7 +209,7 @@
   outline-offset: 2px;
 }
 
-.hero h2 { margin: 0; color: var(--text); font-family: var(--font-display); font-size: var(--fs-heading); font-weight: var(--fw-semibold); letter-spacing: -.01em; line-height: 1.4; }
+.hero h2 { margin: 0; color: var(--text); font-family: var(--font-display); font-size: var(--fs-page); font-weight: var(--fw-semibold); letter-spacing: -.01em; line-height: 1.4; }
 
 .hero p {
   margin: 0;
@@ -387,7 +384,7 @@
   box-shadow: none;
 }
 
-/* Floating prompt-first composer card (visually unified with AcpComposer) */
+/* One writing surface with a separate row for the launch choices. */
 .composerCard {
   display: flex;
   flex-direction: column;
@@ -397,18 +394,14 @@
   border: 1px solid var(--acp-composer-border);
   border-radius: var(--acp-composer-radius);
   background: var(--acp-composer-bg);
-  box-shadow: var(--acp-composer-shadow);
-  transition: border-color var(--fast) var(--ease), box-shadow var(--medium) var(--ease);
+  transition: border-color var(--fast) var(--ease);
 }
 
 .composerCard:hover {
   border-color: var(--control-line-hover);
 }
 
-.composerCard:has(.composerTextarea:focus) {
-  border-color: var(--acp-composer-border-focus);
-  box-shadow: var(--acp-composer-shadow-focus);
-}
+.composerCard:focus-within { border-color: var(--acp-composer-border-focus); }
 
 .composerTextarea,
 .composerTextarea:focus {
@@ -438,35 +431,21 @@
 
 .composerFootLead { display: flex; flex: 1 1 320px; align-items: center; gap: var(--space-1_5); min-width: 0; max-width: 100%; }
 
-.chip { flex: 0 1 auto; width: auto; min-width: 96px; max-width: min(240px, 100%); }
-.chip > button[data-select-trigger] { min-height: var(--control-h-sm); padding-block: 0; padding-left: var(--space-2_5); border: 1px solid var(--line); border-radius: var(--radius-pill); background-color: var(--surface-2); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
-.chip > button[data-select-trigger]:hover:not(:disabled) { border-color: var(--control-line-hover); background-color: var(--surface-3); color: var(--text); }
-.chip > button[data-select-trigger] > span:last-child > span { min-width: 0; }
+.composerFootLead .chip { flex: 0 1 auto; width: auto; min-width: 96px; max-width: min(240px, 100%); }
 
-/* One line: finding a prompt always fits; the quick ones follow, and those without room wrap out of sight whole. */
-.promptPicker {
-  display: flex;
-  flex: 1 1 120px;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 var(--space-1);
-  min-width: 0;
-  height: var(--control-h-sm);
-  overflow: hidden;
+/* The picker measures the room for quick prompts and puts the rest in its menu. */
+.composerFootLead .promptPicker {
+  container: launcher-prompts / inline-size;
+  flex: 1 1 190px;
+  flex-wrap: nowrap;
+  min-width: 118px;
 }
-
-/* The prompt row uses one control size: every button is `sm` height with caption text,
- * matching the send button at the other end of the row (D32). */
-.promptPicker :global(button) {
-  flex: none;
-  min-height: var(--control-h-sm);
-  font-size: var(--fs-caption);
-  white-space: nowrap;
+.composerFootLead .promptPicker button { min-height: var(--control-h-sm); font-size: var(--fs-control); white-space: nowrap; }
+.promptPickerLabel, .promptStatus:empty { display: none; }
+@container launcher-prompts (max-width: 200px) {
+  .promptPicker > button[data-select-trigger] { width: var(--control-h-sm); padding: 0; }
+  .promptPicker [data-prompt-open-label] { display: none; }
 }
-
-.promptPicker :global(button):last-of-type { order: -1; }
-
-.promptPickerLabel { display: none; }
 
 .composerFootTail {
   display: inline-flex;
@@ -484,12 +463,12 @@
 }
 
 .submitBtn[data-variant] {
-  height: var(--control-h-sm);
   min-height: var(--control-h-sm);
   padding: 0 var(--space-3);
   border-radius: var(--radius);
-  font-size: var(--fs-caption);
+  font-size: var(--fs-control);
   font-weight: var(--fw-semibold);
+  box-shadow: none;
 }
 
 /* Lightweight borderless single-row runtime control strip directly beneath the composer card. */
@@ -498,15 +477,14 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-1_5) var(--space-2);
-  padding: 0 var(--space-0_5);
+  gap: var(--space-1_5) var(--space-3);
 }
 
 .optionsGroup {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1_5);
+  gap: var(--space-3);
   min-width: 0;
 }
 
@@ -517,52 +495,24 @@
 .advancedTrigger {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1_25);
-  height: 28px;
-  min-height: 28px;
+  gap: var(--space-1_5);
+  min-height: var(--control-h-sm);
   padding: 0 var(--space-2);
-  border: 1px solid transparent;
-  border-radius: var(--radius);
+  border: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--text-3);
-  font-size: var(--fs-micro);
+  color: var(--text-2);
+  font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
   white-space: nowrap;
   box-shadow: none;
-  cursor: pointer;
-  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-
-.advancedTrigger:hover:not(:disabled) {
-  border-color: var(--line);
-  background: var(--row-hover);
-  color: var(--text);
-  box-shadow: none;
-}
-
-.advancedTrigger[aria-expanded='true'] {
-  border-color: transparent;
-  background: var(--selected);
-  color: var(--accent-ink);
-}
-
-.advancedDot {
-  display: inline-grid;
-  place-items: center;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-pill);
-  background: var(--surface-3);
-  color: var(--text-2);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-}
+.advancedTrigger:hover:not(:disabled) { background: var(--row-hover); color: var(--text); box-shadow: none; }
+.advancedTrigger[aria-expanded='true'] { background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
+.advancedCount { color: var(--text-3); font-variant-numeric: tabular-nums; }
 
 /* Empty-state quick access: recent projects & recent sessions */
-.quickArea { display: grid; gap: var(--space-5); margin-top: var(--space-5); min-width: 0; }
+.quickArea { display: grid; gap: var(--region-gap); margin-top: var(--space-6); min-width: 0; }
 
 .quickSection { display: grid; gap: var(--space-0_5); min-width: 0; }
 
@@ -574,7 +524,7 @@
   padding: 0 var(--space-0_5);
 }
 
-.quickTitle { color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-semibold); }
+.quickTitle { margin: 0; color: var(--text); font-size: var(--fs-title); font-weight: var(--fw-semibold); }
 
 .quickLink {
   display: inline-flex;
@@ -640,13 +590,13 @@
   flex: 1 1 auto;
   align-items: baseline;
   gap: var(--space-2);
-  min-width: 0;
+  min-width: min(140px, 42%);
   overflow: hidden;
 }
 
 .quickCopy strong {
   flex: 0 1 auto;
-  min-width: 0;
+  min-width: min(100%, 6em);
   overflow: hidden;
   color: var(--text);
   font-size: var(--fs-control);
@@ -656,7 +606,7 @@
 }
 
 .quickCopy small {
-  flex: 1 1 auto;
+  flex: 1 2 auto;
   min-width: 0;
   overflow: hidden;
   color: var(--text-3);
@@ -665,11 +615,28 @@
   white-space: nowrap;
 }
 
-/* What a click does shows with the row under the pointer or the focus; touch always sees it. */
+.quickTarget {
+  order: 1;
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  white-space: nowrap;
+}
+.quickTarget > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.quickTarget > strong { flex: none; color: var(--warning); font-weight: var(--fw-semibold); }
+
+/* Hover and focus reveal the action. Touch always shows it. */
 .quickAction {
-  opacity: 0;
   display: inline-flex;
   flex: none;
+  max-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  opacity: 0;
   align-items: center;
   gap: var(--space-1);
   color: var(--text-3);
@@ -680,10 +647,11 @@
 
 .quickRow:hover:not(:disabled) .quickAction,
 .quickRow:focus-visible .quickAction {
-  color: var(--accent-ink);
+  max-width: max-content;
   opacity: 1;
+  color: var(--accent-ink);
 }
-@media (hover: none) { .quickAction { opacity: 1; } }
+@media (hover: none) { .quickAction { max-width: max-content; opacity: 1; } }
 
 /* Lightweight single-panel Advanced Launch Options modal (R3) */
 /* Spacing states the hierarchy: group title -> first field 4px, field rows 12px apart,
@@ -1037,12 +1005,10 @@
     padding: 0 var(--space-4);
     --launcher-stage-top: var(--space-3);
   }
+  .stageScroll:first-child { margin-top: var(--space-2); }
   .stageInner {
     padding-bottom: var(--space-8);
     gap: var(--space-2_5);
-  }
-  .optionsGroup[data-options-group='tuning'] {
-    margin-left: 0;
   }
 }
 
@@ -1277,7 +1243,6 @@
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-2_5) var(--space-3);
-  border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface-2);
 }

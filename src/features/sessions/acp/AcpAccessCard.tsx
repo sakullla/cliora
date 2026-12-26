@@ -106,7 +106,7 @@ export function AcpAccessCard({
     >
       <Icon name="shield" size={12} className={styles.dockReceiptIcon} />
       <span className={styles.dockReceiptTitle} data-acp-access-receipt-waiting="">{t('sessions.acpAccessReceiptWaiting')}</span>
-      <code className={styles.dockReceiptPath} title={access.path}>{renderRuns(shownPath, searchQuery, searchCase)}</code>
+      <span className={styles.dockReceiptPath} title={access.path} dir="ltr">{renderRuns(shownPath, searchQuery, searchCase)}</span>
       {onFocusDock && <button
         type="button"
         className={styles.dockReceiptAction}
@@ -224,7 +224,6 @@ export function AcpAccessCard({
               onKeyDown={(event) => handleActionKeyDown(event, byUser ? 1 : 2)}
             >{t('sessions.acpAccessDeny')}<kbd className={styles.actionKbd} aria-hidden="true">{byUser ? 2 : 3}</kbd></button>
           </div>
-          <span className={composerStyles.askShortcutHint}>{t('sessions.acpActionDockShortcutHint', { defaultValue: '数字键快速响应 · Esc 最小化' })}</span>
         </div>
       </section>;
     }

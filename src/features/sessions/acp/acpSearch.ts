@@ -217,6 +217,17 @@ export function splitMatchRuns(text: string, query: string, caseSensitive = fals
   return runs;
 }
 
+/** Missing ids were suppressed by the timeline (for instance, replayed
+ * replies). A present id with no group is a standalone, navigable row. */
+function searchableGroups(snapshot: AcpSessionSnapshot) {
+  const segments = buildSegments(snapshot.timeline, { ...segmentOptions(snapshot), unifiedProcess: true });
+  const groups: Map<string, string | undefined> = groupIdByItem(segments);
+  for (const segment of segments) {
+    if (segment.kind === 'item' || segment.kind === 'subagent') groups.set(segment.item.id, undefined);
+  }
+  return groups;
+}
+
 /**
  * Search visible ACP timeline content in arrival/render order.
  * Returns stable item ids, per-item occurrence indices, and the enclosing folded
@@ -235,7 +246,7 @@ export function searchAcpTimeline(
   const timeline = snapshot.timeline ?? [];
   if (!timeline.length) return [];
 
-  const groupByItem = groupIdByItem(buildSegments(timeline, { ...segmentOptions(snapshot), unifiedProcess: true }));
+  const groupByItem = searchableGroups(snapshot);
   const terminalsById = new Map<string, AcpTerminal>();
   for (const terminal of snapshot.terminals ?? []) {
     terminalsById.set(terminal.terminalId, terminal);
@@ -250,6 +261,7 @@ export function searchAcpTimeline(
 
   const matches: AcpFindMatch[] = [];
   for (const item of timeline) {
+    if (!groupByItem.has(item.id)) continue;
     const texts = extractItemSearchTexts(item, terminalsById, visibility);
     if (!texts.length) continue;
     const groupId = groupByItem.get(item.id);
@@ -428,7 +440,7 @@ export function searchOpenAcpSessions(
     const timeline = entry.snapshot.timeline ?? [];
     if (!timeline.length) continue;
 
-    const groupByItem = groupIdByItem(buildSegments(timeline, { ...segmentOptions(entry.snapshot), unifiedProcess: true }));
+    const groupByItem = searchableGroups(entry.snapshot);
     const terminalsById = new Map<string, AcpTerminal>();
     for (const terminal of entry.snapshot.terminals ?? []) {
       terminalsById.set(terminal.terminalId, terminal);
@@ -446,6 +458,7 @@ export function searchOpenAcpSessions(
     let sessionTruncated = false;
 
     for (const item of timeline) {
+      if (!groupByItem.has(item.id)) continue;
       const texts = extractItemSearchTexts(item, terminalsById, visibility);
       if (!texts.length) continue;
       const groupId = groupByItem.get(item.id);

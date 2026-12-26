@@ -2,7 +2,6 @@ import { forwardRef, memo, useCallback, useContext, useEffect, useImperativeHand
 import { createPortal, flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import { ToolIcon } from '../../../components/ToolIcon';
 import { writeClipboard } from '../../../lib/clipboard';
 import { displayPath } from '../../../lib/paths';
 import { isEditableTarget } from '../../../lib/shortcut';
@@ -14,14 +13,15 @@ import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDiffDrawer } from './AcpDiffDrawer';
 import { AcpElicitationForm, type ElicitationAction } from './AcpElicitationForm';
 import { unfinishedTurnEnd } from './AcpEndedBar';
-import { AcpAgentMark, AcpMessage } from './AcpMessage';
+import { AcpMessage } from './AcpMessage';
 import { AcpPermissionCard } from './AcpPermissionCard';
 import { AcpProcess } from './AcpProcess';
 import { AcpStartupGroup } from './AcpStartupGroup';
 import { AcpStep } from './AcpStep';
 import { AcpSubagentCard } from './AcpSubagentCard';
 import { AcpSubagentGroup } from './AcpSubagentGroup';
-import { AcpSessionContext, AcpToolContext } from './acpImageCache';
+import { AcpSessionContext } from './acpImageCache';
+import { composerCapabilities } from './composerModel';
 import { carriesInboundImage } from './acpMediaModel';
 import { AcpTerminalLookupContext, createAcpTerminalRegistry, readViewSetting, TimelineFollowContext, writeViewSetting, type AcpTerminalRegistry, type AcpTimelineRowState } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
@@ -114,6 +114,30 @@ function renderRuns(text: string, query: string, caseSensitive: boolean) {
 
 function findItemNode(container: HTMLElement, id: string): HTMLElement | null {
   return [...container.querySelectorAll<HTMLElement>('[data-item-id]')].find((el) => el.dataset.itemId === id) ?? null;
+}
+
+/** A reply can be much taller than the viewport. Center the requested occurrence,
+ *  including in a scrollable code block, in the lines left visible by Find. */
+function revealOccurrence(log: HTMLElement, row: HTMLElement) {
+  log.style.removeProperty('--find-offset');
+  const viewport = log.getBoundingClientRect();
+  const find = log.closest('[data-grid-topology]')?.querySelector('[data-find-mode]')?.getBoundingClientRect();
+  const mark = row.querySelector<HTMLElement>('mark[data-find-current]');
+  const target = mark ?? row;
+  const spot = target.getBoundingClientRect();
+  const inset = find && find.left < spot.right && find.right > spot.left && find.top < viewport.top + viewport.height / 2
+    ? Math.max(0, Math.min(viewport.height - 32, find.bottom - viewport.top + 8))
+    : 0;
+  // Only the first lines can need extra headroom when the scroll is already at zero.
+  const top = spot.top - viewport.top + log.scrollTop;
+  if (top < inset) {
+    const padding = parseFloat(getComputedStyle(log).paddingTop);
+    log.style.setProperty('--find-offset', `${padding + inset - top}px`);
+  }
+  mark?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+  const rect = target.getBoundingClientRect();
+  const room = viewport.height - inset;
+  log.scrollTop += rect.top - viewport.top - inset - Math.max(0, (room - rect.height) / 2);
 }
 
 function focusItemAction(item: HTMLElement) {
@@ -237,6 +261,7 @@ type RowHandlers = {
 
 const SegmentRow = memo(function SegmentRow({
   segment,
+  commandInStatus,
   retry,
   regenerate,
   pairedNotice,
@@ -268,6 +293,7 @@ const SegmentRow = memo(function SegmentRow({
   searchCase,
 }: {
   segment: TimelineSegment;
+  commandInStatus: boolean;
   retry: AcpRetryTarget | null;
   regenerate: AcpRegenerateTarget | null;
   pairedNotice?: AcpNoticeItem;
@@ -347,8 +373,9 @@ const SegmentRow = memo(function SegmentRow({
               data-located={isLocated || undefined}
             >
               <Icon name={request.userQuestion ? 'user' : 'shield'} size={12} className={styles.dockReceiptIcon} />
-              <span className={styles.askAnchorText}>
-                {t('sessions.acpAskAnchorWaiting', { summary: item.title || item.callId })}
+              <span className={styles.askAnchorText} title={item.title || item.callId}>
+                {t(request.userQuestion ? 'sessions.taskNeedsAnswer' : 'sessions.taskNeedsApproval')}{' · '}
+                {renderRuns(item.title || item.callId, searchQuery, searchCase)}
               </span>
               {canFocusActionDock && <button
                 type="button"
@@ -581,7 +608,9 @@ const SegmentRow = memo(function SegmentRow({
           return <p className={`${styles.turn} ${styles.askAnchor}`} data-item-id={item.id} data-acp-ask-anchor={reqId}
             data-decision={item.decision} data-find-hit={isFindActive ? 'active' : undefined} data-located={isLocated || undefined}>
             <Icon name={item.mode === 'url' ? 'link' : 'info'} size={12} className={styles.dockReceiptIcon} />
-            <span className={styles.askAnchorText}>{t('sessions.acpAskAnchorWaiting', { summary })}</span>
+            <span className={styles.askAnchorText} title={summary}>
+              {t('sessions.taskNeedsAnswer')}{' · '}{renderRuns(summary, searchQuery, searchCase)}
+            </span>
             {canFocusActionDock && <button type="button" className={styles.dockReceiptAction} data-acp-receipt-focus=""
               onClick={() => handlers.onFocusActionDock(reqId)}>
               {t('sessions.acpDockedHandleNow', { defaultValue: '去处理' })}
@@ -674,6 +703,7 @@ const SegmentRow = memo(function SegmentRow({
       case 'process':
         return <AcpProcess
           segment={segment}
+          commandInStatus={commandInStatus}
           snapshot={snapshot}
           toolName={toolName}
           renderMarkdown={renderMarkdown}
@@ -776,7 +806,7 @@ const SegmentRow = memo(function SegmentRow({
 
   const ownHead = segment.kind === 'item' && segment.item.kind === 'message' && segment.item.role === 'agent';
   return <>
-    {head && !ownHead && <div className={styles.agentHead} data-acp-agent-head=""><AcpAgentMark />{t('sessions.acpRoleAgent', { tool: toolName })}</div>}
+    {head && !ownHead && <span className={styles.srOnly} data-acp-agent-head="">{t('sessions.acpRoleAgent', { tool: toolName })}</span>}
     {renderBody()}
   </>;
 });
@@ -803,6 +833,7 @@ export type AcpTimelineProps = {
   onLiveProcessVisible?: (visible: boolean, open?: boolean) => void;
   dockedAskUser?: boolean;
   dockedApprovals?: boolean;
+  actionDockExpanded?: boolean;
   onFocusActionDock?: (requestId: string) => void;
   onReuseMessage?: (text: string) => void;
   onBranchMessage?: (message: AcpMessageItem) => void;
@@ -821,6 +852,7 @@ export type AcpTimelineProps = {
   activeFindOccurrence?: number;
   findRevealRevision?: number;
   onActivity?: (activity: ProcessActivity | null) => void;
+  commandInStatus?: boolean;
   onPendingVisibility?: (visibleIds: ReadonlySet<string>) => void;
   jumpDock?: HTMLElement | null;
 };
@@ -855,6 +887,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
   onLiveProcessVisible,
   dockedAskUser = false,
   dockedApprovals = false,
+  actionDockExpanded = false,
   onFocusActionDock,
   onReuseMessage,
   onBranchMessage,
@@ -873,12 +906,12 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
   activeFindOccurrence = 0,
   findRevealRevision = 0,
   onActivity,
+  commandInStatus = false,
   onPendingVisibility,
   jumpDock = null,
 }, ref) {
   const { t } = useTranslation();
   const sessionId = useContext(AcpSessionContext) || snapshot.id;
-  const toolId = useContext(AcpToolContext) || snapshot.toolId;
 
   const frameRef = useRef<HTMLDivElement | null>(null);
   const logRef = useRef<HTMLDivElement | null>(null);
@@ -1096,7 +1129,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
       const marks = node.querySelectorAll<HTMLElement>('mark');
       const target = marks[activeFindOccurrence] ?? marks[0];
       if (!target) return false;
-      target.setAttribute('data-find-current', '');
+      target.setAttribute('data-find-current', 'true');
       return true;
     };
     if (markNow()) return;
@@ -1126,7 +1159,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
   }, [sticky]);
 
   // Locate / scroll to a specific timeline item (used by search, approvals, turn jump, drawer).
-  const scrollToItem = useCallback((targetId: string, options?: { focus?: boolean; groupId?: string; align?: 'center' | 'start' }) => {
+  const scrollToItem = useCallback((targetId: string, options?: { focus?: boolean; groupId?: string; align?: 'center' | 'start' | 'match' }) => {
     const mappedId = turnKeyByNoticeId.get(targetId) ?? targetId;
     const targetIndex = segments.findIndex((seg) => segmentContainsItem(seg, mappedId) || segmentKey(seg) === mappedId);
     setUnfilled(null);
@@ -1136,14 +1169,19 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
 
     sticky.unpin();
     const resolvedGroup = options?.groupId ?? groupIdByItem(segments).get(mappedId) ?? null;
-    setLocatedId(mappedId);
-    setLocatedGroupId(resolvedGroup);
-    setLocateNonce((n) => n + 1);
     window.clearTimeout(locateTimerRef.current);
-    locateTimerRef.current = window.setTimeout(() => {
+    if (options?.align === 'match') {
       setLocatedId(null);
       setLocatedGroupId(null);
-    }, LOCATE_HIGHLIGHT_MS);
+    } else {
+      setLocatedId(mappedId);
+      setLocatedGroupId(resolvedGroup);
+      setLocateNonce((n) => n + 1);
+      locateTimerRef.current = window.setTimeout(() => {
+        setLocatedId(null);
+        setLocatedGroupId(null);
+      }, LOCATE_HIGHLIGHT_MS);
+    }
 
     let attempts = 0;
     const locate = () => {
@@ -1153,6 +1191,13 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
       if (node) {
         const rect = node.getBoundingClientRect();
         if (rect.height > 0) {
+          if (options?.align === 'match') {
+            revealOccurrence(log, node);
+            // Updating the headroom also resizes the scroller's content box.
+            // Keep this deliberate position as the reader's anchor.
+            sticky.unpin();
+            return;
+          }
           const logRect = log.getBoundingClientRect();
           const align = options?.align ?? 'center';
           const delta = align === 'start'
@@ -1178,7 +1223,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
     if (!active || !activeFindItemId) return;
     if (findRevealRevision <= 1 || findRevealRevision === lastRevealedRevRef.current) return;
     lastRevealedRevRef.current = findRevealRevision;
-    scrollToItem(activeFindItemId, { groupId: resolvedFindGroupId ?? undefined, align: 'center' });
+    scrollToItem(activeFindItemId, { groupId: resolvedFindGroupId ?? undefined, align: 'match' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, activeFindItemId, findRevealRevision]);
 
@@ -1340,10 +1385,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
     const dirLabel = snapshot.directory ? displayPath(snapshot.directory) : '';
     const isStarting = snapshot.state === 'starting';
     const isEnded = !live;
+    const { files, commands } = composerCapabilities(snapshot);
+    const showTriggers = live && !login && !isStarting && (onOpenPromptPicker || (onQuickTrigger && (files || commands)));
     return <div className={styles.emptyState} data-acp-empty={snapshot.state}>
-      <div className={styles.emptyIcon}>
-        {toolId ? <ToolIcon toolId={toolId} size={36} /> : <Icon name="chat" size={20} />}
-      </div>
       <h3 className={styles.emptyTitle}>
         {isStarting ? t('sessions.acpEmptyStartingTitle', { tool: toolName })
           : login ? t('sessions.acpEmptyAuthTitle', { tool: toolName })
@@ -1352,8 +1396,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
       </h3>
       {dirLabel && <button
         type="button"
-        className={styles.emptyDirChip}
-        title={t('sessions.copyPath')}
+        className={styles.emptyDir}
+        aria-label={`${t('sessions.copyPath')} · ${dirLabel}`}
+        title={dirLabel}
         onClick={() => {
           void writeClipboard(dirLabel).then((ok) => {
             if (!ok) return;
@@ -1363,36 +1408,32 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
           });
         }}
       >
-        <Icon name={dirCopied ? 'check' : 'folder'} size={12} />
-        <span>{dirCopied ? t('sessions.pathCopied') : dirLabel}</span>
+        <span dir="rtl"><bdi dir="ltr">{dirLabel}</bdi></span>
+        <Icon name={dirCopied ? 'check' : 'copy'} size={12} />
+        {dirCopied && <span role="status" className={styles.srOnly}>{t('sessions.pathCopied')}</span>}
       </button>}
-      {live && !login && !isStarting && (onQuickTrigger || onOpenPromptPicker) && (
-        <div className={styles.emptyTriggers} data-acp-empty-triggers="">
-          {onQuickTrigger && <>
-            <button type="button" className={styles.emptyTriggerChip} data-acp-empty-trigger="mention" onClick={() => onQuickTrigger('@')}>
-              <Icon name="file" size={12} />
-              <span>{t('sessions.acpEmptyTriggerFiles')}</span>
-            </button>
-            <button type="button" className={styles.emptyTriggerChip} data-acp-empty-trigger="slash" onClick={() => onQuickTrigger('/')}>
-              <Icon name="command" size={12} />
-              <span>{t('sessions.acpEmptyTriggerSlash')}</span>
-            </button>
-          </>}
-          {onOpenPromptPicker && <button type="button" className={styles.emptyTriggerChip} data-acp-empty-trigger="prompt" onClick={onOpenPromptPicker}>
-            <Icon name="sparkle" size={12} />
-            <span>{t('sessions.acpEmptyTriggerPrompts')}</span>
-          </button>}
-        </div>
-      )}
+      {showTriggers && <div className={styles.emptyTriggers} data-acp-empty-triggers="">
+        {onQuickTrigger && files && <button type="button" className={styles.emptyTrigger} data-acp-empty-trigger="mention" onClick={() => onQuickTrigger('@')}>
+          {t('sessions.acpEmptyTriggerFiles')}
+        </button>}
+        {onQuickTrigger && commands && <button type="button" className={styles.emptyTrigger} data-acp-empty-trigger="slash" onClick={() => onQuickTrigger('/')}>
+          {t('sessions.acpEmptyTriggerSlash')}
+        </button>}
+        {onOpenPromptPicker && <button type="button" className={styles.emptyTrigger} data-acp-empty-trigger="prompt" onClick={onOpenPromptPicker}>
+          <Icon name="library" size={13} />
+          {t('sessions.acpEmptyTriggerPrompts')}
+        </button>}
+      </div>}
     </div>;
   }
 
   const showJumpLatest = !sticky.pinned && timeline.length > 0;
-  const jumpButton = <div className={styles.jumpFloat} data-acp-jump-float="">
+  const jumpButton = <div className={styles.jumpFloat} data-acp-jump-float="" data-finding={findOpen || undefined}>
     <button
       type="button"
       className={styles.jumpLatest}
       data-acp-jump-latest=""
+      title={t('sessions.acpJumpLatest')}
       onPointerDown={(event) => {
         if (event.button === 0) sticky.jumpToBottom();
       }}
@@ -1410,6 +1451,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
     className={styles.timelineFrame}
     data-acp-timeline-frame=""
     data-find-open={findOpen || undefined}
+    data-find-match={activeFindItemId ? '' : undefined}
     data-has-jump={showJumpLatest || undefined}
   >
     <div
@@ -1460,6 +1502,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
         className={styles.timelineInner}
         data-empty={!timeline.length || undefined}
         data-acp-rows={visibleSegments.length}
+        data-action-dock-expanded={actionDockExpanded || undefined}
       >
         {!timeline.length && renderEmptyState()}
         {hiddenSegmentCount > 0 && !filling?.above && (
@@ -1492,6 +1535,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
               >
                 <SegmentRow
                   segment={segment}
+                  commandInStatus={commandInStatus && segment.kind === 'process' && !!segment.tail}
                   retry={canRetry && retryTarget && segment.kind === 'item' && segment.item.id === retryTarget.turnItemId ? retryTarget : null}
                   regenerate={canRegenerate && regenerateTarget && segment.kind === 'item' && segment.item.id === regenerateTarget.turnItemId ? regenerateTarget : null}
                   pairedNotice={segment.kind === 'item' && segment.item.kind === 'turn' ? noticeByTurnItemId.get(segment.item.id) : undefined}

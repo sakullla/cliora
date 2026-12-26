@@ -14,6 +14,9 @@ import type { ChangedFileEntry } from './changedFilesModel';
 import { buildStepTurns, shownStepTurn, type StepTurn } from './stepTurnsModel';
 import { buildSegments, flattenSubagentSegments, processRichEntries, segmentOptions, type ProcessRichEntry, type SubagentSegment } from './timelineModel';
 import { extractTurnPrompts } from './turnOutlineModel';
+import { subagentOutcomeLabelKey, visibleControls } from './acpView';
+import { subagentTitle, subagentTreeOutcome } from './subagentGroupModel';
+import acpStyles from './acp.module.css';
 import styles from './AcpInspector.module.css';
 
 export type AcpStepsInspectorProps = {
@@ -24,7 +27,6 @@ export type AcpStepsInspectorProps = {
   selectedSubagentId?: string | null;
   onSelectProcess?: (processId: string | null) => void;
   onSelectSubagent?: (sessionId: string | null) => void;
-  onCloseSubagent?: () => void;
   onLocateItem: (itemId: string) => void;
   onOpenDiff?: (files: readonly ChangedFileEntry[], activePath: string, segmentId?: string) => void;
   busyKey?: string;
@@ -57,7 +59,6 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
   selectedSubagentId = null,
   onSelectProcess,
   onSelectSubagent,
-  onCloseSubagent,
   onLocateItem,
   onOpenDiff,
   busyKey = '',
@@ -94,6 +95,7 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
 
   // The chosen subagent alone decides the view, so "details" in the conversation always leads to steps.
   const showingSubagents = Boolean(selectedSubagentId) && subagentSegments.length > 0;
+  const pending = useMemo(() => new Set(snapshot.pending), [snapshot.pending]);
 
   const rowSnapshot = useMemo<AcpTimelineRowState>(() => ({
     id: snapshot.id,
@@ -193,10 +195,6 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
           subagents={subagentSegments}
           selectedSessionId={selectedSubagentId}
           onSelectSubagent={(sid) => onSelectSubagent?.(sid)}
-          onCloseSubagent={() => {
-            onSelectSubagent?.(null);
-            onCloseSubagent?.();
-          }}
           snapshot={rowSnapshot}
           toolName={toolName}
           streamingId={streamingId}
@@ -236,6 +234,7 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
                 onClick={() => showTurn(turns[turn.index - 2])}
               />
               <FilterSelect
+                variant="quiet"
                 label={`${t('sessions.acpTurnSelect')} · ${shownTurnText}`}
                 title={shownTurnText}
                 searchLabel={t('sessions.acpTurnSearch')}
@@ -286,6 +285,9 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
           parts.flatMap((part) => part.entries.map((entry, entryIndex) => {
             const partStart = entryIndex === 0 ? part.id : undefined;
             if (entry.kind === 'subagent') {
+              const title = visibleControls(subagentTitle(entry) || `${t('sessions.acpSubagentFallback')} ${subagentSegments.indexOf(entry) + 1}`);
+              const outcome = subagentTreeOutcome(entry, { turnOpen: !part.ended, pending });
+              const state = t(subagentOutcomeLabelKey(outcome, entry.item.state));
               return (
                 <button
                   key={entry.id}
@@ -293,13 +295,14 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
                   className={styles.stepsSubagentRow}
                   data-acp-steps-subagent-row={entry.item.sessionId}
                   data-acp-steps-part={partStart}
+                  title={`${title} · ${state}`}
                   onClick={() => {
                     onSelectSubagent?.(entry.item.sessionId);
                   }}
                 >
                   <Icon name="branch" size={13} />
-                  <span className={styles.stepsSubagentTitle}>{entry.item.title || entry.item.sessionId}</span>
-                  <span className={styles.stepsSubagentMeta}>{entry.item.state ?? 'completed'}</span>
+                  <span className={styles.stepsSubagentTitle}>{title}</span>
+                  <span className={outcome === 'done' ? acpStyles.srOnly : acpStyles.subagentState} data-state={outcome}>{state}</span>
                   <Icon name="chevronRight" size={12} />
                 </button>
               );
@@ -335,7 +338,7 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
       </div>
       {viewingOlder && latest && (
         <div className={styles.turnLatest}>
-          <Button size="sm" data-acp-turn-latest={newerArrived ? 'new' : ''} onClick={() => showTurn(latest)}>
+          <Button size="sm" variant="ghost" data-acp-turn-latest={newerArrived ? 'new' : ''} onClick={() => showTurn(latest)}>
             {t(newerArrived ? 'sessions.acpTurnLatestNew' : 'sessions.acpTurnLatest')}
             <Icon name="arrowDown" size={12} />
           </Button>

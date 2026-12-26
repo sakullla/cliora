@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import type { KeyboardEvent, MouseEvent, PointerEvent } from 'react';
 import { Icon } from '../../components/Icon';
 import { Button, IconButton } from '../../components/ui';
@@ -70,7 +71,7 @@ export type RailSession = {
   taskHint: string | null;
   /** The terminal's own command phase or program progress, worded; null when there is nothing to say. */
   command: SessionCommand | null;
-  /** 0 or 1 while the session is on screen in a split; null otherwise. */
+  /** Zero-based position in the visible grid, null outside a split. */
   pane: number | null;
   /** Whether this row is an ACP conversation or a terminal session. */
   kind?: 'acp' | 'terminal';
@@ -135,6 +136,12 @@ export function matchesRailFilter(item: RailSession, filter: RailStatusFilter): 
  */
 export function railNeedsAttention(item: RailSession): boolean {
   return item.bucket === 'attention' || item.task === 'needsYou' || item.attention;
+}
+
+export function shortWaitLabel(item: RailSession, t: TFunction) {
+  if (item.requestKinds?.includes('approval') || item.taskLabel === t('sessions.taskNeedsApproval')) return t('sessions.railWaitApproval');
+  if (item.requestKinds?.includes('question') || item.taskLabel === t('sessions.taskNeedsAnswer')) return t('sessions.railWaitAnswer');
+  return item.requestKinds?.includes('login') ? t('sessions.railWaitLogin') : t('sessions.railWaitAction');
 }
 
 export function groupRailSessions(
@@ -240,8 +247,8 @@ export function groupRailSessions(
     renderedIds,
   };
 }
-/** Search stays reachable whenever at least one session exists (R2). */
-export const RAIL_SEARCH_MIN = 1;
+/** One session keeps a search button. From the second on the field stays open. */
+const RAIL_SEARCH_MIN = 2;
 
 /** A folder label that folds its shared head first, so sibling checkouts stay distinguishable. */
 export function PlaceLabel({ text, parts }: { text: string; parts?: PlaceParts }) {
@@ -372,6 +379,8 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
   const swallowClick = useRef(false);
   const [drag, setDrag] = useState<DragView | null>(null);
   const [organizing, setOrganizing] = useState(false);
+  const [searchOpened, setSearchOpened] = useState(false);
+  const searchButton = useRef<HTMLButtonElement>(null);
   const [batchSelectedIds, setBatchSelectedIds] = useState<string[]>([]);
   const [renameDraft, setRenameDraft] = useState('');
   const renameInputRef = useRef<HTMLInputElement>(null);
@@ -414,7 +423,9 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
   // Dragging reorders the visible vertical list only: the narrow strip scrolls sideways and a
   // searched/filtered/organizing list hides or selects sessions whose place would be ambiguous.
   const canDrag = !!onReorder && !narrow && !search.trim() && statusFilter === 'all' && !organizing && !renamingSessionId;
-  const showSearch = !compact && !narrow && (total >= RAIL_SEARCH_MIN || !!search);
+  const single = total === 1;
+  const showSearch = !compact && !narrow && (total >= RAIL_SEARCH_MIN || !!search || (single && searchOpened));
+  const singleToolbar = single && !showSearch;
   const toggleLabel = compact ? t('sessions.railExpand') : t('sessions.railCollapse');
   const newTitle = `${t('sessions.newSession')} (${altLabel}+N)`;
   const toggleTitle = `${toggleLabel} (${modLabel}+Shift+B) · ${t('sessions.railToggleHint')}`;
@@ -621,11 +632,8 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
     // and worded; output is a moving mark; a failure, a command or a lost connection has its words.
     const idle = item.task === 'unknown' && session.running && item.taskLabel === t('sessions.stateIdle');
     const marked = !pending && (needsYou || hasActivityMark(rowTone));
-    const waitWord = item.requestKinds?.includes('approval') || item.taskLabel === t('sessions.taskNeedsApproval') ? t('sessions.railWaitApproval')
-      : item.requestKinds?.includes('question') || item.taskLabel === t('sessions.taskNeedsAnswer') ? t('sessions.railWaitAnswer')
-        : item.requestKinds?.includes('login') ? t('sessions.railWaitLogin') : t('sessions.railWaitAction');
     const stateWord = pending ? t('sessions.sshNeedsCheck')
-      : needsYou && item.task !== 'error' ? waitWord
+      : needsYou && item.task !== 'error' ? shortWaitLabel(item, t)
         : command ? command.label
           : failed || item.task === 'error' ? t('sessions.railFailed')
             : item.task === 'working' || idle || (item.task === 'ended' && !groupLabel) ? '' : item.taskLabel;
@@ -709,8 +717,8 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
           <span className={styles.srOnly}>{[headline === item.name ? '' : item.name, branchHint, modeHint, yolo ? t('sessions.modeYolo') : '', item.taskLabel, item.taskHint, exitHint, item.command?.label ?? '', unreadHint].filter(Boolean).join(' · ')}</span>
         </span>
         <span className={styles.sessionMeta} data-tone={stateTone} data-needs={needsYou || undefined} data-task={item.task} data-command={command?.tone} aria-hidden="true">
-          {session.running && item.elapsed && !stateWord && <span className={styles.sessionTime}>{item.elapsed}</span>}
-          {item.pane != null && <span className={styles.paneTag} title={t('sessions.splitView')}>{item.pane + 1}</span>}
+          {session.running && item.elapsed && !stateWord && item.pane == null && <span className={styles.sessionTime}>{item.elapsed}</span>}
+          {item.pane != null && !stateWord && <span className={styles.paneTag} title={t('sessions.splitView')}>{item.pane + 1}</span>}
           {(marked || stateWord) && <span className={styles.sessionMark}>
             {stateWord && <span className={styles.sessionState}>{stateWord}</span>}
             {marked && !compact && <SessionActivityIcon tone={rowTone} slot="rail" />}
@@ -731,7 +739,11 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
     </div>;
   };
 
-  return <aside className={styles.rail} aria-label={t('sessions.listLabel')} data-slim={compact || undefined} data-strip={narrow || undefined} data-docked={docked || undefined} data-drawer={drawer || undefined}>
+  return <aside className={styles.rail} aria-label={t('sessions.listLabel')} data-slim={compact || undefined} data-strip={narrow || undefined} data-docked={docked || undefined} data-drawer={drawer || undefined}
+    onBlur={(event) => {
+      // Keep the toolbar in place until a click on its own buttons has completed.
+      if (single && !search && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setSearchOpened(false);
+    }}>
     <div className={styles.railHead} onDoubleClick={(event) => { if (!narrow && !drawer && event.target === event.currentTarget) onToggleSlim(); }}>
       <div className={styles.railTitleRow}>
         {/* Docked in the app sidebar, the navigation already names the page and each group
@@ -740,11 +752,11 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
         {!compact && !narrow && !docked && !drawer && total > 0 && <span className={styles.railCount} title={t('sessions.summary', { running, ended })}><span className={styles.liveDot} data-live={running > 0 || undefined} aria-hidden="true" />{running > 0 ? t('sessions.runningCount', { count: running }) : t('sessions.railQuiet')}</span>}
         <span className={styles.railCompactLabel} aria-hidden="true"><Icon name="terminal" size={16} /></span>
         {narrow && !compact && inboxSlot}
-        {canLaunch && (compact || narrow) && <IconButton size="sm" variant="primary" className={styles.newSessionBtn} aria-label={t('sessions.newSession')} {...(compact ? { 'data-tip': newTitle } : { title: newTitle })} aria-keyshortcuts="Alt+N" onClick={onNewSession} icon={<Icon name="plus" size={16} />} />}
+        {canLaunch && (compact || narrow) && <IconButton size="sm" variant="ghost" className={styles.newSessionBtn} aria-label={t('sessions.newSession')} {...(compact ? { 'data-tip': newTitle } : { title: newTitle })} aria-keyshortcuts="Alt+N" onClick={onNewSession} icon={<Icon name="plus" size={16} />} />}
       </div>
-      {!compact && !narrow && !showSearch && (canLaunch || inboxSlot) && (
+      {!compact && !narrow && !showSearch && !single && (canLaunch || inboxSlot) && (
         <div className={styles.railPrimaryRow}>
-          {canLaunch && <Button variant="primary" className={styles.railNewBtn} aria-label={t('sessions.newSession')} title={`${t('sessions.newSession')} (${altLabel}+N)`} aria-keyshortcuts="Alt+N" onClick={onNewSession} icon={<Icon name="plus" size={15} />}><span>{t('sessions.newSession')}</span><kbd className={styles.railNewKbd} aria-hidden="true">{altLabel} N</kbd></Button>}
+          {canLaunch && <Button variant="ghost" className={styles.railNewBtn} aria-label={t('sessions.newSession')} title={`${t('sessions.newSession')} (${altLabel}+N)`} aria-keyshortcuts="Alt+N" onClick={onNewSession} icon={<Icon name="plus" size={15} />}><span>{t('sessions.newSession')}</span><kbd className={styles.railNewKbd} aria-hidden="true">{altLabel} N</kbd></Button>}
           {inboxSlot}
         </div>
       )}
@@ -752,32 +764,61 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
       {showSearch && <div className={styles.railTools}>
         <div className={styles.railSearchField} data-field-frame="">
           <Icon name="search" size={14} />
-          <input type="search" value={search} data-rail-search="" placeholder={t('sessions.railSearchHint')} title={t('sessions.searchPlaceholder')} aria-label={t('sessions.searchPlaceholder')} onChange={(event) => onSearch(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape' && search) { event.preventDefault(); onSearch(''); } }} />
+          <input type="search" value={search} data-rail-search="" autoFocus={single && searchOpened}
+            placeholder={t('sessions.railSearchHint')} title={t('sessions.searchPlaceholder')} aria-label={t('sessions.searchPlaceholder')}
+            onChange={(event) => onSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === 'ArrowDown' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+                event.preventDefault();
+                listRef.current?.querySelector<HTMLElement>('[role="tab"]')?.focus();
+                return;
+              }
+              if (event.key !== 'Escape') return;
+              if (search) {
+                event.preventDefault();
+                onSearch('');
+              } else if (single) {
+                event.preventDefault();
+                setSearchOpened(false);
+                requestAnimationFrame(() => searchButton.current?.focus());
+              }
+            }}
+          />
           {search && <button type="button" className={styles.railSearchClear} aria-label={t('sessions.clearFilter')} title={t('sessions.clearFilter')} onClick={() => onSearch('')}><Icon name="close" size={12} /></button>}
         </div>
-        {canLaunch && <IconButton variant="primary" className={styles.railNewSquare} aria-label={t('sessions.newSession')} title={`${t('sessions.newSession')} (${altLabel}+N)`} aria-keyshortcuts="Alt+N" onClick={onNewSession} icon={<Icon name="plus" size={16} />} />}
+        {canLaunch && <IconButton variant="ghost" className={styles.railNewSquare} aria-label={t('sessions.newSession')} title={`${t('sessions.newSession')} (${altLabel}+N)`} aria-keyshortcuts="Alt+N" onClick={onNewSession} icon={<Icon name="plus" size={16} />} />}
       </div>}
-      {/* Always one line, also at zero: a session that starts to wait must not push the list down. */}
-      {!compact && !narrow && total > 0 && <div className={styles.railSummaryRow} data-rail-summary="">
-        {/* This host only. "Nothing" is said when the inbox, which spans all hosts, agrees. */}
-        {needsCount > 0
-          // One entry with two parts: the line opens the next session, its end opens the inbox.
-          ? <span key="needs" className={styles.railNeedsGroup} data-inbox-more={inboxCount > needsCount ? '' : undefined}><button type="button" className={styles.railNeeds} data-rail-needs={needsCount}
-            aria-label={t('sessions.railNeedsLabel', { count: needsCount })} title={t('sessions.railNeedsLocate')} onClick={locateNext}>
-            <Icon name="arrowRight" size={12} />
-            <span>{t('sessions.railNeeds', { count: needsCount })}</span>
-          </button>{inboxSlot}</span>
-          : <button key="inbox" type="button" className={styles.railNeeds} data-rail-needs={0} data-quiet="" disabled={inboxCount === 0}
-            data-inbox-opener={inboxCount > 0 ? '' : undefined} data-inbox-trigger={inboxCount > 0 ? '' : undefined} aria-haspopup={inboxCount > 0 ? 'dialog' : undefined} aria-expanded={inboxCount > 0 ? inboxOpen : undefined}
-            aria-label={inboxCount > 0 ? `${t('sessions.railNeedsHereNone')} ${t('sessions.railNeedsInbox', { count: inboxCount })}` : undefined} title={inboxCount > 0 ? t('sessions.railNeedsElsewhereHint', { count: inboxCount }) : undefined} onClick={(event) => onToggleInbox(event.currentTarget)}>
-            <Icon name={inboxCount > 0 ? 'bell' : 'check'} size={12} />
-            {inboxCount > 0
-              // The count that is not zero stays: this host's part leaves the line first.
-              ? <span className={styles.railElsewhere}><span>{t('sessions.railNeedsHereNone')}</span>{' '}<span data-rail-inbox-count="" data-inbox-count={inboxCount}>{t('sessions.railNeedsInbox', { count: inboxCount })}</span></span>
-              : <span>{t('sessions.railNeedsNone')}</span>}
-          </button>}
-        {workingCount > 0 && <span className={styles.railWorking}>{t('sessions.railWorking', { count: workingCount })}</span>}
+      {/* The heading and live status use the same line. Starting or finishing work never moves a session row. */}
+      {!compact && !narrow && total > 0 && <div className={styles.railSummaryRow} data-rail-summary="" data-single={singleToolbar || undefined}>
+        {needsCount > 0 ? (
+          <span className={styles.railNeedsGroup} data-inbox-more={inboxCount > needsCount ? '' : undefined}>
+            <button type="button" className={styles.railNeeds} data-rail-needs={needsCount}
+              aria-label={t('sessions.railNeedsLabel', { count: needsCount })} title={t('sessions.railNeedsLocate')} onClick={locateNext}>
+              <span>{t('sessions.railNeeds', { count: needsCount })}</span>
+            </button>
+            {inboxSlot}
+          </span>
+        ) : inboxCount > 0 ? (
+          <button type="button" className={styles.railNeeds} data-rail-needs={0} data-quiet=""
+            data-inbox-opener="" data-inbox-trigger="" aria-haspopup="dialog" aria-expanded={inboxOpen}
+            aria-label={`${t('sessions.railNeedsHereNone')} ${t('sessions.railNeedsInbox', { count: inboxCount })}`}
+            title={t('sessions.railNeedsElsewhereHint', { count: inboxCount })} onClick={(event) => onToggleInbox(event.currentTarget)}>
+            <Icon name="bell" size={12} />
+            <span data-rail-inbox-count="" data-inbox-count={inboxCount}>{t('sessions.railNeedsInbox', { count: inboxCount })}</span>
+          </button>
+        ) : singleToolbar && canLaunch ? (
+          <Button variant="ghost" className={styles.railNewBtn} title={newTitle} aria-keyshortcuts="Alt+N"
+            onClick={onNewSession} icon={<Icon name="plus" size={16} />}><span>{t('sessions.newSession')}</span></Button>
+        ) : !workingCount && <span className={styles.railSummaryLabel}>{t('sessions.listLabel')}</span>}
+        {!singleToolbar && workingCount > 0 && <span className={styles.railWorking}>{t('sessions.railWorking', { count: workingCount })}</span>}
         <span className={styles.railSummaryTools}>
+          {singleToolbar && <>
+            {canLaunch && (needsCount > 0 || inboxCount > 0) && <IconButton size="sm" aria-label={t('sessions.newSession')}
+              title={newTitle} aria-keyshortcuts="Alt+N" onClick={onNewSession} icon={<Icon name="plus" size={16} />} />}
+            <IconButton size="sm" ref={searchButton} aria-label={t('sessions.searchPlaceholder')}
+              onClick={() => setSearchOpened(true)} icon={<Icon name="search" size={14} />} />
+          </>}
           {showOrganizeToggle && <RowMenu label={t('sessions.railListMenu')} title={t('sessions.railListMenu')} className={styles.railListMenu}>
             {() => <button type="button" role="menuitem" data-rail-organize="" onClick={() => { setOrganizing(!organizing); setBatchSelectedIds([]); }}>
               <Icon name={organizing ? 'check' : 'archive'} size={16} /><span>{organizing ? t('sessions.railOrganizeDone') : t('sessions.railOrganize')}</span>

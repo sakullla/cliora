@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
-import { Button } from '../../components/ui';
+import { Button, IconButton } from '../../components/ui';
 
 type OnboardingStep = { id: string; label: string; detail: string; action: string; done: boolean; run: () => void };
 
@@ -22,21 +22,17 @@ export function OnboardingCard({ doneTools, doneConfig, doneLaunch, onManageTool
   ];
   return <section className="onboarding-card" aria-label={t('home.onboarding.label')}>
     <div className="onboarding-head">
-      <div>
-        <h2>{t('home.onboarding.title')}</h2>
-        <p>{t('home.onboarding.hint')}</p>
-      </div>
-      <div className="onboarding-head-actions">
-        <span className="onboarding-progress">{t('home.onboarding.progress', { done: steps.filter((step) => step.done).length, total: steps.length })}</span>
-        <Button size="sm" variant="ghost" icon={<Icon name="close" size={14} />} onClick={onClose}>{t('home.onboarding.close')}</Button>
-      </div>
+      <h2>{t('home.onboarding.title')}</h2>
+      <span className="onboarding-progress">{t('home.onboarding.progress', { done: steps.filter((step) => step.done).length, total: steps.length })}</span>
+      <IconButton size="sm" aria-label={t('home.onboarding.close')} icon={<Icon name="close" size={14} />} onClick={onClose} />
     </div>
     <ol className="onboarding-steps">
       {steps.map((step, index) => <li key={step.id} data-done={step.done || undefined}>
         <span className="onboarding-check" aria-hidden="true">{step.done ? <Icon name="check" size={14} /> : index + 1}</span>
-        <span className="onboarding-copy"><strong>{step.label}</strong><small>{step.detail}</small></span>
+        <span className="onboarding-copy">{step.label}</span>
         <span className="sr-only">{step.done ? t('home.onboarding.done') : t('home.onboarding.pending')}</span>
-        <Button size="sm" variant="ghost" className="onboarding-action" onClick={step.run}>{step.action} <span aria-hidden="true">→</span></Button>
+        <Button size="sm" variant={step.id === 'tools' && !doneTools ? 'primary' : 'ghost'}
+          title={step.detail} aria-description={step.detail} onClick={step.run}>{step.action}</Button>
       </li>)}
     </ol>
   </section>;

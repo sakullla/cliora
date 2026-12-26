@@ -1,7 +1,7 @@
 import { confirmAction } from '../../../lib/confirm';
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon, type IconName } from '../../../components/Icon';
+import { Icon } from '../../../components/Icon';
 import type { AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
@@ -102,24 +102,6 @@ function actionKindOf(item: AcpActionDockItem): AcpActionKind {
   return item.permission?.userQuestion ? 'question' : 'permission';
 }
 
-function actionKindMeta(
-  item: AcpActionDockItem,
-  t: { (key: string): string; (key: string, opts: Record<string, unknown>): string },
-): { icon: IconName; label: string } {
-  if (item.kind === 'access') {
-    return { icon: 'folder', label: t('sessions.acpCardAccess') };
-  }
-  if (item.kind === 'elicitation') {
-    return item.mode === 'url'
-      ? { icon: 'link', label: t('sessions.acpCardUrl') }
-      : { icon: 'info', label: t('sessions.acpCardElicitation') };
-  }
-  if (item.permission?.userQuestion) {
-    return { icon: 'user', label: t('sessions.taskNeedsAnswer') };
-  }
-  return { icon: 'shield', label: t(permissionActionKey(item.toolKind)) };
-}
-
 /** The dock names a permission by what it would do ("运行命令"), so the command itself
  *  reads once, in the card body (D6). */
 function permissionActionKey(kind: string | null | undefined): string {
@@ -186,7 +168,7 @@ function isEditableOrOverlayTarget(target: EventTarget | null): boolean {
   const element = target instanceof Element ? target : null;
   if (!element) return false;
   return Boolean(element.closest(
-    'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="dialog"], [role="menu"], [role="listbox"]',
+    'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="dialog"], [role="menu"], [role="listbox"], [data-acp-inspector]',
   ));
 }
 
@@ -288,6 +270,7 @@ export function AcpActionDock({
   // One id prefix per dock, so two split panes never claim the same tab/panel pair.
   const dockId = useId();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const panelRef = useRef<HTMLDivElement>(null);
   const stepRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   // A successful reply may arrive before the corresponding timeline update.
@@ -499,6 +482,15 @@ export function AcpActionDock({
   const activeId = activeItem ? requestIdOf(activeItem) : '';
   const activeKind = activeItem ? actionKindOf(activeItem) : null;
   const activeAnswerable = activeId ? !batchLocks.has(activeId) && acpCardAnswerable(snapshot, activeId) : false;
+
+  // Each approval starts at its command, even after reviewing a long diff in the
+  // previous tab. Paging and keyboard navigation must keep the selected tab visible.
+  useLayoutEffect(() => {
+    if (minimized) return;
+    if (panelRef.current) panelRef.current.scrollTop = 0;
+    const tab = effectiveSection === 'ask' ? stepRefs.current[activeAskIndex] : tabRefs.current[activeApprovalIndex];
+    tab?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeId, activeAskIndex, activeApprovalIndex, effectiveSection, minimized]);
 
   const askProgress = useMemo(
     () => computeAskUserProgress(
@@ -923,7 +915,8 @@ export function AcpActionDock({
       if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       if (!/^[1-9]$/.test(event.key)) return;
       const dock = dockRef.current;
-      if (!dock || dock.offsetParent === null) return;
+      // A full-pane review preserves the hidden dock's layout and its draft answers.
+      if (!dock || dock.offsetParent === null || dock.closest('[inert]')) return;
       const target = event.target as HTMLElement | null;
       if (isEditableOrOverlayTarget(target)) return;
       // In split view, only act for the focused pane (or when focus is already inside this dock).
@@ -1145,15 +1138,11 @@ export function AcpActionDock({
   const dockLabel = hasApprovals && effectiveSection === 'approvals'
     ? t('sessions.acpActionDockLabel', { defaultValue: '待处理行动' })
     : t('sessions.acpAskDockLabel');
-  const dockCountLabel = effectiveSection === 'ask'
-    ? (isMultiAskStep
-      ? t('sessions.acpAskDockCount', { count: askSteps.length })
-      : t('sessions.acpAskDockLabel'))
-    : (hasApprovals
-      ? t('sessions.acpActionDockCount', { count: approvalItems.length, defaultValue: '待处理（{{count}}）' })
-      : t('sessions.acpAskDockCount', { count: liveItems.length }));
-
-  const kindMeta = actionKindMeta(activeItem, t);
+  const actionLabel = effectiveSection === 'ask'
+    ? t(activeAskStep?.kind === 'url' ? 'sessions.acpCardUrl' : 'sessions.acpAskDockLabel')
+    : activeItem.kind === 'tool'
+      ? t(permissionActionKey(activeItem.toolKind))
+      : t('sessions.acpCardAccess');
   const activeSummary = effectiveSection === 'ask' && activeAskStep?.title
     ? previewText(activeAskStep.title) || summarizeDockItem(activeItem, snapshot.directory, t, dockLabel)
     : summarizeDockItem(activeItem, snapshot.directory, t, dockLabel);
@@ -1221,9 +1210,7 @@ export function AcpActionDock({
   if (minimized) {
     const minBadgeText = effectiveSection === 'ask' && isMultiAskStep
       ? uiCopy.minimizedProgress(askProgress.answered, askProgress.total)
-      : (hasApprovals && effectiveSection === 'approvals'
-        ? t('sessions.acpActionDockCount', { count: liveItems.length, defaultValue: '待处理（{{count}}）' })
-        : dockCountLabel);
+      : liveItems.length > 1 ? t('sessions.acpActionDockCount', { count: liveItems.length }) : actionLabel;
     return <section
       ref={dockRef}
       className={styles.askDockMinimized}
@@ -1236,10 +1223,9 @@ export function AcpActionDock({
       aria-label={dockLabel}
     >
       <span className={styles.askMinBadge}>
-        <Icon name={kindMeta.icon} size={12} />
+        <span className={styles.askWaitingDot} aria-hidden="true" />
         <span>{minBadgeText}</span>
       </span>
-      <span className={styles.actionKindPill} data-kind={activeKind ?? undefined}>{kindMeta.label}</span>
       <span className={styles.askMinSummary} title={activeSummary}>{visibleControls(activeSummary)}</span>
       {subagentName && <span className={styles.askSourceTag} title={sourceLabel}>{visibleControls(sourceLabel)}</span>}
       <div className={styles.askMinActions}>
@@ -1247,9 +1233,12 @@ export function AcpActionDock({
           type="button"
           className={styles.askHeadAction}
           data-acp-ask-context=""
+          aria-label={t('sessions.acpAskDockViewContext')}
+          title={t('sessions.acpAskDockViewContext')}
           onClick={() => onLocateContext(activeItem.id)}
         >
-          {t('sessions.acpAskDockViewContext')}
+          <Icon name="arrowUpRight" size={13} />
+          <span>{t('sessions.acpAskDockViewContext')}</span>
         </button>}
         <button
           type="button"
@@ -1295,20 +1284,14 @@ export function AcpActionDock({
     data-ask-step-count={effectiveSection === 'ask' ? askSteps.length : undefined}
     data-ask-step-index={effectiveSection === 'ask' ? activeAskIndex : undefined}
     data-active-request-id={activeId}
-    aria-label={dockLabel}
+    aria-label={hasMixedSections ? `${dockLabel} · ${actionLabel}` : dockLabel}
     onKeyDown={handleDockKeyDown}
   >
     {/* Fixed Header */}
     <div className={styles.askDockHead}>
       <div className={styles.askDockHeadLeft}>
-        <span className={styles.askDockBadge}>
-          <span className={styles.actionDockPulse} aria-hidden="true" />
-          <Icon name={kindMeta.icon} size={12} />
-          <span>{dockCountLabel}</span>
-        </span>
-        {effectiveSection === 'approvals' && hasApprovals && (
-          <span className={styles.actionKindPill} data-kind={activeKind ?? undefined}>{kindMeta.label}</span>
-        )}
+        <span className={styles.askWaitingDot} aria-hidden="true" />
+        {!hasMixedSections && <span className={styles.askDockBadge}>{actionLabel}</span>}
         {hasMixedSections && <div className={styles.askSectionSwitch} role="group" aria-label={uiCopy.sectionSwitcherLabel} data-acp-dock-sections="">
           <button
             type="button"
@@ -1336,35 +1319,12 @@ export function AcpActionDock({
         </span>}
       </div>
       <div className={styles.askDockHeadRight}>
-        {effectiveSection === 'approvals' && approvalItems.length > 1 && <div className={styles.askPager} role="group" aria-label={dockLabel}>
-          <button
-            type="button"
-            className={styles.askIconAction}
-            data-acp-ask-prev=""
-            aria-label={t('sessions.acpAskDockPrev')}
-            title={t('sessions.acpAskDockPrev')}
-            onClick={() => selectApprovalByOffset(-1)}
-          >
-            <Icon name="chevronLeft" size={12} />
-          </button>
-          <span className={styles.askPagerIndex} data-acp-ask-index="">
-            {t('sessions.acpAskDockIndex', { current: activeApprovalIndex + 1, total: approvalItems.length })}
-          </span>
-          <button
-            type="button"
-            className={styles.askIconAction}
-            data-acp-ask-next=""
-            aria-label={t('sessions.acpAskDockNext')}
-            title={t('sessions.acpAskDockNext')}
-            onClick={() => selectApprovalByOffset(1)}
-          >
-            <Icon name="chevronRight" size={12} />
-          </button>
-        </div>}
         {onLocateContext && <button
           type="button"
           className={styles.askHeadAction}
           data-acp-ask-context=""
+          aria-label={t('sessions.acpAskDockViewContext')}
+          title={t('sessions.acpAskDockViewContext')}
           onClick={() => onLocateContext(activeItem.id)}
         >
           <Icon name="arrowUpRight" size={11} />
@@ -1376,6 +1336,7 @@ export function AcpActionDock({
           data-acp-ask-minimize=""
           aria-expanded="true"
           aria-label={t('sessions.acpAskDockMinimize')}
+          aria-keyshortcuts="Escape"
           title={t('sessions.acpAskDockMinimize')}
           onClick={() => toggleMinimized(true)}
         >
@@ -1449,7 +1410,6 @@ export function AcpActionDock({
       aria-busy={batchRunning || undefined}
     >
       <span className={acpStyles.batchSummary} data-acp-batch-summary="">
-        <Icon name="shield" size={12} />
         <span>
           {batchRunning
             ? t('sessions.acpBatchRunning')
@@ -1480,34 +1440,59 @@ export function AcpActionDock({
       </div>
     </div>}
 
-    {/* Approval Item Tabs (when > 1 approval items) */}
-    {effectiveSection === 'approvals' && approvalItems.length > 1 && <div className={styles.askTabs} role="tablist" aria-label={dockLabel} onKeyDown={handleApprovalTabsKeyDown}>
-      {approvalItems.map((item, index) => {
-        const id = requestIdOf(item);
-        const selected = id === activeId;
-        const itemKind = actionKindOf(item);
-        const itemMeta = actionKindMeta(item, t);
-        const tabSummary = summarizeDockItem(item, snapshot.directory, t, `${index + 1}`);
-        return <button
-          key={id}
-          ref={(node) => { tabRefs.current[index] = node; }}
-          id={`${dockId}-tab-${index}`}
+    {effectiveSection === 'approvals' && approvalItems.length > 1 && <div className={styles.askRequestNav}>
+      <div className={styles.askPager} role="group" aria-label={dockLabel}>
+        <button
           type="button"
-          role="tab"
-          aria-selected={selected}
-          aria-controls={`${dockId}-panel`}
-          tabIndex={selected ? 0 : -1}
-          className={styles.askTab}
-          data-ask-tab={id}
-          data-action-kind={itemKind}
-          title={tabSummary}
-          onClick={() => { setActiveApprovalId(id); setExpiredNotice(''); }}
+          className={styles.askIconAction}
+          data-acp-ask-prev=""
+          aria-label={t('sessions.acpAskDockPrev')}
+          title={t('sessions.acpAskDockPrev')}
+          onClick={() => selectApprovalByOffset(-1)}
         >
-          <span className={styles.askTabNum}>{index + 1}</span>
-          <Icon name={itemMeta.icon} size={11} className={styles.askTabIcon} />
-          <span className={styles.askTabLabel} data-selected={selected || undefined}>{visibleControls(tabSummary)}</span>
-        </button>;
-      })}
+          <Icon name="chevronLeft" size={12} />
+        </button>
+        <span className={styles.askPagerIndex} data-acp-ask-index="">
+          {t('sessions.acpAskDockIndex', { current: activeApprovalIndex + 1, total: approvalItems.length })}
+        </span>
+        <button
+          type="button"
+          className={styles.askIconAction}
+          data-acp-ask-next=""
+          aria-label={t('sessions.acpAskDockNext')}
+          title={t('sessions.acpAskDockNext')}
+          onClick={() => selectApprovalByOffset(1)}
+        >
+          <Icon name="chevronRight" size={12} />
+        </button>
+      </div>
+      <div className={styles.askTabs} role="tablist" aria-label={dockLabel} onKeyDown={handleApprovalTabsKeyDown}>
+        {approvalItems.map((item, index) => {
+          const id = requestIdOf(item);
+          const selected = id === activeId;
+          const itemKind = actionKindOf(item);
+          const tabSummary = summarizeDockItem(item, snapshot.directory, t, `${index + 1}`);
+          return <button
+            key={id}
+            ref={(node) => { tabRefs.current[index] = node; }}
+            id={`${dockId}-tab-${index}`}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            aria-controls={`${dockId}-panel`}
+            tabIndex={selected ? 0 : -1}
+            className={styles.askTab}
+            data-ask-tab={id}
+            data-action-kind={itemKind}
+            aria-label={`${index + 1} ${visibleControls(tabSummary)}`}
+            title={tabSummary}
+            onClick={() => { setActiveApprovalId(id); setExpiredNotice(''); }}
+          >
+            <span className={styles.askTabNum}>{index + 1}</span>
+            {!selected && <span className={styles.askTabLabel}>{visibleControls(tabSummary)}</span>}
+          </button>;
+        })}
+      </div>
     </div>}
 
     {/* Inline Status / Validation / Batch Result Banners */}
@@ -1613,6 +1598,7 @@ export function AcpActionDock({
 
     {/* Adaptive Scrollable Body */}
     <div
+      ref={panelRef}
       className={styles.askDockBody}
       data-acp-ask-body=""
       data-ask-surface={effectiveSection === 'ask' ? 'ask' : 'approval'}
@@ -1720,12 +1706,15 @@ export function AcpActionDock({
       <div className={styles.askActions}>
         {isMultiAskStep && <button
           type="button"
-          className={styles.button}
+          className={`${styles.button} ${styles.askStepBack}`}
           data-acp-ask-prev=""
+          aria-label={uiCopy.prevStep}
+          title={uiCopy.prevStep}
           disabled={askBusy || activeAskIndex === 0}
           onClick={() => jumpToStepIndex(activeAskIndex - 1)}
         >
-          {uiCopy.prevStep}
+          <Icon name="chevronLeft" size={14} />
+          <span>{uiCopy.prevStep}</span>
         </button>}
 
         {activeAskStep.kind === 'url' ? <>
@@ -1733,7 +1722,7 @@ export function AcpActionDock({
             <button
               type="button"
               className={styles.button}
-              data-variant="primary"
+              data-variant={isMultiAskStep && isLastAskStep && submittableRequestCount > 0 ? undefined : 'primary'}
               data-acp-url-accept=""
               disabled={askBusy}
               onClick={() => void handleRespondUrl(activeAskStep.requestId, 'accept')}

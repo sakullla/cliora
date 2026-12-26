@@ -1,33 +1,36 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FilterSelect, type FilterSelectOption } from '../../components/FilterSelect';
 import { Icon } from '../../components/Icon';
 import { toolOptions } from '../../components/ToolIcon';
-import { Badge, Button, IconButton } from '../../components/ui';
+import { Button, IconButton } from '../../components/ui';
 import { native } from '../../lib/native';
-import { displayPath, shortPath } from '../../lib/paths';
-import { preferredLaunchMode, type GitRootInfo, type WorktreeBasePreview } from '../../types/launch';
+import { displayPath, distinctPaths, shortPath } from '../../lib/paths';
+import { preferredLaunchMode, type GitRootInfo, type LaunchSettings, type WorktreeBasePreview } from '../../types/launch';
 import { preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
 import { readLastLaunchTool, readProjectChoice, type LauncherPrefillRequest } from '../sessions/projectLaunchChoice';
 import { repositoryPlaces } from '../workspaces/WorkspaceBrowser';
 import { homeMemory } from './homeMemory';
-import { composerPlaces, recentPlace, type LaunchTargets } from './launchTargets';
+import { canCompose, composerPlaces, recentPlace, type ComposeTarget, type LaunchTargets } from './launchTargets';
 import type { ToolInstalls } from './ManagedTools';
-import { useLaunchSettings } from './useLaunchSettings';
 import styles from './HomeComposer.module.css';
 
 /** The checkout to work in is a folder of its own, a new worktree is made for the task. */
 const NEW_WORKTREE = 'new:';
-const LINES = 8;
+
+export type HomeComposerHandle = { focus: () => void; choose: (target: ComposeTarget) => void };
 
 /**
  * Type a task, see where and with what it runs, start. The workbench launcher does the launching: this only
  * says what it should start with, so checks, attachments, errors and retries exist once.
  */
-export function HomeComposer({ tools, targets, remoteTargetId, installs, onInstall, onLaunch }: {
+export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, remoteIdentity, installs, onInstall, onLaunch }: {
+  ref?: Ref<HomeComposerHandle>;
   tools: AdapterDescriptor[];
   targets: LaunchTargets;
+  settings: LaunchSettings | null;
   remoteTargetId: string;
+  remoteIdentity: string;
   /** What the tool list of this page found. A CLI it says nothing about is not taken for missing. */
   installs: ToolInstalls;
   /** Opens the page where the CLI is installed. */
@@ -35,9 +38,9 @@ export function HomeComposer({ tools, targets, remoteTargetId, installs, onInsta
   onLaunch: (request: LauncherPrefillRequest) => void;
 }) {
   const { t } = useTranslation();
-  const { settings } = useLaunchSettings();
-  const kept = homeMemory.composer?.targetId === remoteTargetId ? homeMemory.composer : undefined;
-  const [text, setText] = useState(homeMemory.composer?.text ?? '');
+  const draft = homeMemory.drafts.get(remoteTargetId);
+  const kept = draft?.identity === remoteIdentity ? draft : undefined;
+  const [text, setText] = useState(kept?.text ?? '');
   const [pickedPlace, setPickedPlace] = useState(kept?.place ?? '');
   const [pickedTool, setPickedTool] = useState(kept?.tool ?? '');
   const [pickedBranch, setPickedBranch] = useState(kept?.branch ?? '');
@@ -45,30 +48,61 @@ export function HomeComposer({ tools, targets, remoteTargetId, installs, onInsta
   const started = useRef(false);
   const remote = remoteTargetId !== 'local';
 
-  useEffect(() => { homeMemory.composer = { targetId: remoteTargetId, text, place: pickedPlace, tool: pickedTool, branch: pickedBranch }; }, [remoteTargetId, text, pickedPlace, pickedTool, pickedBranch]);
+  function focusTask() {
+    field.current?.focus({ preventScroll: true });
+    field.current?.closest('section')?.scrollIntoView({ block: 'nearest' });
+  }
+  useImperativeHandle(ref, () => ({
+    focus: focusTask,
+    choose({ place, tool, checkout }) {
+      setPickedPlace(place);
+      setPickedTool(tool);
+      setPickedBranch(checkout ?? '');
+      focusTask();
+    },
+  }), []);
+
+  useEffect(() => {
+    if (text || pickedPlace || pickedTool || pickedBranch) {
+      homeMemory.drafts.set(remoteTargetId, { identity: remoteIdentity, text, place: pickedPlace, tool: pickedTool, branch: pickedBranch });
+    } else homeMemory.drafts.delete(remoteTargetId);
+  }, [remoteTargetId, remoteIdentity, text, pickedPlace, pickedTool, pickedBranch]);
   // The launcher has the task once this page is left; a refused page change leaves it here.
-  useEffect(() => () => { if (started.current) homeMemory.composer = undefined; }, []);
+  useEffect(() => () => { if (started.current) homeMemory.drafts.delete(remoteTargetId); }, [remoteTargetId]);
   useLayoutEffect(() => {
     const node = field.current;
-    if (!node) return;
-    node.style.height = 'auto';
-    const line = parseFloat(getComputedStyle(node).lineHeight) || 22;
-    node.style.height = `${Math.min(node.scrollHeight, line * LINES)}px`;
+    if (!node || CSS.supports('field-sizing', 'content')) return;
+    // Older webviews need a measurement both on input and when the page narrows.
+    const fit = () => {
+      node.style.height = 'auto';
+      node.style.height = `${node.scrollHeight}px`;
+    };
+    fit();
+    let width = node.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (width === node.clientWidth) return;
+      width = node.clientWidth;
+      fit();
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
   }, [text]);
 
   const places = useMemo(() => composerPlaces(targets, remoteTargetId), [targets, remoteTargetId]);
-  const placeValue = places.has(pickedPlace) ? pickedPlace : recentPlace(places, targets.projects);
+  // A vanished selection must never send the draft to a different repository or CLI.
+  const placeValue = pickedPlace || recentPlace(places, targets.projects);
+  const placeMissing = !places.has(placeValue);
   const place = places.get(placeValue) ?? { kind: 'home' as const };
   const directory = place.kind === 'repository' ? place.path : place.kind === 'project' ? place.project.path : null;
 
-  const launchable = tools.filter((tool) => tool.launchForm !== 'desktop' && tool.launch?.state !== 'unsupported');
+  const launchable = tools.filter(canCompose);
   // The same order as the launcher: a choice saved for the place, the project's own CLI, the last one used.
   const workspaceValue = place.kind === 'project' ? `project:${place.project.id}` : place.kind === 'repository' ? `custom:${place.path}` : place.kind === 'remote' ? `remote:${place.project.id}` : '';
   const saved = readProjectChoice(remoteTargetId, workspaceValue);
   const preferred = place.kind === 'project' || place.kind === 'remote' ? place.project.preferredTool : null;
   // One that is not installed is only taken when it was picked here, or when there is no other.
   const ready = launchable.filter((tool) => !installs[tool.id] || installs[tool.id] === 'installed');
-  const toolId = (launchable.some((tool) => tool.id === pickedTool) ? pickedTool : '')
+  const toolId = pickedTool
     || [saved?.tool, preferred, readLastLaunchTool()].find((id) => ready.some((tool) => tool.id === id))
     || (ready.find((tool) => installs[tool.id] === 'installed') ?? ready[0] ?? launchable[0])?.id || '';
   const missing = installs[toolId] === 'missing';
@@ -104,27 +138,52 @@ export function HomeComposer({ tools, targets, remoteTargetId, installs, onInsta
     const preview = bases?.directory === directory ? bases.preview : null;
     const start = preview?.available ? preview.reference : null;
     list.push({ value: NEW_WORKTREE, label: t('home.composer.newWorktree'), detail: start ? t('home.composer.fromBase', { base: start }) : t('home.composer.fromDefault'), icon: <Icon name="gitWorktree" size={14} /> });
-    for (const base of new Set(preview?.candidates ?? [])) if (base !== start) list.push({ value: `${NEW_WORKTREE}${base}`, label: t('home.composer.newWorktreeFrom', { base }), detail: t('home.composer.fromBase', { base }), icon: <Icon name="gitWorktree" size={14} /> });
+    // An explicit base survives leaving the page. The launcher checks it before it creates a worktree.
+    const candidates = new Set(preview?.candidates ?? []);
+    if (start) candidates.delete(start);
+    const selectedBase = pickedBranch.startsWith(NEW_WORKTREE) && pickedBranch.slice(NEW_WORKTREE.length);
+    if (selectedBase) candidates.add(selectedBase);
+    for (const base of candidates) list.push({ value: `${NEW_WORKTREE}${base}`, label: t('home.composer.newWorktreeFrom', { base }), detail: t('home.composer.fromBase', { base }), icon: <Icon name="gitWorktree" size={14} /> });
     return list;
-  }, [directory, place, root, canBranch, bases, t]);
+  }, [directory, place, root, canBranch, bases, pickedBranch, t]);
   // A repository of a business project starts in its checkout; anywhere else the saved preference decides, as in the launcher.
   const followsPreference = place.kind === 'project' && canBranch && settings?.worktreeLaunch === 'worktree' && !settings.worktreeLaunchError;
-  const branchValue = branchOptions.some((option) => option.value === pickedBranch) ? pickedBranch : followsPreference ? NEW_WORKTREE : directory ?? '';
-  const branchTouched = branchValue === pickedBranch;
+  const branchValue = pickedBranch || (followsPreference ? NEW_WORKTREE : directory ?? '');
+  const branchMissing = !!pickedBranch && !branchOptions.some((option) => option.value === pickedBranch);
+  const problem = placeMissing ? t('home.composer.placeUnavailable')
+    : branchMissing ? t('home.composer.branchUnavailable')
+    : pickedTool && !tool ? t('home.composer.toolUnavailable') : '';
+  const disabled = !tool || !!problem;
 
   const placeOptions = useMemo<FilterSelectOption[]>(() => {
     const list: FilterSelectOption[] = [];
     let group = '';
-    const names = [...places.values()].map((item) => item.kind === 'home' ? '' : item.kind === 'repository' ? item.repository.name : item.project.name);
-    const repeated = new Set(names.filter((name, index) => names.indexOf(name) !== index));
-    // A folder named like its repository says nothing new, unless another one has that name too.
-    const detail = (name: string, path: string) => repeated.has(name) || displayPath(path).split(/[\\/]/).filter(Boolean).at(-1) !== name ? shortPath(displayPath(path)) : undefined;
+    const seen = new Set<string>();
+    const repeated = new Set<string>();
+    const folders: { name: string; path: string }[] = [];
+    for (const item of places.values()) {
+      if (item.kind === 'home') continue;
+      const { name, path } = item.kind === 'repository' ? { name: item.repository.name, path: item.path } : item.project;
+      if (seen.has(name)) repeated.add(name);
+      seen.add(name);
+      if (path) folders.push({ name, path });
+    }
+    const paths = distinctPaths(folders.filter(item => repeated.has(item.name)).map(item => item.path));
+    function folderLabel(name: string, path?: string | null) {
+      if (!path) return { label: name };
+      const full = displayPath(path);
+      const same = full.split(/[\\/]/).filter(Boolean).at(-1) === name;
+      const detail = paths.get(path) ?? (same ? undefined : shortPath(full));
+      // Keep same-named folders distinct even after the menu closes.
+      const triggerLabel = detail && repeated.has(name) ? (same ? detail : `${name} · ${detail}`) : undefined;
+      return { label: name, triggerLabel, detail, keywords: full };
+    }
     for (const [value, item] of places) {
       if (item.kind === 'repository') {
         if (group !== item.workspace.id) { group = item.workspace.id; list.push({ value: `group:${group}`, label: item.workspace.name, group: true, icon: <Icon name="package" size={14} /> }); }
-        list.push({ value, label: item.repository.name, detail: detail(item.repository.name, item.path), keywords: displayPath(item.path), parent: `group:${group}`, icon: <Icon name="folder" size={14} /> });
+        list.push({ value, ...folderLabel(item.repository.name, item.path), parent: `group:${group}`, icon: <Icon name="folder" size={14} /> });
       } else if (item.kind === 'home') list.push({ value, label: t('home.composer.homeFolder'), icon: <Icon name="home" size={14} /> });
-      else list.push({ value, label: item.project.name, detail: item.project.path ? detail(item.project.name, item.project.path) : undefined, keywords: item.project.path ? displayPath(item.project.path) : undefined, icon: <Icon name="folder" size={14} /> });
+      else list.push({ value, ...folderLabel(item.project.name, item.project.path), icon: <Icon name="folder" size={14} /> });
     }
     return list;
   }, [places, t]);
@@ -141,14 +200,14 @@ export function HomeComposer({ tools, targets, remoteTargetId, installs, onInsta
         : { home: true }),
       toolId,
       ...(saved?.tool === toolId ? { interaction: saved.interaction } : {}),
-      ...(place.kind === 'repository' || branchTouched ? { place: worktree ? 'worktree' as const : 'direct' as const } : {}),
+      ...(place.kind === 'repository' || pickedBranch ? { place: worktree ? 'worktree' as const : 'direct' as const } : {}),
       ...(base ? { base } : {}),
       ...(text.trim() ? { initialPrompt: text } : {}),
       ...(submit ? { submit, shownMode: yolo ? 'yolo' as const : 'normal' as const } : {}),
     };
   }
   function start(submit: boolean) {
-    if (!toolId) return;
+    if (disabled) return;
     // The task stays here for when the user comes back.
     if (submit && missing) { onInstall(toolId); return; }
     started.current = true;
@@ -164,18 +223,22 @@ export function HomeComposer({ tools, targets, remoteTargetId, installs, onInsta
   return <section className={styles.composer} aria-label={t('home.composer.label')} data-home-composer>
     <textarea ref={field} rows={1} className={styles.input} value={text} aria-label={t('home.composer.task')} placeholder={t('home.composer.placeholder')} onChange={(event) => setText(event.target.value)} onKeyDown={onKey} />
     <div className={styles.bar}>
-      <FilterSelect className={styles.chip} triggerDetail={false} label={t('home.composer.place')} searchLabel={t('sessions.searchWorkspace')} value={placeValue} options={placeOptions} onChange={(value) => { setPickedPlace(value); setPickedBranch(''); setPickedTool(''); }} />
-      <FilterSelect className={styles.chip} triggerDetail={false} label={t('home.composer.tool')} searchLabel={t('home.launcher.searchTool')} value={toolId} options={toolOptions(launchable).map((option) => installs[option.value] === 'missing' ? { ...option, note: t('home.composer.notInstalled') } : option)} placeholder={t('home.launcher.pickTool')} onChange={setPickedTool} />
-      {directory && (branchOptions.length > 1
-        ? <span className={styles.branch} onPointerEnter={readBases} onFocus={readBases}><FilterSelect className={styles.chip} triggerDetail={false} label={t('home.composer.branch')} value={branchValue} options={branchOptions} onChange={setPickedBranch} /></span>
-        : null)}
-      <Button size="sm" variant="ghost" className={styles.more} icon={<Icon name="sliders" size={14} />} disabled={!toolId} title={t('home.composer.moreHint')} onClick={() => start(false)}>{t('home.composer.more')}</Button>
+      <div className={styles.destination}>
+        <FilterSelect variant="quiet" className={styles.choice} triggerDetail={false} label={t('home.composer.place')} searchLabel={t('sessions.searchWorkspace')} value={placeValue} options={placeOptions} onChange={(value) => { setPickedPlace(value); setPickedBranch(''); setPickedTool(''); }} />
+        {directory && (branchOptions.length > 1 || branchMissing) && (
+          <span className={styles.branch} onPointerEnter={readBases} onFocus={readBases}>
+            <FilterSelect variant="quiet" className={styles.choice} triggerDetail={false} label={t('home.composer.branch')} value={branchValue} options={branchOptions} onChange={(value) => { setPickedPlace(placeValue); setPickedBranch(value); }} />
+          </span>
+        )}
+      </div>
+      <FilterSelect variant="quiet" className={styles.choice} triggerDetail={false} label={t('home.composer.tool')} searchLabel={t('home.launcher.searchTool')} value={toolId} options={toolOptions(launchable).map((option) => installs[option.value] === 'missing' ? { ...option, note: t('home.composer.notInstalled') } : option)} placeholder={t('home.launcher.pickTool')} onChange={setPickedTool} />
+      <Button size="sm" variant="ghost" className={styles.more} icon={<Icon name="sliders" size={14} />} disabled={disabled} aria-label={t('home.composer.more')} title={t('home.composer.moreHint')} onClick={() => start(false)}><span>{t('home.composer.more')}</span></Button>
       <span className={styles.end}>
-        {yolo && !missing && <Badge tone="warning" title={t('home.composer.yoloHint')} data-composer-mode="yolo">YOLO</Badge>}
-        {missing ? <Button size="sm" variant="primary" onClick={() => start(true)}>{t('home.tools.goInstall')}</Button>
-          : <IconButton variant="primary" className={styles.send} disabled={!toolId} aria-label={t('home.composer.start')} title={t('home.composer.startHint')} icon={<Icon name="arrowUp" size={16} />} onClick={() => start(true)} />}
+        {!disabled && yolo && !missing && <span className={styles.mode} title={t('home.composer.yoloHint')} data-composer-mode="yolo">YOLO</span>}
+        {!disabled && missing ? <Button size="sm" variant="primary" onClick={() => start(true)}>{t('home.tools.goInstall')}</Button>
+          : <IconButton variant="primary" className={styles.send} disabled={disabled} aria-label={t('home.composer.start')} title={t('home.composer.startHint')} icon={<Icon name="arrowUp" size={16} />} onClick={() => start(true)} />}
       </span>
     </div>
-    <p className={styles.missing} role="status">{missing && t('home.composer.missing', { name: tool?.name })}</p>
+    <p className={styles.missing} role="status">{problem || (missing && t('home.composer.missing', { name: tool?.name }))}</p>
   </section>;
 }

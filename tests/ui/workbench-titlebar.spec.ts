@@ -285,6 +285,12 @@ test('a session in another worktree shows its own folder and branch rather than 
   await expect(chip).toContainText('develop');
   await expect(chip).not.toContainText('插画分类整理');
 
+  // The narrow navigation frees enough room to read the entire checkout and branch.
+  await page.setViewportSize({ width: 720, height: 800 });
+  await expect.poll(() => chip.evaluate(button => Array.from(button.querySelectorAll('span'))
+    .filter(node => node.clientWidth && node.scrollWidth > node.clientWidth + 1)
+    .map(node => node.textContent))).toEqual([]);
+
   // Switching to another worktree clears the stale projectId instead of carrying it over.
   await chip.click();
   const menu = page.getByRole('menu', { name: '在工作树中新开会话' });

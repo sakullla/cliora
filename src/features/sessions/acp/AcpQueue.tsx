@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { AcpCopyButton } from './AcpCopyButton';
@@ -15,8 +15,8 @@ export function useAcpQueueSending(sessionId: string): boolean {
 }
 
 /** Texts longer than this fold in the ended panel until expanded. */
-const FOLD_CHARS = 280;
-const FOLD_LINES = 6;
+const FOLD_CHARS = 140;
+const FOLD_LINES = 3;
 
 /** The tallest an entry's editor grows before it scrolls. */
 const EDITOR_MAX_HEIGHT = 140;
@@ -122,7 +122,7 @@ export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupport
   onClearAll?: () => void;
 }) {
   const { t } = useTranslation();
-  const listRef = useRef<HTMLOListElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
   // The editor closed: the keyboard goes back to that row's edit button.
   const refocus = useRef<string | null>(null);
   // Guard destructive Clear All with a lightweight inline two-click confirmation.
@@ -155,9 +155,10 @@ export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupport
     measure();
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
     observer?.observe(node);
+    for (const child of node.children) observer?.observe(child);
     node.addEventListener('scroll', measure, { passive: true });
     return () => { observer?.disconnect(); node.removeEventListener('scroll', measure); };
-  }, [queue.items.length]);
+  }, [queue.items.length, queue.paused, queue.error, hasPendingApproval]);
   useEffect(() => {
     const id = refocus.current;
     if (!id || queue.items.some((item) => item.editing)) return;
@@ -169,6 +170,9 @@ export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupport
   const effectiveSteerMode = steerHead?.steerMode ?? (nativeSteerSupported ? 'native' : 'interruptFallback');
   const blockedByPending = Boolean(steerHead?.blockedByPending || hasPendingApproval);
   const hasSteerItem = Boolean(steerHead);
+  const steerHint = hasSteerItem
+    ? t(effectiveSteerMode === 'native' ? 'sessions.acpQueueSteerHeadNative' : 'sessions.acpQueueSteerHeadInterrupt')
+    : '';
   const closeEditor = (entry: QueuedPrompt, text?: string) => {
     refocus.current = entry.id;
     if (text === undefined) void onChange({ op: 'edit', id: null });
@@ -192,30 +196,20 @@ export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupport
     aria-label={t('sessions.acpQueueLabel', { count: queue.items.length })}
     data-acp-queue=""
     data-paused={queue.paused || undefined}
-    data-steer-mode={effectiveSteerMode}
+    data-steer-mode={hasSteerItem ? effectiveSteerMode : undefined}
     data-pending-guard={blockedByPending ? 'true' : undefined}
   >
-    {blockedByPending && hasSteerItem && <div className={styles.queuePaused} role="status" data-acp-queue-pending-guard="">
-      <Icon name="alert" size={12} />
-      <span className={styles.queuePausedText}>{t('sessions.acpQueueSteerPendingGuard')}</span>
-    </div>}
-    {queue.paused && <div className={styles.queuePaused} role="status" data-acp-queue-paused="">
-      <Icon name="info" size={12} />
-      <span className={styles.queuePausedText}>
-        {t('sessions.acpQueuePaused')}
-        {queue.error && <span className={styles.queueError} data-acp-queue-error="">{t('sessions.acpQueueFailed', { reason: queue.error })}</span>}
-      </span>
-      <button type="button" className={styles.button} data-variant="quiet" data-acp-queue-resume="" onClick={onResume}>
-        <Icon name="play" size={12} />{t('sessions.acpQueueResume')}
-      </button>
-    </div>}
     <div className={styles.queueHead}>
-      <p className={styles.queueHint} data-acp-queue-hint="">
-        {hasSteerItem
-          ? t(effectiveSteerMode === 'native' ? 'sessions.acpQueueSteerHeadNative' : 'sessions.acpQueueSteerHeadInterrupt')
-          : t('sessions.acpQueueAfterTurn')}
-      </p>
-      <span className={styles.queueCount} aria-hidden="true">{queue.items.length}</span>
+      {queue.paused ? <span className={styles.queuePaused} role="status" data-acp-queue-paused="" title={t('sessions.acpQueuePaused')}>
+        {t('sessions.acpQueuePaused')}
+      </span> : <p className={styles.queueHint} data-acp-queue-hint="">
+        {steerHint || t('sessions.acpQueueAfterTurn')}
+      </p>}
+      {queue.items.length > 1 && <span className={styles.queueCount} aria-hidden="true">· {queue.items.length}</span>}
+      {queue.paused && <button type="button" className={styles.button} data-variant="quiet" data-acp-queue-resume=""
+        aria-label={t('sessions.acpQueueResume')} title={t('sessions.acpQueueResume')} onClick={onResume}>
+        <Icon name="play" size={12} /><span>{t('sessions.acpQueueResume')}</span>
+      </button>}
       {onClearAll && queue.items.length >= 2 && <button
         type="button"
         className={styles.queueClear}
@@ -235,170 +229,220 @@ export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupport
         {confirmClear ? t('sessions.acpQueueClearAllConfirm', { count: queue.items.length }) : t('sessions.acpQueueClearAll')}
       </button>}
     </div>
-    <ol ref={listRef} className={styles.queueList} data-overflow={overflow}>
-      {queue.items.map((entry, index) => {
-        const preview = queuePreview(entry.text) || t('sessions.acpQueueNoText');
-        const isSteer = entry.intent === 'steer' || Boolean(entry.immediate);
-        if (entry.editing) {
-          return <li key={entry.id} className={styles.queueItem} data-acp-queue-item="" data-entry-id={entry.id} data-editing="">
-            <Icon name="pencil" size={12} className={styles.queueGlyph} />
-            <QueueEditor
-              entry={entry}
-              onSave={(text) => closeEditor(entry, text)}
-              onCancel={() => closeEditor(entry)}
-              onMoveToInput={() => onEdit(entry)}
-            />
-          </li>;
-        }
-        const canReorder = queue.items.length > 1;
-        return <li
-          key={entry.id}
-          className={styles.queueItem}
-          data-acp-queue-item=""
-          data-entry-id={entry.id}
-          data-immediate={isSteer || undefined}
-          data-acp-queue-intent={isSteer ? 'steer' : 'queue'}
-          data-dragging={draggingId === entry.id || undefined}
-          data-drag-over={(dragOverId === entry.id && draggingId != null && draggingId !== entry.id) || undefined}
-          draggable={canReorder}
-          onDragStart={(event) => {
-            if (!canReorder) return;
-            draggingIdRef.current = entry.id;
-            setDraggingId(entry.id);
-            event.dataTransfer.effectAllowed = 'move';
-            event.dataTransfer.setData('text/plain', entry.id);
-          }}
-          onDragOver={(event) => {
-            const activeDrag = draggingIdRef.current || draggingId;
-            if (!canReorder || !activeDrag || activeDrag === entry.id) return;
-            event.preventDefault();
-            event.dataTransfer.dropEffect = 'move';
-            if (dragOverId !== entry.id) setDragOverId(entry.id);
-          }}
-          onDragLeave={() => {
-            if (dragOverId === entry.id) setDragOverId(null);
-          }}
-          onDrop={(event) => {
-            event.preventDefault();
-            const sourceId = draggingIdRef.current || draggingId || event.dataTransfer.getData('text/plain');
-            draggingIdRef.current = null;
-            setDraggingId(null);
-            setDragOverId(null);
-            if (!sourceId || sourceId === entry.id) return;
-            const fromIndex = queue.items.findIndex((item) => item.id === sourceId);
-            if (fromIndex < 0) return;
-            void moveEntryBySteps(sourceId, fromIndex, index);
-          }}
-          onDragEnd={() => {
-            draggingIdRef.current = null;
-            setDraggingId(null);
-            setDragOverId(null);
-          }}
-        >
-          {isSteer
-            ? <Icon name="arrowUp" size={12} className={styles.queueGlyph} />
-            : <span className={styles.queueOrdinal} aria-hidden="true">{index + 1}</span>}
-          <span className={styles.queueText} data-acp-queue-text="" title={entry.text} onDoubleClick={() => void onChange({ op: 'edit', id: entry.id })}>{preview}</span>
-          {entry.attachments.length > 0 && <span className={styles.queueMeta}>{t('sessions.acpQueueAttachments', { count: entry.attachments.length })}</span>}
-          {isSteer && <span className={styles.queueMeta} data-acp-steer-badge={effectiveSteerMode}>
-            {blockedByPending
-              ? t('sessions.acpQueueSteerHeld')
-              : effectiveSteerMode === 'native'
-                ? t('sessions.acpQueueSteerNative')
-                : t('sessions.acpQueueNext')}
-          </span>}
-          <span className={styles.queueActions}>
-            {canReorder && <>
-              <button
-                type="button"
-                className={styles.trayRemove}
-                data-acp-queue-move-up=""
-                disabled={index === 0}
-                aria-label={t('sessions.acpQueueMoveUp', { text: preview })}
-                title={t('sessions.acpQueueMoveUpHint')}
-                onClick={() => void onChange({ op: 'move', id: entry.id, delta: -1 })}
-              >
-                <Icon name="chevronDown" size={11} className={styles.queueMoveUpIcon} />
-              </button>
-              <button
-                type="button"
-                className={styles.trayRemove}
-                data-acp-queue-move-down=""
-                disabled={index === queue.items.length - 1}
-                aria-label={t('sessions.acpQueueMoveDown', { text: preview })}
-                title={t('sessions.acpQueueMoveDownHint')}
-                onClick={() => void onChange({ op: 'move', id: entry.id, delta: 1 })}
-              >
-                <Icon name="chevronDown" size={11} />
-              </button>
-            </>}
-            <button type="button" className={styles.trayRemove} data-acp-queue-edit="" aria-label={t('sessions.acpQueueEdit', { text: preview })} title={t('sessions.acpQueueEditInPlace')} onClick={() => void onChange({ op: 'edit', id: entry.id })}>
-              <Icon name="pencil" size={11} />
-            </button>
-            {!isSteer && onSendNow && <button
-              type="button"
-              className={styles.trayRemove}
-              data-acp-queue-now=""
-              data-acp-queue-steer=""
-              data-tone="accent"
-              aria-label={immediateLabel ? immediateLabel + ' · ' + preview : t('sessions.acpQueueSendNow', { text: preview })}
-              title={immediateLabel ?? (blockedByPending
-                ? t('sessions.acpSteerPendingGuardHint')
+    <div ref={listRef} className={styles.queueScroll} data-overflow={overflow}>
+      {queue.paused && queue.error && <div className={styles.queueError} data-acp-queue-error="" role="alert">
+        {queue.error.length > FOLD_CHARS || queue.error.includes('\n')
+          ? <details>
+            <summary>
+              <Icon name="chevronRight" size={11} />
+              <span>{t('sessions.acpQueueFailed', { reason: queuePreview(queue.error) })}</span>
+            </summary>
+            <p>{queue.error}</p>
+          </details>
+          : t('sessions.acpQueueFailed', { reason: queue.error })}
+      </div>}
+      {blockedByPending && hasSteerItem && <div className={styles.queueGuard} role="status" data-acp-queue-pending-guard="">
+        <Icon name="alert" size={12} />
+        <span>{t('sessions.acpQueueSteerPendingGuard')}</span>
+      </div>}
+      {queue.paused && steerHint && <p className={styles.queueHint} data-acp-queue-hint="">{steerHint}</p>}
+      <ol className={styles.queueList}>
+        {queue.items.map((entry, index) => {
+          const preview = queuePreview(entry.text) || t('sessions.acpQueueNoText');
+          const isSteer = entry.intent === 'steer' || Boolean(entry.immediate);
+          if (entry.editing) {
+            return <li key={entry.id} className={styles.queueItem} data-acp-queue-item="" data-entry-id={entry.id} data-editing="">
+              <Icon name="pencil" size={12} className={styles.queueGlyph} />
+              <QueueEditor
+                entry={entry}
+                onSave={(text) => closeEditor(entry, text)}
+                onCancel={() => closeEditor(entry)}
+                onMoveToInput={() => onEdit(entry)}
+              />
+            </li>;
+          }
+          const canReorder = queue.items.length > 1;
+          return <li
+            key={entry.id}
+            className={styles.queueItem}
+            data-acp-queue-item=""
+            data-entry-id={entry.id}
+            data-immediate={isSteer || undefined}
+            data-acp-queue-intent={isSteer ? 'steer' : 'queue'}
+            data-dragging={draggingId === entry.id || undefined}
+            data-drag-over={(dragOverId === entry.id && draggingId != null && draggingId !== entry.id) || undefined}
+            draggable={canReorder}
+            onDragStart={(event) => {
+              if (!canReorder) return;
+              draggingIdRef.current = entry.id;
+              setDraggingId(entry.id);
+              event.dataTransfer.effectAllowed = 'move';
+              event.dataTransfer.setData('text/plain', entry.id);
+            }}
+            onDragOver={(event) => {
+              const activeDrag = draggingIdRef.current || draggingId;
+              if (!canReorder || !activeDrag || activeDrag === entry.id) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = 'move';
+              if (dragOverId !== entry.id) setDragOverId(entry.id);
+            }}
+            onDragLeave={() => {
+              if (dragOverId === entry.id) setDragOverId(null);
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              const sourceId = draggingIdRef.current || draggingId || event.dataTransfer.getData('text/plain');
+              draggingIdRef.current = null;
+              setDraggingId(null);
+              setDragOverId(null);
+              if (!sourceId || sourceId === entry.id) return;
+              const fromIndex = queue.items.findIndex((item) => item.id === sourceId);
+              if (fromIndex < 0) return;
+              void moveEntryBySteps(sourceId, fromIndex, index);
+            }}
+            onDragEnd={() => {
+              draggingIdRef.current = null;
+              setDraggingId(null);
+              setDragOverId(null);
+            }}
+          >
+            {isSteer
+              ? <Icon name="arrowUp" size={12} className={styles.queueGlyph} />
+              : canReorder && <span className={styles.queueOrdinal} aria-hidden="true">{index + 1}</span>}
+            <span className={styles.queueText} data-acp-queue-text="" title={entry.text} onDoubleClick={() => void onChange({ op: 'edit', id: entry.id })}>{preview}</span>
+            {entry.attachments.length > 0 && <span className={styles.queueMeta}>{t('sessions.acpQueueAttachments', { count: entry.attachments.length })}</span>}
+            {isSteer && <span className={styles.queueMeta} data-acp-steer-badge={effectiveSteerMode}>
+              {blockedByPending
+                ? t('sessions.acpQueueSteerHeld')
                 : effectiveSteerMode === 'native'
-                  ? t('sessions.acpQueueSteerNativeHint')
-                  : t('sessions.acpQueueSendNowHint'))}
-              onClick={() => onSendNow(entry)}
-            >
-              <Icon name="arrowUp" size={11} />
-            </button>}
-            <button type="button" className={styles.trayRemove} data-acp-queue-delete="" data-tone="danger" aria-label={t('sessions.acpQueueDelete', { text: preview })} title={t('sessions.acpQueueDeleteHint')} onClick={() => void onChange({ op: 'remove', id: entry.id })}>
-              <Icon name="trash" size={11} />
-            </button>
-          </span>
-        </li>;
-      })}
-    </ol>
-  </section>;
-}
-
-function folds(text: string): boolean {
-  return text.length > FOLD_CHARS || text.split('\n').length > FOLD_LINES;
-}
-
-/**
- * What was still queued when the conversation ended: nothing is dropped and nothing
- * is sent. Each prompt reads in full (a long one folds until expanded) and can be
- * copied, alone or all together separated by blank lines.
- */
-export function AcpUnsentQueue({ queue }: { queue: AcpQueueState }) {
-  const { t } = useTranslation();
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
-  if (!queue.items.length) return null;
-  const title = t('sessions.acpQueueUnsent', { count: queue.items.length });
-  return <section className={styles.unsent} aria-label={title} data-acp-unsent="">
-    <div className={styles.unsentHead}>
-      <strong className={styles.unsentTitle}>{title}</strong>
-      <span className={styles.unsentHint}>{t('sessions.acpQueueUnsentHint')}</span>
-      <AcpCopyButton className={styles.unsentCopyAll} text={queueCopyText(queue.items)} label={t('sessions.acpQueueCopyAll')} />
+                  ? t('sessions.acpQueueSteerNative')
+                  : t('sessions.acpQueueNext')}
+            </span>}
+            <span className={styles.queueActions}>
+              {canReorder && <>
+                <button
+                  type="button"
+                  className={styles.trayRemove}
+                  data-acp-queue-move-up=""
+                  disabled={index === 0}
+                  aria-label={t('sessions.acpQueueMoveUp', { text: preview })}
+                  title={t('sessions.acpQueueMoveUpHint')}
+                  onClick={() => void onChange({ op: 'move', id: entry.id, delta: -1 })}
+                >
+                  <Icon name="chevronDown" size={11} className={styles.queueMoveUpIcon} />
+                </button>
+                <button
+                  type="button"
+                  className={styles.trayRemove}
+                  data-acp-queue-move-down=""
+                  disabled={index === queue.items.length - 1}
+                  aria-label={t('sessions.acpQueueMoveDown', { text: preview })}
+                  title={t('sessions.acpQueueMoveDownHint')}
+                  onClick={() => void onChange({ op: 'move', id: entry.id, delta: 1 })}
+                >
+                  <Icon name="chevronDown" size={11} />
+                </button>
+              </>}
+              <button type="button" className={styles.trayRemove} data-acp-queue-edit="" aria-label={t('sessions.acpQueueEdit', { text: preview })} title={t('sessions.acpQueueEditInPlace')} onClick={() => void onChange({ op: 'edit', id: entry.id })}>
+                <Icon name="pencil" size={11} />
+              </button>
+              {!isSteer && onSendNow && <button
+                type="button"
+                className={styles.trayRemove}
+                data-acp-queue-now=""
+                data-acp-queue-steer=""
+                data-tone="accent"
+                aria-label={immediateLabel ? immediateLabel + ' · ' + preview : t('sessions.acpQueueSendNow', { text: preview })}
+                title={immediateLabel ?? (blockedByPending
+                  ? t('sessions.acpSteerPendingGuardHint')
+                  : effectiveSteerMode === 'native'
+                    ? t('sessions.acpQueueSteerNativeHint')
+                    : t('sessions.acpQueueSendNowHint'))}
+                onClick={() => onSendNow(entry)}
+              >
+                <Icon name="arrowUp" size={11} />
+              </button>}
+              <button type="button" className={styles.trayRemove} data-acp-queue-delete="" data-tone="danger" aria-label={t('sessions.acpQueueDelete', { text: preview })} title={t('sessions.acpQueueDeleteHint')} onClick={() => void onChange({ op: 'remove', id: entry.id })}>
+                <Icon name="trash" size={11} />
+              </button>
+            </span>
+          </li>;
+        })}
+      </ol>
     </div>
-    <ol className={styles.queueList}>
-      {queue.items.map((entry) => {
-        const folded = folds(entry.text) && !expanded.has(entry.id);
-        return <li key={entry.id} className={styles.unsentItem} data-acp-unsent-item="" data-folded={folded || undefined}>
-          <div className={styles.unsentRow}>
-            <p className={styles.unsentText}>{entry.text || t('sessions.acpQueueNoText')}</p>
-            <div className={styles.unsentMeta}>
-              {entry.attachments.length > 0 && <span className={styles.queueMeta}>{t('sessions.acpQueueAttachments', { count: entry.attachments.length })}</span>}
-              {folds(entry.text) && <button type="button" className={styles.button} data-variant="quiet" aria-expanded={!folded} onClick={() => setExpanded((current) => {
-                const next = new Set(current);
-                if (next.has(entry.id)) next.delete(entry.id); else next.add(entry.id);
-                return next;
-              })}>{folded ? t('sessions.acpQueueExpand') : t('sessions.acpQueueCollapse')}</button>}
-              <AcpCopyButton text={entry.text} label={t('sessions.acpQueueCopy')} />
-            </div>
-          </div>
-        </li>;
-      })}
-    </ol>
   </section>;
+}
+
+function UnsentMessage({ text, copyLabel, attachments = 0 }: { text: string; copyLabel: string; attachments?: number }) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const canFold = text.length > FOLD_CHARS || text.split('\n', FOLD_LINES + 1).length > FOLD_LINES;
+  return <div className={styles.unsentRow} data-folded={(canFold && !expanded) || undefined}>
+    <p className={styles.unsentText}>{text || t('sessions.acpQueueNoText')}</p>
+    <div className={styles.unsentMeta}>
+      {attachments > 0 && <span className={styles.queueMeta}>{t('sessions.acpQueueAttachments', { count: attachments })}</span>}
+      {canFold && <button
+        type="button"
+        className={styles.button}
+        data-variant="quiet"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+      >{t(expanded ? 'sessions.acpQueueCollapse' : 'sessions.acpQueueExpand')}</button>}
+      <AcpCopyButton text={text} label={copyLabel} />
+    </div>
+  </div>;
+}
+
+function UnsentSection({ title, preview, copyText, copyLabel, children }: {
+  title: string;
+  preview: string;
+  copyText: string;
+  copyLabel: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <div className={styles.unsentHead}>
+      <button type="button" className={styles.unsentToggle} aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name={open ? 'chevronDown' : 'chevronRight'} size={12} />
+        <span className={styles.unsentTitle}>{title}</span>
+        {!open && <span className={styles.unsentPreview}>{preview}</span>}
+      </button>
+      <AcpCopyButton text={copyText} label={copyLabel} />
+    </div>
+    {open && children}
+  </>;
+}
+
+/** Draft and queue stay separate. Copy all covers the queued messages only,
+ *  in their original order, and never sends them to the next conversation. */
+export function AcpUnsentMessages({ queue, draft }: { queue: AcpQueueState; draft: string }) {
+  const { t } = useTranslation();
+  const title = t('sessions.acpQueueUnsent', { count: queue.items.length });
+  return <>
+    {draft.trim() && <section className={styles.unsent} data-acp-ended-draft="" aria-label={t('sessions.acpEndedDraftLabel')}>
+      <UnsentSection
+        title={t('sessions.acpEndedDraftLabel')}
+        preview={queuePreview(draft)}
+        copyText={draft}
+        copyLabel={t('sessions.acpEndedDraftCopy')}
+      >
+        <p className={styles.unsentText}>{draft}</p>
+      </UnsentSection>
+    </section>}
+    {queue.items.length > 0 && <section className={styles.unsent} aria-label={title} data-acp-unsent="" aria-description={t('sessions.acpQueueUnsentHint')}>
+      <UnsentSection
+        title={title}
+        preview={queuePreview(queue.items[0].text) || t('sessions.acpQueueNoText')}
+        copyText={queueCopyText(queue.items)}
+        copyLabel={t('sessions.acpQueueCopyAll')}
+      >
+        <ol className={styles.queueList}>
+          {queue.items.map((entry) => <li key={entry.id} data-acp-unsent-item="">
+            <UnsentMessage text={entry.text} attachments={entry.attachments.length} copyLabel={t('sessions.acpQueueCopy')} />
+          </li>)}
+        </ol>
+      </UnsentSection>
+    </section>}
+  </>;
 }

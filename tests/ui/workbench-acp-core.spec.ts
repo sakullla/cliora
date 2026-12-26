@@ -3,6 +3,94 @@ import { agentMessage, installAcpMock, openPaneMenuItem, openWorkbench, planItem
 
 const PNG_1X1_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII=';
 
+test('narrow process keeps the command, failure, stop action and long input fields legible', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 820 });
+  const command = 'npm run dev -- --mode local --port 6991';
+  const field = 'longParameterName'.repeat(7);
+  const path = 'C:/work/src/features/sessions/acp/ProjectWorkspaceBrowser.tsx';
+  await installAcpMock(page, { conversations: [snapshot({
+    id: 'a1', state: 'running', directory: 'C:/work',
+    timeline: [
+      agentMessage('question', '检查命令。', { role: 'user' }),
+      agentMessage('think', '核对命令。', { role: 'thought' }),
+      toolItem('failed', { title: 'npm test', status: 'failed', toolKind: 'execute', locations: [{ path, line: 84 }],
+        content: [{ type: 'text', text: 'Command exited with code 3.\nCommand output:\nError: Invalid port.', truncated: false }],
+        rawInput: JSON.stringify({ command: 'npm test', [field]: path }) }),
+      toolItem('serve', { title: command, status: 'in_progress', toolKind: 'execute', capabilities: ['cancel'],
+        content: [{ type: 'terminal', terminalId: 'web' }] }),
+    ] as never,
+    terminals: [{ terminalId: 'web', command, cwd: 'C:/work', output: 'Ready', truncated: false, exitStatus: null, released: false }],
+  })] });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  await body.evaluate((node) => { node.style.maxWidth = '320px'; });
+  const process = body.locator('[data-acp-process]');
+  await process.locator('button[aria-expanded]').first().click();
+  const failed = process.locator('[data-item-id="tool:failed"]');
+  const serve = process.locator('[data-item-id="tool:serve"]');
+  const toggle = serve.locator('button[aria-expanded]').first();
+  const cancel = serve.locator('[data-work-cancel="tool"]');
+  await expect(serve).toBeVisible();
+  await expect.soft(failed.locator('[data-failed-hint]')).toHaveText('Error: Invalid port.');
+  expect.soft(await failed.locator('[data-failed-hint]').evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await expect(failed.locator('[data-acp-tool-exit="3"]')).toBeVisible();
+  expect.soft(await toggle.locator('[data-mono]').evaluate((node) => node.clientWidth)).toBeGreaterThan(100);
+  await failed.locator('button[aria-expanded]').first().click();
+  await failed.locator('[data-acp-raw-input] button').first().click();
+  const fields = failed.locator('dl');
+  await expect(fields.locator('dt').last()).toHaveText(field);
+  await expect(fields.locator('dd').last()).toHaveText(path);
+  expect.soft(await fields.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  expect.soft(await fields.locator('dd').last().evaluate((node) => node.clientWidth)).toBeGreaterThan(120);
+  await toggle.click();
+  await expect(serve.locator('[data-acp-tool-title] code')).toHaveText(command);
+  await expect(serve.locator('[data-terminal-id="web"]')).toContainText('Ready');
+  await cancel.focus();
+  await expect(cancel).toHaveAccessibleName('停止此项');
+  await cancel.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.workItemCancels)).toEqual([['a1', 'tool', 'serve', null]]);
+  await process.locator('[data-acp-process-jump="failed"]').click();
+  await expect(serve).toHaveCount(0);
+  await expect(failed).toBeVisible();
+  await process.locator('[data-acp-process-filter-clear]').click();
+  await expect(serve).toBeVisible();
+  expect(await process.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+});
+
+test('a descriptive step title and its terminal copy the actual command', async ({ page }) => {
+  const title = '启动本地开发服务，检查工作台的窄窗显示和交互';
+  const command = 'npm run dev -- --port 6991';
+  await installAcpMock(page, { conversations: [snapshot({
+    id: 'a1', state: 'running',
+    timeline: [toolItem('serve', { title, status: 'in_progress', toolKind: 'execute', content: [{ type: 'terminal', terminalId: 'web' }] })] as never,
+    terminals: [{ terminalId: 'web', command, cwd: 'C:/work', output: 'Ready', truncated: false, exitStatus: null, released: false }],
+  })] });
+  await page.addInitScript(() => {
+    const copied: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { writeText: async (text: string) => { copied.push(text); } },
+    });
+    (window as any).__copiedText = copied;
+  });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  await body.evaluate((node) => { node.style.maxWidth = '320px'; });
+  const step = body.locator('[data-item-id="tool:serve"]');
+  const toggle = step.locator('button[aria-expanded]').first();
+  await toggle.click();
+  const label = toggle.getByText(title, { exact: true });
+  await expect(label).toBeVisible();
+  expect(await label.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await expect(step.locator('[data-acp-tool-title]')).toHaveCount(0);
+  const shown = step.locator('[data-terminal-id="web"] code');
+  await expect(shown).toHaveText(command);
+  for (const target of [label, shown]) {
+    await target.click({ button: 'right' });
+    await page.locator('[data-acp-ctx-item="copy-command"]').click();
+  }
+  await expect.poll(() => page.evaluate(() => (window as any).__copiedText)).toEqual([command, command]);
+});
+
 test('empty launcher starts a direct-prompt ACP session and opens the single-panel advanced modal', async ({ page }) => {
   await installAcpMock(page, {
     conversations: [],
@@ -191,8 +279,22 @@ test('message actions quote into composer, reuse prompt, and edit-fork when supp
   const input = page.locator('[data-acp-input-wrap] textarea');
   await expect(body.getByText('建议采用指数退避')).toBeVisible();
 
+  // Tab can reveal the hidden actions without changing the height of the reply.
+  const reply = body.locator('[data-role="agent"]').first();
+  const actions = reply.locator('[data-acp-message-actions]');
+  await page.mouse.move(0, 0);
+  await expect(actions).toHaveCSS('opacity', '0');
+  const previous = await reply.boundingBox();
+  await actions.locator('[data-acp-quote]').focus();
+  await expect(actions).toHaveCSS('opacity', '1');
+  await expect(actions).toBeInViewport({ ratio: 1 });
+  expect(await reply.boundingBox()).toEqual(previous);
+  await page.keyboard.press('Tab');
+  await expect(actions.getByRole('button', { name: '复制这条消息' })).toBeFocused();
+  await input.focus();
+
   // Quote assistant message into composer draft.
-  await body.locator('[data-role="agent"]').first().hover();
+  await reply.hover();
   await body.locator('[data-acp-quote]').first().click();
   await expect(input).toHaveValue(/> 建议采用指数退避/);
 
@@ -517,7 +619,8 @@ test('a step waiting on an outside-directory access card reads "awaiting approva
 
   // Process starts collapsed into 1 quiet summary line by default; clicking expands it to show the awaiting step.
   const proc = log.locator('[data-acp-process]').first();
-  await expect(proc).toBeVisible();
+  await expect(proc).toHaveAttribute('data-state', 'waiting');
+  await expect(proc).toContainText('工作过程 · 1 步');
   await expect(proc).not.toHaveAttribute('data-open', 'true');
   await proc.locator('button[aria-expanded]').first().click();
   await expect(proc).toHaveAttribute('data-open', 'true');
@@ -554,9 +657,56 @@ test('a batch approval counts its waiting cards in the work process instead of "
   const log = page.locator('[data-acp-body="a1"]').getByRole('log');
   const cards = log.locator('[data-item-id^="tool:b"]');
   await expect(cards).toHaveCount(3);
-  await expect(log.locator('[data-acp-process]').first()).toContainText('正在执行 · 3 步');
+  const process = log.locator('[data-acp-process]').first();
+  await expect(process).toHaveAttribute('data-state', 'waiting');
+  await expect(process).toContainText('工作过程 · 3 步');
+  await expect(process.locator('[data-acp-took]')).toHaveCount(0);
   // A card waiting for its answer has no running timer.
   await expect(log.locator('[data-acp-step-time]')).toHaveCount(0);
+
+  // A single list in the dock, with inline receipts only when they help navigate.
+  const dock = page.locator('[data-acp-ask-dock="expanded"]');
+  await expect(dock.getByRole('tab')).toHaveCount(3);
+  await expect(cards.filter({ visible: true })).toHaveCount(0);
+  await dock.locator('[data-acp-ask-next]').click();
+  await expect(dock).toHaveAttribute('data-active-request-id', 'b2');
+  await dock.locator('[data-acp-ask-context]').click();
+  await expect(cards.nth(1)).toBeInViewport();
+  await expect(cards.nth(1)).toHaveAttribute('data-located', 'true');
+  await expect(cards.last()).toBeHidden();
+  await dock.locator('[data-acp-ask-minimize]').click();
+  await expect(cards.filter({ visible: true })).toHaveCount(3);
+  await cards.last().locator('[data-acp-receipt-focus]').click();
+  await expect(dock).toHaveAttribute('data-active-request-id', 'b3');
+  await expect(dock.locator('[data-permission-title]')).toHaveText('运行 npm run build');
+
+  await page.keyboard.press('ControlOrMeta+Shift+F');
+  const input = page.locator('[role="search"][data-find-mode]').getByRole('searchbox');
+  await input.fill('node --test');
+  await expect(cards.first().locator('mark')).toHaveText('node --test');
+  await expect(cards.first()).toBeInViewport();
+  await page.keyboard.press('Escape');
+  expect(await page.evaluate(() => (window as any).__acpTest.answers)).toEqual([]);
+});
+
+test('a parallel command keeps its live status when another tool is awaiting approval', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'waiting_permission',
+      pending: ['ask-build'],
+      timeline: [
+        { kind: 'message', id: 'u1', role: 'user', text: '运行检查并构建', truncated: false, turnId: 'turn-1', subagent: null },
+        toolItem('test', { title: '运行 npm test', toolKind: 'execute', status: 'in_progress' }),
+        toolItem('build', { title: '运行 npm run build', toolKind: 'execute', status: 'pending',
+          permission: { requestId: 'ask-build', turnId: 'turn-1', options: [{ optionId: 'yes', name: '允许一次', kind: 'allow_once' }] } }),
+      ],
+    })],
+  });
+  await openWorkbench(page);
+  const process = page.getByRole('log').locator('[data-acp-process]').first();
+  await expect(process).toHaveAttribute('data-state', 'running');
+  await expect(process).toContainText('正在执行 · 2 步');
 });
 
 test('R1/R2/R7: archiving persists across reload, same-directory sessions merge, and More submenu navigates by keyboard', async ({ page }) => {
@@ -917,7 +1067,7 @@ test('5-state AcpPlan renders pending/in_progress/completed/skipped/failed with 
   await expect(subInspector.locator('[data-acp-subagent-fact="type"]')).toContainText('researcher');
   await expect(subInspector.locator('[data-acp-subagent-fact="model"]')).toContainText('gemini-2.5-pro');
   await expect(subInspector.locator('[data-acp-subagent-fact="workspace"]')).toContainText('sub');
-  await subInspector.locator('[data-acp-subagent-inspector-close]').click();
+  await body.getByRole('button', { name: '关闭子任务详情' }).click();
   await expect(subInspector).toHaveCount(0);
 
   // Error fallback renders alert and retry button cleanly.
@@ -970,6 +1120,7 @@ test('R2 & R14: running process expands in place, deduplicates AcpRunStatus, fol
   await expect(proc.locator('[data-item-id="tool:x1"]')).toBeVisible();
   // AcpRunStatus deduplicates the running command while live process is visibly expanded!
   await expect(body.locator('[data-acp-status="output"] [data-acp-activity="running"]')).toHaveCount(0);
+  await expect(body.locator('[data-acp-status-layer]')).toBeHidden();
 
   // RunningSend capsule pill renders when typing while running, and switches cleanly between queue & guide.
   const input = body.locator('[data-acp-input-wrap] textarea');

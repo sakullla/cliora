@@ -51,14 +51,13 @@ export type GridDirection = 'next' | 'prev' | 'left' | 'right' | 'up' | 'down';
 
 export const WORKBENCH_GRID_STORAGE_KEY = 'cliora:workbench-grid-layout-v1';
 
-/** Minimum stage width before multi-pane layouts gracefully collapse to 1-pane focus (720px narrow desktop). */
+/** The frame breakpoint includes the room occupied by an expanded session list. */
 export const GRID_MULTI_MIN_WIDTH = 860;
-/** Minimum stage width for 3 side-by-side columns before stepping down to 1-main + 2-stacked. */
-export const GRID_THREE_COL_MIN_WIDTH = 1020;
-/** Minimum stage width for 4 side-by-side columns before stepping down to 2×2 grid. */
-export const GRID_FOUR_COL_MIN_WIDTH = 1220;
 /** Minimum readable pane width in 2-pane horizontal split. */
 export const GRID_MIN_PANE_WIDTH = 320;
+/** Column layouts have to fit in the actual canvas beside the session list. */
+export const GRID_THREE_COL_MIN_WIDTH = 1020;
+export const GRID_FOUR_COL_MIN_WIDTH = 4 * GRID_MIN_PANE_WIDTH;
 /** Minimum readable pane height in 2-pane vertical split. */
 export const GRID_MIN_PANE_HEIGHT = 220;
 
@@ -128,6 +127,11 @@ export function normalizeGridState(raw: Partial<WorkbenchGridState> | null | und
   return { topology, panes: topology === '1' ? [] : panes.slice(0, maxPanes), ratio };
 }
 
+export function hasGridRoom(stageWidth: number, canvasWidth = stageWidth) {
+  return (stageWidth <= 0 || stageWidth >= GRID_MULTI_MIN_WIDTH)
+    && (canvasWidth <= 0 || canvasWidth >= GRID_MIN_PANE_WIDTH * 2);
+}
+
 /**
  * Resolves the effective on-screen grid for the current stage width without mutating
  * the user's saved topology or pane assignment.
@@ -136,6 +140,7 @@ export function resolveEffectiveGrid(
   state: WorkbenchGridState,
   options: {
     stageWidth: number;
+    canvasWidth?: number;
     focusedSessionId: string | null;
     availableSessionIds: readonly string[];
   },
@@ -160,8 +165,9 @@ export function resolveEffectiveGrid(
   }
 
   // Gracefully collapse to 1-pane focus when desktop width is too narrow (e.g. 720px).
-  if (options.stageWidth > 0 && options.stageWidth < GRID_MULTI_MIN_WIDTH) {
-    const activePane = (focused && livePanes.includes(focused)) ? focused : (focused ?? livePanes[0]);
+  const canvasWidth = options.canvasWidth || options.stageWidth;
+  if (!hasGridRoom(options.stageWidth, canvasWidth)) {
+    const activePane = focused ?? livePanes[0];
     return {
       effectiveTopology: '1',
       requestedTopology: state.topology,
@@ -181,11 +187,11 @@ export function resolveEffectiveGrid(
     effectiveTopology = '3m';
   }
 
-  if (options.stageWidth > 0) {
-    if (effectiveTopology === '4c' && options.stageWidth < GRID_FOUR_COL_MIN_WIDTH) {
+  if (canvasWidth > 0) {
+    if (effectiveTopology === '4c' && canvasWidth < GRID_FOUR_COL_MIN_WIDTH) {
       effectiveTopology = '4g';
       adaptedByWidth = true;
-    } else if (effectiveTopology === '3c' && options.stageWidth < GRID_THREE_COL_MIN_WIDTH) {
+    } else if (effectiveTopology === '3c' && canvasWidth < GRID_THREE_COL_MIN_WIDTH) {
       effectiveTopology = '3m';
       adaptedByWidth = true;
     }

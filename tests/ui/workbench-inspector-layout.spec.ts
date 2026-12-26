@@ -133,11 +133,53 @@ test('twelve long paths line up at 280px without overlap or sideways scrolling',
   const first = inspector.locator(`[data-acp-inspector-file="${PATHS[0]}"]`);
   await expect(first).toHaveAttribute('title', PATHS[0]);
   await expect(first.locator('[data-file-part="folder"]')).toHaveText(FOLDERS[0]);
+  const revert = list.locator('[data-acp-checkpoint-revert-file]').first();
+  await page.mouse.move(0, 0);
+  await expect(revert).toHaveCSS('opacity', '0');
+  await first.hover();
+  await expect(revert).toHaveCSS('opacity', '1');
+  await page.mouse.move(0, 0);
+  await first.focus();
+  await page.keyboard.press('Tab');
+  await expect(revert).toBeFocused();
+  await expect(revert).toHaveCSS('opacity', '1');
+  expect(await rowBoxes(list, names)).toEqual(rows);
 
   await inspector.getByRole('searchbox').fill('minimax_code');
   await expect(list.locator(':scope > *')).toHaveCount(4);
   await list.locator('button').first().click();
   await expect(inspector).toHaveAttribute('data-mode', 'diff');
+});
+
+test('the file scope describes only an active filter and the follow hint reflects its actual state', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [conversation()],
+    worktreeChanges: { available: true, reason: null, branch: null, files: [], truncated: true },
+  });
+  const inspector = await openInspector(page);
+  await narrowTo280(page, inspector);
+  const follow = inspector.locator('[data-acp-follow-toggle]');
+  await expect(follow).toHaveAccessibleName('实时跟随');
+  await expect(follow).toHaveAttribute('aria-pressed', 'false');
+  await expect(follow).toHaveAttribute('title', '跟随最近修改的文件');
+  await follow.click();
+  await expect(follow).toHaveAttribute('aria-pressed', 'true');
+  await expect(follow).toHaveAttribute('title', '正在跟随最近修改的文件');
+  await follow.click();
+  const search = inspector.getByRole('searchbox');
+  await search.fill('minimax_code');
+  const toggles = inspector.locator('[data-acp-inspector-scopes]');
+  const git = toggles.getByRole('radio', { name: /Git/ });
+  const review = toggles.locator('[data-acp-inspector-twiglane]');
+  await expect(review).toHaveAccessibleName(/Twiglane/);
+  expect(Math.abs((await git.boundingBox())!.y - (await review.boundingBox())!.y)).toBeLessThan(6);
+  await git.click();
+  await expect(search).toHaveCount(0);
+  await expect(inspector).toContainText('仅展示部分变更');
+  await expect(inspector.locator('[data-acp-inspector-empty]')).toContainText('暂无代码变更');
+  await toggles.getByRole('radio', { name: /全部/ }).click();
+  await expect(search).toHaveValue('minimax_code');
+  await expect(inspector.locator('[data-acp-file-row]')).toHaveCount(4);
 });
 
 test('a subagent lists its files with the same row, and outside files keep their source', async ({ page }) => {
@@ -164,6 +206,32 @@ test('a subagent lists its files with the same row, and outside files keep their
   await expectNoSideScroll(inspector);
   await row.locator('button').click();
   await expect(inspector).toHaveAttribute('data-mode', 'diff');
+});
+
+test('steps use the task name and localized outcome, and commands remain distinct behind a long working directory', async ({ page }) => {
+  const command = 'cd doc/DEMO-22406/working-folder-for-three-modules && npm run build';
+  await installAcpMock(page, { conversations: [conversation([
+    toolItem('long-prefix', { toolKind: 'execute', title: command, status: 'completed', turnId: 'turn-1' }),
+    {
+      kind: 'subagent', id: 'sub:child', sessionId: 'worker-id', parent: null, title: null, description: '检查侧栏。说明细节。',
+      state: 'completed', stopReason: 'end_turn', summary: '', cwd: null, additionalDirectories: null,
+      capabilities: [], plan: [], config: [], usage: null, turnId: 'turn-1',
+    },
+  ])] });
+  const inspector = await openInspector(page);
+  await narrowTo280(page, inspector);
+  await inspector.getByRole('tab').nth(1).click();
+  const row = inspector.locator('[data-acp-steps-subagent-row]');
+  await expect(row).toHaveAccessibleName(/检查侧栏.*已完成/);
+  await expect(row).not.toContainText(/worker-id|completed/);
+  const commandRow = inspector.locator('[data-item-id="tool:long-prefix"]');
+  const toggle = commandRow.locator('button[aria-expanded]').first();
+  await expect(toggle).toHaveAttribute('title', command);
+  await expect(toggle).toHaveAccessibleDescription('已完成');
+  await expect(toggle.getByText('npm run build', { exact: true })).toBeInViewport({ ratio: 1 });
+  await toggle.click();
+  await expect(commandRow.locator('[data-acp-tool-title] code')).toHaveText(command);
+  await expectNoSideScroll(inspector);
 });
 
 test('files read from the repository root when the session runs in a subfolder', async ({ page }) => {
@@ -395,9 +463,12 @@ for (const width of [1360, 720]) test(`a running patch is one line everywhere, w
   expect(await oneLine(toggle)).toBe(true);
   await expect(body.locator('[data-acp-process-failed]')).toBeInViewport({ ratio: 1 });
   await expect(body.locator('[data-acp-process-inspect]')).toBeInViewport({ ratio: 1 });
-  // The title above says what runs; the line over the input only says that it does.
-  const status = body.locator('[data-acp-activity="running"]');
-  await expect(status).toHaveText('正在执行');
+  // This visible title and its running mark are the status. The rail still
+  // identifies the running chat without echoing its mark on the stage icon.
+  await expect(toggle.locator('[data-acp-process-running]')).toBeVisible();
+  await expect(body.locator('[data-acp-status-layer]')).toBeHidden();
+  await expect(page.locator('[data-stage-icon] [data-activity-icon="live"]')).toHaveCount(0);
+  if (width > 760) await expect(page.locator('[data-drag-id="a1"] [data-activity-icon="live"]')).toBeVisible();
 
   await body.locator('[data-acp-process-inspect]').click();
   const inspector = body.locator('[data-acp-inspector]');
@@ -419,6 +490,10 @@ test('a queue makes the status line name the patch, and a cut title without the 
   await openWorkbench(page);
   const body = page.locator('[data-acp-body="a1"]');
   await expect(body.locator('[data-acp-activity="running"]')).toHaveText('正在修改 ExportPanel.tsx');
+  const summary = body.locator('[data-acp-process] button[aria-expanded]').first();
+  await expect(summary).toContainText('工作过程 · 17 步 · 2 个失败');
+  await expect(summary).not.toContainText('ExportPanel.tsx');
+  await expect(summary.locator('[title]').first()).toHaveAttribute('title', '修改 ExportPanel.tsx');
   await body.locator('[data-acp-process] button[aria-expanded]').first().click();
   const step = body.locator('[data-item-id="tool:patch"]');
   await step.locator('button[aria-expanded]').first().click();
@@ -575,6 +650,89 @@ test('step rows keep the row height and a gap in every density', async ({ page }
   }
 });
 
+test('the changed files stay put when keyboard focus exposes process details', async ({ page }) => {
+  await installAcpMock(page, { conversations: [conversation()] });
+  await openWorkbench(page);
+  await page.mouse.move(0, 0);
+  const proc = page.locator('[data-acp-process]').first();
+  const files = proc.locator('[data-acp-process-files-link]');
+  const details = proc.locator('[data-acp-process-inspect]');
+  await expect(details).toHaveCSS('opacity', '0');
+  await expect(files).toBeInViewport({ ratio: 1 });
+  const resting = await files.boundingBox();
+  await proc.locator('button[aria-expanded]').first().focus();
+  await expect(details).toHaveCSS('opacity', '1');
+  await page.keyboard.press('Tab');
+  await expect(files).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(details).toBeFocused();
+  expect(await files.boundingBox()).toEqual(resting);
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-acp-steps-inspector="steps"]')).toBeVisible();
+});
+
+test.describe('touch conversation controls', () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test('a file revert remains visible and opens a preview without hovering', freshPage('touch context options'), async ({ page }) => {
+    await installAcpMock(page, {
+      conversations: [conversation()],
+      checkpoints: { available: true, reason: null, items: [{ turnId: 'turn-1', promptPreview: '整理样式', createdAtMs: 1, changedFiles: 12, paths: PATHS }] },
+    });
+    const inspector = await openInspector(page);
+    const revert = inspector.locator('[data-acp-checkpoint-revert-file]').first();
+    await expect(revert).toHaveCSS('opacity', '1');
+    await revert.tap();
+    await expect(page.getByRole('dialog')).toContainText('ChangedFileNumber00.module.css');
+    await expect(page.locator('[data-acp-diff-drawer]')).toHaveCount(0);
+  });
+
+  test('a narrow reading pane keeps the full prompt width and visible quote, copy and regenerate actions', freshPage('touch context options'), async ({ page }) => {
+    const agent = snapshot({ id: 'a1' }).agent!;
+    const prompt = '核对新建会话和项目切换，再确认已打开的会话不受影响。'.repeat(3);
+    await installAcpMock(page, { conversations: [snapshot({
+      id: 'a1',
+      agent: { ...agent, sessionCapabilities: { ...agent.sessionCapabilities, fork: true } },
+      timeline: [
+        { kind: 'message', id: 'u1', role: 'user', text: prompt, truncated: false, turnId: 'turn-1', subagent: null, protocolBound: true },
+        agentMessage('m1', '已有的会话不受影响。'),
+        { kind: 'turn', id: 'end-1', turnId: 'turn-1', reason: 'end_turn' },
+      ],
+    })] });
+    await openWorkbench(page);
+    const body = page.locator('[data-acp-body="a1"]');
+    await body.evaluate((node) => { (node as HTMLElement).style.maxWidth = '320px'; });
+    const text = body.locator('[data-acp-user-text]');
+    const reuse = body.locator('[data-acp-reuse]');
+    await expect(text).toHaveText(prompt);
+    const promptBounds = (await text.boundingBox())!;
+    expect(promptBounds.width).toBeGreaterThan(200);
+    expect((await reuse.boundingBox())!.y).toBeGreaterThanOrEqual(promptBounds.y + promptBounds.height);
+    const actions = body.locator('[data-acp-message-actions]');
+    await expect(actions).toHaveCSS('opacity', '1');
+    await expect(actions.getByRole('button', { name: '复制这条消息' })).toBeInViewport();
+    await expect(body.locator('[data-acp-regenerate]')).toHaveCSS('opacity', '1');
+    await body.locator('[data-acp-quote]').tap();
+    await expect(body.locator('[data-acp-input-wrap] textarea')).toHaveValue(/> 已有的会话不受影响/);
+  });
+
+  test('a tap can open collapsed process details and edit the queue without hover', freshPage('touch context options'), async ({ page }) => {
+    await page.setViewportSize({ width: 720, height: 760 });
+    const items = ['q1', 'q2'].map((id) => ({ id, text: id, attachments: [], labels: [], immediate: false, editing: false }));
+    await installAcpMock(page, { conversations: [patchTurn({ queue: { items, paused: false, error: '' } })] });
+    await openWorkbench(page);
+    const details = page.locator('[data-acp-process-inspect]');
+    const edit = page.locator('[data-entry-id="q1"] [data-acp-queue-edit]');
+    await expect(details).toHaveCSS('opacity', '1');
+    await expect(edit.locator('..')).toHaveCSS('opacity', '1');
+    await expect(page.locator('[data-acp-queue-clear]')).toHaveCSS('opacity', '1');
+    await edit.tap();
+    await expect(page.locator('[data-acp-queue-editor] textarea')).toHaveValue('q1');
+    await page.locator('[data-acp-queue-cancel]').tap();
+    await details.tap();
+    await expect(page.locator('[data-acp-steps-inspector="steps"]')).toBeVisible();
+  });
+});
+
 test('a single turn has no switcher, and details in the conversation leave the subagent view', async ({ page }) => {
   const subagent = {
     kind: 'subagent', id: 'sub:child', sessionId: 'child', parent: null, title: '样式子任务', description: null, state: 'completed', stopReason: 'end_turn',
@@ -613,7 +771,8 @@ for (const language of ['zh', 'en'] as const) {
     await page.goto('/');
     await page.getByRole('navigation').getByRole('button', { name: language === 'zh' ? '工作台' : 'Workbench', exact: true }).click();
     const body = page.locator('[data-acp-body="a1"]');
-    await body.evaluate((node) => { Object.assign((node as HTMLElement).style, { width: '320px', maxWidth: '320px', flex: 'none' }); });
+    await body.evaluate((node) => { (node as HTMLElement).style.maxWidth = '320px'; });
+    await expect(body.getByRole('log')).toBeInViewport();
     const toggle = body.locator('[data-acp-process] button[aria-expanded]').first();
     await expect(toggle).toContainText(words.failed);
     await page.clock.fastForward('01:12:00');
@@ -637,6 +796,7 @@ for (const language of ['zh', 'en'] as const) {
     };
     // A command has room for its first words, an ended turn says its steps whole.
     expect((await check(/^1h 12m( \d+s)?$/)).title).toBeGreaterThan(100);
+    await expect(body.locator('[data-acp-status-layer]')).toBeHidden();
     await page.evaluate(() => {
       const host = window as any;
       const conversation = host.__acpTest.conversations.find((item: any) => item.id === 'a1');

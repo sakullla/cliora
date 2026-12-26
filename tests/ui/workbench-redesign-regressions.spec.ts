@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { expect, test } from './sharedPage';
+import { expect, freshPage, test } from './sharedPage';
 import { agentMessage, installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
 
 const HISTORY_AGENT = {
@@ -514,11 +514,29 @@ test('R8: redesigned history dialog hides raw ID text while supporting ID search
 
   let history = await openHistory();
 
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { writeText: async (value: string) => { (window as any).__historyCopy = value; } },
+    });
+  });
   // R8 UI: No raw "ID: <uuid>" text clutters rows, while data-acp-history-native-id and copy-id button remain intact.
   const currentRow = history.locator(`[data-acp-history-native-id="${currentNativeId}"]`);
   await expect(currentRow).toBeVisible();
   await expect(currentRow).not.toContainText(`ID: ${currentNativeId}`);
   await expect(currentRow.locator(`[data-acp-history-copy-id="${currentNativeId}"]`)).toBeVisible();
+  await expect(currentRow.locator('[data-acp-history-action]')).toHaveCount(0);
+  const idleRow = history.locator(`[data-acp-history-native-id="${idleNativeId}"]`);
+  const idleTitle = idleRow.getByText('空闲历史条目', { exact: true });
+  const copy = idleRow.locator('[data-acp-history-copy-id]');
+  const leftEdge = async (row: Locator) => (await row.locator('strong').boundingBox())!.x;
+  await expect.poll(async () => Math.abs(await leftEdge(idleRow) - await leftEdge(currentRow))).toBeLessThanOrEqual(1);
+  await expect(idleRow.getByRole('button', { name: /恢复.*空闲历史条目/ })).toBeVisible();
+  await copy.focus();
+  await expect(copy.locator('..')).toHaveCSS('opacity', '1');
+  await copy.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as any).__historyCopy)).toBe(idleNativeId);
+  await expect(history).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__resumeLaunchNativeIds)).toEqual([]);
 
   // Search filter still matches by native UUID.
   const filterInput = history.locator('[data-acp-history-filter] input');
@@ -531,7 +549,7 @@ test('R8: redesigned history dialog hides raw ID text while supporting ID search
   const openRow = history.locator(`[data-acp-history-native-id="${otherOpenNativeId}"]`);
   await expect(openRow.locator('[data-acp-history-open-badge]')).toBeVisible();
   await expect(openRow.locator('[data-acp-history-action="switch"]')).toBeVisible();
-  await openRow.locator('[data-acp-history-action="switch"]').click();
+  await openRow.getByText('另一标签已打开会话', { exact: true }).click();
   await expect(history).toHaveCount(0);
   await expect(page.locator('[data-session-id="a2"]')).toHaveAttribute('aria-selected', 'true');
   expect(await page.evaluate(() => (window as any).__resumeLaunchNativeIds)).toEqual([]);
@@ -548,7 +566,7 @@ test('R8: redesigned history dialog hides raw ID text while supporting ID search
   // Return to a1, reopen history, and resume an idle history entry -> launches with resumeNativeId.
   await page.locator('[data-session-id="a1"]').click();
   history = await openHistory();
-  await history.locator(`[data-acp-history-native-id="${idleNativeId}"] [data-acp-history-action="resume"]`).click();
+  await idleTitle.click();
   await expect(history).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__resumeLaunchNativeIds)).toEqual([idleNativeId]);
 
@@ -665,6 +683,32 @@ test('R12: launcher composer footer omits attach button, keeps prompts + hint + 
     expect(overflow).toBeLessThanOrEqual(0);
   }
   expect(pageErrors).toEqual([]);
+});
+
+test('narrow launcher keeps quick prompts in a keyboard menu and returns to the editable draft', async ({ page }) => {
+  await page.setViewportSize({ width: 560, height: 760 });
+  await installAcpMock(page, {
+    conversations: [],
+    promptFixtures: [
+      { id: 'first', title: '审阅生成的发布说明和测试报告', body: '核对发布说明' },
+      { id: 'last', title: '检查启动时与远程主机的连接状态', body: '核对连接状态' },
+    ],
+  });
+  await openWorkbench(page);
+  const launcher = page.locator('[data-workbench-launcher]');
+  const input = launcher.locator('[data-launcher-input]');
+  await input.fill('只读检查');
+  const more = launcher.getByRole('button', { name: '更多提示词' });
+  await expect(more).toBeInViewport({ ratio: 1 });
+  await expect(launcher.getByRole('button', { name: '查找提示词' })).toBeInViewport({ ratio: 1 });
+  await more.press('Enter');
+  const item = page.getByRole('menuitem', { name: /检查启动时/ });
+  await item.press('Enter');
+  await expect(input).toHaveValue('只读检查\n核对连接状态');
+  await expect(input).toBeFocused();
+  await page.keyboard.type('!');
+  await expect(input).toHaveValue('只读检查\n核对连接状态!');
+  expect(await page.evaluate(() => (window as any).__acpTest.launches)).toEqual([]);
 });
 
 test('R3: parallel subagents stay in fixed subagentGroup position across completion, support nested tree Inspector & auto-close without losing history', async ({ page }) => {
@@ -833,9 +877,54 @@ test('R3: parallel subagents stay in fixed subagentGroup position across complet
   await expect(inspector).toBeVisible();
   await expect(inspector.locator('[data-acp-subagent-files]')).toContainText('sub.rs');
   // Manual close works immediately.
-  await inspector.locator('[data-acp-subagent-inspector-close]').click();
+  await body.getByRole('button', { name: '关闭子任务详情' }).click();
   await expect(inspector).toHaveCount(0);
   expect(pageErrors).toEqual([]);
+});
+
+test('a file link stays independent of a long code fold and wide reply content scrolls locally in a split', async ({ page }) => {
+  const path = 'src/features/settings/components/longFolderName/WorkspacePreferencePanel.ts';
+  const code = Array.from({ length: 18 }, (_, i) => `const option${i} = '${'workspace'.repeat(12)}';`);
+  const reply = [
+    '| Version | Previously configured directory | Current working directory | Owner |',
+    '| --- | --- | --- | --- |',
+    '| v2 | src/previous-project/ | src/current-project/ | local |',
+    '',
+    '```ts:' + path, ...code, '```',
+  ].join('\n');
+  await installAcpMock(page, { conversations: [snapshot({
+    id: 'named-code',
+    directory: 'C:/work',
+    timeline: [userMessage('user-1', '核对设置'), agentMessage('reply-1', reply)],
+  })] });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="named-code"]');
+  // Constrain the width only. The pane's flex growth is what gives the timeline its height.
+  await body.evaluate((node) => { (node as HTMLElement).style.maxWidth = '320px'; });
+  await expect(body).toHaveCSS('width', '320px');
+  const block = body.locator('[data-acp-code]');
+  const open = block.locator('[data-code-path-open]');
+  const fold = block.locator('[data-code-fold]');
+  await expect(open).toHaveAccessibleName(path);
+  await expect(block.locator('button button')).toHaveCount(0);
+  await expect(fold).toHaveAttribute('aria-expanded', 'true');
+  await expect(fold).toContainText('18 行');
+  expect(await body.locator('table').evaluate((table) => table.scrollWidth > table.parentElement!.clientWidth)).toBe(true);
+  const log = body.getByRole('log');
+  expect(await log.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  expect(await block.locator('pre').evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
+  await block.locator('[data-code-wrap]').click();
+  await expect.poll(() => block.locator('pre').evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  await fold.press('Enter');
+  await expect(fold).toHaveAttribute('aria-expanded', 'false');
+  await page.keyboard.press('Tab');
+  await expect(open).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.opens)).toContainEqual(['named-code', path]);
+  await expect(fold).toHaveAttribute('aria-expanded', 'false');
+  await fold.press('Space');
+  await expect(block.locator('pre')).toBeVisible();
+  await expect(block.locator('[data-code-wrap]')).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('R2: CodeBlock line numbers & workspace path header, Mermaid zoom lightbox & search toggle fix, and long-reply fold across light/dark themes and 1360/720 widths', async ({ page }) => {
@@ -948,6 +1037,37 @@ test('R2: CodeBlock line numbers & workspace path header, Mermaid zoom lightbox 
 
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
+});
+
+test.describe('touch history', () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test('touch rows keep the secondary actions next to long titles and open only the requested history', freshPage('touch context options'), async ({ page }) => {
+    await page.setViewportSize({ width: 720, height: 480 });
+    const title = '审阅桌面应用工作台历史会话中的改动并保留备注'.repeat(8);
+    await installAcpMock(page, {
+      conversations: [snapshot({ id: 'a1', agent: HISTORY_AGENT, timeline: [agentMessage('m1', '已完成。')] })],
+      nativeSessions: [[{
+        nativeId: 'long-title', cwd: 'C:/project/work', title, updatedAt: '2026-12-18T10:00:00Z', current: false,
+      }]],
+    });
+    await openWorkbench(page);
+    await page.locator('[data-tool="more"]').tap();
+    await page.locator('[data-workbench-menu="root"] [role="menuitem"]', { hasText: '历史会话' }).tap();
+    const row = page.locator('[data-native-id="long-title"]');
+    const trigger = row.locator('[aria-haspopup="menu"]');
+    const copy = row.locator('[data-acp-history-copy-id]');
+    await expect(copy.locator('..')).toHaveCSS('opacity', '1');
+    await expect(trigger).toBeInViewport({ ratio: 1 });
+    await expect(row.locator('strong')).toHaveAttribute('title', title);
+    expect(await row.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    await trigger.tap();
+    await expect(page.getByRole('menuitem', { name: '删除' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+    await row.locator('strong').tap();
+    await expect(row).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => (window as any).__acpTest.launches.at(-1)?.resumeNativeId)).toBe('long-title');
+  });
 });
 
 test('R12 history: search and footer stay put, a directory is named once, and the row menu holds fork and delete', async ({ page }) => {

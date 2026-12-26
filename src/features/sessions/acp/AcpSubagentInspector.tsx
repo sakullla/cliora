@@ -1,5 +1,7 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { FilterSelect, type FilterSelectOption } from '../../../components/FilterSelect';
+import { BreakablePath } from '../../../components/BreakablePath';
 import { Icon } from '../../../components/Icon';
 import type { AcpPlanEntry, AcpSubagentHistory, AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable } from '../acpSession';
@@ -26,7 +28,7 @@ import {
 } from './acpView';
 import { extractChangedFiles, type ChangedFileEntry } from './changedFilesModel';
 import { SubagentRawSummary } from './AcpSubagentCard';
-import { subagentSummaryParts, subagentTitle } from './subagentGroupModel';
+import { subagentListTitles, subagentSummaryParts, subagentTitle } from './subagentGroupModel';
 import { findSubagentInTree, type SubagentSegment } from './timelineModel';
 import acpStyles from './acp.module.css';
 import styles from './AcpInspector.module.css';
@@ -52,7 +54,6 @@ export const AcpSubagentInspector = memo(function AcpSubagentInspector({
   subagents,
   selectedSessionId,
   onSelectSubagent,
-  onCloseSubagent,
   snapshot,
   toolName,
   streamingId = null,
@@ -75,7 +76,6 @@ export const AcpSubagentInspector = memo(function AcpSubagentInspector({
   subagents: readonly SubagentSegment[];
   selectedSessionId: string | null;
   onSelectSubagent: (sessionId: string) => void;
-  onCloseSubagent: () => void;
   snapshot: AcpTimelineRowState;
   toolName: string;
   streamingId?: string | null;
@@ -121,6 +121,33 @@ export const AcpSubagentInspector = memo(function AcpSubagentInspector({
   const ancestors = resolved?.ancestors ?? [];
   const referenceSessionId = (selected?.item.referenceSessionId ?? '').trim() || null;
   const selectedId = selected?.item.sessionId ?? null;
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const pickerRef = useRef<HTMLButtonElement>(null);
+  const turnOpen = snapshot.state === 'running' || snapshot.state === 'stopping' || snapshot.state === 'waiting_permission';
+  const choices = useMemo(() => {
+    const options: FilterSelectOption[] = [];
+    function add(siblings: readonly SubagentSegment[], parent = '') {
+      const titles = subagentListTitles(siblings);
+      siblings.forEach((child, index) => {
+        const name = visibleControls(titles[index] || `${t('sessions.acpSubagentFallback')} ${index + 1}`);
+        const status = t(subagentOutcomeLabelKey(visualStateOf(child, turnOpen), child.item.state));
+        options.push({
+          value: child.item.sessionId,
+          label: name,
+          detail: status,
+          keywords: [parent, child.item.role, child.item.description].filter(Boolean).join(' '),
+        });
+        if (child.nestedSubagents?.length) add(child.nestedSubagents, name);
+      });
+    }
+    add(subagents);
+    return options;
+  }, [subagents, t, turnOpen]);
+
+  // A different task starts at its heading. New output in this task leaves the reader in place.
+  useLayoutEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [selectedId]);
 
   useEffect(() => {
     historySeqRef.current += 1;
@@ -188,11 +215,10 @@ export const AcpSubagentInspector = memo(function AcpSubagentInspector({
   const usingLazyHistory = children.length === 0;
   const effectiveChildren = usingLazyHistory ? loadedItems : children;
   const summary = subagentSummaryParts(item.summary);
-  const turnOpen = snapshot.state === 'running' || snapshot.state === 'stopping' || snapshot.state === 'waiting_permission';
   const visualState = visualStateOf(selected, turnOpen);
   const running = visualState === 'running';
   const needsAction = visualState === 'action';
-  const title = subagentTitle(selected) || t('sessions.acpSubagentFallback');
+  const title = choices.find(choice => choice.value === selectedId)?.label || t('sessions.acpSubagentFallback');
   const childToolName = item.title || item.role || toolName;
   const stateKey = subagentOutcomeLabelKey(visualState, item.state);
   const stateLabel = stateKey === 'sessions.acpSubagentUnknown' ? '' : t(stateKey);
@@ -210,7 +236,7 @@ export const AcpSubagentInspector = memo(function AcpSubagentInspector({
 
   const workspaceText = (item.workspace || item.cwd || '').trim();
   const facts: Array<{ id: 'role' | 'type' | 'model' | 'workspace'; label: string; value: string; title?: string }> = [];
-  if (item.role?.trim()) facts.push({ id: 'role', label: t('sessions.acpSubagentRole'), value: item.role.trim() });
+  if (item.role?.trim() && item.role.trim() !== title) facts.push({ id: 'role', label: t('sessions.acpSubagentRole'), value: item.role.trim() });
   if (item.agentType?.trim()) facts.push({ id: 'type', label: t('sessions.acpSubagentType'), value: item.agentType.trim() });
   if (item.model?.trim()) facts.push({ id: 'model', label: t('sessions.acpSubagentModel'), value: item.model.trim() });
   if (workspaceText && !sameWorkspaceDir(workspaceText, snapshot.directory)) {
@@ -224,6 +250,15 @@ export const AcpSubagentInspector = memo(function AcpSubagentInspector({
 
   const changedFiles = extractChangedFiles(effectiveChildren);
   const transcriptChildren = effectiveChildren.filter((child) => child.kind !== 'plan');
+  const description = item.description?.trim();
+  const brief = dispatch?.text.trim();
+  const last = transcriptChildren.at(-1);
+  const repeatsReply = last?.kind === 'message' && last.role === 'agent' && !last.truncated && last.text.trim() === summary.text;
+
+  function selectRelative(id: string) {
+    pickerRef.current?.focus({ preventScroll: true });
+    onSelectSubagent(id);
+  }
 
   function renderChild(child: AcpTimelineItem, index: number) {
     switch (child.kind) {
@@ -376,112 +411,94 @@ export const AcpSubagentInspector = memo(function AcpSubagentInspector({
   }
 
   return <div
+    ref={bodyRef}
     className={`${styles.body} ${styles.subagentInspector}`}
     data-acp-subagent-inspector=""
     data-selected-subagent={item.sessionId}
   >
-    {/* Sibling switcher when multiple top-level subagents exist */}
-    {subagents.length > 1 && <div className={styles.subagentSwitcher} data-acp-subagent-switcher="">
-      {subagents.map((sub, index) => {
-        const subTitle = subagentTitle(sub) || `${t('sessions.acpSubagentFallback')} ${index + 1}`;
-        const subState = visualStateOf(sub, turnOpen);
-        const active = sub.item.sessionId === item.sessionId || ancestors.some((anc) => anc.item.sessionId === sub.item.sessionId);
-        return <button
-          key={sub.id}
-          type="button"
-          className={styles.subagentChip}
-          data-active={active || undefined}
-          data-state={subState}
-          data-acp-subagent-switch={sub.item.sessionId}
-          title={subTitle}
-          onClick={() => onSelectSubagent(sub.item.sessionId)}
-        >
-          <span className={styles.subagentChipDot} data-state={subState} aria-hidden="true" />
-          <span className={styles.subagentChipLabel}>{visibleControls(subTitle)}</span>
-        </button>;
-      })}
-    </div>}
-
-    {/* Multi-level parent breadcrumb when viewing a nested child subagent */}
     {ancestors.length > 0 && <nav className={styles.subagentBreadcrumb} aria-label={t('sessions.acpSubagentTab')} data-acp-subagent-breadcrumb="">
-      {ancestors.map((anc) => {
-        const ancTitle = subagentTitle(anc) || t('sessions.acpSubagentFallback');
+      {ancestors.map(anc => {
+        const name = visibleControls(subagentTitle(anc) || t('sessions.acpSubagentFallback'));
         return <span key={anc.id} className={styles.subagentCrumbWrap}>
           <button
             type="button"
             className={styles.subagentCrumbBtn}
+            title={name}
             data-acp-subagent-crumb={anc.item.sessionId}
-            onClick={() => onSelectSubagent(anc.item.sessionId)}
+            onClick={() => selectRelative(anc.item.sessionId)}
           >
-            {visibleControls(ancTitle)}
+            {name}
           </button>
           <Icon name="chevronRight" size={10} className={styles.subagentCrumbSep} />
         </span>;
       })}
-      <span className={styles.subagentCrumbCurrent}>{visibleControls(title)}</span>
     </nav>}
 
-    {/* Subagent header card */}
     <div className={styles.subagentDetailHead}>
-      <div className={styles.subagentDetailTitleRow}>
-        <Icon name="branch" size={13} className={acpStyles.subagentBranchIcon} />
-        <strong className={styles.subagentDetailTitle}>{visibleControls(title)}</strong>
-        {stateLabel && <span className={acpStyles.subagentState} data-state={visualState}>{stateLabel}</span>}
-      </div>
+      {choices.length > 1 ? <div className={styles.subagentSwitcher} data-acp-subagent-switcher="">
+        <FilterSelect
+          variant="quiet"
+          triggerRef={pickerRef}
+          label={`${t('sessions.acpSubagentSwitch')} · ${title}`}
+          title={title}
+          searchLabel={t('sessions.acpSubagentSearch')}
+          searchPlaceholder={t('sessions.acpSubagentSearch')}
+          searchValues={false}
+          triggerDetail={false}
+          value={item.sessionId}
+          options={choices}
+          onChange={onSelectSubagent}
+        />
+      </div> : <strong className={styles.subagentDetailTitle} title={title}>{title}</strong>}
       <div className={styles.subagentDetailMetaRow}>
+        {stateLabel && <span className={acpStyles.subagentState} data-state={visualState}>{stateLabel}</span>}
         <AcpDuration sessionId={snapshot.id} id={item.id} running={running} kind="card" />
         {item.usage && item.usage.used > 0 && (
           <span className={acpStyles.subagentMetric} title={t('sessions.acpSubagentTokens', { value: formatTokens(item.usage.used) })}>
             {formatTokens(item.usage.used)}
           </span>
         )}
-        <div className={styles.subagentDetailActions}>
-          {stopper && <button
-            type="button"
-            className={acpStyles.subagentStopBtn}
-            disabled={stopping}
-            data-work-cancel="session"
-            onClick={() => {
-              setStopping(true);
-              setStopError('');
-              void stopper('session', item.sessionId, null)
-                .catch((value) => setStopError(String((value as { message?: string })?.message ?? value)))
-                .finally(() => setStopping(false));
-            }}
-          >
-            {t('sessions.acpCancelItem')}
-          </button>}
-          <button
-            type="button"
-            className={styles.miniIconBtn}
-            data-acp-subagent-inspector-close=""
-            aria-label={t('sessions.acpSubagentInspectorClose')}
-            title={t('sessions.acpSubagentInspectorClose')}
-            onClick={onCloseSubagent}
-          >
-            <Icon name="close" size={12} />
-          </button>
-        </div>
+        {stopper && <button
+          type="button"
+          className={acpStyles.workItemStop}
+          aria-description={title}
+          disabled={stopping}
+          data-work-cancel="session"
+          onClick={() => {
+            setStopping(true);
+            setStopError('');
+            void stopper('session', item.sessionId, null)
+              .catch((value) => setStopError(String((value as { message?: string })?.message ?? value)))
+              .finally(() => setStopping(false));
+          }}
+        >
+          <span>{t('sessions.acpCancelItem')}</span>
+        </button>}
       </div>
       {stopError && <p className={acpStyles.error} role="alert">{stopError}</p>}
     </div>
 
-    {/* Metadata facts */}
-    {facts.length > 0 && <div className={acpStyles.subagentFacts} data-acp-subagent-facts="">
-      {facts.map((fact) => <span key={fact.id} className={acpStyles.subagentFact} data-acp-subagent-fact={fact.id} title={fact.title ?? fact.value}>
-        <span className={acpStyles.subagentFactLabel}>{fact.label}</span>
-        <span className={acpStyles.subagentFactValue}>{visibleControls(fact.value)}</span>
-      </span>)}
-    </div>}
-
-    {/* Task brief & summary */}
-    {dispatch && dispatch.text.trim() && <div className={acpStyles.subagentDispatch} data-acp-subagent-dispatch={dispatch.id}>
+    {dispatch && brief && brief !== title && <div className={acpStyles.subagentDispatch} data-acp-subagent-dispatch={dispatch.id}>
       <span className={acpStyles.subagentDispatchLabel}>{t('sessions.acpSubagentDispatchLabel')}</span>
       <p className={acpStyles.subagentDispatchBody}>{visibleControls(dispatch.text)}</p>
     </div>}
-    {item.description && <p className={acpStyles.subagentDesc}>{visibleControls(item.description)}</p>}
-    {summary.text && <p className={acpStyles.subagentSummary}>{visibleControls(summary.text)}</p>}
+    {description && description !== title && description !== brief && <p className={acpStyles.subagentDesc}>{visibleControls(description)}</p>}
+    {summary.text && !repeatsReply && <p className={acpStyles.subagentSummary}>{visibleControls(summary.text)}</p>}
     {summary.raw && <SubagentRawSummary key={item.id} id={item.id} text={summary.text} raw={summary.raw} />}
+
+    {facts.length > 0 && <details key={item.sessionId} className={styles.subagentFacts} data-acp-subagent-facts="">
+      <summary>{t('sessions.acpSubagentInfo')}</summary>
+      <dl>
+        {facts.map(fact => <div key={fact.id} data-acp-subagent-fact={fact.id}>
+          <dt>{fact.label}</dt>
+          <dd title={fact.title ?? fact.value}>
+            {fact.id === 'workspace'
+              ? <BreakablePath path={visibleControls(fact.value)} />
+              : visibleControls(fact.value)}
+          </dd>
+        </div>)}
+      </dl>
+    </details>}
 
     {/* Isolated child Plan (R4) */}
     {childPlanEntries.length > 0 && <div className={styles.subagentSection} data-acp-subagent-plan="">
@@ -497,16 +514,19 @@ export const AcpSubagentInspector = memo(function AcpSubagentInspector({
         {nestedSubagents.map((nested, index) => {
           const nestedTitle = subagentTitle(nested) || `${t('sessions.acpSubagentFallback')} ${index + 1}`;
           const nestedState = visualStateOf(nested, turnOpen);
+          const label = t(subagentOutcomeLabelKey(nestedState, nested.item.state));
           const nestedSteps = nested.children.filter((c) => c.kind === 'tool' || (c.kind === 'message' && c.role === 'thought')).length;
           return <button
             key={nested.id}
             type="button"
             className={styles.subagentTreeRow}
             data-acp-subagent-tree-item={nested.item.sessionId}
-            onClick={() => onSelectSubagent(nested.item.sessionId)}
+            title={`${visibleControls(nestedTitle)} · ${label}`}
+            onClick={() => selectRelative(nested.item.sessionId)}
           >
-            <span className={styles.subagentChipDot} data-state={nestedState} aria-hidden="true" />
+            {nestedState !== 'done' && <span className={styles.subagentDot} data-state={nestedState} aria-hidden="true" />}
             <span className={styles.subagentTreeTitle}>{visibleControls(nestedTitle)}</span>
+            <span className={acpStyles.srOnly}>{label}</span>
             {nestedSteps > 0 && <span className={acpStyles.subagentMetric}>{t('sessions.acpSubagentSteps', { count: nestedSteps })}</span>}
             {(nested.nestedSubagents?.length ?? 0) > 0 && (
               <span className={acpStyles.subagentMetric}>{t('sessions.acpSubagentNestedCount', { count: nested.nestedSubagents!.length })}</span>

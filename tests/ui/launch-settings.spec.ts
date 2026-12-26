@@ -269,11 +269,14 @@ for (const [what, selector, directory] of [['pick another directory', '[data-mis
 const homeStarts = {
   'a project card': (page: Page) => page.locator('[data-project-id]').first().getByRole('button', { name: '启动', exact: true }).click(),
   'a tool row': (page: Page) => page.locator('[data-tool-row]').first().getByRole('button', { name: /启动/ }).first().click(),
+  'a recent session': (page: Page) => page.locator('[data-home-section="recent"]').getByRole('button', { name: /^继续会话/ }).first().click(),
   'resume by ID': async (page: Page) => {
     await page.getByRole('button', { name: '恢复指定会话', exact: true }).first().click();
     const section = page.locator('#home-resume-by-id');
     await section.getByRole('textbox').fill('synthetic-session');
-    await section.getByRole('button', { name: '恢复', exact: true }).click();
+    const action = section.locator('[data-resume-default]');
+    await expect(action).toHaveText(await action.getAttribute('data-resume-default') === 'yolo' ? 'YOLO 恢复' : '恢复');
+    await action.click();
   },
 };
 for (const [from, start] of Object.entries(homeStarts)) test(`${from} on the home page does not start YOLO that it did not show`, async ({ page }) => {

@@ -19,8 +19,6 @@ import styles from './acp.module.css';
 /** Text longer than this starts folded to a few lines, with "show all". */
 const LONG_TEXT = 600;
 const LONG_LINES = 8;
-/** A step line cuts a long title; its body carries the whole thing, copyable. */
-const LONG_TITLE = 48;
 /** When a single tool call carries many diffs, keep only the first few open by default. */
 const MULTI_DIFF_OPEN_LIMIT = 3;
 /** When a single tool call lists many file locations, preview the first batch. */
@@ -176,8 +174,7 @@ function CommandOutputCard({ memoryKey, text, command, truncated, status, search
     if (matched) setAll(true);
   }, [forceExpand, long, searchQuery, searchCase, displayBody]);
 
-  // Running, success and failure read from the head alone (ADR-4): the exit chip stays
-  // visible, while wrap and copy are a quiet icon group shown on hover or focus.
+  // The exit and elapsed time stay visible while wrap and copy appear on demand.
   const state = failed ? 'failed' : succeeded ? 'succeeded' : running ? 'running' : 'done';
   // The printed output reads like a terminal's to a right-click (ADR-6).
   const contextRef = useAcpContextTarget<HTMLDivElement>(() => ({
@@ -189,15 +186,13 @@ function CommandOutputCard({ memoryKey, text, command, truncated, status, search
   }));
   return <div ref={contextRef} data-acp-ctx="terminal" className={styles.cmdCard} data-acp-command-output="" data-state={state} data-failed={failed || undefined} data-succeeded={succeeded || undefined}>
     <div className={styles.cmdHead}>
-      <Icon name="terminal" size={12} className={styles.cmdHeadIcon} />
-      <span className={styles.cmdLabel}>{t('sessions.acpCommandOutput')}</span>
+      <span className={styles.cmdLabel} title={parsed.lineCount > 0 ? t('sessions.acpCommandLines', { count: parsed.lineCount }) : undefined}>{t('sessions.acpCommandOutput')}</span>
       {parsed.exitCode !== null
         ? <span className={styles.cmdExit} data-failed={failed || undefined} data-succeeded={succeeded || undefined} data-acp-command-exit={parsed.exitCode}>
             {t('sessions.acpTerminalExit', { code: parsed.exitCode })}
           </span>
         : failed && <span className={styles.cmdExit} data-failed="">{t('sessions.acpToolFailed')}</span>}
       {durationLabel && <span className={styles.cmdMeta} data-acp-command-duration="">{durationLabel}</span>}
-      {parsed.lineCount > 0 && <span className={styles.cmdMeta} data-acp-command-lines="">{t('sessions.acpCommandLines', { count: parsed.lineCount })}</span>}
       <div className={styles.cmdTools} data-acp-hover-tools="">
         {displayBody.trim() && <button
           type="button"
@@ -363,7 +358,7 @@ export function AcpToolBody({
   const terminal = call.content.find((content) => content.type === 'terminal');
   const terminalCommand = terminal?.type === 'terminal' ? acpTerminal(snapshot, terminal.terminalId)?.command : undefined;
   const detail = useMemo(() => toolDetail(call, terminalCommand), [call, terminalCommand]);
-  const detailShown = (!titleShown && detail.text.length > LONG_TITLE) || detailAddsToHeadline(call, detail);
+  const detailShown = (!titleShown && !!detail.text) || detailAddsToHeadline(call, detail);
 
   function contentView(content: AcpToolContent, index: number) {
     if (detailShown && index === detail.contentIndex) return null;

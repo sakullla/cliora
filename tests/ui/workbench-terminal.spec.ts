@@ -1269,7 +1269,9 @@ test('a wrapped terminal URL opens in full and its hint is cleaned up with the s
   const url = 'https://example.test/docs/' + 'segment/'.repeat(28) + '?q=1#result';
   await page.evaluate((url) => (window as unknown as { __output: (text: string) => void }).__output(`\r\n${url}\r\n`), url);
   await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('q=1');
-  const point = await pointForTerminalText(page, url.slice(-12), true);
+  // The query and fragment can wrap across two xterm rows. The unique fragment
+  // marker is a single visible cell near the end, even when it lands at an edge.
+  const point = await pointForTerminalText(page, '#', true);
   await page.mouse.move(point.x, point.y);
   await expect(page.getByRole('tooltip')).toContainText(url);
   await page.keyboard.down('Control');
@@ -1278,7 +1280,9 @@ test('a wrapped terminal URL opens in full and its hint is cleaned up with the s
   await expect.poll(() => openedUrls(page)).toEqual([url]);
 
   await page.mouse.move(8, 8);
-  await page.mouse.move(point.x + 24, point.y);
+  await expect(page.getByRole('tooltip')).toHaveCount(0);
+  const width = page.viewportSize()!.width;
+  await page.mouse.move(point.x + 24 > width - 20 ? point.x - 24 : point.x + 24, point.y);
   await page.mouse.move(point.x, point.y);
   await expect(page.getByRole('tooltip')).toBeVisible();
   await page.locator('[data-narrow-session-trigger]').click();
@@ -1468,6 +1472,7 @@ test('split view shows two sessions side by side and keyboard input follows the 
   // Closing a pane keeps the other session on screen.
   await page.keyboard.press('Control+Shift+D');
   await expect(codexPane).toBeVisible();
+  await claudePane.locator('[data-pane-head]').hover();
   await stage.getByRole('button', { name: '关闭 Claude Code 分屏', exact: true }).click();
   await expect(stage.locator('[data-split="true"]')).toHaveCount(0);
   await expect(codexPane).toBeVisible();
@@ -3679,6 +3684,7 @@ test('OSC progress bar, narrow/split status retention, auto-dismissing floating 
   await expect(workbenchRoot(page)).toHaveAttribute('data-narrow', 'true');
   const stageIcon = stage.locator('[data-stage-icon]');
   await expect(stageIcon).toHaveAttribute('data-tone', 'live');
+  await expect(stage.locator('[data-narrow-session-trigger] [data-activity-icon="live"]')).toHaveCount(0);
   await expect(progressBar).toBeVisible();
 
   // When BEL triggers needsYou while OSC 9;4 progress is active, commandReplacesTask clears data-command
@@ -3937,6 +3943,7 @@ test('split view supports pointer drag, keyboard resize, double-click 50/50 rese
   const leftBefore = (await paneS1.boundingBox())!.x;
   const rightBefore = (await paneS2.boundingBox())!.x;
   expect(leftBefore).toBeLessThan(rightBefore);
+  await paneS1.locator('[data-pane-head]').hover();
   await paneS1.locator('[data-pane-swap]').click();
   await expect.poll(async () => (await paneS2.boundingBox())!.x).toBeLessThan((await paneS1.boundingBox())!.x);
   // Focused session identity remains s1 after swapping.

@@ -79,6 +79,7 @@ test('split panes operate independent right drawers and auto-switch to overlay o
   await expect(pane2).toBeVisible();
 
   // Open right drawer ONLY on pane 2 via its independent pane header button.
+  await page.locator('[data-pane-session="a2"] [data-pane-head]').hover();
   await page.locator('[data-pane-inspector="a2"]').click();
   const inspector2 = pane2.locator('[data-acp-inspector]');
   await expect(inspector2).toBeVisible();
@@ -88,6 +89,7 @@ test('split panes operate independent right drawers and auto-switch to overlay o
   await expect(pane1.locator('[data-acp-inspector]')).toHaveCount(0);
 
   // Opening pane 1's drawer works independently too.
+  await page.locator('[data-pane-session="a1"] [data-pane-head]').hover();
   await page.locator('[data-pane-inspector="a1"]').click();
   await expect(pane1.locator('[data-acp-inspector]')).toBeVisible();
   await expect(pane2.locator('[data-acp-inspector]')).toBeVisible();

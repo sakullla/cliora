@@ -1,39 +1,37 @@
-/* The library fills the page's card: one row says where you are, below it each section has its own list
-   and detail (LibrarySplit). The card's own insets are taken back so both reach its edges. */
-.page { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; margin: calc(var(--region-gap) * -1) calc(var(--page-gutter) * -1); container: library-split / inline-size; }
+/* The header and the list/detail split both reach the panel edges. */
+.page { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; container: library-split / inline-size; }
 .page > :global(:is(.status-banner, .error-banner)), .tabPanel > :is(:global(.status-banner), .result) { flex: none; margin: 0 var(--space-3) var(--space-2); }
 .header { display: flex; flex: none; align-items: center; gap: var(--space-2) var(--space-4); min-width: 0; padding: var(--space-3) var(--space-5); border-bottom: 1px solid var(--line); background: var(--surface); }
 .header > h1 { flex: none; font-size: var(--fs-page); font-weight: var(--fw-semibold); letter-spacing: -.02em; line-height: 1.25; }
 .header > h1:focus { outline: none; }
 .header > button { flex: none; margin-left: auto; }
-.sectionTabs.sectionTabs { flex: 0 1 auto; align-items: center; gap: var(--space-0_5); padding: var(--space-0_75); border: 1px solid var(--line-subtle); border-radius: var(--radius); background: var(--surface-2); box-shadow: none; }
-.sectionTabs.sectionTabs > button { height: var(--control-h-sm); padding: 0 var(--space-2_5); border-radius: var(--radius-sm); color: var(--text-2); font-weight: var(--fw-medium); transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
-.sectionTabs.sectionTabs > button::after, .sectionTabs.sectionTabs > button:hover:not(:disabled)::after { content: none; }
-.sectionTabs.sectionTabs > button:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
-.sectionTabs.sectionTabs > button[aria-selected="true"], .sectionTabs.sectionTabs > button[aria-selected="true"]:hover:not(:disabled) { background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
 .tabCount { font-variant-numeric: tabular-nums; }
 .tabCount[data-count-state] { color: var(--warning); }
-/* Room is short: the counts go before a name is cut. */
-@container page (max-width: 760px) { .header { gap: var(--space-2); padding-inline: var(--space-3); } .sectionTabs .tabCount { display: none; } }
+@container page (max-width: 760px) { .header { gap: var(--space-2); padding-inline: var(--space-3); } }
+/* Keep every section visible beside the expanded sidebar, including the last tab. */
+@container page (max-width: 640px) {
+  .header { display: grid; grid-template-columns: 1fr auto; padding-bottom: var(--space-2); }
+  .sectionTabs { grid-row: 2; grid-column: 1 / -1; }
+}
 
 .tabPanel { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
 .scrollPanel { overflow: auto; overscroll-behavior: contain; padding: var(--space-4) var(--space-5) var(--space-6); }
 
 /* Search, then the two picks as crisp quiet controls, then the tags. */
-.searchBox.searchBox { width: 100%; min-width: 0; border-color: var(--line); background: var(--surface); box-shadow: var(--shadow-xs); }
+.searchBox.searchBox { width: 100%; min-width: 0; border-color: transparent; background: var(--surface); box-shadow: none; }
 .searchBox.searchBox:hover:not(:focus-within) { border-color: var(--control-line-hover); }
-.searchBox.searchBox:focus-within { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-ring); }
+.searchBox.searchBox:focus-within { border-color: var(--acp-composer-border-focus); outline: none; box-shadow: none; }
 .filterPicks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1_5); min-width: 0; }
 .filterPicks > * { min-width: 0; }
-.filterPicks :global(button[data-select-trigger]) { width: 100%; min-height: var(--control-h-sm); padding-inline: var(--space-2_5); border-color: var(--line); border-radius: var(--radius-sm); background-color: var(--surface); color: var(--text-2); font-size: var(--fs-control); box-shadow: var(--shadow-xs); }
+.filterPicks :global(button[data-select-trigger]) { width: 100%; min-height: var(--control-h-sm); padding-inline: var(--space-2_5); border-color: transparent; border-radius: var(--radius-sm); background-color: var(--surface); color: var(--text-2); font-size: var(--fs-control); box-shadow: none; }
 .filterPicks :global(button[data-select-trigger]):hover { border-color: var(--control-line-hover); background-color: var(--surface-hover); color: var(--text); }
 .scopePick { max-width: 320px; }
 /* One line of the common tags, whole ones only; the select above has all. Filters in use take the lines they need. */
 .resultBar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; max-height: var(--control-h-xs); overflow: hidden; }
 .resultBar:is([data-filtering], :focus-within) { max-height: none; }
 .resultBar > * { flex: none; max-width: 100%; }
-.resultBar > .quickTag { border-color: var(--line); border-radius: var(--radius-pill); background: var(--surface); color: var(--text-2); font-weight: var(--fw-medium); }
-.resultBar > .quickTag:hover { border-color: var(--control-line-hover); background: var(--surface-hover); color: var(--text); }
+.resultBar > .quickTag { border-color: transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); font-weight: var(--fw-medium); }
+.resultBar > .quickTag:hover { border-color: transparent; background: var(--row-hover); color: var(--text); }
 .resultBar > .quickTag[data-active="true"] { border-color: transparent; background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
 .quickTag { max-width: 150px; }
 .filterChip { max-width: 220px; }

@@ -24,12 +24,16 @@
   gap: var(--space-2);
   padding: var(--space-3) var(--space-5) var(--space-4);
 }
-/* The input is at the bottom from the start: the first message does not move it. */
+/* Keep the plan, draft and reader's position mounted under a full-pane review. */
+.acpMain[inert] { visibility: hidden; }
 
 .planAnchor {
   --acp-plan-inset: calc(var(--space-3) + var(--acp-scroll-gutter, 0px));
   box-sizing: border-box;
-  flex: none;
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: var(--control-h-xs);
   width: 100%;
   max-width: calc(var(--acp-column, 760px) + 2 * var(--acp-plan-inset));
   margin-inline: auto;
@@ -38,6 +42,13 @@
 }
 .planAnchor > details {
   max-width: none;
+}
+.planAnchor:has(> details[open]) {
+  min-height: calc(var(--control-h) + var(--control-h-sm) + var(--space-1));
+}
+.planAnchor > details[open] {
+  flex-shrink: 1;
+  min-height: 0;
 }
 
 /* Zero-height anchor layer sitting right above the bottom composer/approval slot. */
@@ -75,6 +86,15 @@
   --fs-micro: var(--acp-fs-meta, 12px);
 }
 
+/* Long drafts and the queue share the height left by the active plan and reply. */
+.acpMain:has([data-acp-composer]:not([hidden])) > [data-acp-timeline-frame] {
+  min-height: var(--row-h-detail);
+}
+.bottomDock:has(> [data-acp-composer]:not([hidden])) {
+  flex-shrink: 1;
+  min-height: 0;
+}
+
 .statusLayer {
   display: flex;
   flex: none;
@@ -84,15 +104,8 @@
   min-width: 0;
 }
 
-.statusDockPills {
-  display: inline-flex;
-  flex: 0 1 auto;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1_5);
-  min-width: 0;
-  margin-left: auto;
-}
+/* Expanded steps can already say everything the run status would repeat. */
+.statusLayer:has(> [data-acp-dock]:only-child:empty) { display: none; }
 
 .acpResume {
   display: flex;
@@ -150,6 +163,12 @@
   overflow-wrap: anywhere;
 }
 
+/* Recovery should leave space to read the last message even in short panes. */
+.bottomDock:has(> [data-acp-ended], > [data-acp-auth]) {
+  min-height: 0;
+  max-height: min(68%, 540px);
+}
+
 .acpEndpointResumeBanner {
   display: flex;
   align-items: center;
@@ -158,8 +177,7 @@
   gap: var(--space-2);
   width: 100%;
   margin: 0;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--accent-line);
+  padding: var(--space-1_5) var(--space-2_5);
   border-radius: var(--radius-lg);
   background: var(--acp-surface-subtle);
   color: var(--text-2);
@@ -185,16 +203,16 @@
   gap: var(--space-1);
   min-height: 28px;
   padding: 0 var(--space-2_5);
-  border: 1px solid var(--accent);
+  border: 0;
   border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: var(--on-accent);
+  background: transparent;
+  color: var(--accent-ink);
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   cursor: pointer;
-  transition: opacity var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease);
 }
-.acpEndpointResumeBtn:hover:not(:disabled) { opacity: 0.92; }
+.acpEndpointResumeBtn:hover:not(:disabled) { background: var(--row-hover); }
 .acpEndpointResumeBtn:disabled { opacity: 0.55; cursor: not-allowed; }
 .acpEndpointResumeBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
@@ -257,4 +275,10 @@
 
 @media (max-width: 760px) {
   .acpMain { padding: var(--space-2) var(--space-2_5) var(--space-2_5); }
+}
+
+@media (max-height: 620px) {
+  .acpMain:has([data-acp-composer]:not([hidden])) { padding-block: var(--space-1_5); gap: var(--space-1_5); }
+  .acpMain:has([data-acp-composer]:not([hidden])) > [data-acp-timeline-frame] { min-height: var(--row-h); }
+  .planAnchor:has(> details[open]) { min-height: calc(2 * var(--control-h-sm) + var(--space-1)); }
 }

@@ -1,14 +1,15 @@
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ACP_LEGACY_MODEL_CONFIG, type AcpPermissionProfile, type AcpSessionConfig } from '../../../types/acp';
 import {
   acpSettings, binarySwitchInfo, compactSettingsSummary, customSettingControlKind, isPrimarySettingCategory,
-  listboxPlacement, partitionAcpSettings, selectableRows, settingInlineLabel, settingLabel, settingRows,
+  partitionAcpSettings, selectableRows, settingInlineLabel, settingLabel, settingRows,
   settingTriggerLabel, typeaheadRow,
   type AcpSetting, type SettingRow,
 } from './composerModel';
 import { AcpAutoApproveContext } from './AcpAutoApproval';
+import { useComposerPopover, type ComposerAnchor } from './useComposerPopover';
 import styles from './acpComposer.module.css';
 
 function errorText(value: unknown): string {
@@ -17,17 +18,12 @@ function errorText(value: unknown): string {
 
 /** From this many options on, the open list carries a filter field. */
 const FILTER_FROM = 8;
-/** How tall one compact option row reads, for the initial estimate. */
-const ROW_HEIGHT = 30;
-/** How tall one described option row reads, for the initial estimate. */
-const DESCRIBED_ROW_HEIGHT = 56;
+const PERMISSION_PROFILES: readonly AcpPermissionProfile[] = ['manual', 'workspace_safe', 'auto_yolo'];
 
 /** Where the open list's button was when it was pressed. Kept as numbers, not as the
  *  node: in a folded menu the trigger unmounts when its list opens (the menu closes),
  *  and a detached node has no position — the list would land in the window's corner. */
-type AnchorRect = { top: number; bottom: number; left: number; width: number };
-
-type OpenState = { key: string; filter: string; group: string; active: number; anchor: AnchorRect | null; fromPopover: boolean };
+type OpenState = { key: string; filter: string; group: string; active: number; anchor: ComposerAnchor | null; fromPopover: boolean };
 
 /**
  * Streamlined session controls: fixed core inline pills (mode, model, auto-approve)
@@ -59,11 +55,11 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuFilter, setMenuFilter] = useState('');
   const [open, setOpen] = useState<OpenState | null>(null);
-  const [menuStyle, setMenuStyle] = useState<CSSProperties | null>(null);
   const menuId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const summaryRef = useRef<HTMLButtonElement | null>(null);
+  const menuOpenerRef = useRef<HTMLButtonElement | null>(null);
   const menuFilterRef = useRef<HTMLInputElement | null>(null);
   const triggers = useRef(new Map<string, HTMLButtonElement | null>());
 
@@ -74,9 +70,11 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
   const { inline, overflow, overflowActiveCount } = partitionAcpSettings(settings, budget, valueOf);
   const autoApprove = useContext(AcpAutoApproveContext);
   const menuOnly = compact || (inline.length === 0 && !autoApprove);
-  const hasProfileSelector = !!autoApprove?.setProfile;
-  const hasPopover = menuOnly || overflow.length > 0 || hasProfileSelector;
+  const hasPopover = menuOnly || overflow.length > 0 || !!autoApprove;
   const popoverSettings = menuOnly ? settings : overflow;
+  const profileOnly = !!autoApprove && popoverSettings.length === 0;
+  const profileVisible = !!autoApprove && (autoApprove.profile === 'workspace_safe' || autoApprove.locked);
+  const profileIsTrigger = profileOnly && profileVisible;
   const densePopover = popoverSettings.length >= 6;
 
   // A config the host published replaces every value shown optimistically.
@@ -87,9 +85,12 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
       setMenuFilter('');
       return;
     }
-    if (densePopover) {
-      requestAnimationFrame(() => menuFilterRef.current?.focus({ preventScroll: true }));
-    }
+    const frame = requestAnimationFrame(() => {
+      const target = menuFilterRef.current ?? menuRef.current?.querySelector<HTMLButtonElement>('[role="radio"][aria-checked="true"]:enabled')
+        ?? menuRef.current?.querySelector('button');
+      target?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [menuOpen, densePopover]);
   // A setting the agent stopped declaring closes its list.
   useEffect(() => {
@@ -115,63 +116,10 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
     (setting) => !isPrimarySettingCategory(setting.category) && (!!setting.description || setting.options.some((option) => !!option.description)),
   );
 
-  // Anchor the settings popover directly to its trigger button in viewport coordinates so it
-  // sits cleanly above the composer action bar and never clips off any screen edge.
-  useLayoutEffect(() => {
-    if (!menuOpen) {
-      setMenuStyle(null);
-      return undefined;
-    }
-    const place = () => {
-      const button = summaryRef.current;
-      if (!button) return;
-      const rect = button.getBoundingClientRect();
-      const margin = 12;
-      const gap = 8;
-      const preferredWidth = densePopover ? 432 : hasDescribedCustom ? 368 : 332;
-      const width = Math.min(preferredWidth, Math.max(220, window.innerWidth - margin * 2));
-      const left = Math.min(Math.max(margin, rect.left), Math.max(margin, window.innerWidth - width - margin));
-      const aboveRoom = rect.top - margin - gap;
-      const belowRoom = window.innerHeight - rect.bottom - margin - gap;
-      const capHeight = densePopover ? 520 : 460;
-      const next: CSSProperties = (aboveRoom >= 160 || aboveRoom >= belowRoom)
-        ? {
-          position: 'fixed',
-          left,
-          bottom: Math.max(margin, window.innerHeight - rect.top + gap),
-          top: 'auto',
-          width,
-          maxHeight: Math.min(capHeight, Math.max(120, aboveRoom)),
-        }
-        : {
-          position: 'fixed',
-          left,
-          top: rect.bottom + gap,
-          bottom: 'auto',
-          width,
-          maxHeight: Math.min(capHeight, Math.max(120, belowRoom)),
-        };
-      setMenuStyle((current) => (
-        current
-        && current.left === next.left
-        && current.top === next.top
-        && current.bottom === next.bottom
-        && current.width === next.width
-        && current.maxHeight === next.maxHeight
-      ) ? current : next);
-    };
-    const onScroll = (event: Event) => {
-      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
-      place();
-    };
-    place();
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', onScroll, true);
-    return () => {
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', onScroll, true);
-    };
-  }, [menuOpen, densePopover, hasDescribedCustom, popoverSettings.length]);
+  const menuStyle = useComposerPopover(
+    menuOpen && hasPopover, menuRef, () => summaryRef.current?.getBoundingClientRect(),
+    densePopover ? 432 : autoApprove || hasDescribedCustom ? 380 : 332, densePopover ? 520 : 460,
+  );
 
   if (!settings.length && !autoApprove) return null;
 
@@ -183,9 +131,6 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
     .join(' · ');
   const compactSummary = compactSettingsSummary(settings, valueOf);
   const shownSummary = summaryHidden ? '' : summary;
-  /** On a folded row the switch moves into the menu only while it is off: auto-approve
-   *  that is on stays in sight as a compact icon (D10). */
-  const autoApproveInMenu = menuOnly && !!autoApprove && !autoApprove.enabled;
   const openSetting = open ? settings.find((setting) => setting.key === open.key) ?? null : null;
 
   function reportError(message: string) {
@@ -209,6 +154,18 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
       });
       reportError(t('sessions.acpSettingFailed', { name: setting.name, reason: errorText(reason) }));
     } finally { setBusy(''); }
+  }
+
+  function toggleMenu(button: HTMLButtonElement) {
+    menuOpenerRef.current = button;
+    setOpen(null);
+    setMenuOpen(value => !value);
+  }
+
+  function closeMenu() {
+    setMenuOpen(false);
+    const button = menuOpenerRef.current;
+    (button?.isConnected ? button : summaryRef.current)?.focus();
   }
 
   function openSettingList(setting: AcpSetting, fromPopover = false) {
@@ -323,10 +280,7 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
     if (isPrimarySettingCategory(setting.category)) {
       return <div key={setting.key} className={styles.settingRow} data-setting={setting.key} data-type={setting.type}>
         <div className={styles.settingRowCopy}>
-          <span className={styles.settingRowTitleWrap}>
-            <span className={styles.settingRowTitle} title={setting.description ?? undefined}>{setting.name}</span>
-            {setting.options.length >= FILTER_FROM && <span className={styles.settingCountChip}>{setting.options.length}</span>}
-          </span>
+          <span className={styles.settingRowTitle} title={setting.description ?? undefined}>{setting.name}</span>
           {setting.description && <span className={styles.settingRowDesc} title={setting.description}>{setting.description}</span>}
         </div>
         {trigger(setting, true)}
@@ -456,14 +410,10 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
       </div>;
     }
 
-    // Long custom select (5+ choices, e.g. Claude Code agents/models): clean trigger row
-    // with option count badge opening the enhanced searchable SettingListbox.
+    // Longer lists have their own searchable picker.
     return <div key={setting.key} className={styles.settingRow} data-setting={setting.key} data-type={setting.type} data-control="listbox">
       <div className={styles.settingRowCopy}>
-        <span className={styles.settingRowTitleWrap}>
-          <span className={styles.settingRowTitle} title={setting.description ?? undefined}>{setting.name}</span>
-          {setting.options.length >= 5 && <span className={styles.settingCountChip}>{setting.options.length}</span>}
-        </span>
+        <span className={styles.settingRowTitle} title={setting.description ?? undefined}>{setting.name}</span>
         {setting.description && <span className={styles.settingRowDesc} title={setting.description}>{setting.description}</span>}
       </div>
       {trigger(setting, true)}
@@ -472,7 +422,7 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
 
   /** The auto-approve switch as a pill: labelled inline, an icon on a folded row. */
   function autoApprovePill(iconOnly: boolean) {
-    if (!autoApprove || !autoApprove.canAutoYolo) return null;
+    if (!autoApprove?.canAutoYolo || profileVisible) return null;
     return <button
       type="button"
       className={styles.settingPill}
@@ -497,12 +447,15 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
 
   /** Compact indicator pill shown whenever `workspace_safe` is active or session is YOLO-locked. */
   function permissionProfilePill() {
-    if (!autoApprove?.setProfile) return null;
-    const current = autoApprove.profile ?? (autoApprove.enabled ? 'auto_yolo' : 'manual');
-    if (current !== 'workspace_safe' && !autoApprove.locked) return null;
+    if (!profileVisible) return null;
+    const current = autoApprove.profile;
     return <button
       type="button"
       className={styles.settingPill}
+      ref={profileIsTrigger ? summaryRef : undefined}
+      aria-haspopup="true"
+      aria-controls={menuOpen ? menuId : undefined}
+      aria-expanded={menuOpen}
       data-acp-permission-profile-pill={current}
       data-active="true"
       data-locked={autoApprove.locked || undefined}
@@ -510,87 +463,104 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
       title={autoApprove.locked
         ? t('sessions.acpPermissionProfileLockedHint')
         : t(`sessions.acpPermissionProfileDesc_${current}`)}
-      onClick={() => { setOpen(null); setMenuOpen((value) => !value); }}
+      onClick={event => toggleMenu(event.currentTarget)}
     >
       <Icon name="shield" size={12} />
       <span>{t(`sessions.acpPermissionProfile_${current}`)}</span>
     </button>;
   }
 
-  /** 3-tier shared-service permission profile selector (R14). */
+  // Show the scope before a permission is selected, including on touch screens.
+  // Navigating the choices never changes a session's permissions by itself.
   function renderPermissionProfileSelector() {
-    if (!autoApprove?.setProfile) return null;
-    const current: AcpPermissionProfile = autoApprove.profile ?? (autoApprove.enabled ? 'auto_yolo' : 'manual');
-    const locked = !!autoApprove.locked;
-    const canAutoYolo = autoApprove.canAutoYolo !== false;
-    const profiles: readonly AcpPermissionProfile[] = ['manual', 'workspace_safe', 'auto_yolo'];
+    if (!autoApprove) return null;
+    const { profile, locked, canAutoYolo } = autoApprove;
+    const hint = locked
+      ? t('sessions.acpPermissionProfileLockedHint')
+      : !canAutoYolo
+        ? t('sessions.acpPermissionProfileYoloUnavailableHint')
+        : t('sessions.acpPermissionProfileHint');
     return <div
       className={styles.customOptionSection}
       data-acp-permission-profile-group=""
-      data-current-profile={current}
+      data-current-profile={profile}
       data-locked={locked || undefined}
     >
       <div className={styles.settingRowCopy}>
-        <span className={styles.settingRowTitle}>{t('sessions.acpPermissionProfileLabel')}</span>
-        <span className={styles.settingRowDesc}>
-          {locked
-            ? t('sessions.acpPermissionProfileLockedHint')
-            : !canAutoYolo
-              ? t('sessions.acpPermissionProfileYoloUnavailableHint')
-              : t('sessions.acpPermissionProfileHint')}
-        </span>
+        {!profileOnly && <span className={styles.settingRowTitle}>{t('sessions.acpPermissionProfileLabel')}</span>}
+        <span className={styles.profileHint} id={menuId + '-permissions'}>{hint}</span>
       </div>
-      <div className={styles.customSegmentTrack} role="radiogroup" aria-label={t('sessions.acpPermissionProfileLabel')}>
-        {profiles.map((tier) => {
-          const selected = current === tier;
-          const tierDisabled = disabled || autoApprove.busy || locked || (tier === 'auto_yolo' && !canAutoYolo);
+      <div className={styles.profileOptions} role="radiogroup" aria-label={t('sessions.acpPermissionProfileLabel')} aria-describedby={menuId + '-permissions'}>
+        {PERMISSION_PROFILES.map((tier) => {
+          const selected = profile === tier;
+          const unavailable = locked || (tier === 'auto_yolo' && !canAutoYolo);
+          const label = t(`sessions.acpPermissionProfile_${tier}`);
+          const description = t(`sessions.acpPermissionProfileDesc_${tier}`);
           return <button
             key={tier}
             type="button"
             role="radio"
+            aria-label={label}
+            aria-description={unavailable ? hint : description}
             aria-checked={selected}
-            className={styles.customSegmentOption}
+            className={styles.profileOption}
             data-profile-option={tier}
-            data-selected={selected || undefined}
-            disabled={tierDisabled}
-            title={tier === 'auto_yolo' && !canAutoYolo
-              ? t('sessions.acpPermissionProfileYoloUnavailableHint')
-              : t(`sessions.acpPermissionProfileDesc_${tier}`)}
+            disabled={disabled || unavailable}
+            aria-disabled={autoApprove.busy || undefined}
+            title={unavailable ? hint : description}
+            onKeyDown={event => {
+              const delta = ['ArrowDown', 'ArrowRight'].includes(event.key) ? 1 : ['ArrowUp', 'ArrowLeft'].includes(event.key) ? -1 : 0;
+              if (!delta) return;
+              event.preventDefault();
+              const choices = Array.from(event.currentTarget.parentElement!.querySelectorAll<HTMLButtonElement>('button:enabled'));
+              choices[(choices.indexOf(event.currentTarget) + delta + choices.length) % choices.length]?.focus();
+            }}
             onClick={() => {
-              if (tierDisabled || selected || !autoApprove.setProfile) return;
+              if (disabled || autoApprove.busy || unavailable || selected) return;
               void autoApprove.setProfile(tier).catch((reason) => {
                 reportError(t('sessions.acpPermissionProfileFailed', { reason: errorText(reason) }));
               });
             }}
           >
-            {selected && <Icon name="check" size={11} className={styles.customChoiceCheck} />}
-            <span className={styles.customSegmentLabel}>{t(`sessions.acpPermissionProfile_${tier}`)}</span>
+            <span className={styles.profileName}>{label}</span>
+            {(!unavailable || selected) && <span className={styles.profileDesc}>{description}</span>}
+            {selected && <Icon name="check" size={14} />}
           </button>;
         })}
       </div>
     </div>;
   }
 
+  const filter = densePopover ? menuFilter.trim().toLowerCase() : '';
+  const matches = (value: string | null) => !!value?.toLowerCase().includes(filter);
+  const showPermissions = !!autoApprove && (!filter || matches(t('sessions.acpPermissionProfileLabel'))
+    || matches(t('sessions.acpAutoApprove'))
+    || PERMISSION_PROFILES.some(tier => matches(t(`sessions.acpPermissionProfile_${tier}`)) || matches(t(`sessions.acpPermissionProfileDesc_${tier}`))));
+  const visibleSettings = filter
+    ? popoverSettings.filter(setting => matches(setting.name) || matches(setting.description)
+      || setting.options.some(option => matches(option.name) || matches(option.description)))
+    : popoverSettings;
+  const menuTitle = profileOnly ? t('sessions.acpPermissionProfileLabel') : t(menuOnly ? 'sessions.acpSettings' : 'sessions.acpSettingsMore');
   const compactTitle = summary ? t('sessions.acpSettingsSummary', { summary }) : t('sessions.acpSettings');
-  const moreTitle = overflowActiveCount > 0
+  const moreTitle = profileOnly ? menuTitle : overflowActiveCount > 0
     ? t('sessions.acpSettingsMoreActive', { active: overflowActiveCount })
     : t('sessions.acpSettingsMoreHint', { count: overflow.length });
 
   return <div ref={rootRef} className={styles.settings} data-acp-settings={menuOnly ? 'menu' : 'inline'}>
     {menuOnly ? <>
-      <button
+      {!profileIsTrigger && <button
         type="button"
         ref={summaryRef}
         className={shownSummary ? styles.settingsTrigger : styles.iconButton}
-        aria-label={t('sessions.acpSettings')}
-        title={compactTitle}
+        aria-label={menuTitle}
+        title={profileOnly ? menuTitle : compactTitle}
         data-summary={shownSummary || undefined}
         data-thought-lead={(shownSummary && compactSummary.thoughtLead) || undefined}
         data-active-count={overflowActiveCount || undefined}
         aria-haspopup="true"
         aria-expanded={menuOpen}
         aria-controls={menuOpen ? menuId : undefined}
-        onClick={() => { setOpen(null); setMenuOpen((value) => !value); }}
+        onClick={event => toggleMenu(event.currentTarget)}
         onKeyDown={(event) => { if (event.key === 'Escape' && menuOpen) { event.preventDefault(); setMenuOpen(false); } }}
       >
         {/* The thought level keeps its sparkle when the row folds (D10); the sliders
@@ -603,66 +573,55 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
             {part.text}
           </span>)}
         </span>}
-      </button>
-      {autoApprove?.enabled && autoApprovePill(true)}
+      </button>}
+      {autoApprove?.enabled && autoApprovePill(summaryHidden)}
       {permissionProfilePill()}
     </> : <div className={styles.settingsInline} role="group" aria-label={t('sessions.acpSettings')}>
       {inline.map((setting) => trigger(setting, false))}
       {autoApprove && autoApprovePill(false)}
       {permissionProfilePill()}
-      {(overflow.length > 0 || hasProfileSelector) && <button
+      {hasPopover && !profileIsTrigger && <button
         type="button"
         ref={summaryRef}
         className={styles.settingsMoreButton}
         data-acp-settings-more=""
         data-active-count={overflowActiveCount || undefined}
-        aria-label={t('sessions.acpSettingsMore')}
+        aria-label={menuTitle}
+        aria-description={moreTitle !== menuTitle ? moreTitle : undefined}
         title={moreTitle}
         aria-haspopup="true"
         aria-expanded={menuOpen}
         aria-controls={menuOpen ? menuId : undefined}
-        onClick={() => { setOpen(null); setMenuOpen((value) => !value); }}
+        onClick={event => toggleMenu(event.currentTarget)}
         onKeyDown={(event) => { if (event.key === 'Escape' && menuOpen) { event.preventDefault(); setMenuOpen(false); } }}
       >
-        {/* How many folded settings are on is said in the hover text and the menu's badge. */}
         <Icon name="more" size={14} />
       </button>}
     </div>}
-    {menuOpen && (popoverSettings.length > 0 || autoApproveInMenu || hasProfileSelector) && <div
+    {menuOpen && hasPopover && <div
       ref={menuRef}
       id={menuId}
       className={styles.settingsMenu}
-      style={menuStyle ?? undefined}
+      style={menuStyle}
       data-acp-settings-popover=""
       role="group"
-      aria-label={menuOnly ? t('sessions.acpSettings') : t('sessions.acpSettingsMore')}
+      aria-label={menuTitle}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
           event.preventDefault();
           event.stopPropagation();
-          setMenuOpen(false);
-          summaryRef.current?.focus();
+          closeMenu();
         }
       }}
     >
       <div className={styles.settingsMenuHead}>
-        <span className={styles.settingsMenuTitle}>
-          <Icon name="sliders" size={12} />
-          <strong>{menuOnly ? t('sessions.acpSettings') : t('sessions.acpSettingsMore')}</strong>
-          {!menuOnly && overflowActiveCount > 0 && <span className={styles.settingsMenuBadge}>
-            {t('sessions.acpSettingsActiveBadge', { count: overflowActiveCount })}
-          </span>}
-          {densePopover && <span className={styles.settingsMenuCount}>{t('sessions.acpSettingsCount', { count: popoverSettings.length })}</span>}
-        </span>
+        <strong className={styles.settingsMenuTitle}>{menuTitle}</strong>
         <button
           type="button"
           className={styles.pickerClose}
           aria-label={t('sessions.acpSettingsClose')}
           title={t('sessions.acpSettingsClose')}
-          onClick={() => {
-            setMenuOpen(false);
-            summaryRef.current?.focus();
-          }}
+          onClick={closeMenu}
         >
           <Icon name="close" size={11} />
         </button>
@@ -699,51 +658,9 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
         </div>
       </div>}
       <div className={styles.settingsMenuBody}>
-        {renderPermissionProfileSelector()}
-        {autoApproveInMenu && autoApprove && autoApprove.canAutoYolo !== false && <label
-          className={styles.customSwitchRow}
-          data-acp-auto-approve-switch=""
-          data-checked={autoApprove.enabled || undefined}
-          title={t('sessions.acpAutoApproveHint')}
-        >
-          <span className={styles.settingRowCopy}>
-            <span className={styles.settingRowTitle}>{t('sessions.acpAutoApprove')}</span>
-            <span className={styles.settingRowDesc}>{t('sessions.acpAutoApproveHint')}</span>
-          </span>
-          <span className={styles.customSwitchControl}>
-            <span className={styles.customSwitchState}>{t(autoApprove.enabled ? 'sessions.acpSettingOn' : 'sessions.acpSettingOff')}</span>
-            <input
-              type="checkbox"
-              role="switch"
-              className={styles.settingSwitch}
-              checked={autoApprove.enabled}
-              aria-label={t('sessions.acpAutoApprove')}
-              aria-busy={autoApprove.busy || undefined}
-              aria-disabled={autoApprove.busy || undefined}
-              onChange={(event) => {
-                if (autoApprove.busy) {
-                  event.preventDefault();
-                  return;
-                }
-                void autoApprove.toggle(event.currentTarget.checked).catch((reason) => {
-                  reportError(t('sessions.acpAutoApproveFailed', { reason: errorText(reason) }));
-                });
-              }}
-            />
-          </span>
-        </label>}
-        {(() => {
-          const query = menuFilter.trim().toLowerCase();
-          const visible = query
-            ? popoverSettings.filter((setting) => setting.name.toLowerCase().includes(query)
-              || (setting.description ?? '').toLowerCase().includes(query)
-              || setting.options.some((opt) => opt.name.toLowerCase().includes(query) || (opt.description ?? '').toLowerCase().includes(query)))
-            : popoverSettings;
-          if (!visible.length) {
-            return (autoApproveInMenu || hasProfileSelector) && !query ? null : <p className={styles.pickerEmpty} role="status">{t('sessions.acpSettingsFilterEmpty')}</p>;
-          }
-          return visible.map(renderPopoverSetting);
-        })()}
+        {showPermissions && renderPermissionProfileSelector()}
+        {visibleSettings.map(renderPopoverSetting)}
+        {!showPermissions && !visibleSettings.length && <p className={styles.pickerEmpty} role="status">{t('sessions.acpSettingsFilterEmpty')}</p>}
       </div>
     </div>}
     {!onError && error && <p className={styles.settingsError} role="alert" data-acp-setting-error="">{error}</p>}
@@ -777,8 +694,8 @@ function SettingListbox({ setting, value, state, anchor, getAnchor, onBack, onFi
   setting: AcpSetting;
   value: string | boolean;
   state: OpenState;
-  anchor: AnchorRect | null;
-  getAnchor?: () => AnchorRect | null;
+  anchor: ComposerAnchor | null;
+  getAnchor?: () => ComposerAnchor | null;
   onBack?: () => void;
   onFilter: (filter: string) => void;
   onGroup: (group: string) => void;
@@ -791,7 +708,6 @@ function SettingListbox({ setting, value, state, anchor, getAnchor, onBack, onFi
   const pickerRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const fieldRef = useRef<HTMLInputElement | null>(null);
-  const [placement, setPlacement] = useState<{ top?: number; bottom?: number; left: number; placement: 'below' | 'above'; maxHeight: number; width: number } | null>(null);
   const groups = Array.from(new Set(setting.options.map((option) => option.group).filter((g): g is string => !!g)));
   const showGroupChips = groups.length >= 2 && setting.options.length >= FILTER_FROM;
   const activeGroup = state.group && groups.includes(state.group) ? state.group : '';
@@ -807,84 +723,10 @@ function SettingListbox({ setting, value, state, anchor, getAnchor, onBack, onFi
 
   const described = setting.options.some((option) => !!option.description);
   const manyOptions = setting.options.length >= 12;
-  const getAnchorRef = useRef(getAnchor);
-  getAnchorRef.current = getAnchor;
-  useLayoutEffect(() => {
-    if (!anchor) return undefined;
-    const place = () => {
-      const liveAnchor = getAnchorRef.current?.() ?? anchor;
-      if (!liveAnchor) return;
-      const floor = described ? (manyOptions ? 420 : 360) : (manyOptions ? 300 : 232);
-      const width = Math.min(Math.max(liveAnchor.width, floor), Math.max(220, window.innerWidth - 24));
-      const rowHeight = described ? DESCRIBED_ROW_HEIGHT : ROW_HEIGHT;
-      const capHeight = manyOptions ? 460 : 380;
-      const chromeHeight = (filterable ? 44 : 0) + (showGroupChips ? 34 : 0) + 46;
-      const estimated = Math.min(capHeight, rows.length * rowHeight + chromeHeight);
-      // Measure the invariant natural height (chrome + full list scrollHeight) so re-placing
-      // never feeds the popup's own constrained box back into itself (+2px drift loop).
-      const picker = pickerRef.current;
-      const list = listRef.current;
-      const naturalHeight = picker && list && picker.offsetHeight > 0
-        ? (picker.offsetHeight - list.clientHeight) + list.scrollHeight
-        : estimated;
-      const height = Math.min(capHeight, Math.max(estimated, naturalHeight));
-      const base = listboxPlacement({
-        anchor: liveAnchor,
-        popup: { width, height },
-        viewport: { width: window.innerWidth, height: window.innerHeight },
-      });
-      let next: { top?: number; bottom?: number; left: number; placement: 'below' | 'above'; maxHeight: number; width: number } = base;
-      // Guarantee the rendered popup never clips past the bottom edge even on described lists.
-      if (next.placement === 'below' && (next.top ?? 0) + next.maxHeight > window.innerHeight - 8) {
-        const aboveRoom = liveAnchor.top - 12;
-        const belowRoom = window.innerHeight - liveAnchor.bottom - 12;
-        if (aboveRoom > belowRoom) {
-          const maxHeight = Math.min(height, Math.max(80, aboveRoom));
-          next = { ...next, placement: 'above', maxHeight, top: Math.max(8, liveAnchor.top - 4 - maxHeight) };
-        } else {
-          next = { ...next, maxHeight: Math.max(80, belowRoom) };
-        }
-      }
-      // Anchor upward-opening lists by their bottom edge directly above the trigger button,
-      // so filtering or scrolling never causes vertical drift and the menu stays attached.
-      if (next.placement === 'above') {
-        const gap = 6;
-        const margin = 8;
-        const maxHeight = Math.min(height, Math.max(120, liveAnchor.top - margin - gap));
-        next = {
-          left: next.left,
-          width: next.width,
-          placement: 'above',
-          maxHeight,
-          top: undefined,
-          bottom: Math.max(margin, window.innerHeight - liveAnchor.top + gap),
-        };
-      } else {
-        next = { ...next, bottom: undefined };
-      }
-      setPlacement((current) => (
-        current
-        && current.left === next.left
-        && current.top === next.top
-        && current.bottom === next.bottom
-        && current.width === next.width
-        && current.maxHeight === next.maxHeight
-        && current.placement === next.placement
-      ) ? current : next);
-    };
-    const onScroll = (event: Event) => {
-      // Scrolling inside the listbox itself never moves its anchor; ignore it to prevent jitter.
-      if (event.target instanceof Node && pickerRef.current?.contains(event.target)) return;
-      place();
-    };
-    place();
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', onScroll, true);
-    return () => {
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', onScroll, true);
-    };
-  }, [anchor, rows.length, filterable, described, manyOptions, showGroupChips]);
+  const box = useComposerPopover(
+    !!anchor, pickerRef, () => getAnchor?.() ?? anchor,
+    described ? (manyOptions ? 420 : 360) : (manyOptions ? 300 : 232), manyOptions ? 460 : 380,
+  );
 
   useEffect(() => {
     if (filterable) fieldRef.current?.focus();
@@ -942,14 +784,13 @@ function SettingListbox({ setting, value, state, anchor, getAnchor, onBack, onFi
   }
 
   if (!anchor) return null;
-  const box = placement ?? { top: 0, bottom: undefined, left: 0, placement: 'below' as const, maxHeight: 320, width: 240 };
   const optionIds = (index: number) => `${listId}-option-${index}`;
   return <div
     ref={pickerRef}
     className={styles.picker}
     data-acp-picker={setting.key}
-    data-placement={box.placement}
-    style={{ top: box.top ?? 'auto', bottom: box.bottom ?? 'auto', left: box.left, width: box.width, maxHeight: box.maxHeight }}
+    data-placement={box?.bottom != null ? 'above' : 'below'}
+    style={box}
     role="presentation"
     onKeyDown={key}
   >

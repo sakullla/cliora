@@ -1058,6 +1058,7 @@ async function installFreshState(page: Page) {
 
 test('the fresh onboarding checklist checks its steps and retires once complete', async ({ page }) => {
   await installFreshState(page);
+  await page.setViewportSize({ width: 761, height: 560 });
   await page.goto('/');
   await openHome(page);
   const card = page.getByRole('region', { name: '首次使用引导' });
@@ -1065,6 +1066,10 @@ test('the fresh onboarding checklist checks its steps and retires once complete'
   await expect(card.getByRole('listitem')).toHaveCount(3);
   await expect(card.locator('li[data-done]')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '启动', exact: true })).toHaveCount(0);
+  await expect(page.locator('main.content [data-variant="primary"]:visible')).toHaveCount(1);
+  await expect(card.getByRole('button', { name: '去勾选', exact: true })).toHaveAttribute('data-variant', 'primary');
+  await expect(page.locator('[data-home-section="recent"]')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '添加项目', exact: true })).toBeInViewport({ ratio: 1 });
 
   // Step 1: the entry opens the Settings modal on the unified CLI list; enabling one marks the step.
   await card.getByRole('button', { name: '去勾选', exact: true }).click();
@@ -1074,6 +1079,10 @@ test('the fresh onboarding checklist checks its steps and retires once complete'
   await expect(settings).toHaveCount(0);
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页' }).click();
   await expect(card.locator('li[data-done]')).toHaveCount(1);
+  await expect(page.locator('main.content [data-variant="primary"]:visible')).toHaveCount(1);
+  await card.getByRole('button', { name: '去启动', exact: true }).click();
+  await expect(page.locator('[data-home-composer] textarea')).toBeFocused();
+  await page.setViewportSize({ width: 1160, height: 780 });
 
   // Step 2: the entry opens the new-profile dialog. Close it before navigating
   // home, then simulate a saved profile to check the onboarding progress.
@@ -1610,7 +1619,11 @@ test('continuing a recent session follows the CLI default YOLO mode', async ({ p
   await page.goto('/');
   await openHome(page);
   const recent = page.getByRole('region', { name: '最近会话', exact: true });
-  await recent.getByRole('button', { name: /继续会话「最近会话一/ }).click();
+  const resume = recent.getByRole('button', { name: /继续会话「最近会话一/ });
+  await resume.focus();
+  await expect(resume).toHaveAccessibleName(/YOLO/);
+  await expect(resume.getByText('YOLO')).toBeVisible();
+  await resume.press('Enter');
   await expect.poll(() => page.evaluate(() => (window as unknown as { __recentResumes: unknown[] }).__recentResumes)).toEqual([{ id: 'recent-1', mode: 'yolo' }]);
 });
 
