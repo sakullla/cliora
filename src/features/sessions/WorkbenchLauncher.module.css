@@ -193,12 +193,12 @@
   gap: var(--space-1_5);
   min-width: 0;
   padding: var(--space-1) var(--space-2_5);
-  border-radius: var(--radius);
+  border-radius: var(--radius-pill);
   background: var(--selected);
-  color: var(--text);
+  color: var(--accent-ink);
   font-size: var(--fs-micro);
 }
-.compareModePill > :global(svg) { flex: none; }
+.compareModePill > :global(svg) { flex: none; color: var(--accent); }
 .compareModePill strong { font-weight: var(--fw-semibold); white-space: nowrap; }
 .compareModePill small {
   color: var(--text-2);
@@ -393,17 +393,22 @@
   flex-direction: column;
   gap: var(--space-2_5);
   min-width: 0;
-  padding: var(--space-3) var(--space-3) var(--space-2_5);
+  padding: var(--space-3_5) var(--space-3_5) var(--space-2_5);
   border: 1px solid var(--acp-composer-border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--acp-composer-radius);
   background: var(--acp-composer-bg);
   box-shadow: var(--acp-composer-shadow);
-  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+  transition: border-color var(--fast) var(--ease), box-shadow var(--medium) var(--ease);
 }
 
+.composerCard:hover {
+  border-color: var(--control-line-hover);
+}
 
-
-.composerCard:has(.composerTextarea:focus) { border-color: var(--acp-composer-border-focus); }
+.composerCard:has(.composerTextarea:focus) {
+  border-color: var(--acp-composer-border-focus);
+  box-shadow: var(--acp-composer-shadow-focus);
+}
 
 .composerTextarea,
 .composerTextarea:focus {
@@ -434,8 +439,8 @@
 .composerFootLead { display: flex; flex: 1 1 320px; align-items: center; gap: var(--space-1_5); min-width: 0; max-width: 100%; }
 
 .chip { flex: 0 1 auto; width: auto; min-width: 96px; max-width: min(240px, 100%); }
-.chip > button[data-select-trigger] { min-height: var(--control-h-sm); padding-block: 0; padding-left: var(--space-2); border-color: transparent; background-color: var(--surface-3); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
-.chip > button[data-select-trigger]:hover:not(:disabled) { background-color: var(--selected-hover); color: var(--text); }
+.chip > button[data-select-trigger] { min-height: var(--control-h-sm); padding-block: 0; padding-left: var(--space-2_5); border: 1px solid var(--line); border-radius: var(--radius-pill); background-color: var(--surface-2); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
+.chip > button[data-select-trigger]:hover:not(:disabled) { border-color: var(--control-line-hover); background-color: var(--surface-3); color: var(--text); }
 .chip > button[data-select-trigger] > span:last-child > span { min-width: 0; }
 
 /* One line: finding a prompt always fits; the quick ones follow, and those without room wrap out of sight whole. */
@@ -536,8 +541,9 @@
 }
 
 .advancedTrigger[aria-expanded='true'] {
+  border-color: transparent;
   background: var(--selected);
-  color: var(--text);
+  color: var(--accent-ink);
 }
 
 .advancedDot {
@@ -674,7 +680,7 @@
 
 .quickRow:hover:not(:disabled) .quickAction,
 .quickRow:focus-visible .quickAction {
-  color: var(--text-2);
+  color: var(--accent-ink);
   opacity: 1;
 }
 @media (hover: none) { .quickAction { opacity: 1; } }
@@ -1198,10 +1204,10 @@
   max-height: 200px;
   overflow-y: auto;
   padding: var(--space-1);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-md);
 }
 
 .mentionHead {
@@ -1234,9 +1240,14 @@
   cursor: pointer;
 }
 
-.mentionItem[data-active],
 .mentionItem:hover {
   background: var(--row-hover);
+}
+
+.mentionItem[data-active] {
+  background: var(--selected);
+  color: var(--accent-ink);
+  font-weight: var(--fw-semibold);
 }
 
 .mentionMain {

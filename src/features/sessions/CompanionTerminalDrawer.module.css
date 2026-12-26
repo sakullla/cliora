@@ -31,9 +31,9 @@
   justify-content: space-between;
   gap: var(--space-2);
   min-height: var(--control-h-sm);
-  padding: var(--space-0_5) var(--space-2);
+  padding: var(--space-0_75) var(--space-2);
   border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--sidebar) 55%, var(--surface));
+  background: var(--surface-2);
   overflow: hidden;
 }
 
@@ -65,14 +65,19 @@
 .tabWrap {
   display: inline-flex;
   align-items: center;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: transparent;
   border: 1px solid transparent;
+  transition: background-color var(--fast) var(--ease);
+}
+
+.tabWrap:hover:not([data-selected]) {
+  background: var(--row-hover);
 }
 
 .tabWrap[data-selected] {
-  background: var(--surface);
-  border-color: var(--line);
+  background: var(--selected);
+  border-color: transparent;
 }
 
 .tabBtn {
@@ -80,7 +85,7 @@
   align-items: center;
   gap: var(--space-1_25);
   height: 24px;
-  padding: 0 var(--space-1_5);
+  padding: 0 var(--space-2);
   border: 0;
   background: transparent;
   color: var(--text-2);
@@ -91,7 +96,8 @@
 }
 
 .tabWrap[data-selected] .tabBtn {
-  color: var(--text);
+  color: var(--accent-ink);
+  font-weight: var(--fw-semibold);
 }
 
 .tabDot {
@@ -102,7 +108,7 @@
 }
 
 .tabDot[data-running] {
-  background: var(--success);
+  background: var(--live);
 }
 
 .tabExit {

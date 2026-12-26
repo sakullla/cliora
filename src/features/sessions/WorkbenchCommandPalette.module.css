@@ -4,8 +4,8 @@
   margin: auto;
   padding: 0;
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius-xl);
-  background: var(--surface);
+  border-radius: var(--dialog-radius);
+  background: var(--surface-raised);
   color: var(--text);
   box-shadow: var(--shadow-lg);
   overflow: hidden;
@@ -76,8 +76,9 @@
 }
 
 .pill[data-active='true'] {
+  border-color: transparent;
   background: var(--selected);
-  color: var(--text);
+  color: var(--accent-ink);
   font-weight: var(--fw-semibold);
 }
 
@@ -114,6 +115,7 @@
 
 .item[data-active='true'] {
   background: var(--selected);
+  color: var(--accent-ink);
 }
 
 .itemIcon {
@@ -129,7 +131,8 @@
 }
 
 .item[data-active='true'] .itemIcon {
-  color: var(--text);
+  background: var(--surface);
+  color: var(--accent);
 }
 
 .itemCopy {
@@ -146,6 +149,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.item[data-active='true'] .itemLabel {
+  color: var(--accent-ink);
+  font-weight: var(--fw-semibold);
 }
 
 .itemLabel mark,

@@ -16,10 +16,11 @@
   font-size: var(--fs-caption);
 }
 
-/* The chosen ref has the one neutral selected row; its name keeps the full text colour. */
+/* The chosen ref has the one Cobalt-tinted selected row. */
 .panel [role='option'][aria-selected='true'] {
   background: var(--selected);
-  color: var(--text);
+  color: var(--accent-ink);
+  font-weight: var(--fw-semibold);
 }
 
 /* The inline launcher card keeps its 28px row so base and branch line up with the other pills. */

@@ -3,22 +3,23 @@
   flex: none;
   align-items: stretch;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--accent-line, color-mix(in srgb, var(--accent) 34%, var(--line-strong)));
-  background: var(--accent-soft, color-mix(in srgb, var(--accent) 10%, transparent));
-  color: var(--accent-ink, var(--accent));
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  box-shadow: var(--shadow-xs);
   overflow: hidden;
-  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
 
 .group[data-send-mode='guide'] {
-  border-color: color-mix(in srgb, var(--accent) 44%, var(--line-strong));
-  background: color-mix(in srgb, var(--accent) 13%, var(--surface, transparent));
-  color: var(--accent-ink, var(--accent));
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
 }
 
 .group[data-send-mode='interrupt'] {
-  border-color: var(--danger-line, color-mix(in srgb, var(--danger) 42%, var(--line-strong)));
-  background: var(--danger-soft, color-mix(in srgb, var(--danger) 10%, transparent));
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
   color: var(--danger);
 }
 
@@ -118,9 +119,9 @@
   margin: auto;
   padding: 0;
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius-xl);
-  background: var(--surface, Canvas);
-  color: var(--text, CanvasText);
+  border-radius: var(--dialog-radius);
+  background: var(--surface-raised);
+  color: var(--text);
   width: min(440px, calc(100vw - 40px));
   max-height: calc(100dvh - 40px);
   overflow: auto;

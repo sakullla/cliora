@@ -644,6 +644,7 @@
 .rewindOption[data-checked] {
   border-color: transparent;
   background: var(--selected);
+  color: var(--accent-ink);
 }
 
 .rewindOption[data-disabled] {
@@ -818,7 +819,7 @@
 
 .diffFilePill[data-selected] {
   background: var(--selected);
-  color: var(--text);
+  color: var(--accent-ink);
   font-weight: var(--fw-semibold);
 }
 
@@ -1116,8 +1117,10 @@
 }
 
 .drawerScopeBtn[data-active] {
-  background: var(--acp-surface);
+  background: var(--segment-raised);
   color: var(--text);
+  font-weight: var(--fw-semibold);
+  box-shadow: var(--shadow-pill-active);
 }
 
 .drawerScopeBtn:focus-visible {
@@ -1275,7 +1278,7 @@
   min-width: 18px;
   color: var(--warning);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   line-height: 1;
 }
@@ -1298,7 +1301,7 @@
 
 .diffFileRow .diffFileFolder {
   padding-left: var(--space-6);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   opacity: 0.9;
 }
 
@@ -1308,9 +1311,9 @@
   gap: var(--space-2_5);
   min-width: 0;
   padding: var(--space-3) var(--space-3_5);
-  border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--line));
+  border: 1px solid var(--danger-line);
   border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--danger) 5%, var(--acp-canvas));
+  background: var(--danger-soft);
 }
 
 .diffErrorHead {
@@ -1644,7 +1647,8 @@
 .followBtn[data-active='true'] {
   border-color: transparent;
   background: var(--selected);
-  color: var(--text);
+  color: var(--accent-ink);
+  font-weight: var(--fw-semibold);
 }
 
 .followBtn[data-paused='true'] {
@@ -1730,8 +1734,8 @@
 .subagentChip[data-active] {
   border-color: transparent;
   background: var(--selected);
-  color: var(--text);
-  font-weight: var(--fw-medium);
+  color: var(--accent-ink);
+  font-weight: var(--fw-semibold);
 }
 
 .subagentChipLabel {
@@ -2036,7 +2040,7 @@
 .stepsItemCard:hover > [data-step]::after,
 .stepsItemCard:focus-within > [data-step]::after { flex: none; order: 1; width: calc(26px - var(--space-1_5)); content: ''; }
 .stepsItemCard > [data-step] > div { order: 2; }
-.stepsLocateBtn:hover { background: var(--selected-hover); color: var(--text); }
+.stepsLocateBtn:hover { background: var(--selected); color: var(--accent-ink); }
 .stepsLocateBtn:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 @media (hover: none) {
   .stepsItemCard { padding-right: var(--space-7); }

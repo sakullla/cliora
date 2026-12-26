@@ -45,7 +45,7 @@
 .pickerTrigger[aria-expanded='true'],
 .pickerTrigger[data-active='true'] {
   background: var(--selected);
-  color: var(--text);
+  color: var(--accent-ink);
 }
 
 .pickerTrigger[data-active='true'] {
@@ -74,8 +74,8 @@
   overflow-y: auto;
   padding: var(--space-2_5);
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius);
-  background: var(--surface);
+  border-radius: var(--radius-xl);
+  background: var(--surface-raised);
   box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
@@ -137,8 +137,9 @@
 }
 
 .topologyOption[data-selected='true'] {
+  border-color: transparent;
   background: var(--selected);
-  color: var(--text);
+  color: var(--accent-ink);
   font-weight: var(--fw-semibold);
 }
 

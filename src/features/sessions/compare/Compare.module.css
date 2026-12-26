@@ -45,7 +45,7 @@
   border: 1px solid var(--line);
   color: var(--text-3);
   font-family: var(--font-mono);
-  font-size: var(--fs-nano);
+  font-size: var(--fs-micro);
   font-weight: var(--fw-medium);
 }
 
@@ -415,9 +415,16 @@
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-3);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius);
-  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+
+.candidateCard:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-card-hover);
 }
 
 .candidateCard[data-adopted='true'] {
@@ -533,13 +540,20 @@
   gap: var(--space-1_25);
   height: 28px;
   padding: 0 var(--space-2_5);
-  border: none;
+  border: 1px solid var(--accent);
   border-radius: var(--radius-sm);
-  background: var(--accent-fill);
+  background: var(--accent);
   color: var(--on-accent);
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
+  box-shadow: var(--shadow-accent);
   cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+
+.primaryBtn:hover:not(:disabled) {
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
 }
 
 .primaryBtn:disabled,
@@ -723,8 +737,9 @@
 }
 
 .abFileChip[data-selected='true'] {
+  border-color: transparent;
   background: var(--selected);
-  color: var(--text);
+  color: var(--accent-ink);
   font-weight: var(--fw-semibold);
 }
 
