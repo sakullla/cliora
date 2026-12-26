@@ -1,5 +1,5 @@
 /* The quotas of one configuration: a line each, two lines as tall as its name and model. */
-.quota { --quota-line: calc(var(--fs-caption) * 1.5); --quota-label: max(96px, calc(var(--fs-caption) * 8)); --quota-note: calc(var(--fs-caption) * 10.8); width: 100%; min-width: 0; display: grid; gap: var(--space-1); font-size: var(--fs-caption); container-type: inline-size; }
+.quota { --quota-line: calc(var(--fs-caption) * 1.5); --quota-label: max(100px, calc(var(--fs-caption) * 8.2)); --quota-note: calc(var(--fs-caption) * 10.8); width: 100%; min-width: 0; display: grid; gap: var(--space-1); font-size: var(--fs-caption); container-type: inline-size; }
 .quota:lang(en) { --quota-note: calc(var(--fs-caption) * 13); }
 @container tools-row (max-width: 480px) { .quota { --quota-note: 84px; } }
 .quota[data-empty="true"]:empty { display: none; }
@@ -10,14 +10,14 @@
 .query { position: relative; min-width: 0; display: grid; gap: var(--space-1); }
 .quotaDetails { min-width: 0; color: var(--text-2); font-size: var(--fs-caption); }
 /* The lines are one press target; the refresh beside them is another. */
-.quotaDetails > summary { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; min-width: 0; min-height: calc(var(--quota-line) * 2); padding-right: calc(var(--control-h-xs) + var(--space-0_5)); border-radius: var(--radius-xs); }
+.quotaDetails > summary { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; min-width: 0; min-height: calc(var(--quota-line) * 2); padding-right: var(--control-h-xs); border-radius: var(--radius-xs); }
 .quotaDetails > summary::before { display: none; }
 .quotaDetails > summary:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 .queryName { min-width: 0; overflow: hidden; color: var(--text-3); line-height: var(--quota-line); text-overflow: ellipsis; white-space: nowrap; }
 .quotaDetails:not([open]) .queryName[data-implied] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 /* Open, the details below have every reading; the line keeps the name to close them again. */
 .quotaDetails[open] > summary > .lines { display: none; }
-.lines { display: grid; grid-template-columns: minmax(100px, var(--quota-label)) minmax(48px, 1fr) minmax(0, max-content) minmax(0, var(--quota-note)); align-items: center; gap: var(--space-0_5) var(--space-1_5); min-width: 0; }
+.lines { display: grid; grid-template-columns: minmax(100px, var(--quota-label)) minmax(48px, 1fr) minmax(0, max-content) minmax(0, var(--quota-note)); align-items: center; gap: var(--space-0_5) var(--space-1); min-width: 0; }
 @container (min-width: 440px) {
   .lines { gap: var(--space-0_5) var(--space-2); }
 }

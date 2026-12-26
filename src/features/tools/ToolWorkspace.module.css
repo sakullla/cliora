@@ -147,7 +147,7 @@ div > .feedback { margin-bottom: var(--space-3); }
 
 /* ---------- Configurations: one choice in one elevated frame, as high as its rows ---------- */
 .profileList { display: flex; flex-direction: column; min-width: 0; }
-.boardBody { display: flex; flex-direction: column; min-width: 0; padding: var(--space-1); overflow: clip; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-card); }
+.boardBody { display: flex; flex-direction: column; min-width: 0; padding: var(--space-0_5); overflow: clip; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-card); }
 .boardBody > div[role="radiogroup"] { min-width: 0; }
 .profileCards, .profileGroup { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .profileFilter { display: flex; align-items: center; gap: var(--space-2_5); padding: var(--space-1) var(--space-2) var(--space-1_5); color: var(--text-3); }
@@ -158,7 +158,7 @@ div > .feedback { margin-bottom: var(--space-3); }
 .groupLabel > span { font-variant-numeric: tabular-nums; }
 
 /* The choice, the name over its model and source, the quotas, the actions: one place each in every row and state. */
-.profileRow { --choice-w: 24px; --warning-min: 64px; min-width: 0; border-radius: var(--radius); transition: background-color var(--fast) var(--ease); container: tools-row / inline-size; }
+.profileRow { --choice-w: 20px; --warning-min: 64px; min-width: 0; border-radius: var(--radius); transition: background-color var(--fast) var(--ease); container: tools-row / inline-size; }
 .profileRow + .profileRow:not(:hover):not([data-active]) { box-shadow: inset 0 1px 0 var(--line-subtle); }
 .profileRow:hover { background: var(--row-hover); }
 .profileRow[data-active] { background: var(--selected); }
@@ -196,7 +196,7 @@ div > .feedback { margin-bottom: var(--space-3); }
 .warningFull { display: flex; flex: 99999 0 auto; }
 .profileFacts { --fact-gap: var(--space-3); display: flex; grid-column: 1 / -1; min-width: 0; height: calc(var(--fs-caption) * 1.5); overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.5; }
 /* The model is whole; a source that does not fit ends in an ellipsis, and the tooltip has it. */
-.profileMeta { flex: 0 1 auto; gap: var(--space-1_25); min-width: 0; font-size: inherit; line-height: inherit; }
+.profileMeta { flex: 0 1 auto; gap: var(--space-1); min-width: 0; font-size: inherit; line-height: inherit; }
 .profileMeta > [title] { flex: 0 1 auto; }
 .profileMeta > [title] + [aria-hidden] + [title] { flex: 0 1000 auto; min-width: 0; }
 .profileNote > span::before { content: '·'; padding: 0 var(--space-1_25); }
@@ -237,11 +237,14 @@ div > .feedback { margin-bottom: var(--space-3); }
 /* The quotas stand under the name where the row is narrow, and between the name and the actions where it is not. */
 .rowGrid > section:not([data-empty="true"]) { grid-row: 2; grid-column: 2 / -1; min-width: 0; padding: 0 var(--space-1) var(--space-1_5) 0; }
 @container tools-row (min-width: 820px) {
-  .rowGrid { grid-template-columns: var(--choice-w) minmax(0, 0.84fr) minmax(0, 1.24fr) max-content; column-gap: var(--space-1_5); padding: 0 var(--space-1_5); }
+  .rowGrid { grid-template-columns: var(--choice-w) minmax(0, 1.03fr) minmax(0, 1.04fr) max-content; column-gap: var(--space-1); padding: 0 var(--space-1); }
   .rowGrid > section:not([data-empty="true"]) { grid-row: 1; grid-column: 3; align-self: center; padding: var(--space-0_75) 0; }
   .rowGrid:not(:has(> section:not([data-empty="true"]))) .profileMain { grid-column: 2 / 4; }
   /* With quotas the line and the menu are the way to edit, and the quotas have the room. */
   .rowGrid:has(> section:not([data-empty="true"])) .rowEdit { display: none; }
+}
+@container tools-row (min-width: 868px) {
+  .rowGrid { grid-template-columns: var(--choice-w) minmax(0, 1fr) minmax(0, 1.05fr) max-content; }
 }
 @container tools-row (min-width: 1020px) {
   .rowGrid { grid-template-columns: var(--choice-w) minmax(0, 1fr) minmax(0, 1.08fr) max-content; column-gap: var(--space-2); padding: 0 var(--space-2); }
