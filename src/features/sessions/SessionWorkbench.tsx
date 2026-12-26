@@ -1274,12 +1274,28 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const remotePicker = useRemoteFolderPicker();
 
   const conversationRows = useMemo(() => [...conversations.values()].map(item => acpRow(item)), [conversations]);
-  const scopedSessions = useMemo(() => {
+  function sessionsForTarget(targetId: string) {
     const rows = [...sessions, ...conversationRows];
-    if (activeTargetId === 'local') return rows.filter(item => !item.projectId?.startsWith('remote:'));
-    const remoteProjectIds = new Set(remoteProjects.filter(item => item.targetId === activeTargetId).map(item => `remote:${item.id}`));
+    if (targetId === 'local') return rows.filter(item => !item.projectId?.startsWith('remote:'));
+    const remoteProjectIds = new Set(remoteProjects.filter(item => item.targetId === targetId).map(item => `remote:${item.id}`));
     return rows.filter(item => !!item.projectId && remoteProjectIds.has(item.projectId));
-  }, [activeTargetId, remoteProjects, sessions, conversationRows]);
+  }
+  function preferredSessionId(targetId: string, rows: WorkbenchSession[]) {
+    const remembered = selectedByTarget.current.get(targetId) ?? readStoredSelection(targetId);
+    const restored = remembered && rows.find((item) => item.id === remembered
+      || (item.remoteSessionId && `remote:${item.remoteSessionId}` === remembered));
+    if (restored) return restored.id;
+    return rows.find((item) => item.running)?.id ?? rows[0]?.id ?? null;
+  }
+  // Select an already loaded pane in the same commit as the host. An empty frame
+  // in between would evict the returning terminal from the single warm WebGL slot.
+  function switchHost(targetId: string) {
+    if (targetId !== selectionTarget.current) {
+      setSelectedId(preferredSessionId(targetId, sessionsForTarget(targetId)));
+    }
+    setActiveTargetId(targetId);
+  }
+  const scopedSessions = useMemo(() => sessionsForTarget(activeTargetId), [activeTargetId, remoteProjects, sessions, conversationRows]);
   useEffect(() => {
     const targetChanged = selectionTarget.current !== activeTargetId;
     selectionTarget.current = activeTargetId;
@@ -1328,11 +1344,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         // on "正在读取会话" waiting for an item that cannot enter `scopedSessions`.
         pendingSelectionId.current = null;
       }
-      const remembered = selectedByTarget.current.get(activeTargetId) ?? readStoredSelection(activeTargetId);
-      const restored = remembered && scopedSessions.find((item) => item.id === remembered
-        || (item.remoteSessionId && `remote:${item.remoteSessionId}` === remembered));
-      if (restored) return restored.id;
-      return scopedSessions.find((item) => item.running)?.id ?? scopedSessions[0]?.id ?? null;
+      return preferredSessionId(activeTargetId, scopedSessions);
     });
     const validIds = new Set(scopedSessions.map((item) => item.id));
     if (validIds.size > 0) {
@@ -1343,7 +1355,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   useEffect(() => { setActiveTargetId(remoteTargetId); }, [remoteTargetId]);
   useEffect(() => { setQuickError(null); }, [activeTargetId]);
   useEffect(() => {
-    const onTarget = (event: Event) => setActiveTargetId((event as CustomEvent<string>).detail || 'local');
+    const onTarget = (event: Event) => switchHost((event as CustomEvent<string>).detail || 'local');
     const onManage = () => { setHostManagerOpen(true); };
     const onOpenRemote = (event: Event) => {
       const detail = (event as CustomEvent<{ toolId?: string; targetId?: string; quickLaunch?: boolean; chooseDirectory?: boolean }>).detail;
@@ -1362,7 +1374,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     window.addEventListener('cliora:manage-hosts', onManage);
     window.addEventListener('cliora:open-remote-session', onOpenRemote);
     return () => { window.removeEventListener('cliora:remote-target-changed', onTarget); window.removeEventListener('cliora:manage-hosts', onManage); window.removeEventListener('cliora:open-remote-session', onOpenRemote); };
-  }, [activeTargetId, remoteProjects, tools]);
+  }, [activeTargetId, remoteProjects, tools, sessions, conversationRows]);
 
   // Carry the launch through the first lazy mount, after the event listener is ready.
   const handledRemoteIntent = useRef<number | null>(null);
@@ -7753,10 +7765,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return taskLabelOf(session);
   }
 
-  // Every live terminal stays mounted, including other hosts' sessions: a remount replays history
-  // into a fresh xterm. Ended ones are mounted only while on screen or recently viewed.
-  // A temporary look keeps its own terminal mounted without putting it in visibleIds.
-  const scopedSessionIds = useMemo(() => new Set(scopedSessions.map(session => session.id)), [scopedSessions]);
   /** The pane head shared by both session kinds, so a multi-pane grid reads the same way. */
   function paneHeader(session: WorkbenchSession, paneIndex = 0) {
     // Slim 28px focus indicator strip shared by both session kinds in multi-pane view.
@@ -7975,6 +7983,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setCompareGroups((prev) => markCompareCandidatesCleaned(prev, groupId, candidateIds));
   }, []);
 
+  // Every live terminal stays mounted across hosts so it never has to replay history.
+  // Only the last hidden renderer stays warm, shared across hosts for a quick return.
   const mountedSessions = [...sessions, ...conversationRows].filter(
     (session) => session.running || visibleIds.includes(session.id) || recentSessionIds.includes(session.id) || session.id === menu?.sessionId,
   );
@@ -9197,7 +9207,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     }
                   };
                   const ptyPlacement = split && pane >= 0 ? paneGridPlacement(effectiveGrid.effectiveTopology, pane) : undefined;
-                  return <SessionTerminal key={session.id} sessionId={session.id} toolId={session.toolId} label={t('sessions.terminalLabel', { tool: toolName(session) })} active={visible} backgroundScrollback={backgroundScrollback} keepRendererWarm={renderActive && scopedSessionIds.has(session.id)} focused={focused} pane={split ? pane : undefined} panePlacement={ptyPlacement} gridState={ptyGrid} running={session.running} remote={!!remotePane} onFilesPaste={(inputs) => uploads.enqueueUpload(session.id, remotePane || null, inputs)} startedAt={session.startedAt ?? firstSeenAt.current.get(session.id)} fontSize={fontSize} lineHeight={TERMINAL_LINE_HEIGHT[density]} scrollSpeed={scrollSpeed} theme={terminalMode} cursorBlink={cursorBlink} writers={writers} pending={pending} handles={handles} bridge={bridge}
+                  return <SessionTerminal key={session.id} sessionId={session.id} toolId={session.toolId} label={t('sessions.terminalLabel', { tool: toolName(session) })} active={visible} backgroundScrollback={backgroundScrollback} keepRendererWarm={renderActive} focused={focused} pane={split ? pane : undefined} panePlacement={ptyPlacement} gridState={ptyGrid} running={session.running} remote={!!remotePane} onFilesPaste={(inputs) => uploads.enqueueUpload(session.id, remotePane || null, inputs)} startedAt={session.startedAt ?? firstSeenAt.current.get(session.id)} fontSize={fontSize} lineHeight={TERMINAL_LINE_HEIGHT[density]} scrollSpeed={scrollSpeed} theme={terminalMode} cursorBlink={cursorBlink} writers={writers} pending={pending} handles={handles} bridge={bridge}
                     header={split && visible ? paneHeader(session, pane) : null}
                     overlay={<>
                       {visible && scrolledIds.has(session.id) && <button type="button" className={styles.jumpLatest} aria-label={t('sessions.jumpToBottom')} title={t('sessions.jumpToBottom')} onClick={() => { const handle = handles.current.get(session.id); handle?.scrollToBottom(); handle?.focus(); }}><Icon name="arrowDown" size={14} /><span>{t('sessions.jumpToBottom')}</span></button>}
@@ -9326,7 +9336,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           activeRemoteTarget={activeRemoteTarget}
           connecting={connectingHost === activeTargetId}
           activeTargetId={activeTargetId}
-          onTargetChange={(targetId) => { setActiveTargetId(targetId); onRemoteTargetChange?.(targetId); }}
+          onTargetChange={(targetId) => { switchHost(targetId); onRemoteTargetChange?.(targetId); }}
           onManageHosts={() => setHostManagerOpen(true)}
           onOpenHome={onOpenHome}
           onOpenRecords={onOpenRecords}

@@ -10,6 +10,37 @@ class RenderService {
 }
 const terminalWith = (service) => ({ _core: { _renderService: service } });
 
+test('hidden rows stay paused across WebGL disposal, then the replacement renderer draws normally', () => {
+  class Renderer {
+    draws = 0;
+    renderRows() { this.draws++; }
+  }
+  class SwitchingService extends RenderService {
+    _renderer = { value: new Renderer() };
+    setRenderer(renderer) { this._renderer.value = renderer; }
+  }
+  const service = new SwitchingService();
+  const pause = new TerminalRenderPause(terminalWith(service));
+  const original = service._renderer.value;
+  pause.pause();
+  pause.pause();
+  original.renderRows();
+  assert.equal(original.draws, 0);
+  const fallback = new Renderer();
+  service.setRenderer(fallback);
+  assert.equal(original.renderRows, Renderer.prototype.renderRows);
+  fallback.renderRows();
+  assert.equal(fallback.draws, 0);
+  pause.resume();
+  fallback.renderRows();
+  assert.equal(fallback.draws, 1);
+  assert.equal(service.setRenderer, SwitchingService.prototype.setRenderer);
+  pause.pause();
+  pause.dispose();
+  assert.equal(fallback.renderRows, Renderer.prototype.renderRows);
+  assert.equal(service.setRenderer, SwitchingService.prototype.setRenderer);
+});
+
 test('a paused terminal keeps only the latest selection and redraws it once on resume', () => {
   const service = new RenderService();
   const pause = new TerminalRenderPause(terminalWith(service));

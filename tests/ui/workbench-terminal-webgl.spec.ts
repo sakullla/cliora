@@ -359,8 +359,93 @@ test.describe('product WebGL input integration', () => {
 });
 
 
+type RendererTimers = Window & { __heldGraceTimers: Map<number, () => void> };
+
+function holdRendererTimers() {
+  // A loaded machine can take longer than the 5 s grace period between two switches, and a rebuild
+  // is then correct. Hold every 5 s timer so each switch counts as quick. The hidden terminal's
+  // scrollback trim also waits 5 s, so a held timer alone does not show that the renderer's grace
+  // period is 5 s; running the held timers after the switches does.
+  const realSetTimeout = window.setTimeout.bind(window);
+  const realClearTimeout = window.clearTimeout.bind(window);
+  const held = new Map<number, () => void>();
+  (window as unknown as RendererTimers).__heldGraceTimers = held;
+  window.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+    if (delay !== 5000 || typeof handler !== 'function') return realSetTimeout(handler, delay, ...args);
+    const id = realSetTimeout(() => {}, 0);
+    held.set(id, () => handler(...args));
+    return id;
+  }) as typeof window.setTimeout;
+  window.clearTimeout = ((id?: number) => {
+    if (id !== undefined) held.delete(id);
+    realClearTimeout(id);
+  }) as typeof window.clearTimeout;
+}
+
+function releaseRendererTimers() {
+  const held = (window as unknown as RendererTimers).__heldGraceTimers;
+  const due = [...held.values()];
+  held.clear();
+  for (const run of due) run();
+}
+
 test.describe('session switching with the production renderer', () => {
   requireSoftwareGpu();
+  test('switching hosts in either direction never measures a hidden terminal cell by cell', async ({ page }) => {
+    await page.addInitScript(holdRendererTimers);
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'webdriver', { get: () => false });
+      Object.assign(window, {
+        __sshEnabled: true,
+        __remoteTargets: [{ id: 'alpha', name: '甲机', host: 'alpha.example', user: 'dev', port: 22, enabled: true }],
+        __moreSessions: [{ id: 'ssh', toolId: 'codex', projectId: 'remote:project', directory: '/srv', mode: 'normal', running: true, exitCode: null, startedAt: 1 }],
+        __replayOverride: btoa(('0123456789'.repeat(8) + '\r\n').repeat(100)),
+      });
+    });
+    await installWorkbenchMock(page);
+    await page.addInitScript(() => {
+      const w = window as any;
+      const invoke = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = (command: string, args: unknown) => {
+        if (command === 'list_remote_projects') return Promise.resolve([{ id: 'project', targetId: 'alpha', name: 'Project', path: '/srv' }]);
+        if (command === 'list_remote_sessions') return new Promise(() => {});
+        return invoke(command, args);
+      };
+      const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')!;
+      w.__hiddenMeasures = {};
+      Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+        ...width,
+        get() {
+          const value = width.get!.call(this);
+          // Only the fixture's digits, excluding xterm's single font spacing probe ('W').
+          if (value === 0 && this.parentElement?.classList.contains('xterm-width-cache-measure-container') && /^\d/.test(this.textContent)) {
+            const id = this.closest('[data-pane-session]')?.dataset.paneSession;
+            w.__hiddenMeasures[id] = (w.__hiddenMeasures[id] ?? 0) + 1;
+          }
+          return value;
+        },
+      });
+    });
+    await page.goto('/');
+    const canvas = (id: string) => page.locator(`[data-pane-session="${id}"] .xterm-screen canvas:not(.xterm-link-layer)`);
+    await expect(canvas('s1')).toBeVisible();
+    const local = await canvas('s1').elementHandle();
+    await page.evaluate(() => { (window as any).__hiddenMeasures = {}; });
+    for (const [name, id, expire] of [['甲机', 'ssh', false], ['本机', 's1', true], ['甲机', 'ssh', true]] as const) {
+      await page.locator('.sidebar-host .host-switcher-trigger').click();
+      await page.getByRole('option', { name: new RegExp(name) }).first().click();
+      await expect(canvas(id)).toBeVisible();
+      // Return immediately once, then expire the hidden renderer in each direction.
+      if (id === 's1') expect(await local!.evaluate(node => node.isConnected)).toBe(true);
+      if (expire) {
+        await page.evaluate(releaseRendererTimers);
+        await expect(canvas(id === 's1' ? 'ssh' : 's1')).toHaveCount(0);
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      }
+    }
+    expect(await page.evaluate(() => (window as any).__hiddenMeasures)).toEqual({});
+  });
+
   test('synchronized TUI redraws keep status motion lightweight and avoid redundant frame scheduling', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.addInitScript(() => {
@@ -423,27 +508,10 @@ test.describe('session switching with the production renderer', () => {
 
   test('switching warm WebGL terminals preserves the grid at the same layout and releases their contexts on exit', async ({ page }) => {
     type Grid = { sessionId: string; cols: number; rows: number; width: number; height: number; dpr: number };
-    type RendererFixture = Window & { __gridFrames: Grid[]; __webglCreates: number; __heldGraceTimers: Map<number, () => void> };
+    type RendererFixture = RendererTimers & { __gridFrames: Grid[]; __webglCreates: number };
+    await page.addInitScript(holdRendererTimers);
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'webdriver', { get: () => false });
-      // A loaded machine can take longer than the 5 s grace period between two switches, and a rebuild
-      // is then correct. Hold every 5 s timer so each switch counts as quick. The hidden terminal's
-      // scrollback trim also waits 5 s, so a held timer alone does not show that the renderer's grace
-      // period is 5 s; running the held timers after the switches does.
-      const realSetTimeout = window.setTimeout.bind(window);
-      const realClearTimeout = window.clearTimeout.bind(window);
-      const held = new Map<number, () => void>();
-      (window as unknown as RendererFixture).__heldGraceTimers = held;
-      window.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
-        if (delay !== 5000 || typeof handler !== 'function') return realSetTimeout(handler, delay, ...args);
-        const id = realSetTimeout(() => {}, 0);
-        held.set(id, () => handler(...args));
-        return id;
-      }) as typeof window.setTimeout;
-      window.clearTimeout = ((id?: number) => {
-        if (id !== undefined) held.delete(id);
-        realClearTimeout(id);
-      }) as typeof window.clearTimeout;
       const frames: Grid[] = [];
       Object.assign(window, {
         __twoSessions: true, __webglCreates: 0, __gridFrames: frames,
