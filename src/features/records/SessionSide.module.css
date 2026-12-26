@@ -1,10 +1,10 @@
 /* The question outline and the details of a record: a standing column beside a wide reader, and the
    same content inside the More menu when the reader is narrow. */
-.side { display: flex; flex: none; flex-direction: column; gap: var(--space-4); width: 256px; min-width: 0; min-height: 0; padding: var(--space-3) var(--space-4) var(--space-4) 0; }
-.side[data-place="start"] { padding-right: 0; padding-left: var(--space-4); }
+.side { display: flex; flex: none; flex-direction: column; gap: var(--space-4); width: 256px; min-width: 0; min-height: 0; padding: var(--space-3_5) var(--space-4) var(--space-4) var(--space-3); border-left: 1px solid var(--line-subtle); }
+.side[data-place="start"] { padding-right: var(--space-3); padding-left: var(--space-4); border-left: 0; border-right: 1px solid var(--line-subtle); }
 .section { display: flex; flex: none; flex-direction: column; min-height: 0; }
 .section[data-fill] { flex: 0 1 auto; }
-.section > h3 { flex: none; margin: 0; padding: var(--space-1) var(--space-2) var(--space-1_5); color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
+.section > h3 { flex: none; margin: 0; padding: var(--space-1) var(--space-2) var(--space-1_5); color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
 .section > dl { padding: 0 var(--space-2); }
 .section > h3 > span { margin-left: var(--space-1_5); color: var(--text-3); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
 
@@ -22,6 +22,6 @@
 .outline button > span:first-child { color: var(--text-3); font-variant-numeric: tabular-nums; text-align: right; }
 .outline button > span:last-child { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow-wrap: anywhere; }
 .outline button[aria-current],
-.outline button[aria-current]:hover:not(:disabled) { background: var(--selected); color: var(--text); font-weight: var(--fw-semibold); }
-.outline button[aria-current] > span:first-child { color: inherit; }
+.outline button[aria-current]:hover:not(:disabled) { background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
+.outline button[aria-current] > span:first-child { color: var(--accent); }
 .outlineEmpty { margin: 0; padding: 0 var(--space-1_5); color: var(--text-3); font-size: var(--fs-caption); }

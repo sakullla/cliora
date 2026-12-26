@@ -1,7 +1,7 @@
 /* ---- Shared ---- */
 .actions, .meta { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; min-width: 0; }
 .meta { gap: var(--space-1_5); color: var(--text-3); font-size: var(--fs-micro); }
-.tag { display: inline-flex; align-items: center; min-height: var(--tag-h); padding: 0 var(--space-1_5); border-radius: var(--radius-xs); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-micro); white-space: nowrap; }
+.tag { display: inline-flex; align-items: center; min-height: var(--tag-h); padding: 0 var(--space-2); border: 1px solid var(--line-subtle); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-medium); white-space: nowrap; }
 .tag::before { content: '#'; color: var(--text-3); }
 .hint, .empty { color: var(--text-3); font-size: var(--fs-caption); margin: 0; overflow-wrap: anywhere; }
 .summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; margin: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.55; overflow-wrap: anywhere; white-space: normal; }
@@ -67,7 +67,7 @@
 .scopeName { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip { display: inline-flex; align-items: center; gap: var(--space-1_5); min-height: var(--control-h-sm); padding: 0 var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface); box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .chip:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
-.chip[aria-pressed="true"], .chip[aria-pressed="true"]:hover:not(:disabled) { border-color: transparent; background: var(--selected); color: var(--text); font-weight: var(--fw-semibold); }
+.chip[aria-pressed="true"], .chip[aria-pressed="true"]:hover:not(:disabled) { border-color: transparent; background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
 .browser { display: grid; flex: 1 1 auto; grid-template-columns: minmax(260px, 5fr) minmax(260px, 6fr); gap: var(--space-4); min-height: 0; }
 .searchPane { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: var(--space-2); min-width: 0; min-height: 0; }
 .searchPane > .error { grid-row: 1; }
@@ -82,6 +82,7 @@
 .pickRow + .pickRow { border-top: 1px solid var(--line); }
 .pickRow:hover, .pickRow:focus-within { background: var(--row-hover); }
 .pickRow[data-selected] { background: var(--selected); }
+.pickRow[data-selected] .rowButton strong { color: var(--accent-ink); }
 .rowButton { display: grid; gap: var(--space-1); flex: 1; min-width: 0; min-height: 0; padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--text); text-align: start; justify-content: stretch; }
 .rowButton:hover:not(:disabled) { background: transparent; }
 .rowButton:focus-visible { outline: none; }
@@ -106,22 +107,23 @@
 /* ---- Library: what stands above and below the list; the list and its detail are LibrarySplit ---- */
 .library { position: relative; display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
 .library > :global(:is(.status-banner, .error-banner)) { flex: none; margin: 0 var(--space-3) var(--space-2); }
-.toolbar { display: flex; align-items: center; gap: var(--space-0_5); min-width: 0; }
-.toolbarSearch.toolbarSearch { flex: 1 1 0; min-width: 0; border-color: transparent; background: var(--surface-2); }
-.toolbarSearch.toolbarSearch:focus-within { border-color: var(--control-line-hover); outline: none; box-shadow: none; }
-.modeToggle.modeToggle[aria-pressed="true"] { background: var(--selected); color: var(--text); }
+.toolbar { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.toolbarSearch.toolbarSearch { flex: 1 1 0; min-width: 0; border-color: var(--line); background: var(--surface); box-shadow: var(--shadow-xs); }
+.toolbarSearch.toolbarSearch:hover:not(:focus-within) { border-color: var(--control-line-hover); }
+.toolbarSearch.toolbarSearch:focus-within { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-ring); }
+.modeToggle.modeToggle[aria-pressed="true"] { background: var(--selected); color: var(--accent-ink); }
 .modeToggle.modeToggle[aria-pressed="true"]:first-of-type { color: var(--wait); }
-.toolbarPicks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1); min-width: 0; }
+.toolbarPicks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1_5); min-width: 0; }
 .toolbarPicks > * { min-width: 0; }
-.toolbarPicks :global(button[data-select-trigger]) { width: 100%; min-height: var(--control-h-sm); padding-inline: var(--space-2); border-color: transparent; background-color: transparent; color: var(--text-2); font-size: var(--fs-control); }
-.toolbarPicks :global(button[data-select-trigger]):hover { background-color: var(--row-hover); color: var(--text); }
+.toolbarPicks :global(button[data-select-trigger]) { width: 100%; min-height: var(--control-h-sm); padding-inline: var(--space-2_5); border-color: var(--line); border-radius: var(--radius-sm); background-color: var(--surface); color: var(--text-2); font-size: var(--fs-control); box-shadow: var(--shadow-xs); }
+.toolbarPicks :global(button[data-select-trigger]):hover { border-color: var(--control-line-hover); background-color: var(--surface-hover); color: var(--text); }
 /* One line of the common tags, whole ones only; the select above has all. Filters in use take the lines they need. */
-.resultBar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-0_5); min-width: 0; max-height: var(--control-h-xs); overflow: hidden; }
+.resultBar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; max-height: var(--control-h-xs); overflow: hidden; }
 .resultBar:is([data-filtering], :focus-within) { max-height: none; }
 .resultBar > * { flex: none; max-width: 100%; }
-.resultBar > .tagChip { border-color: transparent; background: transparent; font-weight: var(--fw-regular); }
-.resultBar > .tagChip:hover { background: var(--row-hover); }
-.resultBar > .tagChip[data-active="true"] { background: var(--selected); font-weight: var(--fw-semibold); }
+.resultBar > .tagChip { border-color: var(--line); border-radius: var(--radius-pill); background: var(--surface); color: var(--text-2); font-weight: var(--fw-medium); }
+.resultBar > .tagChip:hover { border-color: var(--control-line-hover); background: var(--surface-hover); color: var(--text); }
+.resultBar > .tagChip[data-active="true"] { border-color: transparent; background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
 .tagChip { max-width: 150px; }
 .tagChip > span { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; }
 .tagChip > span > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -148,7 +150,7 @@ li:hover > .rowCheck, li:focus-within > .rowCheck, .rowCheck:checked, .library[d
 .tagOptions { position: fixed; z-index: var(--z-popover); padding: var(--space-1); overflow: hidden auto; overscroll-behavior: contain; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--shadow-lg); }
 .tagOptions > [role="option"] { padding: var(--space-1) var(--space-2); overflow: hidden; border-radius: var(--radius-sm); color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-regular); line-height: 20px; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; user-select: none; }
 .tagOptions > [role="option"]:hover { background: var(--surface-3); }
-.tagOptions > [role="option"][aria-selected="true"] { background: var(--selected); font-weight: var(--fw-semibold); }
+.tagOptions > [role="option"][aria-selected="true"] { background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
 @media (hover: none) { .rowCheck { opacity: 1; } }
 .selectionBar { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; color: var(--text-2); font-size: var(--fs-caption); }
 .selectionBar > .count { flex: 1 1 auto; }

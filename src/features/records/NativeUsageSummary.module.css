@@ -6,7 +6,7 @@ p.note, .note summary { display: flex; align-items: center; gap: var(--space-1_5
 .note summary > svg { flex: none; }
 .note summary > span, p.note > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note summary > small { flex: none; color: var(--text-2); font-size: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
-.note ul { display: grid; gap: var(--space-1); margin: var(--space-1_5) 0 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); list-style: none; }
+.note ul { display: grid; gap: var(--space-1); margin: var(--space-1_5) 0 0; padding: var(--space-2_5) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); list-style: none; }
 .note li { display: grid; grid-template-columns: auto minmax(0, 16ch) minmax(0, 1fr); align-items: baseline; gap: var(--space-3); min-width: 0; }
 .note li > span { overflow: hidden; color: var(--text-2); text-overflow: ellipsis; white-space: nowrap; }
 .note li > b { color: var(--text); font-variant-numeric: tabular-nums; font-weight: var(--fw-semibold); }

@@ -19,7 +19,9 @@
 .choice:disabled { cursor: default; opacity: .6; }
 .choiceMark { flex: none; box-sizing: border-box; width: 16px; height: 16px; border: 1.5px solid var(--line-strong); border-radius: 50%; }
 .choice[aria-checked='true'] .choiceMark { border: 5px solid var(--accent); }
+.choice[aria-checked='true'] .choiceText strong { color: var(--accent-ink); font-weight: var(--fw-semibold); }
 .choiceGlyph { display: grid; flex: none; place-items: center; width: 18px; color: var(--text-3); }
+.choice[aria-checked='true'] .choiceGlyph { color: var(--accent); }
 .choiceText { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2_5); min-width: 0; }
 .choiceText strong { font-size: var(--fs-body); font-weight: var(--fw-medium); }
 .choiceText small { color: var(--text-3); font-size: var(--fs-caption); line-height: 1.5; }
@@ -58,7 +60,8 @@
 .command[data-empty], .command[data-state='loading'] { color: var(--text-3); }
 .command[data-state='failed'] { color: var(--danger); white-space: normal; }
 .editor { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; }
-.commandField { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-1_5); min-width: 0; height: var(--control-h); padding: 0 var(--space-2_5); border: 1px solid var(--control-line-hover); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-3); font-family: var(--font-mono); }
+.commandField { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-1_5); min-width: 0; height: var(--control-h); padding: 0 var(--space-2_5); border: 1px solid var(--control-line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-3); font-family: var(--font-mono); transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+.commandField:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 .commandField input, .commandField input:focus { flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; padding: 0; border: 0; background: transparent; box-shadow: none; outline: none; color: var(--text); font-family: var(--font-mono); font-size: var(--fs-caption); }
 .rowError { grid-column: 2 / -1; margin: 0; color: var(--danger); font-size: var(--fs-caption); }
 .tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); }

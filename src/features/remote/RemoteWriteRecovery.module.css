@@ -26,9 +26,9 @@
 
 .hostCopy code { overflow: hidden; padding: 0; border: 0; background: none; color: var(--text-3); font-family: inherit; font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
 
-.list { display: grid; gap: var(--space-6); min-width: 0; }
+.list { display: grid; gap: var(--space-3_5); min-width: 0; }
 
-.receipt { display: grid; gap: var(--space-1_5); min-width: 0; }
+.receipt { display: grid; gap: var(--space-2); min-width: 0; padding: var(--space-3_5) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); box-shadow: var(--shadow-card); }
 
 
 
@@ -69,6 +69,7 @@
   gap: var(--space-1_5);
   margin: 0;
   padding: var(--space-2) var(--space-2_5);
+  border: 1px solid var(--warning-line);
   border-radius: var(--radius);
   background: var(--warning-soft);
   color: var(--text);

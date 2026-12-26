@@ -6,7 +6,12 @@
 
 .section {
   display: grid;
-  gap: var(--space-1);
+  gap: var(--space-2_5);
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-card);
 }
 
 .sectionHead {
@@ -355,8 +360,9 @@
 .codeBlock {
   margin: 0;
   padding: var(--space-2_5) var(--space-3);
+  border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--surface-3);
+  background: var(--surface);
   color: var(--text);
   font-family: var(--font-mono);
   font-size: var(--fs-caption);
@@ -369,8 +375,9 @@
 .installSnippet {
   display: inline-block;
   padding: var(--space-1_5) var(--space-2_5);
+  border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--surface-3);
+  background: var(--surface);
   color: var(--text);
   font-family: var(--font-mono);
   font-size: var(--fs-caption);
@@ -381,9 +388,10 @@
 .diagCard {
   display: grid;
   gap: var(--space-2_5);
-  padding: var(--setting-pad-y) var(--setting-pad-x);
+  padding: var(--space-3) var(--space-3_5);
+  border: 1px solid var(--line);
   border-radius: var(--radius-lg);
-  background: var(--surface-2);
+  background: var(--surface);
 }
 
 .diagList {
@@ -426,7 +434,8 @@
   display: flex;
   align-items: flex-start;
   gap: var(--space-2_5);
-  padding: var(--space-2_5) var(--space-3);
+  padding: var(--space-3) var(--space-3_5);
+  border: 1px solid var(--warning-line);
   border-radius: var(--radius-lg);
   background: var(--warning-soft);
   color: var(--text);
@@ -556,8 +565,9 @@
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-1_5) var(--space-2_5);
+  border: 1px solid var(--line-subtle);
   border-radius: var(--radius);
-  background: var(--surface-2);
+  background: var(--surface);
   min-width: 0;
 }
 
@@ -589,10 +599,16 @@
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-2_5);
+  border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--surface-3);
+  background: var(--surface);
   font-size: var(--fs-control);
   cursor: pointer;
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+.eventOption:hover {
+  border-color: var(--control-line-hover);
+  background: var(--surface-hover);
 }
 
 .eventOption input {

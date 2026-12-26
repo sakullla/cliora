@@ -4,9 +4,10 @@
 .danger:hover:not(:disabled) { background: var(--danger-soft); }
 
 .layout { display: flex; gap: var(--space-2); flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
-.toolbar { display: flex; align-items: center; gap: var(--space-0_5); min-width: 0; }
-.searchBox.searchBox { flex: 1 1 0; min-width: 0; border-color: transparent; background: var(--surface-2); }
-.searchBox.searchBox:focus-within { border-color: var(--control-line-hover); outline: none; box-shadow: none; }
+.toolbar { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.searchBox.searchBox { flex: 1 1 0; min-width: 0; border-color: var(--line); background: var(--surface); box-shadow: var(--shadow-xs); }
+.searchBox.searchBox:hover:not(:focus-within) { border-color: var(--control-line-hover); }
+.searchBox.searchBox:focus-within { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-ring); }
 .marks { min-width: 0; }
 
 .namesOnly { display: block; margin-top: var(--space-0_5); color: var(--text-3); font-size: var(--fs-caption); }
@@ -22,7 +23,7 @@
 .batchTargetList { display: flex; flex-wrap: wrap; gap: var(--space-1_5); }
 .batchTargetItem { display: inline-flex; align-items: center; gap: var(--space-1_5); min-height: var(--control-h); padding: 0 var(--space-2_5) 0 var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); cursor: pointer; transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .batchTargetItem:hover { border-color: var(--line-strong); color: var(--text); }
-.batchTargetItem[data-checked] { border-color: transparent; background: var(--selected); color: var(--text); font-weight: var(--fw-semibold); }
+.batchTargetItem[data-checked] { border-color: transparent; background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
 .batchTargetItem input { margin: 0; }
 
 /* ---------- Editor dialog: form | targets, conflict below ---------- */
@@ -78,6 +79,7 @@
 }
 .targetList label:hover:not(:has(input:disabled)) { border-color: var(--line-strong); }
 .targetList label:has(input:checked), .targetList label:has(input:checked):hover { border-color: transparent; background: var(--selected); }
+.targetList label:has(input:checked) .targetName { color: var(--accent-ink); font-weight: var(--fw-semibold); }
 .targetList label:has(input:focus-visible) { outline: var(--focus-ring); outline-offset: 1px; }
 .targetList label:has(input:disabled) { cursor: not-allowed; opacity: .7; background: transparent; border-style: dashed; }
 .targetList input:focus-visible { outline: none; }
@@ -100,7 +102,7 @@
 .targetPanel > .error { flex: none; font-size: var(--fs-caption); }
 
 /* Per-target result of the last commit: written, unchanged, removed, or not done. */
-.results { display: grid; flex: none; gap: var(--space-2); min-width: 0; padding: var(--space-3); border: 1px solid transparent; border-radius: var(--radius-lg); background: var(--surface-2); }
+.results { display: grid; flex: none; gap: var(--space-2); min-width: 0; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); box-shadow: var(--shadow-xs); }
 .results[data-tone='warning'] { border-color: var(--warning-line); background: var(--warning-soft); }
 .resultHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-semibold); }
 .resultHead > svg { flex: none; color: var(--success); }

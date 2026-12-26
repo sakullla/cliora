@@ -1,10 +1,10 @@
 /* Sessions a conversation started. One card for a whole batch: a line that names it, then one compact
    entry per child without a frame of its own. */
-.cluster, .card { display: grid; min-width: 0; border-radius: var(--radius-lg); background: var(--surface-2); }
-.cluster { gap: var(--space-0_5); margin: var(--space-2) 0; padding: var(--space-1_5); }
-.card { gap: var(--space-0_5); margin: var(--space-2) 0; padding: var(--space-2) var(--space-2_5) var(--space-2) var(--space-3_5); }
+.cluster, .card { display: grid; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); box-shadow: var(--shadow-xs); }
+.cluster { gap: var(--space-0_5); margin: var(--space-2) 0; padding: var(--space-2); }
+.card { gap: var(--space-0_5); margin: var(--space-2) 0; padding: var(--space-2_5) var(--space-3) var(--space-2_5) var(--space-3_5); }
 .clusterList { display: grid; grid-template-columns: minmax(0, 1fr); }
-.clusterList .card { margin: 0; padding: var(--space-1_5) var(--space-2); border-radius: var(--radius); background: transparent; }
+.clusterList .card { margin: 0; padding: var(--space-1_5) var(--space-2); border: 0; border-radius: var(--radius); background: transparent; box-shadow: none; }
 .clusterList .card:hover { background: var(--row-hover); }
 
 .clusterHead, .cardHead { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--control-h-xs); }
@@ -19,8 +19,9 @@
 .headActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); margin-left: auto; }
 .foldBtn, .openBtn, .clusterToggle { display: inline-flex; align-items: center; gap: var(--space-0_5); min-height: var(--control-h-xs); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); }
 .clusterToggle { margin-left: auto; }
-.openBtn { color: var(--text); font-weight: var(--fw-medium); }
+.openBtn { color: var(--accent-ink); font-weight: var(--fw-medium); }
 .foldBtn:hover:not(:disabled), .openBtn:hover:not(:disabled), .clusterToggle:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.openBtn:hover:not(:disabled) { color: var(--accent); }
 .foldBtn[aria-expanded="true"] svg, .clusterToggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 
 .compactPreview { display: grid; gap: 1px; min-width: 0; }

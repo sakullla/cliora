@@ -3,7 +3,7 @@
 /* ---------- Filters -------------------------------------------------- */
 
 .sourceSelect { flex: 1 1 100%; min-width: 0; }
-.sourceSelect > button { min-height: 30px; font-size: var(--fs-control); }
+.sourceSelect > button { min-height: 30px; border-color: var(--line); background-color: var(--surface); font-size: var(--fs-control); box-shadow: var(--shadow-xs); }
 /* Longer labels (English) wrap onto a second row instead of scrolling the last option out of sight. */
 /* The shared segmented control, allowed to wrap. */
 .typeFilter { composes: segmented from '../../components/ui/Segmented.module.css'; flex: 1 0 max-content; flex-wrap: wrap; min-width: 0; max-width: 100%; }
@@ -36,12 +36,12 @@ nav > .row { grid-template-columns: minmax(0, 1fr) auto; align-content: center; 
 
 /* ---------- Switches under the list ----------------------------------- */
 
-/* Plain rows on the list's own surface: no box around the switches and no lines between them. */
-.switchPanel { display: grid; flex: 1 1 100%; min-width: 0; }
-.autoToggle, .storeSwitch, .scopeSwitch { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--row-h-compact); padding: 0 var(--space-1_5); }
+/* Grouped controls below the list: crisp card surface with semantic dot states. */
+.switchPanel { display: grid; flex: 1 1 100%; gap: var(--space-0_5); min-width: 0; padding: var(--space-2) var(--space-2_5); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); }
+.autoToggle, .storeSwitch, .scopeSwitch { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--row-h-compact); padding: 0 var(--space-1_5); border-radius: var(--radius-sm); }
 .autoToggle > input, .storeSwitch > input { margin-left: auto; }
 .autoDot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); }
-.autoToggle[data-state="on"] .autoDot { background: var(--text-2); }
+.autoToggle[data-state="on"] .autoDot { background: var(--live); }
 .autoToggle[data-state="off"] .autoDot { background: var(--warning); }
 .autoLabel { min-width: 0; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-medium); white-space: nowrap; }
 .storeSwitchName { display: inline-flex; align-items: center; gap: var(--space-1_5); min-width: 0; color: var(--text-2); font-size: var(--fs-caption); }
@@ -57,9 +57,9 @@ nav > .row { grid-template-columns: minmax(0, 1fr) auto; align-content: center; 
 /* ---------- Notices --------------------------------------------------- */
 
 .sourceFailures { display: grid; gap: var(--space-1_5); }
-.sourceFailures p, .hint { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; padding: var(--space-2_5) var(--space-3); border-radius: var(--radius); background: var(--warning-soft); color: var(--text); font-size: var(--fs-control); line-height: 1.55; overflow-wrap: anywhere; }
+.sourceFailures p, .hint { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; padding: var(--space-2_5) var(--space-3); border: 1px solid var(--warning-line); border-radius: var(--radius); background: var(--warning-soft); color: var(--text); font-size: var(--fs-control); line-height: 1.55; overflow-wrap: anywhere; }
 .sourceFailures svg, .hint svg { flex: none; margin-top: var(--space-0_5); color: var(--warning); }
-.hint { background: var(--info-soft); }
+.hint { border-color: var(--info-line); background: var(--info-soft); }
 .hint svg { color: var(--info); }
 
 .loading { display: grid; align-content: start; gap: var(--space-3); padding: var(--space-3); }

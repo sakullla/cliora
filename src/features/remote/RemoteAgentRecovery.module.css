@@ -4,11 +4,12 @@
   margin: 0;
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--danger-line);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--danger-soft);
   color: var(--text);
   font-size: var(--fs-control);
   line-height: 1.5;
+  box-shadow: var(--shadow-card);
 }
 
 .banner[data-compact="true"] {
