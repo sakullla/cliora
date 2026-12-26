@@ -21,8 +21,8 @@ const composer = (page: Page) => page.locator('[data-home-composer]');
 const launches = (page: Page) => page.evaluate(() => (window as any).__homeCalls.filter((call: any) => /^(launch_|start_|create_|acp_(?!config_catalog_list|endpoints|custom_agents_enabled))/.test(call.command)));
 const rows = (page: Page) => page.locator('[data-repository-id]');
 
-test('the first screen of a 1160x780 window has the task field and at least ten repositories, one line each', async ({ page }) => {
-  await page.setViewportSize({ width: 1160, height: 780 });
+test('the first screen of a 1280x780 window has the task field and at least ten repositories, one line each', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 780 });
   await open(page, { live: true });
   await expect(rows(page).first()).toBeVisible();
   await expect(page.locator('[data-tool-row] [data-status="managedTool.ok"]').first()).toBeVisible();

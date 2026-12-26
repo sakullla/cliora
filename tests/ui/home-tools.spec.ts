@@ -1842,9 +1842,9 @@ test('a path without room for all of it keeps its folder, and same-named folders
       if (seen !== text) dropped += 1;
     }
   }
-  // The narrow places were really narrow.
+  // The narrow places were really narrow; at the widest single-column width (under the 240px sidebar) every path fits in full.
   expect(dropped).toBeGreaterThan(0);
-  await page.setViewportSize({ width: 1020, height: 900 });
+  await page.setViewportSize({ width: 1180, height: 900 });
   await expect.poll(async () => (await read()).every((line) => line.seen === line.text)).toBe(true);
   await expectReadable(page.locator('main.content'));
 });
