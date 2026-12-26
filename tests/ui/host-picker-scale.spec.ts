@@ -254,6 +254,8 @@ test('opening the picker costs the same for 3 and 500 hosts', async ({ page }) =
 test('the folded menu has one host line, and quick jump opens the same picker', async ({ page }) => {
   await install(page, { count: 500, folded: true, current: 'host-3' });
   const menuButton = page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '菜单', exact: true });
+  // A starting terminal takes the focus once. Let it, so that it cannot do so after the picker closes.
+  await expect(page.locator('.xterm-helper-textarea').first()).toBeFocused();
   await menuButton.click();
   const menu = page.getByRole('menu', { name: '菜单', exact: true });
   await expect(menu.getByRole('menuitemradio')).toHaveCount(0);
