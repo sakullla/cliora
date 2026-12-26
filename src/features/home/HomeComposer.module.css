@@ -1,16 +1,83 @@
-/* The one raised surface of the page: a line to type in over the choices that decide where it runs. */
-.composer { display: grid; gap: var(--space-2_5); min-width: 0; padding: var(--space-3) var(--space-3) var(--space-2_5); border: 1px solid var(--acp-composer-border); border-radius: var(--radius-lg); background: var(--acp-composer-bg); box-shadow: var(--acp-composer-shadow); transition: border-color var(--fast) var(--ease); }
-.composer:has(.input:focus) { border-color: var(--acp-composer-border-focus); }
-.composer .input { display: block; width: 100%; min-height: 0; padding: 0 var(--space-1); overflow-y: auto; border: 0; border-radius: 0; outline: none; resize: none; background: transparent; box-shadow: none; color: var(--text); font-size: var(--fs-title); line-height: 24px; }
+/* Elevated direct-prompt hero composer: tactile card with Cobalt focus halo, consistent sleek toolbar pills,
+   Amber YOLO indicator, and crisp Cobalt primary send button. */
+.composer {
+  display: grid;
+  gap: var(--space-2_5);
+  min-width: 0;
+  padding: var(--space-3_5) var(--space-3_5) var(--space-2_5);
+  border: 1px solid var(--acp-composer-border);
+  border-radius: var(--radius-xl);
+  background: var(--acp-composer-bg);
+  box-shadow: var(--acp-composer-shadow);
+  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+.composer:hover:not(:focus-within) { border-color: var(--control-line-hover); }
+.composer:focus-within {
+  border-color: var(--acp-composer-border-focus);
+  box-shadow: var(--acp-composer-shadow-focus);
+}
+.composer .input {
+  display: block;
+  width: 100%;
+  min-height: 26px;
+  padding: 0 var(--space-1);
+  overflow-y: auto;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+  font-size: var(--fs-title);
+  line-height: 24px;
+}
 .input::placeholder { color: var(--text-3); }
-.bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; }
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--line-subtle);
+}
 .bar .chip { flex: 0 1 auto; width: auto; min-width: 0; max-width: min(260px, 100%); }
-.bar .chip > button[data-select-trigger] { min-height: var(--control-h-sm); padding-block: 0; padding-left: var(--space-2); border-color: transparent; background-color: var(--surface-3); color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-medium); }
-.bar .chip > button[data-select-trigger]:hover:not(:disabled) { background-color: var(--selected-hover); color: var(--text); }
+.bar .chip > button[data-select-trigger] {
+  min-height: var(--control-h-sm);
+  padding-block: 0;
+  padding-left: var(--space-2);
+  padding-right: calc(var(--space-6) + var(--space-0_5));
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background-color: var(--surface-2);
+  box-shadow: none;
+  color: var(--text-2);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+}
+.bar .chip > button[data-select-trigger]:hover:not(:disabled) {
+  border-color: var(--control-line-hover);
+  background-color: var(--surface-3);
+  color: var(--text);
+}
+.bar .chip > button[data-select-trigger][data-open="true"] {
+  border-color: var(--accent);
+  background-color: var(--surface);
+  color: var(--text);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
 .bar .chip > button[data-select-trigger] > span:last-child > span { min-width: 0; }
+
 .missing { margin: 0; padding: 0 var(--space-1); color: var(--text-2); font-size: var(--fs-caption); }
 .missing:empty { display: none; }
 .branch { display: flex; min-width: 0; }
-.more { color: var(--text-2); }
+.more { color: var(--text-3); }
+.more:hover:not(:disabled) { color: var(--text); }
 .end { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); margin-left: auto; }
-.end .send { width: var(--control-h); border-radius: var(--radius-pill); }
+.end [data-composer-mode="yolo"] { border: 1px solid var(--warning-line); font-weight: var(--fw-semibold); letter-spacing: .02em; }
+.end .send { width: var(--control-h); height: var(--control-h); border-radius: var(--radius-pill); transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), transform var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+.end .send:hover:not(:disabled) { transform: translateY(-1px); }
+.end .send:active:not(:disabled) { transform: none; }
+@media (prefers-reduced-motion: reduce) { .end .send:hover:not(:disabled) { transform: none; } }

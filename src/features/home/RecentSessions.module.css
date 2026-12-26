@@ -1,37 +1,93 @@
-/* One row of cards: what runs and waits first, then the latest saved sessions. The rest is one click away. */
+/* Active & recent sessions strip: elevated interactive cards with crisp Emerald/Amber live beacons. */
 .recent { min-width: 0; container: recent / inline-size; }
-.cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
-.card { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; min-width: 0; min-height: var(--row-h-config); border: 1px solid var(--line); border-radius: var(--radius-lg); transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease); }
-.card:hover, .card:focus-within { border-color: var(--control-line-hover); }
-.open, .open:hover:not(:disabled) { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--space-2_5); width: 100%; min-width: 0; min-height: 100%; padding: var(--space-1) var(--space-3); border: 0; border-radius: inherit; background: transparent; box-shadow: none; color: inherit; font-weight: var(--fw-regular); text-align: left; }
+.cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2_5); margin: 0; padding: 0; list-style: none; }
+.card {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  min-width: 0;
+  min-height: var(--row-h-config);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+.card:hover, .card:focus-within {
+  border-color: var(--control-line-hover);
+  box-shadow: var(--shadow-card-hover);
+  transform: translateY(-1px);
+}
+@media (prefers-reduced-motion: reduce) { .card:hover, .card:focus-within { transform: none; } }
+
+.open, .open:hover:not(:disabled) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2_5);
+  width: 100%;
+  min-width: 0;
+  min-height: 100%;
+  padding: var(--space-1_5) var(--space-3);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font-weight: var(--fw-regular);
+  text-align: left;
+}
 .open:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
-.copy { display: grid; min-width: 0; line-height: 1.4; }
-.copy strong { overflow: hidden; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
-.meta { display: flex; gap: var(--space-1); min-width: 0; color: var(--text-3); font-size: var(--fs-caption); white-space: nowrap; }
+
+.copy { display: grid; gap: 1px; min-width: 0; line-height: 1.35; }
+.copy strong { overflow: hidden; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.meta { display: flex; gap: var(--space-1); min-width: 0; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .meta > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .meta > :last-child:not(:only-child) { flex: none; }
 .meta > :last-child:not(:only-child)::before { content: '· '; color: var(--text-3); }
-.meta [data-state="waiting"] { color: var(--warning); }
-.meta [data-state="working"] { color: var(--success); }
-.meta [data-state="failed"] { color: var(--danger); }
-.mark { width: 7px; height: 7px; margin-right: var(--space-3_5); border-radius: 50%; background: var(--control-line-hover); }
-.mark[data-state="waiting"] { background: var(--wait); }
-.mark[data-state="working"] { background: var(--live); }
-.mark[data-state="failed"] { background: var(--danger); }
+.meta [data-state="waiting"] { color: var(--warning); font-weight: var(--fw-medium); }
+.meta [data-state="working"] { color: var(--success); font-weight: var(--fw-medium); }
+.meta [data-state="failed"] { color: var(--danger); font-weight: var(--fw-medium); }
+
+.mark {
+  width: 8px;
+  height: 8px;
+  margin-right: var(--space-3_5);
+  border-radius: 50%;
+  background: var(--control-line-hover);
+}
+.mark[data-state="waiting"] { background: var(--wait); box-shadow: 0 0 0 3px var(--warning-soft); }
+.mark[data-state="working"] { background: var(--live); box-shadow: 0 0 0 3px var(--live-soft); }
+.mark[data-state="failed"] { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
+
 /* 继续 lies over the end of the card while it is in use, so a title keeps its room. */
-.resume { position: absolute; top: 0; right: var(--space-2); bottom: 0; display: flex; align-items: center; padding-left: var(--space-2); background: var(--surface); opacity: 0; }
+.resume {
+  position: absolute;
+  top: 0;
+  right: var(--space-2);
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  padding-left: var(--space-5);
+  border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
+  background: linear-gradient(to right, transparent, var(--surface) var(--space-4));
+  opacity: 0;
+  transition: opacity var(--fast) var(--ease);
+}
 .card:hover .resume, .card:focus-within .resume, .resume:has([aria-busy="true"]) { opacity: 1; }
-@media (hover: none) { .resume { position: static; opacity: 1; padding-right: var(--space-2); } }
+@media (hover: none) { .resume { position: static; opacity: 1; padding: 0 var(--space-2) 0 0; background: none; } }
+
 .pending { display: flex; align-items: center; padding: 0 var(--space-3); }
 .pending > span { flex: 1 1 auto; max-width: 60%; height: 10px; border-radius: var(--radius-xs); }
 .recent .state { min-height: var(--row-h-config); border-radius: var(--radius-lg); }
 .cards > li:nth-child(n + 3) { display: none; }
-@container recent (min-width: 560px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@container recent (min-width: 860px) {
+@container recent (min-width: 540px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container recent (min-width: 780px) {
   .cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .cards > li:nth-child(3) { display: grid; }
 }
-@container recent (min-width: 1160px) {
+@container recent (min-width: 1020px) {
   .cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .cards > li:nth-child(4) { display: grid; }
 }
