@@ -1,6 +1,6 @@
 [package]
 name = "cliora-mobile-relay"
-version = "0.4.294"
+version = "0.4.295"
 description = "Standalone stateless self-hosted E2EE WebSocket relay for Cliora mobile remote control"
 edition = "2021"
 rust-version = "1.100"
