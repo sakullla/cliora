@@ -1,6 +1,6 @@
 .wrap {
   display: grid;
-  gap: var(--space-1);
+  gap: var(--space-1_5);
   min-width: 0;
 }
 
@@ -44,13 +44,26 @@
   font-weight: var(--fw-semibold);
 }
 
+.value[data-unlimited] > strong {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-1_5);
+  border-radius: var(--radius-pill);
+  background: var(--live-soft);
+  color: var(--success);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  line-height: 18px;
+}
+
 .track {
   position: relative;
   width: 100%;
-  height: 5px;
+  height: 6px;
   overflow: hidden;
   border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--text) 9%, transparent);
+  background: var(--surface-3);
+  box-shadow: var(--shadow-well-soft);
 }
 
 .fill {
@@ -58,7 +71,7 @@
   height: 100%;
   border-radius: var(--radius-pill);
   background: var(--accent);
-  transition: width var(--medium) var(--ease);
+  transition: width var(--medium) var(--ease), background-color var(--fast) var(--ease);
 }
 
 .level {
@@ -67,15 +80,22 @@
   align-self: center;
   align-items: center;
   gap: var(--space-0_75);
+  padding: 0 var(--space-1_25);
+  border-radius: var(--radius-pill);
   font-size: var(--fs-caption);
-  font-weight: var(--fw-semibold);
-  line-height: 1.4;
+  font-weight: var(--fw-medium);
+  line-height: 18px;
   white-space: nowrap;
 }
 
-.wrap[data-level="near"] :is(.value > strong, .level) { color: var(--warning); }
-.wrap[data-level="near"] .fill { background: var(--warning); }
-.wrap:is([data-level="over"], [data-level="spent"]) :is(.value > strong, .level) { color: var(--danger); }
+:is(.wrap, .line)[data-health="abundant"] .fill { background: var(--live); }
+:is(.wrap, .line)[data-health="normal"] .fill { background: var(--accent); }
+
+.wrap[data-level="near"] .value > strong { color: var(--warning); }
+.wrap[data-level="near"] .level { background: var(--warning-soft); color: var(--warning); }
+.wrap[data-level="near"] .fill { background: var(--wait); }
+.wrap:is([data-level="over"], [data-level="spent"]) .value > strong { color: var(--danger); }
+.wrap:is([data-level="over"], [data-level="spent"]) .level { background: var(--danger-soft); color: var(--danger); }
 .wrap:is([data-level="over"], [data-level="spent"]) .fill { background: var(--danger); }
 
 /* ---------- One line of a configuration row ---------- */
@@ -84,17 +104,22 @@
 .line > .label { margin: 0; color: var(--text-2); font-weight: var(--fw-regular); }
 .line > .track, .line > .noTrack { min-width: 0; }
 .line > .value { justify-self: end; color: var(--text); }
-.line > .value > strong { font-size: var(--fs-caption); font-weight: var(--fw-medium); }
-.line > .note { display: flex; gap: var(--space-1_5); min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.4; white-space: nowrap; }
+.line > .value > strong { font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
+.line > .note { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; line-height: 1.4; white-space: nowrap; }
 .line > .note > * { min-width: 0; }
-.line > .note > .level { flex: none; font-weight: var(--fw-medium); }
-.line[data-level="near"] :is(.value > strong, .level) { color: var(--warning); }
+.line > .note > .level { flex: none; gap: var(--space-0_5); padding: 0 var(--space-1); font-weight: var(--fw-medium); }
+.line[data-level="near"] .value > strong { color: var(--warning); }
+.line[data-level="near"] .level { background: var(--warning-soft); color: var(--warning); }
 .line[data-level="near"] .fill { background: var(--wait); }
-.line:is([data-level="over"], [data-level="spent"]) :is(.value > strong, .level) { color: var(--danger); }
+.line:is([data-level="over"], [data-level="spent"]) .value > strong { color: var(--danger); }
+.line:is([data-level="over"], [data-level="spent"]) .level { background: var(--danger-soft); color: var(--danger); }
 .line:is([data-level="over"], [data-level="spent"]) .fill { background: var(--danger); }
 
-/* Nothing is left to draw, so the empty track itself is marked. */
-:is(.wrap, .line):is([data-level="over"], [data-level="spent"]) .track { background: color-mix(in srgb, var(--danger) 30%, transparent); }
+/* Nothing is left to draw, so the empty track carries a crisp Rose tint instead of a harsh slab. */
+:is(.wrap, .line):is([data-level="over"], [data-level="spent"]) .track {
+  background: var(--danger-soft);
+  box-shadow: inset 0 0 0 1px var(--danger-line);
+}
 
 @media (prefers-reduced-motion: reduce) {
   .fill {

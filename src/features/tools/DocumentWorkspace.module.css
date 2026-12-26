@@ -28,8 +28,9 @@
   min-height: 0;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-lg);
   background: var(--surface);
+  box-shadow: var(--shadow-card);
 }
 /* Only the list: as high as its rows, and never higher than the window. */
 .split[data-single] { flex: 0 1 auto; grid-template-columns: minmax(0, 1fr); }
@@ -45,10 +46,14 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  background: var(--surface-2);
   container: list / inline-size;
 }
+.split[data-single] .listPane {
+  background: var(--surface);
+}
 /* One line: search, filters, count, actions. Beside a document the filters and the count take a second line. */
-.listHead { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); min-width: 0; padding: var(--space-2) var(--space-2) var(--space-1); }
+.listHead { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); min-width: 0; padding: var(--space-2) var(--space-2_5); border-bottom: 1px solid var(--line-subtle); }
 .listSearch { display: flex; flex: 1 1 150px; min-width: 0; }
 .listSearch > * { flex: 1 1 auto; width: 100%; min-width: 0; max-width: none; }
 .listSearch input { width: 100%; min-height: 0; }
@@ -69,7 +74,7 @@
 .listBody > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
 .listBody :global(.empty-state) { min-height: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 
-.listFoot { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); max-height: 40%; min-width: 0; overflow: auto; padding: var(--space-1) var(--space-3) var(--space-1_5); color: var(--text-2); font-size: var(--fs-caption); }
+.listFoot { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); max-height: 40%; min-width: 0; overflow: auto; padding: var(--space-1_5) var(--space-3); border-top: 1px solid var(--line-subtle); color: var(--text-2); font-size: var(--fs-caption); }
 /* Every list footer uses the same small controls: 24px context chips and an unframed
    caption-size disclosure, whichever page renders them. */
 .footChip { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); max-width: 100%; min-width: 0; min-height: 24px; padding: 0; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
@@ -83,8 +88,8 @@
 .resizer { position: relative; z-index: 1; width: 1px; min-height: 0; background: var(--line); cursor: col-resize; touch-action: none; }
 .resizer::before { content: ''; position: absolute; inset: 0 -4px; }
 .resizer::after { content: ''; position: absolute; top: 50%; left: -2px; width: 5px; height: 34px; margin-top: calc(var(--space-4) * -1); border-radius: var(--radius-pill); background: var(--line-strong); opacity: 0; transition: opacity var(--fast) var(--ease); }
-.resizer:hover, .resizer:focus-visible { background: var(--line-strong); }
-.resizer:hover::after, .resizer:focus-visible::after { opacity: .9; background: var(--text-3); }
+.resizer:hover, .resizer:focus-visible { background: var(--accent-line); }
+.resizer:hover::after, .resizer:focus-visible::after { opacity: .9; background: var(--accent); }
 .resizer:focus-visible { outline: none; }
 
 /* ---------- Document column ------------------------------------------- */
@@ -99,7 +104,7 @@
 .doc { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; animation: doc-in var(--medium) var(--ease) both; }
 @keyframes doc-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 
-.header { display: grid; flex: none; gap: var(--space-0_5); min-width: 0; padding: var(--space-2) var(--space-2_5) var(--space-1) var(--space-6); }
+.header { display: grid; flex: none; gap: var(--space-0_5); min-width: 0; padding: var(--space-2_5) var(--space-3) var(--space-2) var(--space-6); border-bottom: 1px solid var(--line-subtle); }
 .titleRow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2_5); min-width: 0; min-height: var(--control-h-sm); }
 .titleRow > h3 { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; color: var(--text); font-family: var(--font-display); font-size: var(--fs-title); font-weight: var(--fw-semibold); letter-spacing: -.01em; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
 .badges { display: inline-flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; }
@@ -132,7 +137,7 @@
 .strip > span { flex: 1 1 200px; min-width: 0; }
 
 /* Details panel toggled from the header. */
-.info { display: grid; flex: none; gap: var(--space-1_5); max-height: min(12rem, 34%); min-width: 0; overflow: auto; margin: var(--space-1) var(--space-3); padding: var(--space-2_5) var(--space-3); border-radius: var(--radius); background: var(--surface-2); animation: reveal var(--medium) var(--ease); }
+.info { display: grid; flex: none; gap: var(--space-1_5); max-height: min(12rem, 34%); min-width: 0; overflow: auto; margin: var(--space-2) var(--space-3) var(--space-1); padding: var(--space-2_5) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); animation: reveal var(--medium) var(--ease); }
 .info > p { margin: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.55; overflow-wrap: anywhere; }
 .pathLine { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2_5); min-width: 0; margin: 0; color: var(--text-2); font-size: var(--fs-caption); }
 .pathLabel { flex: none; color: var(--text-3); font-weight: var(--fw-semibold); }
@@ -151,7 +156,7 @@
 .lead { margin: 0; color: var(--text-2); font-size: var(--fs-body); line-height: 1.75; cursor: text; -webkit-user-select: text; user-select: text; }
 /* The plain-text fallback shown while Markdown loads wraps inside the reading column. */
 pre.lead { font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
-.fieldCard { display: grid; margin: 0; padding: var(--space-2) var(--space-4); border-radius: var(--radius); background: var(--surface-2); font-size: var(--fs-caption); }
+.fieldCard { display: grid; margin: 0; padding: var(--space-2_5) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); font-size: var(--fs-caption); }
 .fieldCard > div { display: grid; grid-template-columns: minmax(90px, 160px) minmax(0, 1fr); gap: var(--space-3); padding: var(--space-1) 0; }
 .fieldCard dt { color: var(--text-3); overflow-wrap: anywhere; }
 .fieldCard dd { margin: 0; color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; cursor: text; -webkit-user-select: text; user-select: text; }
@@ -219,7 +224,9 @@ pre.lead { font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .row:hover:not(:disabled):not([aria-current]) { background: var(--row-hover); box-shadow: none; }
 .row[aria-current], .row[aria-current]:hover:not(:disabled) { background: var(--selected); }
-.row[aria-current] .rowTitle strong { font-weight: var(--fw-semibold); }
+.row[aria-current]:hover:not(:disabled) { background: var(--selected-hover); }
+.row[aria-current] .rowTitle strong { color: var(--accent-ink); font-weight: var(--fw-semibold); }
+.row[aria-current] .rowSummary { color: var(--text-2); }
 .row:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 /* A disabled entry is still readable content (the row stays selectable), so it is muted with
    compliant inks instead of opacity: .6 on text-2/text-3 dropped small text to about 3.1:1. */

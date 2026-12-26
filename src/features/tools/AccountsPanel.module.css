@@ -1,4 +1,4 @@
-.addForm { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end; gap: var(--space-3) var(--space-4); border-color: var(--line); background: var(--surface-2); }
+.addForm { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end; gap: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); }
 .addForm > p { grid-column: 1 / -1; margin: 0; color: var(--text-3); font-size: var(--fs-body); font-weight: var(--fw-regular); line-height: 1.55; }
 .addForm > button:first-of-type { grid-column: 2; grid-row: 3; justify-self: end; }
 .addForm > button:last-of-type:not(:first-of-type) { grid-column: 1; grid-row: 3; justify-self: start; }
@@ -7,10 +7,10 @@
   .addForm > button:first-of-type { grid-column: auto; grid-row: 4; justify-self: stretch; }
   .addForm > button:last-of-type:not(:first-of-type) { grid-column: auto; grid-row: 5; justify-self: stretch; }
 }
-/* The native snapshot is read-only: one tinted well, no row actions, one shared re-read. */
+/* The native snapshot is read-only: one clearly framed slate well, no row actions, one shared re-read. */
 .panelHead > div:first-child { display: block; }
 .panelHead h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.nativeLogin { display: grid; gap: var(--space-1); min-width: 0; padding: var(--space-2) var(--space-4) var(--space-2_5); border-radius: var(--radius-lg); background: var(--surface-2); }
+.nativeLogin { display: grid; gap: var(--space-1_5); min-width: 0; padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); }
 .nativeRow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0 var(--space-4); padding-top: var(--space-1); }
 .nativeRow > [data-state] { justify-self: start; }
 .nativeLoading :global(.skeleton-page) { gap: 0; }
@@ -45,7 +45,7 @@
 .nativeIdentity > span, .nativeIdentity > p { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .nativeRow > details { grid-column: 1 / -1; font-size: var(--fs-caption); font-weight: var(--fw-regular); color: var(--text-2); }
 .nativeRow summary { cursor: pointer; }
-.readOnlyTag { flex: none; color: var(--text-3); font-size: var(--fs-caption); line-height: 18px; white-space: nowrap; }
+.readOnlyTag { flex: none; padding: 0 var(--space-2); border-radius: var(--radius-pill); background: var(--surface-3); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); line-height: 20px; white-space: nowrap; }
 .readOnlyDetail { margin: 0; color: var(--text-2); font-size: var(--fs-body); line-height: 1.6; overflow-wrap: anywhere; }
 /* A managed account is one line: who, what can be done under the pointer, the state, the menu. Its management
    opens below as one continuous region. */
@@ -57,7 +57,7 @@
 /* Read before the actions, drawn after them, so the states of all rows stand under each other. */
 .accountHead > :last-child { order: 3; }
 .accountState { display: flex; flex: none; order: 2; align-items: center; gap: var(--space-2); }
-.accountState > [data-tone], .nativeRow > [data-tone] { padding: 0; background: none; font-weight: var(--fw-regular); }
+.accountState > [data-tone], .nativeRow > [data-tone] { font-weight: var(--fw-medium); }
 .rowActions { display: flex; flex: none; align-items: center; }
 .rowActions > button:not([data-needed], [aria-expanded="true"]) { opacity: 0; transition: opacity var(--fast) var(--ease); }
 li:is(:hover, :focus-within) > .accountHead .rowActions > button { opacity: 1; }
@@ -99,12 +99,12 @@ li:is(:hover, :focus-within) > .accountHead .rowActions > button { opacity: 1; }
   .rowActions > button { transition: none !important; }
 }
 
-.quota { display: grid; gap: var(--space-1); }
+.quota { display: grid; gap: var(--space-1_5); }
 .quota[data-refreshing="true"] .quotaList { opacity: .72; transition: opacity var(--fast) var(--ease); }
 .quota h4 { margin: 0; font-size: var(--fs-control); font-weight: var(--fw-semibold); color: var(--text); }
-.quotaList { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: var(--space-2) var(--space-4); }
-.quotaItem { display: grid; gap: var(--space-0_75); align-content: start; min-width: 0; }
-.quotaReset, .quotaChecked { color: var(--text-3); font-size: var(--fs-caption); line-height: 1.45; }
+.quotaList { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: var(--space-2_5) var(--space-3); }
+.quotaItem { display: grid; gap: var(--space-1); align-content: start; min-width: 0; padding: var(--space-2_5) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.quotaReset, .quotaChecked { color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; line-height: 1.45; }
 .adoptStrip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); }
 .adoptStrip > span { flex: 1 1 220px; min-width: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.5; }
 .adoptStrip > button { flex: none; }

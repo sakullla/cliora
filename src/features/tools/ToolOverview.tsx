@@ -42,9 +42,9 @@ function useOverview({ toolId, scope, projectPath, contextId, ready, mcp, skills
 
 function Cell({ icon, label, value, title, onClick, warmUp }: { icon: IconName; label: string; value: string; title?: string; onClick: () => void; warmUp?: () => void }) {
   return <button type="button" className={styles.cell} aria-label={label} title={title ?? value} onClick={onClick} onPointerEnter={warmUp} onFocus={warmUp}>
-    <Icon name={icon} size={16} />
+    <span className={styles.iconBox} aria-hidden="true"><Icon name={icon} size={16} /></span>
     <span className={styles.copy}><strong>{label}</strong>{value && <small>{value}</small>}</span>
-    <Icon name="chevronRight" size={14} />
+    <span className={styles.chevron} aria-hidden="true"><Icon name="chevronRight" size={14} /></span>
   </button>;
 }
 

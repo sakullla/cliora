@@ -178,7 +178,7 @@ export function InstallPanel({ toolName, broken = false, probe, acp, remoteTarge
   return <>
     {progress ? <div className={styles.installProgress}>{progress}</div>
       : <div className={styles.installStatus} data-install-status data-state={status.state} role="group" aria-label={spoken} title={full}>
-        {selected ? <><strong>{currentVersion || t('tools.install.unknownVersion')}</strong>{note && <span>{note}</span>}</> : <span>{versionLine}</span>}
+        {selected ? <><strong>{currentVersion || t('tools.install.unknownVersion')}</strong>{note && <span title={note}>{note}</span>}</> : <span title={versionLine}>{versionLine}</span>}
       </div>}
     <span className={styles.updateEntry} data-update-entry data-split={entry ? '' : undefined}>
       {entry && <Button size="sm" icon={<Icon name="arrowUp" size={14} />} disabled={entry.waits} title={`${entry.label}\n${full}`} onClick={entry.run}>{entry.label}</Button>}

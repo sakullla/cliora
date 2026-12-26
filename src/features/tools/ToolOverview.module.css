@@ -1,14 +1,83 @@
-/* One line of places under the configurations. A fill, no frame: the frame belongs to the choice above. */
-.overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: var(--space-2); min-width: 0; margin-top: var(--space-3); }
+/* Interactive summary cards below the configurations: MCP, Skill, Accounts, and the active native file. */
+.overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: var(--space-2_5);
+  min-width: 0;
+  margin-top: var(--space-3_5);
+}
 .native { display: grid; min-width: 0; }
-.cell, .cell:hover:not(:disabled) { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2_5); min-width: 0; min-height: var(--row-h-config); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-lg); background: var(--surface-2); box-shadow: none; color: var(--text); text-align: left; }
-.cell:hover:not(:disabled) { background: var(--surface-3); }
+
+.cell,
+.cell:hover:not(:disabled) {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: calc(var(--row-h-config) + var(--space-2));
+  padding: var(--space-2) var(--space-3_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  color: var(--text);
+  text-align: left;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+.cell:hover:not(:disabled) {
+  border-color: var(--control-line-hover);
+  background: var(--surface-hover);
+  box-shadow: var(--shadow-card-hover);
+  transform: translateY(-1px);
+}
+.cell:active:not(:disabled) {
+  transform: none;
+  box-shadow: var(--shadow-xs);
+}
 .cell:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
-.cell > svg { flex: none; color: var(--text-3); }
-.cell > svg:last-child { opacity: 0; transition: opacity var(--fast) var(--ease); }
-.cell:is(:hover, :focus-visible) > svg:last-child { opacity: 1; }
-@media (hover: none) { .cell > svg:last-child { opacity: 1; } }
-.copy { display: grid; flex: 1 1 auto; min-width: 0; line-height: 1.4; }
+
+.iconBox {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--text-2);
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.cell:is(:hover, :focus-visible) .iconBox {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.copy { display: grid; gap: var(--space-0_5); flex: 1 1 auto; min-width: 0; line-height: 1.35; }
 .copy > strong, .copy > small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.copy > strong { font-size: var(--fs-control); font-weight: var(--fw-medium); }
-.copy > small { color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
+.copy > strong { color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); }
+.copy > small { color: var(--text-2); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
+.native .copy > small { font-family: var(--font-mono); color: var(--text-3); }
+
+.chevron {
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--text-3);
+  opacity: .55;
+  transition: opacity var(--fast) var(--ease), color var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+.cell:is(:hover, :focus-visible) .chevron {
+  color: var(--accent);
+  opacity: 1;
+  transform: translateX(2px);
+}
+@media (hover: none) {
+  .chevron { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cell, .iconBox, .chevron { transition: none; }
+  .cell:hover:not(:disabled), .cell:is(:hover, :focus-visible) .chevron { transform: none; }
+}

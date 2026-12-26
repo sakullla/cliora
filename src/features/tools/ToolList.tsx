@@ -70,14 +70,15 @@ export function ToolList({ tools, statuses, missing, value, onPick }: {
     const status = statuses[tool.id];
     const state = status?.state ?? 'checking';
     const label = t(`tools.list.state.${state}`);
+    const installedQuiet = state === 'current' || state === 'unverified';
     return <button key={tool.id} type="button" className={styles.card} data-tool-id={tool.id} data-state={state} aria-current={tool.id === value || undefined} tabIndex={tool.id === stop ? 0 : -1} title={[tool.name, status?.version, label].filter(Boolean).join(' · ')} onClick={() => { if (tool.id !== value) onPick(tool.id); }}>
       <ToolIcon toolId={tool.id} size={many ? 16 : 22} />
       <span className={styles.copy}>
         <span className={styles.name}>{tool.name}</span>
         {!many && <span className={styles.version} aria-hidden="true">{status?.version || (state === 'missing' || state === 'checking' ? '–' : label)}</span>}
       </span>
-      {/* Only a state that asks for something is written on the card; its name says every state. */}
-      {(state === 'update' || state === 'problem' || state === 'missing') && <span className={styles.state} aria-hidden="true">{many && state === 'missing' ? <Icon name="arrowDown" size={12} /> : many && state === 'problem' ? <Icon name="alert" size={12} /> : many && state === 'update' ? <i className={styles.dot} /> : <><span>{label}</span><i className={styles.dot} /></>}</span>}
+      {/* Installed CLIs show a quiet live dot; states that ask for action keep their mark or wording. */}
+      {(state === 'update' || state === 'problem' || state === 'missing' || installedQuiet) && <span className={styles.state} aria-hidden="true">{installedQuiet ? <i className={styles.dot} /> : many && state === 'missing' ? <Icon name="arrowDown" size={12} /> : many && state === 'problem' ? <Icon name="alert" size={12} /> : many && state === 'update' ? <i className={styles.dot} /> : <><span>{label}</span><i className={styles.dot} /></>}</span>}
       <span className="sr-only">{` ${label}`}</span>
     </button>;
   };

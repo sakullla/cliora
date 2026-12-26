@@ -28,6 +28,12 @@ export function QuotaBar({
 }) {
   const { t } = useTranslation();
   const clamped = percent === null ? null : Math.min(100, Math.max(0, percent));
+  // Semantic meter tone: abundant remaining (>=60% left) reads Emerald, active usage reads Cobalt,
+  // low capacity reads Amber, and exhausted/over reads Rose.
+  const health = level === 'over' || level === 'spent' ? 'critical'
+    : level === 'near' ? 'near'
+      : clamped !== null && clamped <= 40 ? 'abundant'
+        : 'normal';
   const track = clamped !== null && (
     <div
       className={styles.track}
@@ -42,19 +48,19 @@ export function QuotaBar({
     </div>
   );
   const warning = level !== 'normal' && <span className={styles.level}><Icon name={level === 'near' ? 'info' : level === 'spent' ? 'ban' : 'alert'} size={12} />{t(`tools.quota.level.${level}`)}</span>;
-  if (inline) return <div className={styles.line} data-level={level}>
+  if (inline) return <div className={styles.line} data-level={level} data-health={health}>
     {label && <span className={styles.label} title={label}>{label}</span>}
     {track || <span className={styles.noTrack} />}
-    <span className={styles.value} title={[left, used].filter(Boolean).join(' · ')}><strong>{left || used}</strong>{left && used && <><span className="sr-only"> · </span><span className="sr-only">{used}</span></>}</span>
+    <span className={styles.value} data-unlimited={clamped === null || undefined} title={[left, used].filter(Boolean).join(' · ')}><strong>{left || used}</strong>{left && used && <><span className="sr-only"> · </span><span className="sr-only">{used}</span></>}</span>
     <span className={styles.note}>{warning}{note}</span>
   </div>;
   return (
-    <div className={styles.wrap} data-level={level}>
+    <div className={styles.wrap} data-level={level} data-health={health}>
       {(label || left || used || level !== 'normal') && (
         <div className={styles.head}>
           {label && <span className={styles.label} title={label}>{label}</span>}
           {warning}
-          {(left || used) && <span className={styles.value}>{left && <strong>{left}</strong>}{left && used && ' · '}{used && <span>{used}</span>}</span>}
+          {(left || used) && <span className={styles.value} data-unlimited={clamped === null || undefined}>{left && <strong>{left}</strong>}{left && used && ' · '}{used && <span>{used}</span>}</span>}
         </div>
       )}
       {track}

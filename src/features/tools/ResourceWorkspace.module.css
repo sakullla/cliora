@@ -57,7 +57,7 @@
 .list small.pluginName { color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
 .list > .active { background: var(--selected); }
 .list > .active:hover:not(:disabled) { background: var(--selected-hover); }
-.list > .active strong { color: var(--text); }
+.list > .active strong { color: var(--accent-ink); }
 .list small { max-width: 100%; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
 .list > p { padding: var(--space-1_5) var(--space-2_5) var(--space-2); color: var(--text-3); font-size: var(--fs-body); font-weight: var(--fw-regular); line-height: 1.55; }
 .list > .actions { padding: var(--space-0_5) var(--space-1) var(--space-1_5); }
@@ -127,7 +127,8 @@ div.error > button { justify-self: start; }
 .sources button { position: relative; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-3); align-items: center; min-height: 72px; padding: var(--space-4) var(--space-4); border-radius: var(--radius-lg); transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), transform var(--fast) var(--ease); }
 .sources button:hover:not(:disabled) { transform: translateY(-1px); box-shadow: var(--shadow-sm); }
 .sources button > strong, .sources button > span:not(.sourceIcon) { grid-column: 2; }
-.sourceIcon { display: grid !important; grid-row: span 2; place-items: center; width: 38px; height: 38px; border-radius: var(--radius-lg); background: var(--surface-3); color: var(--text-2) !important; }
+.sourceIcon { display: grid !important; grid-row: span 2; place-items: center; width: 38px; height: 38px; border: 1px solid var(--line-subtle); border-radius: var(--radius-lg); background: var(--surface-2); color: var(--text-2) !important; transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease); }
+.sources button:hover:not(:disabled) .sourceIcon { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent) !important; }
 .syncOption { display: flex; align-items: flex-start; gap: var(--space-2_5); padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); cursor: pointer; }
 .syncOption > input { margin-top: var(--space-1); }
 .syncOption > span { display: grid; gap: var(--space-0_5); min-width: 0; }
