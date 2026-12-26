@@ -1,5 +1,5 @@
 /* The quotas of one configuration: a line each, two lines as tall as its name and model. */
-.quota { --quota-line: calc(var(--fs-caption) * 1.5); --quota-label: max(100px, calc(var(--fs-caption) * 8.2)); --quota-note: calc(var(--fs-caption) * 9.8); width: 100%; min-width: 0; display: grid; gap: var(--space-1); font-size: var(--fs-caption); container-type: inline-size; }
+.quota { --quota-line: calc(var(--fs-caption) * 1.5); --quota-label: max(96px, calc(var(--fs-caption) * 8)); --quota-note: calc(var(--fs-caption) * 10.8); width: 100%; min-width: 0; display: grid; gap: var(--space-1); font-size: var(--fs-caption); container-type: inline-size; }
 .quota:lang(en) { --quota-note: calc(var(--fs-caption) * 13); }
 @container tools-row (max-width: 480px) { .quota { --quota-note: 84px; } }
 .quota[data-empty="true"]:empty { display: none; }

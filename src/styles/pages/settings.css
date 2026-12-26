@@ -16,7 +16,6 @@
   overflow: clip;
   border-radius: var(--radius-lg);
   background: var(--surface-2);
-  box-shadow: inset 0 0 0 1px var(--line-subtle);
 }
 /* A group header sticks whole to the top of the scroller, or leaves with its group: never half cut.
    When the group end pushes it partly above the edge, SettingsModal marks it data-pushed and only its paint is

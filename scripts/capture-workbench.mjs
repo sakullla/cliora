@@ -702,7 +702,8 @@ export const workbenchScenes = [
     name: 'workbench-quick-input', title: '工作台 · 终端快捷输入', state: 'quick input: target, prompts, 更多 and search in one line', prompts: true, fixedTheme: 'dark',
     run: async (page, { t }) => {
       await page.locator('.xterm-screen').first().waitFor();
-      await page.getByRole('button', { name: t('快捷输入'), exact: true }).click();
+      await page.locator('[data-tool="more"]').click();
+      await page.locator('[data-workbench-menu="root"]').getByRole('menuitem', { name: t.contains('快捷输入') }).click();
       await page.getByRole('region', { name: t('多行输入与提示词投递') }).getByRole('textbox').fill('先核对滚动用例\n再运行 npm run verify\n最后列出失败项');
     },
   },

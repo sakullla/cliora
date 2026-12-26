@@ -610,9 +610,9 @@
      and would otherwise trip a horizontal scrollbar, especially in the slim rail. */
   overflow: hidden auto;
   overscroll-behavior: contain;
-  padding: var(--space-1) var(--space-2) var(--space-3);
+  padding: var(--space-1) var(--space-1_5) var(--space-3);
 }
-.list::-webkit-scrollbar { width: 6px; }
+.list::-webkit-scrollbar { width: 4px; }
 .list::-webkit-scrollbar-thumb {
   background: transparent;
   border: 1.5px solid transparent;
@@ -715,13 +715,13 @@
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
   width: 100%;
   min-width: 0;
   /* One line at one height, so neither a long name nor a session that starts to wait moves a row. */
   height: var(--rail-row-h);
   min-height: 0;
-  padding: 0 var(--space-2);
+  padding: 0 var(--space-1_5);
   border: 0;
   border-radius: var(--radius);
   background: transparent;
@@ -738,7 +738,7 @@
 .row:not([data-running], [data-pending], [data-selected], [data-unread]) .sessionBody > strong { color: var(--text-2); }
 .rail[data-slim] .row:not([data-running]):not([data-pending]) .session:not([aria-selected='true']) .sessionIconWrap:not([data-needs]) { filter: grayscale(.5); opacity: .78; }
 /* The CLI's own icon names the row; its state stands at the other end, once. */
-.sessionIconWrap { position: relative; display: grid; flex: none; place-items: center; width: 20px; height: 20px; }
+.sessionIconWrap { position: relative; display: grid; flex: none; place-items: center; width: 16px; height: 16px; }
 .sessionStateDot { position: absolute; right: -4px; bottom: -4px; width: 14px; height: 14px; border: 2px solid var(--wb-rail-bg); border-radius: 50%; background: var(--wb-rail-bg); }
 .session[aria-selected='true'] .sessionStateDot { border-color: var(--selected); background: var(--selected); }
 .sessionStateDot[data-tone='live'] { color: var(--success); }
@@ -751,10 +751,10 @@
 .row[data-unread] .sessionBody > strong { font-weight: var(--fw-semibold); }
 .row[data-selected] .sessionBody > strong { color: var(--accent-ink); font-weight: var(--fw-semibold); }
 /* The end of the row: how long it has run, or one short state in words and its dot. */
-.sessionMeta { display: inline-flex; flex: none; align-items: center; justify-content: flex-end; gap: var(--space-1_5); min-width: 0; color: var(--text-3); font-size: var(--fs-micro); line-height: 1.3; white-space: nowrap; transition: opacity var(--fast) var(--ease); }
+.sessionMeta { display: inline-flex; flex: none; align-items: center; justify-content: flex-end; gap: var(--space-1); min-width: 0; color: var(--text-3); font-size: var(--fs-micro); line-height: 1.3; white-space: nowrap; transition: opacity var(--fast) var(--ease); }
 .sessionMeta:empty { display: none; }
-.sessionMark { display: inline-flex; align-items: center; gap: var(--space-1_5); min-width: 0; }
-.sessionMark > .activity { flex: none; width: 7px; height: 7px; margin-inline: var(--space-0_5); border-radius: 50%; background: currentColor; }
+.sessionMark { display: inline-flex; align-items: center; gap: var(--space-0_5); min-width: 0; }
+.sessionMark > .activity { flex: none; width: 6px; height: 6px; margin-inline: 0; border-radius: 50%; background: currentColor; }
 .sessionMark > .activity > svg { display: none; }
 .sessionState { max-width: 96px; overflow: hidden; color: var(--text-3); text-overflow: ellipsis; }
 .sessionMeta[data-tone='live'] .sessionMark > .activity { color: var(--live); box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--live) 22%, transparent); }
@@ -762,8 +762,8 @@
 .sessionMeta:is([data-tone='bell'], [data-tone='warning'], [data-tone='pending']) .sessionMark > .activity { color: var(--wait); }
 .sessionMeta:is([data-tone='bell'], [data-tone='warning'], [data-tone='pending']) .sessionState { color: var(--warning); }
 .sessionMeta[data-tone='error'] :is(.sessionMark > .activity, .sessionState) { color: var(--danger); }
-.sessionMeta[data-needs] .sessionState { padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--warning-soft); color: var(--warning); font-weight: var(--fw-semibold); line-height: 18px; }
-.sessionMeta[data-needs][data-tone='error'] .sessionState { background: var(--danger-soft); color: var(--danger); }
+.sessionMeta[data-needs] .sessionState { color: var(--warning); font-weight: var(--fw-semibold); }
+.sessionMeta[data-needs][data-tone='error'] .sessionState { color: var(--danger); }
 .keepMark { display: inline-flex; flex: none; color: var(--text-3); }
 /* A CLI that still animates its own title while no other sign of work reaches Cliora. */
 .movingGlyph { flex: none; min-width: 1.15em; color: var(--text-2); font-variant-emoji: text; text-align: center; }

@@ -2175,9 +2175,9 @@ test('the one sidebar folds, resizes and hides, gives other pages a narrow bar, 
   // One column: the sessions above, every page and tool in one row below them.
   await expect(sidebar.getByRole('tablist', { name: '会话列表' })).toBeVisible();
   await expect(workbenchRoot(page).getByRole('tablist', { name: '会话列表' })).toHaveCount(0);
-  expect(await sidebarWidth()).toBe(264);
-  // The panel floats beside it, a gap away.
-  expect((await page.locator('main').boundingBox())!.x).toBe(268);
+  expect(await sidebarWidth()).toBe(240);
+  // The panel stands cleanly beside the unified 240px sidebar.
+  expect((await page.locator('main').boundingBox())!.x).toBe(240);
   const row = (await nav.getByRole('button').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()))) as DOMRect[];
   expect(row).toHaveLength(8);
   expect(new Set(row.map((box) => box.y)).size).toBe(1);
@@ -2198,7 +2198,7 @@ test('the one sidebar folds, resizes and hides, gives other pages a narrow bar, 
   const handleBox = (await handle.boundingBox())!;
   await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + 200);
   await page.mouse.down();
-  await page.mouse.move(handleBox.x + 60, handleBox.y + 200, { steps: 4 });
+  await page.mouse.move(handleBox.x + 80, handleBox.y + 200, { steps: 4 });
   await page.mouse.up();
   await expect.poll(async () => await sidebarWidth()).toBeGreaterThan(300);
   const width = await sidebarWidth();
@@ -2208,7 +2208,7 @@ test('the one sidebar folds, resizes and hides, gives other pages a narrow bar, 
   await stage.locator('header h2').click();
   await page.keyboard.press('Control+Backslash');
   await expect(rail).toHaveAttribute('data-slim', 'true');
-  await expect.poll(sidebarWidth).toBe(52);
+  await expect.poll(sidebarWidth).toBe(56);
   await expect(nav.getByRole('button')).toHaveCount(1);
   await expect.poll(() => page.evaluate(() => localStorage.getItem('cliora:workbench-rail-slim'))).toBe('true');
   await expect(rail.getByRole('button', { name: '新建会话' })).toBeVisible();
@@ -2223,7 +2223,7 @@ test('the one sidebar folds, resizes and hides, gives other pages a narrow bar, 
   for (let step = 0; step < 12; step++) await page.keyboard.press('ArrowLeft');
   await expect.poll(async () => await sidebarWidth()).toBe(216);
   await handle.dblclick();
-  await expect.poll(async () => await sidebarWidth()).toBe(264);
+  await expect.poll(async () => await sidebarWidth()).toBe(240);
 
   // Focus mode hides the sidebar; leaving it brings the pages and sessions back.
   await stageMenuAction(page, /^专注模式/);
@@ -2240,12 +2240,12 @@ test('the one sidebar folds, resizes and hides, gives other pages a narrow bar, 
   await page.evaluate(() => { (window as any).__terminalNode = document.querySelector('[data-pane-session="s2"] .xterm'); });
   await nav.getByRole('button', { name: '记录', exact: true }).click();
   await expect(page.getByRole('heading', { name: '记录', exact: true })).toBeVisible();
-  // The page has the narrow bar of icons with names; the sessions are listed on the workbench only.
+  // Other pages keep the exact same unified 240px sidebar (zero layout jump); sessions are listed on the workbench only.
   await expect(rail).toHaveCount(0);
-  expect(await sidebarWidth()).toBe(72);
-  expect((await page.locator('main').boundingBox())!.x).toBe(76);
+  expect(await sidebarWidth()).toBe(240);
+  expect((await page.locator('main').boundingBox())!.x).toBe(240);
   await nav.getByRole('button', { name: '工作台', exact: true }).click();
-  expect(await sidebarWidth()).toBe(264);
+  expect(await sidebarWidth()).toBe(240);
   // It is the terminal that was there all along.
   expect(await page.evaluate(() => { const node = (window as any).__terminalNode; return !!node && node === document.querySelector('[data-pane-session="s2"] .xterm'); })).toBe(true);
   await expect(sidebar.getByRole('tablist', { name: '会话列表' })).toBeVisible();

@@ -260,7 +260,7 @@
 .primary button { background: var(--surface); }
 
 /* Half a page has room for the ones used most; the menu has the rest. */
-@container repos (min-width: 920px) and (max-width: 1080px) { .rowActions > .extra { display: none; } }
+@container repos (min-width: 920px) and (max-width: 960px) { .rowActions > .extra { display: none; } }
 @container repos (max-width: 560px) { .rowActions > .extra { display: none; } }
 /* Without a pointer that hovers they are always there, in a place of their own. */
 @media (hover: none) {
