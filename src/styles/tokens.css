@@ -1,10 +1,10 @@
-/* Cliora design tokens, "paper white": a warm off-white frame, one white content panel on it, ink for
-   text, actions and selection. The dark theme is the same page on warm charcoal.
+/* Cliora design tokens — Slate & Cobalt modern desktop craft (Light & Dark).
 
-   Color carries meaning, not decoration. --accent* is ink: the one primary button, focus, checked
-   boxes. Green (--live, --success) is work that runs or succeeded; amber (--wait, --warning) waits
-   for a person; red (--danger) failed or destroys. Selection is one neutral fill (--selected) plus
-   weight. Only overlays and the home prompt cast a shadow. See docs/architecture/paper-white.md. */
+   Cool alabaster frame + pure white elevated stage in light mode; deep obsidian-slate frame +
+   elevated charcoal stage in dark mode. Authoritative Cobalt/Indigo accent for primary actions,
+   focus rings, active navigation indicators, and progress; Emerald for running/healthy, Amber for
+   waiting/warning, Rose for danger/error, Sky for remote/info. Every text & status pair meets
+   WCAG AA (>= 4.5:1) in both themes. */
 
 :root {
   color-scheme: light;
@@ -18,122 +18,122 @@
   --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --font-display: "Inter", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
 
-  /* Frame, content panel and two quiet steps between them. */
-  --bg: #f4f3f1;
-  --sidebar: #f4f3f1;
+  /* Frame, elevated stage, and quiet cool-slate steps between them. */
+  --bg: #f3f5f9;
+  --sidebar: #f3f5f9;
   --surface: #ffffff;
-  --surface-2: #f6f5f3;
-  --surface-3: #eceae7;
-  --surface-raised: var(--surface);
-  --surface-glass: rgb(255 255 255 / 96%);
+  --surface-2: #f7f9fc;
+  --surface-3: #edf1f7;
+  --surface-raised: #ffffff;
+  --surface-glass: rgb(255 255 255 / 92%);
   --frame: var(--sidebar);
-  --overlay: rgb(29 28 26 / 32%);
+  --overlay: rgb(15 23 42 / 36%);
 
-  --sidebar-edge: rgb(29 28 26 / 7%);
-  --sidebar-divider: rgb(29 28 26 / 6%);
-  --sidebar-well: rgb(29 28 26 / 4%);
+  --sidebar-edge: rgb(15 23 42 / 8%);
+  --sidebar-divider: rgb(15 23 42 / 7%);
+  --sidebar-well: rgb(15 23 42 / 4.5%);
   --sidebar-well-hover: #ffffff;
-  --sidebar-kbd: rgb(29 28 26 / 6%);
+  --sidebar-kbd: rgb(15 23 42 / 6.5%);
 
-  /* Text hierarchy — every ink meets WCAG >= 4.5:1 on every reading surface. */
-  --text: #1d1c1a;
-  --text-2: #55524d;
-  --text-3: #69655e;
+  /* Slate typography hierarchy — every ink meets WCAG >= 4.5:1 on every reading surface. */
+  --text: #0f172a;
+  --text-2: #475569;
+  --text-3: #566376;
 
-  /* Translucent hairlines and interactive surface states. */
-  --line-subtle: rgb(29 28 26 / 5%);
-  --line: rgb(29 28 26 / 7.5%);
-  --line-strong: rgb(29 28 26 / 13%);
-  --control-line: rgb(29 28 26 / 11%);
-  --control-line-hover: rgb(29 28 26 / 22%);
+  /* Crisp translucent hairlines and interactive surface states. */
+  --line-subtle: rgb(15 23 42 / 5.5%);
+  --line: rgb(15 23 42 / 8.5%);
+  --line-strong: rgb(15 23 42 / 14%);
+  --control-line: rgb(15 23 42 / 12%);
+  --control-line-hover: rgb(15 23 42 / 24%);
 
-  --surface-hover: color-mix(in srgb, var(--text) 3%, var(--surface));
-  --surface-pressed: color-mix(in srgb, var(--text) 5.5%, var(--surface));
-  --row-hover: rgb(29 28 26 / 4%);
-  /* The one selected state: this fill and a heavier title. No bar, outline or tint is added to it. */
-  --selected: #e9e7e3;
-  --selected-hover: #e6e3df;
-  /* The current segment of a Segmented track, always lighter than the track. */
+  --surface-hover: color-mix(in srgb, var(--text) 3.2%, var(--surface));
+  --surface-pressed: color-mix(in srgb, var(--text) 6%, var(--surface));
+  --row-hover: rgb(15 23 42 / 4.2%);
+  /* Cobalt-tinted cool slate selection fill — unmistakable yet calm across nav, lists, and pickers. */
+  --selected: #e2ecfc;
+  --selected-hover: #d6e4fb;
+  /* Raised pill inside a Segmented track. */
   --segment-raised: #ffffff;
 
-  /* Ink: the primary action, focus and checked marks. It inverts in the dark theme. */
-  --accent: #1d1c1a;
-  --accent-hover: #37352f;
-  --accent-ink: #1d1c1a;
-  --accent-bright: #55524d;
+  /* Primary Cobalt/Indigo brand accent — primary actions, focus rings, active indicators, progress. */
+  --accent: #3b5bdb;
+  --accent-hover: #2f4cc7;
+  --accent-ink: #2b44b8;
+  --accent-bright: #5c7cfa;
   --on-accent: #ffffff;
-  --accent-soft: #efedea;
-  --accent-line: rgb(29 28 26 / 20%);
-  --accent-ring: rgb(29 28 26 / 9%);
-  --selection: #ece5d6;
+  --accent-soft: #eef2ff;
+  --accent-line: rgb(59 91 219 / 26%);
+  --accent-ring: rgb(59 91 219 / 18%);
+  --selection: #dce8ff;
   --accent-border: var(--accent);
   --accent-fill: var(--accent);
   --accent-fill-hover: var(--accent-hover);
   --brand-gradient: var(--accent);
 
-  /* Semantic status palette. */
-  --danger: #bf3037;
-  --danger-soft: #fbeeee;
-  --danger-line: rgb(191 48 55 / 22%);
+  /* Semantic status palette — Emerald, Amber, Rose, Sky. */
+  --danger: #c81e32;
+  --danger-soft: #fef1f2;
+  --danger-line: rgb(200 30 50 / 24%);
   --on-danger: #ffffff;
-  --warning: #8f5204;
-  --warning-soft: #fbf1e2;
-  --warning-line: rgb(201 118 10 / 28%);
+  --warning: #92400e;
+  --warning-soft: #fef6e4;
+  --warning-line: rgb(204 109 0 / 28%);
   --on-warning: #ffffff;
-  /* Work that runs or streams: dots, progress and streaming edges. Text about it uses --success. */
-  --live: #2f9e6e;
-  --live-soft: #e9f5ee;
-  /* The dot and count of what waits for a person; text about it uses --warning. */
-  --wait: #c9760a;
-  --success: #237a52;
-  --success-soft: #e9f5ee;
-  --success-line: rgb(35 122 82 / 22%);
-  --info: #2d6388;
-  --info-soft: #ecf3f8;
-  --info-line: rgb(45 99 136 / 22%);
+  /* Work that runs or streams: emerald dots, progress, and live edges. Text uses --success. */
+  --live: #0e9f6e;
+  --live-soft: #ecfdf5;
+  /* Waiting dot and count; text uses --warning. */
+  --wait: #cc6d00;
+  --success: #047857;
+  --success-soft: #ecfdf5;
+  --success-line: rgb(4 120 87 / 22%);
+  --info: #0369a1;
+  --info-soft: #eff6ff;
+  --info-line: rgb(3 105 161 / 22%);
 
   /* Chat/ACP studio surfaces, code/diff, semantic states, and syntax tokens. */
   --acp-canvas: #ffffff;
   --acp-surface: #ffffff;
-  --acp-surface-subtle: #f6f5f3;
+  --acp-surface-subtle: #f7f9fc;
   --acp-drawer-bg: #ffffff;
-  --acp-drawer-shadow: -12px 0 32px -12px rgb(29 28 26 / 12%);
+  --acp-drawer-shadow: -12px 0 36px -12px rgb(15 23 42 / 14%);
   --acp-composer-bg: #ffffff;
-  --acp-composer-border: rgb(29 28 26 / 11%);
-  --acp-composer-border-focus: rgb(29 28 26 / 50%);
-  --acp-composer-shadow: 0 2px 12px -4px rgb(29 28 26 / 8%), 0 1px 2px rgb(29 28 26 / 4%);
-  --acp-composer-shadow-focus: 0 4px 18px -4px rgb(29 28 26 / 11%);
+  --acp-composer-border: rgb(15 23 42 / 12%);
+  --acp-composer-border-focus: rgb(59 91 219 / 55%);
+  --acp-composer-shadow: 0 3px 14px -4px rgb(15 23 42 / 8%), 0 1px 2px rgb(15 23 42 / 4%);
+  --acp-composer-shadow-focus: 0 6px 20px -4px rgb(59 91 219 / 14%), 0 0 0 3px rgb(59 91 219 / 12%);
   --acp-approval-bg: #ffffff;
-  --acp-approval-border: rgb(201 118 10 / 30%);
-  --acp-approval-shadow: 0 4px 16px -4px rgb(29 28 26 / 9%), 0 1px 3px rgb(29 28 26 / 5%);
+  --acp-approval-border: rgb(204 109 0 / 32%);
+  --acp-approval-shadow: 0 6px 18px -4px rgb(15 23 42 / 10%), 0 1px 3px rgb(15 23 42 / 5%);
   --acp-process-bg: transparent;
-  --acp-process-hover: rgb(29 28 26 / 3.5%);
-  --acp-user-bg: #f4f3f1;
-  --acp-user-border: transparent;
-  --acp-code-bg: #f8f7f5;
-  --acp-code-head: #efedea;
-  --acp-diff-add-bg: #eef7f0;
-  --acp-diff-del-bg: #fdf1f2;
-  --acp-diff-add-ink: #1f6b24;
-  --acp-diff-del-ink: #b91c34;
-  --acp-diff-add-word: #ccebd5;
-  --acp-diff-del-word: #f7cfd5;
-  --acp-diff-hunk-bg: #f4f3f1;
+  --acp-process-hover: rgb(15 23 42 / 3.8%);
+  --acp-user-bg: #f1f5fb;
+  --acp-user-border: rgb(15 23 42 / 6%);
+  --acp-code-bg: #f8fafc;
+  --acp-code-head: #eef2f8;
+  --acp-diff-add-bg: #ecfdf3;
+  --acp-diff-del-bg: #fef2f3;
+  --acp-diff-add-ink: #166534;
+  --acp-diff-del-ink: #b91c1c;
+  --acp-diff-add-word: #bbf7d0;
+  --acp-diff-del-word: #fecdd3;
+  --acp-diff-hunk-bg: #f1f5f9;
   --acp-syn-keyword: #6d28d9;
-  --acp-syn-string: #1f6b3b;
-  --acp-syn-comment: #69655e;
-  --acp-syn-number: #a14908;
-  --acp-syn-type: #0a6882;
-  --acp-syn-func: #1d55a0;
-  --acp-syn-attr: #55524d;
-  --acp-syn-punct: #625e57;
+  --acp-syn-string: #047857;
+  --acp-syn-comment: #566376;
+  --acp-syn-number: #9a4a06;
+  --acp-syn-type: #0369a1;
+  --acp-syn-func: #2b44b8;
+  --acp-syn-attr: #475569;
+  --acp-syn-punct: #526072;
   --acp-waiting: var(--warning);
   --acp-failed: var(--danger);
   --acp-running: var(--live);
   --acp-done: var(--success);
   --acp-card-radius: var(--radius-lg);
   --acp-bubble-radius: var(--radius-2xl);
-  --acp-composer-radius: 20px;
+  --acp-composer-radius: 16px;
   --acp-pill-radius: var(--radius-pill);
   --acp-prose-max-w: 740px;
   --acp-composer-max-w: 760px;
@@ -142,15 +142,15 @@
   --acp-lh-prose: 1.65;
   --acp-lh-compact: 1.45;
   --acp-waiting-line: color-mix(in srgb, var(--acp-waiting) 38%, var(--line-strong));
-  --acp-thumb: rgb(29 28 26 / 16%);
-  --acp-shadow: rgb(29 28 26 / 8%);
+  --acp-thumb: rgb(15 23 42 / 16%);
+  --acp-shadow: rgb(15 23 42 / 8%);
   --acp-sticky-fade: linear-gradient(to bottom, transparent, var(--acp-canvas));
 
   --switch-thumb: #ffffff;
   /* The Windows caption close button keeps the system red in both themes. */
   --caption-close: #c42b1c;
   --on-caption-close: #ffffff;
-  --tool-logo-pale: #f6f5f3;
+  --tool-logo-pale: #f7f9fc;
 
   /* Whole-pixel typography scale keeps CJK and Latin glyphs crisp on desktop displays.
      Sizes here are the standard density; the density blocks below restate them. */
@@ -168,52 +168,51 @@
   --fw-semibold: 600;
   --fw-bold: 700;
 
-  /* The four parts of token usage: ink, stone, ochre and dusty blue, >= 3:1 on the surface. */
-  --chart-input: #1d1c1a;
-  --chart-output: #44789a;
-  --chart-read: #8c867c;
-  --chart-write: #a8741f;
+  /* Four distinct usage chart hues, >= 3:1 on the surface. */
+  --chart-input: #3b5bdb;
+  --chart-output: #0891b2;
+  --chart-read: #64748b;
+  --chart-write: #d97706;
 
-  /* Controls are 8, cards, the content panel and overlays 14; the smaller steps are for parts inside a control. */
+  /* Crisp geometric radius scale: controls 8px, cards/stage 12px, dialogs 14px. */
   --radius-2xs: 2px;
   --radius-xs: 4px;
   --radius-sm: 6px;
   --radius: 8px;
-  --radius-lg: 14px;
+  --radius-lg: 12px;
   --radius-xl: 14px;
   --radius-2xl: 16px;
   --radius-pill: 999px;
   --radius-logo: 22%;
   --dialog-radius: var(--radius-xl);
 
-  /* Surfaces separate by lightness and hairlines; only overlays (--shadow-md, --shadow-lg) and the raised
-     segment cast a shadow. The surface shadows stay as names so a component keeps one place to change. */
-  --shadow-xs: 0 0 0 0 transparent;
-  --shadow-sm: 0 0 0 0 transparent;
-  --shadow-pill-active: 0 1px 2px rgb(29 28 26 / 9%);
-  --shadow-logo: 0 0 0 0 transparent;
-  --shadow-md: 0 8px 24px -6px rgb(29 28 26 / 12%), 0 2px 6px -2px rgb(29 28 26 / 6%);
-  --shadow-lg: 0 20px 48px -12px rgb(29 28 26 / 18%), 0 6px 16px -4px rgb(29 28 26 / 8%);
-  --shadow-accent: 0 0 0 0 transparent;
-  --inner-highlight: inset 0 1px 0 rgb(255 255 255 / 12%);
-  --shadow-canvas: 0 0 0 0 transparent;
-  --shadow-card: 0 0 0 0 transparent;
-  --shadow-card-hover: 0 0 0 0 transparent;
-  --shadow-well-soft: 0 0 0 0 transparent;
-  --shadow-brandmark: 0 0 0 0 transparent;
-  --shadow-thumb: 0 1px 2px rgb(29 28 26 / 18%);
+  /* Layered, subtle elevation shadows — crisp tactile depth without visual noise. */
+  --shadow-xs: 0 1px 2px rgb(15 23 42 / 4%);
+  --shadow-sm: 0 1px 3px rgb(15 23 42 / 6%), 0 1px 2px rgb(15 23 42 / 4%);
+  --shadow-pill-active: 0 1px 3px rgb(15 23 42 / 10%), 0 0 0 1px rgb(15 23 42 / 4%);
+  --shadow-logo: 0 1px 2px rgb(15 23 42 / 5%);
+  --shadow-md: 0 10px 28px -6px rgb(15 23 42 / 14%), 0 2px 8px -2px rgb(15 23 42 / 6%);
+  --shadow-lg: 0 24px 56px -12px rgb(15 23 42 / 20%), 0 8px 20px -6px rgb(15 23 42 / 8%);
+  --shadow-accent: 0 1px 2px rgb(59 91 219 / 24%), inset 0 1px 0 rgb(255 255 255 / 16%);
+  --inner-highlight: inset 0 1px 0 rgb(255 255 255 / 16%);
+  --shadow-canvas: 0 1px 3px rgb(15 23 42 / 5%), 0 0 0 1px var(--line);
+  --shadow-card: 0 1px 2px rgb(15 23 42 / 4%);
+  --shadow-card-hover: 0 4px 12px -4px rgb(15 23 42 / 9%), 0 1px 3px rgb(15 23 42 / 5%);
+  --shadow-well-soft: inset 0 1px 2px rgb(15 23 42 / 6%);
+  --shadow-brandmark: 0 1px 3px rgb(15 23 42 / 12%);
+  --shadow-thumb: 0 1px 2px rgb(15 23 42 / 20%);
   --focus-ring: 2px solid var(--accent);
 
   --theme-preview-light-bg: #ffffff;
-  --theme-preview-light-rail: #f4f3f1;
-  --theme-preview-light-line: #dedbd6;
-  --theme-preview-light-ink: #55524d;
-  --theme-preview-light-muted: #dad7d2;
-  --theme-preview-dark-bg: #1c1b1a;
-  --theme-preview-dark-rail: #141413;
-  --theme-preview-dark-line: #35332f;
-  --theme-preview-dark-ink: #cbc7c0;
-  --theme-preview-dark-muted: #3d3a36;
+  --theme-preview-light-rail: #f3f5f9;
+  --theme-preview-light-line: #dce3ee;
+  --theme-preview-light-ink: #475569;
+  --theme-preview-light-muted: #cbd5e1;
+  --theme-preview-dark-bg: #151a24;
+  --theme-preview-dark-rail: #0e1118;
+  --theme-preview-dark-line: #283246;
+  --theme-preview-dark-ink: #b8c4d9;
+  --theme-preview-dark-muted: #334155;
 
   --space-0_5: 2px;
   --space-0_75: 3px;
@@ -246,11 +245,7 @@
   --z-popover: 70;
   --z-toast: 80;
 
-  /* Control metrics. xs is the smallest hit area (inline icon buttons), tag-h the height of
-     badges. A segmented track adds 6px to its segments, which makes it as tall as --control-h.
-     region-gap separates the areas of a page, panel-pad is the inset of one area, page-gutter the
-     space at a page's sides. row-pad-* is the inset of a list row, group-gap the space
-     between groups of rows, card-pad the inset of a card and control-pad-x the sides of a button. */
+  /* Control metrics — synced with DENSITY_METRICS in src/lib/interfaceDensity.ts. */
   --control-h: 32px;
   --control-h-sm: 26px;
   --check-size: 15px;
@@ -285,8 +280,8 @@
   --medium: 190ms;
   --slow: 240ms;
 
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2355524d' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2369655e' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23475569' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23566376' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
 }
 
 /* Interface density (src/lib/interfaceDensity.ts writes html[data-density]; its metrics mirror these
@@ -371,106 +366,106 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #141413;
-  --sidebar: #141413;
-  --surface: #1c1b1a;
-  --surface-2: #242321;
-  --surface-3: #2f2d2b;
-  --surface-raised: #262523;
-  --surface-glass: rgb(28 27 26 / 96%);
+  --bg: #0e1118;
+  --sidebar: #0e1118;
+  --surface: #151a24;
+  --surface-2: #1c2230;
+  --surface-3: #252d3f;
+  --surface-raised: #1e2536;
+  --surface-glass: rgb(21 26 36 / 92%);
   --frame: var(--sidebar);
-  --overlay: rgb(8 8 7 / 60%);
+  --overlay: rgb(4 6 12 / 64%);
 
-  --sidebar-edge: rgb(255 255 255 / 6.5%);
-  --sidebar-divider: rgb(255 255 255 / 5.5%);
-  --sidebar-well: rgb(255 255 255 / 4%);
-  --sidebar-well-hover: rgb(255 255 255 / 7.5%);
-  --sidebar-kbd: rgb(255 255 255 / 7.5%);
+  --sidebar-edge: rgb(255 255 255 / 7.5%);
+  --sidebar-divider: rgb(255 255 255 / 6.5%);
+  --sidebar-well: rgb(255 255 255 / 4.5%);
+  --sidebar-well-hover: rgb(255 255 255 / 8%);
+  --sidebar-kbd: rgb(255 255 255 / 8%);
 
-  --text: #edebe7;
-  --text-2: #b8b4ad;
-  --text-3: #a39e96;
+  --text: #f1f5f9;
+  --text-2: #b8c4d9;
+  --text-3: #99a7bf;
 
-  --line-subtle: rgb(255 255 255 / 5%);
-  --line: rgb(255 255 255 / 7%);
-  --line-strong: rgb(255 255 255 / 12%);
-  --control-line: rgb(255 255 255 / 10.5%);
-  --control-line-hover: rgb(255 255 255 / 20%);
+  --line-subtle: rgb(255 255 255 / 5.5%);
+  --line: rgb(255 255 255 / 8.5%);
+  --line-strong: rgb(255 255 255 / 14%);
+  --control-line: rgb(255 255 255 / 11.5%);
+  --control-line-hover: rgb(255 255 255 / 22%);
 
   --surface-hover: color-mix(in srgb, var(--text) 4.5%, var(--surface));
   --surface-pressed: color-mix(in srgb, var(--text) 8%, var(--surface));
-  --row-hover: rgb(255 255 255 / 4.5%);
-  --selected: #2e2c2a;
-  --selected-hover: #353330;
-  --segment-raised: #45423e;
+  --row-hover: rgb(255 255 255 / 5%);
+  --selected: #222f4a;
+  --selected-hover: #293857;
+  --segment-raised: #303b54;
 
-  --accent: #edebe7;
-  --accent-hover: #ffffff;
-  --accent-ink: #edebe7;
-  --accent-bright: #b8b4ad;
-  --on-accent: #1d1c1a;
-  --accent-soft: #302e2c;
-  --accent-line: rgb(237 235 231 / 22%);
-  --accent-ring: rgb(237 235 231 / 12%);
-  --selection: #393325;
+  --accent: #7fa0ff;
+  --accent-hover: #97b3ff;
+  --accent-ink: #a5bfff;
+  --accent-bright: #b4caff;
+  --on-accent: #0b1120;
+  --accent-soft: #1b2542;
+  --accent-line: rgb(127 160 255 / 28%);
+  --accent-ring: rgb(127 160 255 / 22%);
+  --selection: #263759;
   --accent-border: var(--accent);
   --accent-fill: var(--accent);
   --accent-fill-hover: var(--accent-hover);
   --brand-gradient: var(--accent);
 
-  --danger: #f47c7e;
-  --danger-soft: #331d1d;
-  --danger-line: rgb(244 124 126 / 28%);
-  --on-danger: #24090c;
-  --warning: #f0a63a;
-  --warning-soft: #2f2515;
-  --warning-line: rgb(240 166 58 / 28%);
-  --on-warning: #1a1204;
-  --live: #4cc38a;
-  --live-soft: #1a2b22;
-  --wait: #f0a63a;
-  --success: #4cc38a;
-  --success-soft: #1a2b22;
-  --success-line: rgb(76 195 138 / 26%);
-  --info: #82b6da;
-  --info-soft: #1c2831;
-  --info-line: rgb(130 182 218 / 26%);
+  --danger: #fb7185;
+  --danger-soft: #331620;
+  --danger-line: rgb(251 113 133 / 28%);
+  --on-danger: #29070f;
+  --warning: #f5b041;
+  --warning-soft: #302410;
+  --warning-line: rgb(245 176 65 / 28%);
+  --on-warning: #1a1102;
+  --live: #34d399;
+  --live-soft: #102b23;
+  --wait: #f5b041;
+  --success: #34d399;
+  --success-soft: #102b23;
+  --success-line: rgb(52 211 153 / 26%);
+  --info: #60a5fa;
+  --info-soft: #16253d;
+  --info-line: rgb(96 165 250 / 26%);
 
   /* Chat/ACP studio surfaces, code/diff, semantic states, and syntax tokens. */
-  --acp-canvas: #1c1b1a;
-  --acp-surface: #262523;
-  --acp-surface-subtle: #242321;
-  --acp-drawer-bg: #1c1b1a;
-  --acp-drawer-shadow: -12px 0 36px -12px rgb(0 0 0 / 56%);
-  --acp-composer-bg: #242321;
+  --acp-canvas: #151a24;
+  --acp-surface: #1e2536;
+  --acp-surface-subtle: #1c2230;
+  --acp-drawer-bg: #151a24;
+  --acp-drawer-shadow: -12px 0 36px -12px rgb(0 0 0 / 58%);
+  --acp-composer-bg: #1c2230;
   --acp-composer-border: rgb(255 255 255 / 11%);
-  --acp-composer-border-focus: rgb(237 235 231 / 46%);
-  --acp-composer-shadow: 0 6px 24px -8px rgb(0 0 0 / 50%), 0 1px 2px rgb(0 0 0 / 28%);
-  --acp-composer-shadow-focus: 0 8px 28px -8px rgb(0 0 0 / 56%);
-  --acp-approval-bg: #262523;
-  --acp-approval-border: rgb(240 166 58 / 30%);
-  --acp-approval-shadow: 0 8px 24px -6px rgb(0 0 0 / 48%);
+  --acp-composer-border-focus: rgb(127 160 255 / 55%);
+  --acp-composer-shadow: 0 6px 24px -8px rgb(0 0 0 / 52%), 0 1px 2px rgb(0 0 0 / 28%);
+  --acp-composer-shadow-focus: 0 8px 28px -8px rgb(0 0 0 / 60%), 0 0 0 3px rgb(127 160 255 / 16%);
+  --acp-approval-bg: #1e2536;
+  --acp-approval-border: rgb(245 176 65 / 32%);
+  --acp-approval-shadow: 0 8px 24px -6px rgb(0 0 0 / 50%);
   --acp-process-bg: transparent;
-  --acp-process-hover: rgb(255 255 255 / 4.5%);
-  --acp-user-bg: #2a2826;
-  --acp-user-border: transparent;
-  --acp-code-bg: #161514;
-  --acp-code-head: #242321;
-  --acp-diff-add-bg: #14261c;
-  --acp-diff-del-bg: #2a161a;
-  --acp-diff-add-ink: #7ed89c;
-  --acp-diff-del-ink: #fb858d;
-  --acp-diff-add-word: #1d422e;
-  --acp-diff-del-word: #481f27;
-  --acp-diff-hunk-bg: #262523;
-  --acp-syn-keyword: #c49bff;
-  --acp-syn-string: #6ee7a8;
-  --acp-syn-comment: #a39e96;
-  --acp-syn-number: #f6c25b;
-  --acp-syn-type: #69c5e3;
-  --acp-syn-func: #89beff;
-  --acp-syn-attr: #cbc7c0;
-  --acp-syn-punct: #aaa59d;
+  --acp-process-hover: rgb(255 255 255 / 4.8%);
+  --acp-user-bg: #212a3d;
+  --acp-user-border: rgb(255 255 255 / 6%);
+  --acp-code-bg: #10141d;
+  --acp-code-head: #1c2230;
+  --acp-diff-add-bg: #0f251e;
+  --acp-diff-del-bg: #2b151c;
+  --acp-diff-add-ink: #6ee7b7;
+  --acp-diff-del-ink: #fda4af;
+  --acp-diff-add-word: #164333;
+  --acp-diff-del-word: #4d1e2b;
+  --acp-diff-hunk-bg: #1e2536;
+  --acp-syn-keyword: #c4b5fd;
+  --acp-syn-string: #6ee7b7;
+  --acp-syn-comment: #99a7bf;
+  --acp-syn-number: #fcd34d;
+  --acp-syn-type: #67e8f9;
+  --acp-syn-func: #93c5fd;
+  --acp-syn-attr: #cbd5e1;
+  --acp-syn-punct: #94a3b8;
   --acp-waiting: var(--warning);
   --acp-failed: var(--danger);
   --acp-running: var(--live);
@@ -478,19 +473,26 @@
   --acp-card-radius: var(--radius-lg);
   --acp-waiting-line: color-mix(in srgb, var(--acp-waiting) 38%, var(--line-strong));
   --acp-thumb: rgb(255 255 255 / 16%);
-  --acp-shadow: rgb(0 0 0 / 44%);
+  --acp-shadow: rgb(0 0 0 / 48%);
 
-  --chart-input: #edebe7;
-  --chart-output: #82b6da;
-  --chart-read: #7f796f;
-  --chart-write: #d3a65a;
+  --chart-input: #7fa0ff;
+  --chart-output: #38bdf8;
+  --chart-read: #94a3b8;
+  --chart-write: #f5b041;
 
-  --shadow-pill-active: 0 1px 3px rgb(0 0 0 / 34%), 0 0 0 1px rgb(255 255 255 / 7%);
-  --shadow-md: 0 12px 30px -8px rgb(0 0 0 / 64%), 0 3px 10px -2px rgb(0 0 0 / 40%);
-  --shadow-lg: 0 24px 56px -14px rgb(0 0 0 / 78%), 0 8px 20px -6px rgb(0 0 0 / 50%);
-  --inner-highlight: inset 0 1px 0 rgb(255 255 255 / 12%);
-  --shadow-thumb: 0 1px 2px rgb(0 0 0 / 44%);
+  --shadow-xs: 0 1px 2px rgb(0 0 0 / 24%);
+  --shadow-sm: 0 2px 6px rgb(0 0 0 / 32%);
+  --shadow-pill-active: 0 1px 3px rgb(0 0 0 / 36%), 0 0 0 1px rgb(255 255 255 / 8%);
+  --shadow-md: 0 12px 32px -8px rgb(0 0 0 / 64%), 0 3px 10px -2px rgb(0 0 0 / 42%);
+  --shadow-lg: 0 24px 56px -14px rgb(0 0 0 / 78%), 0 8px 20px -6px rgb(0 0 0 / 52%);
+  --shadow-accent: 0 1px 3px rgb(0 0 0 / 36%), inset 0 1px 0 rgb(255 255 255 / 22%);
+  --shadow-canvas: 0 1px 4px rgb(0 0 0 / 36%), 0 0 0 1px var(--line);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 26%);
+  --shadow-card-hover: 0 6px 18px -6px rgb(0 0 0 / 48%), 0 1px 3px rgb(0 0 0 / 30%);
+  --shadow-well-soft: inset 0 1px 2px rgb(0 0 0 / 30%);
+  --inner-highlight: inset 0 1px 0 rgb(255 255 255 / 14%);
+  --shadow-thumb: 0 1px 2px rgb(0 0 0 / 46%);
 
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b8b4ad' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23a39e96' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b8c4d9' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2399a7bf' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
 }

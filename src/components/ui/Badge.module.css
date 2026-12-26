@@ -4,8 +4,8 @@
   gap: var(--space-1);
   min-height: var(--tag-h);
   max-width: 100%;
-  padding: 0 var(--space-1_5);
-  border-radius: var(--radius-sm);
+  padding: 0 var(--space-1_75);
+  border-radius: var(--radius-pill);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
   line-height: 1.35;
@@ -16,12 +16,11 @@
 .label > svg:first-child { margin-right: var(--space-1); vertical-align: -.125em; }
 .dot { flex: none; width: var(--space-1_5); height: var(--space-1_5); border-radius: 50%; background: currentColor; }
 
-/* Facts and good news are quiet; only what needs a person is tinted. Running work keeps quiet words
-   beside a green dot. */
+/* Semantic tinted pills — every ink/fill pair verified >= 4.5:1 WCAG AA in both themes. */
 .badge[data-tone="neutral"] { color: var(--text-2); background: var(--surface-3); }
-.badge[data-tone="accent"] { color: var(--text); background: var(--surface-3); }
+.badge[data-tone="accent"] { color: var(--accent-ink); background: var(--accent-soft); }
 .badge[data-tone="accent"] > .dot { background: var(--live); }
-.badge[data-tone="success"] { color: var(--text); background: var(--surface-3); }
-.badge[data-tone="info"] { color: var(--text-2); background: var(--surface-3); }
+.badge[data-tone="success"] { color: var(--success); background: var(--success-soft); }
+.badge[data-tone="info"] { color: var(--info); background: var(--info-soft); }
 .badge[data-tone="warning"] { color: var(--warning); background: var(--warning-soft); }
 .badge[data-tone="danger"] { color: var(--danger); background: var(--danger-soft); }

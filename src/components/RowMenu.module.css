@@ -1,4 +1,4 @@
-/* Row action menu (shared by home tool rows and workspace profile rows) */
+/* Row action menu (shared by home tool rows, workspace profile rows, and shell overflow menus). */
 .rowMenu { position: relative; }
 .rowMenuButton {
   display: inline-flex;
@@ -14,19 +14,20 @@
   font-size: var(--fs-title);
   line-height: 1;
   letter-spacing: 1px;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .rowMenuButton:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 .rowMenuButton:hover:not(:disabled) { color: var(--text); background: var(--row-hover); }
-.rowMenuButton[aria-expanded="true"] { background: var(--selected); color: var(--text); }
+.rowMenuButton[aria-expanded="true"] { background: var(--selected); color: var(--accent-ink); }
 .rowMenuList {
   position: fixed;
   z-index: var(--z-popover);
   display: grid;
   gap: 1px;
-  min-width: 180px;
+  min-width: 184px;
   max-height: calc(100dvh - var(--space-4));
   overflow: hidden auto;
-  padding: var(--space-1);
+  padding: var(--space-1_5);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
   background: var(--surface-raised);
@@ -37,6 +38,7 @@
   display: flex;
   align-items: center;
   justify-content: flex-start;
+  gap: var(--space-2);
   width: 100%;
   min-height: var(--menu-item-h);
   padding: 0 var(--space-2_5);
@@ -55,8 +57,7 @@
 .rowMenuList button[data-danger="true"] { color: var(--danger); }
 .rowMenuList button[data-danger="true"]:hover:not(:disabled),
 .rowMenuList button[data-danger="true"]:focus-visible { background: var(--danger-soft); color: var(--danger); }
-.rowMenuList button { gap: var(--space-2); }
-.rowMenuList button > svg { flex: none; color: var(--text-3); }
+.rowMenuList button > svg { flex: none; color: var(--text-3); transition: color var(--fast) var(--ease); }
 .rowMenuList button:hover:not(:disabled) > svg,
 .rowMenuList button:focus-visible > svg { color: var(--text-2); }
 .rowMenuList button[data-danger="true"] > svg,
@@ -64,12 +65,13 @@
 .rowMenuList button[data-danger="true"]:focus-visible > svg { color: currentColor; }
 .rowMenuList button > kbd { margin-left: auto; padding-left: calc(var(--space-3) + var(--space-0_5)); border: 0; background: none; box-shadow: none; color: var(--text-3); font-size: var(--fs-micro); }
 .rowMenuList button:disabled { opacity: .45; }
-/* Longer menus: groups, the entry in use, and a state in words at the end of a row. */
 .rowMenuList [role="group"] { display: grid; gap: 1px; }
 .rowMenuList [role="separator"] { height: 1px; margin: var(--space-1) var(--space-1_5); background: var(--line); }
-.rowMenuList [data-menu-heading] { padding: var(--space-1) var(--space-2_5) var(--space-0_5); color: var(--text-3); font-size: var(--fs-caption); }
+.rowMenuList [data-menu-heading] { padding: var(--space-1) var(--space-2_5) var(--space-0_5); color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); letter-spacing: .02em; }
 .rowMenuList button[aria-current="page"],
-.rowMenuList button[aria-checked="true"] { background: var(--selected); font-weight: var(--fw-semibold); }
+.rowMenuList button[aria-checked="true"] { background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
+.rowMenuList button[aria-current="page"] > svg,
+.rowMenuList button[aria-checked="true"] > svg { color: var(--accent); }
 .rowMenuList button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rowMenuList button > span ~ svg { margin-left: auto; }
 .rowMenuList button > small { flex: none; margin-left: auto; padding-left: var(--space-3); color: var(--text-3); font-size: var(--fs-caption); }

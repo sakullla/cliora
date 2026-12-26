@@ -6,7 +6,7 @@
   padding: var(--space-0_5);
   overflow-x: auto;
   overflow-y: hidden;
-  border: 1px solid transparent;
+  border: 1px solid var(--line-subtle);
   border-radius: var(--radius);
   background: var(--surface-3);
   scrollbar-width: none;
@@ -54,7 +54,6 @@
   font-weight: var(--fw-semibold);
   box-shadow: var(--shadow-pill-active);
 }
-/* Inside the scrolling track an outer ring would be clipped, so the shared ring sits inset. */
 .segmented > button:focus-visible {
   outline: var(--focus-ring);
   outline-offset: -2px;
@@ -73,9 +72,12 @@
   place-items: center;
   flex: none;
   color: var(--text-3);
+  transition: color var(--fast) var(--ease);
 }
-.segmented > button[data-active="true"] .icon {
-  color: var(--text);
+.segmented > button[data-active="true"] .icon,
+.segmented > button[aria-selected="true"] .icon,
+.segmented > button[aria-checked="true"] .icon {
+  color: var(--accent);
 }
 .label {
   min-width: 0;
@@ -93,7 +95,9 @@
   font-variant-numeric: tabular-nums;
   line-height: 16px;
 }
-.segmented > button[data-active="true"] .count {
-  background: var(--surface-3);
-  color: var(--text-2);
+.segmented > button[data-active="true"] .count,
+.segmented > button[aria-selected="true"] .count,
+.segmented > button[aria-checked="true"] .count {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
 }

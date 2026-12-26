@@ -14,8 +14,8 @@
 .row:hover { background: var(--row-hover); }
 .row[data-selected],
 .row[data-selected]:hover { background: var(--selected); }
-/* The heavier title keeps selection from resting on the fill alone. */
-.row[data-selected] .title { font-weight: var(--fw-semibold); }
+.row[data-selected] .title { color: var(--accent-ink); font-weight: var(--fw-semibold); }
+.row[data-selected] .leading { color: var(--accent); }
 .main {
   display: flex;
   flex: 1 1 auto;
@@ -30,14 +30,14 @@
 }
 button.main:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 button.main:disabled { opacity: .5; }
-.leading { display: inline-grid; place-items: center; flex: none; color: var(--text-2); }
+.leading { display: inline-grid; place-items: center; flex: none; color: var(--text-3); transition: color var(--fast) var(--ease); }
+.row:hover .leading { color: var(--text-2); }
 .copy { display: grid; gap: 1px; flex: 1 1 auto; min-width: 0; }
 .title { overflow: hidden; font-size: var(--fs-body); font-weight: var(--fw-medium); line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
 .meta { display: flex; min-width: 0; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.35; }
 .row[data-selected] .meta,
 .row[data-selected] .meta > * { color: var(--text-2); }
 .trailing { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
-/* Secondary actions show on hover, on focus and on touch. Only paint is hidden: they stay in the Tab order. */
 .actions { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); opacity: 0; transition: opacity var(--fast) var(--ease); }
 .row:hover > .actions,
 .row:focus-within > .actions,

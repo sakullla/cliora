@@ -15,6 +15,7 @@
   line-height: 1.25;
   white-space: nowrap;
   cursor: pointer;
+  box-shadow: var(--shadow-xs);
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .chip[data-size="sm"] {
@@ -35,14 +36,15 @@
 .chip[aria-pressed="true"] {
   border-color: transparent;
   background: var(--selected);
-  color: var(--text);
+  color: var(--accent-ink);
   font-weight: var(--fw-semibold);
+  box-shadow: none;
 }
 .chip[data-active="true"]:hover:not(:disabled),
 .chip[aria-pressed="true"]:hover:not(:disabled) {
   border-color: transparent;
   background: var(--selected-hover);
-  color: var(--text);
+  color: var(--accent-ink);
 }
 .chip:focus-visible {
   outline: var(--focus-ring);
@@ -76,5 +78,5 @@
 .chip[data-active="true"] .count,
 .chip[aria-pressed="true"] .count {
   background: var(--surface);
-  color: var(--text-2);
+  color: var(--accent-ink);
 }

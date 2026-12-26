@@ -13,22 +13,21 @@
   background-image: var(--chevron);
   background-repeat: no-repeat;
   background-position: right 10px center;
-  box-shadow: none;
+  box-shadow: var(--shadow-xs);
   color: var(--text);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
   text-align: left;
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
 .trigger:hover:not(:disabled) { border-color: var(--control-line-hover); background-color: var(--surface-hover); }
-.trigger[data-open="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }
-/* The shared button hover sets the `background` shorthand; keep the chevron through hover and open. */
+.trigger[data-open="true"] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 .trigger:hover:not(:disabled), .trigger[data-open="true"] { background-image: var(--chevron); background-repeat: no-repeat; background-position: right 10px center; }
 .trigger:focus-visible { border-color: var(--accent); outline: var(--focus-ring); outline-offset: -1px; box-shadow: 0 0 0 3px var(--accent-ring); }
-.trigger[data-empty="true"] .triggerCopy > span { color: var(--text-2); }
-.trigger:disabled { opacity: .5; }
+.trigger[data-empty="true"] .triggerCopy > span { color: var(--text-3); }
+.trigger:disabled { opacity: .5; box-shadow: none; }
 .triggerIcon { display: grid; place-items: center; flex: none; margin-right: var(--space-1_5); }
-.triggerDot { flex: none; width: 6px; height: 6px; margin-right: var(--space-1_5); border-radius: 50%; background: var(--text-2); }
-/* Name and detail share one line inside the control's height; the detail gives way first. */
+.triggerDot { flex: none; width: 6px; height: 6px; margin-right: var(--space-1_5); border-radius: 50%; background: var(--live); }
 .triggerCopy { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; max-width: 100%; line-height: 1.3; }
 .triggerCopy > span,
 .triggerCopy > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -44,10 +43,10 @@
 }
 .trigger[data-variant="accent"]:hover:not(:disabled) { border-color: var(--control-line-hover); background-color: var(--surface-hover); color: var(--text); }
 .trigger[data-variant="accent"][data-empty="true"] { border-color: var(--line-strong); background-color: var(--surface); color: var(--text-2); font-weight: var(--fw-medium); }
-.trigger[data-variant="accent"][data-empty="true"]:hover:not(:disabled) { border-color: var(--text-3); background-color: var(--surface-3); color: var(--text); }
+.trigger[data-variant="accent"][data-empty="true"]:hover:not(:disabled) { border-color: var(--text-3); background-color: var(--surface-2); color: var(--text); }
 .trigger[data-variant="accent"] .triggerCopy > small { color: var(--text-2); font-weight: var(--fw-regular); opacity: .85; }
 
-/* Heading switcher: a crisp tactile CLI switcher pill with icon, title and chevron. */
+/* Heading switcher: crisp tactile CLI switcher pill with icon, title and chevron. */
 .trigger[data-variant="title"] {
   width: max-content;
   max-width: 100%;
@@ -57,11 +56,11 @@
   border-color: var(--line);
   border-radius: var(--radius);
   background-color: var(--surface-2);
+  box-shadow: var(--shadow-xs);
   font: inherit;
 }
-.trigger[data-variant="title"]:hover:not(:disabled) { border-color: var(--line-strong); background-color: var(--surface); box-shadow: none; }
+.trigger[data-variant="title"]:hover:not(:disabled) { border-color: var(--line-strong); background-color: var(--surface); }
 .trigger[data-variant="title"] .triggerIcon { margin-right: 0; }
-/* The heading always shows the full CLI name; the inherited display font otherwise shrink-wraps short. */
 .trigger[data-variant="title"] .triggerCopy,
 .trigger[data-variant="title"] .triggerCopy > span { flex: none; min-width: max-content; overflow: visible; }
 .trigger[data-variant="title"] .triggerCopy { flex: none; }
@@ -72,7 +71,7 @@
   padding: 0 calc(var(--space-6) + var(--space-0_5)) 0 var(--space-2_5);
   border-color: var(--control-line);
   border-radius: var(--radius-sm);
-  background-color: var(--bg);
+  background-color: var(--surface);
   background-position: right 8px center;
   color: var(--text-2);
   font-size: var(--fs-caption);
@@ -88,19 +87,20 @@
 .trigger[data-variant="setting"][data-highlighted="true"] {
   border-color: transparent;
   background-color: var(--selected);
-  color: var(--text);
+  color: var(--accent-ink);
   font-weight: var(--fw-semibold);
+  box-shadow: none;
 }
 .trigger[data-variant="setting"][data-highlighted="true"]:hover:not(:disabled) {
   border-color: transparent;
   background-color: var(--selected-hover);
   background-position: right 8px center;
-  color: var(--text);
+  color: var(--accent-ink);
 }
 .trigger[data-variant="setting"][data-open="true"] {
   border-color: var(--accent);
   background-position: right 8px center;
-  box-shadow: 0 0 0 2px var(--accent-ring);
+  box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
 .panel {
@@ -115,23 +115,19 @@
   background: var(--surface-raised);
   box-shadow: var(--shadow-lg);
   outline: none;
+  animation: reveal var(--fast) var(--ease);
 }
-/* Focus parks on the panel only to route keys; the active row is the visible cursor. */
 .panel:focus, .panel:focus-visible { outline: none; }
 .panel > input { width: 100%; border-radius: var(--radius-sm); background-color: var(--surface); }
 .panel > input:focus { box-shadow: none; }
-.searchRow { display: flex; align-items: center; flex: none; gap: var(--space-2); height: var(--control-h); padding: 0 var(--space-1) 0 var(--space-2_5); border: 1px solid var(--control-line); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-3); }
-.searchRow:focus-within { border-color: var(--accent); background: var(--surface); outline: var(--focus-ring); outline-offset: -1px; box-shadow: 0 0 0 3px var(--accent-ring); }
+.searchRow { display: flex; align-items: center; flex: none; gap: var(--space-2); height: var(--control-h); padding: 0 var(--space-1) 0 var(--space-2_5); border: 1px solid var(--control-line); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-3); transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+.searchRow:focus-within { border-color: var(--accent); background: var(--surface); outline: var(--focus-ring); outline-offset: -1px; box-shadow: 0 0 0 3px var(--accent-ring); color: var(--accent); }
 .searchRow > svg { flex: none; }
 .searchRow > input { flex: 1; width: 0; min-width: 0; min-height: 0; height: 100%; padding: 0; border: 0; background: transparent; color: var(--text); font-size: var(--fs-control); box-shadow: none; }
 .searchRow > input:hover, .searchRow > input:focus { border: 0; box-shadow: none; }
 .searchClear, .searchClear:hover:not(:disabled) { display: grid; place-items: center; flex: none; width: var(--control-h-xs); min-height: var(--control-h-xs); padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-3); box-shadow: none; }
 .searchClear:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
 
-/* Rows never paint past the list's box (no press nudge, no focus ring), so folding a branch can never
-   leave a sub-pixel overflow that flashes a scrollbar for one frame. The list is a plain column of
-   fixed-height rows (heights come from FilterSelect.tsx): nothing is sized by a grid track or a
-   button's intrinsic size, so the first painted frame is already the final layout. */
 .list { display: flex; flex-direction: column; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .list > [role="option"] {
   position: relative;
@@ -149,47 +145,43 @@
   text-align: left;
   cursor: pointer;
   user-select: none;
+  transition: background-color var(--fast) var(--ease);
 }
 .panel[data-variant="setting"] .list > [role="option"] { font-size: var(--fs-control); }
-.optionIcon { display: grid; place-items: center; flex: none; color: var(--text-2); }
+.optionIcon { display: grid; place-items: center; flex: none; color: var(--text-3); }
 .optionCopy { display: flex; flex: 1; flex-direction: column; justify-content: center; gap: 1px; min-width: 0; }
 .optionMarks { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); }
 .optionCopy > strong,
 .optionCopy > small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.35; }
 .optionCopy > strong { font-weight: var(--fw-medium); }
-.optionCopy > strong mark { padding: 0; border-radius: var(--radius-xs); background: transparent; color: inherit; font-weight: var(--fw-semibold); text-decoration: underline; text-decoration-color: var(--text-3); text-decoration-thickness: 2px; text-underline-offset: 2px; }
+.optionCopy > strong mark { padding: 0; border-radius: var(--radius-xs); background: transparent; color: var(--accent-ink); font-weight: var(--fw-semibold); text-decoration: underline; text-decoration-color: var(--accent-line); text-decoration-thickness: 2px; text-underline-offset: 2px; }
 .optionCopy > small { color: var(--text-3); font-family: inherit; font-size: var(--fs-micro); font-weight: var(--fw-regular); }
 .optionMarks > em { color: var(--text-3); font-size: var(--fs-caption); font-style: normal; font-weight: var(--fw-medium); }
-.optionMarks svg { flex: none; color: var(--text); }
+.optionMarks svg { flex: none; color: var(--accent); }
 .list > [role="option"]:focus, .list > [role="option"]:focus-visible { outline: none; }
-/* The chosen value has the shared selected fill, a heavier name and a check. The cursor (keyboard or
-   pointer) is a hairline around a hover tint, so the two never look alike. */
 .list > [role="option"][data-active="true"] { background: var(--row-hover); box-shadow: inset 0 0 0 1px var(--control-line-hover); }
-.list > [role="option"][aria-selected="true"] { background: var(--selected); }
+.list > [role="option"][aria-selected="true"] { background: var(--selected); color: var(--accent-ink); }
+.list > [role="option"][aria-selected="true"] .optionIcon { color: var(--accent); }
 .list > [role="option"][aria-selected="true"] .optionCopy > strong { font-weight: var(--fw-semibold); }
 .list > [role="option"][aria-selected="true"] small { color: var(--text-2); }
 .list > [role="option"][aria-disabled="true"] { cursor: default; opacity: .5; }
-/* A nested option (a repository under its project) is a shorter row behind a quiet guide line. */
 .list > [role="option"][data-indent] { padding-left: calc(var(--space-2_5) + var(--space-5)); }
 .list > [role="option"][data-indent]::after { content: ''; position: absolute; top: 4px; bottom: 4px; left: calc(var(--space-2_5) + var(--space-1_75)); width: 1px; background: var(--line); }
-/* A heading-only parent reads as a section label, not a choice. */
 .list > [role="option"][data-group] { color: var(--text-3); }
 .list > [role="option"][data-group][data-active="true"] { background: var(--row-hover); }
 .list > [role="option"][data-group] .optionCopy > strong { font-size: var(--fs-caption); font-weight: var(--fw-semibold); letter-spacing: .02em; }
-/* The fold control: the child count and a chevron that turns when the branch is open. */
 .disclosure { display: inline-flex; align-items: center; gap: var(--space-0_5); height: 20px; padding: 0 var(--space-1) 0 var(--space-1_5); border-radius: var(--radius-sm); color: var(--text-3); cursor: pointer; }
 .disclosure:hover { background: var(--surface-3); color: var(--text); }
 .disclosure[data-open] { color: var(--text-2); }
 .disclosure > small { font-size: var(--fs-micro); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
 .disclosure > svg { color: inherit !important; }
 .disclosure[data-open] > svg { transform: rotate(90deg); }
-/* The free-text row leads the list: its own line separates what was typed from what already exists. */
 .list > [role="option"][data-create]:not(:last-child)::after { content: ''; position: absolute; z-index: 1; right: 0; bottom: -1px; left: 0; height: 1px; background: var(--line); pointer-events: none; }
-.list > [role="option"][data-create] .optionIcon { color: var(--text); }
+.list > [role="option"][data-create] .optionIcon { color: var(--accent); }
 .list > p { margin: 0; padding: var(--space-3) var(--space-2_5); color: var(--text-3); font-size: var(--fs-body); }
 .searchCount { flex: none; color: var(--text-3); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-.footerActions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0 calc(var(--space-1_5) * -1) calc(var(--space-1_5) * -1); border-top: 1px solid var(--line); }
+.footerActions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0 calc(var(--space-1_5) * -1) calc(var(--space-1_5) * -1); border-top: 1px solid var(--line); background: var(--surface-2); border-radius: 0 0 var(--radius-lg) var(--radius-lg); overflow: hidden; }
 .footerActions:has(:only-child) { grid-template-columns: 1fr; }
 .folderPick {
   display: flex;
@@ -201,13 +193,14 @@
   padding: 0 calc(var(--space-3) + var(--space-0_5));
   border: 0;
   border-top: 0;
-  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  border-radius: 0;
   background: transparent;
   box-shadow: none;
   color: var(--text-2);
   font-size: var(--fs-control);
   font-weight: var(--fw-medium);
   text-align: left;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .folderPick:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
 .folderPick:active:not(:disabled) { transform: none; }

@@ -35,15 +35,16 @@
   height: 2px;
   border-radius: var(--radius-2xs);
   background: transparent;
+  transition: background-color var(--fast) var(--ease);
 }
 .tabs > button:hover:not(:disabled) { color: var(--text); }
 .tabs > button:hover:not(:disabled)::after { background: var(--line-strong); }
 .tabs > button[aria-selected="true"] { color: var(--text); font-weight: var(--fw-semibold); }
 .tabs > button[aria-selected="true"]::after,
-.tabs > button[aria-selected="true"]:hover:not(:disabled)::after { background: var(--text); }
-/* The row clips an outer ring, so the shared ring sits inset. */
+.tabs > button[aria-selected="true"]:hover:not(:disabled)::after { background: var(--accent); }
 .tabs > button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; border-radius: var(--radius-sm); }
-.icon { display: inline-grid; place-items: center; flex: none; color: var(--text-3); }
+.icon { display: inline-grid; place-items: center; flex: none; color: var(--text-3); transition: color var(--fast) var(--ease); }
 .icon > svg { width: var(--control-icon); height: var(--control-icon); }
-.tabs > button[aria-selected="true"] > .icon { color: var(--text); }
+.tabs > button[aria-selected="true"] > .icon { color: var(--accent); }
 .count { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
+.tabs > button[aria-selected="true"] > .count { color: var(--accent-ink); font-weight: var(--fw-medium); }

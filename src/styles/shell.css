@@ -1,12 +1,18 @@
-/* Application shell: one sidebar on the warm frame, and every page as one rounded panel beside it.
+/* Application shell: one calm, unified sidebar on the cool-slate frame, and every page as one
+   crisp elevated panel beside it — zero layout jump between Workbench and other pages.
 
-     workbench                      other pages
-     | brand            toggle |    | toggle |
-     | sessions, by project    |    | pages  |
-     | navigation, one row     |    | tools  |
-
-   The pages have a narrow bar (--nav-rail-w), each entry an icon above its short name, so the room goes
-   to the content. Folded, the workbench keeps the session icons and one menu, the pages their icons. */
+     pages (expanded 240px)            workbench (expanded 240px default)
+     | brand              toggle |     | brand              toggle |
+     | [🔍 搜索            ⌘K ] |     | sessions, by project      |
+     | > 工作台            ● 3  |     | ───────────────────────── |
+     |   首页                    |     | [💻 本机           ⇅] [📱] |
+     |   工具                    |     | [>_][🏠][🔌][📚][🕒][🔍][◐][⚙]|
+     |   资料库                  |
+     |   记录                    |     folded (56px; 76px macOS):
+     | ───────────────────────── |     clean centered icon rail with
+     | [💻 本机               ⇅] |     traffic-light safe clearance.
+     | [⚙ 设置       ] [📱] [◐] |
+*/
 
 .shell {
   width: 100%;
@@ -20,21 +26,19 @@
   --side-w: var(--nav-rail-w);
 }
 .shell[data-sidebar-collapsed="true"] { --side-w: var(--nav-folded-w); }
-.shell[data-context="workbench"] { --side-w: var(--rail-w, 264px); }
+.shell[data-context="workbench"] { --side-w: var(--rail-w, 240px); }
 .shell[data-context="workbench"][data-sidebar-collapsed="true"] { --side-w: var(--rail-folded-w); }
 .shell[data-focus="true"] { --side-w: 0px; }
 .titlebar-drag { display: none; }
+
 /* Window chrome --------------------------------------------------------
-   The desktop window has no separate title bar: the sidebar's top band, the session title bar and,
-   on other views, a quiet band above the content card are the title bar. --chrome-h is its height;
-   the macOS traffic lights are centred on it. They are wider than the folded sidebar, so whatever
-   stands right of it keeps clear of them (--rail-folded-w is what the sidebar already covers). */
-:root { --chrome-h: 40px; --rail-folded-w: 52px; --nav-rail-w: 72px; --nav-folded-w: 52px; --window-bar-h: 0px; --caption-w: 0px; --mac-lights-w: 76px; }
+   The desktop window has no separate title bar: the sidebar's top 40px band, the session title bar,
+   and on Windows/Linux a quiet caption band above the content panel are the title bar.
+   On macOS, traffic lights occupy x < 76, y < 40; folded width is 76px so traffic lights never
+   overlap the content panel or any toggle/nav control. */
+:root { --chrome-h: 40px; --rail-folded-w: 56px; --nav-rail-w: 240px; --nav-folded-w: 56px; --window-bar-h: 0px; --caption-w: 0px; --mac-lights-w: 76px; }
 html[data-native] { --window-bar-h: 40px; }
-/* macOS has no buttons at this end, so pages keep the panel at the top and its first gap drags the window.
-   The gap scrolls away with the page and never lies over what sticks there. The folded sidebar is as
-   wide as the traffic lights, which would otherwise stand across the panel's corner. */
-html[data-native="macos"] { --window-bar-h: 0px; --rail-folded-w: 72px; }
+html[data-native="macos"] { --window-bar-h: 0px; --rail-folded-w: 76px; --nav-folded-w: 76px; }
 html[data-native="windows"] { --caption-w: 138px; }
 html[data-native="linux"] { --caption-w: 112px; }
 html[data-native] .titlebar-drag { display: block; position: absolute; z-index: -1; top: 0; right: 0; left: 0; height: var(--chrome-h); }
@@ -61,6 +65,7 @@ html[data-native="linux"]:not([data-maximized]) body::after { content: ''; posit
 .window-controls[data-chrome="linux"] .window-control:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 13%, transparent); }
 .window-controls[data-chrome="linux"] .window-control:active:not(:disabled) { background: color-mix(in srgb, var(--text) 18%, transparent); }
 .window-controls[data-chrome="linux"] .window-control[data-action="close"]:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 13%, transparent); color: var(--text); }
+
 .skip-link {
   position: absolute;
   z-index: 40;
@@ -73,13 +78,15 @@ html[data-native="linux"]:not([data-maximized]) body::after { content: ''; posit
   color: var(--text);
   font-size: var(--fs-control);
   font-weight: var(--fw-semibold);
+  box-shadow: var(--shadow-md);
   opacity: 0;
   pointer-events: none;
 }
 .skip-link:focus-visible { opacity: 1; pointer-events: auto; outline: var(--focus-ring); outline-offset: 2px; }
 main.content:focus, main.content:focus-visible { outline: none; }
 
-/* Sidebar */
+/* ---------- Unified Sidebar ------------------------------------------- */
+
 .sidebar {
   position: relative;
   z-index: var(--z-nav);
@@ -89,18 +96,62 @@ main.content:focus, main.content:focus-visible { outline: none; }
   min-height: 0;
   overflow: hidden;
   background: var(--sidebar);
-  --nav-row-h: var(--control-h);
+  --nav-row-h: calc(var(--control-h) + var(--space-0_5));
 }
-.brand { position: relative; display: flex; flex: none; align-items: center; gap: var(--space-2); height: var(--chrome-h); padding: 0 var(--space-10) 0 var(--space-4); user-select: none; }
-.brandmark { display: block; flex: none; width: 22px; height: 22px; object-fit: contain; border-radius: var(--radius-logo); box-shadow: var(--shadow-brandmark); }
-.brand-name { overflow: hidden; font-family: var(--font-display); font-size: var(--fs-body); font-weight: var(--fw-semibold); letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap; }
+.brand {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--chrome-h);
+  padding: 0 var(--space-10) 0 var(--space-3_5);
+  user-select: none;
+}
+.brandmark {
+  display: block;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  border-radius: var(--radius-logo);
+  box-shadow: var(--shadow-brandmark);
+}
+.brand-name {
+  overflow: hidden;
+  font-family: var(--font-display);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+  letter-spacing: -.015em;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .sidebar-toggle,
-.sidebar-toggle:hover:not(:disabled) { position: absolute; z-index: 4; top: calc((var(--chrome-h) - 28px) / 2); right: 8px; display: grid; place-items: center; width: 28px; height: 28px; min-height: 0; padding: 0; border: 0; border-radius: var(--radius); background: transparent; color: var(--text-3); box-shadow: none; }
+.sidebar-toggle:hover:not(:disabled) {
+  position: absolute;
+  z-index: 4;
+  top: calc((var(--chrome-h) - 28px) / 2);
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-3);
+  box-shadow: none;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
 .sidebar-toggle:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
 .sidebar-toggle:focus-visible,
 .sidebar-toggle:hover:not(:disabled):focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
 .sidebar-context { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
 
+/* Host switcher pill — clean elevated surface inside the sidebar footer. */
 .sidebar-host { min-width: 0; }
 .host-switcher-trigger,
 .host-switcher-trigger:hover:not(:disabled) {
@@ -109,34 +160,71 @@ main.content:focus, main.content:focus-visible { outline: none; }
   justify-content: flex-start;
   gap: var(--space-2);
   width: 100%;
-  min-height: 46px;
-  padding: var(--space-1_5) var(--space-2);
+  min-height: calc(var(--control-h) + var(--space-1));
+  padding: var(--space-1) var(--space-2);
   border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
   text-align: left;
-  box-shadow: none;
+  box-shadow: var(--shadow-xs);
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
-.host-switcher-trigger:hover:not(:disabled), .host-switcher-trigger[data-open] { border-color: var(--line-strong); background: var(--surface-2); }
-.host-switcher-glyph { position: relative; display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); }
+.host-switcher-trigger:hover:not(:disabled),
+.host-switcher-trigger[data-open] {
+  border-color: var(--control-line-hover);
+  background: var(--surface-hover);
+}
+.host-switcher-glyph {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-2);
+}
 .host-switcher-glyph[data-remote] { background: var(--info-soft); color: var(--info); }
 .host-switcher-copy { display: grid; flex: 1; min-width: 0; line-height: 1.25; }
-.host-switcher-copy strong { overflow: hidden; font-size: var(--fs-control); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.host-switcher-copy strong { overflow: hidden; font-size: var(--fs-control); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
 .host-switcher-copy small { overflow: hidden; margin-top: var(--space-0_5); color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); text-overflow: ellipsis; white-space: nowrap; }
 .host-switcher-trigger[data-remote] .host-switcher-copy small { font-family: var(--font-mono); font-size: var(--fs-micro); }
 .host-switcher-caret { flex: none; color: var(--text-3); }
 .host-switcher-trigger[data-variant="chip"],
-.host-switcher-trigger[data-variant="chip"]:hover:not(:disabled) { width: auto; max-width: 240px; min-height: 28px; gap: var(--space-1_5); padding: 0 var(--space-2) 0 var(--space-1); border-radius: var(--radius-pill); }
+.host-switcher-trigger[data-variant="chip"]:hover:not(:disabled) {
+  width: auto;
+  max-width: 240px;
+  min-height: 28px;
+  gap: var(--space-1_5);
+  padding: 0 var(--space-2) 0 var(--space-1);
+  border-radius: var(--radius-pill);
+}
 .host-switcher-trigger[data-variant="chip"] .host-switcher-glyph { width: 20px; height: 20px; border-radius: var(--radius-pill); }
 .host-switcher-trigger[data-variant="chip"] .host-switcher-copy strong { font-size: var(--fs-caption); font-weight: var(--fw-medium); }
 
-/* The navigation as a column: an icon and a name per row, pages at the top, app-wide tools at the bottom. */
-.nav { display: flex; flex: 1; flex-direction: column; justify-content: space-between; gap: var(--space-2); min-width: 0; min-height: 0; padding: var(--space-1) var(--space-2) var(--space-2); }
+/* Navigation layout: Spotlight search pill -> Primary pages -> Bottom utility footer. */
+.nav {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-2_5);
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-1_5) var(--space-2_5) var(--space-2_5);
+}
 .nav-group { display: flex; flex: none; flex-direction: column; gap: var(--space-0_5); min-width: 0; }
-/* A window too short for everything scrolls the pages; search, theme and settings stay in view. */
-.nav-group[data-group="pages"] { flex: 0 1 auto; min-height: 0; overflow: hidden auto; scrollbar-width: none; }
+.nav-group[data-group="pages"] { flex: 1 1 auto; min-height: 0; overflow: hidden auto; scrollbar-width: none; }
 .nav-group[data-group="pages"]::-webkit-scrollbar { display: none; }
+.nav-group[data-group="app"] {
+  margin-top: auto;
+  padding-top: var(--space-2_5);
+  border-top: 1px solid var(--sidebar-divider);
+  gap: var(--space-1_5);
+}
+.sidebar-utilities { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
+
 .nav button,
 .nav button:hover:not(:disabled) {
   position: relative;
@@ -158,55 +246,228 @@ main.content:focus, main.content:focus-visible { outline: none; }
   font-weight: var(--fw-medium);
   text-align: left;
   box-shadow: none;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
-.nav button:hover:not(:disabled), .nav button[data-open], .nav button[aria-haspopup="menu"][aria-expanded="true"] { background: var(--row-hover); color: var(--text); }
-.nav button.active { background: var(--selected); color: var(--text); font-weight: var(--fw-semibold); }
-.nav button.active:hover:not(:disabled) { background: var(--selected-hover); color: var(--text); font-weight: var(--fw-semibold); }
+.nav button:hover:not(:disabled),
+.nav button[data-open],
+.nav button[aria-haspopup="menu"][aria-expanded="true"] {
+  background: var(--row-hover);
+  color: var(--text);
+}
+.nav button.active {
+  background: var(--selected);
+  color: var(--accent-ink);
+  font-weight: var(--fw-semibold);
+}
+.nav button.active:hover:not(:disabled) {
+  background: var(--selected-hover);
+  color: var(--accent-ink);
+  font-weight: var(--fw-semibold);
+}
 .nav button:focus-visible,
-.nav button:hover:not(:disabled):focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
+.nav button:hover:not(:disabled):focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
 .nav-glyph,
-.nav .host-switcher-glyph { position: relative; display: grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: 0; background: none; color: var(--text-3); transition: color var(--fast) var(--ease); }
-.nav button:is(:hover:not(:disabled), .active) :is(.nav-glyph, .host-switcher-glyph) { color: var(--text); }
+.nav .host-switcher-glyph {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 0;
+  background: none;
+  color: var(--text-3);
+  transition: color var(--fast) var(--ease);
+}
+.nav button:hover:not(:disabled) :is(.nav-glyph, .host-switcher-glyph) { color: var(--text); }
+.nav button.active :is(.nav-glyph, .host-switcher-glyph) { color: var(--accent); }
 .nav-text,
-.nav .host-switcher-copy strong { display: block; flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; font: inherit; text-overflow: ellipsis; white-space: nowrap; }
-/* What a row says at its end: a shortcut or the value in use. */
-.nav-hint { flex: none; margin-left: auto; padding: 0; border: 0; background: none; box-shadow: none; color: var(--text-3); font-family: inherit; font-size: var(--fs-caption); font-weight: var(--fw-regular); }
-/* Sessions, counted at the end of the workbench row: waiting is a filled amber count, running a plain
-   one behind a ring. Folded, the two stand above and below the icon. */
-.nav-wait-pill, .nav-live-pill { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; line-height: 18px; }
-.nav-wait-pill { justify-content: center; min-width: 18px; margin-left: auto; padding: 0 var(--space-1_25); border-radius: var(--radius-pill); background: var(--warning-soft); color: var(--warning); font-weight: var(--fw-semibold); }
-.nav-live-pill { color: var(--text-3); font-weight: var(--fw-medium); }
+.nav .host-switcher-copy strong {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-hint {
+  flex: none;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--text-3);
+  font-family: inherit;
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-regular);
+}
+
+/* Spotlight-style quick search pill in the expanded non-workbench sidebar. */
+.shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command,
+.shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command:hover:not(:disabled) {
+  height: var(--control-h);
+  padding: 0 var(--space-2) 0 var(--space-2_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-3);
+  font-weight: var(--fw-regular);
+  box-shadow: var(--shadow-xs);
+}
+.shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command:hover:not(:disabled) {
+  border-color: var(--control-line-hover);
+  background: var(--surface-hover);
+  color: var(--text-2);
+}
+.shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command .nav-hint {
+  padding: 0 var(--space-1_25);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  line-height: 18px;
+}
+
+/* Expanded non-workbench bottom utility row: Settings label on left, icon-only mobile & theme on right. */
+.shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .sidebar-utilities > button:not(.sidebar-remote, .theme-cycle) {
+  flex: 1 1 auto;
+  width: auto;
+  height: var(--control-h);
+}
+.shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .sidebar-utilities > :is(.sidebar-remote, .theme-cycle) {
+  flex: none;
+  justify-content: center;
+  width: var(--control-h);
+  height: var(--control-h);
+  padding: 0;
+  gap: 0;
+}
+.shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .sidebar-utilities > :is(.sidebar-remote, .theme-cycle) :is(.nav-text, .nav-hint) {
+  display: none;
+}
+
+/* Live & waiting session count badges on the Workbench nav entry. */
+.nav-wait-pill,
+.nav-live-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  height: 20px;
+  padding: 0 var(--space-1_5);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.nav-wait-pill {
+  justify-content: center;
+  min-width: 20px;
+  margin-left: auto;
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-weight: var(--fw-semibold);
+}
+.nav-live-pill {
+  background: var(--live-soft);
+  color: var(--success);
+  font-weight: var(--fw-semibold);
+}
 .nav-text + .nav-live-pill { margin-left: auto; }
-.nav-live-pill::before { content: ''; box-sizing: border-box; width: 7px; height: 7px; border: 1.5px solid currentColor; border-radius: 50%; }
-/* The host entry shows where things run: the host's own name is its label. */
-.sidebar .host-switcher-trigger { border-color: transparent; }
+.nav-live-pill::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--live);
+}
+
+/* Host switcher inside the expanded sidebar footer. */
+.nav .host-switcher-trigger,
+.nav .host-switcher-trigger:hover:not(:disabled) {
+  height: calc(var(--control-h) + var(--space-1));
+  min-height: 0;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-xs);
+}
+.nav .host-switcher-trigger:hover:not(:disabled),
+.nav .host-switcher-trigger[data-open] {
+  border-color: var(--control-line-hover);
+  background: var(--surface-hover);
+}
 .nav .host-switcher-copy { display: block; flex: 1 1 auto; min-width: 0; line-height: inherit; }
 .nav .host-switcher-copy small { display: none; }
-.nav .host-switcher-glyph[data-remote], .nav button:hover:not(:disabled) .host-switcher-glyph[data-remote] { background: none; color: var(--info); }
+.nav .host-switcher-glyph[data-remote],
+.nav button:hover:not(:disabled) .host-switcher-glyph[data-remote] { background: none; color: var(--info); }
+
 .sidebar-remote-dot,
-.nav-glyph[data-notice]::after { content: ''; position: absolute; top: -2px; right: -3px; box-sizing: content-box; width: 7px; height: 7px; border: 2px solid var(--sidebar); border-radius: 50%; background: var(--warning); }
+.nav-glyph[data-notice]::after {
+  content: '';
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  box-sizing: content-box;
+  width: 7px;
+  height: 7px;
+  border: 2px solid var(--sidebar);
+  border-radius: 50%;
+  background: var(--warning);
+}
 .nav-glyph[data-notice="danger"]::after { background: var(--danger); }
-.sidebar-update .nav-glyph, .nav .sidebar-update:hover:not(:disabled) .nav-glyph,
+.sidebar-update,
+.sidebar-update:hover:not(:disabled) {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.sidebar-update .nav-glyph,
+.nav .sidebar-update:hover:not(:disabled) .nav-glyph,
 .sidebar-update .nav-hint { color: var(--warning); }
 .sidebar-update .nav-hint { font-weight: var(--fw-semibold); }
 .sidebar-remote[data-state="ready"] .sidebar-remote-dot { background: var(--text-3); }
-.sidebar-remote[data-state="online"] .sidebar-remote-dot { background: var(--success); }
+.sidebar-remote[data-state="online"] .sidebar-remote-dot { background: var(--live); }
 .sidebar-remote[data-state="error"] .sidebar-remote-dot { background: var(--danger); }
 .nav .sidebar-remote[data-state="error"] :is(.nav-glyph, .nav-hint) { color: var(--danger); }
-/* The reason under a menu entry. */
+
 .menu-detail { max-width: 280px; margin: 0; padding: 0 var(--space-2_5) var(--space-1_5); color: var(--text-2); font-size: var(--fs-caption); line-height: 1.45; overflow-wrap: anywhere; }
-.sidebar-tip { position: fixed; z-index: var(--z-popover); display: grid; gap: var(--space-0_5); max-width: 320px; padding: var(--space-1_5) var(--space-2_5); border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface-raised); box-shadow: var(--shadow-md); color: var(--text); font-size: var(--fs-caption); line-height: 1.45; overflow-wrap: anywhere; white-space: pre-line; pointer-events: none; transform: translateY(-50%); }
+.sidebar-tip {
+  position: fixed;
+  z-index: var(--z-popover);
+  display: grid;
+  gap: var(--space-0_5);
+  max-width: 320px;
+  padding: var(--space-1_5) var(--space-2_5);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-md);
+  color: var(--text);
+  font-size: var(--fs-caption);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
 .sidebar-tip strong { font-weight: var(--fw-semibold); }
 .sidebar-tip span { color: var(--text-3); }
 
-/* Pages fill the width they get. .content-inner is the "page" container: a page picks its columns and
-   its reading width from @container page (...), so an open sidebar or a wide screen both count.
-   The card is the page's one surface: what a page paints with --bg continues it. --page-h is the height
-   a page can see at once, for what sticks inside it. */
+/* ---------- Content Stage --------------------------------------------- */
+
 .content { min-width: 0; min-height: 0; margin: 0; overflow: auto; scrollbar-gutter: stable; border-radius: 0; background: var(--bg); box-shadow: none; }
 .content:not(.content-workbench) { --bg: var(--surface); --page-h: calc(100dvh - max(var(--window-bar-h), var(--space-2)) - var(--space-2)); }
-/* The title bar band stands above the card, so what sticks inside a page sticks to its very top. */
 .content > .content-inner { --window-bar-h: 0px; }
 .content-workbench { background: var(--surface); }
 .content:not(.content-workbench) > .content-inner { container: page / inline-size; }
@@ -223,7 +484,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
 
 .page-head { display: flex; flex: none; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-2_5) var(--space-5); margin-bottom: var(--space-4); }
 .page-head > * { min-width: 0; }
-.page-head h1 { font-size: var(--fs-page); line-height: 1.25; letter-spacing: -.02em; font-weight: var(--fw-semibold); }
+.page-head h1 { font-size: var(--fs-page); line-height: 1.25; letter-spacing: -.025em; font-weight: var(--fw-semibold); color: var(--text); }
 .page-head h1:focus { outline: none; }
 .page-head > div { position: relative; }
 .page-head p { margin-top: var(--space-1); max-width: 66ch; color: var(--text-3); font-size: var(--fs-control); font-weight: var(--fw-regular); line-height: 1.5; }
@@ -232,102 +493,172 @@ main.content:focus, main.content:focus-visible { outline: none; }
 .page-head[data-compact] p { margin-top: 0; font-size: var(--fs-caption); }
 .page-head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .page-head-actions kbd { margin-left: var(--space-1); padding: 0 var(--space-1); border-width: 1px; font-size: var(--fs-micro); line-height: 16px; box-shadow: none; background: transparent; color: var(--text-3); }
-/* Kept for feature consumers; the home shell itself uses the same quiet header. */
 .page-head[data-variant="hero"] { margin-bottom: var(--space-4); }
 .page-head[data-variant="hero"] h1 { font-size: var(--fs-page); }
 
 @media (min-width: 761px) {
-  .content { margin: var(--space-2) var(--space-2) var(--space-2) var(--space-1); border-radius: var(--radius-lg); box-shadow: 0 0 0 1px var(--line); }
+  .content {
+    margin: var(--space-2) var(--space-2) var(--space-2) 0;
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-canvas);
+  }
   html:is([data-native="windows"], [data-native="linux"]) .shell[data-window-band] .content { margin-top: var(--window-bar-h); }
-  /* The session title bar holds the caption buttons here: they stay flush with the window's corner. */
   html:is([data-native="windows"], [data-native="linux"]) .content-workbench { margin-top: 0; margin-right: 0; border-radius: var(--radius-lg) 0 0 var(--radius-lg); }
-  /* Focus mode: the session has the whole window. */
+  /* Focus mode: the session owns the whole window. */
   .shell[data-focus="true"] .content { margin: 0; border-radius: 0; box-shadow: none; }
   .shell[data-focus="true"] .sidebar { visibility: hidden; }
 
-  /* Folded: one column of icons. The traffic lights take the band, so the toggle moves below it. */
+  /* Folded icon-only rail (56px; 76px on macOS so traffic lights x<76, y<40 stay clear). */
   .shell[data-sidebar-collapsed="true"] .brand { padding: 0; }
   .shell[data-sidebar-collapsed="true"] :is(.brandmark, .brand-name) { display: none; }
-  .shell[data-sidebar-collapsed="true"] .sidebar-toggle { right: calc((var(--side-w) - 36px) / 2); width: 36px; height: 32px; top: 4px; }
+  .shell[data-sidebar-collapsed="true"] .sidebar-toggle {
+    right: calc((var(--side-w) - 36px) / 2);
+    width: 36px;
+    height: 32px;
+    top: 4px;
+  }
   html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .brand { height: calc(var(--chrome-h) + 34px); }
   html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .sidebar-toggle { top: var(--chrome-h); }
-  .shell[data-sidebar-collapsed="true"] .nav button { justify-content: center; gap: 0; width: 36px; padding: 0; }
-  .shell[data-sidebar-collapsed="true"] .nav { align-items: center; }
+  .shell[data-sidebar-collapsed="true"] .nav {
+    align-items: center;
+    padding: var(--space-1_5) var(--space-1_5) var(--space-2_5);
+    gap: var(--space-1_5);
+  }
+  .shell[data-sidebar-collapsed="true"] .nav-group { align-items: center; width: 100%; }
+  .shell[data-sidebar-collapsed="true"] .sidebar-utilities { flex-direction: column; align-items: center; width: 100%; }
+  .shell[data-sidebar-collapsed="true"] .nav button,
+  .shell[data-sidebar-collapsed="true"] .nav .host-switcher-trigger {
+    justify-content: center;
+    gap: 0;
+    width: 36px;
+    height: 34px;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+  }
+  .shell[data-sidebar-collapsed="true"] .nav button:hover:not(:disabled),
+  .shell[data-sidebar-collapsed="true"] .nav .host-switcher-trigger:hover:not(:disabled) {
+    background: var(--row-hover);
+  }
+  .shell[data-sidebar-collapsed="true"] .nav button.active { background: var(--selected); }
+  .shell[data-sidebar-collapsed="true"] .nav button.active:hover:not(:disabled) { background: var(--selected-hover); }
   .shell[data-sidebar-collapsed="true"] .nav :is(.nav-text, .nav-hint, .host-switcher-copy, .host-switcher-caret) { display: none; }
-  /* The counts stand above and below the icon, so three characters fit without touching it. */
-  .shell[data-sidebar-collapsed="true"] .nav button:has(> :is(.nav-wait-pill, .nav-live-pill)) { flex-direction: column; gap: var(--space-0_5); height: auto; min-height: var(--nav-row-h); padding: var(--space-1) 0; }
-  .shell[data-sidebar-collapsed="true"] :is(.nav-wait-pill, .nav-live-pill) { margin: 0; font-size: var(--fs-micro); line-height: 16px; }
+  .shell[data-sidebar-collapsed="true"] .nav button:has(> :is(.nav-wait-pill, .nav-live-pill)) {
+    flex-direction: column;
+    gap: var(--space-0_5);
+    height: auto;
+    min-height: 36px;
+    padding: var(--space-1) 0;
+  }
+  .shell[data-sidebar-collapsed="true"] :is(.nav-wait-pill, .nav-live-pill) {
+    height: 16px;
+    margin: 0;
+    padding: 0 var(--space-1);
+    font-size: var(--fs-micro);
+  }
   .shell[data-sidebar-collapsed="true"] .nav-wait-pill { order: -1; }
   .shell[data-sidebar-collapsed="true"] .nav-live-pill { gap: var(--space-0_75); }
 
-  /* The bar of the pages: an icon above its short name. */
-  .shell:not([data-context="workbench"]) .brand { padding: 0; }
-  .shell:not([data-context="workbench"]) :is(.brandmark, .brand-name) { display: none; }
-  .shell:not([data-context="workbench"]) .sidebar-toggle { top: 4px; right: calc((var(--side-w) - 36px) / 2); width: 36px; height: 32px; }
-  html[data-native="macos"] .shell:not([data-context="workbench"]) .brand { height: calc(var(--chrome-h) + 34px); }
-  html[data-native="macos"] .shell:not([data-context="workbench"]) .sidebar-toggle { top: var(--chrome-h); }
-  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav { padding-inline: var(--space-0_5); }
-  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav button { flex-direction: column; justify-content: center; gap: var(--space-0_5); height: calc(var(--nav-row-h) + 14px); padding: 0; font-size: var(--fs-micro); line-height: 1.25; text-align: center; }
-  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav button.active { font-weight: var(--fw-medium); }
-  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav :is(.nav-hint, .host-switcher-caret),
-  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .sidebar-update .nav-text { display: none; }
-  /* What to do is the short name of a new version. */
-  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .sidebar-update .nav-hint { display: block; margin: 0; font-size: var(--fs-micro); }
-  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .host-switcher-copy { flex: none; width: 100%; text-align: center; }
-  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .host-switcher-copy strong { font-size: var(--fs-micro); font-weight: var(--fw-medium); }
-  /* What waits is an amber badge on the icon's corner; what runs is one quiet line under the name. */
-  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav button:has(> .nav-live-pill) { height: calc(var(--nav-row-h) + 28px); }
-  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav-wait-pill { position: absolute; top: 2px; left: calc(50% + 8px); min-width: 16px; margin: 0; background: var(--warning); color: var(--on-warning); padding: 0 var(--space-1); box-shadow: 0 0 0 2px var(--sidebar); font-size: var(--fs-micro); line-height: 15px; }
-  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav-live-pill { margin: 0; gap: var(--space-0_75); font-size: var(--fs-micro); font-weight: var(--fw-regular); line-height: 14px; }
-  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav-live-pill::before { width: 5px; height: 5px; border: 0; background: var(--live); }
-  /* Folded to icons it is narrower than the traffic lights: the page keeps clear of them. */
-  html[data-native="macos"] .shell:not([data-context="workbench"], [data-focus="true"])[data-sidebar-collapsed="true"] { --window-bar-h: 32px; }
-  html[data-native="macos"] .shell:not([data-context="workbench"], [data-focus="true"])[data-sidebar-collapsed="true"] .content { position: static; margin-top: var(--window-bar-h); }
-  html[data-native="macos"] .shell:not([data-context="workbench"], [data-focus="true"])[data-sidebar-collapsed="true"] .window-bar { left: var(--side-w); height: var(--window-bar-h); }
-
-  /* The session list has the height; the navigation is one row of icons below it. */
+  /* Workbench expanded: session list occupies the sidebar height; bottom dock holds host + nav icons. */
   .shell[data-context="workbench"] .nav { flex: none; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav { display: grid; grid-template-columns: repeat(var(--nav-shown), minmax(0, 1fr)); gap: var(--space-1) 0; margin: 0 var(--space-2); padding: var(--space-1) 0 var(--space-2); }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group { display: contents; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > * { grid-row: 3; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > button:not(.sidebar-remote, .sidebar-update),
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav .nav-more { justify-content: center; gap: 0; height: 32px; padding: 0; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > button:not(.sidebar-remote, .sidebar-update) > :is(.nav-text, .nav-hint, .nav-live-pill, .nav-wait-pill) { display: none; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav {
+    display: grid;
+    grid-template-columns: repeat(var(--nav-shown), minmax(0, 1fr));
+    gap: var(--space-1_5) var(--space-0_5);
+    margin: 0 var(--space-2_5);
+    padding: var(--space-2) 0 var(--space-2_5);
+    border-top: 1px solid var(--sidebar-divider);
+  }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group,
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-utilities { display: contents; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > *,
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-utilities > * { grid-row: 3; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group[data-group="pages"] > button { order: 0; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav .sidebar-command { order: 1; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav .theme-cycle { order: 2; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav .sidebar-utilities > button:not(.sidebar-remote, .theme-cycle) { order: 3; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav .nav-more { order: 4; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav button:not(.sidebar-remote, .sidebar-update, .host-switcher-trigger),
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav .nav-more {
+    justify-content: center;
+    gap: 0;
+    height: 32px;
+    padding: 0;
+  }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav button:not(.sidebar-remote, .sidebar-update, .host-switcher-trigger) > :is(.nav-text, .nav-hint, .nav-live-pill, .nav-wait-pill) {
+    display: none;
+  }
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > .sidebar-update { grid-row: 1; grid-column: 1 / -1; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > :is(.sidebar-host, .sidebar-remote) { grid-row: 2; grid-column: 1 / -1; }
-  /* The host keeps the row for its name; beside it the phone is one icon like those below, whose mark,
-     tooltip and spoken name carry its state. */
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > .sidebar-host,
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-utilities > .sidebar-remote { grid-row: 2; grid-column: 1 / -1; }
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav:has(.sidebar-remote) .sidebar-host { grid-column: 1 / -2; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav:has(.sidebar-remote) .host-switcher-trigger { gap: var(--space-2); padding-right: var(--space-1); }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-host ~ .sidebar-remote { grid-column: -2 / -1; justify-content: center; padding: 0; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-host ~ .sidebar-remote :is(.nav-text, .nav-hint) { display: none; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav:has(.sidebar-remote) .host-switcher-trigger { gap: var(--space-2); padding-right: var(--space-1_5); }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav:has(.sidebar-host) .sidebar-remote {
+    grid-column: -2 / -1;
+    justify-content: center;
+    height: calc(var(--control-h) + var(--space-1));
+    padding: 0;
+  }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav:has(.sidebar-host) .sidebar-remote :is(.nav-text, .nav-hint) { display: none; }
   .shell[data-context="workbench"][data-sidebar-collapsed="true"] .nav { padding-top: var(--space-1_5); }
+  .shell[data-context="workbench"][data-sidebar-collapsed="true"] .nav-group[data-group="app"] { padding-top: 0; border-top: 0; }
+  .shell[data-context="workbench"][data-sidebar-collapsed="true"] .nav-group[data-group="search"],
+  .shell[data-context="workbench"][data-sidebar-collapsed="true"] .nav-group[data-group="pages"],
+  .shell[data-context="workbench"][data-sidebar-collapsed="true"] .sidebar-utilities { display: contents; }
 }
 
-/* Narrow windows (<=760px): the navigation becomes one row above the content, pages with their names
-   and the app-wide tools as icons. */
+/* Narrow windows (<=760px): compact single-row top bar above the content. */
 @media (max-width: 760px) {
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .sidebar-context, .sidebar-toggle, .brand-name { display: none; }
-  .sidebar { flex-flow: row nowrap; align-items: center; gap: var(--space-1_5); height: var(--chrome-h); max-width: 100%; padding: 0 var(--space-2_5); border-bottom: 1px solid var(--sidebar-edge); }
+  .sidebar {
+    flex-flow: row nowrap;
+    align-items: center;
+    gap: var(--space-1_5);
+    height: var(--chrome-h);
+    max-width: 100%;
+    padding: 0 var(--space-2_5);
+    border-bottom: 1px solid var(--sidebar-edge);
+  }
   .brand { height: 28px; padding: 0; }
   .brandmark { width: 20px; height: 20px; }
   .nav { flex: 1 1 auto; flex-direction: row; align-items: center; gap: var(--space-1); min-width: 0; padding: 0; }
   .nav-group { flex-direction: row; align-items: center; }
-  .nav-group[data-group="pages"] { flex: 0 1 auto; margin: 0; padding: 0; overflow: auto hidden; }
+  .nav-group[data-group="pages"] { flex: 0 1 auto; order: 0; margin: 0; padding: 0; overflow: auto hidden; }
+  .nav-group[data-group="search"] { order: 1; margin-left: auto; }
+  .nav-group[data-group="app"] { order: 2; margin-top: 0; padding-top: 0; border-top: 0; gap: var(--space-0_5); }
+  .sidebar-utilities { display: contents; }
   .nav button,
-  .nav button:hover:not(:disabled) { gap: var(--space-1); width: auto; height: 30px; padding: 0 var(--space-2) 0 var(--space-1_5); border-radius: var(--radius-sm); font-size: var(--fs-caption); }
+  .nav button:hover:not(:disabled) {
+    gap: var(--space-1);
+    width: auto;
+    height: 30px;
+    padding: 0 var(--space-2) 0 var(--space-1_5);
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-caption);
+  }
+  .nav-group[data-group="search"] button,
+  .nav-group[data-group="search"] button:hover:not(:disabled),
   .nav-group[data-group="app"] button,
-  .nav-group[data-group="app"] button:hover:not(:disabled) { justify-content: center; width: 30px; padding: 0; }
+  .nav-group[data-group="app"] button:hover:not(:disabled) {
+    justify-content: center;
+    width: 30px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .nav-group[data-group="search"] button:hover:not(:disabled),
+  .nav-group[data-group="app"] button:hover:not(:disabled) { background: var(--row-hover); }
+  .nav-group[data-group="search"] .nav-text,
   .nav-group[data-group="app"] .nav-text,
   .nav :is(.nav-hint, .host-switcher-copy, .host-switcher-caret) { display: none; }
   .nav-live-pill, .nav-wait-pill, .nav-text + .nav-live-pill { margin-left: 0; }
-  /* Room is short: the pages keep their icons, the open one also its name (App measures the row). */
   .nav[data-labels="active"] [data-group="pages"] button:not(.active) .nav-text,
   .nav[data-labels="none"] [data-group="pages"] .nav-text { display: none; }
   .content:not(.content-workbench) { --page-h: calc(100dvh - var(--chrome-h)); }
   .page-head { margin-bottom: var(--space-3_5); }
-  /* The row is the title bar here: caption buttons sit flush at its right end, traffic lights at its left. */
   html[data-native] { --window-bar-h: 0px; }
   html[data-native] .sidebar { padding-right: calc(var(--caption-w) + var(--space-2)); }
   html[data-native] .window-bar { left: auto; height: var(--chrome-h); }

@@ -1,9 +1,9 @@
 /** One stored width for the expanded sidebar: every page shares it, so its frame never moves between them. */
-export const DEFAULT_SIDEBAR_WIDTH = 264;
+export const DEFAULT_SIDEBAR_WIDTH = 240;
 export const MIN_SIDEBAR_WIDTH = 216;
 export const MAX_SIDEBAR_WIDTH = 392;
 /** The folded sidebar; `--rail-folded-w` in shell.css. */
-export const FOLDED_SIDEBAR_WIDTH = 52;
+export const FOLDED_SIDEBAR_WIDTH = 56;
 const KEY = 'cliora:workbench-rail-width';
 
 export function readSidebarWidth(): number {
