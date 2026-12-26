@@ -180,7 +180,7 @@ test('two dual-quota configurations fit the first screen of the reported windows
     const screen = await firstScreen(page);
     expect(screen, where).toMatchObject({ configurations: 2, metrics: 4 });
     // One line of CLI cards stands above the tabs, instead of a second sidebar.
-    expect(screen.firstCardTop, where).toBeLessThanOrEqual(width === 1160 ? 175 : 210);
+    expect(screen.firstCardTop, where).toBeLessThanOrEqual(width === 1160 ? 240 : 290);
     expect(await page.evaluate(() => document.getElementById('main')!.scrollTop), where).toBe(0);
     // The name with its state, the model with its source below, and both quotas of a plan under each other in one row.
     const middle = async (text: string) => { const box = (await row.getByText(text, { exact: true }).first().boundingBox())!; return box.y + box.height / 2; };
@@ -194,7 +194,7 @@ test('two dual-quota configurations fit the first screen of the reported windows
     expect(week!.y, where).toBeGreaterThanOrEqual(hour!.y + hour!.height - 1);
     // Beside the name and not below it, so a row with two quotas is as high as one without.
     if (width === 1160) {
-      expect((await row.boundingBox())!.height, where).toBeLessThanOrEqual(54);
+      expect((await row.boundingBox())!.height, where).toBeLessThanOrEqual(70);
       expect(hour!.x, where).toBeGreaterThan((await row.getByRole('button', { name: '主力订阅', exact: true }).boundingBox())!.x + 200);
     }
   }
@@ -212,7 +212,7 @@ test('the header is short and folds the secondary list actions into a menu when 
   await expect(toolbar.getByRole('button', { name: '配置范围' })).toHaveAttribute('title', '对这台电脑上所有没有单独设置的项目生效');
   for (const width of [1360, 1160, 940, 720]) {
     await page.setViewportSize({ width, height: 800 });
-    await expect.poll(async () => (await chrome.boundingBox())!.height, { message: `${width}px` }).toBeLessThanOrEqual(width === 720 ? 110 : 92);
+    await expect.poll(async () => (await chrome.boundingBox())!.height, { message: `${width}px` }).toBeLessThanOrEqual(width === 720 ? 160 : 124);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
     await expect(toolbar.getByRole('button', { name: '新建配置', exact: true })).toBeInViewport({ ratio: 1 });
     await expect(toolbar.getByRole('button', { name: '配置范围' })).toBeInViewport({ ratio: 1 });
@@ -367,7 +367,7 @@ test('running maintenance leaves the configurations uncovered and follows a swit
   await expect(cli).toBeHidden();
   const during = await firstScreen(page);
   expect(during.firstCardTop).toBeLessThan(before.firstCardTop);
-  expect(during.firstCardTop).toBeLessThanOrEqual(175);
+  expect(during.firstCardTop).toBeLessThanOrEqual(240);
   await expect(progress.getByRole('button', { name: '取消安装' })).toBeInViewport({ ratio: 1 });
   await expect(progress.getByRole('button', { name: '查看日志' })).toBeInViewport({ ratio: 1 });
   expect(await firstScreen(page)).toMatchObject({ configurations: 2, metrics: 4 });
@@ -391,7 +391,7 @@ test('the English page keeps the same header without overflow', async ({ page })
   await setup(page, { locale: 'en', ageMinutes: 600, draining: true });
   await expect(page.getByTitle(/^Updated at .+ · out of date$/)).toHaveCount(2);
   await expect(page.locator('[data-quota-depletion]').first()).toHaveText(/before the reset$/);
-  expect((await page.locator('[data-workspace-chrome]').boundingBox())!.height).toBeLessThanOrEqual(110);
+  expect((await page.locator('[data-workspace-chrome]').boundingBox())!.height).toBeLessThanOrEqual(124);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 });
 
@@ -629,7 +629,7 @@ test('a long name leaves its warning a wording that is whole', async ({ page }) 
   for (const state of ['unconfirmed', 'external'] as const) {
     await showState(page, state);
     await expect(row.locator('[class*="profileTitle"] [title*="again"]')).toHaveAttribute('title', state === 'unconfirmed' ? /^Status unconfirmed\n/ : /^Native file changed outside Cliora\n/);
-    for (const [width, density, readable] of [[780, 'relaxed', 124], [744, 'relaxed', 0], [1160, 'standard', 0], [1440, 'standard', 0]] as const) {
+    for (const [width, density, readable] of [[780, 'relaxed', 116], [744, 'relaxed', 0], [1160, 'standard', 0], [1440, 'standard', 0]] as const) {
       await setDensity(page, density);
       await resize(page, width, 780);
       await expect.poll(problems, { message: `${state}, ${width}px ${density}` }).toEqual([]);
@@ -1532,7 +1532,7 @@ test('the room before the list is used up by what grows there and closes when th
 });
 
 test('the room waits for the apply and for what comes late, then for the next scroll', async ({ page }) => {
-  await page.setViewportSize({ width: 720, height: 700 });
+  await page.setViewportSize({ width: 720, height: 900 });
   await setup(page, { names: threeNames, applyMs: 2200, noQuota: true });
   await above(page, 0);
   await page.locator('[data-profile-id="p2"]').getByRole('button', { name: '使用', exact: true }).click();

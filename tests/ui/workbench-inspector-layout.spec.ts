@@ -405,7 +405,7 @@ for (const width of [1360, 720]) test(`a running patch is one line everywhere, w
   const step = inspector.locator('[data-item-id="tool:patch"]');
   const row = step.locator('button[aria-expanded]').first();
   await expect(row).toHaveText('修改 ExportPanel.tsx 等 2 个文件');
-  expect((await step.boundingBox())!.height).toBeLessThanOrEqual(34);
+  expect((await step.boundingBox())!.height).toBeLessThanOrEqual(36);
   await row.click();
   const code = step.locator('[data-acp-tool-title] code');
   await expect(code).toHaveText(PATCH, { useInnerText: true });

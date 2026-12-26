@@ -184,8 +184,8 @@ for (const count of [0, 1, 2, 30]) test(`${count} managed CLIs get a complete la
   }
   if (count < 2) return;
   const list = cliList(page);
-  await expect(list.getByRole('textbox', { name: '搜索 CLI' })).toHaveCount(count > 10 ? 1 : 0);
-  await expect(list.getByRole('button', { name: /^需要处理/ })).toHaveCount(count > 10 ? 1 : 0);
+  await expect(page.getByRole('main').getByRole('textbox', { name: '搜索 CLI' })).toHaveCount(count > 10 ? 1 : 0);
+  await expect(page.getByRole('main').getByRole('button', { name: /^需要处理/ })).toHaveCount(count > 10 ? 1 : 0);
   // A long name is cut with its full text in the title, and nothing around the cards moves on a switch. (The name of
   // the open CLI ends at the update entry, so only its start follows its length.)
   await page.setViewportSize({ width: 1160, height: 780 });
@@ -210,7 +210,7 @@ test('thirty CLIs are reached by keyboard alone and the open one stays in view',
   await page.goto('/');
   await openCli(page, 'Demo 01');
   const list = cliList(page);
-  const search = list.getByRole('textbox', { name: '搜索 CLI' });
+  const search = page.getByRole('main').getByRole('textbox', { name: '搜索 CLI' });
   await search.focus();
   await page.keyboard.type('demo 27');
   await expect(list.locator('[data-tool-id]')).toHaveCount(1);
@@ -238,6 +238,36 @@ test('thirty CLIs are reached by keyboard alone and the open one stays in view',
   await expect(list.getByRole('status')).toHaveText('没有匹配的工具');
 });
 
+test('many CLIs stay on one line that slides by wheel, arrow and keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await setup(page, numbered(30));
+  await page.goto('/');
+  await openCli(page, 'Demo 01');
+  const list = cliList(page);
+  const line = list.locator('[data-tool-id]').first().locator('..');
+  const seen = () => line.evaluate((node) => ({ rows: new Set([...node.querySelectorAll('[data-tool-id]')].map((card) => Math.round(card.getBoundingClientRect().top))).size, left: Math.round(node.scrollLeft), end: node.scrollWidth - node.clientWidth }));
+  const arrow = (side: string) => list.locator(`[data-side="${side}"]`);
+  for (const width of [1024, 1160, 1920, 2560]) {
+    await page.setViewportSize({ width, height: 780 });
+    expect((await seen()).rows, `${width}`).toBe(1);
+    expect(await overflow(page), `${width}`).toBeLessThanOrEqual(0);
+  }
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await expect(arrow('before')).toHaveCount(0);
+  await arrow('after').click();
+  await expect.poll(async () => (await seen()).left).toBeGreaterThan(200);
+  await expect(arrow('before')).toHaveCount(1);
+  // A plain wheel goes sideways to the end; the page itself stays.
+  await line.hover();
+  await page.mouse.wheel(0, 20000);
+  await expect.poll(async () => { const now = await seen(); return now.end - now.left; }).toBeLessThanOrEqual(1);
+  await expect(arrow('after')).toHaveCount(0);
+  await cliItem(page, 'Demo 30').focus();
+  await page.keyboard.press('Home');
+  await expect(cliItem(page, 'Demo 01')).toBeFocused();
+  await expect(cliItem(page, 'Demo 01')).toBeInViewport({ ratio: 1 });
+});
+
 test('the list marks updates and problems without moving rows, and never calls an unknown state current', async ({ page }) => {
   await page.setViewportSize({ width: 1160, height: 780 });
   await setup(page, numbered(12), { demo_3: { latest: '1.4.0' }, demo_4: { broken: true }, demo_5: { failed: true }, demo_6: { latest: null }, demo_7: { missing: true } });
@@ -254,7 +284,7 @@ test('the list marks updates and problems without moving rows, and never calls a
   const expected = [1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 7].map((id) => `demo_${id}`);
   expect(await order()).toEqual(expected);
   await expect(list.getByRole('group', { name: '未安装' }).locator('[data-tool-id]')).toHaveCount(1);
-  const attention = list.getByRole('button', { name: /^需要处理/ });
+  const attention = page.getByRole('main').getByRole('button', { name: /^需要处理/ });
   await expect(attention).toHaveText('需要处理2');
   await attention.click();
   // The open CLI stays in the filtered list.

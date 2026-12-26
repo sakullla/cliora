@@ -1,7 +1,7 @@
 /* One look for every list a session starts from: the repositories of a business project, standalone
    directories and the folders of a host. Clean visual toolbar grouping, crisp hover & branch pills,
    and strict 140px name column minimum from 720px to 3000px. */
-.block { display: grid; align-content: start; gap: var(--space-2); min-width: 0; container: repos / inline-size; }
+.block { display: grid; align-content: start; gap: var(--space-3); min-width: 0; container: repos / inline-size; }
 .block[hidden] { display: none; }
 
 /* Heading: clearly grouped scope switcher, project selector, search, CLI selector, and add action. */
@@ -162,9 +162,9 @@
 .chipNote { margin-left: auto; padding-left: var(--space-2); color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dot { display: inline-block; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--wait); }
 
-/* Two columns as soon as a name keeps its >=140px room beside a branch and timestamp at every density. */
+/* One calm column; two only where both show whole names and whole branches. */
 .list { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: var(--space-4); min-width: 0; margin-inline: calc(var(--space-2) * -1); }
-@container repos (min-width: 920px) { .list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container repos (min-width: 1100px) { .list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 .item { position: relative; min-width: 0; border-radius: var(--radius); transition: background-color var(--fast) var(--ease); }
 .item:hover, .item:focus-within { background: var(--row-hover); }
@@ -259,8 +259,7 @@
 .item[data-unavailable] .used { visibility: hidden; }
 .primary button { background: var(--surface); }
 
-/* Half a page has room for the ones used most; the menu has the rest. */
-@container repos (min-width: 920px) and (max-width: 960px) { .rowActions > .extra { display: none; } }
+/* A narrow list has room for the ones used most; the menu has the rest. */
 @container repos (max-width: 560px) { .rowActions > .extra { display: none; } }
 /* Without a pointer that hovers they are always there, in a place of their own. */
 @media (hover: none) {
@@ -270,7 +269,7 @@
   .rowActions > .extra { display: none; }
 }
 /* A narrow heading is two whole lines, not a line and a remainder. */
-@container repos (max-width: 780px) {
+@container repos (max-width: 960px) {
   .headActions { flex-basis: 100%; }
   .headActions .search { flex: 1 1 140px; width: auto; max-width: none; }
 }

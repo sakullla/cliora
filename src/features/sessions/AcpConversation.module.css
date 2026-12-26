@@ -24,11 +24,7 @@
   gap: var(--space-2);
   padding: var(--space-3) var(--space-5) var(--space-4);
 }
-/* A new conversation: what it says and the input stand together above the middle. The room below them
-   closes with the first message, which moves the input to its place at the bottom. */
-.acpMain::after { content: ''; flex: 0 1 0; margin-top: calc(var(--space-2) * -1); transition: flex-grow var(--medium) var(--ease); }
-.acpMain[data-empty]::after { flex-grow: 1.5; }
-@media (prefers-reduced-motion: reduce) { .acpMain::after { transition: none; } }
+/* The input is at the bottom from the start: the first message does not move it. */
 
 .planAnchor {
   --acp-plan-inset: calc(var(--space-3) + var(--acp-scroll-gutter, 0px));

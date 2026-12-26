@@ -91,6 +91,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
   const { t } = useTranslation();
   const remoteReads = useRemoteReads(remoteTargetId, JSON.stringify([toolId, scope, projectPath]), true);
   const native = remoteReads.native;
+  const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const [packages, setPackages] = useState<SkillPackage[]>([]);
   const [nativeEntries, setNativeEntries] = useState<NativeSkillEntry[]>([]);
   const [listLoading, setListLoading] = useState(true);
@@ -736,7 +737,25 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
   function filePair(file: SkillFileChange, afterLabel: string) {
     return <details key={file.path} className={styles.fileChange}><summary>{file.path}</summary><div className={styles.fileDiff}><div><strong>{t('tools.skills.currentLabel')}</strong>{file.before !== null ? <pre>{file.before}</pre> : <small>{file.beforeSize === null ? t('tools.skills.notExists') : t('tools.skills.fileMeta', { size: file.beforeSize, digest: file.beforeDigest })}</small>}</div><div><strong>{afterLabel}</strong>{file.after !== null ? <pre>{file.after}</pre> : <small>{file.afterSize === null ? t('tools.agents.delete') : t('tools.skills.fileMeta', { size: file.afterSize, digest: file.afterDigest })}</small>}</div></div></details>;
   }
-  function entryButton(item: NativeSkillEntry) {
+  /** Own skills first, then one group for each plugin; one group alone needs no heading. */
+  function groupedEntries() {
+    const groups = new Map<string, NativeSkillEntry[]>();
+    for (const item of visible) {
+      const key = skillOrigin(item) === 'plugin' ? item.pluginName || t('tools.skills.sourcePlugin') : '';
+      groups.set(key, [...groups.get(key) ?? [], item]);
+    }
+    if (groups.size < 2) return visible.map(item => entryButton(item));
+    return [...groups].sort(([a], [b]) => Number(!!a) - Number(!!b)).map(([plugin, items]) => {
+      const closed = !filtering && folded.has(plugin);
+      return <section key={plugin} className={doc.rowGroup} aria-label={plugin || t('tools.skills.groupOwn')} data-skill-group={plugin || 'own'}>
+        <button type="button" className={doc.rowGroupHead} aria-expanded={!closed} disabled={filtering} onClick={() => setFolded(current => { const next = new Set(current); if (!next.delete(plugin)) next.add(plugin); return next; })}>
+          <Icon name={closed ? 'chevronRight' : 'chevronDown'} size={13} /><strong title={plugin}>{plugin || t('tools.skills.groupOwn')}</strong><span>{items.length}</span>
+        </button>
+        {!closed && items.map(item => entryButton(item, true))}
+      </section>;
+    });
+  }
+  function entryButton(item: NativeSkillEntry, grouped = false) {
     const entryOrigin = skillOrigin(item);
     const loadedWithPlugin = entryOrigin === 'plugin' && item.pluginEnabled === true && item.state !== 'unreadable';
     const current = external?.path === item.path || (!external && !!item.packageId && item.packageId === selectedId);
@@ -752,11 +771,12 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
       <span className={doc.rowTitle}><strong title={item.name}>{item.name}</strong></span>
       {summary && <span className={doc.rowSummary} title={summary}>{summary}</span>}
       <span className={doc.rowMeta}>
-        {entryOrigin === 'plugin' && <Badge>{t('tools.skills.sourcePlugin')}</Badge>}
-        {entryOrigin === 'plugin' && item.pluginName && <span className={doc.rowNote} title={item.pluginName}>{item.pluginName}</span>}
+        {!grouped && entryOrigin === 'plugin' && <Badge>{t('tools.skills.sourcePlugin')}</Badge>}
+        {!grouped && entryOrigin === 'plugin' && item.pluginName && <span className={doc.rowNote} title={item.pluginName}>{item.pluginName}</span>}
         {duplicate && <Badge tone="warning" title={t('tools.skills.duplicateNote')}>{t('tools.skills.stateDuplicate')}</Badge>}
         {specIssues && <Badge tone="warning">{t('tools.skills.specIssues')}</Badge>}
-        <Badge tone={tone}>{skillBadge(item)}</Badge>
+        {/* Under its plugin a skill that loads as expected has nothing to say. */}
+        {!(grouped && loadedWithPlugin) && <Badge tone={tone}>{skillBadge(item)}</Badge>}
       </span>
     </button>;
   }
@@ -925,7 +945,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
             ? <EmptyState icon={null} title={t('tools.skills.emptyTitle')} detail={t('tools.skills.emptyDetail')} action={!adding && (!remoteTargetId || remoteWritable) ? <Button variant="primary" disabled={busy} onClick={() => void openAdding()}><Icon name="plus" size={14} />{t('tools.skills.add')}</Button> : undefined} />
             : filtering && !visible.length
               ? <div className={doc.noMatch}><Icon name="search" size={18} /><p>{needle ? t('tools.skills.noMatchQuery', { query: query.trim() }) : t('tools.skills.noMatch')}</p><Button size="sm" onClick={clearFilters}>{t('tools.skills.clearFilters')}</Button></div>
-              : <nav className={doc.rows} aria-label={t('tools.skills.listLabel')}>{visible.map(entryButton)}</nav>}
+              : <nav className={doc.rows} aria-label={t('tools.skills.listLabel')}>{groupedEntries()}</nav>}
     document={adding || archiveSelection ? addForm : reading ? article : null}
   />;
 }

@@ -67,7 +67,7 @@
 
 .list, .detail { min-width: 0; min-height: 0; }
 .list { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr); align-content: start; grid-auto-rows: max-content; gap: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 0 0 var(--space-2) var(--space-2); }
-.group { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: var(--space-1_5); min-height: var(--rail-group-h); padding: 0 var(--space-2) var(--space-0_75); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-semibold); line-height: 1.35; }
+.group { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: var(--space-1_5); min-height: var(--row-h-compact); padding: var(--space-1_5) var(--space-2) var(--space-1); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-semibold); line-height: 1.35; }
 .group > span { padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--surface-3); color: var(--text-3); font-weight: var(--fw-medium); font-variant-numeric: tabular-nums; line-height: 18px; }
 .listSentinel { padding: var(--space-2_5); text-align: center; color: var(--text-3); font-size: var(--fs-caption); }
 

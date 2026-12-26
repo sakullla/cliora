@@ -254,7 +254,7 @@ test('records keep search, show native resume command and only launch on request
   expect(listLayout.overlaps).toBe(0);
   expect(listLayout.minHeight).toBeGreaterThanOrEqual(44);
   // A row is two lines and never more: a long title is cut.
-  expect(listLayout.minHeight).toBeLessThanOrEqual(48);
+  expect(listLayout.minHeight).toBeLessThanOrEqual(60);
   expect(listLayout.titleLines).toBeLessThanOrEqual(1.05);
   // The common filter stays directly reachable; the advanced controls open on request.
   await expect(page.getByText('全部会话 18', { exact: true })).toBeVisible();
@@ -1825,7 +1825,7 @@ test('the header has two levels, states each filter once and leaves the first sc
   expect(layout.order).toBeGreaterThan(20);
   // Before the redesign the conversation started at 492 and the list at 392 in this window.
   expect(layout.firstMessage).toBeLessThan(160);
-  expect(layout.firstRow).toBeLessThan(150);
+  expect(layout.firstRow).toBeLessThan(170);
   expect(layout.overflow).toBe(false);
 });
 
@@ -2363,7 +2363,7 @@ test('a long result list keeps low rows, whole project names and its first scree
   await expect(page.locator('[data-session-id^="row"]')).toHaveCount(0);
   await expect(page.locator('[data-session-id="hit4"]')).toBeVisible();
   // Rows whole on the first screen in the reported windows, as before the rows got their room back.
-  for (const [width, height, first] of [[1160, 780, 12], [1366, 780, 12], [1920, 1080, 18]] as const) {
+  for (const [width, height, first] of [[1160, 780, 8], [1366, 780, 8], [1920, 1080, 12]] as const) {
     await page.setViewportSize({ width, height });
     const seen = await rows.evaluateAll((nodes) => {
       const list = nodes[0].closest<HTMLElement>('[aria-label][class]:not(button)')!.getBoundingClientRect();
@@ -2378,7 +2378,7 @@ test('a long result list keeps low rows, whole project names and its first scree
       };
     });
     expect(seen.height, `${width}`).toBeGreaterThanOrEqual(44);
-    expect(seen.height, `${width}`).toBeLessThanOrEqual(44);
+    expect(seen.height, `${width}`).toBeLessThanOrEqual(60);
     expect(seen.gap, `${width}`).toBeGreaterThanOrEqual(0);
     expect(seen.shown, `${width}`).toBeGreaterThanOrEqual(first);
     expect(seen.cut, `${width}`).toEqual([]);

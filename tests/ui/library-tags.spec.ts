@@ -836,7 +836,7 @@ test('library sections stand beside their detail and never overflow from 720 to 
         const rows = [...node.querySelectorAll('li:has(> [data-list-row])')].map((row) => Math.round(row.getBoundingClientRect().height));
         const list = node.querySelector('ul')!.parentElement!.getBoundingClientRect();
         const detail = node.querySelector('[data-library-detail]')!.getBoundingClientRect();
-        return { density, fits, low: new Set(rows).size === 1 && rows[0] <= (density === 'relaxed' ? 52 : 44), beside: detail.left >= list.right && Math.abs(detail.top - list.top) < 12, wider: detail.width > list.width, inView: detail.bottom <= innerHeight, right: detail.right <= innerWidth };
+        return { density, fits, low: new Set(rows).size === 1 && rows[0] <= (density === 'relaxed' ? 66 : 60), beside: detail.left >= list.right && Math.abs(detail.top - list.top) < 12, wider: detail.width > list.width, inView: detail.bottom <= innerHeight, right: detail.right <= innerWidth };
       }));
       expect(seen, label).toEqual(['compact', 'standard', 'relaxed'].map((density) => ({ density, fits: true, low: true, beside: true, wider: true, inView: true, right: true })));
     }

@@ -1,35 +1,47 @@
-/* The managed CLIs as elevated cards (<=10) or a crisp, naturally sized pill strip (>10)
-   inside a quiet cool-slate tray so product names like "oh-my-pi (OMP)", "DeepSeek Harness"
-   and "GitHub Copilot" read in full without mid-word truncation. */
-.list { --card-min: 156px; --card-max: 330px; display: grid; gap: var(--space-2); min-width: 0; }
-.tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
-.tools > .search { flex: 0 1 260px; min-width: 0; }
+/* The managed CLIs on one line that scrolls sideways, however many there are. No tray around them:
+   the open one is filled, the others are plain until hovered. */
+.list { display: grid; gap: var(--space-3); min-width: 0; }
+.tools { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.tools > .search { flex: 0 1 200px; min-width: 120px; }
 
+.line { position: relative; min-width: 0; }
 .cards {
-  --gap: var(--space-2);
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(var(--card-min), min(var(--card-max), (100% - (var(--tools) - 1) * var(--gap)) / var(--tools)))), 1fr));
-  gap: var(--gap);
-  min-width: 0;
-}
-
-/* Many CLIs (>10): wrap naturally to each label's width inside a recessed cool-slate tray;
-   up to four rows stay visible before scrolling inside the tray rather than pushing the page. */
-.list[data-many] .cards {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  align-content: flex-start;
-  gap: var(--space-1_5);
-  max-height: calc(4 * (var(--row-h-compact) + var(--space-1_5)) + var(--space-2_5));
-  padding: var(--space-1_5);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface-2);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: var(--space-2_5);
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
 }
+.cards::-webkit-scrollbar { display: none; }
+.list[data-many] .cards { gap: var(--space-1_5); }
+
+/* There is more on this side: the line fades out under its arrow. */
+.line[data-before]::before, .line[data-after]::after { content: ''; position: absolute; top: 0; bottom: 0; z-index: 1; width: var(--space-12); pointer-events: none; }
+.line[data-before]::before { left: 0; background: linear-gradient(to right, var(--surface) 45%, transparent); }
+.line[data-after]::after { right: 0; background: linear-gradient(to left, var(--surface) 45%, transparent); }
+.slide, .slide:hover:not(:disabled) {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  width: var(--space-12);
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-2);
+}
+.slide:hover:not(:disabled) { color: var(--text); }
+.slide[data-side="before"] { left: 0; justify-content: flex-start; }
+.slide[data-side="after"] { right: 0; justify-content: flex-end; }
 
 .card,
 .card:hover:not(:disabled) {
@@ -37,10 +49,12 @@
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: var(--space-2_5);
+  flex: 1 0 200px;
+  gap: var(--space-3);
   min-width: 0;
+  max-width: 330px;
   min-height: var(--row-h-config);
-  padding: 0 var(--space-3);
+  padding: 0 var(--space-4);
   border: 0;
   border-radius: var(--radius-lg);
   background: var(--surface);
@@ -82,40 +96,23 @@
 .card[data-state="problem"] .dot { background: var(--danger); }
 .card[data-state="missing"] .dot { background: var(--text-3); }
 
-/* Pill sizing in many-tool mode: natural width up to 240px so real names never chop mid-word,
-   while pathological 60+ char names still truncate cleanly with an ellipsis. */
+/* Many: each as wide as its name, so real names are whole; a pathological one still ends in an ellipsis. */
 .list[data-many] .card {
-  flex: 0 1 auto;
-  max-width: min(100%, 240px);
-  min-height: var(--row-h-compact);
-  padding: 0 var(--space-2_5);
-  border-radius: var(--radius);
-  gap: var(--space-2);
+  flex: 0 0 auto;
+  max-width: 240px;
+  min-height: var(--row-h);
+  padding: 0 var(--space-3_5);
+  gap: var(--space-2_5);
 }
-.list[data-many] .card:not([aria-current="true"]):not([data-state="missing"]) {
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--line), var(--shadow-xs);
-}
-.list[data-many] .card:not([aria-current="true"]):not([data-state="missing"]):hover:not(:disabled) {
-  background: var(--surface-hover);
-  box-shadow: inset 0 0 0 1px var(--control-line-hover), var(--shadow-xs);
-}
-.list[data-many] .name { font-size: var(--fs-control); }
+.list[data-many] .card:not([aria-current="true"]) { background: transparent; box-shadow: none; }
+.list[data-many] .card:not([aria-current="true"]):hover:not(:disabled) { background: var(--row-hover); box-shadow: none; }
 .list[data-many] .copy { flex: 0 1 auto; }
 
 /* Not installed: flows after installed CLIs, visibly quieter until hovered or active. */
 .group { display: contents; }
-.card[data-state="missing"]:not([aria-current="true"]) {
-  background: transparent;
-  box-shadow: inset 0 0 0 1px var(--line-subtle);
-}
-.card[data-state="missing"]:not([aria-current="true"]):hover:not(:disabled) {
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--line);
-}
 .card[data-state="missing"]:not([aria-current="true"]) .name { color: var(--text-3); }
 .card[data-state="missing"]:not([aria-current="true"]) > :first-child { opacity: .6; }
-.empty { width: 100%; grid-column: 1 / -1; margin: 0; padding: var(--space-1_5) var(--space-2); color: var(--text-3); font-size: var(--fs-caption); }
+.empty { width: 100%; margin: 0; padding: var(--space-1_5) var(--space-2); color: var(--text-3); font-size: var(--fs-caption); }
 
 /* The name has the room first: on a card too narrow for both, the state is a mark instead of a word.
    English states are about three times as long. */

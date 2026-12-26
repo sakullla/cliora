@@ -411,7 +411,7 @@ test('narrow repository rows keep their name, path and worktree from overlapping
   expect(name && path && rowBox).toBeTruthy();
   // One line: the path follows the name.
   expect(path!.x).toBeGreaterThanOrEqual(name!.x + name!.width);
-  expect(rowBox!.height).toBeLessThanOrEqual(36);
+  expect(rowBox!.height).toBeLessThanOrEqual(44);
   expect(path!.y + path!.height).toBeLessThanOrEqual(rowBox!.y + rowBox!.height + 1);
 });
 
@@ -916,14 +916,14 @@ test('a uniquely named repository reads as one line and lines up with its neighb
   await expect(unique.locator('em')).toHaveCount(0);
   // One line each, whether or not a path or a checkout picker has to tell the row apart.
   const height = async (id: string) => Math.round((await project.locator(`[data-repository-id="${id}"]`).boundingBox())!.height);
-  expect(await height('repo-2')).toBeLessThanOrEqual(40);
+  expect(await height('repo-2')).toBeLessThanOrEqual(44);
   expect(await height('repo-0')).toBe(await height('repo-2'));
   const launch = async (id: string) => (await project.locator(`[data-repository-id="${id}"] [data-row-primary]`).boundingBox())!.x;
   expect(Math.abs(await launch('repo-0') - await launch('repo-2'))).toBeLessThanOrEqual(1);
 });
 
 test('large business projects open as lines in two columns, with smart prefix groups and a card view that is kept', async ({ page }) => {
-  await page.setViewportSize({ width: 1360, height: 900 });
+  await page.setViewportSize({ width: 1440, height: 900 });
   await install(page, 48);
   const names = [
     ...Array.from({ length: 8 }, (_, i) => `demo-common-mod-${i}`),
@@ -935,7 +935,7 @@ test('large business projects open as lines in two columns, with smart prefix gr
     const orig = app.__TAURI_INTERNALS__.invoke;
     const largeWorkspace = [{
       id: 'ws-large',
-      name: '端到端',
+      name: '示例项目',
       revision: 1,
       manifestPath: '/Users/dev/demo.dev-workspace.json',
       manifestRevision: 1,
@@ -1282,8 +1282,8 @@ for (const [locale, mixes] of [
       const check = (where: string, layouts: RepositoryLayout[]) => {
         for (const { view, density, width, columns, lines, wrong } of layouts) {
           if (view === 'list') {
-            // Always one line, and two columns as soon as each has room for a name beside its branch.
-            const expected = { lines: 1, columns: width >= 920 ? 2 : 1 };
+            // Always one line, and two columns only where each shows a whole name and a whole branch.
+            const expected = { lines: 1, columns: width >= 1100 ? 2 : 1 };
             if (lines !== expected.lines || columns !== expected.columns) wrong.push(`${lines} lines in ${columns} columns instead of ${expected.lines} in ${expected.columns}`);
           }
           if (wrong.length) found[`${mix}, ${where}, ${view} ${density} (${width}px)`] = wrong;
@@ -1295,7 +1295,7 @@ for (const [locale, mixes] of [
       }
       // Both sides of every width at which the list changes, and of those at which a card column is added, with the
       // least and the most room beside a name.
-      check('breakpoints', await repositoryLayouts(page, ['list'], [444, 480, 560, 780, 920, 1080, 1200].flatMap(width => [width - 1, width]), ['compact', 'relaxed']));
+      check('breakpoints', await repositoryLayouts(page, ['list'], [444, 480, 560, 960, 1100, 1200].flatMap(width => [width - 1, width]), ['compact', 'relaxed']));
       check('breakpoints', await repositoryLayouts(page, ['grid'], [444, 616, 668, 928, 1006, 1240, 1344].flatMap(width => [width - 1, width]), ['compact', 'relaxed']));
     }
     expect(found).toEqual({});

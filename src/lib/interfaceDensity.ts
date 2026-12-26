@@ -31,8 +31,8 @@ export interface DensityMetrics {
 /** Heights JavaScript lays out with. The first four mirror tokens.css; a native test compares them. */
 export const DENSITY_METRICS: Record<InterfaceDensity, DensityMetrics> = {
   compact: { control: 28, controlSmall: 24, row: 30, rowCompact: 26, rowDetail: 40, rowDetailNested: 36, rowGroup: 26 },
-  standard: { control: 32, controlSmall: 26, row: 34, rowCompact: 30, rowDetail: 44, rowDetailNested: 40, rowGroup: 28 },
-  relaxed: { control: 36, controlSmall: 30, row: 38, rowCompact: 34, rowDetail: 48, rowDetailNested: 44, rowGroup: 32 },
+  standard: { control: 36, controlSmall: 30, row: 44, rowCompact: 36, rowDetail: 52, rowDetailNested: 48, rowGroup: 32 },
+  relaxed: { control: 40, controlSmall: 34, row: 50, rowCompact: 40, rowDetail: 58, rowDetailNested: 54, rowGroup: 36 },
 };
 
 export interface InterfaceDensityState {

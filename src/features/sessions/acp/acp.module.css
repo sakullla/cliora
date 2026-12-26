@@ -396,13 +396,13 @@ details[open] > summary > .disclosure,
 .earlierTurnsBtn:hover { border-color: var(--line-strong); background: var(--acp-process-hover); color: var(--text); }
 .toolStepStack { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .emptyState {
-  display: flex; flex: 1 1 auto; flex-direction: column; align-items: center; justify-content: flex-end;
-  gap: var(--space-2_5); padding: var(--space-4); text-align: center; color: var(--text-2);
+  display: flex; flex: 1 1 auto; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--space-3); padding: var(--space-6) var(--space-4); text-align: center; color: var(--text-2);
 }
 .emptyIcon {
-  display: grid; place-items: center; width: 32px; height: 32px; color: var(--text-3);
+  display: grid; place-items: center; width: 40px; height: 40px; color: var(--text-3);
 }
-.emptyTitle { margin: 0; color: var(--text); font-size: var(--fs-title); font-weight: var(--fw-semibold); letter-spacing: -.01em; }
+.emptyTitle { margin: 0; color: var(--text); font-size: var(--fs-page); font-weight: var(--fw-semibold); letter-spacing: -.01em; }
 .emptyDirChip {
   display: inline-flex; align-items: center; gap: var(--space-1_5); max-width: 100%;
   min-height: 26px; padding: 0 var(--space-2_5);
@@ -2065,6 +2065,7 @@ button.autoApproveRow:hover .autoApproveSubject,
 .turnFailedTitle { font-size: var(--fs-caption); font-weight: var(--fw-semibold); color: var(--danger); }
 .turnFailedHint { font-size: var(--fs-micro); color: var(--text-3); }
 .turnFailedCopy { margin-left: auto; }
+.turnFailedNext { margin: 0; padding-left: var(--space-5); color: var(--text); line-height: 1.6; }
 .turnFailedDetail {
   margin: 0; padding-left: calc(var(--space-3) + var(--space-1_5));
   color: color-mix(in srgb, var(--danger) 82%, var(--text));

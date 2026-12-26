@@ -708,6 +708,7 @@ export default {
     stateDuplicate: 'Shadowed by duplicate',
     duplicateNote: 'The same skill name exists in several discovered sources; native precedence or merging may apply, and the native session decides which copy loads.',
     sourcePlugin: 'Plugin',
+    groupOwn: 'Your skills',
     pluginNotLoaded: 'Not currently loaded',
     pluginWillLoad: 'Loads with the plugin',
     pluginNotLoadedNamed: '{{name}} · not currently loaded',

@@ -55,6 +55,21 @@ test('Skill search also matches the plugin a skill comes from', async ({ page })
   await expect(list.getByRole('button', { name: /local-notes/ })).toBeVisible();
 });
 
+test('skills stand under the plugin they come from, own skills first, and a group folds', async ({ page }) => {
+  await mockPluginSkills(page);
+  const list = await openSkills(page);
+  await expect(list.locator('[data-skill-group]')).toHaveCount(3);
+  expect(await list.locator('[data-skill-group]').evaluateAll(groups => groups.map(group => group.getAttribute('data-skill-group')))).toEqual(['own', 'kits@kits-marketplace', 'fixture-dev@fixture-workflow']);
+  const head = list.getByRole('button', { name: /^kits@kits-marketplace/ });
+  await head.click();
+  await expect(head).toHaveAttribute('aria-expanded', 'false');
+  await expect(list.getByRole('button', { name: /collecting-swatches/ })).toHaveCount(0);
+  await expect(list.getByRole('button', { name: /fixture-deliver/ })).toBeVisible();
+  // A search looks into folded groups too.
+  await page.getByRole('searchbox', { name: '搜索 Skill' }).fill('swatches');
+  await expect(list.getByRole('button', { name: /collecting-swatches/ })).toBeVisible();
+});
+
 test('read-only Skill source starts a new selection where the press lands, even inside the old one', async ({ page }) => {
   await mockPluginSkills(page);
   const list = await openSkills(page);

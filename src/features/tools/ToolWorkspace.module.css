@@ -8,7 +8,9 @@
 .pageTitle:focus { outline: none; }
 
 /* ---------- Title line and cards ---------- */
-.chrome { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
+.searchSlot { flex: 0 1 auto; min-width: 0; margin-left: var(--space-3); }
+.searchSlot:empty { display: none; }
+.chrome { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); min-width: 0; }
 .chromeHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; min-height: var(--control-h); }
 .chromeTitle { display: flex; flex: 0 1 auto; align-items: center; gap: var(--space-2); min-width: 0; max-width: 45%; margin: 0; color: var(--text); font-family: var(--font-display); font-size: var(--fs-title); font-weight: var(--fw-semibold); line-height: 1.35; }
 .chromeTitle > strong { min-width: 0; overflow: hidden; font: inherit; text-overflow: ellipsis; white-space: nowrap; }
@@ -25,7 +27,8 @@
 .installStatus > strong { flex: none; max-width: 100%; overflow: hidden; color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
 .installStatus > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Above the cards the name, the version and the update stand together at the end of the line. */
-.workspace[data-list] .chromeTitle { margin-left: auto; color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-semibold); }
+/* It starts from nothing and takes what is left, so a long name is cut and never opens a second line. */
+.workspace[data-list] .chromeTitle { flex: 1 1 0; justify-content: flex-end; max-width: none; margin-left: auto; color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-semibold); }
 .workspace[data-list] .installStatus { flex: 0 1 auto; }
 /* The open card has the version already. */
 .workspace[data-list] .installStatus > strong { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -49,10 +52,10 @@
 }
 
 /* ---------- Tabs, and on the same line the scope and the actions of the open one ---------- */
-.bar { position: sticky; top: var(--window-bar-h); z-index: 4; display: flex; align-items: center; justify-content: space-between; gap: 0 var(--space-3); min-width: 0; margin: var(--space-1_5) 0 var(--space-2); padding: 0; border-bottom: 1px solid var(--line); background: var(--bg); }
+.bar { position: sticky; top: var(--window-bar-h); z-index: 4; display: flex; align-items: center; justify-content: space-between; gap: 0 var(--space-3); min-width: 0; margin: var(--space-4) 0 var(--space-5); padding: 0; border-bottom: 1px solid var(--line); background: var(--bg); }
 .taskBar { flex: 0 1 auto; min-width: 0; }
 /* Crisp bottom-indicator tab strip aligned flush on the bar's hairline divider. */
-.taskBar > .views { gap: var(--space-3_5); padding: 0; box-shadow: none; }
+.taskBar > .views { gap: var(--space-5); padding: 0; box-shadow: none; }
 .taskBar > .views > button { height: calc(var(--control-h) + var(--space-0_5)); padding: 0 var(--space-0_5); font-size: var(--fs-control); font-weight: var(--fw-medium); }
 .taskBar > .views > button[aria-selected="false"] { color: var(--text-2); font-weight: var(--fw-medium); }
 .taskBar > .views > button[aria-selected="false"]:hover { color: var(--text); }
@@ -206,7 +209,8 @@ div > .feedback { margin-bottom: var(--space-3); }
 .profileNote::before { flex: none; width: 1px; height: calc(var(--fs-caption) * 1.5); content: ''; }
 .profileNote > span { flex: 1 1 150px; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.profileActions { display: flex; grid-column: -2; flex: none; align-items: center; justify-content: flex-end; gap: var(--space-0_5); height: var(--choice-w); }
+/* Smaller controls than elsewhere: the width they save is what the source and the reset time need to be whole. */
+.profileActions { --control-h-sm: var(--control-h-xs); --control-pad-x-sm: var(--space-2_5); display: flex; grid-column: -2; flex: none; align-items: center; justify-content: flex-end; gap: var(--space-0_5); height: var(--choice-w); }
 /* Shown for the row under the pointer or the keyboard; the menu has the same, and clicking the line edits. What
    repairs a row stays in view. Their place is always kept. */
 .rowEdit, .rowUse:not([data-needed]) { opacity: 0; transition: opacity var(--fast) var(--ease); }

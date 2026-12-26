@@ -10,8 +10,8 @@ import { installPlatformFixture, openWorkbench } from './workbenchMock';
 const KEY = 'cliora:interface-density';
 const sizesOf = {
   compact: { control: 28, small: 24, row: 30, menuItem: 26, rowPad: 10, cardPad: 12 },
-  standard: { control: 32, small: 26, row: 34, menuItem: 28, rowPad: 12, cardPad: 14 },
-  relaxed: { control: 36, small: 30, row: 38, menuItem: 32, rowPad: 14, cardPad: 18 },
+  standard: { control: 36, small: 30, row: 44, menuItem: 34, rowPad: 14, cardPad: 18 },
+  relaxed: { control: 40, small: 34, row: 50, menuItem: 38, rowPad: 16, cardPad: 22 },
 } as const;
 type Density = keyof typeof sizesOf;
 const densities = Object.keys(sizesOf) as Density[];

@@ -17,12 +17,12 @@
 .quotaDetails:not([open]) .queryName[data-implied] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 /* Open, the details below have every reading; the line keeps the name to close them again. */
 .quotaDetails[open] > summary > .lines { display: none; }
-.lines { display: grid; grid-template-columns: minmax(100px, var(--quota-label)) minmax(48px, 1fr) minmax(0, max-content) minmax(0, var(--quota-note)); align-items: center; gap: var(--space-0_5) var(--space-1); min-width: 0; }
+.lines { display: grid; grid-template-columns: minmax(100px, var(--quota-label)) minmax(48px, 1fr) max-content minmax(0, var(--quota-note)); align-items: center; gap: var(--space-0_5) var(--space-0_75); min-width: 0; }
 @container (min-width: 440px) {
   .lines { gap: var(--space-0_5) var(--space-2); }
 }
 @container (max-width: 319px) {
-  .lines { grid-template-columns: minmax(min(100px, 30cqw), var(--quota-label)) minmax(48px, 1fr) minmax(0, max-content) minmax(0, var(--quota-note)); }
+  .lines { grid-template-columns: minmax(min(100px, 30cqw), var(--quota-label)) minmax(48px, 1fr) max-content minmax(0, var(--quota-note)); }
 }
 .metricLine { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; min-width: 0; }
 .more { grid-column: 1 / -1; color: var(--text-3); font-variant-numeric: tabular-nums; line-height: var(--quota-line); }

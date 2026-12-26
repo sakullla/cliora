@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { Button, StatePanel } from '../../components/ui';
@@ -6,6 +6,8 @@ import { formatFailure } from '../../lib/feedback';
 import { native } from '../../lib/native';
 import type { PromptContext } from '../../types/prompts';
 import { LibraryText } from '../library/LibrarySplit';
+import { maskPlainSecrets } from './plainSecrets';
+import styles from './Prompts.module.css';
 
 /** Arrowing through the list reads only the prompt it stops at. */
 const READ_DELAY = 120;
@@ -41,10 +43,19 @@ export function PromptDetailText({ context, source, id, version, preview, known 
   }, [key, attempt, known !== undefined]);
   const current = result?.key === key ? result : null;
   const body = known ?? current?.body;
+  const text = body ?? preview ?? '';
+  const masked = useMemo(() => maskPlainSecrets(text), [text]);
+  // Another prompt, or another version of it, starts hidden again.
+  const [shownKey, setShownKey] = useState('');
+  const shown = shownKey === key;
   return <>
     {body === undefined && current?.error && <StatePanel layout="inline" state="error" title={t('library.detail.readFailed')} detail={current.error}
       action={<Button size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => { setResult(null); setAttempt((value) => value + 1); }}>{t('prompts.retry')}</Button>} />}
-    <LibraryText text={body ?? preview ?? ''} busy={body === undefined && !current?.error} />
+    {masked.count > 0 && <div className={styles.plainSecret} role="note" data-plain-secrets={masked.count}>
+      <Icon name="lock" size={14} /><span>{t(shown ? 'prompts.plainSecretsShown' : 'prompts.plainSecrets', { count: masked.count })}</span>
+      <Button size="sm" variant="ghost" aria-pressed={shown} onClick={() => setShownKey(shown ? '' : key)}>{t(shown ? 'prompts.plainSecretsHide' : 'prompts.plainSecretsShow')}</Button>
+    </div>}
+    <LibraryText text={shown ? text : masked.text} busy={body === undefined && !current?.error} />
     {body === '' && <p>{t('library.page.emptyBody')}</p>}
   </>;
 }

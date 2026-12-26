@@ -708,6 +708,7 @@ export default {
     stateDuplicate: '同名覆盖',
     duplicateNote: '同名 Skill 存在多个已发现来源；原生优先级/合并可能生效，实际加载哪一份由原生会话决定。',
     sourcePlugin: '插件',
+    groupOwn: '自己的 Skill',
     pluginNotLoaded: '当前不会加载',
     pluginWillLoad: '会随插件加载',
     pluginNotLoadedNamed: '{{name}} · 当前不会加载',

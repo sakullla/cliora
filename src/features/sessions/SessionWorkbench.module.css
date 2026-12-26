@@ -746,6 +746,8 @@
 .sessionStateDot[data-tone='bell'],
 .sessionStateDot[data-tone='warning'] { color: var(--warning); }
 .sessionBody { display: grid; gap: var(--space-0_5); min-width: 0; }
+/* Clear of the name; the end of the row keeps the small gap, so the name loses nothing there. */
+.rail:not([data-slim]) .sessionIconWrap { margin-right: var(--space-1); }
 /* The name has the row's free width on one line; the rest of it is in the tooltip and the title bar. */
 .sessionBody > strong { min-width: 0; overflow: hidden; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-medium); line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; transition: color var(--fast) var(--ease); }
 .row[data-unread] .sessionBody > strong { font-weight: var(--fw-semibold); }

@@ -44,7 +44,7 @@ test('hundreds of directories render as one compact page, grow on demand and nev
   await expect(rows.first()).toHaveAttribute('data-project-id', 'p0');
   // Compact rows of one height, each with one secondary split launch control.
   const heights = await rows.evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().height)));
-  expect(Math.max(...heights)).toBeLessThanOrEqual(36);
+  expect([...new Set(heights)]).toEqual([44]);
   for (const row of await rows.all()) await expect(row.locator('[data-split-variant="secondary"]')).toHaveCount(await row.getAttribute('data-unavailable') ? 0 : 1);
   // A folder that is gone cannot be started in; finding it again takes that place.
   await expect(launcher.locator('[data-project-id="p5"]').getByRole('button', { name: '重新关联', exact: true })).toBeVisible();

@@ -21,7 +21,7 @@ const composer = (page: Page) => page.locator('[data-home-composer]');
 const launches = (page: Page) => page.evaluate(() => (window as any).__homeCalls.filter((call: any) => /^(launch_|start_|create_|acp_(?!config_catalog_list|endpoints|custom_agents_enabled))/.test(call.command)));
 const rows = (page: Page) => page.locator('[data-repository-id]');
 
-test('the first screen of a 1280x780 window has the task field and at least ten repositories, one line each', async ({ page }) => {
+test('the first screen of a 1280x780 window has the task field and the repositories used last, one line each', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 780 });
   await open(page, { live: true });
   await expect(rows(page).first()).toBeVisible();
@@ -31,8 +31,8 @@ test('the first screen of a 1280x780 window has the task field and at least ten 
     const bottom = document.querySelector('main.content')!.getBoundingClientRect().bottom;
     return nodes.map((node) => node.getBoundingClientRect()).filter((box) => box.bottom <= bottom).map((box) => Math.round(box.height));
   });
-  expect(shown.length).toBeGreaterThanOrEqual(10);
-  expect([...new Set(shown)]).toEqual([34]);
+  expect(shown.length).toBeGreaterThanOrEqual(6);
+  expect([...new Set(shown)]).toEqual([44]);
   // One primary action on the page.
   await expect(page.locator('main.content [data-variant="primary"]').filter({ visible: true })).toHaveCount(1);
 });

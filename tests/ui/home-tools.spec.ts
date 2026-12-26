@@ -691,7 +691,7 @@ test('many profiles stay in one searchable menu', async ({ page }) => {
   expect(await rowHeight()).toBeLessThan(56);
   // One line on a wide page as well.
   await page.setViewportSize({ width: 1440, height: 768 });
-  await expect.poll(rowHeight).toBeLessThanOrEqual(40);
+  await expect.poll(rowHeight).toBeLessThanOrEqual(48);
   await menu.click();
   const list = page.getByRole('listbox', { name: '切换Codex的配置' });
   await expect(list.getByRole('option')).toHaveCount(20);
@@ -1319,10 +1319,10 @@ test('home lists the tools in daily use first and folds the rest behind one togg
   await openHome(page);
   const tools = page.getByLabel('受管理工具');
   const rows = tools.locator('[data-tool-row]');
-  // What to do and what runs come first, the CLIs take a few short lines, and the long list of repositories ends the page.
+  // What to do and what runs come first, then where to do it; the CLIs, which are rarely changed, end the page.
   const launcher = page.getByRole('region', { name: '项目与启动' });
   await expect(launcher.getByRole('heading', { name: /^仓库/ })).toBeVisible();
-  expect((await tools.boundingBox())!.y).toBeLessThan((await launcher.boundingBox())!.y);
+  expect((await launcher.boundingBox())!.y).toBeLessThan((await tools.boundingBox())!.y);
 
   // Only the configured tool is listed; the other seven fold behind one toggle.
   await expect(tools.getByText('常用工具', { exact: true })).toHaveCount(1);
@@ -1472,7 +1472,7 @@ test('continue working leads home and every project keeps one launch entry', asy
   await expect(launcher.getByRole('heading', { name: /^仓库/ })).toBeVisible();
   const cards = launcher.locator('[data-project-id]');
   await expect(cards).toHaveCount(2);
-  expect((await tools.boundingBox())!.y).toBeLessThan((await launcher.boundingBox())!.y);
+  expect((await launcher.boundingBox())!.y).toBeLessThan((await tools.boundingBox())!.y);
   // Recent work comes from the existing last-opened data, and each card has exactly one primary launch.
   for (const card of await cards.all()) {
     await expect(card.locator('[title*="上次"]')).toBeVisible();

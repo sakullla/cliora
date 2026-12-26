@@ -1118,20 +1118,18 @@ test('Skill list shows writable, read-only, and plugin skills and limits actions
   const gamma = page.getByRole('button', { name: /gamma-skill/ });
   const quiet = page.getByRole('button', { name: /quiet-skill/ });
   const bad = page.getByRole('button', { name: /bad-skill/ });
-  await expect(alpha).toContainText('插件');
-  await expect(alpha).toContainText('Alpha Pack');
-  await expect(alpha).toContainText('会随插件加载');
-  await expect(beta).toContainText('插件');
-  await expect(beta).toContainText('Alpha Pack');
+  // The plugin is the heading of its group; a row only says what differs from "loads with it".
+  const group = (name: string) => page.locator(`[data-skill-group="${name}"]`);
+  await expect(group('Alpha Pack')).toContainText('alpha-skill');
+  await expect(group('Alpha Pack')).toContainText('beta-skill');
+  await expect(alpha).not.toContainText('会随插件加载');
+  await expect(beta).not.toContainText('会随插件加载');
+  await expect(group('Gamma Pack')).toContainText('gamma-skill');
   await expect(gamma).toContainText('当前不会加载');
-  await expect(gamma).toContainText('Gamma Pack');
-  await expect(quiet).toContainText('插件');
-  await expect(quiet).toContainText('Quiet Pack');
+  await expect(group('Quiet Pack')).toContainText('quiet-skill');
   await expect(quiet).toContainText('只读');
   await expect(quiet).not.toContainText('当前不会加载');
-  await expect(quiet).not.toContainText('会随插件加载');
   await expect(bad).toContainText('暂不可读取');
-  await expect(bad).toContainText('插件');
   await expect(page.getByRole('button', { name: /compat-read/ })).toContainText('只读');
   await expect(page.getByRole('button', { name: /local-write/ })).toContainText('本机目录');
 
@@ -1295,26 +1293,28 @@ test('Skill filters combine name, source, and load, and a disabled skill stays l
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
   await page.getByRole('tab', { name: 'Skill', exact: true }).click();
   const list = page.getByRole('navigation', { name: 'Skill 列表' });
-  await expect(list.getByRole('button')).toHaveCount(8);
+  // Without the headings of the groups.
+  const rows = list.locator('button:not([aria-expanded])');
+  await expect(rows).toHaveCount(8);
   await expect(page.getByText('8 / 8')).toBeVisible();
 
   await page.getByRole('searchbox', { name: '搜索 Skill' }).fill('alpha-skill');
-  await expect(list.getByRole('button')).toHaveCount(1);
+  await expect(rows).toHaveCount(1);
   await expect(list.getByRole('button', { name: /alpha-skill/ })).toBeVisible();
   await expect(page.getByText('1 / 8')).toBeVisible();
   // The plugin name matches too: every skill from Alpha Pack.
   await page.getByRole('searchbox', { name: '搜索 Skill' }).fill('alpha');
-  await expect(list.getByRole('button')).toHaveCount(3);
+  await expect(rows).toHaveCount(3);
   await expect(list.getByRole('button', { name: /beta-skill/ })).toBeVisible();
   await expect(list.getByRole('button', { name: /bad-skill/ })).toBeVisible();
   await expect(page.getByText('3 / 8')).toBeVisible();
   await page.getByRole('searchbox', { name: '搜索 Skill' }).fill('Gamma Pack');
-  await expect(list.getByRole('button')).toHaveCount(1);
+  await expect(rows).toHaveCount(1);
   await expect(list.getByRole('button', { name: /gamma-skill/ })).toBeVisible();
   await page.getByRole('searchbox', { name: '搜索 Skill' }).fill('zzz');
   await expect(page.getByText('没有匹配「zzz」的 Skill。')).toBeVisible();
   await page.getByRole('button', { name: '清除条件' }).first().click();
-  await expect(list.getByRole('button')).toHaveCount(8);
+  await expect(rows).toHaveCount(8);
 
   await page.getByRole('button', { name: '来源', exact: true }).click();
   await page.getByRole('option', { name: '插件', exact: true }).click();
@@ -1328,11 +1328,11 @@ test('Skill filters combine name, source, and load, and a disabled skill stays l
   await page.getByRole('button', { name: '来源', exact: true }).click();
   await page.getByRole('option', { name: '已安装', exact: true }).click();
   await expect(list.getByRole('button', { name: /managed-one/ })).toBeVisible();
-  await expect(list.getByRole('button')).toHaveCount(1);
+  await expect(rows).toHaveCount(1);
   await page.getByRole('button', { name: '来源', exact: true }).click();
   await page.getByRole('option', { name: '本机目录', exact: true }).click();
   await expect(list.getByRole('button', { name: /local-write/ })).toBeVisible();
-  await expect(list.getByRole('button')).toHaveCount(1);
+  await expect(rows).toHaveCount(1);
 
   await page.getByRole('button', { name: '来源', exact: true }).click();
   await page.getByRole('option', { name: '全部来源', exact: true }).click();
@@ -1352,14 +1352,14 @@ test('Skill filters combine name, source, and load, and a disabled skill stays l
   await expect(list.getByRole('button', { name: /quiet-skill/ })).toHaveCount(0);
   await page.getByRole('button', { name: '加载状态', exact: true }).click();
   await page.getByRole('option', { name: '暂不可读取', exact: true }).click();
-  await expect(list.getByRole('button')).toHaveCount(1);
+  await expect(rows).toHaveCount(1);
   await expect(list.getByRole('button', { name: /bad-skill/ })).toContainText('SKILL.md 应为 UTF-8');
 
   await page.getByRole('button', { name: '来源', exact: true }).click();
   await page.getByRole('option', { name: '插件', exact: true }).click();
   await page.getByRole('button', { name: '加载状态', exact: true }).click();
   await page.getByRole('option', { name: '会加载', exact: true }).click();
-  await expect(list.getByRole('button')).toHaveCount(2);
+  await expect(rows).toHaveCount(2);
   await expect(list.getByRole('button', { name: /quiet-skill/ })).toHaveCount(0);
   await expect(list.getByRole('button', { name: /bad-skill/ })).toHaveCount(0);
   await page.getByRole('button', { name: '清除条件' }).click();

@@ -8368,7 +8368,7 @@ impl Session {
         *guard(&self.logout_method) = logout_method.or_else(|| declared.logout.then_some("auth/logout"));
         if !declared.auth_methods.is_empty() {
             let names: Vec<&str> = declared.auth_methods.iter().map(|method| method.id.as_str()).collect();
-            self.diagnostic(&format!("该 agent 声明了认证方式：{}", names.join(", ")));
+            self.diagnostic(&format!("可用的登录方式：{}（仅供参考，不是错误）", names.join(", ")));
         }
         {
             let mut current = guard(&self.version);
@@ -8379,7 +8379,7 @@ impl Session {
         *guard(&self.agent) = declared;
         let limits = guard(&self.connection).limits.clone();
         for limit in limits {
-            self.diagnostic(&format!("连接限制：{limit}"));
+            self.diagnostic(&format!("连接说明：{limit}（正常信息，不是错误）"));
         }
     }
 

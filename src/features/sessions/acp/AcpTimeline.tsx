@@ -7,7 +7,7 @@ import { writeClipboard } from '../../../lib/clipboard';
 import { displayPath } from '../../../lib/paths';
 import { isEditableTarget } from '../../../lib/shortcut';
 import type { AcpCompaction, AcpMediaRecord, AcpMessage as AcpMessageItem, AcpSessionSnapshot, AcpSubagentHistory, AcpTerminal, AcpTimelineItem } from '../../../types/acp';
-import { acpCardAnswerable, acpIsLive, acpNeedsLogin, acpTurnKey, streamingMessageId } from '../acpSession';
+import { acpCardAnswerable, acpFailureCause, acpIsLive, acpNeedsLogin, acpTurnKey, streamingMessageId } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
 import { AcpAutoApproval } from './AcpAutoApproval';
 import { AcpCopyButton } from './AcpCopyButton';
@@ -476,6 +476,7 @@ const SegmentRow = memo(function SegmentRow({
         }
         if ((item.reason === 'failed' || item.reason === 'disconnected') && pairedNotice) {
           const detail = item.reason === 'failed' ? cleanFailedTurnDetail(pairedNotice.text) : pairedNotice.text.trim();
+          const cause = item.reason === 'failed' ? acpFailureCause(detail) : null;
           const noticeFindActive = activeFindItemId === pairedNotice.id;
           const noticeLocated = locatedId === pairedNotice.id;
           return <div
@@ -488,10 +489,11 @@ const SegmentRow = memo(function SegmentRow({
           >
             <div className={styles.turnFailedHead}>
               <Icon name="alert" size={13} className={styles.turnFailedIcon} />
-              <span className={styles.turnFailedTitle}>{t('sessions.acpTurnFailedTitle')}</span>
-              <span className={styles.turnFailedHint}>{t(item.reason === 'failed' ? 'sessions.acpTurnFailedHint' : 'sessions.acpTurnDisconnectedHint')}</span>
+              <span className={styles.turnFailedTitle}>{t(cause ? `sessions.acpFailure_${cause}` : 'sessions.acpTurnFailedTitle')}</span>
+              {!cause && <span className={styles.turnFailedHint}>{t(item.reason === 'failed' ? 'sessions.acpTurnFailedHint' : 'sessions.acpTurnDisconnectedHint')}</span>}
               {detail && <AcpCopyButton text={detail} label={t('sessions.acpCopyError')} className={styles.turnFailedCopy} />}
             </div>
+            {cause && <p className={styles.turnFailedNext} data-acp-failure-cause={cause}>{t(`sessions.acpFailureNext_${cause}`)}</p>}
             {detail && <p className={styles.turnFailedDetail} data-item-id={pairedNotice.id} data-code={pairedNotice.code}>
               {renderRuns(detail, searchQuery, searchCase)}
             </p>}
@@ -1340,7 +1342,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
     const isEnded = !live;
     return <div className={styles.emptyState} data-acp-empty={snapshot.state}>
       <div className={styles.emptyIcon}>
-        {toolId ? <ToolIcon toolId={toolId} size={24} /> : <Icon name="chat" size={20} />}
+        {toolId ? <ToolIcon toolId={toolId} size={36} /> : <Icon name="chat" size={20} />}
       </div>
       <h3 className={styles.emptyTitle}>
         {isStarting ? t('sessions.acpEmptyStartingTitle', { tool: toolName })

@@ -611,7 +611,8 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
     const needsYou = railNeedsAttention(item);
     const exitHint = failed ? t('sessions.exitCode', { code: session.exitCode }) : '';
     const unreadHint = item.unread && item.task !== 'working' ? t('sessions.unread') : '';
-    const tooltip = [stableTitle(item.title), [item.place, branchHint].filter(Boolean).join(' · '), [item.name, modeHint, yolo ? t('sessions.modeYolo') : ''].filter(Boolean).join(' · '), item.directory, item.taskLabel, item.taskHint, exitHint, item.command?.label ?? '', unreadHint, item.pinned ? t('sessions.railPinned') : '', item.starred ? t('sessions.centerStars') : ''].filter(Boolean).join('\n');
+    // Four lines at most: the system draws it over the rows below. The title bar has the full path.
+    const tooltip = [stableTitle(item.title), [item.place, branchHint].filter(Boolean).join(' · '), [item.name, modeHint, yolo ? t('sessions.modeYolo') : ''].filter(Boolean).join(' · '), [...new Set([item.taskLabel, item.taskHint, exitHint, item.command?.label ?? '', unreadHint])].filter(Boolean).join(' · ')].filter(Boolean).join('\n');
     const pending = !session.running && remoteSessionMayExist(session);
     const rowTone: SessionTone = pending ? 'ended' : command ? command.activityTone : item.tone;
     const stateTone = pending ? 'pending' : rowTone;

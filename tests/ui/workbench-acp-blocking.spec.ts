@@ -1346,3 +1346,18 @@ test('R2: docked edit/write permission approval card renders compact inline diff
   ]);
   expect(pageErrors).toEqual([]);
 });
+
+test('a turn that failed because a needed program did not start says so and what to do', async ({ page }) => {
+  await installAcpMock(page, { conversations: [snapshot({ id: 'a1', lastTurnReason: 'failed', timeline: [
+    { kind: 'message', id: 'u1', role: 'user', text: '你好', truncated: false, turnId: 'turn-1', subagent: null },
+    { kind: 'notice', id: 'n1', level: 'error', code: 'prompt_failed', text: 'agent 未能完成本轮：Internal error: write EPIPE', turnId: 'turn-1', subagent: null },
+    { kind: 'turn', id: 'end-1', reason: 'failed', turnId: 'turn-1', subagent: null },
+  ] })] });
+  await openWorkbench(page);
+  await page.locator('[role="tab"][data-session-id="a1"]').click();
+  const card = page.locator('[data-acp-body="a1"]').getByRole('alert').filter({ hasText: 'EPIPE' });
+  await expect(card).toContainText('agent 依赖的程序没有启动');
+  await expect(card.locator('[data-acp-failure-cause="program"]')).toContainText('安装并登录');
+  // The agent's own words stay readable.
+  await expect(card).toContainText('Internal error: write EPIPE');
+});

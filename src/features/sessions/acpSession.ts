@@ -612,3 +612,16 @@ export function acpResumeKey(resume: AcpSessionSnapshot['resume']): string | nul
     default: return null;
   }
 }
+
+export type AcpFailureCause = 'login' | 'program';
+
+/**
+ * Why a turn failed, where the agent's words leave no doubt. Many ACP agents only pass messages on to
+ * a CLI installed apart from them: without it the connection and the session still work, and the first
+ * message fails with a broken pipe that names neither the program nor what to do.
+ */
+export function acpFailureCause(detail: string): AcpFailureCause | null {
+  if (/\bnot logged in\b|\bplease (?:log|sign) in\b|\b(?:login|authentication) required\b|未登录|需要登录/i.test(detail)) return 'login';
+  if (/\bEPIPE\b|\bwrite after end\b|stream was destroyed|\bspawn \S+ (?:ENOENT|EACCES)\b|command not found/i.test(detail)) return 'program';
+  return null;
+}

@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import type { FilterSelectOption } from '../../components/FilterSelect';
@@ -18,32 +19,40 @@ export function toolPickerOptions(tools: AdapterDescriptor[], statuses: Readonly
   });
 }
 
-/** One Tab stop. ←/→ go through the cards in order, ↑/↓ to the nearest card of the next line; none of them opens one. */
-function navigateCards(event: KeyboardEvent<HTMLElement>) {
-  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+/** One Tab stop. The cards are one line: ←/→ (and ↑/↓) go through them in order; none of them opens one. */
+function navigateCards(event: KeyboardEvent<HTMLElement>): boolean {
+  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return false;
   const cards = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-tool-id]')];
   const current = cards.indexOf(event.target as HTMLButtonElement);
-  if (current < 0) return;
+  if (current < 0) return false;
   event.preventDefault();
-  let next = event.key === 'Home' ? 0 : event.key === 'End' ? cards.length - 1 : current;
-  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') next = (current + (event.key === 'ArrowRight' ? 1 : -1) + cards.length) % cards.length;
-  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-    const from = cards[current].getBoundingClientRect();
-    const down = event.key === 'ArrowDown';
-    const places = cards.map((card, index) => ({ index, box: card.getBoundingClientRect() })).filter(({ box }) => down ? box.top > from.top + 1 : box.top < from.top - 1);
-    const line = down ? Math.min(...places.map(({ box }) => box.top)) : Math.max(...places.map(({ box }) => box.top));
-    next = places.filter(({ box }) => Math.abs(box.top - line) < 1).sort((a, b) => Math.abs(a.box.left - from.left) - Math.abs(b.box.left - from.left))[0]?.index ?? current;
-  }
-  cards[next].focus();
+  const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? cards.length - 1 : (current + step + cards.length) % cards.length;
+  cards[next].focus({ preventScroll: true });
+  reveal(event.currentTarget, cards[next]);
+  return true;
 }
 
-/** The managed CLIs above the open one: one click, or arrows and Enter, switches. Many of them take one line each and get a search. */
-export function ToolList({ tools, statuses, missing, value, onPick }: {
+/** Room the arrow and its fade take at each end of the line. */
+const EDGE = 56;
+
+/** Scrolls only the line, never the page; scrollIntoView would move both. */
+function reveal(box: HTMLElement, card: HTMLElement) {
+  const line = box.getBoundingClientRect();
+  const at = card.getBoundingClientRect();
+  if (at.left < line.left + EDGE) box.scrollLeft += at.left - line.left - EDGE;
+  else if (at.right > line.right - EDGE) box.scrollLeft += at.right - line.right + EDGE;
+}
+
+/** The managed CLIs above the open one: one click, or arrows and Enter, switches. They stay on one line that
+    scrolls sideways; many of them are smaller and get a search, which the page puts in its title line. */
+export function ToolList({ tools, statuses, missing, value, onPick, searchSlot }: {
   tools: AdapterDescriptor[];
   statuses: Readonly<Record<string, ToolStatus>>;
   missing: ReadonlySet<string>;
   value: string;
   onPick: (toolId: string) => void;
+  searchSlot?: HTMLElement | null;
 }) {
   const { t, i18n } = useTranslation();
   const [query, setQuery] = useState('');
@@ -56,15 +65,48 @@ export function ToolList({ tools, statuses, missing, value, onPick }: {
   const shown = [...groups.installed, ...groups.missing];
   // One Tab stop: the open tool, or the first match while a search hides it.
   const stop = shown.some(tool => tool.id === value) ? value : shown[0]?.id;
-  // Only the cards scroll to the open tool; scrollIntoView would move the page as well.
-  useLayoutEffect(() => {
+  const [ends, setEnds] = useState({ before: false, after: false });
+  // Once a reader slides the line, only another pick or search moves it for them.
+  const slid = useRef(false);
+  const showOpen = useCallback(() => {
     const box = list.current;
-    const card = box?.querySelector<HTMLElement>('[aria-current="true"]');
-    if (!box || !card) return;
-    const top = card.offsetTop - box.offsetTop;
-    if (top < box.scrollTop) box.scrollTop = top;
-    else if (top + card.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = top + card.offsetHeight - box.clientHeight;
-  }, [value, query, attentionOnly, missing]);
+    const open = box?.querySelector<HTMLElement>('[aria-current="true"]');
+    if (box && open && !slid.current) reveal(box, open);
+  }, []);
+  useLayoutEffect(() => { slid.current = false; showOpen(); }, [value, query, attentionOnly, showOpen]);
+  // States that arrive late make the cards wider.
+  useLayoutEffect(showOpen, [statuses, missing, showOpen]);
+  // The arrows show only where there is more. Names, states and the window all change the width.
+  const measure = useCallback(() => {
+    const box = list.current;
+    if (!box) return;
+    const before = box.scrollLeft > 1;
+    const after = box.scrollLeft + box.clientWidth < box.scrollWidth - 1;
+    setEnds(last => last.before === before && last.after === after ? last : { before, after });
+  }, []);
+  useLayoutEffect(measure);
+  useEffect(() => {
+    const box = list.current;
+    if (!box) return;
+    const observer = new ResizeObserver(() => { showOpen(); measure(); });
+    observer.observe(box);
+    // A plain wheel moves the line sideways and goes back to the page at either end.
+    const wheel = (event: WheelEvent) => {
+      slid.current = true;
+      if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      const from = box.scrollLeft;
+      box.scrollLeft += event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+      if (box.scrollLeft !== from) event.preventDefault();
+    };
+    box.addEventListener('wheel', wheel, { passive: false });
+    return () => { observer.disconnect(); box.removeEventListener('wheel', wheel); };
+  }, [measure, showOpen]);
+  const slide = (direction: 1 | -1) => {
+    const box = list.current;
+    slid.current = true;
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    box?.scrollBy({ left: direction * box.clientWidth * .7, behavior: still ? 'auto' : 'smooth' });
+  };
 
   const card = (tool: AdapterDescriptor) => {
     const status = statuses[tool.id];
@@ -72,7 +114,7 @@ export function ToolList({ tools, statuses, missing, value, onPick }: {
     const label = t(`tools.list.state.${state}`);
     const installedQuiet = state === 'current' || state === 'unverified';
     return <button key={tool.id} type="button" className={styles.card} data-tool-id={tool.id} data-state={state} aria-current={tool.id === value || undefined} tabIndex={tool.id === stop ? 0 : -1} title={[tool.name, status?.version, label].filter(Boolean).join(' · ')} onClick={() => { if (tool.id !== value) onPick(tool.id); }}>
-      <ToolIcon toolId={tool.id} size={many ? 16 : 22} />
+      <ToolIcon toolId={tool.id} size={many ? 20 : 26} />
       <span className={styles.copy}>
         <span className={styles.name}>{tool.name}</span>
         {!many && <span className={styles.version} aria-hidden="true">{status?.version || (state === 'missing' || state === 'checking' ? '–' : label)}</span>}
@@ -82,19 +124,25 @@ export function ToolList({ tools, statuses, missing, value, onPick }: {
       <span className="sr-only">{` ${label}`}</span>
     </button>;
   };
-  return <nav className={styles.list} lang={i18n.language} aria-label={t('tools.list.label')} data-tool-list data-many={many || undefined} style={{ '--tools': Math.max(shown.length, 1) } as CSSProperties}>
-    {many && <div className={styles.tools}>
+  const search = many && <div className={styles.tools} data-tool-search>
       <SearchField size="sm" className={styles.search} label={t('tools.workspace.searchTool')} placeholder={t('tools.workspace.searchTool')} value={query} onChange={setQuery} onKeyDown={event => {
         if (event.nativeEvent.isComposing) return;
         if (event.key === 'ArrowDown') { event.preventDefault(); list.current?.querySelector<HTMLButtonElement>('button')?.focus(); }
         else if (event.key === 'Enter' && query.trim() && shown[0]) { event.preventDefault(); if (shown[0].id !== value) onPick(shown[0].id); }
       }} />
       <FilterChip active={attentionOnly} disabled={!attention && !attentionOnly} count={attention} onClick={() => setAttentionOnly(on => !on)}>{t('tools.list.attention')}</FilterChip>
-    </div>}
-    <div ref={list} className={styles.cards} onKeyDown={navigateCards}>
+    </div>;
+  return <nav className={styles.list} lang={i18n.language} aria-label={t('tools.list.label')} data-tool-list data-many={many || undefined}>
+    {searchSlot ? createPortal(search, searchSlot) : search}
+    <div className={styles.line} data-before={ends.before || undefined} data-after={ends.after || undefined}>
+    <div ref={list} className={styles.cards} onKeyDown={event => { if (navigateCards(event)) slid.current = true; }} onScroll={measure} onTouchMove={() => { slid.current = true; }}>
       {groups.installed.map(card)}
       {groups.missing.length > 0 && <div className={styles.group} role="group" aria-label={t('tools.list.state.missing')} data-tool-group="missing">{groups.missing.map(card)}</div>}
       {!shown.length && <p className={styles.empty} role="status">{t('tools.list.noMatch')}</p>}
+    </div>
+    {/* The keyboard has the arrow keys; these are for the pointer. */}
+    {ends.before && <button type="button" className={styles.slide} data-side="before" tabIndex={-1} aria-hidden="true" onClick={() => slide(-1)}><Icon name="chevronLeft" size={16} /></button>}
+    {ends.after && <button type="button" className={styles.slide} data-side="after" tabIndex={-1} aria-hidden="true" onClick={() => slide(1)}><Icon name="chevronRight" size={16} /></button>}
     </div>
   </nav>;
 }

@@ -482,6 +482,24 @@ test('opening the prompt picker does not reflow the quick input behind it', asyn
   expect(await shown()).toEqual(before);
 });
 
+test('a password written into a prompt is hidden until asked for, and again for the next prompt', async ({ page }) => {
+  await install(page);
+  await page.evaluate(() => {
+    const doc = (id: string, title: string, body: string) => ({ id, title, body, scope: { kind: 'global' }, tags: [], version: 1, updatedAt: 1, legacyProjectId: null });
+    (window as any).__promptFixture.documents.local = [doc('plain-a', '示例账号 A', '账号：demo\n密码：sample-pass-1'), doc('plain-b', '示例账号 B', '密码：sample-pass-2')];
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const panel = await library(page);
+  const detail = panel.locator('[data-library-detail]');
+  await expect(detail.locator('pre')).toContainText('账号：demo');
+  await expect(detail.locator('pre')).not.toContainText('sample-pass-1');
+  await detail.locator('[data-plain-secrets]').getByRole('button', { name: '显示' }).click();
+  await expect(detail.locator('pre')).toContainText('sample-pass-1');
+  await panel.getByRole('button', { name: '示例账号 B', exact: true }).click();
+  await expect(detail.locator('[data-plain-secrets="1"]')).toBeVisible();
+  await expect(detail.locator('pre')).not.toContainText('sample-pass-2');
+});
+
 test('a wide library shows the whole prompt, keeps secret references as placeholders, and recovers a failed read', async ({ page }) => {
   await install(page);
   const reference = '{{cliora-secret:00000000-0000-4000-8000-000000000001}}';

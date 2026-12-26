@@ -430,7 +430,7 @@ for (const chrome of ['macos', 'windows', 'linux'] as const) test(`the title sta
   expect(new Set(Object.values(starts).flat()).size, `${chrome} ${JSON.stringify(starts)}`).toBe(1);
 });
 
-test('a new conversation keeps its words and the input together above the middle, and the first message moves the input down', async ({ page }) => {
+test('a new conversation has its input at the bottom, where the first message leaves it', async ({ page }) => {
   await installAcpMock(page, { conversations: [snapshot({ id: 'fresh', directory: 'C:/work/demo', timeline: [] } as never)] });
   await page.setViewportSize({ width: 1280, height: 800 });
   await openAcpWorkbench(page);
@@ -439,9 +439,10 @@ test('a new conversation keeps its words and the input together above the middle
   const words = page.locator('[data-acp-empty]');
   const box = async (node: typeof main) => (await node.boundingBox())!;
   const [area, input, said] = [await box(main), await box(card), await box(words.locator('h3'))];
-  expect(input.y - said.y).toBeLessThan(180);
-  expect(input.y).toBeLessThan(area.y + area.height * .6);
+  const bottom = input.y + input.height;
+  expect(area.y + area.height - bottom).toBeLessThan(90);
+  expect(said.y + said.height).toBeLessThan(input.y);
   await page.evaluate((item) => (window as any).__acpSessionState('fresh', { seq: 2, timeline: [item] }), agentMessage('m1', 'hello'));
   await expect(words).toHaveCount(0);
-  await expect.poll(async () => { const [now, room] = [await box(card), await box(main)]; return now.y > room.y + room.height * .75; }).toBe(true);
+  await expect.poll(async () => { const now = await box(card); return Math.abs(now.y + now.height - bottom); }).toBeLessThanOrEqual(1);
 });

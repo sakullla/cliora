@@ -92,24 +92,6 @@ export function HomePage({
       actions={previewTools.length > 0 && <Button size="sm" variant="ghost" aria-expanded={resumeOpen} aria-controls={resumeOpen ? 'home-resume-by-id' : undefined} title={t('home.launcher.resumeHint')} onClick={() => setResumeOpen(!resumeOpen)}>{t('home.launcher.resumeTitle')}</Button>}
     />}
     {resumeOpen && <div ref={setResumeSlot} className="home-resume" />}
-    <section className="home-tools" data-home-section="tools">
-      <div className="section-heading">
-        <h2 id="home-tools-title">{t('home.managed.title')}<small aria-hidden="true">{previewTools.length}</small></h2>
-        <Button variant="ghost" size="sm" onClick={onManageTools}>{t('home.managed.adjust')} <span aria-hidden="true">→</span></Button>
-      </div>
-      {!previewTools.length
-        ? <EmptyState title={t('home.empty.title')} detail={t('home.empty.detail')} action={<Button variant="primary" size="sm" className="empty-state-action" onClick={onManageTools}>{t('common.goSettings')}</Button>} />
-        : nativeAvailable
-          ? <ManagedTools key={remoteIdentity} visible tools={tools} remoteTargetId={remoteTargetId} onInstalls={(found) => setInstalls({ host: remoteIdentity, tools: found })} onOpenTool={onOpenTool} onWorkbenchSession={onWorkbenchSession} onWorkbenchFailure={onWorkbenchFailure} />
-          : <div className="tool-table">
-            <div className="table-head"><span>{t('home.preview.tool')}</span><span>{t('home.preview.state')}</span><span>{t('home.preview.actions')}</span></div>
-            {previewTools.map((item) => <div className="tool-row" key={item.id}>
-              <div className="tool-identity"><span className="tool-icon" aria-hidden="true"><ToolIcon toolId={item.id} /></span><strong>{item.name}</strong></div>
-              <div className="tool-state">{t('home.preview.unchecked')}</div>
-              <Button size="sm" className="tool-row-action" onClick={() => onOpenTool(item.id)}>{t('home.preview.open')} <span aria-hidden="true">→</span></Button>
-            </div>)}
-          </div>}
-    </section>
     {nativeAvailable
       ? <ProjectLauncher
         incomingManifest={incomingManifest}
@@ -132,5 +114,23 @@ export function HomePage({
           <div className="section-heading"><h2>{t('home.projects.title')}</h2></div>
           <div className="subtle-panel"><span className="empty-symbol" aria-hidden="true"><Icon name="folder" size={20} /></span><strong>{t('home.projects.panelTitle')}</strong><p>{t('home.projects.panelDetail')}</p></div>
         </section>}
+    <section className="home-tools" data-home-section="tools">
+      <div className="section-heading">
+        <h2 id="home-tools-title">{t('home.managed.title')}<small aria-hidden="true">{previewTools.length}</small></h2>
+        <Button variant="ghost" size="sm" onClick={onManageTools}>{t('home.managed.adjust')} <span aria-hidden="true">→</span></Button>
+      </div>
+      {!previewTools.length
+        ? <EmptyState title={t('home.empty.title')} detail={t('home.empty.detail')} action={<Button variant="primary" size="sm" className="empty-state-action" onClick={onManageTools}>{t('common.goSettings')}</Button>} />
+        : nativeAvailable
+          ? <ManagedTools key={remoteIdentity} visible tools={tools} remoteTargetId={remoteTargetId} onInstalls={(found) => setInstalls({ host: remoteIdentity, tools: found })} onOpenTool={onOpenTool} onWorkbenchSession={onWorkbenchSession} onWorkbenchFailure={onWorkbenchFailure} />
+          : <div className="tool-table">
+            <div className="table-head"><span>{t('home.preview.tool')}</span><span>{t('home.preview.state')}</span><span>{t('home.preview.actions')}</span></div>
+            {previewTools.map((item) => <div className="tool-row" key={item.id}>
+              <div className="tool-identity"><span className="tool-icon" aria-hidden="true"><ToolIcon toolId={item.id} /></span><strong>{item.name}</strong></div>
+              <div className="tool-state">{t('home.preview.unchecked')}</div>
+              <Button size="sm" className="tool-row-action" onClick={() => onOpenTool(item.id)}>{t('home.preview.open')} <span aria-hidden="true">→</span></Button>
+            </div>)}
+          </div>}
+    </section>
   </div>;
 }

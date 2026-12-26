@@ -171,7 +171,7 @@ test('a long prompt title is cut before it adds a line to its row', async ({ pag
   for (const width of [800, 840, 920, 1000]) {
     await page.setViewportSize({ width, height: 900 });
     // Two lines: the title, and the facts.
-    const tall = await heads.evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().height)).filter((height) => height > 52));
+    const tall = await heads.evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().height)).filter((height) => height > 60));
     expect(tall, `${width}`).toEqual([]);
   }
 });

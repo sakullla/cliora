@@ -116,6 +116,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   const [busy, setBusy] = useState(false);
   const [maintenance, setMaintenance] = useState<MaintenanceState | null>(null);
   const pageTitle = useRef<HTMLHeadingElement>(null);
+  const [searchSlot, setSearchSlot] = useState<HTMLElement | null>(null);
   const [acpRefreshToken, setAcpRefreshToken] = useState(0);
   const [applying, setApplying] = useState<string | null>(null);
   // The context whose apply is still in flight: a second click before the next render does nothing.
@@ -938,6 +939,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     <div className={styles.chrome} data-workspace-chrome>
       <div className={styles.chromeHead} data-tools-chrome-head>
         {title}
+        {listShown && <div ref={setSearchSlot} className={styles.searchSlot} />}
         {/* The open card names the CLI; here the name says whose version and updates these are. */}
         <h2 className={styles.chromeTitle} title={descriptor.name}>{!listShown && managedTools.length > 1 && onPickTool
           ? <FilterSelect className={styles.toolPicker} variant="title" label={t('tools.workspace.switchTool', { name: descriptor.name })} searchLabel={t('tools.workspace.searchTool')} value={toolId} triggerDetail={false} options={toolPickerOptions(managedTools, list.statuses, list.missing, t)} onChange={pick} />
@@ -945,7 +947,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
         {installRows || (progress && <div className={styles.installProgress}>{progress}</div>)}
         {manage && <span className={styles.manage}>{manage}</span>}
       </div>
-      {listShown && <ToolList tools={managedTools} statuses={list.statuses} missing={list.missing} value={toolId} onPick={pick} />}
+      {listShown && <ToolList tools={managedTools} statuses={list.statuses} missing={list.missing} value={toolId} onPick={pick} searchSlot={searchSlot} />}
     </div>
     {/* The tabs of the open CLI, and on the same line what the open one works on and can do. */}
     <div className={styles.bar} lang={i18n.language} data-scoped={scoped || undefined} data-actions={resource === 'config' && !!workspace || undefined}>

@@ -503,7 +503,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, yoloDefau
   const activePrefixGroup = prefixGroups.find(group => group.key === prefixGroup) ?? null;
   const viewMode: WorkspaceViewMode = viewPref || 'list';
   const needle = deferredQuery.trim().toLowerCase();
-  // Favorites lead; everything else keeps the project's own order. Every word must match the
+  // Favorites lead, then what was used last; the rest keeps the project's own order. Every word must match the
   // name or a path, so `team api` narrows hundreds of repositories in one step.
   const shown = useMemo(() => {
     const tokens = needle.split(/\s+/).filter(Boolean);
@@ -514,8 +514,8 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, yoloDefau
       const text = `${repo.name} ${repo.locations.map(location => location.path).join(' ')}`.toLowerCase();
       return tokens.every(token => text.includes(token));
     });
-    return matching.sort((a, b) => Number(b.favorite) - Number(a.favorite));
-  }, [allRepositories, activeFilter, activePrefixGroup, needle]);
+    return matching.sort((a, b) => Number(b.favorite) - Number(a.favorite) || usedAt(b) - usedAt(a));
+  }, [allRepositories, activeFilter, activePrefixGroup, needle, lastUsed]);
   const filtered = shown.length !== allRepositories.length;
   const hiddenCount = Math.max(0, shown.length - limit);
   const latest = useRef({ shown, limit });

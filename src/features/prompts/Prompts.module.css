@@ -194,3 +194,9 @@ li:hover > .rowCheck, li:focus-within > .rowCheck, .rowCheck:checked, .library[d
   .browser, .scopeRow { grid-template-columns: 1fr; }
   .browser { grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); }
 }
+
+/* A password written into the text: hidden for reading, with the way to see it. */
+.plainSecret { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin-bottom: var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius); background: var(--warning-soft); color: var(--warning); font-size: var(--fs-control); line-height: 1.5; }
+.plainSecret > svg { flex: none; }
+.plainSecret > span { flex: 1 1 auto; min-width: 0; }
+.plainSecret > button { flex: none; }

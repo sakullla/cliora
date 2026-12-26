@@ -30,7 +30,7 @@ test('settings rows stay low, no line parts them, and the page behind is dimmed 
         over: node.scrollWidth - node.clientWidth,
       };
     });
-    expect(seen.tallest, `${width}`).toBeLessThanOrEqual(52);
+    expect(seen.tallest, `${width}`).toBeLessThanOrEqual(64);
     expect(seen.widest, `${width}`).toBeLessThanOrEqual(800);
     expect(seen, `${width}`).toMatchObject({ lines: 0, blur: 'none' });
     expect(seen.over, `${width}`).toBeLessThanOrEqual(1);
@@ -93,7 +93,7 @@ test('a palette row shows its second action only while it is chosen, pointed at 
   const palette = page.locator('[data-command-palette]');
   await expect(palette.getByRole('option').first()).toBeVisible();
   const heights = await palette.locator('.command-option').evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().height)));
-  expect(Math.max(...heights)).toBeLessThanOrEqual(38);
+  expect(Math.max(...heights)).toBeLessThanOrEqual(44);
   const second = palette.locator('.command-secondary');
   if (await second.count()) {
     await page.mouse.move(2, 2);

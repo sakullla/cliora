@@ -1894,7 +1894,7 @@ test('groups are separated by space, with no line between them or their rows', a
     expect(seen.gaps.length, where).toBeGreaterThan(0);
     expect(Math.min(...seen.gaps), where).toBeGreaterThanOrEqual(16);
     expect(new Set(seen.gaps).size, where).toBe(1);
-    expect(Math.max(...seen.rows), where).toBeLessThanOrEqual(52);
+    expect(Math.max(...seen.rows), where).toBeLessThanOrEqual(68);
   };
   for (const [width, theme] of [[1160, 'light'], [720, 'dark']] as const) {
     await page.setViewportSize({ width, height: 2600 });
