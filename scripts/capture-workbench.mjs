@@ -582,7 +582,7 @@ export const workbenchScenes = [
     },
   },
   {
-    name: 'workbench-macos-folded', title: 'macOS 原生顶栏 (40px) 与折叠的侧栏', state: 'macOS {x:14,y:20} traffic lights + 40px chrome + 52px folded sidebar',
+    name: 'workbench-macos-folded', title: 'macOS 原生顶栏 (40px) 与折叠的侧栏', state: 'macOS {x:14,y:20} traffic lights + 40px chrome + 76px macOS folded sidebar',
     acpMode: 'conversation', macos: true,
     wideOnly: { minWidth: 761, reason: '窗口 ≤760px 时导航改为单行顶栏，会话列表收进标题栏的切换器（shell.css 窄屏布局），侧栏只存在于宽屏' },
     run: async (page, { t }) => {
@@ -595,13 +595,15 @@ export const workbenchScenes = [
         const lights = document.querySelector('[data-capture-macos-lights]')?.getBoundingClientRect();
         const firstTitlebarInteractive = document.querySelector('[data-window-titlebar] button, [data-window-titlebar] [data-stage-title]')?.getBoundingClientRect();
         return {
+          native: document.documentElement.dataset.native ?? '',
           sidebarW: sidebar ? Math.round(sidebar.width) : 0,
           chromeH: stageBar ? Math.round(stageBar.height) : 0,
           lightsRight: lights ? Math.round(lights.right) : 0,
           titleLeft: firstTitlebarInteractive ? Math.round(firstTitlebarInteractive.left) : 0,
         };
       });
-      if (geometry.sidebarW !== 52) throw new Error(`Expected the 52px folded sidebar, got ${geometry.sidebarW}px`);
+      const expectedW = geometry.native === 'macos' ? 76 : 56;
+      if (geometry.sidebarW !== expectedW) throw new Error(`Expected the ${expectedW}px folded sidebar, got ${geometry.sidebarW}px`);
       if (geometry.chromeH > 42 || geometry.chromeH < 38) throw new Error(`Expected 40px chrome height, got ${geometry.chromeH}px`);
       if (geometry.titleLeft < geometry.lightsRight + 4) throw new Error(`macOS traffic lights (${geometry.lightsRight}px) overlap titlebar content (${geometry.titleLeft}px)`);
     },
