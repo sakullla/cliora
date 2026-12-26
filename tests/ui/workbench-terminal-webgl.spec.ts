@@ -393,8 +393,15 @@ test.describe('session switching with the production renderer', () => {
     for (const icon of await page.locator('[data-activity-icon="live"] svg').all()) {
       await expect(icon).toHaveCSS('animation-name', /wbActivity/);
     }
-    const motion = await page.evaluate(() => {
-      const animations = document.getAnimations().filter(animation => animation.effect?.getTiming().iterations === Infinity);
+    const motion = await page.evaluate(async () => {
+      const running = () => document.getAnimations().filter(animation => animation.effect?.getTiming().iterations === Infinity);
+      // The status moves only while output arrives, and a slow machine gets here after it stopped.
+      // Redraw with a new status line, as the same text is no activity, until the motion is there to be read.
+      let animations = running();
+      for (const end = performance.now() + 8000; !animations.length && performance.now() < end; animations = running()) {
+        (window as any).__output(`\x1b[?2026h\x1b[?25l\r\x1b[2Ktask 29\r\n\x1b[2Kstatus ${Math.round(performance.now())}\x1b[1A\r\x1b[?25h\x1b[?2026l`);
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
       const paintProperties = new Set(['boxShadow', 'backgroundPosition', 'backgroundColor', 'borderColor', 'width', 'height', 'top', 'left']);
       return {
         count: animations.length,
