@@ -1648,25 +1648,33 @@ function CompanionAppInner() {
             <aside
               key="wide-rail"
               className={`${styles.rail} ${railCollapsed ? styles.railCollapsed : ''}`}
+              aria-hidden={railCollapsed || undefined}
               data-testid="wide-left-rail"
             >
               {renderHomeScreen(true)}
             </aside>
           )}
 
-          <div key="main-canvas" className={styles.mainCanvas} data-testid="main-canvas">
-            {showWideRail && railCollapsed && (
+          {showWideRail && railCollapsed && (
+            <div
+              key="wide-rail-strip"
+              className={styles.railCollapsedStrip}
+              data-testid="wide-rail-collapsed-strip"
+            >
               <button
                 type="button"
                 className={styles.railExpandBtn}
                 onClick={() => setRailCollapsed(false)}
                 aria-label={t('wb.toggleRail')}
+                title={t('wb.toggleRail')}
                 data-testid="wide-rail-expand-btn"
               >
-                <IconPanelRight size={16} />
-                <span>{t('wb.taskCenter')}</span>
+                <IconPanelRight size={18} />
               </button>
-            )}
+            </div>
+          )}
+
+          <div key="main-canvas" className={styles.mainCanvas} data-testid="main-canvas">
 
             {route.screen === 'home' && !showWideRail && renderHomeScreen(false)}
 

@@ -107,6 +107,7 @@ type HarnessOptions = {
     subscription_count: number;
     relay_push_available: boolean;
   };
+  webPushStatusDelayMs?: number;
   notifyChannels?: {
     always_external: boolean;
     channels: Array<{
@@ -1543,6 +1544,9 @@ function createHarness(opts: HarnessOptions) {
                   },
                 };
               case 'web_push_status':
+                if (opts.webPushStatusDelayMs && opts.webPushStatusDelayMs > 0) {
+                  await new Promise((r) => setTimeout(r, opts.webPushStatusDelayMs));
+                }
                 return {
                   kind: 'web_push_status',
                   payload: opts.webPushStatus ?? {
@@ -2805,20 +2809,96 @@ test('R7: adaptive layout across 360/390/768/1024/1280 viewports with live resiz
   await expect(page.getByTestId('chat-composer-input')).toHaveValue('Preserve across resize');
   await assertNoHorizontalOverflow(page, 'chat-1024');
 
-  // Collapse & expand rail
+  // Collapse & expand rail: collapsed strip must NEVER occlude chat-back-btn or chat-title
   await page.getByTestId('wide-rail-collapse-btn').click();
+  await expect(page.getByTestId('wide-rail-collapsed-strip')).toBeVisible();
   await expect(page.getByTestId('wide-rail-expand-btn')).toBeVisible();
-  await page.getByTestId('wide-rail-expand-btn').click();
-  await expect(page.getByTestId('wide-left-rail')).toBeVisible();
+  await expect(page.getByTestId('wide-left-rail')).toBeHidden();
 
-  // Resize to 1280x800 (>=1200 wide split) -> open Changes side-by-side with Chat
+  const collapsed1024Hit = await page.evaluate(() => {
+    const expand = document.querySelector('[data-testid="wide-rail-expand-btn"]')?.getBoundingClientRect();
+    const back = document.querySelector('[data-testid="chat-back-btn"]')?.getBoundingClientRect();
+    const title = document.querySelector('[data-testid="chat-title"]')?.getBoundingClientRect();
+    if (!expand || !back || !title) return null;
+    const hitEl = document.elementFromPoint(back.left + back.width / 2, back.top + back.height / 2);
+    const backEl = document.querySelector('[data-testid="chat-back-btn"]');
+    return {
+      expandRight: expand.right,
+      backLeft: back.left,
+      titleLeft: title.left,
+      hitsBackBtn: Boolean(backEl && hitEl && (hitEl === backEl || backEl.contains(hitEl))),
+      hitsExpandBtn: Boolean(hitEl?.closest('[data-testid="wide-rail-expand-btn"]')),
+    };
+  });
+  expect(collapsed1024Hit).not.toBeNull();
+  expect(collapsed1024Hit!.expandRight).toBeLessThanOrEqual(collapsed1024Hit!.backLeft);
+  expect(collapsed1024Hit!.expandRight).toBeLessThanOrEqual(collapsed1024Hit!.titleLeft);
+  expect(collapsed1024Hit!.hitsBackBtn).toBe(true);
+  expect(collapsed1024Hit!.hitsExpandBtn).toBe(false);
+
+  // Resize to 1280x800 with rail still collapsed -> verify zero header occlusion AND comfortable reading width
   await page.setViewportSize({ width: 1280, height: 800 });
   await expect(page.getByTestId('app-shell')).toHaveAttribute('data-layout-mode', 'wide-split');
+
+  const wide1280Metrics = await page.evaluate(() => {
+    const expand = document.querySelector('[data-testid="wide-rail-expand-btn"]')?.getBoundingClientRect();
+    const back = document.querySelector('[data-testid="chat-back-btn"]')?.getBoundingClientRect();
+    const title = document.querySelector('[data-testid="chat-title"]')?.getBoundingClientRect();
+    const canvas = document.querySelector('[data-testid="main-canvas"]')?.getBoundingClientRect();
+    const timeline = document.querySelector('[data-testid="chat-timeline"]')?.getBoundingClientRect();
+    const composer = document.querySelector('[data-testid="chat-composer"]')?.getBoundingClientRect();
+    if (!expand || !back || !title || !canvas || !timeline || !composer) return null;
+    const hitEl = document.elementFromPoint(back.left + back.width / 2, back.top + back.height / 2);
+    const backEl = document.querySelector('[data-testid="chat-back-btn"]');
+    return {
+      expandRight: expand.right,
+      backLeft: back.left,
+      titleLeft: title.left,
+      hitsBackBtn: Boolean(backEl && hitEl && (hitEl === backEl || backEl.contains(hitEl))),
+      canvasWidth: canvas.width,
+      timelineWidth: timeline.width,
+      composerWidth: composer.width,
+    };
+  });
+  expect(wide1280Metrics).not.toBeNull();
+  expect(wide1280Metrics!.expandRight).toBeLessThanOrEqual(wide1280Metrics!.backLeft);
+  expect(wide1280Metrics!.expandRight).toBeLessThanOrEqual(wide1280Metrics!.titleLeft);
+  expect(wide1280Metrics!.hitsBackBtn).toBe(true);
+  expect(wide1280Metrics!.canvasWidth).toBeGreaterThan(1000);
+  expect(wide1280Metrics!.timelineWidth).toBeLessThanOrEqual(820.5);
+  expect(wide1280Metrics!.composerWidth).toBeLessThanOrEqual(820.5);
+
+  // Expand rail back and open Changes side-by-side with Chat
+  await page.getByTestId('wide-rail-expand-btn').click();
+  await expect(page.getByTestId('wide-left-rail')).toBeVisible();
   await page.getByTestId('chat-changes-btn').click();
   await expect(page.getByTestId('chat-split-shell')).toBeVisible();
   await expect(page.getByTestId('chat-changes-pane')).toBeVisible();
   await expect(page.getByTestId('chat-composer-input')).toHaveValue('Preserve across resize');
   await assertNoHorizontalOverflow(page, 'chat-split-1280');
+
+  // Escape with a modal sheet open closes ONLY the sheet, keeping chat-changes-pane open
+  await page.getByTestId('chat-menu-btn').click();
+  await expect(page.getByTestId('session-menu-sheet')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('session-menu-sheet')).toHaveCount(0);
+  await expect(page.getByTestId('chat-changes-pane')).toBeVisible();
+
+  // Expand diff full-width -> first Escape collapses expanded diff, second Escape closes split pane & restores focus to chat-changes-btn
+  await page.getByTestId('split-changes-expand-btn').click();
+  await expect(page.getByTestId('chat-screen')).toHaveAttribute('aria-hidden', 'true');
+  const expandedPaneWidth = await page.getByTestId('chat-changes-pane').evaluate((el) => el.getBoundingClientRect().width);
+  expect(expandedPaneWidth).toBeGreaterThan(900);
+
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('chat-changes-pane')).toBeVisible();
+  await expect(page.getByTestId('chat-screen')).not.toHaveAttribute('aria-hidden', 'true');
+
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('chat-changes-pane')).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid')))
+    .toBe('chat-changes-btn');
 
   // Resize back to 390x844 -> draft still preserved, zero overflow
   await page.setViewportSize({ width: 390, height: 844 });
@@ -2943,6 +3023,46 @@ test('R8: Settings shows iOS non-standalone Web Push guidance explicitly', async
   await page.goto(baseUrl);
   await page.getByTestId('home-settings-btn').click();
   await expect(page.getByTestId('webpush-reason-ios')).toContainText('添加到主屏幕');
+});
+
+test('R8: Settings distinguishes desktop Web Push disabled on LAN from relay --enable-web-push without loading flash', async ({
+  page,
+}) => {
+  await installBridge(page, {
+    pendingMode: 'none',
+    diagnostics: {
+      activeTransport: 'lan',
+    },
+    webPushStatus: {
+      enabled: false,
+      supported: true,
+      vapid_public_key: null,
+      subscribed: false,
+      subscription_count: 0,
+      relay_push_available: false,
+    },
+    webPushStatusDelayMs: 350,
+  });
+  await page.addInitScript(() => {
+    (window as any).Notification = {
+      permission: 'default',
+      requestPermission: () => Promise.resolve('granted'),
+    };
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('home-settings-btn').click();
+  await expect(page.getByTestId('settings-webpush-section')).toBeVisible();
+
+  // While web_push_status is still in-flight, loading indicator is shown and host-disabled does NOT flash
+  await expect(page.getByTestId('webpush-status-loading')).toBeVisible();
+  await expect(page.getByTestId('webpush-reason-host-disabled')).toHaveCount(0);
+  await expect(page.getByTestId('webpush-reason-relay-disabled')).toHaveCount(0);
+
+  // Once resolved with enabled=false & supported=true on LAN, shows desktop host-disabled banner (NOT relay --enable-web-push)
+  await expect(page.getByTestId('webpush-reason-host-disabled')).toBeVisible();
+  await expect(page.getByTestId('webpush-reason-host-disabled')).toContainText('桌面端尚未启用 Web Push');
+  await expect(page.getByTestId('webpush-reason-relay-disabled')).toHaveCount(0);
+  await expect(page.getByTestId('settings-webpush-toggle-btn')).toHaveCount(0);
 });
 
 test('R8: real PBKDF2+ChaCha20 encrypted profile backup exports, rejects wrong passphrase, and restores after storage wipe', async ({

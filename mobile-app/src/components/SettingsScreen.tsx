@@ -204,6 +204,10 @@ export function SettingsScreen({
     [nativeTauri],
   );
   const [webPush, setWebPush] = useState<WebPushStatusPayload | null>(null);
+  const [webPushQuery, setWebPushQuery] = useState<{
+    hostId: string | null;
+    status: 'idle' | 'loading' | 'loaded' | 'error';
+  }>({ hostId: null, status: 'idle' });
   const [webPushBusy, setWebPushBusy] = useState(false);
 
   useEffect(() => {
@@ -230,28 +234,43 @@ export function SettingsScreen({
   const activeIsControl =
     (activeStatus?.permission ?? activeHost?.permission ?? 'readonly') === 'control';
 
+  const canQueryWebPush = Boolean(
+    activeHost && !nativeTauri && webPushSupport.supported && activeStatus?.state === 'connected',
+  );
+  const isWebPushLoading =
+    canQueryWebPush &&
+    (webPushQuery.hostId !== activeHost?.hostId ||
+      webPushQuery.status === 'idle' ||
+      webPushQuery.status === 'loading');
+
   useEffect(() => {
-    if (!activeHost || nativeTauri || !webPushSupport.supported) {
+    if (!canQueryWebPush || !activeHost) {
       setWebPush(null);
+      setWebPushQuery({ hostId: null, status: 'idle' });
       return;
     }
-    if (activeStatus?.state !== 'connected') {
-      setWebPush(null);
-      return;
-    }
+    const targetHostId = activeHost.hostId;
     let cancelled = false;
+    setWebPush(null);
+    setWebPushQuery({ hostId: targetHostId, status: 'loading' });
     remoteRpc
-      .webPushStatus(activeHost.hostId)
+      .webPushStatus(targetHostId)
       .then((res) => {
-        if (!cancelled) setWebPush(res);
+        if (!cancelled) {
+          setWebPush(res);
+          setWebPushQuery({ hostId: targetHostId, status: 'loaded' });
+        }
       })
       .catch(() => {
-        if (!cancelled) setWebPush(null);
+        if (!cancelled) {
+          setWebPush(null);
+          setWebPushQuery({ hostId: targetHostId, status: 'error' });
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [activeHost, activeStatus?.state, nativeTauri, webPushSupport.supported]);
+  }, [canQueryWebPush, activeHost]);
 
   const loadNotifyChannels = useCallback(async () => {
     if (!activeHost || activeStatus?.state !== 'connected') {
@@ -959,7 +978,9 @@ export function SettingsScreen({
                     {webPushSupport.supported &&
                       activeStatus?.state === 'connected' &&
                       permission !== 'denied' &&
+                      !isWebPushLoading &&
                       webPush &&
+                      webPush.enabled &&
                       webPush.supported &&
                       webPush.vapid_public_key &&
                       (webPush.subscribed ||
@@ -1001,15 +1022,19 @@ export function SettingsScreen({
                     <div className={styles.warningBanner} data-testid="webpush-reason-denied">
                       {t('hosts.webPushPermissionDenied')}
                     </div>
-                  ) : webPush && !webPush.supported ? (
+                  ) : isWebPushLoading ? (
+                    <div className={styles.hintText} data-testid="webpush-status-loading">
+                      {t('common.loading')}
+                    </div>
+                  ) : !webPush || !webPush.supported || !webPush.enabled || !webPush.vapid_public_key ? (
                     <div className={styles.infoBanner} data-testid="webpush-reason-host-disabled">
                       {t('hosts.webPushHostDisabled')}
                     </div>
-                  ) : webPush && !webPush.relay_push_available && (activeStatus?.activeTransport === 'relay' || !webPush.vapid_public_key) ? (
+                  ) : activeStatus?.activeTransport === 'relay' && !webPush.relay_push_available ? (
                     <div className={styles.warningBanner} data-testid="webpush-reason-relay-disabled">
                       {t('settings.webPushRelayDisabled')}
                     </div>
-                  ) : webPush && webPush.supported && webPush.vapid_public_key ? (
+                  ) : (
                     <>
                       <div className={styles.hintText}>{t('hosts.webPushPrivacyHint')}</div>
                       {!webPush.relay_push_available && activeHost.hasRelayToken && (
@@ -1018,10 +1043,6 @@ export function SettingsScreen({
                         </div>
                       )}
                     </>
-                  ) : (
-                    <div className={styles.hintText} data-testid="webpush-reason-host-disabled">
-                      {t('hosts.webPushHostDisabled')}
-                    </div>
                   )}
                 </div>
               )}

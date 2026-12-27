@@ -194,6 +194,10 @@ export function ChatScreen({
 
   const [changesOpen, setChangesOpen] = useState(false);
   const [changesExpanded, setChangesExpanded] = useState(false);
+  const changesBtnRef = useRef<HTMLButtonElement | null>(null);
+  const changesTriggerRef = useRef<HTMLElement | null>(null);
+  const splitChangesExpandBtnRef = useRef<HTMLButtonElement | null>(null);
+  const pendingChangesFocusRestoreRef = useRef(false);
   const [activeSheet, setActiveSheet] = useState<ActiveSheet>(null);
   const [inspectedStep, setInspectedStep] = useState<InspectedStep | null>(null);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -239,6 +243,7 @@ export function ChatScreen({
     setSearchOpen(false);
     setSearchQuery('');
     setPreviewMedia(null);
+    pendingChangesFocusRestoreRef.current = false;
   }, [hostKey, snapshot.id]);
 
   // Clear delivery check hint once submission is resolved
@@ -351,6 +356,96 @@ export function ChatScreen({
   const chatPaneHidden = narrowChangesOverlay || (wideChangesVisible && changesExpanded);
   const chatPaneHiddenRef = useRef(chatPaneHidden);
   chatPaneHiddenRef.current = chatPaneHidden;
+
+  // Back navigation & Escape handling for wide-screen split Changes pane (R7)
+  useBackHandler(
+    BACK_PRIORITY.SESSION_SUBVIEW,
+    wideChangesVisible && activeSheet === null && previewMedia === null && !searchOpen,
+    () => {
+      if (changesExpanded) {
+        setChangesExpanded(false);
+        return true;
+      }
+      pendingChangesFocusRestoreRef.current = true;
+      setChangesOpen(false);
+      setChangesExpanded(false);
+      return true;
+    },
+    { swipeBack: false, id: `chat-split-changes-${snapshot.id}` },
+  );
+
+  useEffect(() => {
+    if (!wideChangesVisible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (event.defaultPrevented) return;
+      if (event.isComposing || (event as { keyCode?: number }).keyCode === 229) return;
+      if (activeSheet !== null || previewMedia !== null || searchOpen) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      if (changesExpanded) {
+        setChangesExpanded(false);
+        requestAnimationFrame(() => {
+          splitChangesExpandBtnRef.current?.focus({ preventScroll: true });
+        });
+      } else {
+        pendingChangesFocusRestoreRef.current = true;
+        setChangesOpen(false);
+        setChangesExpanded(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [wideChangesVisible, changesExpanded, activeSheet, previewMedia, searchOpen]);
+
+  useEffect(() => {
+    if (changesOpen || !pendingChangesFocusRestoreRef.current) return;
+    pendingChangesFocusRestoreRef.current = false;
+    const focusTarget = () => {
+      const target =
+        changesTriggerRef.current && changesTriggerRef.current.isConnected
+          ? changesTriggerRef.current
+          : changesBtnRef.current;
+      if (target && target.isConnected) {
+        target.focus({ preventScroll: true });
+        return document.activeElement === target;
+      }
+      return true;
+    };
+    if (focusTarget()) return;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      if (!focusTarget()) {
+        raf2 = requestAnimationFrame(() => {
+          focusTarget();
+        });
+      }
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [changesOpen]);
+
+  // Escape key dismissal and focus restoration for media lightbox overlay
+  useEffect(() => {
+    if (!previewMedia) return;
+    const prev = document.activeElement;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (event.isComposing || (event as { keyCode?: number }).keyCode === 229) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPreviewMedia(null);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      if (prev instanceof HTMLElement && prev.isConnected) {
+        prev.focus({ preventScroll: true });
+      }
+    };
+  }, [previewMedia]);
 
   const initialPos = readingPositions.get(readingKey) ?? null;
   const {
@@ -801,6 +896,7 @@ export function ChatScreen({
         onInsertReviewDraft: handleInsertReviewDraft,
         onRewindComplete: handleRewindComplete,
         onBack: () => {
+          pendingChangesFocusRestoreRef.current = true;
           setChangesOpen(false);
           setChangesExpanded(false);
         },
@@ -818,6 +914,7 @@ export function ChatScreen({
         onInsertReviewDraft={handleInsertReviewDraft}
         onRewindComplete={handleRewindComplete}
         onBack={() => {
+          pendingChangesFocusRestoreRef.current = true;
           setChangesOpen(false);
           setChangesExpanded(false);
         }}
@@ -973,13 +1070,18 @@ export function ChatScreen({
         </button>
 
         <button
+          ref={changesBtnRef}
           type="button"
           className={`${styles.changesBtn} ${wideSplit && changesOpen ? styles.iconBtnActive : ''}`}
           onClick={() => {
             if (wideSplit) {
+              if (!changesOpen) {
+                changesTriggerRef.current = changesBtnRef.current;
+              }
               setChangesOpen((v) => !v);
               setChangesExpanded(false);
             } else {
+              changesTriggerRef.current = changesBtnRef.current;
               setChangesOpen(true);
             }
           }}
@@ -1825,6 +1927,7 @@ export function ChatScreen({
         >
           <div className={styles.splitChangesBar}>
             <button
+              ref={splitChangesExpandBtnRef}
               type="button"
               className={styles.stripAction}
               onClick={() => setChangesExpanded((v) => !v)}
