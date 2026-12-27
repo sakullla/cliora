@@ -32,13 +32,14 @@ type Options = {
   bridge?: boolean;
   /** How long an apply and the read after it take. */
   applyMs?: number;
+  holdApply?: boolean;
   applyFails?: boolean;
   /** What the first reads say about the applied file; an apply makes it match again. */
   fileState?: 'changed' | 'unknown';
   /** No configuration has a quota. */
   noQuota?: boolean;
-  /** The quotas are read this much later than the configurations. */
-  quotaMs?: number;
+  /** Let the test release the first quota read after the configurations are in place. */
+  holdQuotas?: boolean;
   /** A third quota, and names and reset times that are long. */
   longQuotas?: boolean;
   /** The configuration editor answers. */
@@ -84,7 +85,13 @@ async function setup(page: Page, options: Options = {}) {
     let callbackId = 0;
     let progress: number | undefined;
     const applied: Record<string, string> = { claude_code: options.used ?? 'p1', codex: 'c1' };
-    const harness = { fileState: (options.fileState ?? 'match') as string, calls: [] as string[], applied: [] as string[], applyFails: !!options.applyFails, profiles, finish: null as null | (() => void), fail: null as null | (() => void), releaseLatest: null as null | (() => void) };
+    const apply = options.holdApply ? Promise.withResolvers<void>() : null;
+    const quotas = options.holdQuotas ? Promise.withResolvers<void>() : null;
+    const harness = {
+      fileState: (options.fileState ?? 'match') as string, calls: [] as string[], applied: [] as string[], applyFails: !!options.applyFails, profiles,
+      finish: null as null | (() => void), fail: null as null | (() => void), releaseLatest: null as null | (() => void),
+      releaseApply: apply?.resolve, releaseQuotas: quotas?.resolve,
+    };
     Object.assign(window, {
       densityHarness: harness,
       isTauri: true,
@@ -105,14 +112,21 @@ async function setup(page: Page, options: Options = {}) {
             profiles: args.toolId === 'claude_code' ? structuredClone(profiles) : codexProfiles, common: null, snapshots: [{ role: 'settings', text: '{}', fingerprint: 'fp', error: null }], recoveryNeeded: [], customPath: null, effectiveContextId: 'ctx', appliedFileState: harness.fileState,
             binding: applied[args.toolId] === 'none' ? null : { scopeKey: 'global', tool: args.toolId, profileId: applied[args.toolId], profileVersion: 1, appliedProfileAvailable: true, appliedSummary: { profileVersion: 1, profileRevision: `r${Number(applied[args.toolId].slice(1)) - 1}`, authentication: { kind: 'api_key' }, contextId: null, providerId: 'glm', baseUrl: null, model: 'glm-5.3' }, commonVersion: null, commonRevision: null, managed: {} },
           };
-          if (command === 'apply_registered_native_profile') { harness.applied.push(args.profileId); await wait(options.applyMs); if (harness.applyFails) throw { message: '写入失败：没有权限' }; applied[args.toolId] = args.profileId; harness.fileState = 'match'; return { transactionId: 'apply', changedFiles: [], status: 'written_for_next_session' }; }
+          if (command === 'apply_registered_native_profile') {
+            harness.applied.push(args.profileId);
+            await (apply?.promise ?? wait(options.applyMs));
+            if (harness.applyFails) throw { message: '写入失败：没有权限' };
+            applied[args.toolId] = args.profileId;
+            harness.fileState = 'match';
+            return { transactionId: 'apply', changedFiles: [], status: 'written_for_next_session' };
+          }
           if (command === 'cli_latest_version') { if (options.holdLatest && args.toolId === 'claude_code') await new Promise<void>(resolve => { harness.releaseLatest = resolve; }); return options.latest ?? '2.1.314'; }
           if (command === 'maintain_registered_cli') {
             if (progress) callbacks.get(progress)?.({ payload: { toolId: args.toolId, output: 'Downloading package…\nRunning postinstall…' } });
             return new Promise((resolve, reject) => { harness.finish = () => resolve({ output: 'completed', version: '2.1.314' }); harness.fail = () => reject({ message: '网络中断' }); });
           }
           if (command === 'cancel_cli_maintenance') { harness.fail?.(); return null; }
-          if (command === 'list_usage_queries') { await wait(options.quotaMs); return options.noQuota ? [] : queries; }
+          if (command === 'list_usage_queries') { await quotas?.promise; return options.noQuota ? [] : queries; }
           if (command === 'list_usage_cache') return structuredClone(cache);
           if (command === 'list_usage_samples') return samples(args.queryId);
           if (command === 'account_capabilities') return [];
@@ -128,7 +142,7 @@ async function setup(page: Page, options: Options = {}) {
   if (options.editor) await installConfigurationProtocol(page);
   await page.goto('/');
   await page.getByRole('navigation').getByRole('button', { name: options.locale === 'en' ? 'Tools' : '工具', exact: true }).click();
-  if (options.noQuota || options.quotaMs) await expect(page.locator('[data-profile-id="p2"]')).toBeVisible();
+  if (options.noQuota || options.holdQuotas) await expect(page.locator('[data-profile-id="p2"]')).toBeVisible();
   else await expect(page.locator(`[data-profile-id="${options.names?.length === 1 ? 'p1' : 'p2'}"] [role="progressbar"]`).first()).toBeVisible();
 }
 
@@ -725,58 +739,52 @@ const appliedIds = (page: Page) => page.evaluate(() => (window as any).densityHa
 const radio = (page: Page, id: string) => page.locator(`[data-profile-id="${id}"]`).getByRole('radio');
 const threeNames = ['主力订阅', '备用网关', '项目网关', '实验网关'];
 
-/** Clicks 使用 and clicks the same place again after `delay`; `double` is a real double click. */
-async function useTwice(page: Page, id: string, delay: number | 'double') {
-  const box = (await page.locator(`[data-profile-id="${id}"]`).getByRole('button', { name: '使用', exact: true }).boundingBox())!;
-  const at = [box.x + box.width / 2, box.y + box.height / 2] as const;
-  if (delay === 'double') await page.mouse.dblclick(...at);
-  else {
-    await page.mouse.click(...at);
-    // The interval between the two clicks is what is tested.
-    await page.waitForTimeout(delay);
-    await page.mouse.click(...at);
-  }
+type Again = 'touch' | 'mouse' | 'keyboard';
+
+/** Use the original coordinates even if the first press moved the list. */
+async function chooseTwice(page: Page, input: Again, id: string, between: number | 'double' | (() => Promise<void>)) {
+  const use = page.locator(`[data-profile-id="${id}"]`).getByRole('button', { name: '使用', exact: true });
+  const box = (await use.boundingBox())!;
+  const point = [box.x + box.width / 2, box.y + box.height / 2] as const;
+  if (between === 'double') return page.mouse.dblclick(...point);
+  const press = () => input === 'touch' ? page.touchscreen.tap(...point)
+    : input === 'mouse' ? page.mouse.click(...point) : page.keyboard.press('Enter');
+  if (input === 'keyboard') await use.focus();
+  await press();
+  if (typeof between === 'function') await between();
+  // A second press during the write, just after it or well after it is the actual interaction.
+  else if (between > 0) await page.waitForTimeout(between);
+  await press();
 }
 
-// While it is written, just after it, long after it, and a real double click, spread over the kinds of page.
-type SecondClick = { label: string; width: number; used: string; applyMs: number; density: Options['density']; delays: Array<number | 'double'> };
-const secondClicks: Record<string, SecondClick[]> = {
-  'another one in use': [
-    { label: 'wide', width: 1160, used: 'p1', applyMs: 100, density: 'standard', delays: [0, 'double'] },
-    { label: 'narrow and relaxed', width: 720, used: 'p1', applyMs: 100, density: 'relaxed', delays: [150, 800] },
-    { label: 'compact', width: 1160, used: 'p1', applyMs: 100, density: 'compact', delays: [400] },
-  ],
-  'nothing in use, a slow write, two columns': [
-    { label: 'nothing in use', width: 1160, used: 'none', applyMs: 100, density: 'standard', delays: [150] },
-    { label: 'slow write', width: 1160, used: 'p1', applyMs: 300, density: 'standard', delays: [150, 400] },
-    { label: 'two columns', width: 1920, used: 'p1', applyMs: 30, density: 'standard', delays: ['double', 150] },
-  ],
-};
-for (const [group, cases] of Object.entries(secondClicks)) {
-  test(`a second click in the same place never uses another configuration (${group})`, async ({ page }) => {
-    for (const { label, width, used, applyMs, density, delays } of cases) {
-      await page.setViewportSize({ width, height: 900 });
-      for (const delay of delays) {
-        const where = `${label}, ${delay}`;
-        await setup(page, { names: threeNames, applyMs, density, used });
-        const order = await rowOrder(page);
-        await page.locator('[data-profile-id="p3"]').hover();
-        const tops = await rowTops(page);
-        await page.evaluate(() => { for (const row of document.querySelectorAll('[data-profile-id]')) (row as any).sameNode = true; });
-        await useTwice(page, 'p3', delay);
-        await expect(radio(page, 'p3'), where).toBeChecked();
-        // Deliberate: nothing else follows from the second click.
-        await page.waitForTimeout(applyMs + 100);
-        expect(await appliedIds(page), where).toEqual(['p3']);
-        await expect(page.locator('dialog[open]'), where).toHaveCount(0);
-        expect(await rowOrder(page), where).toEqual(order);
-        expect(await rowTops(page), where).toEqual(tops);
-        expect(await page.locator('[data-profile-id]').evaluateAll(rows => rows.every(row => (row as any).sameNode)), where).toBe(true);
-        await expect(radio(page, 'p3'), where).toBeFocused();
-      }
-      await reenter(page);
-      await expect.poll(async () => (await rowOrder(page))[0], { message: label }).toBe('p3');
-    }
+// Cover both layouts, all densities, a slow write and a real double click once each.
+for (const [width, density, used, applyMs, delay] of [
+  [1160, 'standard', 'p1', 100, 'double'],
+  [720, 'relaxed', 'p1', 100, 800],
+  [1160, 'compact', 'p1', 100, 400],
+  [1160, 'standard', 'none', 100, 150],
+  [1160, 'standard', 'p1', 300, 150],
+  [1920, 'standard', 'p1', 30, 'double'],
+] as const) {
+  test(`a second click in the same place never uses another configuration (${width}px, ${density}, ${used}, ${delay})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await setup(page, { names: threeNames, applyMs, density, used });
+    const order = await rowOrder(page);
+    await page.locator('[data-profile-id="p3"]').hover();
+    const tops = await rowTops(page);
+    await page.evaluate(() => { for (const row of document.querySelectorAll('[data-profile-id]')) (row as any).sameNode = true; });
+    await chooseTwice(page, 'mouse', 'p3', delay);
+    await expect(radio(page, 'p3')).toBeChecked();
+    // Nothing else may follow from the second click, even after another full write.
+    await page.waitForTimeout(applyMs + 100);
+    expect(await appliedIds(page)).toEqual(['p3']);
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    expect(await rowOrder(page)).toEqual(order);
+    expect(await rowTops(page)).toEqual(tops);
+    expect(await page.locator('[data-profile-id]').evaluateAll(rows => rows.every(row => (row as any).sameNode))).toBe(true);
+    await expect(radio(page, 'p3')).toBeFocused();
+    await reenter(page);
+    await expect.poll(async () => (await rowOrder(page))[0]).toBe('p3');
   });
 }
 
@@ -1062,70 +1070,42 @@ for (const locale of ['zh', 'en'] as const) test(`every capability tab keeps lon
 
 // ---------- The same place again, by touch, mouse and keyboard ----------
 
-type Again = 'touch' | 'mouse' | 'keyboard';
 const firstStates = {
   unapplied: { used: 'none', strip: 'unapplied' },
   external: { used: 'p1', fileState: 'changed', strip: 'external' },
   unconfirmed: { used: 'p1', fileState: 'unknown', strip: 'unconfirmed' },
 } as const;
 
-async function chooseTwice(page: Page, input: Again, id: string, delay: number) {
-  const use = page.locator(`[data-profile-id="${id}"]`).getByRole('button', { name: '使用', exact: true });
-  const box = (await use.boundingBox())!;
-  const press = async () => {
-    if (input === 'touch') await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-    else if (input === 'mouse') await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    else await page.keyboard.press('Enter');
-  };
-  if (input === 'keyboard') await use.focus();
-  await press();
-  // The interval between the two presses is what is tested.
-  await page.waitForTimeout(delay);
-  await press();
-}
-
-// The page answers a press the same way for every input, so each input takes other states, windows and moments.
+// Pair each input with each state and delay once. Each state is exercised before,
+// just after and well after the write, including narrow and multi-column layouts.
 const presses = {
-  touch: {
-    chosen: [['unapplied', 720], ['external', 1160]],
-    late: [[720, 600, 1300, 50], [1160, 900, 1600, 2500]],
-  },
-  mouse: {
-    chosen: [['external', 720], ['unconfirmed', 1920]],
-    late: [[1160, 900, 1200, 50], [720, 600, 2500, 50]],
-  },
-  keyboard: {
-    chosen: [['unconfirmed', 720], ['unapplied', 1160]],
-    late: [[1160, 900, 1600, 50], [720, 600, 1600, 2500]],
-  },
+  touch: [['unapplied', 720, 0], ['external', 1160, 150], ['unconfirmed', 1920, 400]],
+  mouse: [['external', 720, 400], ['unconfirmed', 1920, 0], ['unapplied', 1160, 150]],
+  keyboard: [['unconfirmed', 720, 150], ['unapplied', 1160, 400], ['external', 1920, 0]],
 } as const;
 for (const input of ['touch', 'mouse', 'keyboard'] as const) test.describe(`${input}, twice in the same place`, () => {
   test.use({ hasTouch: input === 'touch' });
   test('only the first choice is used', async ({ page }) => {
-    for (const [state, width] of presses[input].chosen) {
+    for (const [state, width, delay] of presses[input]) {
       const { strip, ...options } = firstStates[state];
       await page.setViewportSize({ width, height: 900 });
-      // While it is written, as it ends, and after it.
-      for (const delay of [0, 150, 400]) {
-        const where = `${state}, ${width}px, ${delay}ms`;
-        await setup(page, { names: threeNames, applyMs: 100, noQuota: true, ...options });
-        const live = page.locator('[data-tools-live]');
-        await expect(live, where).toHaveAttribute('data-live-state', strip);
-        const tops = await rowTops(page);
-        const line = await live.boundingBox();
-        await chooseTwice(page, input, 'p2', delay);
-        await expect(radio(page, 'p2'), where).toBeChecked();
-        await page.waitForTimeout(200); // Deliberate: longer than an apply, and no second one may follow in it.
-        expect(await appliedIds(page), where).toEqual(['p2']);
-        expect(await rowTops(page), where).toEqual(tops);
-        await expect(page.locator('dialog[open]'), where).toHaveCount(0);
-        // The line stays, in the same place and height, and now says what is in effect.
-        await expect(live, where).toHaveAttribute('data-live-state', 'applied');
-        await expect(live, where).toHaveText(/当前生效\s*备用网关/);
-        const now = (await live.boundingBox())!;
-        expect([now.y, now.height], where).toEqual([line!.y, line!.height]);
-        await expect(radio(page, 'p2'), where).toBeFocused();
-      }
+      const where = `${state}, ${width}px, ${delay}ms`;
+      await setup(page, { names: threeNames, applyMs: 100, noQuota: true, ...options });
+      const live = page.locator('[data-tools-live]');
+      await expect(live, where).toHaveAttribute('data-live-state', strip);
+      const tops = await rowTops(page);
+      const line = (await live.boundingBox())!;
+      await chooseTwice(page, input, 'p2', delay);
+      await expect(radio(page, 'p2'), where).toBeChecked();
+      await page.waitForTimeout(200); // Longer than an apply, and no second one may follow in it.
+      expect(await appliedIds(page), where).toEqual(['p2']);
+      expect(await rowTops(page), where).toEqual(tops);
+      await expect(page.locator('dialog[open]'), where).toHaveCount(0);
+      await expect(live, where).toHaveAttribute('data-live-state', 'applied');
+      await expect(live, where).toHaveText(/当前生效\s*备用网关/);
+      const now = (await live.boundingBox())!;
+      expect([now.y, now.height], where).toEqual([line.y, line.height]);
+      await expect(radio(page, 'p2'), where).toBeFocused();
       await reenter(page);
       await expect(page.locator('[data-tools-live]')).toHaveCount(0);
       await expect.poll(async () => (await rowOrder(page))[0]).toBe('p2');
@@ -1133,18 +1113,25 @@ for (const input of ['touch', 'mouse', 'keyboard'] as const) test.describe(`${in
   });
 
   test('quotas that arrive between the two presses leave the row in its place', async ({ page }) => {
-    for (const [width, height, delay, applyMs] of presses[input].late) {
-      await page.setViewportSize({ width, height });
-      await setup(page, { names: threeNames, applyMs, quotaMs: 700 });
-      await page.evaluate(() => localStorage.removeItem('cliora:quota-profiles'));
-      const place = async () => Math.round((await page.locator('[data-profile-id="p3"]').boundingBox())!.y);
-      const before = await place();
-      await chooseTwice(page, input, 'p3', delay);
-      await expect(page.locator('[data-profile-id="p2"] [role="progressbar"]').first()).toBeAttached();
-      expect(await place(), `${width}px, again after ${delay}ms, apply ${applyMs}ms`).toBe(before);
-      expect(await appliedIds(page)).toEqual(['p3']);
-      await page.evaluate(() => localStorage.removeItem('cliora:quota-profiles'));
-    }
+    const holdApply = input !== 'mouse';
+    const narrow = input !== 'keyboard';
+    await page.setViewportSize(narrow ? { width: 720, height: 600 } : { width: 1160, height: 900 });
+    await setup(page, { names: threeNames, holdApply, holdQuotas: true });
+    const place = async () => Math.round((await page.locator('[data-profile-id="p3"]').boundingBox())!.y);
+    const before = await place();
+    const progress = page.locator('[data-profile-id="p2"] [role="progressbar"]').first();
+    await chooseTwice(page, input, 'p3', async () => {
+      await expect.poll(() => appliedIds(page)).toEqual(['p3']);
+      if (!holdApply) await expect(radio(page, 'p3')).toBeChecked();
+      await expect(progress).not.toBeAttached();
+      await page.evaluate(() => (window as any).densityHarness.releaseQuotas());
+      await expect(progress).toBeAttached();
+      expect(await place()).toBe(before);
+    });
+    if (holdApply) await page.evaluate(() => (window as any).densityHarness.releaseApply());
+    await expect(radio(page, 'p3')).toBeChecked();
+    expect(await place()).toBe(before);
+    expect(await appliedIds(page)).toEqual(['p3']);
   });
 });
 
@@ -1183,8 +1170,9 @@ for (const [locale, widths] of Object.entries({ zh: [720, 1360], en: [1160, 1920
     await setup(page, options);
     // Shown once at this width, the next start knows how many lines the quotas take.
     const tops = await rowTops(page);
-    await setup(page, { ...options, quotaMs: 1500 });
+    await setup(page, { ...options, holdQuotas: true });
     expect(await rowTops(page), `${width}px, waiting`).toEqual(tops);
+    await page.evaluate(() => (window as any).densityHarness.releaseQuotas());
     await expect(page.locator('[data-profile-id="p2"] [role="progressbar"]').first()).toBeAttached();
     expect(await rowTops(page), `${width}px, read`).toEqual(tops);
   }

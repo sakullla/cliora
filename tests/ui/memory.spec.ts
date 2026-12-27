@@ -319,9 +319,9 @@ test('open, edit, and save carry the entry target and only affect that store', a
   expect(lists.every(call => call.args.toolId === 'alpha')).toBe(true);
 });
 
-for (const [width, english] of [[720, false], [1160, false], [1920, false], [720, true]] as const) test(`a save notice leaves every control free for the next save (${width}px${english ? ', English' : ''})`, async ({ page }) => {
+for (const english of [false, true]) test(`a save notice leaves every control free for the next save (${english ? 'English' : 'Chinese'})`, async ({ page }) => {
   await install(page);
-  await page.setViewportSize({ width, height: 780 });
+  await page.setViewportSize({ width: 720, height: 780 });
   if (english) await page.addInitScript(() => {
     localStorage.setItem('cliora:language', 'en');
     const internals = (window as any).__TAURI_INTERNALS__;
@@ -350,6 +350,13 @@ for (const [width, english] of [[720, false], [1160, false], [1920, false], [720
     await expect.poll(async () => (await memoryCalls(page)).filter(call => call.command === 'save_memory').length).toBe(round);
     await expect(page.locator('.toast[role="status"]')).toBeVisible();
     await expectToastClear(page);
+    if (round === 1 && !english) {
+      // Check the same live notice as the window grows, then exercise the second save at minimum width.
+      for (const width of [1160, 1920, 720]) {
+        await page.setViewportSize({ width, height: 780 });
+        await expectToastClear(page);
+      }
+    }
   }
 });
 

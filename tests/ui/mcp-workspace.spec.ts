@@ -221,9 +221,9 @@ test('saving a draft previews the current CLI target and writes only after confi
   await expect(page.getByRole('status').filter({ hasText: '已写入当前工具。' })).toBeVisible();
 });
 
-for (const width of [720, 1160, 1920]) test(`the notice of a write leaves the next write free (${width}px)`, async ({ page }) => {
+test('the notice of a write leaves the next write free across window sizes', async ({ page }) => {
   await install(page);
-  await page.setViewportSize({ width, height: 780 });
+  await page.setViewportSize({ width: 720, height: 780 });
   await row(page, 'server-one').click();
   const detail = card(page, 'server-one');
   for (const round of [1, 2]) {
@@ -232,7 +232,12 @@ for (const width of [720, 1160, 1920]) test(`the notice of a write leaves the ne
     await detail.getByRole('button', { name: '保存', exact: true }).click();
     const write = detail.getByRole('button', { name: '确认写入当前 CLI' });
     await expect(write).toBeEnabled();
-    if (round === 2) await expectToastClear(page);
+    if (round === 2) {
+      for (const width of [1160, 1920, 720]) {
+        await page.setViewportSize({ width, height: 780 });
+        await expectToastClear(page);
+      }
+    }
     await write.click();
     await expect.poll(async () => (await calls(page)).filter(call => call.command === 'commit_mcp_draft').length).toBe(round);
     await expect(page.getByRole('status').filter({ hasText: '已写入当前工具。' })).toBeVisible();

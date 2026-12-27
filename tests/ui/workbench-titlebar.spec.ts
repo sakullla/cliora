@@ -418,18 +418,24 @@ for (const chrome of ['macos', 'windows', 'linux'] as const) test(`the title sta
   for (const folded of [false, true]) {
     if ((await shell.getAttribute('data-sidebar-collapsed') === 'true') !== folded) await page.locator('.sidebar-toggle').click();
     await expect(shell).toHaveAttribute('data-sidebar-collapsed', String(folded));
-    for (const width of [1160, 1280, 1920, 2560]) for (const id of ['chat', 'tty']) {
-      await page.setViewportSize({ width, height: 800 });
+    // Switching sessions rebuilds the title. Exercise each kind once per fold, then resize it in place.
+    for (const id of ['chat', 'tty']) {
       await page.locator(`[role="tab"][data-session-id="${id}"]`).click();
       await expect(page.locator(id === 'chat' ? '[data-acp-body="chat"]' : '[data-pane-session="tty"]').first()).toBeVisible();
-      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      const [text, panel] = [(await title.boundingBox())!, (await page.locator('main.content').boundingBox())!];
-      (starts[`${folded}`] ??= []).push(Math.round(text.x - panel.x));
       const bar = page.getByRole('region', { name: '当前会话' }).locator('header').first();
-      expect((await bar.boundingBox())!.height, `${chrome} ${width}`).toBe(40);
-      // The last button ends before the caption buttons, which stand on the bar.
-      const more = (await bar.getByRole('button', { name: '更多终端操作', exact: true }).boundingBox())!;
-      for (const control of await page.locator('.window-control').all()) expect(more.x + more.width).toBeLessThanOrEqual((await control.boundingBox())!.x);
+      const more = bar.getByRole('button', { name: '更多终端操作', exact: true });
+      for (const width of [1160, 1280, 1920, 2560]) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        const [text, panel, header, button, controls] = await Promise.all([
+          title.boundingBox(), page.locator('main.content').boundingBox(), bar.boundingBox(), more.boundingBox(),
+          page.locator('.window-control').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().left)),
+        ]);
+        const where = `${chrome} ${id} ${width} folded=${folded}`;
+        (starts[`${folded}`] ??= []).push(Math.round(text!.x - panel!.x));
+        expect(header!.height, where).toBe(40);
+        for (const left of controls) expect(button!.x + button!.width, where).toBeLessThanOrEqual(left);
+      }
     }
   }
   // Beside the panel's own edge nothing moves it: not the kind of session, the width or the fold.

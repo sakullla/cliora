@@ -402,7 +402,7 @@ function snapshotTrackedIcons() {
   );
 }
 
-test('patchAndroidProject and patchIosProject sync verified Cliora native icons without polluting src-tauri/icons', (context) => {
+test('native project regeneration restores ML Kit rules and platform icons without changing tracked icons', (context) => {
   const beforeTrackedIcons = snapshotTrackedIcons();
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cliora-mobile-native-icons-'));
   context.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
@@ -433,6 +433,9 @@ test('patchAndroidProject and patchIosProject sync verified Cliora native icons 
     'utf8',
   );
 
+  const app = path.join(mockAndroidDir, 'app');
+  const existing = path.join(app, 'proguard-rules.pro');
+  fs.writeFileSync(existing, '-keep class example.Custom');
   const androidResult = patchAndroidProject(mockAndroidDir);
   assert.equal(androidResult.changed, true);
   assert.equal(androidResult.icons.changed, true);
@@ -485,6 +488,17 @@ test('patchAndroidProject and patchIosProject sync verified Cliora native icons 
   const androidSecondRun = patchAndroidProject(mockAndroidDir);
   assert.equal(androidSecondRun.changed, false, 'patchAndroidProject must be idempotent');
   assert.equal(androidSecondRun.icons.changed, false);
+
+  // Regeneration can remove the ML Kit rules alone, leaving every icon up to date.
+  assert.equal(androidResult.rulesPath, path.join(app, 'cliora-mlkit.pro'));
+  const rules = fs.readFileSync(androidResult.rulesPath, 'utf8');
+  assert.match(rules, /-keep class com\.google\.mlkit\.\*\* implements com\.google\.firebase\.components\.ComponentRegistrar \{ public <init>\(\); \}/);
+  fs.unlinkSync(androidResult.rulesPath);
+  const restored = patchAndroidProject(mockAndroidDir);
+  assert.equal(restored.changed, true);
+  assert.equal(restored.icons.changed, false);
+  assert.equal(fs.readFileSync(androidResult.rulesPath, 'utf8'), rules);
+  assert.equal(fs.readFileSync(existing, 'utf8'), '-keep class example.Custom');
 
   // 2. Mock iOS gen/apple directory with default placeholder icons + Contents.json + Info.plist.
   const mockAppleDir = path.join(tmpRoot, 'gen', 'apple');

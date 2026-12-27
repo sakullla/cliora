@@ -37,7 +37,7 @@ export default defineConfig({
   workers: Number(process.env.PLAYWRIGHT_WORKERS ?? String(Math.min(8, os.availableParallelism()))),
   // Existing specs assert Chinese copy; pin the locale so language auto-detection stays deterministic.
   use: { reducedMotion: 'reduce', locale: 'zh-CN', ...devices['Desktop Chrome'] },
-  webServer: { command: `node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port ${port} --strictPort`,
+  webServer: { command: `node node_modules/vite/bin/vite.js preview --mode test --host 127.0.0.1 --port ${port} --strictPort`,
     wait: { stdout: /Local:\s*(?<PLAYWRIGHT_TEST_BASE_URL>http:\/\/127\.0\.0\.1:\d+)\// },
     reuseExistingServer: false, timeout: 30000 },
 });

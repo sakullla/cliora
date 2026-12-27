@@ -174,7 +174,7 @@ async function run(entry, { events = [], answer }) {
     await client.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'test', version: '0' } });
     const session = await client.request('session/new', { cwd, mcpServers: [] });
     const prompt = await client.request('session/prompt', { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'go' }] });
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    // The fake Pi appends each response synchronously before agent_settled completes the prompt.
     const log = readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
     return {
       sessionId: session.sessionId,
@@ -182,7 +182,6 @@ async function run(entry, { events = [], answer }) {
       requests: client.requests,
       updates: client.updates,
       responses: log.filter((item) => item.direction === 'response').map((item) => item.message),
-      received: log.filter((item) => item.direction === 'in').map((item) => item.message),
       stderr,
     };
   } finally {
@@ -235,19 +234,21 @@ after(() => {
   for (const dir of [workspaceRoot, emptyPath]) if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
-const accept = (value) => () => ({ action: 'accept', content: { value } });
+// A single prompt can issue several UI requests. Wait for each reply before sending the next.
+const requests = (...events) => events.flatMap(emit => [{ emit }, { waitResponse: true }]);
 
 describe('Pi 私有桥的自由文本与选择', () => {
-  it('把 input 转成标准表单并把文本送回 Pi', async () => {
+  it('input 与 editor 先后收到各自的表单，预填文本只放在默认值里', async () => {
+    const values = ['Ada Lovelace', 'line one\nline two\nline three'];
     const result = await run(workspace.patched, {
-      events: [
-        { emit: textRequest('in-1', 'input', { placeholder: 'type here' }) },
-        { waitResponse: true },
-      ],
-      answer: accept('Ada Lovelace'),
+      events: requests(
+        textRequest('in-1', 'input', { placeholder: 'type here' }),
+        textRequest('ed-1', 'editor', { prefill: 'line one\nline two' }),
+      ),
+      answer: (_method, _params, index) => ({ action: 'accept', content: { value: values[index] } }),
     });
-    const form = result.requests.find((item) => item.method === 'elicitation/create');
-    assert.ok(form, `客户端应收到表单：${JSON.stringify(result.requests)}`);
+    assert.deepEqual(result.requests.map(item => item.method), ['elicitation/create', 'elicitation/create']);
+    const [form, editor] = result.requests;
     assert.equal(form.params.mode, 'form');
     assert.equal(form.params.sessionId, result.sessionId);
     // The form must not hang off a tool call it did not create: there is no
@@ -256,85 +257,58 @@ describe('Pi 私有桥的自由文本与选择', () => {
     assert.deepEqual(form.params.requestedSchema.required, ['value']);
     assert.equal(form.params.requestedSchema.properties.value.type, 'string');
     assert.equal(form.params.requestedSchema.properties.value.description, 'type here');
-    // Pi received the text, not a cancellation.
-    assert.deepEqual(result.responses[0], { type: 'extension_ui_response', id: 'in-1', value: 'Ada Lovelace' });
+    assert.equal(editor.params.requestedSchema.properties.value.default, 'line one\nline two');
+    assert.doesNotMatch(editor.params.message, /prefill|line one/);
+    assert.deepEqual(result.responses, [
+      { type: 'extension_ui_response', id: 'in-1', value: values[0] },
+      { type: 'extension_ui_response', id: 'ed-1', value: values[1] },
+    ]);
     assert.equal(result.prompt.stopReason, 'end_turn');
   });
 
-  it('把 editor 的 prefill 作为表单默认值，编辑结果原样送回', async () => {
-    const result = await run(workspace.patched, {
-      events: [
-        { emit: textRequest('ed-1', 'editor', { prefill: 'line one\nline two' }) },
-        { waitResponse: true },
-      ],
-      answer: accept('line one\nline two\nline three'),
-    });
-    const form = result.requests.find((item) => item.method === 'elicitation/create');
-    assert.equal(form.params.requestedSchema.properties.value.default, 'line one\nline two');
-    // The prefill travels only as the field default. It is not echoed into the
-    // message, where a long draft would be truncated or flattened.
-    assert.equal(form.params.message.includes('prefill'), false);
-    assert.equal(form.params.message.includes('line one'), false);
-    assert.deepEqual(result.responses[0], { type: 'extension_ui_response', id: 'ed-1', value: 'line one\nline two\nline three' });
-  });
-
   it('用户拒绝或取消时回答 cancelled，不发送空文本', async () => {
-    for (const action of ['decline', 'cancel']) {
-      const result = await run(workspace.patched, {
-        events: [
-          { emit: textRequest(`in-${action}`, 'input') },
-          { waitResponse: true },
-        ],
-        answer: () => ({ action }),
-      });
-      assert.ok(result.requests.some((item) => item.method === 'elicitation/create'), action);
-      assert.deepEqual(result.responses[0], { type: 'extension_ui_response', id: `in-${action}`, cancelled: true }, action);
-    }
+    const actions = ['decline', 'cancel'];
+    const result = await run(workspace.patched, {
+      events: requests(...actions.map(action => textRequest(`in-${action}`, 'input'))),
+      answer: (_method, _params, index) => ({ action: actions[index] }),
+    });
+    assert.deepEqual(result.requests.map(item => item.method), actions.map(() => 'elicitation/create'));
+    assert.deepEqual(result.responses, actions.map(action => ({
+      type: 'extension_ui_response', id: `in-${action}`, cancelled: true,
+    })));
   });
 
-  it('select 沿用原始选项值，confirm 回答 confirmed', async () => {
-    const select = await run(workspace.patched, {
-      events: [
-        { emit: textRequest('sel-1', 'select', { options: ['Allow', 'Block', 'Ask'] }) },
-        { waitResponse: true },
-      ],
-      answer: () => ({ outcome: { outcome: 'selected', optionId: 'choice-1' } }),
+  it('select 沿用原始选项，confirm 区分同意、拒绝与取消', async () => {
+    const options = ['Allow', 'Block', 'Ask'];
+    const choices = ['choice-1', 'yes', 'no', null];
+    const result = await run(workspace.patched, {
+      events: requests(
+        textRequest('sel-1', 'select', { options }),
+        textRequest('cf-yes', 'confirm', { message: 'Clear session?' }),
+        textRequest('cf-no', 'confirm', { message: 'Clear session?' }),
+        textRequest('cf-cancel', 'confirm'),
+      ),
+      answer: (_method, _params, index) => {
+        const optionId = choices[index];
+        return { outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } };
+      },
     });
-    const permission = select.requests.find((item) => item.method === 'session/request_permission');
-    assert.ok(permission, 'select 应使用权限交互');
-    assert.deepEqual(permission.params.options.map((option) => option.name), ['Allow', 'Block', 'Ask']);
-    assert.equal(select.requests.some((item) => item.method === 'elicitation/create'), false, 'select 不能变成自由文本表单');
-    assert.deepEqual(select.responses[0], { type: 'extension_ui_response', id: 'sel-1', value: 'Block' });
-
-    for (const [optionId, confirmed] of [['yes', true], ['no', false]]) {
-      const confirm = await run(workspace.patched, {
-        events: [
-          { emit: textRequest('cf-1', 'confirm', { message: 'Clear session?' }) },
-          { waitResponse: true },
-        ],
-        answer: () => ({ outcome: { outcome: 'selected', optionId } }),
-      });
-      assert.deepEqual(confirm.responses[0], { type: 'extension_ui_response', id: 'cf-1', confirmed }, optionId);
-    }
-
-    const cancelled = await run(workspace.patched, {
-      events: [
-        { emit: textRequest('cf-2', 'confirm') },
-        { waitResponse: true },
-      ],
-      answer: () => ({ outcome: { outcome: 'cancelled' } }),
-    });
-    assert.deepEqual(cancelled.responses[0], { type: 'extension_ui_response', id: 'cf-2', cancelled: true });
+    assert.deepEqual(result.requests.map(item => item.method), choices.map(() => 'session/request_permission'));
+    assert.deepEqual(result.requests[0].params.options.map(option => option.name), options);
+    assert.deepEqual(result.responses, [
+      { type: 'extension_ui_response', id: 'sel-1', value: 'Block' },
+      { type: 'extension_ui_response', id: 'cf-yes', confirmed: true },
+      { type: 'extension_ui_response', id: 'cf-no', confirmed: false },
+      { type: 'extension_ui_response', id: 'cf-cancel', cancelled: true },
+    ]);
   });
 
   it('选择“其他”后的后续输入在同一条桥流程里完成，不循环重问', async () => {
     const result = await run(workspace.patched, {
-      events: [
-        { emit: textRequest('sel-2', 'select', { options: ['First', 'Other'] }) },
-        { waitResponse: true },
-        { emit: textRequest('in-2', 'input', { title: 'Custom value' }) },
-        { waitResponse: true },
-      ],
+      events: requests(
+        textRequest('sel-2', 'select', { options: ['First', 'Other'] }),
+        textRequest('in-2', 'input', { title: 'Custom value' }),
+      ),
       answer: (method, params) => (method === 'elicitation/create' ? { action: 'accept', content: { value: 'custom' } } : { outcome: { outcome: 'selected', optionId: 'choice-1' } }),
     });
     // Exactly one permission and one form: the follow-up input does not loop
@@ -346,7 +320,7 @@ describe('Pi 私有桥的自由文本与选择', () => {
 });
 
 describe('Pi 上游没有子代理事件', () => {
-  it('parentToolCallId 不创建子代理，工具帧留在父会话', async () => {
+  it('嵌套与普通工具帧都留在父会话，parentToolCallId 不创建子代理', async () => {
     // `parentToolCallId` is not part of 0.0.35. Even if a Pi build ever sends
     // it, the bridge must keep the tool call where Pi reported it: a nested
     // tool is not a subagent, and inventing one would move frames out of the
@@ -358,14 +332,16 @@ describe('Pi 上游没有子代理事件', () => {
         { emit: { type: 'tool_execution_update', toolCallId: 'inner-1', parentToolCallId: 'outer-1', toolName: 'read', partialResult: 'half' } },
         { emit: { type: 'tool_execution_end', toolCallId: 'inner-1', parentToolCallId: 'outer-1', toolName: 'read', result: 'content', isError: false } },
         { emit: { type: 'tool_execution_end', toolCallId: 'outer-1', toolName: 'bash', result: 'ok', isError: false } },
+        { emit: { type: 'tool_execution_start', toolCallId: 'plain-1', toolName: 'read', args: { path: 'a' } } },
+        { emit: { type: 'tool_execution_end', toolCallId: 'plain-1', toolName: 'read', result: 'ok', isError: false } },
       ],
       answer: () => assert.fail('没有 UI 请求'),
     });
     assert.equal(result.updates.some((item) => item.update.sessionUpdate === 'subagent_update'), false, '不得创建子代理');
     assert.equal(result.updates.some((item) => item.sessionId !== result.sessionId), false, '不得把帧移出父会话');
     const tools = result.updates.filter((item) => item.update.sessionUpdate.startsWith('tool_call'));
-    assert.deepEqual(tools.map((item) => item.update.toolCallId), ['outer-1', 'inner-1', 'inner-1', 'inner-1', 'outer-1']);
-    assert.ok(tools.every((item) => item.sessionId === result.sessionId));
+    assert.deepEqual(tools.map(item => item.update.toolCallId), ['outer-1', 'inner-1', 'inner-1', 'inner-1', 'outer-1', 'plain-1', 'plain-1']);
+    assert.deepEqual(tools.slice(-2).map(item => item.update.status), ['in_progress', 'completed']);
   });
 
   it('伪造的子会话事件不会被转发成 subagent', async () => {
@@ -384,29 +360,12 @@ describe('Pi 上游没有子代理事件', () => {
     assert.ok(result.updates.every((item) => item.sessionId === result.sessionId));
     assert.ok(result.updates.some((item) => item.update.sessionUpdate === 'agent_message_chunk' && item.update.content.text === 'parent only'));
   });
-
-  it('普通工具调用仍原样出现在父会话', async () => {
-    const result = await run(workspace.patched, {
-      events: [
-        { emit: { type: 'tool_execution_start', toolCallId: 'plain-1', toolName: 'read', args: { path: 'a' } } },
-        { emit: { type: 'tool_execution_end', toolCallId: 'plain-1', toolName: 'read', result: 'ok', isError: false } },
-      ],
-      answer: () => assert.fail('没有 UI 请求'),
-    });
-    assert.equal(result.updates.some((item) => item.update.sessionUpdate === 'subagent_update'), false);
-    const tools = result.updates.filter((item) => item.update.sessionUpdate.startsWith('tool_call'));
-    assert.deepEqual(tools.map((item) => item.sessionId), [result.sessionId, result.sessionId]);
-    assert.deepEqual(tools.map((item) => item.update.status), ['in_progress', 'completed']);
-  });
 });
 
 describe('未打补丁的 0.0.35', () => {
   it('仍然取消自由文本并拒绝把它当作表单', async () => {
     const result = await run(workspace.original, {
-      events: [
-        { emit: textRequest('in-raw', 'input', { placeholder: 'x' }) },
-        { waitResponse: true },
-      ],
+      events: requests(textRequest('in-raw', 'input', { placeholder: 'x' })),
       answer: () => assert.fail('上游桥不应请求表单'),
     });
     assert.equal(result.requests.some((item) => item.method === 'elicitation/create'), false);

@@ -354,7 +354,13 @@ test('host settings search, filter and test 500 hosts with a bounded list', asyn
   await expect(options(page).filter({ hasText: 'api-306' })).toContainText('连接失败');
 });
 
-for (const [width, density, theme, language] of [[720, 'relaxed', 'light', 'en'], [720, 'compact', 'dark', 'zh'], [1280, 'standard', 'light', 'zh'], [1280, 'relaxed', 'dark', 'en'], [1920, 'compact', 'light', 'en'], [1920, 'standard', 'dark', 'zh']] as const) {
+// Exercise each row height once, with the longest labels at the narrowest width.
+// The optional screenshot gallery still includes both themes at each width.
+const pickerSizes = [
+  [720, 'relaxed', 'light', 'en'], [1280, 'standard', 'light', 'zh'], [1920, 'compact', 'light', 'en'],
+  [720, 'compact', 'dark', 'zh'], [1280, 'relaxed', 'dark', 'en'], [1920, 'standard', 'dark', 'zh'],
+] as const;
+for (const [width, density, theme, language] of process.env.CLIORA_HOST_SHOTS ? pickerSizes : pickerSizes.slice(0, 3)) {
   test(`the picker and host settings fit at ${width}px, ${density}, ${theme}, ${language}`, async ({ page }) => {
     await page.setViewportSize({ width, height: width === 720 ? 560 : 800 });
     await install(page, { count: 500, density, theme, language, current: 'host-3', pins: ['host-4'], recents: ['host-1', 'host-2'] });

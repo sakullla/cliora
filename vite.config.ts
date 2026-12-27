@@ -1,9 +1,12 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [react()],
   clearScreen: false,
+  // Each Playwright run starts a dedicated preview of one fixed build. Reuse the
+  // downloaded files across navigations without changing normal preview or dev.
+  preview: mode === 'test' ? { headers: { 'Cache-Control': 'private, max-age=3600' } } : undefined,
   server: {
     port: 1420,
     strictPort: true,
@@ -26,4 +29,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

@@ -11,7 +11,9 @@ const parse = (text) => {
   const strip = (node) => { delete node.position; node.children?.forEach(strip); return node; };
   return strip(fromMarkdown(text, { extensions: [gfm(), math()], mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()] })).children;
 };
-const filler = (seed) => `${`说明 ${seed} with **bold** and \`code\`. `.repeat(40)}\n\n`;
+// Reach the real split thresholds without building the same inline syntax tree
+// dozens of times per paragraph. Delimiter-heavy inputs have dedicated cases below.
+const filler = (seed) => `${`说明 ${seed} with **bold** and \`code\`. `.padEnd(1_240, '文')}\n\n`;
 const shapes = [
   '- one\n\n  still one\n\n- two\n\n      code in two\n\n', '1. first\n\n2. second\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```\n\n',
   '> quote\n\nplain after\n\n', '| a | b |\n| - | - |\n| 1 | **2** |\n\n', '    indented\n\n    more\n\n', '~~~\n```\n\nnot closed by backticks\n~~~\n\n',
@@ -31,7 +33,8 @@ test('the parts of a document parse to the same blocks as the whole', () => {
 const samePartsAsWhole = (text, note) => {
   const parts = splitMarkdown(text);
   assert.equal(parts.map((part) => part.text).join(''), text);
-  assert.deepEqual(parts.flatMap((part) => parse(part.text)), parse(text), note);
+  assert.ok(parts.every(part => !part.literal), note);
+  if (parts.length > 1) assert.deepEqual(parts.flatMap(part => parse(part.text)), parse(text), note);
   return parts;
 };
 
@@ -67,7 +70,7 @@ test('random documents parse to the same blocks in parts as whole', () => {
     '$$', '$$$', '  $$', '    $$', '- $$', '$$ x', 'a$$', '$$ x $$', 'plain', '  text', '    four', '      six', '\ttab', '# h', '===', '---', '* * *', '| a | b |', '| - | - |', '<div>', '</div>', '<b>x</b> y', '**bold** x', '`` a ``', 'see [r]', '> [r]: /u', '    [r]: /u', '[^1]: n', ''];
   let state = 20_261_226;
   const roll = (sides) => { state ^= state << 13; state ^= state >>> 17; state ^= state << 5; return (state >>> 0) % sides; };
-  const paragraph = '说明 with **bold** words. '.repeat(60);
+  const paragraph = '说明 with **bold** words. '.padEnd(1_440, '文');
   let split = 0;
   for (let round = 0; round < 300; round += 1) {
     const body = [];
@@ -133,6 +136,7 @@ test('literal text is cut into short pieces that stay as they are while it grows
     const pieces = literalPieces(text);
     assert.equal(pieces.join(''), text);
     assert.ok(pieces.every((item) => item.length <= 4_000 && item.isWellFormed()));
-    assert.deepEqual(literalPieces(text.slice(0, 15_000)).slice(0, -1), pieces.slice(0, literalPieces(text.slice(0, 15_000)).length - 1));
+    const partial = literalPieces(text.slice(0, 15_000));
+    assert.deepEqual(partial.slice(0, -1), pieces.slice(0, partial.length - 1));
   }
 });

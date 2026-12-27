@@ -386,13 +386,14 @@ test('a saved remote skill preserves a stale draft conflict and accepts actual b
   expect(await page.evaluate(() => (window as any).__remoteSkillState.attempts)).toEqual(['old', 'saved-1', 'external']);
 });
 
-for (const width of [640, 720]) test(`the notice of a saved remote skill leaves 编辑 free (${width}px)`, async ({ page }) => {
+test('the notice of a saved remote skill leaves 编辑 free in a narrow window', async ({ page }) => {
   await mockRemoteSkills(page, true);
-  await page.setViewportSize({ width, height: 900 });
+  await page.setViewportSize({ width: 720, height: 900 });
   const list = await openSkills(page);
   await list.getByRole('button', { name: /crud-page/ }).click();
   const article = page.getByRole('article');
   for (const round of [1, 2]) {
+    if (round === 2) await page.setViewportSize({ width: 640, height: 900 });
     await article.getByRole('button', { name: '编辑', exact: true }).click();
     await page.getByRole('textbox', { name: 'SKILL.md', exact: true }).fill(`${CRUD_FIXED}round ${round}\n`);
     await article.getByRole('button', { name: '保存', exact: true }).click();

@@ -605,24 +605,25 @@ for (const way of LEAVING) {
       if (left === 'latest') expect(await distance(log), label).toBeLessThanOrEqual(2);
       else expect(Math.abs((await itemTop(log, before.id) ?? Infinity) - before.top), label).toBeLessThanOrEqual(2);
 
-      // The reader asks: a step, another search, the first search again, find opened again.
-      await input.press('Enter');
-      await expect(log.locator('mark[data-find-current]').first(), label).toBeInViewport();
-      for (const query of ['OTHER_MARKER', 'FIND_MARKER']) {
-        await settled(log);
-        await latest.click();
-        await expect.poll(() => distance(log)).toBeLessThanOrEqual(2);
-        await input.fill(query);
-        await expect(currentMark(log, 'a-0'), `${label}, ${query}`).toBeInViewport();
+      // Both return positions must survive every transition. Exercise the two ways
+      // to request a new reveal once per transition instead of replaying both twice.
+      if (left === 'scrolled') {
+        await input.press('Enter');
+        await expect(log.locator('mark[data-find-current]').first(), label).toBeInViewport();
+        for (const query of ['OTHER_MARKER', 'FIND_MARKER']) {
+          await settled(log);
+          await latest.click();
+          await expect.poll(() => distance(log)).toBeLessThanOrEqual(2);
+          await input.fill(query);
+          await expect(currentMark(log, 'a-0'), `${label}, ${query}`).toBeInViewport();
+        }
+      } else {
+        await input.press('Escape');
+        await expect(input).toBeHidden();
+        await openFind(page);
+        await expect(input).toHaveValue('FIND_MARKER');
+        await expect(currentMark(log, 'a-0'), `${label}, opened again`).toBeInViewport();
       }
-      await settled(log);
-      await latest.click();
-      await expect.poll(() => distance(log)).toBeLessThanOrEqual(2);
-      await input.press('Escape');
-      await expect(input).toBeHidden();
-      await openFind(page);
-      await expect(input).toHaveValue('FIND_MARKER');
-      await expect(currentMark(log, 'a-0'), `${label}, opened again`).toBeInViewport();
       await settled(log);
       await input.press('Escape');
       await expect(input).toBeHidden();
