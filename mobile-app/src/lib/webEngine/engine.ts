@@ -27,12 +27,15 @@ import type {
   LocalNotificationContext,
   LocalNotificationPayload,
   LocalNotificationRoute,
+  MobileStorageStatus,
   NativeCapabilities,
   NotificationSessionKind,
   OfflineOverviewCache,
   OverviewFetchResult,
   PairOutcome,
   PairingTicketPreview,
+  ProfileBackupExportResult,
+  ProfileBackupImportResult,
   RemoteEvent,
   RpcRequest,
   RpcResponse,
@@ -150,6 +153,8 @@ function makeDefaultStatus(): ConnectionStatus {
     reason: null,
     attemptCount: 0,
     lastConnectedAt: null,
+    lastResponseAt: null,
+    retryAt: null,
     routeAttempts: [],
   };
 }
@@ -248,6 +253,79 @@ function readPageVisibilityAndFocus(): { isPageVisible: boolean; isWindowFocused
   return { isPageVisible, isWindowFocused };
 }
 
+const DESENSITIZED_NOTIFICATION_LABELS = {
+  zh: {
+    approval: '等待权限审批',
+    answer: '等待表单 / 回答',
+    failure: '任务执行失败',
+    completed: '任务已完成',
+    secret_desktop_only: '需回桌面端审批密钥',
+    attention: '有待处理动态，请打开查看',
+  },
+  en: {
+    approval: 'Waiting for approval',
+    answer: 'Waiting for your answer',
+    failure: 'Task failed',
+    completed: 'Task completed',
+    secret_desktop_only: 'Desktop secret approval required',
+    attention: 'Open Cliora to review activity.',
+  },
+} as const;
+
+export function normalizeNotificationLocale(raw?: string | null): 'zh' | 'en' | null {
+  if (typeof raw !== 'string') return null;
+  const lower = raw.trim().toLowerCase();
+  if (!lower) return null;
+  if (lower.startsWith('zh')) return 'zh';
+  if (lower.startsWith('en')) return 'en';
+  return null;
+}
+
+function sanitizeNotificationHostName(raw?: string | null): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
+    .replace(/\{\{cliora-secret:[^}]*\}\}/gi, '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.length > 48 ? `${cleaned.slice(0, 47)}…` : cleaned;
+}
+
+function normalizeNotificationEventKind(rawKind?: string | null): keyof typeof DESENSITIZED_NOTIFICATION_LABELS.en {
+  const candidate = String(rawKind ?? '').trim().toLowerCase();
+  if (candidate === 'secret_desktop_only') return 'secret_desktop_only';
+  if (candidate === 'approval' || candidate === 'permission_required' || candidate === 'access_required') {
+    return 'approval';
+  }
+  if (candidate === 'answer' || candidate === 'elicitation_required') return 'answer';
+  if (candidate === 'failure' || candidate === 'task_failed' || candidate === 'error') return 'failure';
+  if (candidate === 'completed' || candidate === 'task_completed') return 'completed';
+  return 'attention';
+}
+
+/**
+ * Build strictly desensitized OS/browser notification copy aligned 1:1 with `public/sw.js`
+ * and Rust `mobile-app/src-tauri/src/notifications.rs::build_desensitized_os_notification`.
+ */
+export function buildDesensitizedOsNotification(
+  hostName: string | null | undefined,
+  kind: string | null | undefined,
+  locale?: string | null,
+): { title: string; body: string } {
+  const safeHost = sanitizeNotificationHostName(hostName);
+  const title = safeHost ? `Cliora · ${safeHost}` : 'Cliora';
+  const explicitLocale = normalizeNotificationLocale(locale);
+  const resolvedLocale =
+    explicitLocale ??
+    (typeof navigator !== 'undefined' && String(navigator.language || '').toLowerCase().startsWith('zh')
+      ? 'zh'
+      : 'en');
+  const eventKind = normalizeNotificationEventKind(kind);
+  const body = DESENSITIZED_NOTIFICATION_LABELS[resolvedLocale][eventKind];
+  return { title, body };
+}
+
 export class WebCompanionEngine {
   readonly store: WebMobileStore;
   private readonly syncRegistry = new WebSyncRegistry();
@@ -268,6 +346,7 @@ export class WebCompanionEngine {
   private readonly localNotifActionListeners = new Set<(route: LocalNotificationRoute) => void>();
   private activeSessionContext: { hostId: string | null; sessionId: string | null } | null = null;
   private mutedByHost = new Map<string, string[]>();
+  private notificationLocale: 'zh' | 'en' | null = null;
   private readonly seenAttentionIdsByHost = new Map<string, Set<string>>();
   private readonly seenSecretKeysByHost = new Map<string, Set<string>>();
 
@@ -439,9 +518,11 @@ export class WebCompanionEngine {
           ) as T;
         case 'mobile_set_notification_context': {
           const context = args.context as LocalNotificationContext;
-          this.mutedByHost = new Map(Object.entries(context.mutedByHost));
+          this.mutedByHost = new Map(Object.entries(context?.mutedByHost ?? {}));
+          this.notificationLocale = normalizeNotificationLocale(context?.locale ?? null);
           this.setActiveSessionContext({
-            hostId: context.focusedHostId, sessionId: context.focusedSessionId,
+            hostId: context?.focusedHostId ?? null,
+            sessionId: context?.focusedSessionId ?? null,
           });
           return undefined as T;
         }
@@ -463,6 +544,15 @@ export class WebCompanionEngine {
             String(args.hostId ?? ''),
             String(args.wsUrl ?? ''),
           )) as T;
+        case 'mobile_export_profile_backup':
+          return this.exportProfileBackup(String(args.passphrase ?? '')) as T;
+        case 'mobile_import_profile_backup':
+          return (await this.importProfileBackup(
+            String(args.payload ?? ''),
+            String(args.passphrase ?? ''),
+          )) as T;
+        case 'mobile_storage_status':
+          return this.getStorageStatus() as T;
         default:
           throw new ProtocolEngineError('invalid_request', `Unknown mobile command '${cmd}'`);
       }
@@ -909,6 +999,7 @@ export class WebCompanionEngine {
       body,
       sessionId: sessionId ?? null,
       sessionKind: normalizedKind,
+      ...(this.notificationLocale ? { locale: this.notificationLocale } : {}),
       timestamp: unixNowSecs(),
     };
     for (const listener of this.localNotifListeners) {
@@ -929,14 +1020,19 @@ export class WebCompanionEngine {
         const route: LocalNotificationRoute = {
           hostId, sessionId: sessionId ?? null, sessionKind: normalizedKind, kind: payload.kind,
         };
-        const body = 'Open Cliora to review activity.';
+        const pairedHostName = hostNameOverride?.trim() || this.resolvePairedHostName(hostId);
+        const { title: osTitle, body: osBody } = buildDesensitizedOsNotification(
+          pairedHostName,
+          payload.kind,
+          this.notificationLocale,
+        );
         let notif: Notification;
         try {
-          notif = new globalThis.Notification('Cliora', { body });
+          notif = new globalThis.Notification(osTitle, { body: osBody });
         } catch {
           // Mobile browsers may only support notifications via an active service worker.
           void globalThis.navigator?.serviceWorker?.getRegistration()
-            .then((registration) => registration?.showNotification('Cliora', { body, data: route }))
+            .then((registration) => registration?.showNotification(osTitle, { body: osBody, data: route }))
             .catch(() => {});
           return true;
         }
@@ -975,22 +1071,94 @@ export class WebCompanionEngine {
     return [];
   }
 
-  /** Updates a paired host's primary LAN endpoint safely; never bypasses pairing for unknown hosts (R8). */
+  /** Updates a paired host's primary LAN endpoint safely; never bypasses pairing or accepts loopback (R8). */
   async applyDiscoveredHostRoute(hostId: string, wsUrl: string): Promise<HostProfileSummary> {
     const existing = this.store.getHost(hostId);
     if (!existing) {
       throw new ProtocolEngineError('not_found', `Host '${hostId}' is not paired`);
     }
     const trimmed = wsUrl.trim();
-    if (!trimmed.startsWith('ws://') && !trimmed.startsWith('wss://')) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new ProtocolEngineError('invalid_request', 'Invalid discovered LAN WebSocket URL');
+    }
+    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
       throw new ProtocolEngineError('invalid_request', 'Discovered endpoint must use ws:// or wss://');
     }
-    const others = existing.endpoints.filter((ep) => ep.url !== trimmed);
+    const rawHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    if (
+      !rawHost ||
+      rawHost === 'localhost' ||
+      rawHost === '::1' ||
+      rawHost === '0:0:0:0:0:0:0:1' ||
+      rawHost === '127.0.0.1' ||
+      rawHost.startsWith('127.')
+    ) {
+      throw new ProtocolEngineError(
+        'invalid_request',
+        'Loopback address is rejected as a discovered LAN route',
+      );
+    }
+    const normalized = parsed.toString();
+    const others = existing.endpoints.filter((ep) => ep.url !== normalized);
     const merged: EndpointCandidate[] = [
-      { kind: 'lan', url: trimmed, priority: 0 },
+      { kind: 'lan', url: normalized, priority: 0 },
       ...others.map((ep, idx) => ({ ...ep, priority: idx + 1 })),
     ];
     return await this.updateHostEndpoints(hostId, merged);
+  }
+
+  getStorageStatus(): MobileStorageStatus {
+    return this.store.storageStatus();
+  }
+
+  exportProfileBackup(passphrase: string): ProfileBackupExportResult {
+    return this.store.exportProfileBackup(passphrase);
+  }
+
+  async importProfileBackup(
+    payload: string,
+    passphrase: string,
+  ): Promise<ProfileBackupImportResult> {
+    // Validate and persist backup first so wrong passphrase / malformed JSON never drops active sessions.
+    const result = this.store.importProfileBackup(payload, passphrase);
+
+    for (const slot of this.slots.values()) {
+      slot.generation += 1;
+      this.stopSlotTasks(slot);
+    }
+    this.slots.clear();
+    this.revokedHosts.clear();
+    this.seenAttentionIdsByHost.clear();
+    this.seenSecretKeysByHost.clear();
+
+    for (const host of result.hosts.hosts) {
+      this.slots.set(host.hostId, {
+        hostId: host.hostId,
+        status: offlineStatusForSummary(host, null),
+        live: null,
+        waitingTransport: null,
+        stickyEndpoint: null,
+        reconnectTimer: null,
+        generation: 0,
+        lastActivityAt: host.lastConnectedAt ?? host.pairedAt,
+      });
+    }
+    this.activeHostId = result.hosts.activeHostId ?? null;
+
+    if (this.activeHostId) {
+      const nextStatus = this.getConnectionStatus(this.activeHostId);
+      this.emit({ kind: 'connection_status_changed', payload: nextStatus });
+      this.emit({ kind: 'host_switched', payload: { host_id: this.activeHostId } });
+    } else {
+      this.emit({
+        kind: 'connection_status_changed',
+        payload: { ...makeDefaultStatus(), reason: 'no_paired_host' },
+      });
+    }
+    return result;
   }
 
   /** Cleanly close all active sockets and timers across all host slots (useful on unload/tests). */
@@ -1021,6 +1189,10 @@ export class WebCompanionEngine {
   }
 
   private resolveHostName(hostId: string): string {
+    return this.resolvePairedHostName(hostId) ?? 'Cliora Desktop';
+  }
+
+  private resolvePairedHostName(hostId: string): string | null {
     const slotName = this.slots.get(hostId)?.status.hostName?.trim();
     if (slotName) return slotName;
     try {
@@ -1029,7 +1201,7 @@ export class WebCompanionEngine {
     } catch {
       // ignore invalid host id like 'local'
     }
-    return 'Cliora Desktop';
+    return null;
   }
 
   private resolveHostId(hostId?: string | null): string {
@@ -1235,6 +1407,7 @@ export class WebCompanionEngine {
     }
 
     const slot = this.getOrCreateSlotForProfile(host);
+    const prevLastResponseAt = slot.status.lastResponseAt ?? null;
     this.stopSlotTasks(slot);
     slot.generation += 1;
     slot.lastActivityAt = unixNowSecs();
@@ -1250,6 +1423,8 @@ export class WebCompanionEngine {
       reason: 'connecting',
       attemptCount: 1,
       lastConnectedAt: host.lastConnectedAt ?? null,
+      lastResponseAt: prevLastResponseAt,
+      retryAt: null,
     });
 
     const deviceIdentity = this.store.deviceIdentity();
@@ -1280,6 +1455,7 @@ export class WebCompanionEngine {
           allowPersistentRules: host.allowPersistentRules,
           reason: outcome.reason,
           attemptCount: 1,
+          lastResponseAt: prevLastResponseAt,
           retryAt: null,
           lastConnectedAt: host.lastConnectedAt ?? null,
           routeAttempts: outcome.attempts,
@@ -1344,6 +1520,7 @@ export class WebCompanionEngine {
           allowPersistentRules: host.allowPersistentRules,
           reason: norm.message,
           attemptCount: 1,
+          lastResponseAt: prevLastResponseAt,
           retryAt,
           lastConnectedAt: host.lastConnectedAt ?? null,
           routeAttempts: attempts,
@@ -1364,6 +1541,7 @@ export class WebCompanionEngine {
           allowPersistentRules: host.allowPersistentRules,
           reason: norm.message,
           attemptCount: 1,
+          lastResponseAt: prevLastResponseAt,
           retryAt,
           lastConnectedAt: host.lastConnectedAt ?? null,
           routeAttempts: attempts,
@@ -1497,6 +1675,7 @@ export class WebCompanionEngine {
       attemptCount: 0,
       lastConnectedAt: now,
       lastResponseAt: now,
+      retryAt: null,
       routeAttempts: attempts,
     });
 
@@ -1558,6 +1737,7 @@ export class WebCompanionEngine {
 
   private async runSessionReadLoop(slot: HostSlot, session: LiveSession): Promise<void> {
     let lastResponseAt = unixNowSecs();
+    let lastEmittedResponseAt = lastResponseAt;
     let hostOfflineReason: string | null = null;
     let hostPreempted = false;
     let relayOpenForWaiting = false;
@@ -1598,7 +1778,20 @@ export class WebCompanionEngine {
       try {
         wire = await session.cipher.decryptJsonAsync<WireMessage>(frame.bytes);
         session.unansweredPings = 0;
-        lastResponseAt = unixNowSecs();
+        const now = unixNowSecs();
+        lastResponseAt = now;
+        slot.lastActivityAt = now;
+        if (slot.live === session && slot.status.state === 'connected') {
+          slot.status = {
+            ...slot.status,
+            lastResponseAt: now,
+            retryAt: null,
+          };
+          if (now - lastEmittedResponseAt >= 5) {
+            lastEmittedResponseAt = now;
+            this.emit({ kind: 'connection_status_changed', payload: cloneStatus(slot.status) });
+          }
+        }
         for (const probe of session.livenessProbes.splice(0)) {
           probe(true);
         }
@@ -2049,6 +2242,10 @@ export class WebCompanionEngine {
       if (slot.generation === gen && !this.revokedHosts.has(hostId) && this.autoReconnect) {
         const host = this.store.getHost(hostId);
         if (host && host.enabled !== false) {
+          this.setSlotStatus(slot, {
+            ...slot.status,
+            retryAt: unixNowSecs() + Math.ceil(this.reconnectInitialBackoffMs / 1000),
+          });
           this.scheduleReconnect(
             slot,
             hostId,

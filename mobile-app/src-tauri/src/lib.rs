@@ -124,6 +124,9 @@ pub fn run() {
             commands::mobile_native_capabilities,
             commands::mobile_discover_lan_hosts,
             commands::mobile_apply_discovered_host_route,
+            commands::mobile_export_profile_backup,
+            commands::mobile_import_profile_backup,
+            commands::mobile_storage_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Cliora Mobile companion application");

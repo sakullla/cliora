@@ -23,11 +23,13 @@ import {
   decodeBase64,
   decodePairingTicket,
   decodeRelayFrame,
+  decryptProfileBackupBytes,
   deriveSessionMaterial,
   encodeBase64,
   encodeBase64Url,
   encodePairingUri,
   encodeRelayFrame,
+  encryptProfileBackupWithParams,
   hexToBytes,
   inspectPairingTicket,
   issuePairingTicket,
@@ -328,12 +330,17 @@ async function spawnRelayProcess(binPath, args) {
   let stderrBuf = '';
   const listeningAddr = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
       reject(new Error(`Timed out waiting for cliora-mobile-relay to listen. stderr:\n${stderrBuf}`));
     }, 8000);
 
     child.stderr.on('data', (chunk) => {
       stderrBuf += chunk.toString('utf8');
-      const match = stderrBuf.match(/listening on (127\.0\.0\.1:\d+)/);
+      const match = stderrBuf.match(/(?:listening on |bind=|"bind":")(127\.0\.0\.1:\d+)/);
       if (match) {
         clearTimeout(timer);
         resolve(match[1]);
@@ -2205,4 +2212,37 @@ test('Real loopback Direct WS E2EE interop for T2 incremental RPCs (drives, suba
       await new Promise((resolve) => server.close(resolve));
     }
   }
+});
+
+test('cross-language PBKDF2-HMAC-SHA256 + ChaCha20-Poly1305 encrypted profile backup KAT matches Rust MobileStore bit-for-bit', () => {
+  const salt = new Uint8Array(16).fill(0x11);
+  const nonce = new Uint8Array(12).fill(0x22);
+  const plaintext = utf8ToBytes('{"version":1,"test":"cliora-backup-kat"}');
+  const expectedCiphertextB64 =
+    'LzmZKptjDk7AeJQFfYUBEgSm22eqD8btRUHZPVcCnLb8XwBz6M05DCgbjKgwoR2qBIlWPYkl/nA=';
+
+  const envJson = encryptProfileBackupWithParams(
+    plaintext,
+    'kat-passphrase-2026',
+    salt,
+    nonce,
+    100_000,
+  );
+  const env = JSON.parse(envJson);
+  assert.equal(env.format, 'cliora-mobile-backup-v1');
+  assert.equal(env.kdf, 'pbkdf2-hmac-sha256');
+  assert.equal(env.cipher, 'chacha20poly1305');
+  assert.equal(env.iterations, 100_000);
+  assert.equal(env.ciphertext_b64, expectedCiphertextB64);
+
+  // Decrypting the Rust-generated envelope recovers the exact plaintext.
+  const decrypted = decryptProfileBackupBytes(envJson, 'kat-passphrase-2026');
+  assert.equal(bytesToUtf8(decrypted), '{"version":1,"test":"cliora-backup-kat"}');
+
+  // Tampering with AAD-bound iteration count fails authentication.
+  const tampered = JSON.stringify({ ...env, iterations: 120_000 });
+  assert.throws(
+    () => decryptProfileBackupBytes(tampered, 'kat-passphrase-2026'),
+    { code: 'unauthenticated' },
+  );
 });

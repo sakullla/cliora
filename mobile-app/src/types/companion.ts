@@ -371,6 +371,28 @@ export type HostListResponse = {
   hosts: HostProfileSummary[];
 };
 
+/** Mirrors `mobile-app/src-tauri/src/storage.rs::ProfileBackupExportResult`. */
+export type ProfileBackupExportResult = {
+  format: string;
+  payload: string;
+  hostCount: number;
+  exportedAt: number;
+};
+
+/** Mirrors `mobile-app/src-tauri/src/storage.rs::ProfileBackupImportResult`. */
+export type ProfileBackupImportResult = {
+  identity: DeviceIdentitySummary;
+  hosts: HostListResponse;
+  importedHostCount: number;
+};
+
+/** Mirrors `mobile-app/src-tauri/src/storage.rs::MobileStorageStatus`. */
+export type MobileStorageStatus = {
+  persistent: boolean;
+  backend: 'native_fs' | 'local_storage' | 'memory_fallback' | string;
+  hostCount: number;
+};
+
 /** Mirrors `mobile-app/src-tauri/src/transport.rs::RouteAttemptSummary`. */
 export type RouteAttemptSummary = {
   kind: TransportKind;
@@ -613,10 +635,19 @@ export type PtyReplayPayload = {
   owner: PtyWidthOwner;
 };
 
+export type BatchPermissionItemStatus = 'settled' | 'already_settled' | 'failed';
+
+export type BatchPermissionItemResult = {
+  request_id: string;
+  status: BatchPermissionItemStatus;
+  error?: string | null;
+};
+
 export type ActionAckPayload = {
   settled: boolean;
   already_settled: boolean;
   detail?: string | null;
+  batch_results?: BatchPermissionItemResult[] | null;
 };
 
 export type SubscribeResult = {
@@ -1011,6 +1042,7 @@ export type LocalNotificationContext = {
   mutedByHost: Record<string, string[]>;
   focusedHostId: string | null;
   focusedSessionId: string | null;
+  locale?: 'zh' | 'en' | null;
 };
 
 /** Mirrors `mobile-app/src-tauri/src/notifications.rs::LocalNotificationPayload`. */
@@ -1023,6 +1055,7 @@ export type LocalNotificationPayload = {
   body: string;
   sessionId?: string | null;
   sessionKind?: NotificationSessionKind | null;
+  locale?: 'zh' | 'en' | null;
   timestamp: number;
 };
 

@@ -21,7 +21,8 @@ use tokio::task::JoinHandle;
 
 use crate::notifications::{LocalNotificationDispatcher, NotificationRouter};
 use crate::storage::{
-    unix_now_secs, DeviceIdentitySummary, HostListResponse, HostProfileSummary, MobileStore,
+    unix_now_secs, DeviceIdentitySummary, HostListResponse, HostProfileSummary,
+    MobileStorageStatus, MobileStore, ProfileBackupExportResult, ProfileBackupImportResult,
     StoreError, StoredHostProfile,
 };
 use crate::sync::{HostSyncCursors, SessionEndedInfo, SyncRegistry};
@@ -434,6 +435,79 @@ impl MobileConnectionManager {
         Ok(self.inner.store.list_hosts()?)
     }
 
+    pub fn storage_status(&self) -> Result<MobileStorageStatus, ClientError> {
+        Ok(self.inner.store.storage_status()?)
+    }
+
+    pub fn export_profile_backup(
+        &self,
+        passphrase: &str,
+    ) -> Result<ProfileBackupExportResult, ClientError> {
+        Ok(self.inner.store.export_profile_backup(passphrase)?)
+    }
+
+    /// Decrypt and restore a `cliora-mobile-backup-v1` archive, cleanly disconnecting any
+    /// pre-existing live sessions so connections re-establish under the restored identity.
+    pub async fn import_profile_backup(
+        &self,
+        payload: &str,
+        passphrase: &str,
+    ) -> Result<ProfileBackupImportResult, ClientError> {
+        // Validate & persist backup before tearing down existing live connections so an invalid
+        // passphrase or corrupt archive never disrupts active sessions.
+        let result = self
+            .inner
+            .store
+            .import_profile_backup(payload, passphrase)?;
+
+        let existing_slots: Vec<Arc<HostConnectionSlot>> = self
+            .inner
+            .slots
+            .lock()
+            .map(|mut map| map.drain().map(|(_, slot)| slot).collect())
+            .unwrap_or_default();
+        for slot in existing_slots {
+            let _gate = slot.connect_gate.lock().await;
+            slot.generation.fetch_add(1, Ordering::AcqRel);
+            slot.stop_tasks();
+        }
+
+        if let Ok(mut reg) = self.inner.sync_registry.lock() {
+            *reg = SyncRegistry::default();
+        }
+
+        if let Ok(mut map) = self.inner.slots.lock() {
+            for host in &result.hosts.hosts {
+                map.insert(
+                    host.host_id.clone(),
+                    Arc::new(HostConnectionSlot::from_summary(host)),
+                );
+            }
+        }
+        self.set_active_host_id(result.hosts.active_host_id.clone());
+
+        if let Some(ref active_id) = result.hosts.active_host_id {
+            let next_status = self.status_for_host(active_id);
+            let _ = self
+                .inner
+                .event_tx
+                .send(CompanionEvent::ConnectionStatusChanged(next_status));
+            let _ = self.inner.event_tx.send(CompanionEvent::HostSwitched {
+                host_id: active_id.clone(),
+            });
+        } else {
+            let _ = self
+                .inner
+                .event_tx
+                .send(CompanionEvent::ConnectionStatusChanged(ConnectionStatus {
+                    reason: Some("no_paired_host".to_owned()),
+                    ..ConnectionStatus::default()
+                }));
+        }
+
+        Ok(result)
+    }
+
     pub fn sync_cursors(&self, host_id: Option<&str>) -> Result<HostSyncCursors, ClientError> {
         let target_id = self.resolve_host_id(host_id)?;
         let snapshot = self
@@ -665,6 +739,7 @@ impl MobileConnectionManager {
     async fn connect_slot(&self, host: &StoredHostProfile) -> Result<ConnectionStatus, ClientError> {
         let device_identity = self.inner.store.device_identity()?;
         let slot = self.get_or_create_slot_for_profile(host);
+        let prev_last_response_at = slot.status().last_response_at;
 
         let generation = {
             let _gate = slot.connect_gate.lock().await;
@@ -689,7 +764,7 @@ impl MobileConnectionManager {
                     reason: Some("connecting".to_owned()),
                     attempt_count: 1,
                     last_connected_at: host.last_connected_at,
-                    last_response_at: None,
+                    last_response_at: prev_last_response_at,
                     retry_at: None,
                     route_attempts: Vec::new(),
                 },
@@ -755,7 +830,7 @@ impl MobileConnectionManager {
                     reason: Some(reason.clone()),
                     attempt_count: 1,
                     last_connected_at: host.last_connected_at,
-                    last_response_at: None,
+                    last_response_at: prev_last_response_at,
                     retry_at: None,
                     route_attempts: attempts.clone(),
                 };
@@ -792,7 +867,7 @@ impl MobileConnectionManager {
                             reason: Some(reason.clone()),
                             attempt_count: 1,
                             last_connected_at: host.last_connected_at,
-                            last_response_at: None,
+                            last_response_at: prev_last_response_at,
                             retry_at: (self.inner.config.auto_reconnect && host.enabled).then(
                                 || {
                                     unix_now_secs()
@@ -828,7 +903,7 @@ impl MobileConnectionManager {
                             reason: Some(message.clone()),
                             attempt_count: 1,
                             last_connected_at: host.last_connected_at,
-                            last_response_at: None,
+                            last_response_at: prev_last_response_at,
                             retry_at: (self.inner.config.auto_reconnect && host.enabled).then(
                                 || {
                                     unix_now_secs()
@@ -1603,6 +1678,7 @@ async fn run_encrypted_session_loop(
     // since the relay can still be responding after the desktop goes silent.
     let mut unanswered_pings = 0u8;
     let mut last_response_at = unix_now_secs();
+    let mut last_emitted_response_at = last_response_at;
 
     let mut host_offline_reason: Option<String> = None;
     let mut host_preempted = false;
@@ -1718,7 +1794,22 @@ async fn run_encrypted_session_loop(
                             }
                         };
                         unanswered_pings = 0;
-                        last_response_at = unix_now_secs();
+                        let now = unix_now_secs();
+                        last_response_at = now;
+                        slot.last_activity_at.store(now, Ordering::Release);
+                        let should_emit = now.saturating_sub(last_emitted_response_at) >= 5;
+                        if let Ok(mut status) = slot.status.lock() {
+                            if status.state == ConnectionState::Connected {
+                                status.last_response_at = Some(now);
+                                status.retry_at = None;
+                                if should_emit {
+                                    last_emitted_response_at = now;
+                                    let _ = inner.event_tx.send(
+                                        CompanionEvent::ConnectionStatusChanged(status.clone()),
+                                    );
+                                }
+                            }
+                        }
                         for probe in pending_probes.drain(..) {
                             let _ = probe.send(true);
                         }
@@ -2281,6 +2372,12 @@ fn spawn_relay_waiting_room(
             && !task_slot.revoked.load(Ordering::Acquire)
             && task_inner.config.auto_reconnect
         {
+            let retry_at = Some(
+                unix_now_secs() + task_inner.config.reconnect_initial_backoff.as_secs(),
+            );
+            let mut next_status = task_slot.status();
+            next_status.retry_at = retry_at;
+            set_slot_status_inner(&task_inner, &task_slot, next_status);
             spawn_reconnect_loop(task_inner, task_slot, generation, offline_reason);
         }
     });

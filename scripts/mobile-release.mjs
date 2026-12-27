@@ -63,6 +63,10 @@ export const REQUIRED_IOS_PLIST_STRINGS = Object.freeze({
     'Attach photos from your library to ACP prompts.',
 });
 
+export const REQUIRED_IOS_BONJOUR_SERVICES = Object.freeze([
+  '_cliora-remote._tcp',
+]);
+
 export const MOBILE_ICON_SOURCE_REL_PATH = 'mobile-app/src-tauri/icons/icon.png';
 export const MOBILE_ICON_BG_COLOR = '#e5f3eb';
 
@@ -730,6 +734,12 @@ export function patchIosInfoPlist(plistXml) {
     if (!plistXml.includes(`<key>${key}</key>`)) {
       additions.push(`\t<key>${key}</key>\n\t<string>${escapeXmlText(description)}</string>`);
     }
+  }
+  if (!plistXml.includes('<key>NSBonjourServices</key>')) {
+    const items = REQUIRED_IOS_BONJOUR_SERVICES.map(
+      (svc) => `\t\t<string>${escapeXmlText(svc)}</string>`,
+    ).join('\n');
+    additions.push(`\t<key>NSBonjourServices</key>\n\t<array>\n${items}\n\t</array>`);
   }
   if (!plistXml.includes('<key>ITSAppUsesNonExemptEncryption</key>')) {
     additions.push('\t<key>ITSAppUsesNonExemptEncryption</key>\n\t<false/>');

@@ -1323,12 +1323,16 @@ test("theme/error/usage formatters, path basename reduction, visualViewport, and
   // High-frequency-first PTY accessory keybar ordering + extended key byte sequences
   assert.deepEqual(
     PTY_ACCESSORY_KEY_ITEMS.filter((item) => item.primary).map((item) => item.id),
-    ['esc', 'tab', 'ctrl', 'up', 'down', 'left', 'right', 'ctrl_c', 'enter'],
+    ['esc', 'tab', 'ctrl', 'alt', 'up', 'down', 'left', 'right', 'ctrl_c', 'enter'],
   );
   assert.deepEqual(
     PTY_ACCESSORY_KEY_ITEMS.filter((item) => !item.primary).map((item) => item.id),
-    ['ctrl_d', 'clear', 'slash', 'dash', 'pipe', 'tilde'],
+    ['ctrl_d', 'ctrl_z', 'clear', 'slash', 'dash', 'pipe', 'tilde'],
   );
+  assert.equal(buildPtyAccessorySequence('ctrl_z'), '\x1a');
+  assert.equal(buildPtyAccessorySequence('b', false, true), '\x1bb');
+  assert.equal(buildPtyAccessorySequence('c', true, true), '\x1b\x03');
+  assert.equal(buildPtyAccessorySequence('up', false, true), '\x1b[1;3A');
   assert.equal(buildPtyAccessorySequence('slash'), '/');
   assert.equal(buildPtyAccessorySequence('dash'), '-');
   assert.equal(buildPtyAccessorySequence('pipe'), '|');
@@ -1759,13 +1763,20 @@ test("Markdown, GFM table, KaTeX math parsing, mobileI18n, and diff path disambi
   );
   })();
 
-  // T5 R9: mobileI18n drops desktop @cliora/i18n/catalog and strict markdownContainsMath ignores ordinary $ characters
+  // T5 R9 / R10: mobileI18n drops desktop @cliora/i18n/catalog, cleans cliora-remote-v1 remnants,
+  // and strict markdownContainsMath ignores ordinary $ characters
   (() => {
   const i18nSrc = fs.readFileSync(
     new URL('../../mobile-app/src/i18n/mobileI18n.tsx', import.meta.url),
     'utf8',
   );
   assert.doesNotMatch(i18nSrc, /@cliora\/i18n\/catalog/);
+  assert.doesNotMatch(i18nSrc, /cliora-remote-v1/);
+  const buildDocSrc = fs.readFileSync(
+    new URL('../../mobile-app/src-tauri/MOBILE_BUILD.md', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(buildDocSrc, /cliora-remote-v1|cliora-pair:\/\/v1/);
 
   // Ordinary $ characters, shell prompts, currency, and code blocks must NEVER trigger KaTeX download
   assert.equal(markdownContainsMath('Run `$ npm test` to verify.'), false);

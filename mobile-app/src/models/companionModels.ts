@@ -609,6 +609,7 @@ export type PtyAccessoryKey =
   | 'tab'
   | 'ctrl_c'
   | 'ctrl_d'
+  | 'ctrl_z'
   | 'up'
   | 'down'
   | 'left'
@@ -621,11 +622,11 @@ export type PtyAccessoryKey =
   | 'tilde';
 
 export type PtyAccessoryKeyItem = {
-  id: PtyAccessoryKey | 'ctrl';
+  id: PtyAccessoryKey | 'ctrl' | 'alt';
   label: string;
   /** True for high-frequency AI CLI keys prioritized in the 390px first screen. */
   primary: boolean;
-  /** True for sticky modifier toggle (`ctrl`) rather than direct byte emission. */
+  /** True for sticky modifier toggle (`ctrl` / `alt`) rather than direct byte emission. */
   modifier?: boolean;
 };
 
@@ -634,6 +635,7 @@ export const PTY_ACCESSORY_KEY_ITEMS: readonly PtyAccessoryKeyItem[] = [
   { id: 'esc', label: 'Esc', primary: true },
   { id: 'tab', label: 'Tab', primary: true },
   { id: 'ctrl', label: 'Ctrl', primary: true, modifier: true },
+  { id: 'alt', label: 'Alt', primary: true, modifier: true },
   { id: 'up', label: '↑', primary: true },
   { id: 'down', label: '↓', primary: true },
   { id: 'left', label: '←', primary: true },
@@ -641,6 +643,7 @@ export const PTY_ACCESSORY_KEY_ITEMS: readonly PtyAccessoryKeyItem[] = [
   { id: 'ctrl_c', label: 'Ctrl+C', primary: true },
   { id: 'enter', label: 'Enter', primary: true },
   { id: 'ctrl_d', label: 'Ctrl+D', primary: false },
+  { id: 'ctrl_z', label: 'Ctrl+Z', primary: false },
   { id: 'clear', label: 'Clear', primary: false },
   { id: 'slash', label: '/', primary: false },
   { id: 'dash', label: '-', primary: false },
@@ -648,43 +651,53 @@ export const PTY_ACCESSORY_KEY_ITEMS: readonly PtyAccessoryKeyItem[] = [
   { id: 'tilde', label: '~', primary: false },
 ] as const;
 
-/** Translates a touch accessory keybar button (or Ctrl-modified printable key) into VT escape bytes. */
-export function buildPtyAccessorySequence(key: PtyAccessoryKey | string, ctrlArmed = false): string {
+/** Translates a touch accessory keybar button (or Ctrl/Alt-modified printable key) into VT escape bytes. */
+export function buildPtyAccessorySequence(
+  key: PtyAccessoryKey | string,
+  ctrlArmed = false,
+  altArmed = false,
+): string {
   switch (key) {
     case 'esc':
       return '\x1b';
     case 'tab':
-      return '\t';
+      return altArmed ? '\x1b\t' : '\t';
     case 'ctrl_c':
       return '\x03';
     case 'ctrl_d':
       return '\x04';
+    case 'ctrl_z':
+      return '\x1a';
     case 'up':
-      return '\x1b[A';
+      return altArmed ? '\x1b[1;3A' : '\x1b[A';
     case 'down':
-      return '\x1b[B';
+      return altArmed ? '\x1b[1;3B' : '\x1b[B';
     case 'right':
-      return '\x1b[C';
+      return altArmed ? '\x1b[1;3C' : '\x1b[C';
     case 'left':
-      return '\x1b[D';
+      return altArmed ? '\x1b[1;3D' : '\x1b[D';
     case 'enter':
-      return '\r';
+      return altArmed ? '\x1b\r' : '\r';
     case 'clear':
       return '\x0c';
     case 'slash':
-      return '/';
+      return altArmed ? '\x1b/' : '/';
     case 'dash':
-      return '-';
+      return altArmed ? '\x1b-' : '-';
     case 'pipe':
-      return '|';
+      return altArmed ? '\x1b|' : '|';
     case 'tilde':
-      return '~';
+      return altArmed ? '\x1b~' : '~';
     default: {
-      if (ctrlArmed && key.length === 1) {
-        const upper = key.toUpperCase().charCodeAt(0);
-        if (upper >= 65 && upper <= 90) {
-          return String.fromCharCode(upper - 64);
+      if (key.length === 1) {
+        let base = key;
+        if (ctrlArmed) {
+          const upper = key.toUpperCase().charCodeAt(0);
+          if (upper >= 65 && upper <= 90) {
+            base = String.fromCharCode(upper - 64);
+          }
         }
+        return altArmed ? `\x1b${base}` : base;
       }
       return key;
     }

@@ -1,17 +1,19 @@
 /**
- * Pure-TS `cliora-remote-v1` cryptography (Ed25519 identity + ChaCha20-Poly1305 directional framing)
- * using `@noble/curves`, `@noble/hashes`, and `@noble/ciphers`.
+ * Pure-TS `cliora-remote-v2` cryptography (Ed25519 identity + ChaCha20-Poly1305 directional framing
+ * + PBKDF2-HMAC-SHA256 encrypted profile backup) using `@noble/curves`, `@noble/hashes`, and `@noble/ciphers`.
  *
  * Intentionally does NOT depend on `crypto.subtle` so it operates identically in non-secure
  * LAN HTTP contexts (`http://192.168.x.x:37219`) and HTTPS/Relay contexts.
  */
 
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { pbkdf2 } from '@noble/hashes/pbkdf2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
 import {
   bytesToHex,
   bytesToUtf8,
+  decodeBase64,
   decodeFixedBase64,
   decodeU64BE,
   encodeBase64,
@@ -896,5 +898,203 @@ export class WebSessionCipher {
 
   decryptJsonAsync<T = unknown>(frame: Uint8Array): Promise<T> {
     return this.recv.decryptJsonAsync<T>(frame);
+  }
+}
+
+// --- Passphrase-Encrypted Profile Backup (`cliora-mobile-backup-v1`, PBKDF2-HMAC-SHA256 + ChaCha20-Poly1305) ---
+
+export const PROFILE_BACKUP_FORMAT = 'cliora-mobile-backup-v1';
+export const PROFILE_BACKUP_KDF = 'pbkdf2-hmac-sha256';
+export const PROFILE_BACKUP_CIPHER = 'chacha20poly1305';
+export const PROFILE_BACKUP_PBKDF2_ITERATIONS = 210_000;
+export const PROFILE_BACKUP_MIN_ITERATIONS = 100_000;
+export const PROFILE_BACKUP_MAX_ITERATIONS = 1_000_000;
+export const PROFILE_BACKUP_MIN_PASSPHRASE_LEN = 8;
+export const PROFILE_BACKUP_MAX_PASSPHRASE_LEN = 1024;
+const PROFILE_BACKUP_SALT_LEN = 16;
+const PROFILE_BACKUP_NONCE_LEN = 12;
+const PROFILE_BACKUP_MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
+
+interface EncryptedProfileBackupEnvelope {
+  format: string;
+  kdf: string;
+  iterations: number;
+  cipher: string;
+  salt_b64: string;
+  nonce_b64: string;
+  ciphertext_b64: string;
+}
+
+function backupAadBytes(iterations: number): Uint8Array {
+  return utf8ToBytes(
+    `${PROFILE_BACKUP_FORMAT}:${PROFILE_BACKUP_KDF}:${iterations}:${PROFILE_BACKUP_CIPHER}`,
+  );
+}
+
+/**
+ * Encrypt raw plaintext bytes into a `cliora-mobile-backup-v1` JSON envelope using explicit
+ * salt and nonce (matching Rust `storage::encrypt_profile_backup_with_params` bit-for-bit).
+ */
+export function encryptProfileBackupWithParams(
+  plaintext: Uint8Array,
+  passphrase: string,
+  salt: Uint8Array,
+  nonce: Uint8Array,
+  iterations = PROFILE_BACKUP_PBKDF2_ITERATIONS,
+): string {
+  if (
+    !Number.isInteger(iterations) ||
+    iterations < PROFILE_BACKUP_MIN_ITERATIONS ||
+    iterations > PROFILE_BACKUP_MAX_ITERATIONS
+  ) {
+    throw new ProtocolEngineError(
+      'invalid_request',
+      `Unsupported PBKDF2 iteration count: ${iterations}`,
+    );
+  }
+  if (salt.length !== PROFILE_BACKUP_SALT_LEN) {
+    throw new ProtocolEngineError('invalid_request', 'Backup salt must be 16 bytes');
+  }
+  if (nonce.length !== PROFILE_BACKUP_NONCE_LEN) {
+    throw new ProtocolEngineError('invalid_request', 'Backup nonce must be 12 bytes');
+  }
+
+  const key = pbkdf2(sha256, utf8ToBytes(passphrase), salt, { c: iterations, dkLen: 32 });
+  const aad = backupAadBytes(iterations);
+  const ciphertext = chacha20poly1305(key, nonce, aad).encrypt(plaintext);
+  key.fill(0);
+
+  const envelope: EncryptedProfileBackupEnvelope = {
+    format: PROFILE_BACKUP_FORMAT,
+    kdf: PROFILE_BACKUP_KDF,
+    iterations,
+    cipher: PROFILE_BACKUP_CIPHER,
+    salt_b64: encodeBase64(salt),
+    nonce_b64: encodeBase64(nonce),
+    ciphertext_b64: encodeBase64(ciphertext),
+  };
+  return JSON.stringify(envelope);
+}
+
+/** Encrypt raw plaintext bytes into a `cliora-mobile-backup-v1` JSON envelope with CSPRNG salt & nonce. */
+export function encryptProfileBackupBytes(
+  plaintext: Uint8Array,
+  passphrase: string,
+  iterations = PROFILE_BACKUP_PBKDF2_ITERATIONS,
+): string {
+  const passBytes = utf8ToBytes(passphrase);
+  if (
+    Array.from(passphrase).length < PROFILE_BACKUP_MIN_PASSPHRASE_LEN ||
+    passphrase.trim().length === 0
+  ) {
+    throw new ProtocolEngineError(
+      'invalid_request',
+      `Passphrase must be at least ${PROFILE_BACKUP_MIN_PASSPHRASE_LEN} characters`,
+    );
+  }
+  if (passBytes.length > PROFILE_BACKUP_MAX_PASSPHRASE_LEN) {
+    throw new ProtocolEngineError('invalid_request', 'Passphrase exceeds maximum allowed length');
+  }
+  const salt = randomBytes(PROFILE_BACKUP_SALT_LEN);
+  const nonce = randomBytes(PROFILE_BACKUP_NONCE_LEN);
+  return encryptProfileBackupWithParams(plaintext, passphrase, salt, nonce, iterations);
+}
+
+/** Decrypt and authenticate a `cliora-mobile-backup-v1` JSON envelope. */
+export function decryptProfileBackupBytes(envelopeJson: string, passphrase: string): Uint8Array {
+  const trimmed = envelopeJson.trim();
+  if (!trimmed || utf8ToBytes(trimmed).length > PROFILE_BACKUP_MAX_PAYLOAD_BYTES) {
+    throw new ProtocolEngineError(
+      'invalid_request',
+      'Backup payload is empty or exceeds maximum allowed size',
+    );
+  }
+  const passBytes = utf8ToBytes(passphrase);
+  if (!passphrase || passBytes.length > PROFILE_BACKUP_MAX_PASSPHRASE_LEN) {
+    throw new ProtocolEngineError('unauthenticated', 'Invalid backup passphrase');
+  }
+
+  let envelope: Partial<EncryptedProfileBackupEnvelope>;
+  try {
+    envelope = JSON.parse(trimmed) as Partial<EncryptedProfileBackupEnvelope>;
+  } catch (err) {
+    throw new ProtocolEngineError(
+      'invalid_request',
+      `Malformed encrypted backup JSON: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!envelope || typeof envelope !== 'object') {
+    throw new ProtocolEngineError('invalid_request', 'Malformed encrypted backup envelope');
+  }
+  if (envelope.format !== PROFILE_BACKUP_FORMAT) {
+    throw new ProtocolEngineError(
+      'invalid_request',
+      `Unsupported backup format '${String(envelope.format ?? '')}'`,
+    );
+  }
+  if (envelope.kdf !== PROFILE_BACKUP_KDF) {
+    throw new ProtocolEngineError(
+      'invalid_request',
+      `Unsupported backup KDF '${String(envelope.kdf ?? '')}'`,
+    );
+  }
+  if (envelope.cipher !== PROFILE_BACKUP_CIPHER) {
+    throw new ProtocolEngineError(
+      'invalid_request',
+      `Unsupported backup cipher '${String(envelope.cipher ?? '')}'`,
+    );
+  }
+  const iterations = envelope.iterations;
+  if (
+    typeof iterations !== 'number' ||
+    !Number.isInteger(iterations) ||
+    iterations < PROFILE_BACKUP_MIN_ITERATIONS ||
+    iterations > PROFILE_BACKUP_MAX_ITERATIONS
+  ) {
+    throw new ProtocolEngineError(
+      'invalid_request',
+      `Unsupported backup PBKDF2 iterations ${String(iterations)}`,
+    );
+  }
+
+  let salt: Uint8Array;
+  let nonce: Uint8Array;
+  let ciphertext: Uint8Array;
+  try {
+    salt = decodeBase64(String(envelope.salt_b64 ?? '').trim());
+  } catch {
+    throw new ProtocolEngineError('invalid_request', 'Invalid backup salt base64');
+  }
+  if (salt.length < PROFILE_BACKUP_SALT_LEN || salt.length > 64) {
+    throw new ProtocolEngineError('invalid_request', 'Invalid backup salt length');
+  }
+  try {
+    nonce = decodeBase64(String(envelope.nonce_b64 ?? '').trim());
+  } catch {
+    throw new ProtocolEngineError('invalid_request', 'Invalid backup nonce base64');
+  }
+  if (nonce.length !== PROFILE_BACKUP_NONCE_LEN) {
+    throw new ProtocolEngineError('invalid_request', 'Invalid backup nonce length');
+  }
+  try {
+    ciphertext = decodeBase64(String(envelope.ciphertext_b64 ?? '').trim());
+  } catch {
+    throw new ProtocolEngineError('invalid_request', 'Invalid backup ciphertext base64');
+  }
+  if (ciphertext.length < AEAD_TAG_LEN) {
+    throw new ProtocolEngineError('invalid_request', 'Backup ciphertext is truncated');
+  }
+
+  const key = pbkdf2(sha256, passBytes, salt, { c: iterations, dkLen: 32 });
+  const aad = backupAadBytes(iterations);
+  try {
+    return chacha20poly1305(key, nonce, aad).decrypt(ciphertext);
+  } catch {
+    throw new ProtocolEngineError(
+      'unauthenticated',
+      'Wrong passphrase or corrupted encrypted backup',
+    );
+  } finally {
+    key.fill(0);
   }
 }

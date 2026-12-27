@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  buildDesensitizedOsNotification,
   buildPairRequest,
   buildRelayRegister,
   bytesToUtf8,
@@ -13,17 +15,20 @@ import {
   decodeBase64,
   decodePairingTicket,
   decodeRelayFrame,
+  decryptProfileBackupBytes,
   DEFAULT_WEB_TRANSPORT_CONFIG,
   encodeBase64,
   encodeBase64Url,
   encodePairingUri,
   encodeRelayFrame,
+  encryptProfileBackupBytes,
   inspectPairingTicket,
   issuePairingTicket,
   MemoryStorage,
   pairWithUri,
   parseWebHashLaunchParams,
   planBrowserRoutes,
+  PROFILE_BACKUP_FORMAT,
   redeemPairingShortCode,
   signPairResponse,
   utf8ToBytes,
@@ -34,6 +39,14 @@ import {
   WebPublicIdentity,
   WebServerHandshake,
 } from '../../mobile-app/src/lib/webEngine/index.ts';
+import {
+  checkMobileVersions,
+  patchAndroidProject,
+  patchIosProject,
+  REQUIRED_ANDROID_PERMISSIONS,
+  REQUIRED_IOS_BONJOUR_SERVICES,
+  REQUIRED_IOS_PLIST_STRINGS,
+} from '../../scripts/mobile-release.mjs';
 import { hmac } from '../../mobile-app/node_modules/@noble/hashes/hmac.js';
 import { sha256 } from '../../mobile-app/node_modules/@noble/hashes/sha2.js';
 import { x25519 } from '../../mobile-app/node_modules/@noble/curves/ed25519.js';
@@ -97,16 +110,48 @@ test('mobile browser notification fallback respects host mutes and passes only r
       getRegistration: async () => ({ showNotification: (...args) => displayed.push(args) }),
     } });
     await engine.invoke('mobile_set_notification_context', {
-      context: { mutedByHost: { a: ['completed'] }, focusedHostId: null, focusedSessionId: null },
+      context: { mutedByHost: { a: ['completed'] }, focusedHostId: null, focusedSessionId: null, locale: 'en' },
     });
     const args = { title: 'Private project', body: 'Private output', kind: 'completed',
       sessionId: 'chat', sessionKind: 'acp' };
     assert.equal(await engine.invoke('mobile_dispatch_local_notification', { ...args, hostId: 'a' }), false);
     assert.equal(await engine.invoke('mobile_dispatch_local_notification', { ...args, hostId: 'b' }), true);
     assert.deepEqual(displayed, [['Cliora', {
-      body: 'Open Cliora to review activity.',
+      body: 'Task completed',
       data: { hostId: 'b', sessionId: 'chat', sessionKind: 'acp', kind: 'completed' },
     }]]);
+
+    // Switching locale to zh emits closed-set Chinese desensitized labels for all five event kinds.
+    displayed.length = 0;
+    await engine.invoke('mobile_set_notification_context', {
+      context: { mutedByHost: {}, focusedHostId: null, focusedSessionId: null, locale: 'zh' },
+    });
+    const expectedZh = [
+      ['approval', '等待权限审批'],
+      ['answer', '等待表单 / 回答'],
+      ['failure', '任务执行失败'],
+      ['completed', '任务已完成'],
+      ['secret_desktop_only', '需回桌面端审批密钥'],
+      ['info', '有待处理动态，请打开查看'],
+    ];
+    for (const [kind, expectedBody] of expectedZh) {
+      await engine.invoke('mobile_dispatch_local_notification', {
+        title: 'SECRET_TOKEN=leaked {{cliora-secret:abc}}',
+        body: 'private diff +password=123',
+        kind,
+        sessionId: 'chat',
+        sessionKind: 'acp',
+        hostId: 'b',
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      const last = displayed[displayed.length - 1];
+      assert.equal(last[0], 'Cliora');
+      assert.equal(last[1].body, expectedBody);
+      assert.ok(!JSON.stringify(last).includes('SECRET_TOKEN'));
+      assert.ok(!JSON.stringify(last).includes('cliora-secret'));
+    }
+    const stripped = buildDesensitizedOsNotification('Studio {{cliora-secret:xyz}}\nMac', 'approval', 'en');
+    assert.deepEqual(stripped, { title: 'Cliora · Studio Mac', body: 'Waiting for approval' });
   } finally {
     engine.dispose();
     if (previousNotification) Object.defineProperty(globalThis, 'Notification', previousNotification);
@@ -4114,4 +4159,291 @@ test("Relay atomic HostOnline preemption and overlapping ping/offline handoff", 
     }
   }
   })();
+});
+
+test('all remoteRpc helpers explicitly forward hostId, applyDiscoveredHostRoute rejects loopback, and encrypted profile backup + storage status work end-to-end', async () => {
+  // 1. Verify all newly-updated and existing session/control/overview remoteRpc methods forward explicit hostId
+  const recorded = [];
+  const previousWindow = globalThis.window;
+  try {
+    globalThis.window = {
+      __CLIORA_MOBILE_BRIDGE__: {
+        invoke: async (cmd, args) => {
+          recorded.push({ cmd, args });
+          const method = args?.request?.method;
+          switch (method) {
+            case 'acp_get_media':
+              return { kind: 'acp_media', payload: { mime_type: 'image/png', data_base64: '' } };
+            case 'acp_list_files':
+              return { kind: 'acp_files', payload: { files: { files: [], truncated: false } } };
+            case 'acp_subagent_history':
+              return { kind: 'acp_subagent_history', payload: { sessionId: 'c', items: [], totalItems: 0 } };
+            case 'acp_reconnect':
+            case 'acp_resume_session':
+            case 'acp_fork_session':
+              return { kind: 'acp_snapshot', payload: { session: { id: 's1' } } };
+            case 'acp_list_checkpoints':
+              return { kind: 'acp_checkpoints', payload: { checkpoints: { turns: [] } } };
+            case 'acp_preview_rewind':
+              return { kind: 'acp_rewind_preview', payload: { preview: { files: [] } } };
+            case 'acp_rewind_checkpoint':
+              return { kind: 'acp_revert_result', payload: { turn_id: 't1', restored: [], deleted: [] } };
+            case 'acp_undo_rewind':
+              return { kind: 'acp_undo_result', payload: { status: 'ok', paths: [] } };
+            case 'acp_add_permission_rule':
+              return { kind: 'acp_permission_rule', payload: { rule: {} } };
+            case 'pty_set_width_mode':
+            case 'pty_resize':
+              return { kind: 'pty_grid', payload: { session_id: 'p1', cols: 80, rows: 24, owner: { mode: 'desktop' } } };
+            case 'worktree_base_preview':
+              return { kind: 'worktree_base_preview', payload: { preview: { branch: 'main' } } };
+            case 'overview_snapshot':
+              return { kind: 'overview_snapshot', payload: { host_id: 'host-a' } };
+            case 'overview_refresh_quota':
+              return { kind: 'overview_quota', payload: { items: [], synced_at: 1 } };
+            case 'overview_history_list':
+              return { kind: 'overview_history_list', payload: { items: [], failures: [] } };
+            case 'overview_history_detail':
+              return { kind: 'overview_history_detail', payload: { detail: { id: 'h1' } } };
+            case 'overview_usage_report':
+              return { kind: 'overview_usage_report', payload: { report: {}, synced_at: 1 } };
+            default:
+              return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+          }
+        },
+      },
+    };
+
+    const h = 'host-explicit-A';
+    await remoteRpc.acpGetMedia('s1', 'm1', h);
+    await remoteRpc.acpListFiles('s1', 'foo', 10, h);
+    await remoteRpc.acpSubagentHistory('s1', 'c1', { offset: 0, limit: 10 }, h);
+    await remoteRpc.acpStopTurn('s1', h);
+    await remoteRpc.acpForceStop('s1', 't1', h);
+    await remoteRpc.acpSetMode('s1', 'code', h);
+    await remoteRpc.acpSetConfig('s1', 'model', 'sonnet', h);
+    await remoteRpc.acpCancelWorkItem('s1', 'tool', 'tool-1', null, h);
+    await remoteRpc.acpKillTerminal('s1', 'term-1', h);
+    await remoteRpc.acpReconnect('s1', h);
+    await remoteRpc.acpResumeSession('s1', h);
+    await remoteRpc.acpClose('s1', h);
+    await remoteRpc.acpForkSession('s1', { sourceNativeId: 'n1' }, h);
+    await remoteRpc.acpRespondAccess('s1', 'req-1', 'once', h);
+    await remoteRpc.acpRespondElicitation('s1', 'req-2', 'accept', {}, h);
+    await remoteRpc.acpQueueUpdate('s1', 'q1', 'edited', h);
+    await remoteRpc.acpQueueRemove('s1', 'q1', h);
+    await remoteRpc.acpQueueSetPaused('s1', true, h);
+    await remoteRpc.acpQueueSendNow('s1', 'q1', undefined, h);
+    await remoteRpc.acpListCheckpoints('s1', h);
+    await remoteRpc.acpPreviewRewind('s1', { kind: 'turn', turn_id: 't1' }, h);
+    await remoteRpc.acpRewindCheckpoint('s1', { kind: 'turn', turn_id: 't1' }, true, h);
+    await remoteRpc.acpUndoRewind('s1', 'u1', true, h);
+    await remoteRpc.acpAddPermissionRule('s1', 'req-3', h);
+    await remoteRpc.acpSetAutoApprove('s1', true, h);
+    await remoteRpc.ptySetWidthMode('p1', true, 80, 24, h);
+    await remoteRpc.ptyResize('p1', 90, 30, h);
+    await remoteRpc.ptyClose('p1', h);
+    await remoteRpc.worktreeBasePreview({ directory: '/repo' }, h);
+    await remoteRpc.overviewSnapshot(h);
+    await remoteRpc.overviewRefreshQuota('claude', h);
+    await remoteRpc.overviewHistoryList({ query: 'fix' }, h);
+    await remoteRpc.overviewHistoryDetail('h1', 'claude', h);
+    await remoteRpc.overviewUsageReport(7, h);
+
+    assert.equal(recorded.length, 34);
+    for (const entry of recorded) {
+      assert.equal(entry.cmd, 'mobile_send_rpc');
+      assert.equal(entry.args.hostId, h, `missing hostId for ${entry.args?.request?.method}`);
+    }
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+
+  // 2. WebCompanionEngine: applyDiscoveredHostRoute rejects loopback & encrypted profile backup roundtrip
+  const memEngine = new WebCompanionEngine({
+    storage: new MemoryStorage(),
+    autoReconnect: false,
+    heartbeatIntervalMs: 0,
+    consumeLocationHash: false,
+  });
+  try {
+    const storageStatus = await memEngine.invoke('mobile_storage_status');
+    assert.deepEqual(storageStatus, { persistent: false, backend: 'memory_fallback', hostCount: 0 });
+
+    const hostKp = WebIdentityKeyPair.generate();
+    const hostPub = hostKp.publicIdentity();
+    memEngine.store.upsertHost(
+      {
+        hostId: hostPub.hostId(),
+        hostName: 'Work Mac',
+        hostPubkeyB64: hostPub.toB64(),
+        hostFingerprint: hostPub.fingerprint(),
+        permission: 'control',
+        allowPersistentRules: false,
+        endpoints: [{ kind: 'lan', url: 'ws://192.168.1.20:37219/ws', priority: 10 }],
+        relayRoomId: 'room-backup-1',
+        relayRoomTokenB64: encodeBase64(utf8ToBytes('super-secret-relay-token')),
+        pairedAt: 1700000000,
+        lastConnectedAt: null,
+        lastTransport: null,
+        enabled: true,
+      },
+      true,
+    );
+    await memEngine.invoke('mobile_update_device_name', { name: 'Travel iPad' });
+
+    // Loopback URLs rejected identically to Rust discovery.rs
+    for (const badUrl of [
+      'ws://127.0.0.1:37219/ws',
+      'ws://localhost:37219/ws',
+      'ws://[::1]:37219/ws',
+      'ws://127.0.1.5:37219/ws',
+      'http://192.168.1.55:37219/ws',
+    ]) {
+      await assert.rejects(
+        memEngine.invoke('mobile_apply_discovered_host_route', {
+          hostId: hostPub.hostId(),
+          wsUrl: badUrl,
+        }),
+        { code: 'invalid_request' },
+      );
+    }
+    const updatedRoute = await memEngine.invoke('mobile_apply_discovered_host_route', {
+      hostId: hostPub.hostId(),
+      wsUrl: 'ws://192.168.1.55:37219/ws',
+    });
+    assert.equal(updatedRoute.endpoints[0].url, 'ws://192.168.1.55:37219/ws');
+
+    // Weak passphrase rejected
+    await assert.rejects(
+      memEngine.invoke('mobile_export_profile_backup', { passphrase: 'short' }),
+      { code: 'invalid_request' },
+    );
+
+    const idBefore = await memEngine.invoke('mobile_get_device_identity');
+    const exported = await memEngine.invoke('mobile_export_profile_backup', {
+      passphrase: 'strong-backup-passphrase',
+    });
+    assert.equal(exported.format, PROFILE_BACKUP_FORMAT);
+    assert.equal(exported.hostCount, 1);
+    assert.ok(!exported.payload.includes('super-secret-relay-token'));
+    assert.ok(!exported.payload.includes('Work Mac'));
+
+    // Import into a brand-new engine with a custom persistent StorageLike
+    const map = new Map();
+    const persistentBacking = {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, v),
+      removeItem: (k) => map.delete(k),
+    };
+    const restoreEngine = new WebCompanionEngine({
+      storage: persistentBacking,
+      autoReconnect: false,
+      heartbeatIntervalMs: 0,
+      consumeLocationHash: false,
+    });
+    try {
+      const stBefore = await restoreEngine.invoke('mobile_storage_status');
+      assert.deepEqual(stBefore, { persistent: true, backend: 'local_storage', hostCount: 0 });
+
+      await assert.rejects(
+        restoreEngine.invoke('mobile_import_profile_backup', {
+          payload: exported.payload,
+          passphrase: 'wrong-passphrase',
+        }),
+        { code: 'unauthenticated' },
+      );
+
+      const imported = await restoreEngine.invoke('mobile_import_profile_backup', {
+        payload: exported.payload,
+        passphrase: 'strong-backup-passphrase',
+      });
+      assert.equal(imported.importedHostCount, 1);
+      assert.equal(imported.identity.deviceId, idBefore.deviceId);
+      assert.equal(imported.identity.fingerprint, idBefore.fingerprint);
+      assert.equal(imported.identity.deviceName, 'Travel iPad');
+      assert.equal(imported.hosts.activeHostId, hostPub.hostId());
+      assert.equal(imported.hosts.hosts[0].hasRelayToken, true);
+      assert.equal(imported.hosts.hosts[0].endpoints[0].url, 'ws://192.168.1.55:37219/ws');
+
+      const stAfter = await restoreEngine.invoke('mobile_storage_status');
+      assert.deepEqual(stAfter, { persistent: true, backend: 'local_storage', hostCount: 1 });
+    } finally {
+      restoreEngine.dispose();
+    }
+
+    // Raw crypto roundtrip check
+    const rawEnv = encryptProfileBackupBytes(utf8ToBytes('hello-backup'), 'passphrase-1234', 100_000);
+    assert.equal(bytesToUtf8(decryptProfileBackupBytes(rawEnv, 'passphrase-1234')), 'hello-backup');
+  } finally {
+    memEngine.dispose();
+  }
+});
+
+test('scripts/mobile-release.mjs patches Android and iOS projects cleanly in isolated scratch directories', () => {
+  const versionCheck = checkMobileVersions();
+  assert.equal(versionCheck.ok, true);
+
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'cliora-mobile-release-test-'));
+  try {
+    // Android project patch & idempotency
+    const androidDir = path.join(scratch, 'gen-android');
+    const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
+    fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+    fs.writeFileSync(
+      manifestPath,
+      [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android">',
+        '    <application android:label="Cliora">',
+        '    </application>',
+        '</manifest>',
+      ].join('\n'),
+      'utf8',
+    );
+    const androidFirst = patchAndroidProject(androidDir);
+    assert.equal(androidFirst.changed, true);
+    const patchedManifest = fs.readFileSync(manifestPath, 'utf8');
+    for (const perm of REQUIRED_ANDROID_PERMISSIONS) {
+      assert.ok(patchedManifest.includes(`android:name="${perm}"`), `missing Android permission ${perm}`);
+    }
+    assert.ok(fs.existsSync(androidFirst.rulesPath));
+    const androidSecond = patchAndroidProject(androidDir);
+    assert.equal(androidSecond.changed, false);
+
+    // iOS project patch & idempotency (Info.plist usage strings + NSBonjourServices + opaque AppIcon set)
+    const appleDir = path.join(scratch, 'gen-apple');
+    const plistPath = path.join(appleDir, 'cliora-mobile_iOS', 'Info.plist');
+    fs.mkdirSync(path.dirname(plistPath), { recursive: true });
+    fs.writeFileSync(
+      plistPath,
+      [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<plist version="1.0">',
+        '<dict>',
+        '\t<key>CFBundleIdentifier</key>',
+        '\t<string>com.cliora.mobile</string>',
+        '</dict>',
+        '</plist>',
+      ].join('\n'),
+      'utf8',
+    );
+    const iosFirst = patchIosProject(appleDir);
+    assert.equal(iosFirst.changed, true);
+    const patchedPlist = fs.readFileSync(plistPath, 'utf8');
+    for (const key of Object.keys(REQUIRED_IOS_PLIST_STRINGS)) {
+      assert.ok(patchedPlist.includes(`<key>${key}</key>`), `missing iOS Info.plist key ${key}`);
+    }
+    assert.ok(patchedPlist.includes('<key>NSBonjourServices</key>'));
+    for (const svc of REQUIRED_IOS_BONJOUR_SERVICES) {
+      assert.ok(patchedPlist.includes(`<string>${svc}</string>`), `missing Bonjour service ${svc}`);
+    }
+    assert.ok(patchedPlist.includes('<key>ITSAppUsesNonExemptEncryption</key>'));
+    assert.ok(iosFirst.icons.syncedFiles.includes('AppIcon-512@2x.png'));
+    const iosSecond = patchIosProject(appleDir);
+    assert.equal(iosSecond.changed, false);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
 });

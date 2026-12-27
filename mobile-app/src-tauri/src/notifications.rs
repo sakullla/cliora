@@ -38,7 +38,88 @@ pub struct LocalNotificationPayload {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
     pub timestamp: u64,
+}
+
+/// Normalize optional locale tags (`"zh"`, `"zh-CN"`, `"en"`, `"en-US"`) into `"zh"` or `"en"`.
+pub fn normalize_notification_locale(raw: Option<&str>) -> Option<&'static str> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("zh") {
+        Some("zh")
+    } else if lower.starts_with("en") {
+        Some("en")
+    } else {
+        None
+    }
+}
+
+fn sanitize_os_host_name(raw: &str) -> String {
+    // Strip any `{{cliora-secret:...}}` markers completely (case-insensitive) and control chars.
+    let mut stripped = String::with_capacity(raw.len().min(64));
+    let mut rest = raw;
+    while let Some(idx) = rest.to_ascii_lowercase().find("{{cliora-secret:") {
+        stripped.push_str(&rest[..idx]);
+        let after = &rest[idx + "{{cliora-secret:".len()..];
+        if let Some(end) = after.find("}}") {
+            rest = &after[end + 2..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    stripped.push_str(rest);
+    sanitize_notification_text(&stripped, 48)
+}
+
+fn normalize_os_event_kind(raw_kind: &str) -> &'static str {
+    match raw_kind.trim().to_ascii_lowercase().as_str() {
+        "secret_desktop_only" => "secret_desktop_only",
+        "approval" | "permission_required" | "access_required" => "approval",
+        "answer" | "elicitation_required" => "answer",
+        "failure" | "task_failed" | "error" => "failure",
+        "completed" | "task_completed" => "completed",
+        _ => "attention",
+    }
+}
+
+/// Build strictly desensitized lock-screen OS notification `(title, body)` aligned 1:1 with
+/// `mobile-app/public/sw.js` (`DESENSITIZED_PUSH_LABELS`).
+///
+/// Never echoes source code, diffs, file paths, prompt content, or `{{cliora-secret:...}}`.
+pub fn build_desensitized_os_notification(
+    host_name: Option<&str>,
+    kind: &str,
+    locale: Option<&str>,
+) -> (String, String) {
+    let safe_host = host_name.map(sanitize_os_host_name).unwrap_or_default();
+    let title = if safe_host.is_empty() {
+        "Cliora".to_owned()
+    } else {
+        format!("Cliora · {safe_host}")
+    };
+    let is_zh = normalize_notification_locale(locale) == Some("zh");
+    let normalized_kind = normalize_os_event_kind(kind);
+    let body = match (is_zh, normalized_kind) {
+        (true, "approval") => "等待权限审批",
+        (true, "answer") => "等待表单 / 回答",
+        (true, "failure") => "任务执行失败",
+        (true, "completed") => "任务已完成",
+        (true, "secret_desktop_only") => "需回桌面端审批密钥",
+        (true, _) => "有待处理动态，请打开查看",
+        (false, "approval") => "Waiting for approval",
+        (false, "answer") => "Waiting for your answer",
+        (false, "failure") => "Task failed",
+        (false, "completed") => "Task completed",
+        (false, "secret_desktop_only") => "Desktop secret approval required",
+        (false, _) => "Open Cliora to review activity.",
+    };
+    (title, body.to_owned())
 }
 
 /// Maximum number of recent native OS notification ID -> route entries retained in memory.
@@ -405,14 +486,19 @@ impl LocalNotificationDispatcher for TauriNotificationDispatcher {
 
         // Best-effort native OS notification via `tauri-plugin-notification` (never blocks).
         // Attach strictly desensitized routing metadata for click-to-navigate handling.
+        // Never mirror project names, aliases, code snippets, or free-form text on a lock screen.
+        let (os_title, os_body) = build_desensitized_os_notification(
+            Some(&payload.host_name),
+            &payload.kind,
+            payload.locale.as_deref(),
+        );
         let mut builder = self
             .app
             .notification()
             .builder()
             .id(notif_id)
-            // Never mirror project names, aliases, or free-form text on a lock screen.
-            .title("Cliora")
-            .body("Open Cliora to review activity.")
+            .title(&os_title)
+            .body(&os_body)
             .auto_cancel();
         for (key, value) in notification_routing_extras(&payload) {
             builder = builder.extra(key, value);
@@ -425,9 +511,14 @@ impl LocalNotificationDispatcher for TauriNotificationDispatcher {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalNotificationContext {
+    #[serde(default)]
     muted_by_host: HashMap<String, Vec<String>>,
+    #[serde(default)]
     focused_host_id: Option<String>,
+    #[serde(default)]
     focused_session_id: Option<String>,
+    #[serde(default)]
+    locale: Option<String>,
 }
 
 /// Deduplicating, desensitizing notification router sitting between live E2EE events and the OS hook.
@@ -454,7 +545,7 @@ impl NotificationRouter {
         }
     }
 
-    fn dispatch(&self, payload: LocalNotificationPayload) -> bool {
+    fn dispatch(&self, mut payload: LocalNotificationPayload) -> bool {
         let Ok(context) = self.context.lock() else {
             return false;
         };
@@ -467,6 +558,10 @@ impl NotificationRouter {
                 && context.focused_session_id == payload.session_id)
         {
             return false;
+        }
+        if payload.locale.is_none() {
+            payload.locale =
+                normalize_notification_locale(context.locale.as_deref()).map(str::to_owned);
         }
         drop(context);
         self.dispatcher.dispatch(payload)
@@ -511,6 +606,7 @@ impl NotificationRouter {
                         ),
                         session_id: Some(session_id.clone()),
                         session_kind: Some("pty".to_owned()),
+                        locale: None,
                         timestamp: now,
                     });
                 }
@@ -549,6 +645,7 @@ impl NotificationRouter {
             body: safe_body,
             session_id,
             session_kind: normalize_session_kind(session_kind),
+            locale: None,
             timestamp: now,
         })
     }
@@ -607,6 +704,7 @@ impl NotificationRouter {
                 body: format!("ACP session {safe_session} finished its turn."),
                 session_id: Some(session_id.to_owned()),
                 session_kind: Some("acp".to_owned()),
+                locale: None,
                 timestamp: unix_now_secs(),
             });
         }
@@ -645,6 +743,7 @@ impl NotificationRouter {
             body: sanitize_notification_text(&body, 140),
             session_id: notice.session_id.clone(),
             session_kind: Some("secret_prompt".to_owned()),
+            locale: None,
             timestamp: unix_now_secs(),
         });
     }
@@ -706,6 +805,7 @@ impl NotificationRouter {
             body: sanitize_notification_text(&body, 140),
             session_id: item.session_id.clone(),
             session_kind: Some(session_kind_str(item.session_kind).to_owned()),
+            locale: None,
             timestamp: item.updated_at,
         });
     }
@@ -1024,6 +1124,7 @@ mod tests {
             body: "Desensitized body".to_owned(),
             session_id: session_id.map(str::to_owned),
             session_kind: session_kind.map(str::to_owned),
+            locale: None,
             timestamp: 1_700_001_000,
         }
     }
@@ -1190,5 +1291,86 @@ mod tests {
         assert_eq!(native_route.kind, "deep_link");
 
         assert!(route_from_deep_link_url("https://mac.tailnet.ts.net/#pair=ONLY_PAIR").is_none());
+    }
+
+    #[test]
+    fn localized_os_notifications_cover_all_five_event_kinds_without_plaintext_leakage() {
+        let cases_zh = [
+            ("approval", "等待权限审批"),
+            ("answer", "等待表单 / 回答"),
+            ("failure", "任务执行失败"),
+            ("completed", "任务已完成"),
+            ("secret_desktop_only", "需回桌面端审批密钥"),
+            ("unknown_kind", "有待处理动态，请打开查看"),
+        ];
+        for (kind, expected_body) in cases_zh {
+            let (title, body) = build_desensitized_os_notification(
+                Some("Work Mac {{cliora-secret:abc-123}}"),
+                kind,
+                Some("zh"),
+            );
+            assert_eq!(title, "Cliora · Work Mac");
+            assert_eq!(body, expected_body);
+            assert!(!title.contains("cliora-secret"));
+            assert!(!body.contains("cliora-secret"));
+        }
+
+        let cases_en = [
+            ("approval", "Waiting for approval"),
+            ("answer", "Waiting for your answer"),
+            ("failure", "Task failed"),
+            ("completed", "Task completed"),
+            ("secret_desktop_only", "Desktop secret approval required"),
+            ("info", "Open Cliora to review activity."),
+        ];
+        for (kind, expected_body) in cases_en {
+            let (title, body) = build_desensitized_os_notification(
+                Some("Studio\nBox"),
+                kind,
+                Some("en-US"),
+            );
+            assert_eq!(title, "Cliora · Studio Box");
+            assert_eq!(body, expected_body);
+            assert!(!title.contains('\n'));
+        }
+
+        // Empty host name falls back cleanly to "Cliora".
+        let (title, body) = build_desensitized_os_notification(Some("  "), "approval", Some("zh-CN"));
+        assert_eq!(title, "Cliora");
+        assert_eq!(body, "等待权限审批");
+
+        // Context locale propagates onto dispatched LocalNotificationPayload.
+        let recorder = Arc::new(RecordingNotificationDispatcher::new());
+        let router = NotificationRouter::new(recorder.clone());
+        router.set_context(
+            serde_json::from_value(json!({
+                "mutedByHost": {},
+                "focusedHostId": null,
+                "focusedSessionId": null,
+                "locale": "zh"
+            }))
+            .unwrap(),
+        );
+        assert!(router.dispatch_manual(
+            "host-1",
+            "MacBook",
+            "approval",
+            "Run rm -rf / {{cliora-secret:xyz}}",
+            "code diff +SECRET=123",
+            Some("acp-1".to_owned()),
+            Some("acp"),
+        ));
+        let sent = recorder.take_all();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].locale.as_deref(), Some("zh"));
+        let (os_title, os_body) = build_desensitized_os_notification(
+            Some(&sent[0].host_name),
+            &sent[0].kind,
+            sent[0].locale.as_deref(),
+        );
+        assert_eq!(os_title, "Cliora · MacBook");
+        assert_eq!(os_body, "等待权限审批");
+        assert!(!os_body.contains("SECRET=123"));
+        assert!(!os_title.contains("rm -rf"));
     }
 }

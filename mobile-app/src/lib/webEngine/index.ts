@@ -30,6 +30,7 @@ export {
   AEAD_TAG_LEN,
   COMPRESS_MIN_BYTES,
   CRYPTO_WORKER_THRESHOLD_BYTES,
+  decryptProfileBackupBytes,
   deriveFingerprintFromPubkeyBytes,
   deriveIdFromPubkeyBytes,
   DIRECTION_CLIENT_TO_SERVER,
@@ -40,6 +41,8 @@ export {
   ENCRYPTED_FRAME_OVERHEAD,
   ENCRYPTED_FRAME_VERSION,
   ENCRYPTED_HEADER_LEN,
+  encryptProfileBackupBytes,
+  encryptProfileBackupWithParams,
   MAX_DECOMPRESSED_BYTES,
   MAX_ENCRYPTED_FRAME_BYTES,
   MAX_FRAME_BYTES,
@@ -50,6 +53,12 @@ export {
   PAYLOAD_CODEC_DEFLATE_RAW,
   PAYLOAD_CODEC_LEN,
   PAYLOAD_CODEC_RAW,
+  PROFILE_BACKUP_CIPHER,
+  PROFILE_BACKUP_FORMAT,
+  PROFILE_BACKUP_KDF,
+  PROFILE_BACKUP_MAX_ITERATIONS,
+  PROFILE_BACKUP_MIN_ITERATIONS,
+  PROFILE_BACKUP_PBKDF2_ITERATIONS,
   PROTOCOL_NAME,
   PROTOCOL_VERSION,
   ProtocolEngineError,
@@ -163,4 +172,9 @@ export {
   type WebTransportConfig,
 } from './transport.ts';
 
-export { WebCompanionEngine, type WebEngineOptions } from './engine.ts';
+export {
+  buildDesensitizedOsNotification,
+  normalizeNotificationLocale,
+  WebCompanionEngine,
+  type WebEngineOptions,
+} from './engine.ts';

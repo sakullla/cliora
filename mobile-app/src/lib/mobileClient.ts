@@ -46,6 +46,7 @@ import type {
   LocalNotificationContext,
   LocalNotificationPayload,
   LocalNotificationRoute,
+  MobileStorageStatus,
   NativeCapabilities,
   NotificationSessionKind,
   NotifyChannelsStatusPayload,
@@ -56,6 +57,8 @@ import type {
   OverviewSnapshotPayload,
   PairingTicketPreview,
   PairOutcome,
+  ProfileBackupExportResult,
+  ProfileBackupImportResult,
   PtyGridState,
   PtyReplayPayload,
   QuotaOverviewItem,
@@ -716,6 +719,19 @@ export const mobileApi = {
       hostId,
       wsUrl,
     }),
+
+  exportProfileBackup: (passphrase: string) =>
+    callNative<ProfileBackupExportResult>('mobile_export_profile_backup', {
+      passphrase,
+    }),
+
+  importProfileBackup: (payload: string, passphrase: string) =>
+    callNative<ProfileBackupImportResult>('mobile_import_profile_backup', {
+      payload,
+      passphrase,
+    }),
+
+  getStorageStatus: () => callNative<MobileStorageStatus>('mobile_storage_status'),
 };
 
 // --- Typed RPC convenience helpers ---
@@ -802,12 +818,16 @@ export const remoteRpc = {
   acpGetMedia: async (
     sessionId: string,
     mediaId: string,
+    hostId?: string | null,
   ): Promise<{ mime_type: string; data_base64: string }> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_get_media',
-        params: { session_id: sessionId, media_id: mediaId },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_get_media',
+          params: { session_id: sessionId, media_id: mediaId },
+        },
+        hostId,
+      ),
       'acp_media',
     ),
 
@@ -815,16 +835,20 @@ export const remoteRpc = {
     sessionId: string,
     query?: string | null,
     limit?: number | null,
+    hostId?: string | null,
   ): Promise<AcpFileList> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_list_files',
-        params: {
-          session_id: sessionId,
-          query: query ?? null,
-          limit: limit ?? null,
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_list_files',
+          params: {
+            session_id: sessionId,
+            query: query ?? null,
+            limit: limit ?? null,
+          },
         },
-      }),
+        hostId,
+      ),
       'acp_files',
     ).files,
 
@@ -832,6 +856,7 @@ export const remoteRpc = {
     sessionId: string,
     childSessionId: string,
     options?: { offset?: number | null; limit?: number | null; hostId?: string | null },
+    hostId?: string | null,
   ): Promise<AcpSubagentHistory> =>
     expectKind(
       await mobileApi.sendRpc(
@@ -844,7 +869,7 @@ export const remoteRpc = {
             limit: options?.limit ?? null,
           },
         },
-        options?.hostId,
+        hostId ?? options?.hostId,
       ),
       'acp_subagent_history',
     ),
@@ -863,24 +888,44 @@ export const remoteRpc = {
       'action_ack',
     ),
 
-  acpStopTurn: async (sessionId: string): Promise<ActionAckPayload> =>
+  acpStopTurn: async (sessionId: string, hostId?: string | null): Promise<ActionAckPayload> =>
     expectKind(
-      await mobileApi.sendRpc({ method: 'acp_stop_turn', params: { session_id: sessionId } }),
+      await mobileApi.sendRpc(
+        { method: 'acp_stop_turn', params: { session_id: sessionId } },
+        hostId,
+      ),
       'action_ack',
     ),
 
-  acpForceStop: async (sessionId: string, turnId?: string): Promise<ActionAckPayload> =>
+  acpForceStop: async (
+    sessionId: string,
+    turnId?: string,
+    hostId?: string | null,
+  ): Promise<ActionAckPayload> =>
     expectKind(
-      await mobileApi.sendRpc({ method: 'acp_force_stop', params: { session_id: sessionId, ...(turnId ? { turn_id: turnId } : {}) } }),
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_force_stop',
+          params: { session_id: sessionId, ...(turnId ? { turn_id: turnId } : {}) },
+        },
+        hostId,
+      ),
       'action_ack',
     ),
 
-  acpSetMode: async (sessionId: string, modeId: string): Promise<ActionAckPayload> =>
+  acpSetMode: async (
+    sessionId: string,
+    modeId: string,
+    hostId?: string | null,
+  ): Promise<ActionAckPayload> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_set_mode',
-        params: { session_id: sessionId, mode_id: modeId },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_set_mode',
+          params: { session_id: sessionId, mode_id: modeId },
+        },
+        hostId,
+      ),
       'action_ack',
     ),
 
@@ -888,12 +933,16 @@ export const remoteRpc = {
     sessionId: string,
     configId: string,
     value: unknown,
+    hostId?: string | null,
   ): Promise<ActionAckPayload> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_set_config',
-        params: { session_id: sessionId, config_id: configId, value },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_set_config',
+          params: { session_id: sessionId, config_id: configId, value },
+        },
+        hostId,
+      ),
       'action_ack',
     ),
 
@@ -902,47 +951,73 @@ export const remoteRpc = {
     kind: AcpCancelWorkItemKind,
     target: string,
     subagent?: string | null,
+    hostId?: string | null,
   ): Promise<ActionAckPayload> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_cancel_work_item',
-        params: {
-          session_id: sessionId,
-          kind,
-          target,
-          subagent: subagent ?? null,
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_cancel_work_item',
+          params: {
+            session_id: sessionId,
+            kind,
+            target,
+            subagent: subagent ?? null,
+          },
         },
-      }),
+        hostId,
+      ),
       'action_ack',
     ),
 
-  acpKillTerminal: async (sessionId: string, terminalId: string): Promise<ActionAckPayload> =>
+  acpKillTerminal: async (
+    sessionId: string,
+    terminalId: string,
+    hostId?: string | null,
+  ): Promise<ActionAckPayload> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_kill_terminal',
-        params: { session_id: sessionId, terminal_id: terminalId },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_kill_terminal',
+          params: { session_id: sessionId, terminal_id: terminalId },
+        },
+        hostId,
+      ),
       'action_ack',
     ),
 
-  acpReconnect: async (sessionId: string): Promise<AcpSessionSnapshot> =>
+  acpReconnect: async (
+    sessionId: string,
+    hostId?: string | null,
+  ): Promise<AcpSessionSnapshot> =>
     expectKind(
-      await mobileApi.sendRpc({ method: 'acp_reconnect', params: { session_id: sessionId } }),
+      await mobileApi.sendRpc(
+        { method: 'acp_reconnect', params: { session_id: sessionId } },
+        hostId,
+      ),
       'acp_snapshot',
     ).session,
 
-  acpResumeSession: async (sessionId: string): Promise<AcpSessionSnapshot> =>
+  acpResumeSession: async (
+    sessionId: string,
+    hostId?: string | null,
+  ): Promise<AcpSessionSnapshot> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_resume_session',
-        params: { session_id: sessionId },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_resume_session',
+          params: { session_id: sessionId },
+        },
+        hostId,
+      ),
       'acp_snapshot',
     ).session,
 
-  acpClose: async (sessionId: string): Promise<ActionAckPayload> =>
+  acpClose: async (sessionId: string, hostId?: string | null): Promise<ActionAckPayload> =>
     expectKind(
-      await mobileApi.sendRpc({ method: 'acp_close', params: { session_id: sessionId } }),
+      await mobileApi.sendRpc(
+        { method: 'acp_close', params: { session_id: sessionId } },
+        hostId,
+      ),
       'action_ack',
     ),
 
@@ -952,23 +1027,28 @@ export const remoteRpc = {
       sourceNativeId?: string | null;
       messageId?: string | null;
       initialPrompt?: RemoteAcpForkPrompt | null;
+      hostId?: string | null;
     },
+    hostId?: string | null,
   ): Promise<AcpSessionSnapshot> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_fork_session',
-        params: {
-          session_id: sessionId,
-          source_native_id: options?.sourceNativeId ?? null,
-          message_id: options?.messageId ?? null,
-          initial_prompt: options?.initialPrompt
-            ? {
-                text: options.initialPrompt.text,
-                attachments: options.initialPrompt.attachments ?? [],
-              }
-            : null,
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_fork_session',
+          params: {
+            session_id: sessionId,
+            source_native_id: options?.sourceNativeId ?? null,
+            message_id: options?.messageId ?? null,
+            initial_prompt: options?.initialPrompt
+              ? {
+                  text: options.initialPrompt.text,
+                  attachments: options.initialPrompt.attachments ?? [],
+                }
+              : null,
+          },
         },
-      }),
+        hostId ?? options?.hostId,
+      ),
       'acp_snapshot',
     ).session,
 
@@ -1004,12 +1084,16 @@ export const remoteRpc = {
     sessionId: string,
     requestId: string,
     decision: AccessDecision,
+    hostId?: string | null,
   ): Promise<ActionAckPayload> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_respond_access',
-        params: { session_id: sessionId, request_id: requestId, decision },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_respond_access',
+          params: { session_id: sessionId, request_id: requestId, decision },
+        },
+        hostId,
+      ),
       'action_ack',
     ),
 
@@ -1018,12 +1102,16 @@ export const remoteRpc = {
     requestId: string,
     action: ElicitationAction,
     content?: Record<string, unknown> | null,
+    hostId?: string | null,
   ): Promise<ActionAckPayload> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_respond_elicitation',
-        params: { session_id: sessionId, request_id: requestId, action, content: content ?? null },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_respond_elicitation',
+          params: { session_id: sessionId, request_id: requestId, action, content: content ?? null },
+        },
+        hostId,
+      ),
       'action_ack',
     ),
 
@@ -1042,39 +1130,73 @@ export const remoteRpc = {
       'action_ack',
     ),
 
-  acpQueueUpdate: async (sessionId: string, itemId: string, text: string): Promise<ActionAckPayload> =>
+  acpQueueUpdate: async (
+    sessionId: string,
+    itemId: string,
+    text: string,
+    hostId?: string | null,
+  ): Promise<ActionAckPayload> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_queue_update',
-        params: { session_id: sessionId, item_id: itemId, text },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_queue_update',
+          params: { session_id: sessionId, item_id: itemId, text },
+        },
+        hostId,
+      ),
       'action_ack',
     ),
 
-  acpQueueRemove: async (sessionId: string, itemId: string): Promise<ActionAckPayload> =>
+  acpQueueRemove: async (
+    sessionId: string,
+    itemId: string,
+    hostId?: string | null,
+  ): Promise<ActionAckPayload> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_queue_remove',
-        params: { session_id: sessionId, item_id: itemId },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_queue_remove',
+          params: { session_id: sessionId, item_id: itemId },
+        },
+        hostId,
+      ),
       'action_ack',
     ),
 
-  acpQueueSetPaused: async (sessionId: string, paused: boolean): Promise<ActionAckPayload> =>
+  acpQueueSetPaused: async (
+    sessionId: string,
+    paused: boolean,
+    hostId?: string | null,
+  ): Promise<ActionAckPayload> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_queue_set_paused',
-        params: { session_id: sessionId, paused },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_queue_set_paused',
+          params: { session_id: sessionId, paused },
+        },
+        hostId,
+      ),
       'action_ack',
     ),
 
-  acpQueueSendNow: async (sessionId: string, itemId: string, action?: TurnAction): Promise<ActionAckPayload> =>
+  acpQueueSendNow: async (
+    sessionId: string,
+    itemId: string,
+    action?: TurnAction,
+    hostId?: string | null,
+  ): Promise<ActionAckPayload> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_queue_send_now',
-        params: { session_id: sessionId, item_id: itemId, ...(action && { action: { turn_id: action.turnId, interrupt: action.interrupt } }) },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_queue_send_now',
+          params: {
+            session_id: sessionId,
+            item_id: itemId,
+            ...(action && { action: { turn_id: action.turnId, interrupt: action.interrupt } }),
+          },
+        },
+        hostId,
+      ),
       'action_ack',
     ),
 
@@ -1145,21 +1267,31 @@ export const remoteRpc = {
       'acp_review_file_diff',
     ).diff,
 
-  acpListCheckpoints: async (sessionId: string): Promise<AcpCheckpointList> =>
+  acpListCheckpoints: async (
+    sessionId: string,
+    hostId?: string | null,
+  ): Promise<AcpCheckpointList> =>
     expectKind(
-      await mobileApi.sendRpc({ method: 'acp_list_checkpoints', params: { session_id: sessionId } }),
+      await mobileApi.sendRpc(
+        { method: 'acp_list_checkpoints', params: { session_id: sessionId } },
+        hostId,
+      ),
       'acp_checkpoints',
     ).checkpoints,
 
   acpPreviewRewind: async (
     sessionId: string,
     target: RewindTarget,
+    hostId?: string | null,
   ): Promise<AcpRevertPreview | AcpReviewFileDiff> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_preview_rewind',
-        params: { session_id: sessionId, target },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_preview_rewind',
+          params: { session_id: sessionId, target },
+        },
+        hostId,
+      ),
       'acp_rewind_preview',
     ).preview,
 
@@ -1167,11 +1299,15 @@ export const remoteRpc = {
     sessionId: string,
     target: RewindTarget,
     confirmed: boolean,
+    hostId?: string | null,
   ): Promise<AcpRevertOutcomePayload | AcpHunkRevertOutcomePayload> => {
-    const res = await mobileApi.sendRpc({
-      method: 'acp_rewind_checkpoint',
-      params: { session_id: sessionId, target, confirmed },
-    });
+    const res = await mobileApi.sendRpc(
+      {
+        method: 'acp_rewind_checkpoint',
+        params: { session_id: sessionId, target, confirmed },
+      },
+      hostId,
+    );
     if (res.kind === 'acp_revert_result') return res.payload;
     if (res.kind === 'acp_hunk_revert_result') return res.payload;
     throw {
@@ -1185,30 +1321,48 @@ export const remoteRpc = {
     sessionId: string,
     undoId: string,
     confirmed: boolean,
+    hostId?: string | null,
   ): Promise<AcpUndoOutcomePayload> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_undo_rewind',
-        params: { session_id: sessionId, undo_id: undoId, confirmed },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_undo_rewind',
+          params: { session_id: sessionId, undo_id: undoId, confirmed },
+        },
+        hostId,
+      ),
       'acp_undo_result',
     ),
 
-  acpAddPermissionRule: async (sessionId: string, requestId: string) =>
+  acpAddPermissionRule: async (
+    sessionId: string,
+    requestId: string,
+    hostId?: string | null,
+  ) =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_add_permission_rule',
-        params: { session_id: sessionId, request_id: requestId },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_add_permission_rule',
+          params: { session_id: sessionId, request_id: requestId },
+        },
+        hostId,
+      ),
       'acp_permission_rule',
     ).rule,
 
-  acpSetAutoApprove: async (sessionId: string, enabled: boolean): Promise<ActionAckPayload> =>
+  acpSetAutoApprove: async (
+    sessionId: string,
+    enabled: boolean,
+    hostId?: string | null,
+  ): Promise<ActionAckPayload> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'acp_set_auto_approve',
-        params: { session_id: sessionId, enabled },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_set_auto_approve',
+          params: { session_id: sessionId, enabled },
+        },
+        hostId,
+      ),
       'action_ack',
     ),
 
@@ -1235,32 +1389,44 @@ export const remoteRpc = {
     takeControl: boolean,
     cols?: number | null,
     rows?: number | null,
+    hostId?: string | null,
   ): Promise<PtyGridState> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'pty_set_width_mode',
-        params: {
-          session_id: sessionId,
-          take_control: takeControl,
-          cols: cols ?? null,
-          rows: rows ?? null,
+      await mobileApi.sendRpc(
+        {
+          method: 'pty_set_width_mode',
+          params: {
+            session_id: sessionId,
+            take_control: takeControl,
+            cols: cols ?? null,
+            rows: rows ?? null,
+          },
         },
-      }),
+        hostId,
+      ),
       'pty_grid',
     ),
 
-  ptyResize: async (sessionId: string, cols: number, rows: number): Promise<PtyGridState> =>
+  ptyResize: async (
+    sessionId: string,
+    cols: number,
+    rows: number,
+    hostId?: string | null,
+  ): Promise<PtyGridState> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'pty_resize',
-        params: { session_id: sessionId, cols, rows },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'pty_resize',
+          params: { session_id: sessionId, cols, rows },
+        },
+        hostId,
+      ),
       'pty_grid',
     ),
 
-  ptyClose: async (sessionId: string): Promise<ActionAckPayload> =>
+  ptyClose: async (sessionId: string, hostId?: string | null): Promise<ActionAckPayload> =>
     expectKind(
-      await mobileApi.sendRpc({ method: 'pty_close', params: { session_id: sessionId } }),
+      await mobileApi.sendRpc({ method: 'pty_close', params: { session_id: sessionId } }, hostId),
       'action_ack',
     ),
 
@@ -1270,6 +1436,7 @@ export const remoteRpc = {
   listDirectories: async (params?: {
     targetId?: string | null;
     path?: string | null;
+    hostId?: string | null;
   }, hostId?: string | null): Promise<DirectoryListingPayload> =>
     expectKind(
       await mobileApi.sendRpc({
@@ -1278,24 +1445,31 @@ export const remoteRpc = {
           target_id: params?.targetId ?? null,
           path: params?.path ?? null,
         },
-      }, hostId),
+      }, hostId ?? params?.hostId),
       'directories',
     ),
 
-  worktreeBasePreview: async (params: {
-    directory: string;
-    base?: WorktreeBase | null;
-    taskText?: string | null;
-  }): Promise<WorktreeBasePreview> =>
+  worktreeBasePreview: async (
+    params: {
+      directory: string;
+      base?: WorktreeBase | null;
+      taskText?: string | null;
+      hostId?: string | null;
+    },
+    hostId?: string | null,
+  ): Promise<WorktreeBasePreview> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'worktree_base_preview',
-        params: {
-          directory: params.directory,
-          base: params.base ?? null,
-          task_text: params.taskText ?? null,
+      await mobileApi.sendRpc(
+        {
+          method: 'worktree_base_preview',
+          params: {
+            directory: params.directory,
+            base: params.base ?? null,
+            task_text: params.taskText ?? null,
+          },
         },
-      }),
+        hostId ?? params.hostId,
+      ),
       'worktree_base_preview',
     ).preview,
 
@@ -1314,59 +1488,81 @@ export const remoteRpc = {
       'launch_result',
     ).result,
 
-  overviewSnapshot: async (): Promise<OverviewSnapshotPayload> =>
-    expectKind(await mobileApi.sendRpc({ method: 'overview_snapshot' }), 'overview_snapshot'),
+  overviewSnapshot: async (hostId?: string | null): Promise<OverviewSnapshotPayload> =>
+    expectKind(
+      await mobileApi.sendRpc({ method: 'overview_snapshot' }, hostId),
+      'overview_snapshot',
+    ),
 
   overviewRefreshQuota: async (
     toolId?: string | null,
+    hostId?: string | null,
   ): Promise<{ items: QuotaOverviewItem[]; synced_at: number }> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'overview_refresh_quota',
-        params: { tool_id: toolId ?? null },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'overview_refresh_quota',
+          params: { tool_id: toolId ?? null },
+        },
+        hostId,
+      ),
       'overview_quota',
     ),
 
-  overviewHistoryList: async (params: {
-    query?: string | null;
-    toolId?: string | null;
-    limit?: number | null;
-    offset?: number | null;
-  }): Promise<{ items: HistorySession[]; total?: number | null; failures: OverviewFailure[] }> =>
+  overviewHistoryList: async (
+    params: {
+      query?: string | null;
+      toolId?: string | null;
+      limit?: number | null;
+      offset?: number | null;
+      hostId?: string | null;
+    },
+    hostId?: string | null,
+  ): Promise<{ items: HistorySession[]; total?: number | null; failures: OverviewFailure[] }> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'overview_history_list',
-        params: {
-          query: params.query ?? null,
-          tool_id: params.toolId ?? null,
-          limit: params.limit ?? 50,
-          offset: params.offset ?? 0,
+      await mobileApi.sendRpc(
+        {
+          method: 'overview_history_list',
+          params: {
+            query: params.query ?? null,
+            tool_id: params.toolId ?? null,
+            limit: params.limit ?? 50,
+            offset: params.offset ?? 0,
+          },
         },
-      }),
+        hostId ?? params.hostId,
+      ),
       'overview_history_list',
     ),
 
   overviewHistoryDetail: async (
     sessionId: string,
     source?: string | null,
+    hostId?: string | null,
   ): Promise<HistoryDetail> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'overview_history_detail',
-        params: { session_id: sessionId, source: source ?? null },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'overview_history_detail',
+          params: { session_id: sessionId, source: source ?? null },
+        },
+        hostId,
+      ),
       'overview_history_detail',
     ).detail,
 
   overviewUsageReport: async (
     days?: number | null,
+    hostId?: string | null,
   ): Promise<{ report: UsageReport; synced_at: number }> =>
     expectKind(
-      await mobileApi.sendRpc({
-        method: 'overview_usage_report',
-        params: { days: days ?? null },
-      }),
+      await mobileApi.sendRpc(
+        {
+          method: 'overview_usage_report',
+          params: { days: days ?? null },
+        },
+        hostId,
+      ),
       'overview_usage_report',
     ),
 

@@ -17,14 +17,32 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use base64::Engine as _;
+use chacha20poly1305::aead::{Aead, KeyInit as AeadKeyInit, Payload};
+use chacha20poly1305::{ChaCha20Poly1305, Nonce};
+use hmac::{Hmac, KeyInit as MacKeyInit, Mac};
 use mobile_protocol::{
     DevicePermission, DevicePlatform, EndpointCandidate, IdentityKeyPair, OfflineOverviewCache,
     OverviewSnapshotPayload, PublicIdentity, TransportKind,
 };
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use thiserror::Error;
 use url::Url;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
+
+type HmacSha256 = Hmac<Sha256>;
+
+pub const PROFILE_BACKUP_FORMAT: &str = "cliora-mobile-backup-v1";
+pub const PROFILE_BACKUP_KDF: &str = "pbkdf2-hmac-sha256";
+pub const PROFILE_BACKUP_CIPHER: &str = "chacha20poly1305";
+pub const PROFILE_BACKUP_PBKDF2_ITERATIONS: u32 = 210_000;
+pub const PROFILE_BACKUP_MIN_ITERATIONS: u32 = 100_000;
+pub const PROFILE_BACKUP_MAX_ITERATIONS: u32 = 1_000_000;
+pub const PROFILE_BACKUP_MIN_PASSPHRASE_LEN: usize = 8;
+pub const PROFILE_BACKUP_MAX_PASSPHRASE_LEN: usize = 1024;
+const PROFILE_BACKUP_SALT_LEN: usize = 16;
+const PROFILE_BACKUP_NONCE_LEN: usize = 12;
+const PROFILE_BACKUP_MAX_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -73,6 +91,12 @@ pub enum StoreError {
 
     #[error("stored device identity is invalid: {0}")]
     InvalidIdentity(String),
+
+    #[error("invalid profile backup: {0}")]
+    InvalidBackup(String),
+
+    #[error("profile backup decryption failed: {0}")]
+    BackupAuthFailed(String),
 
     #[error("storage I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -229,6 +253,56 @@ pub struct HostListResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_host_id: Option<String>,
     pub hosts: Vec<HostProfileSummary>,
+}
+
+/// Encrypted profile backup export DTO returned by `mobile_export_profile_backup`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileBackupExportResult {
+    pub format: String,
+    pub payload: String,
+    pub host_count: usize,
+    pub exported_at: u64,
+}
+
+/// Profile backup import result returned by `mobile_import_profile_backup`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileBackupImportResult {
+    pub identity: DeviceIdentitySummary,
+    pub hosts: HostListResponse,
+    pub imported_host_count: usize,
+}
+
+/// Storage persistence status surfaced by `mobile_storage_status`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileStorageStatus {
+    pub persistent: bool,
+    pub backend: String,
+    pub host_count: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct EncryptedProfileBackupEnvelope {
+    format: String,
+    kdf: String,
+    iterations: u32,
+    cipher: String,
+    salt_b64: String,
+    nonce_b64: String,
+    ciphertext_b64: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct ProfileBackupPlaintext {
+    version: u32,
+    exported_at: u64,
+    device: StoredDeviceIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_host_id: Option<String>,
+    #[serde(default)]
+    hosts: Vec<StoredHostProfile>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -653,6 +727,334 @@ impl MobileStore {
         }
         Ok(())
     }
+
+    /// Report storage persistence posture (`persistent = true`, `backend = "native_fs"`).
+    pub fn storage_status(&self) -> Result<MobileStorageStatus, StoreError> {
+        let _guard = self.io_lock.lock().expect("store io_lock poisoned");
+        let index = self.load_hosts_index_locked()?;
+        Ok(MobileStorageStatus {
+            persistent: true,
+            backend: "native_fs".to_owned(),
+            host_count: index.hosts.len(),
+        })
+    }
+
+    /// Export device Ed25519 identity and all paired desktop hosts as a passphrase-encrypted
+    /// `cliora-mobile-backup-v1` envelope (`PBKDF2-HMAC-SHA256` + `ChaCha20-Poly1305`).
+    pub fn export_profile_backup(
+        &self,
+        passphrase: &str,
+    ) -> Result<ProfileBackupExportResult, StoreError> {
+        validate_export_passphrase(passphrase)?;
+        let device = self.ensure_device_identity_record()?;
+        let index = {
+            let _guard = self.io_lock.lock().expect("store io_lock poisoned");
+            self.load_hosts_index_locked()?
+        };
+        let exported_at = unix_now_secs();
+        let hosts: Vec<StoredHostProfile> = index.hosts.into_values().collect();
+        let host_count = hosts.len();
+        let plaintext_struct = ProfileBackupPlaintext {
+            version: 1,
+            exported_at,
+            device,
+            active_host_id: index.active_host_id,
+            hosts,
+        };
+        let plaintext = Zeroizing::new(serde_json::to_vec(&plaintext_struct)?);
+        let payload =
+            encrypt_profile_backup_bytes(&plaintext, passphrase, PROFILE_BACKUP_PBKDF2_ITERATIONS)?;
+        Ok(ProfileBackupExportResult {
+            format: PROFILE_BACKUP_FORMAT.to_owned(),
+            payload,
+            host_count,
+            exported_at,
+        })
+    }
+
+    /// Decrypt and validate a `cliora-mobile-backup-v1` envelope and atomically restore
+    /// device Ed25519 identity and paired desktop hosts.
+    pub fn import_profile_backup(
+        &self,
+        payload: &str,
+        passphrase: &str,
+    ) -> Result<ProfileBackupImportResult, StoreError> {
+        let plaintext = decrypt_profile_backup_bytes(payload, passphrase)?;
+        let parsed: ProfileBackupPlaintext = serde_json::from_slice(&plaintext).map_err(|err| {
+            StoreError::InvalidBackup(format!("invalid decrypted backup payload: {err}"))
+        })?;
+        if parsed.version != 1 {
+            return Err(StoreError::InvalidBackup(format!(
+                "unsupported backup payload version {}",
+                parsed.version
+            )));
+        }
+
+        // Validate device Ed25519 key material before mutating disk state.
+        let device_kp = IdentityKeyPair::from_secret_b64(&parsed.device.secret_b64)
+            .map_err(|err| StoreError::InvalidBackup(format!("invalid device identity: {err}")))?;
+        let cleaned_device_name: String = parsed.device.device_name.trim().chars().take(64).collect();
+        let device_record = StoredDeviceIdentity {
+            secret_b64: parsed.device.secret_b64,
+            device_name: if cleaned_device_name.is_empty() {
+                default_device_name()
+            } else {
+                cleaned_device_name
+            },
+            platform: parsed.device.platform,
+            created_at: parsed.device.created_at,
+        };
+
+        // Validate every host profile and normalize endpoints before mutating disk state.
+        let mut next_hosts: BTreeMap<String, StoredHostProfile> = BTreeMap::new();
+        for mut host in parsed.hosts {
+            validate_host_id(&host.host_id)?;
+            let pub_id = host.public_identity().map_err(|err| {
+                StoreError::InvalidBackup(format!("invalid host '{}': {err}", host.host_id))
+            })?;
+            host.host_fingerprint = pub_id.fingerprint();
+            let _ = host.relay_room_token_bytes().map_err(|err| {
+                StoreError::InvalidBackup(format!(
+                    "invalid relay token for host '{}': {err}",
+                    host.host_id
+                ))
+            })?;
+            let has_relay_room = host
+                .relay_room_id
+                .as_deref()
+                .is_some_and(|room| !room.trim().is_empty());
+            if !host.endpoints.is_empty() {
+                host.endpoints =
+                    validate_and_normalize_endpoints(host.endpoints, has_relay_room)?;
+            }
+            next_hosts.insert(host.host_id.clone(), host);
+        }
+
+        let active_host_id = parsed
+            .active_host_id
+            .filter(|id| next_hosts.contains_key(id))
+            .or_else(|| next_hosts.keys().next().cloned());
+
+        let imported_host_count = next_hosts.len();
+        let next_index = StoredHostsIndex {
+            active_host_id,
+            hosts: next_hosts,
+        };
+
+        {
+            let _guard = self.io_lock.lock().expect("store io_lock poisoned");
+            let prev_index = self.load_hosts_index_locked().unwrap_or_default();
+            write_json_atomic(&self.identity_path(), &device_record, true)?;
+            self.save_hosts_index_locked(&next_index)?;
+            for old_host_id in prev_index.hosts.keys() {
+                if !next_index.hosts.contains_key(old_host_id) {
+                    if let Ok(dir) = self.host_dir(old_host_id) {
+                        if dir.exists() {
+                            let _ = fs::remove_dir_all(dir);
+                        }
+                    }
+                }
+            }
+        }
+
+        let pub_id = device_kp.public_identity();
+        let identity = DeviceIdentitySummary {
+            device_id: pub_id.device_id(),
+            device_pubkey_b64: pub_id.to_b64(),
+            fingerprint: pub_id.fingerprint(),
+            device_name: device_record.device_name,
+            platform: device_record.platform,
+        };
+        let hosts = self.list_hosts()?;
+        Ok(ProfileBackupImportResult {
+            identity,
+            hosts,
+            imported_host_count,
+        })
+    }
+}
+
+fn validate_export_passphrase(passphrase: &str) -> Result<(), StoreError> {
+    if passphrase.chars().count() < PROFILE_BACKUP_MIN_PASSPHRASE_LEN
+        || passphrase.trim().is_empty()
+    {
+        return Err(StoreError::InvalidBackup(format!(
+            "passphrase must be at least {PROFILE_BACKUP_MIN_PASSPHRASE_LEN} characters"
+        )));
+    }
+    if passphrase.len() > PROFILE_BACKUP_MAX_PASSPHRASE_LEN {
+        return Err(StoreError::InvalidBackup(
+            "passphrase exceeds maximum allowed length".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn backup_aad(iterations: u32) -> String {
+    format!("{PROFILE_BACKUP_FORMAT}:{PROFILE_BACKUP_KDF}:{iterations}:{PROFILE_BACKUP_CIPHER}")
+}
+
+/// Derive a 32-byte encryption key via RFC 2898 / RFC 8018 PBKDF2-HMAC-SHA256.
+pub fn pbkdf2_hmac_sha256_32(password: &[u8], salt: &[u8], iterations: u32) -> Zeroizing<[u8; 32]> {
+    let base_mac = <HmacSha256 as MacKeyInit>::new_from_slice(password)
+        .expect("HMAC-SHA256 accepts any key length");
+    let mut mac = base_mac.clone();
+    mac.update(salt);
+    mac.update(&1u32.to_be_bytes());
+    let mut u: [u8; 32] = mac.finalize().into_bytes().into();
+    let mut dk = Zeroizing::new(u);
+
+    for _ in 1..iterations {
+        let mut iter_mac = base_mac.clone();
+        iter_mac.update(&u);
+        u = iter_mac.finalize().into_bytes().into();
+        for (dst, src) in dk.iter_mut().zip(u.iter()) {
+            *dst ^= *src;
+        }
+    }
+    u.zeroize();
+    dk
+}
+
+/// Encrypt raw plaintext bytes into a `cliora-mobile-backup-v1` JSON envelope using
+/// explicit salt & nonce (used internally and by deterministic cross-language KAT tests).
+pub fn encrypt_profile_backup_with_params(
+    plaintext: &[u8],
+    passphrase: &str,
+    salt: &[u8; PROFILE_BACKUP_SALT_LEN],
+    nonce: &[u8; PROFILE_BACKUP_NONCE_LEN],
+    iterations: u32,
+) -> Result<String, StoreError> {
+    if !(PROFILE_BACKUP_MIN_ITERATIONS..=PROFILE_BACKUP_MAX_ITERATIONS).contains(&iterations) {
+        return Err(StoreError::InvalidBackup(format!(
+            "unsupported PBKDF2 iteration count: {iterations}"
+        )));
+    }
+    let key = pbkdf2_hmac_sha256_32(passphrase.as_bytes(), salt, iterations);
+    let cipher = ChaCha20Poly1305::new((&*key).into());
+    let aad = backup_aad(iterations);
+    let ciphertext = cipher
+        .encrypt(
+            &Nonce::from(*nonce),
+            Payload {
+                msg: plaintext,
+                aad: aad.as_bytes(),
+            },
+        )
+        .map_err(|_| StoreError::InvalidBackup("failed to encrypt profile backup".to_owned()))?;
+
+    let envelope = EncryptedProfileBackupEnvelope {
+        format: PROFILE_BACKUP_FORMAT.to_owned(),
+        kdf: PROFILE_BACKUP_KDF.to_owned(),
+        iterations,
+        cipher: PROFILE_BACKUP_CIPHER.to_owned(),
+        salt_b64: B64_STD.encode(salt),
+        nonce_b64: B64_STD.encode(nonce),
+        ciphertext_b64: B64_STD.encode(&ciphertext),
+    };
+    Ok(serde_json::to_string(&envelope)?)
+}
+
+/// Encrypt raw plaintext bytes into a `cliora-mobile-backup-v1` JSON envelope with fresh CSPRNG salt/nonce.
+pub fn encrypt_profile_backup_bytes(
+    plaintext: &[u8],
+    passphrase: &str,
+    iterations: u32,
+) -> Result<String, StoreError> {
+    let mut salt = [0u8; PROFILE_BACKUP_SALT_LEN];
+    let mut nonce = [0u8; PROFILE_BACKUP_NONCE_LEN];
+    getrandom::fill(&mut salt)
+        .map_err(|err| StoreError::InvalidBackup(format!("RNG failed for salt: {err}")))?;
+    getrandom::fill(&mut nonce)
+        .map_err(|err| StoreError::InvalidBackup(format!("RNG failed for nonce: {err}")))?;
+    encrypt_profile_backup_with_params(plaintext, passphrase, &salt, &nonce, iterations)
+}
+
+/// Decrypt and authenticate a `cliora-mobile-backup-v1` JSON envelope.
+pub fn decrypt_profile_backup_bytes(
+    envelope_json: &str,
+    passphrase: &str,
+) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+    let trimmed = envelope_json.trim();
+    if trimmed.is_empty() || trimmed.len() > PROFILE_BACKUP_MAX_PAYLOAD_BYTES {
+        return Err(StoreError::InvalidBackup(
+            "backup payload is empty or exceeds maximum allowed size".to_owned(),
+        ));
+    }
+    if passphrase.is_empty() || passphrase.len() > PROFILE_BACKUP_MAX_PASSPHRASE_LEN {
+        return Err(StoreError::BackupAuthFailed(
+            "invalid backup passphrase".to_owned(),
+        ));
+    }
+    let envelope: EncryptedProfileBackupEnvelope =
+        serde_json::from_str(trimmed).map_err(|err| {
+            StoreError::InvalidBackup(format!("malformed encrypted backup JSON: {err}"))
+        })?;
+    if envelope.format != PROFILE_BACKUP_FORMAT {
+        return Err(StoreError::InvalidBackup(format!(
+            "unsupported backup format '{}'",
+            envelope.format
+        )));
+    }
+    if envelope.kdf != PROFILE_BACKUP_KDF {
+        return Err(StoreError::InvalidBackup(format!(
+            "unsupported backup KDF '{}'",
+            envelope.kdf
+        )));
+    }
+    if envelope.cipher != PROFILE_BACKUP_CIPHER {
+        return Err(StoreError::InvalidBackup(format!(
+            "unsupported backup cipher '{}'",
+            envelope.cipher
+        )));
+    }
+    if !(PROFILE_BACKUP_MIN_ITERATIONS..=PROFILE_BACKUP_MAX_ITERATIONS)
+        .contains(&envelope.iterations)
+    {
+        return Err(StoreError::InvalidBackup(format!(
+            "unsupported backup PBKDF2 iterations {}",
+            envelope.iterations
+        )));
+    }
+    let salt = B64_STD
+        .decode(envelope.salt_b64.trim())
+        .map_err(|_| StoreError::InvalidBackup("invalid backup salt base64".to_owned()))?;
+    if !(PROFILE_BACKUP_SALT_LEN..=64).contains(&salt.len()) {
+        return Err(StoreError::InvalidBackup(
+            "invalid backup salt length".to_owned(),
+        ));
+    }
+    let nonce: [u8; PROFILE_BACKUP_NONCE_LEN] = B64_STD
+        .decode(envelope.nonce_b64.trim())
+        .map_err(|_| StoreError::InvalidBackup("invalid backup nonce base64".to_owned()))?
+        .try_into()
+        .map_err(|_| StoreError::InvalidBackup("invalid backup nonce length".to_owned()))?;
+    let ciphertext = B64_STD
+        .decode(envelope.ciphertext_b64.trim())
+        .map_err(|_| StoreError::InvalidBackup("invalid backup ciphertext base64".to_owned()))?;
+    if ciphertext.len() < 16 {
+        return Err(StoreError::InvalidBackup(
+            "backup ciphertext is truncated".to_owned(),
+        ));
+    }
+
+    let key = pbkdf2_hmac_sha256_32(passphrase.as_bytes(), &salt, envelope.iterations);
+    let cipher = ChaCha20Poly1305::new((&*key).into());
+    let aad = backup_aad(envelope.iterations);
+    let plaintext = cipher
+        .decrypt(
+            &Nonce::from(nonce),
+            Payload {
+                msg: ciphertext.as_slice(),
+                aad: aad.as_bytes(),
+            },
+        )
+        .map_err(|_| {
+            StoreError::BackupAuthFailed(
+                "wrong passphrase or corrupted encrypted backup".to_owned(),
+            )
+        })?;
+    Ok(Zeroizing::new(plaintext))
 }
 
 fn default_device_name() -> String {
@@ -944,5 +1346,100 @@ mod tests {
         legacy_value.as_object_mut().unwrap().remove("enabled");
         let legacy: StoredHostProfile = serde_json::from_value(legacy_value).expect("legacy deserialize");
         assert!(legacy.enabled);
+    }
+
+    #[test]
+    fn encrypted_profile_backup_roundtrip_auth_and_cross_platform_kat() {
+        let dir1 = tempfile::tempdir().expect("tempdir 1");
+        let store1 = MobileStore::open(dir1.path().to_path_buf()).expect("open 1");
+        let id1 = store1.set_device_name("Field iPhone").expect("rename");
+        let host_a = sample_host("Studio Mac");
+        let host_b = sample_host("Office Linux");
+        let id_a = host_a.host_id.clone();
+        let id_b = host_b.host_id.clone();
+        store1.upsert_host(host_a, true).expect("upsert a");
+        store1.upsert_host(host_b, false).expect("upsert b");
+
+        let status1 = store1.storage_status().expect("storage status");
+        assert!(status1.persistent);
+        assert_eq!(status1.backend, "native_fs");
+        assert_eq!(status1.host_count, 2);
+
+        // Short passphrase rejected.
+        assert!(matches!(
+            store1.export_profile_backup("short"),
+            Err(StoreError::InvalidBackup(_))
+        ));
+
+        let exported = store1
+            .export_profile_backup("correct horse battery staple")
+            .expect("export backup");
+        assert_eq!(exported.format, PROFILE_BACKUP_FORMAT);
+        assert_eq!(exported.host_count, 2);
+        // Never leaks private secrets or relay tokens in envelope plaintext.
+        assert!(!exported.payload.contains("super-secret-room-token"));
+        assert!(!exported.payload.contains("Studio Mac"));
+
+        // Import into a brand-new store fails with wrong passphrase.
+        let dir2 = tempfile::tempdir().expect("tempdir 2");
+        let store2 = MobileStore::open(dir2.path().to_path_buf()).expect("open 2");
+        assert!(matches!(
+            store2.import_profile_backup(&exported.payload, "wrong passphrase"),
+            Err(StoreError::BackupAuthFailed(_))
+        ));
+
+        // Tampering with iterations breaks AAD authentication.
+        let mut tampered: serde_json::Value = serde_json::from_str(&exported.payload).unwrap();
+        tampered["iterations"] = json!(200_000);
+        assert!(matches!(
+            store2.import_profile_backup(&tampered.to_string(), "correct horse battery staple"),
+            Err(StoreError::BackupAuthFailed(_))
+        ));
+
+        // Correct passphrase restores Ed25519 identity + both hosts + relay room tokens.
+        let imported = store2
+            .import_profile_backup(&exported.payload, "correct horse battery staple")
+            .expect("import backup");
+        assert_eq!(imported.imported_host_count, 2);
+        assert_eq!(imported.identity.device_id, id1.device_id);
+        assert_eq!(imported.identity.fingerprint, id1.fingerprint);
+        assert_eq!(imported.identity.device_name, "Field iPhone");
+        assert_eq!(imported.hosts.active_host_id.as_deref(), Some(id_a.as_str()));
+        assert_eq!(imported.hosts.hosts.len(), 2);
+
+        let restored_a = store2.get_host(&id_a).unwrap().expect("host a");
+        let restored_b = store2.get_host(&id_b).unwrap().expect("host b");
+        assert_eq!(
+            restored_a.relay_room_token_bytes().unwrap().unwrap().as_slice(),
+            b"super-secret-room-token"
+        );
+        assert_eq!(
+            restored_b.relay_room_token_bytes().unwrap().unwrap().as_slice(),
+            b"super-secret-room-token"
+        );
+
+        // Deterministic cross-language KAT vector (verified bit-for-bit against TS `@noble/hashes/pbkdf2`
+        // + `@noble/ciphers/chacha` in `tests/native/mobile-web-e2e-interop.test.mjs`).
+        let salt = [0x11u8; 16];
+        let nonce = [0x22u8; 12];
+        let kat_env = encrypt_profile_backup_with_params(
+            br#"{"version":1,"test":"cliora-backup-kat"}"#,
+            "kat-passphrase-2026",
+            &salt,
+            &nonce,
+            100_000,
+        )
+        .expect("kat encrypt");
+        let kat_parsed: serde_json::Value = serde_json::from_str(&kat_env).unwrap();
+        assert_eq!(
+            kat_parsed["ciphertext_b64"].as_str(),
+            Some("LzmZKptjDk7AeJQFfYUBEgSm22eqD8btRUHZPVcCnLb8XwBz6M05DCgbjKgwoR2qBIlWPYkl/nA=")
+        );
+        let kat_plain =
+            decrypt_profile_backup_bytes(&kat_env, "kat-passphrase-2026").expect("kat decrypt");
+        assert_eq!(
+            kat_plain.as_slice(),
+            br#"{"version":1,"test":"cliora-backup-kat"}"#
+        );
     }
 }

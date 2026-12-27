@@ -1,12 +1,12 @@
 # Cliora Mobile Companion (`mobile-app/src-tauri`) — iOS & Android Build Guide
 
-`mobile-app/src-tauri` is a standalone Tauri 2 Mobile Rust crate (`crate-type = ["staticlib", "cdylib", "rlib"]` with `#[cfg_attr(mobile, tauri::mobile_entry_point)]`) implementing the companion client engine for `cliora-remote-v1`:
+`mobile-app/src-tauri` is a standalone Tauri 2 Mobile Rust crate (`crate-type = ["staticlib", "cdylib", "rlib"]` with `#[cfg_attr(mobile, tauri::mobile_entry_point)]`) implementing the companion client engine for `cliora-remote-v2`:
 
-- Persistent per-device Ed25519 identity and multi-desktop host profiles (`src/storage.rs`)
-- Single-use QR/text pairing client (`cliora-pair://v1/...`) and mutual X25519 + Ed25519 E2EE transport (`src/transport.rs`)
-- Multi-path route failover (`LAN -> Tailscale -> Tunnel -> Self-Hosted Relay`) with explicit three-state status (`reconnecting`, `host_offline`, `session_ended`) (`src/connection.rs`)
+- Persistent per-device Ed25519 identity, multi-desktop host profiles, and passphrase-encrypted profile backups (`cliora-mobile-backup-v1`, PBKDF2-HMAC-SHA256 + ChaCha20-Poly1305) (`src/storage.rs`)
+- Single-use QR/text pairing client (`cliora-pair://v2/...`) and mutual X25519 + Ed25519 E2EE transport (`src/transport.rs`)
+- Multi-path route failover (`LAN -> Tailscale -> Tunnel -> Self-Hosted Relay`) with explicit three-state status (`reconnecting`, `host_offline`, `session_ended`) and `lastResponseAt`/`retryAt` diagnostics (`src/connection.rs`)
 - Per-host isolated ACP `seq` catch-up, PTY replay offset tracking, and offline read-only overview caching with timestamps (`src/sync.rs`, `src/storage.rs`)
-- Desensitized local notification dispatch via `tauri-plugin-notification` (`src/notifications.rs`)
+- Localized (`zh`/`en`) closed-set desensitized local OS notifications via `tauri-plugin-notification` aligned with `public/sw.js` (`src/notifications.rs`)
 
 ## Platform-Gated Unverified Items (Linux Host)
 
@@ -96,7 +96,22 @@ npx tauri ios build --export-method app-store-connect
 ### iOS release checks
 Run `node ../scripts/mobile-release.mjs patch-ios --apple-dir src-tauri/gen/apple` after every `tauri ios init`, as in CI. It injects the required `Info.plist` usage descriptions and syncs & verifies all opaque Cliora iOS `AppIcon.appiconset/AppIcon-*.png` assets from `mobile-app/src-tauri/icons/icon.png` in an isolated scratch directory without modifying tracked files under `mobile-app/src-tauri/icons/`.
 
-### Required `Info.plist` Usage Descriptions (for generated `gen/apple`)
+### Required `Info.plist` Usage Descriptions & Capabilities (for generated `gen/apple`)
 - `NSLocalNetworkUsageDescription`: Discover and connect directly to your paired Cliora desktop on LAN/Tailscale.
+- `NSBonjourServices`: `["_cliora-remote._tcp"]` (required on iOS 14+ for mDNS LAN discovery).
 - `NSCameraUsageDescription`: Scan Cliora desktop pairing QR codes and capture photos to attach to ACP prompts.
 - `NSPhotoLibraryUsageDescription`: Attach photos from your library to ACP prompts.
+- `ITSAppUsesNonExemptEncryption`: `false` (exempt standard TLS/E2EE remote control transport).
+
+---
+
+## Real-Device Android & iOS Verification Checklist (Platform-Gated)
+
+Automated CI and non-macOS/non-SDK hosts validate Rust unit/E2E suites, Node interop tests, and `scripts/mobile-release.mjs` patch scripts in isolated scratch directories. Before publishing signed store/release artifacts, verify the following on physical devices:
+
+1. **Pairing & Camera QR Scanner**: Scan a desktop `cliora-pair://v2/...` QR code in a release-minified Android APK and signed iOS IPA; verify cancel/reopen and denied-permission settings link.
+2. **LAN mDNS Discovery & IP Drift**: Change desktop LAN IP and tap "Scan LAN desktops" on native Android/iOS; verify paired host IP-drift detection and 1-tap route repair (unpaired hosts never bypass pairing).
+3. **Localized Lock-Screen Notifications & Tap Routing**: Trigger approval/answer/failure/completed/desktop-secret events in both `zh` and `en` locales; verify closed-set lock-screen text (zero code/diff/secret leakage, zero blind allow/deny buttons) and notification tap deep-link routing into the target host/session.
+4. **PWA Web Push (iOS Safari Home Screen & Android Chrome)**: Install PWA to iOS Home Screen over HTTPS relay (`--enable-web-push`), subscribe, lock screen, and verify Apple Web Push delivery without VAPID `sub` rejection.
+5. **Cellular / Wi-Fi Network Switch & Background Resume**: Suspend app for >60s, switch Wi-Fi <-> cellular, reopen, and confirm foreground liveness probe + incremental catch-up without dropping draft state.
+6. **Encrypted Profile Backup Transfer**: Export `cliora-mobile-backup-v1` with passphrase on PWA/Android, import on a second device/browser with wrong passphrase rejected and correct passphrase restoring Ed25519 identity and paired hosts.

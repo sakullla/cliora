@@ -15,7 +15,8 @@ use crate::connection::{
 use crate::discovery::{apply_lan_route_update, discover_lan_hosts, DiscoveredLanHost};
 use crate::storage::{
     detect_device_platform, unix_now_secs, DeviceIdentitySummary, HostListResponse,
-    HostProfileSummary, StoreError,
+    HostProfileSummary, MobileStorageStatus, ProfileBackupExportResult, ProfileBackupImportResult,
+    StoreError,
 };
 use crate::sync::HostSyncCursors;
 use crate::transport::{inspect_pairing_uri, PairingTicketPreview, TransportError};
@@ -125,6 +126,16 @@ impl From<ClientError> for CommandError {
             ClientError::Store(StoreError::HostNotFound(id)) => Self {
                 code: "not_found".to_owned(),
                 message: format!("Host '{id}' not found"),
+                retryable: false,
+            },
+            ClientError::Store(StoreError::InvalidBackup(msg)) => Self {
+                code: "invalid_request".to_owned(),
+                message: msg,
+                retryable: false,
+            },
+            ClientError::Store(StoreError::BackupAuthFailed(msg)) => Self {
+                code: "unauthenticated".to_owned(),
+                message: msg,
                 retryable: false,
             },
             other => Self {
@@ -486,4 +497,35 @@ pub async fn mobile_apply_discovered_host_route(
         .update_host_endpoints(&host_id, updated)
         .await
         .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn mobile_export_profile_backup(
+    state: State<'_, MobileAppState>,
+    passphrase: String,
+) -> Result<ProfileBackupExportResult, CommandError> {
+    state
+        .manager
+        .export_profile_backup(&passphrase)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn mobile_import_profile_backup(
+    state: State<'_, MobileAppState>,
+    payload: String,
+    passphrase: String,
+) -> Result<ProfileBackupImportResult, CommandError> {
+    state
+        .manager
+        .import_profile_backup(&payload, &passphrase)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn mobile_storage_status(
+    state: State<'_, MobileAppState>,
+) -> Result<MobileStorageStatus, CommandError> {
+    state.manager.storage_status().map_err(Into::into)
 }

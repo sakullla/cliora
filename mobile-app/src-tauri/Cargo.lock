@@ -512,13 +512,16 @@ name = "cliora-mobile"
 version = "0.4.297"
 dependencies = [
  "base64 0.23.1",
+ "chacha20poly1305",
  "cliora-mobile-relay",
  "dirs",
  "futures-util",
  "getrandom 0.4.4",
+ "hmac",
  "mobile-protocol",
  "serde",
  "serde_json",
+ "sha2",
  "socket2",
  "tauri",
  "tauri-build",
