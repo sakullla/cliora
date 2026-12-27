@@ -329,6 +329,24 @@ pub async fn run_peer_session(
     run_peer_session_with_kick(shared, transport, inbound_rx, outbound_tx, None).await;
 }
 
+/// Non-blocking poll of an optional `oneshot::Receiver` that clears `kick_rx` to `None`
+/// whenever it completes (`Ok` or `TryRecvError::Closed`), guaranteeing a completed
+/// `oneshot::Receiver` can never be polled a second time.
+fn try_take_kick_reason(kick_rx: &mut Option<oneshot::Receiver<String>>) -> Option<String> {
+    let result = kick_rx.as_mut()?.try_recv();
+    match result {
+        Ok(reason) => {
+            *kick_rx = None;
+            Some(reason)
+        }
+        Err(oneshot::error::TryRecvError::Closed) => {
+            *kick_rx = None;
+            None
+        }
+        Err(oneshot::error::TryRecvError::Empty) => None,
+    }
+}
+
 /// Drive a single logical peer channel with an optional host-side graceful kick signal (`kick_rx`).
 /// When `kick_rx` resolves during an authenticated E2EE session (for example when a single relayed
 /// mobile's inbound queue overflows), the host attempts to flush an encrypted
@@ -343,29 +361,50 @@ pub async fn run_peer_session_with_kick(
     // Stage 1: Handshake / Pairing negotiation (strictly before encrypted session begins).
     let mut skipped_stale_encrypted = 0usize;
     let (cipher, device_id, device_name, device_platform) = loop {
+        if let Some(reason) = try_take_kick_reason(&mut kick_rx) {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(250),
+                send_handshake(
+                    &outbound_tx,
+                    &HandshakeMessage::Reject {
+                        error: RpcErrorPayload::new(
+                            ErrorCode::InternalError,
+                            format!("Connection closed by host: {reason}"),
+                        )
+                        .with_retryable(true),
+                    },
+                ),
+            )
+            .await;
+            return;
+        }
         let maybe_raw = tokio::select! {
             biased;
-            Ok(reason) = async {
-                match kick_rx.as_mut() {
-                    Some(rx) => rx.await,
-                    None => std::future::pending().await,
+            kick_res = async {
+                kick_rx
+                    .as_mut()
+                    .expect("guarded by kick_rx.is_some()")
+                    .await
+            }, if kick_rx.is_some() => {
+                kick_rx = None;
+                if let Ok(reason) = kick_res {
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(250),
+                        send_handshake(
+                            &outbound_tx,
+                            &HandshakeMessage::Reject {
+                                error: RpcErrorPayload::new(
+                                    ErrorCode::InternalError,
+                                    format!("Connection closed by host: {reason}"),
+                                )
+                                .with_retryable(true),
+                            },
+                        ),
+                    )
+                    .await;
+                    return;
                 }
-            } => {
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(250),
-                    send_handshake(
-                        &outbound_tx,
-                        &HandshakeMessage::Reject {
-                            error: RpcErrorPayload::new(
-                                ErrorCode::InternalError,
-                                format!("Connection closed by host: {reason}"),
-                            )
-                            .with_retryable(true),
-                        },
-                    ),
-                )
-                .await;
-                return;
+                continue;
             }
             raw = inbound_rx.recv() => raw,
         };
@@ -561,55 +600,54 @@ pub async fn run_peer_session_with_kick(
     };
 
     loop {
-        if let Some(rx) = kick_rx.as_mut() {
-            if let Ok(reason) = rx.try_recv() {
-                event_seq = event_seq.saturating_add(1);
-                let wire = WireMessage::Event {
-                    seq: event_seq,
-                    event: RemoteEvent::HostShuttingDown { reason },
-                };
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(250),
-                    send_encrypted(&mut send_cipher, &outbound_tx, &wire),
-                )
-                .await;
-                break;
-            }
+        if let Some(reason) = try_take_kick_reason(&mut kick_rx) {
+            event_seq = event_seq.saturating_add(1);
+            let wire = WireMessage::Event {
+                seq: event_seq,
+                event: RemoteEvent::HostShuttingDown { reason },
+            };
+            let _ = tokio::time::timeout(
+                Duration::from_millis(250),
+                send_encrypted(&mut send_cipher, &outbound_tx, &wire),
+            )
+            .await;
+            break;
         }
         tokio::select! {
-            Ok(reason) = async {
-                match kick_rx.as_mut() {
-                    Some(rx) => rx.await,
-                    None => std::future::pending().await,
+            kick_res = async {
+                kick_rx
+                    .as_mut()
+                    .expect("guarded by kick_rx.is_some()")
+                    .await
+            }, if kick_rx.is_some() => {
+                kick_rx = None;
+                if let Ok(reason) = kick_res {
+                    event_seq = event_seq.saturating_add(1);
+                    let wire = WireMessage::Event {
+                        seq: event_seq,
+                        event: RemoteEvent::HostShuttingDown { reason },
+                    };
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(250),
+                        send_encrypted(&mut send_cipher, &outbound_tx, &wire),
+                    )
+                    .await;
+                    break;
                 }
-            } => {
-                event_seq = event_seq.saturating_add(1);
-                let wire = WireMessage::Event {
-                    seq: event_seq,
-                    event: RemoteEvent::HostShuttingDown { reason },
-                };
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(250),
-                    send_encrypted(&mut send_cipher, &outbound_tx, &wire),
-                )
-                .await;
-                break;
             }
             maybe_frame = inbound_rx.recv() => {
                 let Some(frame) = maybe_frame else {
-                    if let Some(rx) = kick_rx.as_mut() {
-                        if let Ok(reason) = rx.try_recv() {
-                            event_seq = event_seq.saturating_add(1);
-                            let wire = WireMessage::Event {
-                                seq: event_seq,
-                                event: RemoteEvent::HostShuttingDown { reason },
-                            };
-                            let _ = tokio::time::timeout(
-                                Duration::from_millis(250),
-                                send_encrypted(&mut send_cipher, &outbound_tx, &wire),
-                            )
-                            .await;
-                        }
+                    if let Some(reason) = try_take_kick_reason(&mut kick_rx) {
+                        event_seq = event_seq.saturating_add(1);
+                        let wire = WireMessage::Event {
+                            seq: event_seq,
+                            event: RemoteEvent::HostShuttingDown { reason },
+                        };
+                        let _ = tokio::time::timeout(
+                            Duration::from_millis(250),
+                            send_encrypted(&mut send_cipher, &outbound_tx, &wire),
+                        )
+                        .await;
                     }
                     break;
                 };

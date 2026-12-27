@@ -361,11 +361,14 @@ pub fn normalize_and_validate_vapid_subject(raw: &str) -> Result<String, String>
         .ok_or_else(|| "VAPID 联系标识缺少主机名".to_owned())?;
     match host {
         url::Host::Domain(domain) => {
-            let domain_lower = domain.to_ascii_lowercase();
-            if domain_lower == "localhost"
+            let domain_lower = domain.trim_end_matches('.').to_ascii_lowercase();
+            if domain_lower.is_empty()
+                || domain_lower == "localhost"
                 || domain_lower.ends_with(".localhost")
                 || domain_lower.ends_with(".local")
                 || domain_lower.ends_with(".internal")
+                || domain_lower.starts_with('.')
+                || domain_lower.contains("..")
                 || !domain_lower.contains('.')
             {
                 return Err("VAPID 联系标识禁止使用 localhost 或本地域名".to_owned());
@@ -1380,7 +1383,10 @@ mod tests {
             "mailto:invalid-email",
             "http://example.com",
             "https://localhost/contact",
+            "https://localhost./contact",
             "https://sub.localhost/contact",
+            "https://sub.localhost./contact",
+            "https://printer.local./contact",
             "https://127.0.0.1/contact",
             "https://192.168.1.1/contact",
             "ftp://example.com",

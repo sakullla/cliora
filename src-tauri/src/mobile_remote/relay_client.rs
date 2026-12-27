@@ -1200,5 +1200,233 @@ mod tests {
             Some("inbound_queue_full")
         );
     }
+
+    #[tokio::test]
+    async fn relayed_peer_normal_drop_does_not_panic_and_unregisters_active_connection() {
+        let db = Arc::new(Database::open(Path::new(":memory:")).expect("in-memory db"));
+        let creds = TestCreds::default();
+        let (host_identity, _) = ensure_host_identity(&db, &creds).expect("host identity");
+        save_config(
+            &db,
+            &creds,
+            MobileRemoteConfigUpdate {
+                enabled: Some(true),
+                host_name: Some("RelayDropHost".to_owned()),
+                ..Default::default()
+            },
+        )
+        .expect("enable");
+
+        let device_key = IdentityKeyPair::generate().unwrap();
+        let device_pub = device_key.public_identity();
+        upsert_paired_device(
+            &db,
+            &PairedDeviceRecord {
+                device_id: device_pub.device_id(),
+                name: "NormalDropPhone".to_owned(),
+                platform: DevicePlatform::Android,
+                pubkey_b64: device_pub.to_b64(),
+                permission: DevicePermission::Control,
+                created_at: 100,
+                last_seen_at: 100,
+                last_transport: Some(TransportKind::Relay),
+                revoked_at: None,
+            },
+        )
+        .expect("insert paired device");
+
+        let connections = Arc::new(ActiveConnections::default());
+        let shared = HostShared {
+            db: Arc::clone(&db),
+            app: None,
+            host_identity: Arc::new(host_identity.clone()),
+            tickets: Arc::new(Mutex::new(PairingTicketStore::new())),
+            short_codes: Arc::new(Mutex::new(ShortCodeStore::new())),
+            connections: Arc::clone(&connections),
+            authz_cache: Arc::new(AuthzCache::default()),
+            bound_port: Arc::new(Mutex::new(None)),
+            quick_tunnel_url: Arc::new(Mutex::new(None)),
+            web_root_override: None,
+        };
+
+        let (relay_out_tx, mut relay_out_rx) = mpsc::channel::<RelayFrame>(32);
+        let mut peer = spawn_relayed_peer_with_capacity(
+            shared,
+            "room-beta".to_owned(),
+            "conn-mobile-drop".to_owned(),
+            relay_out_tx,
+            8,
+        );
+
+        // Complete mutual handshake over the relayed peer channel.
+        let (client_hs, client_hello) = ClientHandshake::initiate(
+            device_key,
+            host_identity.public_identity(),
+            unix_now_secs(),
+        )
+        .unwrap();
+        peer.inbound_tx
+            .send(serde_json::to_vec(&HandshakeMessage::ClientHello(client_hello)).unwrap())
+            .await
+            .unwrap();
+
+        let RelayFrame::Forward {
+            payload: sh_bytes, ..
+        } = tokio::time::timeout(Duration::from_secs(2), relay_out_rx.recv())
+            .await
+            .expect("server hello timeout")
+            .expect("server hello frame")
+        else {
+            panic!("expected Forward(ServerHello)");
+        };
+        let HandshakeMessage::ServerHello(server_hello) =
+            serde_json::from_slice(&sh_bytes).unwrap()
+        else {
+            panic!("expected ServerHello");
+        };
+        let (finish, mut cipher, _) = client_hs.process_server_hello(&server_hello).unwrap();
+        peer.inbound_tx
+            .send(serde_json::to_vec(&HandshakeMessage::ClientFinish(finish)).unwrap())
+            .await
+            .unwrap();
+
+        // Confirm authenticated session is registered in `ActiveConnections`.
+        let ping1 = cipher.encrypt_json(&WireMessage::Ping { timestamp: 101 }).unwrap();
+        peer.inbound_tx.send(ping1).await.unwrap();
+        let RelayFrame::Forward {
+            payload: pong1_bytes,
+            ..
+        } = tokio::time::timeout(Duration::from_secs(2), relay_out_rx.recv())
+            .await
+            .expect("pong1 timeout")
+            .expect("pong1 frame")
+        else {
+            panic!("expected Forward(Pong)");
+        };
+        assert_eq!(
+            cipher.decrypt_json::<WireMessage>(&pong1_bytes).unwrap(),
+            WireMessage::Pong { timestamp: 101 }
+        );
+        assert_eq!(connections.count(), 1);
+
+        // Drop `kick_tx` WITHOUT sending a kick signal and keep sending encrypted Pings across
+        // multiple loop iterations so both `try_take_kick_reason` (Closed) and `select!` (RecvError)
+        // are exercised without ever double-polling the completed oneshot::Receiver.
+        drop(peer.kick_tx.take());
+        for ts in [102u64, 103u64] {
+            let ping = cipher.encrypt_json(&WireMessage::Ping { timestamp: ts }).unwrap();
+            peer.inbound_tx.send(ping).await.unwrap();
+            let RelayFrame::Forward {
+                payload: pong_bytes,
+                ..
+            } = tokio::time::timeout(Duration::from_secs(2), relay_out_rx.recv())
+                .await
+                .expect("pong after kick_tx drop timeout")
+                .expect("pong after kick_tx drop frame")
+            else {
+                panic!("expected Forward(Pong)");
+            };
+            assert_eq!(
+                cipher.decrypt_json::<WireMessage>(&pong_bytes).unwrap(),
+                WireMessage::Pong { timestamp: ts }
+            );
+        }
+
+        // Now perform a normal drop of the peer handle (simulating relay `ClientDisconnected` /
+        // `clients.remove` or `clients.clear()`): the task must exit cleanly without panicking,
+        // unregister from `ActiveConnections`, and emit NO spurious host-initiated `ClientDisconnected`.
+        drop(peer);
+
+        let unregistered = tokio::time::timeout(Duration::from_secs(2), async {
+            while connections.count() > 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(
+            unregistered.is_ok(),
+            "normal peer drop must cleanly unregister ActiveConnections"
+        );
+        assert_eq!(connections.count(), 0);
+        // Channel closes cleanly with no spurious `ClientDisconnected` or `HostShuttingDown`.
+        let trailing = tokio::time::timeout(Duration::from_secs(1), relay_out_rx.recv())
+            .await
+            .expect("forwarder task must exit promptly on normal drop");
+        assert!(
+            trailing.is_none(),
+            "normal drop must not emit host-initiated frames, got {trailing:?}"
+        );
+
+        // Also verify Stage 1 (pre-handshake) handles dropped `kick_tx` without double-poll panic:
+        // drop `kick_tx` before handshake, send ClientHello, verify ServerHello still arrives.
+        let shared_stage1 = HostShared {
+            db: Arc::clone(&db),
+            app: None,
+            host_identity: Arc::new(host_identity.clone()),
+            tickets: Arc::new(Mutex::new(PairingTicketStore::new())),
+            short_codes: Arc::new(Mutex::new(ShortCodeStore::new())),
+            connections: Arc::clone(&connections),
+            authz_cache: Arc::new(AuthzCache::default()),
+            bound_port: Arc::new(Mutex::new(None)),
+            quick_tunnel_url: Arc::new(Mutex::new(None)),
+            web_root_override: None,
+        };
+        let (stage1_out_tx, mut stage1_out_rx) = mpsc::channel::<RelayFrame>(8);
+        let mut stage1_peer = spawn_relayed_peer_with_capacity(
+            shared_stage1,
+            "room-beta".to_owned(),
+            "conn-stage1-drop".to_owned(),
+            stage1_out_tx,
+            4,
+        );
+        drop(stage1_peer.kick_tx.take());
+        tokio::task::yield_now().await;
+        let device_key2 = IdentityKeyPair::generate().unwrap();
+        let device_pub2 = device_key2.public_identity();
+        upsert_paired_device(
+            &db,
+            &PairedDeviceRecord {
+                device_id: device_pub2.device_id(),
+                name: "Stage1Phone".to_owned(),
+                platform: DevicePlatform::Ios,
+                pubkey_b64: device_pub2.to_b64(),
+                permission: DevicePermission::Control,
+                created_at: 100,
+                last_seen_at: 100,
+                last_transport: Some(TransportKind::Relay),
+                revoked_at: None,
+            },
+        )
+        .expect("insert stage1 paired device");
+        let (_hs2, hello2) = ClientHandshake::initiate(
+            device_key2,
+            host_identity.public_identity(),
+            unix_now_secs(),
+        )
+        .unwrap();
+        stage1_peer
+            .inbound_tx
+            .send(serde_json::to_vec(&HandshakeMessage::ClientHello(hello2)).unwrap())
+            .await
+            .unwrap();
+        let stage1_reply = tokio::time::timeout(Duration::from_secs(2), stage1_out_rx.recv())
+            .await
+            .expect("stage1 server hello timeout")
+            .expect("stage1 server hello frame");
+        match stage1_reply {
+            RelayFrame::Forward { payload, .. } => {
+                assert!(matches!(
+                    serde_json::from_slice::<HandshakeMessage>(&payload).unwrap(),
+                    HandshakeMessage::ServerHello(_)
+                ));
+            }
+            other => panic!("expected Forward(ServerHello), got {other:?}"),
+        }
+        drop(stage1_peer);
+        let stage1_end = tokio::time::timeout(Duration::from_secs(1), stage1_out_rx.recv())
+            .await
+            .expect("stage1 task must exit cleanly on drop");
+        assert!(stage1_end.is_none());
+    }
 }
 
