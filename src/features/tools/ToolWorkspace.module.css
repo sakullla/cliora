@@ -161,7 +161,7 @@ div > .feedback { margin-bottom: var(--space-3); }
 .profileList { display: flex; flex-direction: column; min-width: 0; }
 .boardBody { display: flex; flex-direction: column; min-width: 0; padding: 0; overflow: clip; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .boardBody > div[role="radiogroup"] { min-width: 0; }
-.profileCards, .profileGroup { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.profileCards, .profileGroup { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); min-width: 0; }
 .profileFilter { display: flex; align-items: center; gap: var(--space-2_5); padding: 0 0 var(--space-2); color: var(--text-3); }
 .profileFilter > :global(.search-field) { flex: 0 1 320px; min-width: 0; }
 .profileFilter > span:last-child:not(:global(.search-field)) { flex: none; font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
@@ -247,19 +247,20 @@ div > .feedback { margin-bottom: var(--space-3); }
 .profileName:focus-visible { outline: var(--focus-ring); outline-offset: -2px; border-radius: var(--radius-xs); }
 
 /* The quotas stand under the name where the row is narrow, and between the name and the actions where it is not. */
-.rowGrid > section:not([data-empty="true"]) { grid-row: 2; grid-column: 2 / -1; min-width: 0; padding: 0 var(--space-1) var(--space-1_5) 0; }
+.rowGrid > section:not([data-empty="true"]) { grid-row: 2; grid-column: 2 / -1; min-width: 0; padding: 0 var(--space-1) var(--space-2) 0; }
 @container tools-row (min-width: 820px) {
-  .rowGrid { grid-template-columns: var(--choice-w) minmax(0, 1.03fr) minmax(0, 1.04fr) max-content; column-gap: var(--space-1); padding: 0 var(--space-1); }
-  .rowGrid > section:not([data-empty="true"]) { grid-row: 1; grid-column: 3; align-self: center; padding: var(--space-0_75) 0; }
+  .rowGrid { grid-template-columns: var(--choice-w) minmax(0, .9fr) minmax(0, 1.18fr) max-content; align-items: start; column-gap: var(--space-1_5); padding: 0 var(--space-1_5); }
+  .rowGrid > .profileHead { align-self: start; grid-auto-rows: var(--row-h-config); }
+  .rowGrid > section:not([data-empty="true"]) { grid-row: 1; grid-column: 3; align-self: center; padding: var(--space-1) 0; }
   .rowGrid:not(:has(> section:not([data-empty="true"]))) .profileMain { grid-column: 2 / 4; }
   /* With quotas the line and the menu are the way to edit, and the quotas have the room. */
   .rowGrid:has(> section:not([data-empty="true"])) .rowEdit { display: none; }
 }
 @container tools-row (min-width: 868px) {
-  .rowGrid { grid-template-columns: var(--choice-w) minmax(0, 1fr) minmax(0, 1.05fr) max-content; }
+  .rowGrid { grid-template-columns: var(--choice-w) minmax(0, .76fr) minmax(0, 1.34fr) max-content; }
 }
 @container tools-row (min-width: 1020px) {
-  .rowGrid { grid-template-columns: var(--choice-w) minmax(0, 1fr) minmax(0, 1.08fr) max-content; column-gap: var(--space-2); padding: 0 var(--space-2); }
+  .rowGrid { grid-template-columns: var(--choice-w) minmax(0, .74fr) minmax(0, 1.4fr) max-content; column-gap: var(--space-2); padding: 0 var(--space-2); }
 }
 /* With its quota details open a row is tall; what it is stays on the first line, where it was pressed. */
 .rowGrid:has(details[open] > [data-quota-summary]) { align-items: start; }

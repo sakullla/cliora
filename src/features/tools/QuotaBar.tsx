@@ -10,6 +10,7 @@ export function QuotaBar({
   left,
   used,
   level = 'normal',
+  unlimited = false,
   ariaLabel,
   inline = false,
   note,
@@ -21,6 +22,7 @@ export function QuotaBar({
   used?: string;
   /** Anything but normal is named and marked beside the value, not only colored. */
   level?: UsageLevel;
+  unlimited?: boolean;
   ariaLabel: string;
   /** One line: name, bar, what is left and a note. The used share moves to the tooltip. */
   inline?: boolean;
@@ -48,10 +50,10 @@ export function QuotaBar({
     </div>
   );
   const warning = level !== 'normal' && <span className={styles.level}><Icon name={level === 'near' ? 'info' : level === 'spent' ? 'ban' : 'alert'} size={12} />{t(`tools.quota.level.${level}`)}</span>;
-  if (inline) return <div className={styles.line} data-level={level} data-health={health}>
+  if (inline) return <div className={styles.line} data-level={level} data-health={health} data-unlimited={unlimited || undefined}>
     {label && <span className={styles.label} title={label}>{label}</span>}
-    {track || <span className={styles.noTrack} />}
-    <span className={styles.value} data-unlimited={clamped === null || undefined} title={[left, used].filter(Boolean).join(' · ')}><strong>{left || used}</strong>{left && used && <><span className="sr-only"> · </span><span className="sr-only">{used}</span></>}</span>
+    {track || <span className={styles.noTrack} data-unlimited={unlimited || undefined} aria-hidden="true" />}
+    <span className={styles.value} data-unlimited={unlimited || undefined} title={[left, used].filter(Boolean).join(' · ')}><strong>{left || used}</strong>{left && used && <><span className="sr-only"> · </span><span className="sr-only">{used}</span></>}</span>
     <span className={styles.note}>{warning}{note}</span>
   </div>;
   return (
@@ -60,7 +62,7 @@ export function QuotaBar({
         <div className={styles.head}>
           {label && <span className={styles.label} title={label}>{label}</span>}
           {warning}
-          {(left || used) && <span className={styles.value} data-unlimited={clamped === null || undefined}>{left && <strong>{left}</strong>}{left && used && ' · '}{used && <span>{used}</span>}</span>}
+          {(left || used) && <span className={styles.value} data-unlimited={unlimited || undefined}>{left && <strong>{left}</strong>}{left && used && ' · '}{used && <span>{used}</span>}</span>}
         </div>
       )}
       {track}

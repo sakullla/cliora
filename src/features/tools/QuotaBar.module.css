@@ -98,7 +98,10 @@
 /* The columns come from the list around it, so the bars and numbers of one plan stand under each other. */
 .line { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; min-width: 0; min-height: var(--quota-line, 18px); }
 .line > .label { margin: 0; color: var(--text-2); font-weight: var(--fw-regular); }
-.line > .track, .line > .noTrack { min-width: 0; }
+.line > .track { min-width: 0; height: 4px; }
+/* Subtle dashed connector so unlimited or missing-percent rows stay visually anchored between label and value. */
+.line > .noTrack { min-width: 0; height: 0; border-top: 1px dashed var(--line-strong); opacity: .7; }
+.line > .noTrack[data-unlimited] { border-top-color: var(--success-line); opacity: 1; }
 .line > .value { justify-self: end; color: var(--text); }
 .line > .value > strong { font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
 .line > .note { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; line-height: 1.4; white-space: nowrap; }

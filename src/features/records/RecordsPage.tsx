@@ -41,8 +41,8 @@ import styles from './RecordsPage.module.css';
 import sideStyles from './SessionSide.module.css';
 
 /** Reader widths from which the details and outline stand beside the text: in one column, then on both sides. */
-const SIDE_WIDTH = 960;
-const BOTH_SIDES_WIDTH = 1560;
+const SIDE_WIDTH = 820;
+const BOTH_SIDES_WIDTH = 1520;
 
 const copiedCommandText = () => i18n.t('records.page.copiedCommand');
 
@@ -927,9 +927,14 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     return () => observer.disconnect();
   }, []);
   const sides = readerWidth >= BOTH_SIDES_WIDTH ? 'both' : readerWidth >= SIDE_WIDTH ? 'one' : 'none';
+  const [sideTab, setSideTab] = useState<'outline' | 'facts'>('outline');
+  const [activeOutline, setActiveOutline] = useState<{ key: string; id: string | null }>({ key: '', id: null });
   const jumpToMessage = useRef<((id: string) => void) | null>(null);
   const pickQuestion = useCallback((id: string) => jumpToMessage.current?.(id), []);
   const outline = useMemo(() => outlineOf(readerDetail?.messages ?? []), [readerDetail?.messages]);
+  const handleActiveQuestion = useCallback((id: string | null) => {
+    setActiveOutline((prev) => prev.key === readerKeyRef.current && prev.id === id ? prev : { key: readerKeyRef.current, id });
+  }, []);
   const detailRef = useRef<HTMLDivElement>(null);
   const commandRef = useRef<HTMLDetailsElement>(null);
   const actionsRef = useDisclosure();
@@ -953,7 +958,11 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     const container = detailRef.current;
     const position = readerKey ? readingContexts.current.get(readerKey)?.position : null;
     if (!readerKey || !container || !position) return;
-    restorePosition(container, position);
+    if (position.anchorId && !container.querySelector(`[data-message-id="${CSS.escape(position.anchorId)}"]`)) {
+      jumpToMessage.current?.(position.anchorId);
+    } else {
+      restorePosition(container, position);
+    }
     const reader = container.querySelector<HTMLElement>('[data-reader-root]');
     const observer = new ResizeObserver(() => { if (readerKeyRef.current === readerKey) restorePosition(container, position); });
     if (reader) observer.observe(reader);
@@ -1098,11 +1107,15 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     { key: 'started', label: t('records.facts.started'), value: day(selected.session.startedAt) },
     { key: 'updated', label: t('records.facts.updated'), value: day(selected.session.updatedAt) },
     { key: 'messages', label: t('records.facts.messages'), value: (selected.session.messageCount ?? 0).toLocaleString() },
-    (selected.session.partial || selected.session.stale) && { key: 'state', label: t('records.facts.state'), value: t('records.page.partialCaveat') },
+    (selected.session.partial || selected.session.stale) && { key: 'state', label: t('records.facts.state'), value: t('records.page.partialCaveat'), tone: 'warning' },
   ] : [];
-  const outlineList = <SessionOutline key={readerKey} entries={outline} scroller={detailRef} onPick={pickQuestion} />;
-  const outlineSection = <nav className={sideStyles.section} data-fill="" aria-label={t('records.outline.title')}><h3>{t('records.outline.title')}<span>{outline.length}</span></h3>{outlineList}</nav>;
+  const activeOutlineId = activeOutline.key === readerKey ? activeOutline.id : (outline[0]?.id ?? null);
+  const outlineList = <SessionOutline key={readerKey} entries={outline} scroller={detailRef} onPick={pickQuestion} activeId={activeOutlineId} />;
+  const compactOutlineList = <SessionOutline key={`compact:${readerKey}`} entries={outline} scroller={detailRef} onPick={pickQuestion} activeId={activeOutlineId} compact />;
+  const outlineSection = <nav className={sideStyles.section} data-fill="" aria-label={t('records.outline.title')}><h3>{t('records.outline.title')}<span>{outline.length.toLocaleString()}</span></h3>{outlineList}</nav>;
   const hasReader = !!readerDetail && !(openedChild && !openedChild.readable);
+  const factsAttention = !!selected && !openedChild && (selected.session.partial || selected.session.stale || originalCwdMissing);
+  const effectiveSideTab = !hasReader ? 'facts' : sideTab;
   // The button says what it does; where it opens is in its name for a screen reader and its tooltip, and the
   // More menu says it in words. Without the settings the place is not known, so nothing names one.
   const resumePlace = t(launchSettingsReading ? 'records.page.readingSettings' : launchSettingsUnread ? 'records.page.resumeAnyPlace' : resumeAsConversation ? 'records.page.resumeConversation' : resumeInWorkbench ? 'records.page.resumeWorkbench' : 'records.page.resume');
@@ -1153,9 +1166,9 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
           !openedChild && { key: 'place', content: cwdButton(false) || (folderName(selected.session) ?? t('records.page.cwdUnknown')), title: sessionCwd ? displayPath(sessionCwd) : undefined },
           !openedChild && { key: 'updated', content: <time>{compactDay(selected.session.updatedAt)}</time>, title: t('records.page.updated', { time: day(selected.session.updatedAt) }), keep: true },
           tools && { key: 'count', content: tools.count, keep: true },
+          !openedChild && missingTag && { key: 'missing', content: missingTag, keep: true },
+          !openedChild && partialTag && { key: 'partial', content: partialTag, keep: true },
         ]} />
-        {!openedChild && missingTag}
-        {!openedChild && partialTag}
       </div>
     </div>
     <div className={styles.detailActions}>
@@ -1314,14 +1327,33 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
             </span>;
           })}
         </nav> : null}
-        {openedChild && !openedChild.readable ? <><div className={styles.closedBar}>{detailHead(null)}{detailNotice}</div>{detailIntro}<StatePanel className={styles.detailState} state="empty" icon="records" title={t('records.association.unreadable')} /></> : readerDetail && <SessionReader key={`${selected.session.id}:${childPath.join('\u001f')}`} detail={readerDetail} toolName={toolName(selected.session.toolId)} children={selectedFacet?.state === 'available' ? (openedChild ? openedChild.children : selected.children) : undefined} onOpenChild={openChild} context={readerContext} onContextChange={saveReading} head={detailHead} intro={detailIntro} notice={barNotice} jumpRef={jumpToMessage} outline={sides === 'none' && outline.length > 1 ? outlineList : undefined} moreRef={actionsRef} />}
+        {openedChild && !openedChild.readable ? <><div className={styles.closedBar}>{detailHead(null)}{detailNotice}</div>{detailIntro}<StatePanel className={styles.detailState} state="empty" icon="records" title={t('records.association.unreadable')} /></> : readerDetail && <SessionReader key={`${selected.session.id}:${childPath.join('\u001f')}`} detail={readerDetail} toolName={toolName(selected.session.toolId)} children={selectedFacet?.state === 'available' ? (openedChild ? openedChild.children : selected.children) : undefined} onOpenChild={openChild} context={readerContext} onContextChange={saveReading} head={detailHead} intro={detailIntro} notice={barNotice} jumpRef={jumpToMessage} onActiveQuestion={handleActiveQuestion} outline={sides === 'none' && outline.length > 1 ? compactOutlineList : undefined} moreRef={actionsRef} />}
       </> : detailError ? <StatePanel className={styles.detailState} state="error" title={t('records.page.openFailed')} detail={detailError} action={<Button size="sm" onClick={retryDetail}>{t('records.page.reloadSession')}</Button>} /> : (selectedId && sessions.some((item) => item.id === selectedId)) || (remoteLoading && !sessions.length) ? <div className={styles.detailLoading} role="status" aria-label={t('records.page.loadingSession')}><span className={styles.detailSkeleton} /><span className={styles.detailSkeleton} data-size="short" /><span className={styles.detailSkeleton} data-size="block" /></div>
       : sessions.length > 0 && <StatePanel className={styles.detailState} state="empty" icon="records" title={t('records.page.pickSessionTitle')} detail={t('records.page.pickSession')} />}</div>
       </div>
       {/* The column stays while another session loads, so the text beside it does not shift. */}
-      {sides !== 'none' && selectedId && <aside className={sideStyles.side} aria-label={t('records.facts.title')}>
-        {selected && !openedChild && <section className={sideStyles.section}><h3>{t('records.facts.title')}</h3><SessionFacts facts={facts} /></section>}
-        {sides === 'one' && hasReader && outlineSection}
+      {sides !== 'none' && selectedId && <aside className={sideStyles.side} aria-label={sides === 'one' ? t('records.outline.panelTabsAria') : t('records.facts.title')}>
+        {sides === 'one' ? (
+          <>
+            <div className={sideStyles.sideTabs} role="tablist" aria-label={t('records.outline.panelTabsAria')}>
+              <button type="button" role="tab" className={sideStyles.sideTab} aria-selected={effectiveSideTab === 'outline'} disabled={!hasReader} onClick={() => setSideTab('outline')}>
+                <span>{t('records.outline.title')}</span>
+                <span className={sideStyles.sideCount}>{outline.length.toLocaleString()}</span>
+              </button>
+              <button type="button" role="tab" className={sideStyles.sideTab} aria-selected={effectiveSideTab === 'facts'} onClick={() => setSideTab('facts')}>
+                <span>{t('records.facts.title')}</span>
+                {factsAttention && <span className={sideStyles.sideDot} aria-hidden="true" />}
+              </button>
+            </div>
+            {effectiveSideTab === 'outline' && hasReader ? (
+              <nav className={sideStyles.section} data-fill="" aria-label={t('records.outline.title')}>{outlineList}</nav>
+            ) : (
+              selected && !openedChild && <section className={sideStyles.section} aria-label={t('records.facts.title')}><div className={sideStyles.factsScroll}><SessionFacts facts={facts} /></div></section>
+            )}
+          </>
+        ) : (
+          selected && !openedChild && <section className={sideStyles.section}><h3>{t('records.facts.title')}</h3><div className={sideStyles.factsScroll}><SessionFacts facts={facts} /></div></section>
+        )}
       </aside>}
       </div>
     </div>

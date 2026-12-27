@@ -105,3 +105,63 @@ test('find navigates matching messages, questions filter preserves context and l
   expect(searchBox!.height).toBeGreaterThanOrEqual(22);
 });
 
+test('multi-thousand-prompt session virtualizes transcript and outline, supports #turn jump, keyword filter and image chip cleanup', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 860 });
+  await page.evaluate(() => {
+    const msgs: Array<{ id: string; role: string; text: string; timestamp: number }> = [];
+    const base = 1790668800000;
+    for (let i = 1; i <= 3000; i++) {
+      const promptText = i === 3
+        ? '<image name=[Image #1] path="C:\\Temp\\clip-3.png">\n</image>\n[Image #1]\n检查截图布局'
+        : i === 2450
+          ? '定位第 2450 轮的性能回归问题'
+          : `第 ${i} 轮提问：验证长会话阅读与目录跳转体验`;
+      msgs.push({ id: `u-${i}`, role: 'user', text: promptText, timestamp: base + i * 2000 });
+      msgs.push({ id: `a-${i}`, role: 'assistant', text: `第 ${i} 轮回复：已完成检查并输出结论。`, timestamp: base + i * 2000 + 1000 });
+    }
+    const records = (window as any).__readerRecords;
+    records[0] = { ...records[0], title: '三千轮超长会话测试', messageCount: msgs.length, partial: true };
+    const origMessages = (window as any).__readerMessages;
+    origMessages.length = 0;
+    origMessages.push(...msgs);
+  });
+  await page.getByRole('button', { name: '刷新本机记录' }).click();
+  await expect(page.getByRole('heading', { name: '三千轮超长会话测试', exact: true })).toBeVisible();
+
+  const reader = page.getByLabel('会话正文');
+  await expect(reader).toHaveAttribute('data-virtual', 'true');
+  // Transcript DOM stays tightly bounded instead of mounting 6,000 message articles.
+  const mountedArticles = await reader.locator('article').count();
+  expect(mountedArticles).toBeGreaterThan(4);
+  expect(mountedArticles).toBeLessThan(120);
+
+  // Right rail defaults to full-height Questions outline with 3,000 turns virtualized.
+  const outlineNav = page.getByRole('navigation', { name: '提问目录' });
+  await expect(outlineNav).toBeVisible();
+  const outlineItems = await outlineNav.locator('[data-outline-id]').count();
+  expect(outlineItems).toBeGreaterThan(5);
+  expect(outlineItems).toBeLessThan(90);
+
+  // Image tag boilerplate is cleaned in both outline and rendered user bubble.
+  await expect(outlineNav.locator('[data-outline-id="u-3"]')).toContainText('[图片 · Image #1] 检查截图布局');
+  await expect(reader.locator('[data-message-id="u-3"]')).toContainText('Image #1');
+  await expect(reader.locator('[data-message-id="u-3"]')).not.toContainText('<image name=');
+
+  // Direct #turn jump navigates straight to turn #2450, mounts it into viewport, and locks outline highlight on #2450.
+  const filterInput = outlineNav.getByRole('textbox', { name: '筛选提问或输入序号跳转' });
+  await filterInput.fill('#2450');
+  await filterInput.press('Enter');
+  await expect(reader.locator('[data-message-id="u-2450"]')).toBeVisible();
+  await expect(reader.locator('[data-message-id="u-2450"]')).toContainText('定位第 2450 轮的性能回归问题');
+  await expect(outlineNav.locator('[data-outline-id="u-2450"]')).toHaveAttribute('aria-current', 'location');
+
+  // Keyword filter narrows 3,000 prompts cleanly and switches to Session details tab on demand.
+  await filterInput.fill('性能回归');
+  await expect(outlineNav.locator('[data-outline-id]')).toHaveCount(1);
+  await expect(outlineNav.locator('[data-outline-id="u-2450"]')).toBeVisible();
+
+  await page.getByRole('tab', { name: '会话信息' }).click();
+  await expect(page.getByText('原始记录不完整或最近读取失败；仅展示已索引的内容。')).toBeVisible();
+  await expect(page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).resolves.toBe(true);
+});
+

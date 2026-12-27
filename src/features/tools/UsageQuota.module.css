@@ -1,6 +1,6 @@
-/* The quotas of one configuration: a line each, two lines as tall as its name and model. */
-.quota { --quota-line: calc(var(--fs-caption) * 1.5); --quota-label: max(100px, calc(var(--fs-caption) * 8.2)); --quota-note: calc(var(--fs-caption) * 10.8); width: 100%; min-width: 0; display: grid; gap: var(--space-1); font-size: var(--fs-caption); container-type: inline-size; }
-.quota:lang(en) { --quota-note: calc(var(--fs-caption) * 13); }
+/* The quotas of one configuration: a quiet rounded tray with left-aligned labels and bounded meter bars. */
+.quota { --quota-line: calc(var(--fs-caption) * 1.5); --quota-bar: clamp(56px, 20cqw, 108px); --quota-value: calc(var(--fs-caption) * 6.4); --quota-note: clamp(96px, 26cqw, 148px); width: 100%; min-width: 0; display: grid; gap: var(--space-1_5); font-size: var(--fs-caption); container-type: inline-size; }
+.quota:lang(en) { --quota-value: calc(var(--fs-caption) * 6.8); --quota-note: clamp(110px, 28cqw, 168px); }
 @container tools-row (max-width: 480px) { .quota { --quota-note: 84px; } }
 .quota[data-empty="true"]:empty { display: none; }
 /* The room of two lines, kept while the readings are on their way when their height is not known yet. */
@@ -9,23 +9,30 @@
 .actions { display: flex; align-items: center; gap: var(--space-1_5); flex-wrap: wrap; }
 .query { position: relative; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--space-1); }
 .quotaDetails { grid-column: 1; grid-row: 1; min-width: 0; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); }
-/* The lines are one press target; the refresh column sits beside them without overlapping. */
-.quotaDetails > summary { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; min-width: 0; min-height: calc(var(--quota-line) * 2); border-radius: var(--radius-xs); }
+/* Each configuration's quota block forms one quiet, clickable surface so rows never visually blend together. */
+.quotaDetails > summary { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; min-width: 0; min-height: calc(var(--quota-line) * 2); padding: var(--space-1_5) var(--space-2_5); border-radius: var(--radius); background: color-mix(in srgb, var(--text) 2.8%, transparent); cursor: pointer; transition: background-color var(--fast) var(--ease); }
+.quotaDetails > summary:hover { background: color-mix(in srgb, var(--text) 5.2%, transparent); }
+.quotaDetails[open] > summary { min-height: var(--control-h-xs); padding: var(--space-1) var(--space-2_5); }
+:global(:root[data-density="compact"]) .quotaDetails > summary { padding: var(--space-1) var(--space-2); }
+.query[data-unread="true"] > .quotaDetails > summary { background: transparent; padding-inline: var(--space-1); }
 .quotaDetails > summary::before { display: none; }
 .quotaDetails > summary:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
-.queryName { min-width: 0; overflow: hidden; color: var(--text-3); line-height: var(--quota-line); text-overflow: ellipsis; white-space: nowrap; }
+.queryName { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; color: var(--text-3); line-height: var(--quota-line); }
+.queryName > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.collapseIcon { flex: none; color: var(--text-3); }
 .quotaDetails:not([open]) .queryName[data-implied] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 /* Open, the details below have every reading; the line keeps the name to close them again. */
 .quotaDetails[open] > summary > .lines { display: none; }
-.lines { display: grid; grid-template-columns: minmax(100px, var(--quota-label)) minmax(48px, 1fr) max-content minmax(0, var(--quota-note)); align-items: center; gap: var(--space-0_5) var(--space-0_75); min-width: 0; }
-@container (min-width: 440px) {
-  .lines { gap: var(--space-0_5) var(--space-2); }
-}
-@container (max-width: 319px) {
-  .lines { grid-template-columns: minmax(min(100px, 30cqw), var(--quota-label)) minmax(48px, 1fr) max-content minmax(0, var(--quota-note)); }
+.lines { display: grid; grid-template-columns: minmax(min(96px, 28cqw), 1fr) var(--quota-bar) minmax(var(--quota-value), max-content) minmax(0, var(--quota-note)); align-items: center; gap: var(--space-0_75) var(--space-2); min-width: 0; }
+@container (max-width: 420px) {
+  .lines { --quota-bar: 56px; --quota-value: 0px; gap: var(--space-0_75) var(--space-1_25); }
 }
 .metricLine { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; min-width: 0; }
-.more { grid-column: 1 / -1; color: var(--text-3); font-variant-numeric: tabular-nums; line-height: var(--quota-line); }
+.more { grid-column: 1 / -1; display: inline-flex; align-items: center; gap: var(--space-0_75); width: fit-content; padding-top: var(--space-0_5); color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; line-height: var(--quota-line); transition: color var(--fast) var(--ease); }
+.quotaDetails > summary:hover .more { color: var(--text-2); }
+/* Cached/outdated snapshots visually recede so stale bars never impersonate fresh live capacity. */
+.query[data-stale="true"]:not([data-unread="true"]) [role="progressbar"] > span { filter: saturate(.35); opacity: .62; }
+.query[data-stale="true"]:not([data-unread="true"]) [class*="value"] > strong { color: var(--text-2); font-weight: var(--fw-medium); }
 .reset, .depletion > span { min-width: 0; overflow: hidden; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .updated { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; padding: 0; color: var(--warning); font-weight: var(--fw-medium); line-height: 18px; }
 .updated > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -37,17 +44,17 @@
 :is(.updated, .depletion) > svg { flex: none; }
 .noReading { min-width: 0; color: var(--text-3); }
 /* Dedicated right-hand grid column so refreshing/stop controls never overlap status or reset text. */
-.refreshActions { grid-column: 2; grid-row: 1; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-1); height: calc(var(--quota-line) * 2); opacity: 0; transition: opacity var(--fast) var(--ease); }
-.query[data-named] > .refreshActions { height: calc(var(--quota-line) * 3); }
-.quotaDetails[open] ~ .refreshActions, .query[data-named] > .quotaDetails[open] ~ .refreshActions { height: calc(var(--quota-line) * 2); }
+.refreshActions { grid-column: 2; grid-row: 1; align-self: center; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-1); opacity: 0; transition: opacity var(--fast) var(--ease); }
+.quotaDetails[open] ~ .refreshActions, .query[data-named] > .quotaDetails[open] ~ .refreshActions { align-self: start; height: var(--control-h-xs); }
 .refreshActions > .refresh { width: var(--control-h-xs); min-height: var(--control-h-xs); }
 .refreshActions > button:not(.refresh) { min-height: var(--control-h-xs); padding: 0 var(--space-1_5); font-size: var(--fs-caption); white-space: nowrap; }
 .refreshing { padding: 0 var(--space-0_5); color: var(--text-2); line-height: var(--control-h-xs); white-space: nowrap; }
+.query[data-stale="true"] > .refreshActions { opacity: .72; }
 :is([data-profile-id]:hover, [data-profile-id]:focus-within) .refreshActions,
 .query:is([data-refreshing], [data-unread]) > .refreshActions { opacity: 1; }
 @media (hover: none) { .refreshActions { opacity: 1; } }
 .query[data-refreshing="true"] .lines { opacity: .72; transition: opacity var(--fast) var(--ease); }
-@container (max-width: 460px) {
+@container (max-width: 520px) {
   .query[data-refreshing="true"] { grid-template-columns: minmax(0, 1fr); }
   .query[data-refreshing="true"] > .refreshActions { grid-column: 1; grid-row: 2; justify-self: end; height: var(--control-h-xs); }
 }
@@ -88,7 +95,5 @@ section.quota > small { font-size: var(--fs-caption); font-weight: var(--fw-regu
 .editorActions { position: sticky; bottom: -1px; padding: var(--space-3) 0; background: var(--surface); border-top: 1px solid var(--line); z-index: 2; }
 .credential, .target { display: grid; gap: var(--space-2); padding: var(--space-3); margin: var(--space-2) 0; border: 0; border-radius: var(--radius); background: var(--surface-2); }
 
-/* Beside the name the label belongs to its bar, and the bars of all rows still start at one place. */
-@container tools-row (min-width: 820px) { .metricLine [class*="label"] { text-align: right; } }
 /* Under the name, the lines stand directly below it; what is kept for a second quota separates the rows. */
 @container tools-row (max-width: 819.98px) { .quotaDetails > summary { align-content: start; } }

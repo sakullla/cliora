@@ -147,7 +147,7 @@
 .detailHead h2 { margin: 0; overflow: hidden; color: var(--text); font-size: var(--fs-heading); font-weight: var(--fw-semibold); letter-spacing: -.015em; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
 .detailMeta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); min-width: 0; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .detailMeta > * { flex: none; flex-wrap: wrap; row-gap: 0; }
-.detailMeta > :first-child { flex: 0 1 auto; }
+.detailMeta > :first-child { flex: 0 1 auto; min-width: 0; }
 .detailActions { display: flex; flex: none; align-items: center; gap: var(--space-0_5); }
 .resumeButton { margin-left: var(--space-1_5); }
 .detailIntro { display: grid; flex: none; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding: var(--space-1) var(--space-4) 0 var(--space-6); }

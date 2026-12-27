@@ -1,27 +1,439 @@
-/* The question outline and the details of a record: a standing column beside a wide reader, and the
-   same content inside the More menu when the reader is narrow. */
-.side { display: flex; flex: none; flex-direction: column; gap: var(--space-4); width: 256px; min-width: 0; min-height: 0; padding: var(--space-3_5) var(--space-4) var(--space-4) var(--space-3); border-left: 1px solid var(--line-subtle); }
-.side[data-place="start"] { padding-right: var(--space-3); padding-left: var(--space-4); border-left: 0; border-right: 1px solid var(--line-subtle); }
-.section { display: flex; flex: none; flex-direction: column; min-height: 0; }
-.section[data-fill] { flex: 0 1 auto; }
-.section > h3 { flex: none; margin: 0; padding: var(--space-1) var(--space-2) var(--space-1_5); color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
-.section > dl { padding: 0 var(--space-2); }
-.section > h3 > span { margin-left: var(--space-1_5); color: var(--text-3); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
+/* The question outline and the details of a record: a standing column beside a wide reader,
+   switching cleanly between full-height Questions (default) and Session details so conversations
+   with thousands of turns have maximum navigation space. */
 
-.facts { display: grid; gap: var(--space-1_5); min-width: 0; margin: 0; font-size: var(--fs-caption); }
-.facts > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: start; gap: var(--space-2); min-width: 0; }
-.facts dt { color: var(--text-3); }
-.facts dd { min-width: 0; margin: 0; color: var(--text); overflow-wrap: anywhere; user-select: text; font-variant-numeric: tabular-nums; }
+.side {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: clamp(248px, 28%, 288px);
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-3) var(--space-3_5) var(--space-3);
+  border-left: 1px solid var(--line-subtle);
+  background: var(--surface);
+}
 
-.facts code { padding: 0; background: none; box-shadow: none; font-family: inherit; font-size: inherit; }
+.side[data-place="start"] {
+  border-left: 0;
+  border-right: 1px solid var(--line-subtle);
+}
 
-.outline { display: grid; flex: 1; align-content: start; gap: 1px; min-height: 0; margin: 0; padding: 0; overflow: auto; overscroll-behavior: contain; list-style: none; }
-.outline button { position: relative; display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: baseline; justify-content: start; gap: var(--space-1); width: 100%; height: auto; min-height: var(--row-h-compact); padding: var(--space-1) var(--space-1_5); border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.45; text-align: left; white-space: normal; }
-.outline button:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
-.outline button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
-.outline button > span:first-child { color: var(--text-3); font-variant-numeric: tabular-nums; text-align: right; }
-.outline button > span:last-child { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow-wrap: anywhere; }
+/* Segmented tab switcher in single-side mode: Questions leads by default so it gets full rail height. */
+.sideTabs {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-0_5);
+  padding: var(--space-0_5);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.sideTab,
+.sideTab:hover:not(:disabled) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+  min-height: var(--segmented-h-sm);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.sideTab:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.sideTab[aria-selected="true"],
+.sideTab[aria-selected="true"]:hover:not(:disabled) {
+  background: var(--segment-raised);
+  box-shadow: var(--shadow-xs);
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+
+.sideTab:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.sideCount {
+  color: var(--text-3);
+  font-weight: var(--fw-regular);
+  font-variant-numeric: tabular-nums;
+}
+
+.sideTab[aria-selected="true"] .sideCount {
+  color: var(--text-2);
+}
+
+.sideDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--wait);
+}
+
+.section {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.section[data-fill] {
+  flex: 1 1 0;
+}
+
+.section > h3 {
+  flex: none;
+  margin: 0;
+  padding: var(--space-0_5) var(--space-1_5) var(--space-2);
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+}
+
+.section > h3 > span {
+  margin-left: var(--space-1_5);
+  color: var(--text-3);
+  font-weight: var(--fw-regular);
+  font-variant-numeric: tabular-nums;
+}
+
+.factsScroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-0_5) var(--space-1);
+}
+
+.facts {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  font-size: var(--fs-caption);
+}
+
+.facts > div {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.facts > div[data-tone="warning"] {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-2_5);
+  border-radius: var(--radius);
+  background: var(--warning-soft);
+}
+
+.facts > div[data-tone="warning"] dt {
+  color: var(--warning);
+  font-weight: var(--fw-semibold);
+}
+
+.facts > div[data-tone="warning"] dd {
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+.facts dt {
+  color: var(--text-3);
+}
+
+.facts dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  user-select: text;
+  font-variant-numeric: tabular-nums;
+}
+
+.facts code {
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  font-family: inherit;
+  font-size: inherit;
+}
+
+/* ---------- Virtualized, searchable question outline ---------- */
+.outlineWrap {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--space-1_5);
+  min-width: 0;
+  min-height: 0;
+}
+
+.outlineProgress {
+  flex: none;
+  width: 100%;
+  height: 2px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+}
+
+.outlineProgress > span {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  transition: width var(--fast) var(--ease);
+}
+
+.outlineSearch {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+  min-height: var(--control-h-sm);
+  padding: 0 var(--space-1_5) 0 var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--text-3);
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+
+.outlineSearch:focus-within {
+  border-color: var(--acp-composer-border-focus);
+  background: var(--surface);
+}
+
+.outlineSearch > svg {
+  flex: none;
+}
+
+.outlineSearch > input {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-regular);
+}
+
+.outlineSearch > input::placeholder {
+  color: var(--text-3);
+}
+
+.outlineSearch > input:focus:not(:focus-visible),
+.outlineSearch > input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.outlineClear,
+.outlineClear:hover:not(:disabled) {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-3);
+}
+
+.outlineClear:hover:not(:disabled) {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.outlineNav {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: 0 var(--space-0_5);
+}
+
+.outlinePos {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.outlineButtons {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-0_5);
+}
+
+.outlineButtons > button,
+.outlineButtons > button:hover:not(:disabled) {
+  display: inline-grid;
+  place-items: center;
+  width: var(--control-h-xs);
+  height: var(--control-h-xs);
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-2);
+}
+
+.outlineButtons > button:hover:not(:disabled) {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.outlineButtons > button:disabled {
+  opacity: .36;
+  cursor: default;
+}
+
+.outlineButtons > button:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.outline {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.outline[data-virtual] {
+  gap: 0;
+}
+
+.outline > li {
+  flex: none;
+  min-width: 0;
+}
+
+.outline > li[data-virtual-row] {
+  height: 34px;
+}
+
+.outlineSpacer {
+  pointer-events: none;
+}
+
+.outline button {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--outline-idx-w, 2.6ch) minmax(0, 1fr);
+  align-items: center;
+  justify-content: start;
+  gap: var(--space-1_5);
+  width: 100%;
+  height: 34px;
+  min-height: 0;
+  padding: 0 var(--space-2) 0 var(--space-1_5);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-regular);
+  line-height: 1.4;
+  text-align: left;
+  white-space: normal;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.outline button:hover:not(:disabled) {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.outline button:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.outline button > span:first-child {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  opacity: .85;
+}
+
+.outline button > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .outline button[aria-current],
-.outline button[aria-current]:hover:not(:disabled) { background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
-.outline button[aria-current] > span:first-child { color: var(--accent); }
-.outlineEmpty { margin: 0; padding: 0 var(--space-1_5); color: var(--text-3); font-size: var(--fs-caption); }
+.outline button[aria-current]:hover:not(:disabled) {
+  background: var(--selected);
+  color: var(--accent-ink);
+  font-weight: var(--fw-semibold);
+}
+
+.outline button[aria-current] > span:first-child {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.outline button[data-jump-hit]:not([aria-current]) {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.outlineEmpty {
+  margin: 0;
+  padding: var(--space-2) var(--space-1_5);
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .outlineProgress > span {
+    transition: none;
+  }
+}
