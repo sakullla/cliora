@@ -185,6 +185,16 @@ export function ChatComposer({
   const stopVoiceDictation = useCallback((abort = false) => {
     const rec = recognitionRef.current;
     if (!rec) return;
+    if (abort) {
+      voiceErroredRef.current = true;
+      interimRef.current = '';
+      setVoiceInterim('');
+      setVoiceListening(false);
+      recognitionRef.current = null;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+    }
     try {
       if (abort) rec.abort();
       else rec.stop();
@@ -195,16 +205,16 @@ export function ChatComposer({
 
   useEffect(() => {
     return () => {
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.abort();
-        } catch {
-          // ignore
-        }
-        recognitionRef.current = null;
-      }
+      stopVoiceDictation(true);
     };
-  }, []);
+  }, [stopVoiceDictation]);
+
+  // Abort active voice dictation and reset transient composer overlays on in-place session/host switch
+  useEffect(() => {
+    stopVoiceDictation(true);
+    setPromptSheetOpen(false);
+    setCaretPos(draftTextRef.current.length);
+  }, [hostId, snapshot.id, stopVoiceDictation]);
 
   useEffect(() => {
     if (!capabilities.canWriteSession && voiceListening) {
@@ -216,7 +226,11 @@ export function ChatComposer({
     const cleaned = snippet.trim();
     if (!cleaned) return;
     const current = draftTextRef.current;
-    const pos = Math.max(0, Math.min(caretPosRef.current, current.length));
+    const el = textareaRef.current;
+    const isFocused = typeof document !== 'undefined' && el !== null && document.activeElement === el;
+    const pos = isFocused
+      ? Math.max(0, Math.min(el.selectionStart ?? caretPosRef.current, current.length))
+      : current.length;
     const before = current.slice(0, pos);
     const after = current.slice(pos);
     const needLeadingSpace = before.length > 0 && !/[\s\n]$/.test(before);
@@ -229,9 +243,9 @@ export function ChatComposer({
     onDraftTextChangeRef.current(next);
     setCaretPos(nextCaret);
     requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (el && document.activeElement === el) {
-        el.setSelectionRange(nextCaret, nextCaret);
+      const ta = textareaRef.current;
+      if (ta && document.activeElement === ta) {
+        ta.setSelectionRange(nextCaret, nextCaret);
       }
     });
   }, []);
@@ -353,14 +367,20 @@ export function ChatComposer({
       const rawBody = doc.body ?? '';
       if (rawBody) {
         const current = draftTextRef.current;
-        const pos = Math.max(0, Math.min(caretPosRef.current, current.length));
+        const el = textareaRef.current;
+        const isFocused = typeof document !== 'undefined' && el !== null && document.activeElement === el;
+        const pos = isFocused
+          ? Math.max(0, Math.min(el.selectionStart ?? caretPosRef.current, current.length))
+          : current.length;
         const before = current.slice(0, pos);
         const after = current.slice(pos);
         const sepBefore = before.length > 0 && !before.endsWith('\n') ? '\n' : '';
         const sepAfter = after.length > 0 && !after.startsWith('\n') ? '\n' : '';
         const next = `${before}${sepBefore}${rawBody}${sepAfter}${after}`;
         const nextCaret = before.length + sepBefore.length + rawBody.length;
-        onDraftTextChange(next);
+        draftTextRef.current = next;
+        caretPosRef.current = nextCaret;
+        onDraftTextChangeRef.current(next);
         setCaretPos(nextCaret);
       }
       setPromptSheetOpen(false);

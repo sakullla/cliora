@@ -222,9 +222,9 @@ export function LazyMediaImage({
 
   useEffect(() => {
     const cached = getCachedMedia(cacheKey);
+    setBlob(cached);
+    setFailed(false);
     if (cached) {
-      setBlob(cached);
-      setFailed(false);
       setInView(true);
     }
   }, [cacheKey]);
@@ -250,7 +250,7 @@ export function LazyMediaImage({
   }, [inView, available]);
 
   useEffect(() => {
-    if (!available || !inView || blob) return;
+    if (!available || !inView || blob || failed) return;
     let cancelled = false;
     setLoading(true);
     setFailed(false);
@@ -274,7 +274,7 @@ export function LazyMediaImage({
     return () => {
       cancelled = true;
     };
-  }, [available, inView, blob, sessionId, mediaId, hostId, mimeType, cacheKey, retryTick]);
+  }, [available, inView, blob, failed, sessionId, mediaId, hostId, mimeType, cacheKey, retryTick]);
 
   if (!available) {
     return (

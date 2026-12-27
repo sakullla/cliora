@@ -509,6 +509,58 @@ export function ApprovalDock({
         </div>
       )}
 
+      {/* R1 Batch Preview Confirmation (dock-level so Retry Failed works even on mixed pending queues) */}
+      {capabilities.canApproveStandard && batchPreview && liveBatchPreviewItems.length > 0 && (
+        <div className={styles.batchPreview} data-testid="batch-preview-panel">
+          <div className={styles.batchPreviewTitle}>
+            {t('chat.batchPreviewTitle', { count: liveBatchPreviewItems.length })}
+          </div>
+          <div className={styles.batchPreviewDesc}>
+            {batchPreview.mode === 'allow'
+              ? t('chat.batchPreviewAllowDesc', { count: liveBatchPreviewItems.length })
+              : t('chat.batchPreviewRejectDesc', { count: liveBatchPreviewItems.length })}
+          </div>
+          <ul className={styles.batchPreviewList}>
+            {liveBatchPreviewItems.map((item) => (
+              <li
+                key={item.requestId}
+                className={styles.batchPreviewItem}
+                data-testid={`batch-preview-item-${item.requestId}`}
+              >
+                <span className={styles.batchItemTitle}>{item.title}</span>
+                {item.scope && (
+                  <span className={styles.batchPreviewScope}>{item.scope}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+          <div className={styles.batchPreviewActions}>
+            <button
+              type="button"
+              className={styles.batchCancelBtn}
+              disabled={busy}
+              onClick={() => setBatchPreview(null)}
+              data-testid="batch-preview-cancel-btn"
+            >
+              {t('common.cancel')}
+            </button>
+            <button
+              type="button"
+              className={
+                batchPreview.mode === 'allow'
+                  ? styles.batchConfirmAllowBtn
+                  : styles.batchConfirmRejectBtn
+              }
+              disabled={busy}
+              onClick={() => void confirmBatchSubmit()}
+              data-testid="batch-preview-confirm-btn"
+            >
+              {t('chat.batchPreviewConfirm')}
+            </button>
+          </div>
+        </div>
+      )}
+
       {current && (
         <div
           className={styles.card}
@@ -654,58 +706,10 @@ export function ApprovalDock({
                   </div>
                 )}
 
-                {/* Batch Preview Confirmation or Batch Trigger Buttons */}
-                {capabilities.canApproveStandard && batchPreview && liveBatchPreviewItems.length > 0 ? (
-                  <div className={styles.batchPreview} data-testid="batch-preview-panel">
-                    <div className={styles.batchPreviewTitle}>
-                      {t('chat.batchPreviewTitle', { count: liveBatchPreviewItems.length })}
-                    </div>
-                    <div className={styles.batchPreviewDesc}>
-                      {batchPreview.mode === 'allow'
-                        ? t('chat.batchPreviewAllowDesc', { count: liveBatchPreviewItems.length })
-                        : t('chat.batchPreviewRejectDesc', { count: liveBatchPreviewItems.length })}
-                    </div>
-                    <ul className={styles.batchPreviewList}>
-                      {liveBatchPreviewItems.map((item) => (
-                        <li
-                          key={item.requestId}
-                          className={styles.batchPreviewItem}
-                          data-testid={`batch-preview-item-${item.requestId}`}
-                        >
-                          <span className={styles.batchItemTitle}>{item.title}</span>
-                          {item.scope && (
-                            <span className={styles.batchPreviewScope}>{item.scope}</span>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                    <div className={styles.batchPreviewActions}>
-                      <button
-                        type="button"
-                        className={styles.batchCancelBtn}
-                        disabled={busy}
-                        onClick={() => setBatchPreview(null)}
-                        data-testid="batch-preview-cancel-btn"
-                      >
-                        {t('common.cancel')}
-                      </button>
-                      <button
-                        type="button"
-                        className={
-                          batchPreview.mode === 'allow'
-                            ? styles.batchConfirmAllowBtn
-                            : styles.batchConfirmRejectBtn
-                        }
-                        disabled={busy}
-                        onClick={() => void confirmBatchSubmit()}
-                        data-testid="batch-preview-confirm-btn"
-                      >
-                        {t('chat.batchPreviewConfirm')}
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  capabilities.canApproveStandard && batchPlan.hasBatchActions && (
+                {/* Batch Trigger Buttons (hidden while batch preview confirmation is open) */}
+                {capabilities.canApproveStandard &&
+                  !(batchPreview && liveBatchPreviewItems.length > 0) &&
+                  batchPlan.hasBatchActions && (
                     <div className={styles.batchRow}>
                       {batchPlan.canBatchAllow && (
                         <button
@@ -730,8 +734,7 @@ export function ApprovalDock({
                         </button>
                       )}
                     </div>
-                  )
-                )}
+                  )}
               </>
             );
           })()}

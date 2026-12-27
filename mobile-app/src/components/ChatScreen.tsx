@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { acpIsLive, acpTurnActive } from '@cliora/features/sessions/acpSession';
 import { acpSettings } from '@cliora/features/sessions/acp/composerModel';
 import { runningAlternative, turnAction, type TurnAction } from '@cliora/lib/acpSendPolicy';
@@ -346,6 +346,12 @@ export function ChatScreen({
   }
   const effectiveContentVersion = frozenVersionRef.current;
 
+  const narrowChangesOverlay = changesOpen && !wideSplit;
+  const wideChangesVisible = wideSplit && changesOpen;
+  const chatPaneHidden = narrowChangesOverlay || (wideChangesVisible && changesExpanded);
+  const chatPaneHiddenRef = useRef(chatPaneHidden);
+  chatPaneHiddenRef.current = chatPaneHidden;
+
   const initialPos = readingPositions.get(readingKey) ?? null;
   const {
     scrollRef,
@@ -354,8 +360,34 @@ export function ChatScreen({
     scrollToBottom,
     capturePrependAnchor,
   } = useStickyScroll(snapshot.id, effectiveContentVersion, initialPos, (top) => {
-    readingPositions.set(readingKey, top);
+    if (!chatPaneHiddenRef.current) {
+      readingPositions.set(readingKey, top);
+    }
   });
+
+  // Preserve reading position across full-screen Changes overlay / wide Diff expand-collapse
+  const wasChatHiddenRef = useRef(false);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (chatPaneHidden) {
+      if (!wasChatHiddenRef.current && el) {
+        readingPositions.set(readingKey, el.scrollTop);
+      }
+      wasChatHiddenRef.current = true;
+      return;
+    }
+    if (wasChatHiddenRef.current) {
+      wasChatHiddenRef.current = false;
+      if (pinnedToBottom) {
+        scrollToBottom('auto');
+      } else if (el) {
+        const saved = readingPositions.get(readingKey);
+        if (saved != null && Math.abs(el.scrollTop - saved) > 1) {
+          el.scrollTop = saved;
+        }
+      }
+    }
+  }, [chatPaneHidden, pinnedToBottom, readingKey, readingPositions, scrollRef, scrollToBottom]);
 
   // Unread reply indicator when scrolled up reading history
   const anchorRef = useRef<ReadingAnchor | null>(readingAnchors.get(readingKey) ?? null);
@@ -780,18 +812,19 @@ export function ChatScreen({
         sessionId={snapshot.id}
         hostId={hostId}
         refreshToken={worktreeRefreshToken}
+        directory={snapshot.directory}
+        capabilities={capabilities}
+        embedded={embedded}
+        onInsertReviewDraft={handleInsertReviewDraft}
+        onRewindComplete={handleRewindComplete}
         onBack={() => {
           setChangesOpen(false);
           setChangesExpanded(false);
         }}
+        onToast={onToast}
       />
     );
   };
-
-  // Single-column phone mode: full-screen Changes view
-  if (changesOpen && !wideSplit) {
-    return <>{renderChangesNode(false)}</>;
-  }
 
   const pendingSubmission = draft.submission && !draft.sending ? draft.submission : null;
   const deliveryStatusMessage =
@@ -898,7 +931,8 @@ export function ChatScreen({
 
   const chatPane = (
     <div
-      className={`${styles.page} ${wideSplit && changesOpen && changesExpanded ? styles.paneHidden : ''}`}
+      className={`${styles.page} ${chatPaneHidden ? styles.paneHidden : ''}`}
+      aria-hidden={chatPaneHidden || undefined}
       data-testid="chat-screen"
     >
       {/* Immersive Chat Top Bar */}
@@ -1771,11 +1805,20 @@ export function ChatScreen({
     </div>
   );
 
-  // Wide-screen side-by-side split layout (R2/R7): Chat left + Changes pane right
-  if (wideSplit && changesOpen) {
-    return (
-      <div className={styles.splitShell} data-testid="chat-split-shell">
-        {chatPane}
+  // Always keep chatPane mounted in a stable root shell so scrollRef, useStickyScroll listeners,
+  // virtualizer measurements, and reading position survive narrow Changes overlays and orientation changes.
+  return (
+    <div
+      className={styles.splitShell}
+      data-testid={wideChangesVisible ? 'chat-split-shell' : undefined}
+    >
+      {chatPane}
+      {narrowChangesOverlay && (
+        <div className={styles.fullChangesOverlay} data-testid="chat-changes-overlay">
+          {renderChangesNode(false)}
+        </div>
+      )}
+      {wideChangesVisible && (
         <aside
           className={`${styles.splitChangesPane} ${changesExpanded ? styles.splitChangesExpanded : ''}`}
           data-testid="chat-changes-pane"
@@ -1792,9 +1835,7 @@ export function ChatScreen({
           </div>
           <div className={styles.splitChangesBody}>{renderChangesNode(true)}</div>
         </aside>
-      </div>
-    );
-  }
-
-  return chatPane;
+      )}
+    </div>
+  );
 }
