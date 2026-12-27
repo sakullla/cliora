@@ -463,6 +463,7 @@ export default {
     liveUploaded: 'Uploading “{{name}}”',
     kind: {
       acp_preset: 'ACP launch preset',
+      env_group: 'Environment group',
       workspace: 'Business project',
       repository: 'Repository information',
       preferences: 'Preferences',
@@ -611,6 +612,7 @@ export default {
   migration: {
     kind: {
       acp_preset: 'ACP launch preset',
+      env_group: 'Environment group',
       workspace: 'Business project',
       repository: 'Repository information',
       preferences: 'Preferences',

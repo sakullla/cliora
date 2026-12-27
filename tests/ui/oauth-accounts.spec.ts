@@ -1,6 +1,5 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
-import path from 'node:path';
 import { installConfigurationProtocol } from './configuration-workspace-fixture';
 
 async function setup(page: Page, inherited = false) {

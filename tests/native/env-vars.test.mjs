@@ -15,6 +15,8 @@ import {
   rankEnvGroupsForContext,
 } from '../../src/lib/envVars.ts';
 
+import { translationResources } from '../../src/i18n/catalog.ts';
+
 const root = new URL('../../', import.meta.url);
 const read = (rel) => readFileSync(new URL(rel, root), 'utf8');
 
@@ -183,4 +185,17 @@ test('env group IPC wrappers and SessionEnvPicker are wired into every launch an
       `${caller} must surface skippedProtectedKeys notices`,
     );
   }
+
+  // Portable/WebDAV kind registration & zh/en localization for env_group (R3/R5).
+  const syncParts = read('src/features/settings/syncParts.tsx');
+  assert.match(syncParts, /known\s*=\s*\[[^\]]*'env_group'[^\]]*\]/, 'syncParts.tsx must register env_group in useKindLabel().known');
+  for (const lang of ['zh', 'en']) {
+    const settingsBundle = translationResources[lang].translation.settings;
+    assert.ok(settingsBundle.webdav.kind.env_group && settingsBundle.webdav.kind.env_group !== 'env_group', `${lang} settings.webdav.kind.env_group must be localized`);
+    assert.ok(settingsBundle.migration.kind.env_group && settingsBundle.migration.kind.env_group !== 'env_group', `${lang} settings.migration.kind.env_group must be localized`);
+  }
+
+  // Remote project quick-launch and worktree creation must forward and record session environment.
+  assert.match(workbench, /async function launchRemoteProject[\s\S]*?normalizeEnvironmentSelection\(launchEnvRef\.current\)[\s\S]*?sessionEnvsRef\.current\.set\(opened,\s*userEnvironment\)/);
+  assert.match(workbench, /native\.launchCli\(tracked\)\.then\([\s\S]*?if \(openedId && userEnvironment\) sessionEnvsRef\.current\.set\(openedId,\s*userEnvironment\)/);
 });

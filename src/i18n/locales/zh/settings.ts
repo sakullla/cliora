@@ -463,6 +463,7 @@ export default {
     liveUploaded: '上传「{{name}}」',
     kind: {
       acp_preset: 'ACP 启动预设',
+      env_group: '环境变量组',
       workspace: '业务项目',
       repository: '仓库信息',
       preferences: '偏好',
@@ -611,6 +612,7 @@ export default {
   migration: {
     kind: {
       acp_preset: 'ACP 启动预设',
+      env_group: '环境变量组',
       workspace: '业务项目',
       repository: '仓库信息',
       preferences: '偏好',

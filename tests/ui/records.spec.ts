@@ -686,15 +686,3 @@ test('records detail header stays compact and usage KPI cards with primary chart
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
-/** Three sessions of a fictional project; the newest one carries the given resume state. */
-
-const LONG_ZH = '果园灌溉计划需要按照地块重新核对每一条支线的水量并把异常记录整理成清单交给值班同事逐项确认处理结果后再归档保存以便下次查询使用'.slice(0, 60);
-const LONG_EN = 'OrchardIrrigationPlanWithoutAnySpaces'.repeat(8).slice(0, 300);
-const LONG_ID = '0190aaaa-0000-7000-8000-'.repeat(6);
-/** Opens More when it is closed, and the question list in it. */
-/** What sticks out sideways: page, list, reader column, header rows, or a header control outside its column or the window. */
-
-/** The reader's menu at a width where it holds everything. */
-
-/** One conversation with a run of replies, a notification from a subagent and a damaged one the adapter left alone. */
-

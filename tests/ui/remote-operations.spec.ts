@@ -1,11 +1,4 @@
 import { expect, test } from './sharedPage';
-import { readFileSync } from 'node:fs';
-import { transformWithOxc } from 'vite';
-
-// Exercise the production lifecycle with browser AbortSignal/timers. This is
-// synthetic transport evidence; actual SSH acceptance is recorded separately.
-const source = readFileSync('src/lib/remoteOperations.ts', 'utf8');
-const remoteOperationsJs = transformWithOxc(source, 'src/lib/remoteOperations.ts').then(result => result.code);
 
 test('a remote record resumes on its own host and a record without a native id says why it cannot', async ({ page }) => {
   await page.addInitScript(() => {

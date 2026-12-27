@@ -4454,6 +4454,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const unreadNote = unread ? t('home.launcher.settingsUnreadMode') : '';
       if (unreadNote) setNotice(unreadNote);
       const mode = preferredLaunchMode(settings, 'project', launchYoloSupport(tool, savedInteraction).available);
+      const userEnvironment = normalizeEnvironmentSelection(launchEnvRef.current);
       const result = await native.launchCli({
         toolId,
         projectId: `remote:${project.id}`,
@@ -4465,11 +4466,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         initialPrompt: null,
         resumeLatest: false,
         worktreeIntent: 'given',
+        ...(userEnvironment ? { environment: userEnvironment } : {}),
       });
       const warnings = launchResultWarnings(result);
       if (warnings.length) setNotice(noticeLines(unreadNote, ...warnings));
       const opened = await adoptLaunchResult(result);
       if (opened) {
+        if (userEnvironment) sessionEnvsRef.current.set(opened, userEnvironment);
         onFailure(null);
         setNewDialogOpen(false);
         selectPendingSession(opened, result.projectId);
@@ -4916,6 +4919,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           const openedId = workbenchSessionId(result);
           if (openedId && promptText) firstPrompts.current.set(openedId, promptName(promptText));
           if (openedId && launchAcpEnv) acpEnvironmentsRef.current.set(openedId, launchAcpEnv);
+          if (openedId && userEnvironment) sessionEnvsRef.current.set(openedId, userEnvironment);
           if (openedId && prefillOnly && rawDraft.trim()) writeAcpDraft(openedId, rawDraft);
           void settleWorktreeOperation(operationId, result, watched);
         }).catch((error) => {

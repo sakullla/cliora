@@ -16,6 +16,7 @@ type SyncSeed = {
   conflicts?: unknown[];
   blockers?: unknown[];
   localOnly?: { key: string; label: string; kind: string; reason: string }[];
+  storedReceipt?: unknown;
   accounts?: unknown[];
   badPassword?: boolean;
   corrupt?: boolean;
@@ -212,15 +213,20 @@ async function openMigration(page: Page) {
   await page.getByRole('tab', { name: '同步与备份' }).click();
 }
 
-const portableItem = (key: string, label: string, status = 'available') => ({ key, kind: 'profile', label, status, pendingFields: [], toolId: 'codex', localPreview: null, incomingPreview: '' });
+const portableItem = (key: string, label: string, status = 'available', kind = 'profile') => ({ key, kind, label, status, pendingFields: [], toolId: 'codex', localPreview: null, incomingPreview: '' });
 const project = (id: string, name: string, path: string, available: boolean) => ({ id, name, path, available, preferredTool: null, lastOpened: 1, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {} });
 
 test('export uses one passphrase for every item and rejects a short one', async ({ page }) => {
-  await install(page, { items: [portableItem('profile:1', '默认配置'), portableItem('library:1', '提示')] });
+  await install(page, { items: [portableItem('profile:1', '默认配置'), portableItem('library:1', '提示', 'available', 'library'), portableItem('env_group:1', '开发环境变量', 'available', 'env_group')] });
   await openMigration(page);
+  const backupCard = page.getByRole('region', { name: '加密配置包' });
+  await expect(backupCard.locator('li', { hasText: '环境变量组' })).toBeVisible();
+  await expect(backupCard.getByText('env_group')).toHaveCount(0);
   await page.getByRole('button', { name: '导出加密配置包' }).click();
   const dialog = page.getByRole('region', { name: '导出加密配置包' });
-  await expect(dialog.getByText('将导出全部 2 项可迁移资料。')).toBeVisible();
+  await expect(dialog.getByText('将导出全部 3 项可迁移资料。')).toBeVisible();
+  await expect(dialog.locator('li', { hasText: '环境变量组' })).toBeVisible();
+  await expect(dialog.getByText('env_group')).toHaveCount(0);
   await expect(dialog.getByRole('checkbox')).toHaveCount(0);
   await expect(dialog.getByText('至少勾选一项资料。')).toHaveCount(0);
   await expect(dialog.locator('input[type="password"], input[type="text"]')).toHaveCount(1);
@@ -231,7 +237,7 @@ test('export uses one passphrase for every item and rejects a short one', async 
   await expect(dialog.getByRole('button', { name: '导出配置包', exact: true })).toBeEnabled();
   await dialog.getByRole('button', { name: '导出配置包', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __syncReady: { lastExport: { destination: string; password: string; selected: string[] } | null } }).__syncReady.lastExport)).toEqual({ destination: 'C:/backup.cliora', password: '123456789012', selected: [] });
-  await expect(page.getByRole('region', { name: '加密配置包' }).getByRole('status')).toContainText('已导出 2 项。');
+  await expect(page.getByRole('region', { name: '加密配置包' }).getByRole('status')).toContainText('已导出 3 项。');
   await expect(page.getByText('重新绑定', { exact: true })).toHaveCount(0);
   await expect(page.getByText('稍后应用', { exact: true })).toHaveCount(0);
 });
@@ -310,12 +316,27 @@ test('unlock restores immediately and a bad passphrase or cancel writes nothing'
 });
 
 test('a connected WebDAV with nothing blocking shows sync, the last result, and readiness', async ({ page }) => {
-  await install(page, { configured: true, enabled: true, lastSuccess: 1700000000, projects: [project('p1', '示例项目', 'C:/work', true)] });
+  await install(page, {
+    configured: true,
+    enabled: true,
+    lastSuccess: 1700000000,
+    projects: [project('p1', '示例项目', 'C:/work', true)],
+    storedReceipt: {
+      at: 1700000000,
+      compared: 1,
+      uploaded: 1,
+      downloaded: 0,
+      transfers: [{ direction: 'upload', key: 'env_group:1', label: '共享环境变量', kind: 'env_group', deleted: false }],
+    },
+  });
   await openMigration(page);
   const webdav = page.getByRole('region', { name: 'WebDAV 同步' });
   await expect(webdav.getByText('同步已打开')).toBeVisible();
   await expect(webdav.getByText(/上次成功/)).toBeVisible();
   await expect(webdav.getByText('当前可用', { exact: true })).toBeVisible();
+  await expect(webdav.getByText('共享环境变量', { exact: true })).toBeVisible();
+  await expect(webdav.getByText('环境变量组', { exact: true })).toBeVisible();
+  await expect(webdav.getByText('env_group', { exact: true })).toHaveCount(0);
   await expect(webdav.getByText('https://sync.example.com/cliora/')).toHaveCount(0);
   await expect(webdav.getByText('默认用连接密码解锁远端加密空间')).toHaveCount(0);
   await expect(webdav.getByText('重新绑定')).toHaveCount(0);

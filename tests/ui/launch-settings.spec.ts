@@ -85,20 +85,6 @@ test('a record does not open in another place than its button said', async ({ pa
   await expect.poll(() => launched(page)).toEqual(['yolo']);
 });
 
-const homeStarts = {
-  'a project card': (page: Page) => page.locator('[data-project-id]').first().getByRole('button', { name: '启动', exact: true }).click(),
-  'a tool row': (page: Page) => page.locator('[data-tool-row]').first().getByRole('button', { name: /启动/ }).first().click(),
-  'a recent session': (page: Page) => page.locator('[data-home-section="recent"]').getByRole('button', { name: /^继续会话/ }).first().click(),
-  'resume by ID': async (page: Page) => {
-    await page.getByRole('button', { name: '恢复指定会话', exact: true }).first().click();
-    const section = page.locator('#home-resume-by-id');
-    await section.getByRole('textbox').fill('synthetic-session');
-    const action = section.locator('[data-resume-default]');
-    await expect(action).toHaveText(await action.getAttribute('data-resume-default') === 'yolo' ? 'YOLO 恢复' : '恢复');
-    await action.click();
-  },
-};
-
 test('the button of an open record says when the settings cannot be read', async ({ page }) => {
   await open(page);
   await set(page, { fails: true });

@@ -1,6 +1,5 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
-import { readFileSync } from 'node:fs';
 import type { RemoteCliProbe } from '../../src/types/remote';
 
 const host = {
@@ -17,10 +16,6 @@ const host = {
   createdAt: 1,
   updatedAt: 1,
 };
-
-// Rust commands::tests verifies this fixture comes from the real serialized
-// dependency/127 failure decoder used by probe_remote_cli.
-const missingProbe: RemoteCliProbe = JSON.parse(readFileSync('tests/fixtures/remote-probe-missing.json', 'utf8'));
 
 const settings = '{"theme":"dark","env":{"ANTHROPIC_BASE_URL":"https://gateway.example.test"}}';
 
