@@ -303,11 +303,11 @@ test('library lists keep first failure, confirmed empty, no match and failed ref
   await expect(promptTab.locator('[data-count-state="unknown"]')).toHaveText('?');
   await page.evaluate(() => { (window as any).__libraryControl.fail = false; });
   await library.getByRole('button', { name: '重试读取' }).click();
-  // A successful empty read is a confirmed empty list with its create action.
+  // A successful empty read is a confirmed empty list with its create action and no decorative tab count.
   await expect(library.getByRole('heading', { name: '还没有提示词' })).toBeVisible();
   await expect(library.getByRole('heading', { name: '暂时无法读取提示词' })).toHaveCount(0);
   await expect(promptTab.locator('[data-count-state]')).toHaveCount(0);
-  await expect(promptTab).toContainText('0');
+  await expect(promptTab).toHaveText('提示词');
   // Rows added elsewhere appear on the next read.
   await page.evaluate(() => { (window as any).__libraryControl.library.push({ id: 'p-1', kind: 'prompt', title: 'release note', body: 'body', category: '', projectId: null, version: 1, updatedAt: 1 }); });
   await library.getByLabel('搜索资料').fill('release');
@@ -385,13 +385,13 @@ test('one failed count read marks only its own tab and a successful list read se
   const { tabs } = await openCountLibrary(page);
   await expect(tabs.getByRole('tab', { name: /MCP/ }).locator('[data-count-state="unknown"]')).toHaveText('?');
   await expect(tabs.getByRole('tab', { name: /长期规则/ }).locator('[data-count-state]')).toHaveCount(0);
-  await expect(tabs.getByRole('tab', { name: /长期规则/ })).toContainText('0');
+  await expect(tabs.getByRole('tab', { name: /长期规则/ })).toHaveText('长期规则');
   await expect(tabs.getByRole('tab', { name: /Skill/ }).locator('[data-count-state]')).toHaveCount(0);
-  await expect(tabs.getByRole('tab', { name: /Skill/ })).toContainText('1');
-  // The prompt count read failed, but the unsearched prompt list then loaded: its badge is that list's size.
+  await expect(tabs.getByRole('tab', { name: /Skill/ })).toHaveText('Skill');
+  // The prompt count read failed, but the unsearched prompt list then loaded: the failure indicator clears cleanly.
   const promptTab = tabs.getByRole('tab', { name: /提示词/ });
   await expect(promptTab.locator('[data-count-state]')).toHaveCount(0);
-  await expect(promptTab).toContainText('1');
+  await expect(promptTab).toHaveText('提示词');
 });
 
 test('rows kept after a failed search refresh carry no hit count for the new term', async ({ page }) => {

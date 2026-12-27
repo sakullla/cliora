@@ -515,10 +515,10 @@ export function AcpCustomAgents() {
               <strong title={row.name}>{row.name}</strong>
               <span className={styles.hostMeta}>
                 <code title={cmd}>{cmd}</code>
-                <Badge tone={row.enabled ? 'neutral' : 'warning'}>{t(row.enabled ? 'settings.acpCustomAgents.enabledBadge' : 'settings.acpCustomAgents.disabledBadge')}</Badge>
-                <Badge tone={row.confirmed ? 'neutral' : 'warning'}>{t(row.confirmed ? 'settings.acpCustomAgents.confirmedBadge' : 'settings.acpCustomAgents.unconfirmedBadge')}</Badge>
+                {!row.enabled && <Badge tone="warning">{t('settings.acpCustomAgents.disabledBadge')}</Badge>}
+                {!row.confirmed && <Badge tone="warning">{t('settings.acpCustomAgents.unconfirmedBadge')}</Badge>}
                 {pendingBinary && <Badge tone="warning">{t('settings.acpCustomAgents.binaryPendingBadge')}</Badge>}
-                {row.version && <Badge tone="neutral">v{row.version}</Badge>}
+                {row.version && <span>v{row.version}</span>}
               </span>
               {status && status !== 'running' && <span className={styles.result} data-tone={status.ok ? 'ok' : 'failed'} role="status">
                 <Icon name={status.ok ? 'check' : 'alert'} size={12} />
@@ -530,7 +530,6 @@ export function AcpCustomAgents() {
             <span className={styles.hostActions}>
               {pendingBinary && <Button
                 size="sm"
-                variant="primary"
                 disabled={downloading}
                 loading={downloading}
                 data-download-binary={row.id}
@@ -621,13 +620,13 @@ export function AcpCustomAgents() {
                 {entry.description && <span className={styles.path}>{entry.description}</span>}
                 <span className={styles.hostMeta}>
                   <code title={cmd}>{cmd}</code>
-                  <Badge tone="neutral">v{entry.version}</Badge>
-                  <Badge tone="neutral">{entry.sourceName}</Badge>
+                  <span>v{entry.version}</span>
+                  <span>{entry.sourceName}</span>
                 </span>
               </span>
               <span className={styles.hostActions}>
                 <Button
-                  variant={alreadyInstalled ? 'ghost' : 'primary'}
+                  variant={alreadyInstalled ? 'ghost' : 'secondary'}
                   onClick={() => requestInstallFromRegistry(entry)}
                 >
                   {t(alreadyInstalled ? 'settings.acpCustomAgents.registryInstalled' : 'settings.acpCustomAgents.registryInstall')}

@@ -33,7 +33,7 @@ import { ReadingContexts, capturePosition, readingKey, restorePosition, type Rea
 import { SessionFacts, type SessionFact } from './SessionFacts';
 import { SessionOutline, outlineOf } from './SessionOutline';
 import { planIssue, recordIssue, type ResumeIssue } from './resumeIssue';
-import { Badge, Button, FilterChip, IconButton, InlineMeta, StatePanel, Tabs, tabPanelProps } from '../../components/ui';
+import { Button, FilterChip, IconButton, InlineMeta, StatePanel, Tabs, tabPanelProps } from '../../components/ui';
 import i18n from '../../i18n';
 import styles from './RecordsPage.module.css';
 import sideStyles from './SessionSide.module.css';
@@ -1077,8 +1077,8 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     title={`${selected && !full && folderName(selected.session) ? `${folderName(selected.session)}\n` : ''}${displayPath(sessionCwd)} · ${t('records.page.copyPath')}`} onClick={() => void writeClipboard(displayPath(sessionCwd)).then((ok) => { if (ok) setCwdCopied((value) => value + 1); })}>
     {full && <Icon name={cwdCopied > 0 ? 'check' : 'folder'} size={12} />}<span>{cwdCopied > 0 ? t('records.page.pathCopied') : full ? displayPath(sessionCwd) : selected && folderName(selected.session)}</span>
   </button>;
-  const missingTag = originalCwdMissing && <Badge tone="warning">{t('records.page.missingDirTag')}</Badge>;
-  const partialTag = selected && (selected.session.partial || selected.session.stale) && <Badge tone="warning" title={t('records.page.partialCaveat')}>{t(selected.session.stale ? 'records.page.stale' : 'records.page.partial')}</Badge>;
+  const missingTag = originalCwdMissing && <span className={styles.metaWarn}>{t('records.page.missingDirTag')}</span>;
+  const partialTag = selected && (selected.session.partial || selected.session.stale) && <span className={styles.metaWarn} title={t('records.page.partialCaveat')}>{t(selected.session.stale ? 'records.page.stale' : 'records.page.partial')}</span>;
   const facts: Array<SessionFact | null | undefined | false> = selected ? [
     { key: 'tool', label: t('records.facts.tool'), value: toolName(selected.session.toolId) },
     { key: 'model', label: t('records.facts.model'), value: selected.session.model ?? t('records.page.modelUnknown') },

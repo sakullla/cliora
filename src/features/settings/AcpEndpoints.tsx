@@ -137,7 +137,7 @@ export function AcpEndpoints() {
         <p>{t('settings.acpEndpoints.description')}</p>
         {rows.length > 0 && <p className={styles.hostCount}>{t('settings.acpEndpoints.count', { count: rows.length })}</p>}
       </div>
-      <Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => setEditing({ ...emptyDraft })}>{t('settings.acpEndpoints.add')}</Button>
+      <Button icon={<Icon name="plus" size={14} />} onClick={() => setEditing({ ...emptyDraft })}>{t('settings.acpEndpoints.add')}</Button>
     </header>
     {notice && <StatusBanner tone="success" autoDismissMs={5000} onDismiss={() => setNotice('')}>{notice}</StatusBanner>}
     {loadError && <StatePanel layout="inline" state="error" title={loadError} action={<Button size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => void reload()}>{t('settings.acpEndpoints.retry')}</Button>} />}
@@ -146,7 +146,7 @@ export function AcpEndpoints() {
       icon="plug"
       title={t('settings.acpEndpoints.emptyTitle')}
       detail={t('settings.acpEndpoints.emptyDetail')}
-      action={<Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => setEditing({ ...emptyDraft })}>{t('settings.acpEndpoints.add')}</Button>}
+      action={<Button icon={<Icon name="plus" size={14} />} onClick={() => setEditing({ ...emptyDraft })}>{t('settings.acpEndpoints.add')}</Button>}
     />}
     {rows.length > 0 && <ul className={styles.list} aria-label={t('settings.acpEndpoints.title')}>
       {rows.map((row) => {
@@ -158,8 +158,9 @@ export function AcpEndpoints() {
             <strong title={row.name}>{row.name}</strong>
             <span className={styles.hostMeta}>
               <code title={row.url}>{addressLabel(row)}</code>
-              <Badge tone="neutral"><Icon name="plug" size={12} />{t(row.kind === 'websocket' ? 'settings.acpEndpoints.kindWebsocket' : 'settings.acpEndpoints.kindHttp')}</Badge>
-              <Badge tone={row.auth === 'bearer' ? 'neutral' : 'warning'}><Icon name={row.auth === 'bearer' ? 'lock' : 'alert'} size={12} />{t(row.auth === 'bearer' ? 'settings.acpEndpoints.authBearer' : 'settings.acpEndpoints.authNone')}</Badge>
+              {row.auth === 'none'
+                ? <Badge tone="warning"><Icon name="alert" size={12} />{t('settings.acpEndpoints.authNone')}</Badge>
+                : <span>{t('settings.acpEndpoints.authBearer')}</span>}
               {/* The address itself never carries a secret; this is the host the user configured. */}
               <span className={styles.path} title={row.url}>{row.secure ? t('settings.acpEndpoints.secure') : t('settings.acpEndpoints.loopbackOnly')}</span>
             </span>

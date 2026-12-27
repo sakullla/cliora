@@ -167,6 +167,7 @@
 /* A model or a folder with a very long name leaves room for the others. */
 .detailMeta span:has(> :is(.metaName, .metaButton)) { min-width: 3em; max-width: 200px; }
 .metaName, .detailMeta .metaButton { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.metaWarn { color: var(--warning); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; }
 .metaButton[data-full] { white-space: normal; overflow-wrap: anywhere; }
 .metaButton[data-full] > svg { display: none; }
 .resumeIssue { display: flex; flex: 1 1 100%; min-width: 0; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2_5); border-radius: var(--radius-sm); background: var(--warning-soft); font-size: var(--fs-caption); }
@@ -178,7 +179,7 @@
 .missingDirPanel { display: grid; gap: var(--space-2); padding: var(--space-2_5) var(--space-3); border-radius: var(--radius); background: var(--warning-soft); }
 .missingDirMessage { margin: 0; color: var(--text); font-size: var(--fs-caption); line-height: 1.55; overflow-wrap: anywhere; }
 .missingDirActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); }
-.missingDirError { margin: 0; padding: var(--space-1_5) var(--space-2); border: 1px solid var(--danger-line); border-radius: var(--radius-sm); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-caption); line-height: 1.5; overflow-wrap: anywhere; }
+.missingDirError { margin: 0; padding: var(--space-1_5) var(--space-2); border: 0; border-radius: var(--radius-sm); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-caption); line-height: 1.5; overflow-wrap: anywhere; }
 
 /* The More menu: rows as in every menu, with the two choices and the record's details among them. */
 .moreActions > summary { display: grid; place-items: center; width: var(--control-h-sm); height: var(--control-h-sm); border-radius: var(--radius); color: var(--text-2); }

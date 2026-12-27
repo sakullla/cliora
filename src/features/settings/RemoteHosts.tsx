@@ -291,10 +291,10 @@ export function RemoteHosts() {
                       <Icon name={agent.verified ? 'shield' : 'alert'} size={12} />
                       {agent.verified ? t('settings.remoteSsh.agents.verified') : t('settings.remoteSsh.agents.unverified')}
                     </Badge>
-                    <Badge>{`v${agent.version}`}</Badge>
-                    <Badge>{t(`settings.remoteSsh.agents.sources.${sourceKey}`)}</Badge>
                   </span>
                   <span className={styles.agentMeta}>
+                    <span>{`v${agent.version}`}</span>
+                    <span>{t(`settings.remoteSsh.agents.sources.${sourceKey}`)}</span>
                     <span>{t('settings.remoteSsh.agents.protocol', { protocol: agent.protocol })}</span>
                     <span>{formatBytes(agent.sizeBytes)}</span>
                     {agent.sha256 && <code title={agent.sha256}>{t('settings.remoteSsh.agents.digestLabel', { digest: agent.sha256.slice(0, 12) })}</code>}

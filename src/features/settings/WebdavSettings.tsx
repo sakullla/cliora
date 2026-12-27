@@ -469,7 +469,6 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
   const syncing = !!run?.running;
 
   const readiness = <span className={styles.ready} data-partial={itemIssues ? '' : undefined}>
-    <span className={styles.readyDot} aria-hidden="true" />
     <span>{itemIssues ? t('settings.webdav.partialReady') : t('settings.webdav.readyNow')}</span>
   </span>;
 
@@ -560,26 +559,26 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
 
     {!!localOnly.length && <Card className={styles.card} data-local-only>
       <header className={styles.cardHead}>
-        <div><h3>{t('settings.webdav.localOnlyTitle')} <Badge tone="warning">{localOnly.length}</Badge></h3><p>{t('settings.webdav.localOnlyHint', { count: localOnly.length })}</p></div>
+        <div><h3>{t('settings.webdav.localOnlyTitle')} <span className={styles.countText}>{localOnly.length}</span></h3><p>{t('settings.webdav.localOnlyHint', { count: localOnly.length })}</p></div>
       </header>
       <ul className={styles.issues}>{visibleLocalOnly.map((item) => <li className={styles.issue} key={item.key}>
         <span className={styles.issueIcon} aria-hidden="true"><Icon name="folder" size={16} /></span>
-        <span className={styles.issueBody}><span className={styles.issueTitle}><strong>{item.label}</strong><Badge>{kindLabel(item.kind)}</Badge><Badge tone="warning">{t('settings.webdav.localOnlyBadge')}</Badge></span><small>{item.reason}</small></span>
+        <span className={styles.issueBody}><span className={styles.issueTitle}><strong>{item.label}</strong><span className={styles.issueKind}>{kindLabel(item.kind)}</span></span><small>{item.reason}</small></span>
       </li>)}</ul>
       {localOnly.length > PREVIEW_LIMIT && <Button variant="ghost" onClick={() => setLocalOnlyExpanded((value) => !value)}>{localOnlyExpanded ? t('settings.webdav.localOnlyLess') : t('settings.webdav.localOnlyMore', { count: localOnly.length - PREVIEW_LIMIT })}</Button>}
     </Card>}
 
     {(applyCount > 0 || conflicts.length > 0) && <Card className={styles.card} data-tone="warning">
       <header className={styles.cardHead}>
-        <div><h3><span>{t('settings.webdav.actionsTitle')}</span><Badge tone="warning">{applyCount + conflicts.length}</Badge></h3><p>{issueWhy}</p></div>
+        <div><h3><span>{t('settings.webdav.actionsTitle')}</span><span className={styles.countText}>{applyCount + conflicts.length}</span></h3><p>{issueWhy}</p></div>
       </header>
       {!!conflicts.length && <section className={styles.issueGroup}>
-        <h4><span>{t('settings.webdav.sectionConflicts')}</span><Badge>{conflicts.length}</Badge></h4>
+        <h4><span>{t('settings.webdav.sectionConflicts')}</span><span className={styles.countText}>{conflicts.length}</span></h4>
         <ul className={styles.issues}>
           {conflicts.map((conflict) => <li className={styles.issue} data-kind="conflict" key={conflict.key}>
             <span className={styles.issueIcon} data-tone="conflict" aria-hidden="true"><Icon name="copy" size={16} /></span>
             <span className={styles.issueBody}>
-              <span className={styles.issueTitle}><strong>{conflict.label}</strong><Badge tone="warning">{kindLabel(conflict.key.split(':')[0])}</Badge>{conflict.remoteDeleted && <Badge tone="danger">{t('settings.webdav.remoteDeletedBadge')}</Badge>}</span>
+              <span className={styles.issueTitle}><strong>{conflict.label}</strong><span className={styles.issueKind}>{kindLabel(conflict.key.split(':')[0])}</span>{conflict.remoteDeleted && <Badge tone="danger">{t('settings.webdav.remoteDeletedBadge')}</Badge>}</span>
               <small>{t('settings.webdav.conflictRowHint', { count: Math.max(conflict.remoteVersions, conflict.versions.length) })}</small>
             </span>
             <Button disabled={busy} onClick={() => setCenter({ open: true, focusKey: conflict.key })}>{t('settings.webdav.openConflictCenter')}</Button>
@@ -587,18 +586,18 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
         </ul>
       </section>}
       {applyCount > 0 && <section className={styles.issueGroup}>
-        <h4><span>{t('settings.webdav.sectionApply')}</span><Badge>{applyCount}</Badge></h4>
+        <h4><span>{t('settings.webdav.sectionApply')}</span><span className={styles.countText}>{applyCount}</span></h4>
         <ul className={styles.issues}>
           {missingProjects.map((project) => <li className={styles.issue} key={project.id}>
             <span className={styles.issueIcon} aria-hidden="true"><Icon name="folder" size={16} /></span>
-            <span className={styles.issueBody}><span className={styles.issueTitle}><strong>{project.name}</strong><Badge>{t('settings.webdav.tagDirectory')}</Badge></span><small>{project.path ? t('settings.webdav.missingDirectory', { path: project.path }) : t('settings.webdav.missingDirectoryUnknown')}</small></span>
+            <span className={styles.issueBody}><span className={styles.issueTitle}><strong>{project.name}</strong><span className={styles.issueKind}>{t('settings.webdav.tagDirectory')}</span></span><small>{project.path ? t('settings.webdav.missingDirectory', { path: project.path }) : t('settings.webdav.missingDirectoryUnknown')}</small></span>
             <Button disabled={busy} onClick={() => void chooseDirectory(project)}>{t('settings.webdav.chooseDirectory')}</Button>
           </li>)}
           {blockers.map((blocker) => {
             const chosen = !!selectedDirectory(blocker);
             return <li className={styles.issue} key={blocker.key}>
               <span className={styles.issueIcon} aria-hidden="true"><Icon name={itemIcon(blocker.action, chosen)} size={16} /></span>
-              <span className={styles.issueBody}><span className={styles.issueTitle}><strong>{blocker.label}</strong><Badge>{blockerTag(blocker.action, chosen)}</Badge></span><small>{blockerDetail(blocker.detail)}</small></span>
+              <span className={styles.issueBody}><span className={styles.issueTitle}><strong>{blocker.label}</strong><span className={styles.issueKind}>{blockerTag(blocker.action, chosen)}</span></span><small>{blockerDetail(blocker.detail)}</small></span>
               <Button disabled={busy} onClick={() => void runBlocker(blocker)}>{chosen ? t('settings.webdav.writeChosenDirectory') : blocker.action === 'install' ? t('settings.webdav.installCli') : blocker.action === 'relogin' ? t('settings.webdav.relogin') : blocker.action === 'relink' ? t('settings.webdav.chooseDirectory') : t('settings.webdav.retry')}</Button>
             </li>;
           })}

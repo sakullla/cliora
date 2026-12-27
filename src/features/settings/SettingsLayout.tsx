@@ -549,9 +549,9 @@ export function SettingsModal<T extends string>({
         <header className={styles.stageHead}>
           <div className={styles.stageCopy}>
             <span className={styles.stageTitle}>{isSearching ? t('settings.search.resultsLabel') : active.label}</span>
-            <p className={styles.stageHint}>
-              {isSearching ? t('settings.search.resultCount', { count: results.length }) : active.hint}
-            </p>
+            {isSearching && <p className={styles.stageHint}>
+              {t('settings.search.resultCount', { count: results.length })}
+            </p>}
           </div>
           <IconButton
             size="sm"

@@ -639,7 +639,7 @@ export function PromptSecrets({ local, body = '', disabled, standalone = false, 
             {t('library.secrets.tabs.secrets')}{pageInfo.total > 0 && <span className={styles.tabCount} title={t('library.secrets.count', { count: pageInfo.total })}>{pageInfo.total}</span>}
           </button>
           <button type="button" role="tab" disabled={busy} className={styles.tab} data-secret-tab="access" data-secret-broker-toggle aria-selected={tab === 'access'} tabIndex={tab === 'access' ? 0 : -1} onClick={() => { setGrantSecretId(''); setTab('access'); }}>
-            {t('library.secrets.tabs.access')}<span className={styles.tabDot} data-state={brokerState} aria-hidden="true" />
+            {t('library.secrets.tabs.access')}{brokerState !== 'unknown' && <span className={styles.tabDot} data-state={brokerState} aria-hidden="true" />}
           </button>
         </div>
         {/* On its own page the page's one primary button creates. */}
@@ -804,7 +804,7 @@ export function PromptSecrets({ local, body = '', disabled, standalone = false, 
       </div>}
     </div> : <div className={styles.panel} role="tabpanel" aria-label={t('library.secrets.tabs.access')} data-secret-broker data-secret-broker-running={broker.running ? 'true' : 'false'}>
       <div className={styles.hero} data-state={brokerState}>
-        <span className={styles.orb} aria-hidden="true" />
+        {brokerState !== 'unknown' && <span className={styles.orb} aria-hidden="true" />}
         <div className={styles.heroText}>
           <strong>{brokerReady ? (broker.running ? t('library.secrets.broker.running') : t('library.secrets.broker.offline')) : t('library.secrets.broker.checking')}</strong>
           <p>{t('library.secrets.broker.hint')}</p>

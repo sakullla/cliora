@@ -183,7 +183,7 @@ function Breakdown({ report, toolName, filter, onFilter, onPrice, view, onView }
   const subtitle = (row: UsageGroup) => view === 'model' ? t('records.usage.subtitleModel', { tool: toolName(row.toolId ?? ''), count: row.totals.requests.toLocaleString(), unknown: row.totals.unknownRequestRecords ? t('records.usage.subtitleUnknown') : '' }) : t('records.usage.subtitle', { sessions: row.totals.sessions, count: row.totals.requests.toLocaleString(), unknown: row.totals.unknownRequestRecords ? t('records.usage.subtitleUnknown') : '' });
   return <section className={styles.card} aria-labelledby="usage-breakdown-title">
     <header className={styles.cardHead}>
-      <div className={styles.cardTitle}><h3 id="usage-breakdown-title">{t('records.usage.breakdownTitle')}</h3><p className={styles.cardHint}>{t('records.usage.breakdownHint')}</p></div>
+      <div className={styles.cardTitle}><h3 id="usage-breakdown-title">{t('records.usage.breakdownTitle')}</h3></div>
       <Segmented size="sm" label={t('records.usage.breakdownAria')} value={view} onChange={(item) => { onView(item); setExpanded(false); }}
         options={(['model', 'tool', 'project'] as const).map((item) => ({ value: item, label: t(`records.usage.dim.${item}`) }))} />
     </header>
@@ -468,7 +468,7 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
         </>}
       </section>
       <section className={styles.card} aria-labelledby="usage-composition-title">
-        <header className={styles.cardHead}><h3 id="usage-composition-title">{t('records.usage.compositionTitle')}</h3><span className={styles.cardHint}>{t('records.usage.compositionHint')}</span></header>
+        <header className={styles.cardHead}><h3 id="usage-composition-title">{t('records.usage.compositionTitle')}</h3></header>
         {knownTokens(totals) ? <Composition totals={totals} /> : <p className={styles.cardHint}>{t('records.native.noTokens')}</p>}
       </section>
       </div>
@@ -479,7 +479,7 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
           onFilter={(next) => { if (next.toolId !== undefined) setToolId(next.toolId); if (next.model !== undefined) setModel(next.model); if (next.projectId !== undefined) setProjectId(next.projectId); }}
           onPrice={openPrice} />
         <section className={styles.card} aria-labelledby="usage-sessions-title">
-          <header className={styles.cardHead}><div className={styles.cardTitle}><h3 id="usage-sessions-title">{t('records.usage.topTitle')}</h3><p className={styles.cardHint}>{t('records.usage.topHint')}</p></div><span className={styles.cardHint}>Top {report.topSessions.length}</span></header>
+          <header className={styles.cardHead}><div className={styles.cardTitle}><h3 id="usage-sessions-title">{t('records.usage.topTitle')}</h3></div><span className={styles.cardHint}>Top {report.topSessions.length}</span></header>
           <ol className={styles.sessions} aria-label={t('records.usage.topTitle')}>
             {report.topSessions.map((item) => <li key={item.id}><button type="button" onClick={() => onOpenSession(item.id)} title={t('records.usage.openTitle')}>
               <ToolIcon toolId={item.toolId} size={20} />

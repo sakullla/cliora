@@ -965,9 +965,9 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
   function clearFilters() { setSearch(''); setProjectFilter('*'); setCategoryFilter('*'); }
   function countBadge(id: LibrarySection) {
     const failed = countsFailed.includes(id);
-    if (counts[id] == null && !failed) return null;
-    const label = failed ? t(counts[id] == null ? 'library.page.countUnknown' : 'library.page.countStale') : undefined;
-    return <span className={styles.tabCount} title={label} data-count-state={failed ? counts[id] == null ? 'unknown' : 'stale' : undefined} aria-hidden="true">{counts[id] ?? '?'}</span>;
+    if (!failed) return null;
+    const label = t(counts[id] == null ? 'library.page.countUnknown' : 'library.page.countStale');
+    return <span className={styles.tabCount} title={label} data-count-state={counts[id] == null ? 'unknown' : 'stale'} aria-hidden="true">{counts[id] ?? '?'}</span>;
   }
   function listBody() {
     if (listLoading && !items.length) return <StatePanel state="loading" rows={6} twoLine />;

@@ -647,6 +647,10 @@ test('a name-only host save keeps its connection revision and remains renamed af
   // Each host names its connection state and the list states how many it holds.
   await expect(panel.getByText('共 2 台主机')).toBeVisible();
   await expect(panel.getByText('未测试').first()).toBeVisible();
+  // Hosts category (RemoteHosts + AcpEndpoints) keeps at most one primary action button and omits redundant stage header hint.
+  const settingsDialog = page.getByRole('dialog', { name: '设置' });
+  await expect(settingsDialog.locator('[data-variant="primary"]:visible')).toHaveCount(1);
+  await expect(settingsDialog.locator('[class*="stageHead"] p')).toHaveCount(0);
   await panel.getByRole('button', { name: '编辑 key fixture', exact: true }).click();
   const form = page.getByRole('form', { name: '编辑主机', exact: true });
   await form.getByLabel('显示名称', { exact: true }).fill('renamed fixture');

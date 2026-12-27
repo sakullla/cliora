@@ -161,8 +161,9 @@ test('a prompt, its copy, a search and a new session carry the reference only', 
     await library(page);
     const dialog = await newPrompt(page);
     await titleOf(dialog).fill('部署步骤');
-    // A first-time user sees what the panel does before anything is stored.
+    // A first-time user sees what the panel does before anything is stored, with no idle broker status dot.
     await expect(secretPanel(dialog).locator('[data-secret-empty]')).toBeVisible();
+    await expect(secretPanel(dialog).locator('[data-secret-tab="access"] [data-state]')).toHaveCount(0);
     const row = await createSecret(dialog, '生产口令', CANARY);
     await expect(secretPanel(dialog).locator('[data-secret-empty]')).toHaveCount(0);
     const id = await row.getAttribute('data-secret-id');

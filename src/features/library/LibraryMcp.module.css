@@ -13,18 +13,18 @@
 .namesOnly { display: block; margin-top: var(--space-0_5); color: var(--text-3); font-size: var(--fs-caption); }
 .transport { color: var(--text-3); font-size: var(--fs-caption); }
 .emptyActions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); margin-top: var(--space-2_5); }
-.error { margin: 0; padding: var(--space-2_5) var(--space-3); border: 1px solid var(--danger-line); border-radius: var(--radius-sm); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-body); line-height: 1.55; animation: reveal var(--medium) var(--ease); }
+.error { margin: 0; padding: var(--space-2_5) var(--space-3); border: 0; border-radius: var(--radius-sm); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-body); line-height: 1.55; animation: reveal var(--medium) var(--ease); }
 .dirty { display: inline-flex; align-items: center; gap: var(--space-1_5); color: var(--text-3); font-size: var(--fs-body); }
 .dirty::before { content: ''; width: var(--space-1_5); height: var(--space-1_5); border-radius: 50%; background: var(--warning); }
 
-.batchTargets { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); }
+.batchTargets { display: grid; gap: var(--space-2); padding: var(--space-3); border: 0; border-radius: var(--radius-lg); background: var(--surface-2); }
 .batchTargetsHead { display: grid; gap: var(--space-0_5); }
 .batchTargetsHead strong { color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); }
 .batchTargetsHead span { color: var(--text-3); font-size: var(--fs-caption); }
 .batchTargetList { display: flex; flex-wrap: wrap; gap: var(--space-1_5); }
-.batchTargetItem { display: inline-flex; align-items: center; gap: var(--space-1_5); min-height: var(--control-h); padding: 0 var(--space-2_5) 0 var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); cursor: pointer; transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
-.batchTargetItem:hover { border-color: var(--line-strong); color: var(--text); }
-.batchTargetItem[data-checked] { border-color: transparent; background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
+.batchTargetItem { display: inline-flex; align-items: center; gap: var(--space-1_5); min-height: var(--control-h); padding: 0 var(--space-2_5) 0 var(--space-2); border: 0; border-radius: var(--radius-sm); background: var(--surface); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); cursor: pointer; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
+.batchTargetItem:hover { background: var(--row-hover); color: var(--text); }
+.batchTargetItem[data-checked] { background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
 .batchTargetItem input { margin: 0; }
 
 /* ---------- Editor dialog: form | targets, conflict below ---------- */
@@ -72,19 +72,19 @@
   gap: var(--space-2_5);
   min-height: var(--row-h);
   padding: var(--space-1) var(--space-2_5) var(--space-1) var(--space-2);
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: var(--radius-sm);
   background: var(--surface);
   cursor: pointer;
-  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease);
 }
-.targetList label:hover:not(:has(input:disabled)) { border-color: var(--line-strong); }
-.targetList label:has(input:checked), .targetList label:has(input:checked):hover { border-color: transparent; background: var(--selected); }
+.targetList label:hover:not(:has(input:disabled)) { background: var(--surface-hover); }
+.targetList label:has(input:checked), .targetList label:has(input:checked):hover { background: var(--selected); }
 .targetList label:has(input:checked) .targetName { color: var(--accent-ink); font-weight: var(--fw-semibold); }
 .targetList label:has(input:focus-visible) { outline: var(--focus-ring); outline-offset: 1px; }
-.targetList label:has(input:disabled) { cursor: not-allowed; opacity: .7; background: transparent; border-style: dashed; }
+.targetList label:has(input:disabled) { cursor: not-allowed; opacity: .65; background: transparent; }
 .targetList input:focus-visible { outline: none; }
-.targetList li[data-state='removing'] label { border-style: dashed; border-color: var(--warning-line); background: var(--warning-soft); }
+.targetList li[data-state='removing'] label { background: var(--warning-soft); }
 .targetName { min-width: 0; overflow: hidden; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
 .targetState { max-width: 116px; font-size: var(--fs-micro); }
 
@@ -96,15 +96,15 @@
 .choiceText small { color: var(--text-3); font-size: var(--fs-caption); line-height: 1.4; }
 .summary { margin: 0; padding: var(--space-2) var(--space-2_5); border-radius: var(--radius-sm); background: var(--surface-3); color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-medium); line-height: 1.5; }
 .summary[data-quiet] { padding: 0; background: none; color: var(--text-3); font-weight: var(--fw-regular); }
-.summary[data-stale] { border: 1px solid var(--warning-line); background: var(--warning-soft); color: var(--text); font-weight: var(--fw-regular); }
+.summary[data-stale] { border: 0; background: var(--warning-soft); color: var(--text); font-weight: var(--fw-regular); }
 .notes { display: grid; flex: none; gap: var(--space-1); }
 .notes p { margin: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.5; overflow-wrap: anywhere; }
 .notes[data-tone='warning'] p { color: var(--warning); }
 .targetPanel > .error { flex: none; font-size: var(--fs-caption); }
 
 /* Per-target result of the last commit: written, unchanged, removed, or not done. */
-.results { display: grid; flex: none; gap: var(--space-2); min-width: 0; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); box-shadow: var(--shadow-xs); }
-.results[data-tone='warning'] { border-color: var(--warning-line); background: var(--warning-soft); }
+.results { display: grid; flex: none; gap: var(--space-2); min-width: 0; padding: var(--space-3); border: 0; border-radius: var(--radius-lg); background: var(--surface-2); box-shadow: none; }
+.results[data-tone='warning'] { background: var(--warning-soft); }
 .resultHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-semibold); }
 .resultHead > svg { flex: none; color: var(--success); }
 .results[data-tone='warning'] .resultHead > svg { color: var(--warning); }
@@ -119,12 +119,12 @@
 .resultState { flex: 1 1 auto; min-width: 0; }
 .resultFoot { display: flex; justify-content: flex-start; }
 
-.conflict { grid-area: conflict; display: grid; gap: var(--space-3); min-width: 0; padding: var(--space-3); border: 1px solid var(--warning-line); border-radius: var(--radius-lg); background: var(--warning-soft); }
+.conflict { grid-area: conflict; display: grid; gap: var(--space-3); min-width: 0; padding: var(--space-3); border: 0; border-radius: var(--radius-lg); background: var(--warning-soft); }
 .conflictHead { display: flex; align-items: flex-start; gap: var(--space-2); color: var(--warning); }
 .conflictHead > svg { flex: none; margin-top: var(--space-0_5); }
 .conflictHead p { margin: 0; color: var(--text-2); font-size: var(--fs-body); line-height: 1.55; }
 .conflictHead strong { margin-right: var(--space-1); color: var(--text); }
-.conflictItem { display: grid; gap: var(--space-2); min-width: 0; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
+.conflictItem { display: grid; gap: var(--space-2); min-width: 0; padding: var(--space-3); border: 0; border-radius: var(--radius-sm); background: var(--surface); }
 .conflictItem > p { margin: 0; color: var(--text-2); font-size: var(--fs-body); line-height: 1.5; }
 .conflictTarget { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); min-width: 0; }
 .conflictTarget strong { font-size: var(--fs-body); }
