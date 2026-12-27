@@ -26,7 +26,7 @@ import { LibraryMcp } from './LibraryMcp';
 import { EnvGroupLibrary } from './EnvGroupLibrary';
 import { NativeRuleEditor } from './NativeRuleEditor';
 import { SessionEnvPicker } from '../../components/SessionEnvPicker';
-import { emptyEnvironmentSelection, normalizeEnvironmentSelection } from '../../lib/envVars';
+import { emptyEnvironmentSelection, extractSkippedProtectedKeys, formatSkippedProtectedKeysNotice, normalizeEnvironmentSelection } from '../../lib/envVars';
 import type { LaunchEnvironmentSelection } from '../../types/envVars';
 import { FilterSelect, type FilterSelectOption } from '../../components/FilterSelect';
 import { SearchField } from '../../components/SearchField';
@@ -208,6 +208,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
   const [launchFolder, setLaunchFolder] = useState('');
   const [launchText, setLaunchText] = useState('');
   const [launchEnv, setLaunchEnv] = useState<LaunchEnvironmentSelection>(emptyEnvironmentSelection);
+  const [skippedEnvKeys, setSkippedEnvKeys] = useState<string[]>([]);
   const [launchError, setLaunchError] = useState('');
   const [launchBusy, setLaunchBusy] = useState(false);
   // Agent roster for the launch dialog: only shown when the selected CLI
@@ -807,11 +808,20 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     const request = { ...(repoOption ? { workspaceId: repoOption.selection.workspaceId, repositoryId: repoOption.selection.repositoryId } : {}), toolId: launchTool, projectId, sessionId: null, mode, directory, initialPrompt: launchText, worktreeIntent: repoOption ? 'given' as const : unread && !desktop && remoteTargetId === 'local' ? 'preference' as const : worktreeIntentForNewWorkbench(settings, { desktop }), agent: selectedDescriptor?.agentLaunchAvailable && launchAgent ? launchAgent : null, interaction: (settings?.interaction ?? launchSettings?.interaction) === 'acp' ? 'acp' as const : null, ...(environment ? { environment } : {}) };
     try {
       const result = await native.launchCli(request);
+      const skippedKeys = extractSkippedProtectedKeys(result.envSummary);
+      setSkippedEnvKeys(skippedKeys);
+      const skippedNotice = formatSkippedProtectedKeysNotice(result.envSummary, t);
+      const warningParts = [unreadNote, skippedNotice].filter(Boolean);
       const opened = workbenchSessionId(result);
       setLaunchItem(null);
-      if (opened) { if (unreadNote) toasts.showWarning(unreadNote); onWorkbenchSession?.(opened); return; }
-      if (unreadNote && !desktop) toasts.showWarning(`${t('library.page.sessionStarted')} ${unreadNote}`);
-      else showNotice(desktop ? t('home.tools.launchedDesktop', { name: selectedDescriptor?.name ?? launchTool }) : t('library.page.sessionStarted'));
+      if (opened) {
+        if (warningParts.length) toasts.showWarning(warningParts.join('\n'));
+        onWorkbenchSession?.(opened);
+        return;
+      }
+      const baseText = desktop ? t('home.tools.launchedDesktop', { name: selectedDescriptor?.name ?? launchTool }) : t('library.page.sessionStarted');
+      if (skippedNotice || (unreadNote && !desktop)) toasts.showWarning([baseText, ...warningParts].join(' '));
+      else showNotice(baseText);
     } catch (value) {
       if (await failedInWorkbench(desktop)) {
         setLaunchItem(null);
@@ -1133,7 +1143,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
             ]} onChange={(next) => setLaunchAgent(next)} /></label>}
             {!desktop && (() => {
               const repoOption = remoteTargetId === 'local' ? businessRepositoryOptions.find((option) => option.value === launchPlace) : undefined;
-              return <div className={styles.launchModeField}><span>{t('library.envPicker.triggerLabel')}</span><SessionEnvPicker variant="subtle" value={launchEnv} onChange={setLaunchEnv} context={repoOption ? { workspaceId: repoOption.selection.workspaceId, repositoryId: repoOption.selection.repositoryId } : null} disabled={launchBusy} /></div>;
+              return <div className={styles.launchModeField}><span>{t('library.envPicker.triggerLabel')}</span><SessionEnvPicker variant="subtle" value={launchEnv} onChange={(next) => { setLaunchEnv(next); setSkippedEnvKeys([]); }} context={repoOption ? { workspaceId: repoOption.selection.workspaceId, repositoryId: repoOption.selection.repositoryId } : null} skippedProtectedKeys={skippedEnvKeys} disabled={launchBusy} /></div>;
             })()}
           </div>
           <label className={styles.body}>{t('library.page.firstMessage')}<textarea aria-label={t('library.page.launchPromptAria')} rows={8} value={launchText} onChange={(event) => setLaunchText(event.target.value)} onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent.isComposing && !launchBusy && launchTool && launchText.trim()) { event.preventDefault(); void startSession(); } }} /></label>

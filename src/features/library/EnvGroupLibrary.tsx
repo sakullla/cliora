@@ -19,6 +19,7 @@ import { LibraryDetail, LibrarySplit, useLibraryCurrent } from './LibrarySplit';
 import {
   ENV_GROUPS_CHANGED,
   envScopeValue,
+  isEnvGroupConflictError,
   isValidEnvKey,
   notifyEnvGroupsChanged,
   parseDotEnvText,
@@ -39,12 +40,14 @@ import styles from './EnvGroupLibrary.module.css';
 type EditorRow = {
   uid: string;
   key: string;
+  /** Original persisted key for an existing secret entry; binds storedSecret/reveal to that key. */
+  originalKey: string | null;
   value: string;
   secret: boolean;
-  /** True when the secret value was already stored on disk and has not been modified yet. */
+  /** True when the secret value was already stored on disk under `originalKey` and has not been modified yet. */
   storedSecret: boolean;
   secretStatus?: EnvSecretStatus;
-  /** True when the user explicitly edited or revealed the value in this session. */
+  /** True when the user explicitly edited the value in this session. */
   touched: boolean;
   revealed: boolean;
   revealing?: boolean;
@@ -70,12 +73,25 @@ function emptyRow(): EditorRow {
   return {
     uid: nextUid(),
     key: '',
+    originalKey: null,
     value: '',
     secret: false,
     storedSecret: false,
     touched: true,
     revealed: false,
   };
+}
+
+function isBoundToStoredSecret(row: EditorRow): boolean {
+  return row.storedSecret && row.originalKey !== null && row.key.trim() === row.originalKey;
+}
+
+function isBoundToOriginalMissingSecret(row: EditorRow): boolean {
+  return row.secretStatus === 'missing' && row.originalKey !== null && row.key.trim() === row.originalKey;
+}
+
+function isRowBlank(row: EditorRow): boolean {
+  return row.key.trim() === '' && row.value === '' && !row.secret && !row.storedSecret && !row.originalKey;
 }
 
 function fromDocument(doc: EnvGroupDocument): EditorDraft {
@@ -89,6 +105,7 @@ function fromDocument(doc: EnvGroupDocument): EditorDraft {
       ? doc.entries.map((entry) => ({
           uid: nextUid(),
           key: entry.key,
+          originalKey: entry.secret ? entry.key : null,
           value: entry.secret ? '' : (entry.value ?? ''),
           secret: entry.secret,
           storedSecret: entry.secret && entry.secretStatus === 'available',
@@ -110,18 +127,12 @@ function snapshotDraft(draft: EditorDraft, pendingTag: string): string {
     tags: mergeTags(draft.tags, pendingTag),
     rows: draft.rows.map((row) => ({
       key: row.key,
-      value: row.value,
+      // Revealing an untouched stored secret populates row.value for viewing only and must not dirty the draft.
+      value: isBoundToStoredSecret(row) && !row.touched ? '' : row.value,
       secret: row.secret,
       touched: row.touched,
     })),
   });
-}
-
-function isConflictError(error: unknown): boolean {
-  const text = typeof error === 'string'
-    ? error
-    : (typeof error === 'object' && error !== null && 'message' in error ? String((error as { message: unknown }).message) : '');
-  return /版本|冲突|version|conflict/i.test(text);
 }
 
 export function EnvGroupLibrary({
@@ -339,7 +350,7 @@ export function EnvGroupLibrary({
   const validateAndBuildDraft = (currentDraft: EditorDraft): { payload?: EnvGroupDraft; error?: string } => {
     const finalTags = mergeTags(currentDraft.tags, tagText);
     const nonEmptyRows = currentDraft.rows.filter(
-      (row) => row.key.trim() !== '' || row.value !== '' || row.storedSecret,
+      (row) => row.key.trim() !== '' || row.value !== '' || isBoundToStoredSecret(row),
     );
     const seenKeys = new Set<string>();
     const entries: EnvEntryDraft[] = [];
@@ -352,10 +363,10 @@ export function EnvGroupLibrary({
       seenKeys.add(key);
 
       if (row.secret) {
-        if (row.storedSecret && !row.touched) {
+        if (isBoundToStoredSecret(row) && !row.touched) {
           entries.push({ key, secret: true, value: null });
         } else if (!row.value) {
-          if (row.secretStatus === 'missing' && !row.touched) {
+          if (isBoundToOriginalMissingSecret(row) && !row.touched) {
             entries.push({ key, secret: true, value: null });
           } else {
             return { error: t('library.env.missingSecretValueError', { key }) };
@@ -405,7 +416,7 @@ export function EnvGroupLibrary({
       pickCurrent(saved.id);
     } catch (err) {
       if (!mounted.current) return;
-      const conflict = isConflictError(err);
+      const conflict = isEnvGroupConflictError(err);
       setDialogConflict(conflict);
       setDialogError(conflict ? t('library.env.conflictHint') : formatFailure(err, t('library.env.saveFailed'), ''));
     } finally {
@@ -484,18 +495,21 @@ export function EnvGroupLibrary({
     if (row.revealed) {
       setDraft((prev) => prev ? {
         ...prev,
-        rows: prev.rows.map((item) => item.uid === row.uid ? { ...item, revealed: false } : item),
+        rows: prev.rows.map((item) => item.uid === row.uid
+          ? { ...item, revealed: false, value: isBoundToStoredSecret(item) && !item.touched ? '' : item.value }
+          : item),
       } : prev);
       return;
     }
-    // If stored on disk and untouched, fetch plaintext on demand from CredentialStore via IPC.
-    if (draft.id && row.storedSecret && !row.touched && row.key.trim()) {
+    // If stored on disk under its original key and untouched, fetch plaintext on demand from CredentialStore via IPC.
+    if (draft.id && isBoundToStoredSecret(row) && !row.touched && row.originalKey) {
+      const revealKey = row.originalKey;
       setDraft((prev) => prev ? {
         ...prev,
         rows: prev.rows.map((item) => item.uid === row.uid ? { ...item, revealing: true } : item),
       } : prev);
       try {
-        const revealedValue = await native.revealEnvGroupSecret(draft.id, row.key.trim());
+        const revealedValue = await native.revealEnvGroupSecret(draft.id, revealKey);
         if (!mounted.current) return;
         setDraft((prev) => prev ? {
           ...prev,
@@ -530,7 +544,7 @@ export function EnvGroupLibrary({
     }
     setDraft((prev) => {
       if (!prev) return prev;
-      const nextRows = prev.rows.filter((row) => row.key.trim() !== '' || row.value !== '' || row.storedSecret);
+      const nextRows = prev.rows.filter((row) => row.key.trim() !== '' || row.value !== '' || isBoundToStoredSecret(row));
       const indexByKey = new Map<string, number>();
       nextRows.forEach((row, index) => {
         if (row.key.trim()) indexByKey.set(row.key.trim(), index);
@@ -549,6 +563,7 @@ export function EnvGroupLibrary({
           nextRows.push({
             uid: nextUid(),
             key: entry.key,
+            originalKey: null,
             value: entry.value,
             secret: false,
             storedSecret: false,
@@ -1023,10 +1038,12 @@ export function EnvGroupLibrary({
 
               <div className={styles.entryList}>
                 {draft.rows.map((row) => {
+                  const boundStored = isBoundToStoredSecret(row);
+                  const boundMissing = isBoundToOriginalMissingSecret(row);
                   const placeholder = row.secret
-                    ? (row.storedSecret && !row.touched
+                    ? (boundStored && !row.touched
                         ? t('library.env.secretValueKeepPlaceholder')
-                        : row.secretStatus === 'missing'
+                        : boundMissing
                           ? t('library.env.secretValueMissingPlaceholder')
                           : t('library.env.valuePlaceholder'))
                     : t('library.env.valuePlaceholder');
@@ -1093,7 +1110,14 @@ export function EnvGroupLibrary({
                             setDraft((prev) => prev ? {
                               ...prev,
                               rows: prev.rows.map((item) => item.uid === row.uid
-                                ? { ...item, secret: checked, revealed: false, touched: true, storedSecret: checked ? item.storedSecret : false }
+                                ? {
+                                    ...item,
+                                    secret: checked,
+                                    revealed: false,
+                                    touched: true,
+                                    storedSecret: checked ? item.storedSecret : false,
+                                    originalKey: checked ? item.originalKey : null,
+                                  }
                                 : item),
                             } : prev);
                           }}
@@ -1103,7 +1127,7 @@ export function EnvGroupLibrary({
                       <IconButton
                         size="sm"
                         aria-label={t('library.env.removeRow')}
-                        disabled={busy || draft.rows.length <= 1}
+                        disabled={busy || (draft.rows.length <= 1 && isRowBlank(row))}
                         icon={<Icon name="trash" size={14} />}
                         onClick={() => {
                           setDraft((prev) => {

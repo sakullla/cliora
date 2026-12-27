@@ -9,7 +9,7 @@ import { native, nativeAvailable } from '../../lib/native';
 import { confirmAction } from '../../lib/confirm';
 import type { LaunchEnvironmentSelection, LaunchMode, LaunchRequest, Project, TrayRepairTarget } from '../../types/launch';
 import { SessionEnvPicker } from '../../components/SessionEnvPicker';
-import { emptyEnvironmentSelection, normalizeEnvironmentSelection } from '../../lib/envVars';
+import { emptyEnvironmentSelection, extractSkippedProtectedKeys, formatSkippedProtectedKeysNotice, normalizeEnvironmentSelection } from '../../lib/envVars';
 import type { GitRootInfo } from '../../types/launch';
 import { cappedLaunchMode, preferredLaunchMode, versionInRange, worktreeIntentForNewWorkbench } from '../../types/launch';
 import { preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
@@ -188,6 +188,7 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
   const [busy, setBusy] = useState('');
   const [launching, setLaunching] = useState('');
   const [launchEnv, setLaunchEnv] = useState<LaunchEnvironmentSelection>(emptyEnvironmentSelection);
+  const [skippedEnvKeys, setSkippedEnvKeys] = useState<string[]>([]);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [dialogError, setDialogError] = useState('');
@@ -665,8 +666,12 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
     const text = (resultMode: string) => t('home.launcher.launched', { action: t(resumeLatest || resumeId?.trim() ? 'home.launcher.actionResume' : 'home.launcher.actionLaunch'), mode: resultMode === 'yolo' ? ' YOLO' : '' });
     try {
       const result = await native.launchCli(request);
+      const skippedKeys = extractSkippedProtectedKeys(result.envSummary);
+      setSkippedEnvKeys(skippedKeys);
+      const skippedNotice = formatSkippedProtectedKeysNotice(result.envSummary, t);
       const opened = workbenchSessionId(result);
       if (opened) {
+        if (skippedNotice) toasts?.showWarning(skippedNotice);
         onWorkbenchSession?.(opened);
         // Keep the project card state current without delaying workbench entry.
         void refresh();
@@ -676,8 +681,10 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
       const message = launchedTool?.launchForm === 'desktop'
         ? t('home.tools.launchedDesktop', { name: launchedTool.name })
         : text(result.mode);
-      if (surface === 'dialog') showDialogFeedback(message);
-      showPageFeedback(unreadNote ? `${message} ${unreadNote}` : message);
+      const combined = [message, unreadNote, skippedNotice].filter(Boolean).join(' ');
+      if (surface === 'dialog') showDialogFeedback(combined);
+      if (skippedNotice && toasts) toasts.showWarning(combined);
+      else showPageFeedback(combined);
       // Keep the project card state current without delaying the launch result.
       void refresh();
     } catch (value) {
@@ -807,7 +814,7 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
           {attentionCount > 0 && <FilterChip size="sm" active={attentionActive} title={t('home.launcher.attentionHint')} icon={<span className={rowStyles.dot} aria-hidden="true" />} onClick={() => setAttentionOnly(!attentionActive)}>{t('home.launcher.attention', { count: attentionCount })}</FilterChip>}
           <Segmented size="sm" label={t('home.launcher.sortLabel')} value={sortMode} onChange={changeSort} options={[{ value: 'recent', label: t('home.launcher.sortRecent') }, { value: 'name', label: t('home.launcher.sortName') }]} />
         </span>}
-        {totalProjects > 0 && <SessionEnvPicker variant="quiet" value={launchEnv} onChange={setLaunchEnv} disabled={!!busy} />}
+        {totalProjects > 0 && <SessionEnvPicker variant="quiet" value={launchEnv} onChange={(next) => { setLaunchEnv(next); setSkippedEnvKeys([]); }} skippedProtectedKeys={skippedEnvKeys} disabled={!!busy} />}
         {totalProjects > 0 && <Button size="sm" variant="ghost" icon={<Icon name="plus" size={14} />} disabled={!!busy} onClick={() => void chooseDirectory()}>{t(remoteScope ? 'home.launcher.add' : 'workspaces.directoryAdd')}</Button>}
       </div>
     </div>

@@ -14,7 +14,7 @@ import { SearchField } from '../../components/SearchField';
 import { SkeletonList } from '../../components/Skeleton';
 import { GuideDialog } from '../../components/GuideDialog';
 import { SessionEnvPicker } from '../../components/SessionEnvPicker';
-import { emptyEnvironmentSelection, normalizeEnvironmentSelection } from '../../lib/envVars';
+import { emptyEnvironmentSelection, extractSkippedProtectedKeys, formatSkippedProtectedKeysNotice, normalizeEnvironmentSelection } from '../../lib/envVars';
 import { preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
 import { cappedLaunchMode, preferredLaunchMode, type LaunchEnvironmentSelection, type Project } from '../../types/launch';
 import type { BusinessWorkspace, WorkspaceCandidate, WorkspaceManifestPreview, WorkspaceRepository } from '../../types/workspaces';
@@ -188,6 +188,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
   const [toolId, setToolId] = useState(() => stored(toolKey));
   const [launching, setLaunching] = useState('');
   const [launchEnv, setLaunchEnv] = useState<LaunchEnvironmentSelection>(emptyEnvironmentSelection);
+  const [skippedEnvKeys, setSkippedEnvKeys] = useState<string[]>([]);
   // Keyed per project and repository: switching projects leaves every member's own choice alone,
   // and the remembered map survives this page (validity is re-checked beside each project below).
   const [paths, setPaths] = useState<Record<string, string>>(readPaths);
@@ -466,9 +467,14 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
         worktreeIntent: 'given',
         ...(environment ? { environment } : {}),
       });
+      const skippedKeys = extractSkippedProtectedKeys(result.envSummary);
+      setSkippedEnvKeys(skippedKeys);
+      const skippedNotice = formatSkippedProtectedKeysNotice(result.envSummary, t);
+      const warnings = [...(result.warnings ?? []), ...(skippedNotice ? [skippedNotice] : [])];
+      if (skippedNotice) toasts?.showWarning(skippedNotice);
       if (result.sessionId) onSession?.(result.sessionId);
       else setNotice(t('workspaces.external'));
-      if (result.warnings?.length) setNotice(result.warnings.join('\n'));
+      if (warnings.length) setNotice(warnings.join('\n'));
     });
     if (mounted.current) setLaunching('');
   }
@@ -646,7 +652,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
         <div className={rowStyles.headActions}>
           {allRepositories.length > 0 && <>
             <div className={rowStyles.search} onKeyDown={event => moveFocus(event, true)}><SearchField size="sm" label={t('workspaces.search')} pageSearch={enablePageSearch} value={query} onChange={setQuery} placeholder={t('home.repos.search')} /></div>
-            <SessionEnvPicker variant="quiet" value={launchEnv} onChange={setLaunchEnv} context={current ? { workspaceId: current.id } : null} disabled={busy} />
+            <SessionEnvPicker variant="quiet" value={launchEnv} onChange={(next) => { setLaunchEnv(next); setSkippedEnvKeys([]); }} context={current ? { workspaceId: current.id } : null} skippedProtectedKeys={skippedEnvKeys} disabled={busy} />
             {enabledTools.length > 0 && <FilterSelect variant="quiet" className={rowStyles.quiet} label={t('workspaces.tool')} title={`${t('workspaces.tool')} · ${launchDescriptor?.name ?? ''}`} value={launchTool} options={enabledTools.map(tool => ({ value: tool.id, label: tool.name, icon: <ToolIcon toolId={tool.id} size={16} /> }))} onChange={id => { setToolId(id); remember(toolKey, id); }} />}
             {allRepositories.length >= 4 && <Segmented size="sm" label={t('workspaces.viewMode')} value={viewMode} onChange={mode => { setViewPref(mode); remember(viewKey, mode); }} options={[
               { value: 'list', label: <Icon name="list" size={14} />, ariaLabel: t('workspaces.viewList'), title: t('workspaces.viewList') },

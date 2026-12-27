@@ -10,7 +10,7 @@ import { useLaunchSettings } from '../home/useLaunchSettings';
 import type { AdapterDescriptor } from '../../types/native';
 import type { LaunchEnvironmentSelection, Project } from '../../types/launch';
 import { SessionEnvPicker } from '../../components/SessionEnvPicker';
-import { emptyEnvironmentSelection, normalizeEnvironmentSelection } from '../../lib/envVars';
+import { emptyEnvironmentSelection, extractSkippedProtectedKeys, formatSkippedProtectedKeysNotice, normalizeEnvironmentSelection } from '../../lib/envVars';
 import type { HistoryDetail, HistoryFilter, HistoryPrice, HistorySession, RemoteHistorySnapshot, ScanStatus } from '../../types/history';
 import { displayPath } from '../../lib/paths';
 import { FilterSelect } from '../../components/FilterSelect';
@@ -190,6 +190,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const [scanMode, setScanMode] = useState<'manual' | 'auto'>('manual');
   const [mode, setMode] = useState<'normal' | 'yolo'>('normal');
   const [resumeEnv, setResumeEnv] = useState<LaunchEnvironmentSelection>(emptyEnvironmentSelection);
+  const [skippedEnvKeys, setSkippedEnvKeys] = useState<string[]>([]);
   const [resumeCommand, setResumeCommand] = useState<{ key: string; text: string } | null>(null);
   const [resumeError, setResumeError] = useState<{ key: string; issue: ResumeIssue } | null>(null);
   const [resumeRetry, setResumeRetry] = useState(0);
@@ -817,16 +818,20 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
       const result = request ? await native.launchCli(request)
         : remote ? await native.resumeRemoteHistorySession(remoteTargetId, item.id, sessionMode, remoteInteraction, environment)
         : await native.resumeHistorySession(item.id, sessionMode, override, undefined, environment);
+      const skippedKeys = extractSkippedProtectedKeys(result.envSummary);
+      setSkippedEnvKeys(skippedKeys);
+      const skippedNotice = formatSkippedProtectedKeysNotice(result.envSummary, t);
       const opened = workbenchSessionId(result);
       if (opened) {
         // The workbench reports a local launch itself; a remote one says here when it had to add a project.
-        const warnings = remote ? result.warnings ?? [] : [];
-        if (unreadNote) toasts.showWarning([unreadNote, ...warnings].join('\n'));
+        const warnings = [...(remote ? result.warnings ?? [] : []), ...(skippedNotice ? [skippedNotice] : [])];
+        if (unreadNote || skippedNotice) toasts.showWarning([unreadNote, ...warnings].filter(Boolean).join('\n'));
         else if (warnings.length) showNotice(warnings.join('\n'));
         onWorkbenchSession?.(opened);
         return;
       }
-      if (unreadNote) toasts.showWarning(`${requested} ${unreadNote}`);
+      const warningParts = [unreadNote, skippedNotice].filter(Boolean);
+      if (warningParts.length) toasts.showWarning([requested, ...warningParts].join(' '));
       else showNotice(requested);
     } catch (value) {
       if (onFailure?.(value, sessionMode, remote)) return;
@@ -1166,7 +1171,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
         </div>}
       </div></details>}
       {openedChild ? <Button size="sm" onClick={() => setChildPath((path) => path.slice(0, -1))}>{t('records.association.back')}</Button>
-        : canPlanResume && !resumeIssue && <><SessionEnvPicker variant="quiet" value={resumeEnv} onChange={setResumeEnv} disabled={busy} /><Button variant="primary" className={styles.resumeButton} data-resume-interaction={resumeAsConversation ? 'acp' : 'terminal'} disabled={busy || launchSettingsReading || !readyCommand}
+        : canPlanResume && !resumeIssue && <><SessionEnvPicker variant="quiet" value={resumeEnv} onChange={(next) => { setResumeEnv(next); setSkippedEnvKeys([]); }} skippedProtectedKeys={skippedEnvKeys} disabled={busy} /><Button variant="primary" className={styles.resumeButton} data-resume-interaction={resumeAsConversation ? 'acp' : 'terminal'} disabled={busy || launchSettingsReading || !readyCommand}
           aria-label={busy || launchSettingsReading ? undefined : `${t('records.page.continueSession')}${launchSettingsUnread ? '' : ` · ${resumePlace}`}${!launchSettingsReading && mode === 'yolo' ? ' · YOLO' : ''}`}
           title={launchSettingsReading ? t('records.page.readingSettingsHint') : !readyCommand ? t('records.page.checkingResume') : launchSettingsUnread ? t('home.launcher.settingsUnreadDefault') : resumePlace} onClick={() => void resume()}>{busy ? busyLabel : launchSettingsReading ? resumePlace : t('records.page.continueSession')}{!launchSettingsReading && mode === 'yolo' && ' · YOLO'}</Button></>}
     </div>

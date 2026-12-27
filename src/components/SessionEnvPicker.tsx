@@ -404,8 +404,8 @@ export function SessionEnvPicker({
             )}
 
             {skippedProtectedKeys.length > 0 ? (
-              <p className={styles.warning} role="status">
-                {t('library.envPicker.protectedNotice')} ({skippedProtectedKeys.join(', ')})
+              <p className={styles.warning} role="status" data-env-skipped-keys="">
+                {t('library.envPicker.skippedProtectedNotice', { keys: skippedProtectedKeys.join(', ') })}
               </p>
             ) : (
               <p className={styles.notice}>{t('library.envPicker.protectedNotice')}</p>

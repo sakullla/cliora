@@ -29,7 +29,7 @@ import { ToastPlacement } from '../../components/Toast';
 import { ToolIcon, toolOptions } from '../../components/ToolIcon';
 import type { GitRootInfo, LaunchEnvironmentSelection, LaunchMode, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TwiglaneFeedbackPreview, TwiglaneReviewSignal, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchExit, WorkbenchGitContext, WorkbenchWorktree, WorkbenchOutput, WorkbenchRestoreCandidate, WorkbenchRestoreEvent, WorkbenchRestoreStage, WorkbenchSession, WorktreeBase, WorktreeBasePreview, WorktreeCleanupInspection, WorktreeCopySummary, WorktreeLaunchEvent, WorktreeLaunchIntent, WorktreeLaunchStage, WorktreeLedgerEntry, WorktreeMenuStatus } from '../../types/launch';
 import { cappedLaunchMode, preferredLaunchMode } from '../../types/launch';
-import { emptyEnvironmentSelection, normalizeEnvironmentSelection } from '../../lib/envVars';
+import { emptyEnvironmentSelection, extractSkippedProtectedKeys, formatSkippedProtectedKeysNotice, normalizeEnvironmentSelection } from '../../lib/envVars';
 import type { PromptContext } from '../../types/prompts';
 import { inferWorkspaceScope } from '../../lib/workspaceScope';
 import { defaultAcpProtocol, launchInteraction, launchYoloSupport, type AdapterDescriptor } from '../../types/native';
@@ -1234,8 +1234,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [initialPrompt, setInitialPrompt] = useState('');
   const [launchEnv, setLaunchEnv] = useState<LaunchEnvironmentSelection>(emptyEnvironmentSelection);
+  const [skippedEnvKeys, setSkippedEnvKeys] = useState<string[]>([]);
   const launchEnvRef = useRef<LaunchEnvironmentSelection>(emptyEnvironmentSelection());
   const sessionEnvsRef = useRef(new Map<string, LaunchEnvironmentSelection>());
+  function launchResultWarnings(result: LaunchResult): string[] {
+    const skipped = extractSkippedProtectedKeys(result.envSummary);
+    setSkippedEnvKeys(skipped);
+    const skippedNotice = formatSkippedProtectedKeysNotice(result.envSummary, t);
+    return [...(result.warnings ?? []), ...(skippedNotice ? [skippedNotice] : [])];
+  }
   // ACP session options of the next conversation: the protocol preference, the
   // extra working directories, the system prompt and the MCP servers. The
   // protocol follows the selected tool's adapter declaration until the user
@@ -4208,7 +4215,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const result = failure.retry.kind === 'launch' ? await native.launchCli(failure.retry.request)
         : failure.retry.targetId ? await native.resumeRemoteHistorySession(failure.retry.targetId, failure.retry.id, failure.retry.mode, failure.retry.interaction, failure.retry.environment)
         : await native.resumeHistorySession(failure.retry.id, failure.retry.mode, failure.retry.directoryOverride, undefined, failure.retry.environment);
-      if (result.warnings?.length) setNotice(result.warnings.join('\n'));
+      const warnings = launchResultWarnings(result);
+      if (warnings.length) setNotice(warnings.join('\n'));
       const opened = await adoptLaunchResult(result);
       if (opened) {
         onFailure(null);
@@ -4218,7 +4226,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         return;
       }
       onFailure(null);
-      setNotice(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'));
+      setNotice(noticeLines(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'), ...warnings));
     } catch (value) {
       onFailure({ ...failure, detail: formatFailure(value, t('sessions.launchFailed'), t('sessions.failureHint')) });
     } finally { setRetrying(false); }
@@ -4458,7 +4466,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         resumeLatest: false,
         worktreeIntent: 'given',
       });
-      if (result.warnings?.length) setNotice(noticeLines(unreadNote, ...result.warnings));
+      const warnings = launchResultWarnings(result);
+      if (warnings.length) setNotice(noticeLines(unreadNote, ...warnings));
       const opened = await adoptLaunchResult(result);
       if (opened) {
         onFailure(null);
@@ -4467,7 +4476,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         const listed = await native.listWorkbenchSessions().catch(() => sessionsRef.current);
         if (Array.isArray(listed)) applyListedSessions(listed);
       } else {
-        setNotice(noticeLines(t(result.status === 'desktop_requested' ? 'sessions.desktopOpened' : 'sessions.externalOpened'), unreadNote, ...result.warnings ?? []));
+        setNotice(noticeLines(t(result.status === 'desktop_requested' ? 'sessions.desktopOpened' : 'sessions.externalOpened'), unreadNote, ...warnings));
       }
     } catch (value) {
       setActionError(formatFailure(value, t('sessions.launchFailed'), t('sessions.failureHint')));
@@ -4916,7 +4925,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       }
       if (!isCurrent()) return;
       const result = await native.launchCli(request);
-      if (result.warnings?.length) setNotice(result.warnings.join('\n'));
+      const warnings = launchResultWarnings(result);
+      if (warnings.length) setNotice(warnings.join('\n'));
       const opened = await adoptLaunchResult(result);
       if (opened) {
         if (promptText) firstPrompts.current.set(opened, promptName(promptText));
@@ -4944,7 +4954,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (!isCurrent()) return;
       dialogPrefillDraftOnly.current = false;
       setNewDialogOpen(false);
-      setNotice(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'));
+      setNotice(noticeLines(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'), ...warnings));
     } catch (value) {
       if (isCurrent()) {
         const stage = extractLaunchStage(value);
@@ -4965,7 +4975,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setWorktreeOps((current) => current.map((item) => item.operationId === operationId
       ? { ...item, stage: 'succeeded', sessionId: opened ?? item.sessionId }
       : item));
-    if (result.warnings?.length) setNotice(result.warnings.join('\n'));
+    const warnings = launchResultWarnings(result);
+    if (warnings.length) setNotice(warnings.join('\n'));
     // Adopt the new session only if the user has not chosen another one since.
     const adopt = () => { if (opened && selectedIdRef.current === watched) selectPendingSession(opened, result.projectId); };
     void native.listWorkbenchSessions().then((listed) => {
@@ -5018,7 +5029,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setWorktreeOps((current) => current.filter((item) => item.operationId !== operation.operationId));
     void native.launchCli(request).then(async (result) => {
       const opened = await adoptLaunchResult(result);
-      if (result.warnings?.length) setNotice(result.warnings.join('\n'));
+      const warnings = launchResultWarnings(result);
+      if (warnings.length) setNotice(warnings.join('\n'));
       const adopt = () => { if (opened && selectedIdRef.current === watched) selectPendingSession(opened, result.projectId); };
       void native.listWorkbenchSessions().then((listed) => {
         if (Array.isArray(listed)) applyListedSessions(listed);
@@ -5143,7 +5155,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       ...(preference ? { protocol: preference } : {}),
       ...(inheritedEnv ? { environment: inheritedEnv } : {}),
     });
-    if (result.warnings?.length) setNotice(result.warnings.join('\n'));
+    const warnings = launchResultWarnings(result);
+    if (warnings.length) setNotice(warnings.join('\n'));
     const opened = await adoptLaunchResult(result);
     if (opened) {
       const resumed = acpStore.get(opened)?.snapshot;
@@ -5333,6 +5346,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             binding: inheritedBinding(session),
           });
       const result = await native.launchCli(request);
+      const warnings = launchResultWarnings(result);
       const opened = workbenchSessionId(result);
       if (opened) {
         if (isAcpLaunch(result)) {
@@ -5347,7 +5361,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           applyListedSessions(listed);
         }
         onFailure(null);
-        const warningText = result.warnings?.length ? result.warnings.join('\n') : '';
+        const warningText = warnings.length ? warnings.join('\n') : '';
         if (options?.notice) {
           setNotice(warningText ? `${options.notice}\n${warningText}` : options.notice);
         } else if (warningText) {
@@ -5356,7 +5370,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         placeClonedSession(options?.sourceId, opened, result.projectId, !!options?.beside, prefillDraft);
         return;
       }
-      if (result.warnings?.length) setNotice(result.warnings.join('\n'));
+      if (warnings.length) setNotice(noticeLines(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'), ...warnings));
       else setNotice(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'));
     } catch (value) {
       if (options?.rethrow) throw value;
@@ -5409,7 +5423,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         ...baseRequest,
         ...(resumeRemoteId ? { remoteIntent: { kind: 'resume' as const, remoteSessionId: resumeRemoteId } } : {}),
       });
-      if (result.warnings?.length) setNotice(result.warnings.join('\n'));
+      const warnings = launchResultWarnings(result);
+      if (warnings.length) setNotice(warnings.join('\n'));
       const opened = await adoptLaunchResult(result);
       if (opened) {
         if (resumeRemoteId) remoteReplacements.current.set(opened, session.id);
@@ -5427,7 +5442,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         }));
         return;
       }
-      setNotice(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'));
+      setNotice(noticeLines(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'), ...warnings));
     } catch (value) {
       setActionError(formatFailure(value, t('sessions.launchFailed'), t('sessions.failureHint')));
     } finally { setBusy(''); refreshLedger(); }
@@ -7814,6 +7829,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setDialogError('');
     const candidateRecords: CompareCandidateRecord[] = [];
     const launchedSessionIds: string[] = [];
+    const compareSkippedKeys: string[] = [];
 
     try {
       for (const candidate of compareCandidates) {
@@ -7841,6 +7857,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               : {}),
           };
           const result = await native.launchCli(request);
+          const skipped = extractSkippedProtectedKeys(result.envSummary);
+          if (skipped.length) {
+            for (const key of skipped) {
+              if (!compareSkippedKeys.includes(key)) compareSkippedKeys.push(key);
+            }
+          }
           const sessionId = result.sessionId ?? null;
           if (!sessionId) throw new Error(t('sessions.compareLaunchMissingSession'));
           launchedSessionIds.push(sessionId);
@@ -7916,7 +7938,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (launchedSessionIds.length >= 2) {
         setGridLayout(openSessionsInGrid(launchedSessionIds, compareGridTopology(launchedSessionIds.length)));
       }
-      setNotice(t('sessions.compareLaunchedNotice', { count: launchedSessionIds.length }));
+      setSkippedEnvKeys(compareSkippedKeys);
+      const compareSkippedNotice = formatSkippedProtectedKeysNotice(
+        compareSkippedKeys.length ? { skippedProtectedKeys: compareSkippedKeys } : null,
+        t,
+      );
+      setNotice(noticeLines(t('sessions.compareLaunchedNotice', { count: launchedSessionIds.length }), compareSkippedNotice));
       if (candidateRecords.some(candidate => candidate.launchError)) setCompareSummaryGroupId(groupId);
     } finally {
       setCompareLaunching(false);
@@ -8214,7 +8241,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         ...(quickEnv ? { environment: quickEnv } : {}),
       };
       const result = await native.launchCli(request);
-      if (result.warnings?.length) setNotice(noticeLines(unreadNote, ...result.warnings));
+      const warnings = launchResultWarnings(result);
+      if (warnings.length) setNotice(noticeLines(unreadNote, ...warnings));
       const opened = await adoptLaunchResult(result);
       if (opened) {
         onFailure(null);
@@ -8224,7 +8252,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (Array.isArray(listed)) applyListedSessions(listed);
         return;
       }
-      setNotice(noticeLines(t(result.status === 'desktop_requested' ? 'sessions.desktopOpened' : 'sessions.externalOpened'), unreadNote, ...result.warnings ?? []));
+      setNotice(noticeLines(t(result.status === 'desktop_requested' ? 'sessions.desktopOpened' : 'sessions.externalOpened'), unreadNote, ...warnings));
     } catch (value) {
       const stage = extractLaunchStage(value);
       const canFallbackTerminal = chosenInteraction === 'acp'
@@ -8271,7 +8299,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const result = request
         ? await native.launchCli({ ...request, ...(quickResumeEnv ? { environment: quickResumeEnv } : {}) })
         : await native.resumeHistorySession(session.id, mode, undefined, undefined, quickResumeEnv);
-      if (result.warnings?.length) setNotice(noticeLines(unreadNote, ...result.warnings));
+      const warnings = launchResultWarnings(result);
+      if (warnings.length) setNotice(noticeLines(unreadNote, ...warnings));
       const opened = await adoptLaunchResult(result);
       if (opened) {
         onFailure(null);
@@ -8281,7 +8310,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (Array.isArray(listed)) applyListedSessions(listed);
         return;
       }
-      setNotice(noticeLines(t(result.status === 'desktop_requested' ? 'sessions.desktopOpened' : 'sessions.externalOpened'), unreadNote, ...result.warnings ?? []));
+      setNotice(noticeLines(t(result.status === 'desktop_requested' ? 'sessions.desktopOpened' : 'sessions.externalOpened'), unreadNote, ...warnings));
     } catch (value) {
       setQuickError({ message: formatFailure(value, t('sessions.launchFailed'), t('sessions.failureHint')) });
     } finally {
@@ -9393,7 +9422,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           onLaunchCompare={() => void launchCompareGroup()}
           compareLaunching={compareLaunching}
           launchEnv={launchEnv}
-          onChangeLaunchEnv={(next) => { launchEnvRef.current = next; setLaunchEnv(next); }}
+          onChangeLaunchEnv={(next) => { launchEnvRef.current = next; setLaunchEnv(next); setSkippedEnvKeys([]); }}
+          skippedProtectedKeys={skippedEnvKeys}
         />}
         <CompareSummaryDrawer
           open={Boolean(compareSummaryGroupId)}

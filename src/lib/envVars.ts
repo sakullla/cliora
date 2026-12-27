@@ -1,4 +1,4 @@
-import type { EnvGroupSummary, EnvScope, InlineEnvOverride, LaunchEnvironmentSelection } from '../types/envVars';
+import type { EnvGroupSummary, EnvScope, InlineEnvOverride, LaunchEnvSummary, LaunchEnvironmentSelection } from '../types/envVars';
 
 export const ENV_GROUPS_CHANGED = 'cliora:env-groups-changed';
 export const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -183,6 +183,9 @@ export function buildMaskedEnvPreview(
   for (const id of selection.groupIds) {
     const group = byId.get(id);
     if (!group) continue;
+    // EnvGroupSummary carries group-level secretCount rather than per-key flags,
+    // so only mark keys as secret when every entry in the group is known to be secret.
+    const allSecret = group.entryCount > 0 && group.secretCount === group.entryCount;
     for (const key of group.keys) {
       const existing = merged.get(key);
       if (!existing) order.push(key);
@@ -190,7 +193,7 @@ export function buildMaskedEnvPreview(
         key,
         source: group.name,
         isInline: false,
-        secret: group.secretCount > 0,
+        secret: allSecret,
         overriddenCount: existing ? existing.overriddenCount + 1 : 0,
       });
     }
@@ -224,4 +227,42 @@ export function parseEnvScopeValue(value: string): EnvScope {
   if (value.startsWith('workspace:')) return { kind: 'workspace', workspaceId: value.slice('workspace:'.length) };
   if (value.startsWith('repository:')) return { kind: 'repository', repositoryId: value.slice('repository:'.length) };
   return { kind: 'global' };
+}
+
+/** Matches optimistic-lock conflict errors returned by `cliora-storage::env_vars`. */
+export function isEnvGroupConflictError(error: unknown): boolean {
+  const text = typeof error === 'string'
+    ? error
+    : (typeof error === 'object' && error !== null && 'message' in error
+      ? String((error as { message: unknown }).message)
+      : '');
+  return /已在其他窗口更改|已更新，请重新读取|版本|冲突|version|conflict/i.test(text);
+}
+
+/** Extracts deduplicated non-empty protected keys skipped by backend isolation enforcement. */
+export function extractSkippedProtectedKeys(
+  summary: LaunchEnvSummary | null | undefined,
+): string[] {
+  const raw = summary?.skippedProtectedKeys;
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const item of raw) {
+    const trimmed = typeof item === 'string' ? item.trim() : '';
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      keys.push(trimmed);
+    }
+  }
+  return keys;
+}
+
+/** Formats a localized non-blocking notice naming skipped protected environment keys. */
+export function formatSkippedProtectedKeysNotice(
+  summary: LaunchEnvSummary | null | undefined,
+  t: (key: string, options: { keys: string }) => string,
+): string {
+  const keys = extractSkippedProtectedKeys(summary);
+  if (keys.length === 0) return '';
+  return t('library.envPicker.skippedProtectedNotice', { keys: keys.join(', ') });
 }

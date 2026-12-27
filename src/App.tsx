@@ -53,6 +53,7 @@ import sessionStyles from './features/sessions/SessionWorkbench.module.css';
 import { applyStoredLanguage, readStoredLanguage } from './i18n';
 import { acp, mobileRemote, native, nativeAvailable, onMobileRemoteChanged } from './lib/native';
 import { formatFailure, launchFailureDetail } from './lib/feedback';
+import { formatSkippedProtectedKeysNotice } from './lib/envVars';
 import { confirmAction } from './lib/confirm';
 import { altLabel, isEditableTarget, isMac, isSidebarShortcut, modAria, modLabel, withMod } from './lib/shortcut';
 import { shouldOpenWorkbenchPalette } from './features/sessions/acp/m1Models';
@@ -998,6 +999,8 @@ export default function App() {
     const { request, mode } = recentResumePlan(descriptor, settings, session, shown);
     try {
       const result = request ? await native.launchCli(request) : await native.resumeHistorySession(id, mode);
+      const skippedNotice = formatSkippedProtectedKeysNotice(result.envSummary, t);
+      if (skippedNotice) toasts.showWarning(skippedNotice);
       const opened = workbenchSessionId(result);
       if (opened) { openWorkbenchSession(opened); return 'workbench'; }
       return 'terminal';

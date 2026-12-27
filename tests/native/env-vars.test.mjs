@@ -5,6 +5,9 @@ import {
   buildMaskedEnvPreview,
   countEnvironmentSelection,
   envScopeValue,
+  extractSkippedProtectedKeys,
+  formatSkippedProtectedKeysNotice,
+  isEnvGroupConflictError,
   isValidEnvKey,
   normalizeEnvironmentSelection,
   parseDotEnvText,
@@ -69,6 +72,25 @@ test('normalizeEnvironmentSelection and countEnvironmentSelection preserve backw
   assert.deepEqual(parseEnvScopeValue(envScopeValue({ kind: 'workspace', workspaceId: 'ws-1' })), { kind: 'workspace', workspaceId: 'ws-1' });
   assert.deepEqual(parseEnvScopeValue(envScopeValue({ kind: 'repository', repositoryId: 'repo-1' })), { kind: 'repository', repositoryId: 'repo-1' });
   assert.deepEqual(parseEnvScopeValue(envScopeValue({ kind: 'global' })), { kind: 'global' });
+
+  // Optimistic-lock conflict matcher must match real Rust cliora-storage error strings.
+  assert.equal(isEnvGroupConflictError('环境变量组已在其他窗口更改，请重新读取后再保存'), true);
+  assert.equal(isEnvGroupConflictError({ message: '环境变量组已更新，请重新读取' }), true);
+  assert.equal(isEnvGroupConflictError({ message: '环境变量组已在其他窗口更改，请重新读取后再删除' }), true);
+  assert.equal(isEnvGroupConflictError(new Error('version conflict')), true);
+  assert.equal(isEnvGroupConflictError({ message: '环境变量组已不存在' }), false);
+
+  // Protected-key conflict helpers deduplicate and format cleanly.
+  assert.deepEqual(extractSkippedProtectedKeys(null), []);
+  assert.deepEqual(extractSkippedProtectedKeys({ skippedProtectedKeys: [' OPENAI_API_KEY ', '', 'OPENAI_API_KEY', 'CLAUDE_CONFIG_DIR'] }), ['OPENAI_API_KEY', 'CLAUDE_CONFIG_DIR']);
+  assert.equal(
+    formatSkippedProtectedKeysNotice(
+      { skippedProtectedKeys: ['OPENAI_API_KEY', 'CLAUDE_CONFIG_DIR'] },
+      (key, opts) => `${key}:${opts?.keys}`,
+    ),
+    'library.envPicker.skippedProtectedNotice:OPENAI_API_KEY, CLAUDE_CONFIG_DIR',
+  );
+  assert.equal(formatSkippedProtectedKeysNotice({ skippedProtectedKeys: [] }, () => 'unused'), '');
 });
 
 test('rankEnvGroupsForContext and buildMaskedEnvPreview enforce scope priority and deterministic merge order', () => {
@@ -89,19 +111,26 @@ test('rankEnvGroupsForContext and buildMaskedEnvPreview enforce scope priority a
       id: 'g-repo', name: 'Repo', description: '', scope: { kind: 'repository', repositoryId: 'repo-1' },
       tags: [], keys: ['REPO_KEY'], entryCount: 1, secretCount: 0, missingSecretCount: 0, version: 1, updatedAt: 10, favorite: false, lastUsed: 0,
     },
+    {
+      id: 'g-all-secret', name: 'Secrets Only', description: '', scope: { kind: 'global' },
+      tags: [], keys: ['PURE_SECRET'], entryCount: 1, secretCount: 1, missingSecretCount: 0, version: 1, updatedAt: 5, favorite: false, lastUsed: 0,
+    },
   ];
 
   const ranked = rankEnvGroupsForContext(groups, { workspaceId: 'ws-1', repositoryId: 'repo-1' });
-  assert.deepEqual(ranked.map((g) => g.id), ['g-repo', 'g-ws', 'g-global', 'g-other']);
+  assert.deepEqual(ranked.map((g) => g.id), ['g-repo', 'g-ws', 'g-global', 'g-all-secret', 'g-other']);
 
   const preview = buildMaskedEnvPreview(groups, {
-    groupIds: ['g-global', 'g-ws'],
+    groupIds: ['g-global', 'g-ws', 'g-all-secret'],
     inlineOverrides: [{ key: 'SHARED', value: 'override-secret', secret: true }, { key: 'TEMP', value: '1', secret: false }],
   });
   assert.deepEqual(preview, [
     { key: 'SHARED', source: 'inline', isInline: true, secret: true, overriddenCount: 2 },
-    { key: 'ONLY_GLOBAL', source: 'Global', isInline: false, secret: true, overriddenCount: 0 },
+    // Mixed group (entryCount: 2, secretCount: 1) must not falsely mark every key as secret.
+    { key: 'ONLY_GLOBAL', source: 'Global', isInline: false, secret: false, overriddenCount: 0 },
     { key: 'WS_KEY', source: 'Workspace', isInline: false, secret: false, overriddenCount: 0 },
+    // All-secret group (entryCount: 1, secretCount: 1) has known per-key secret status.
+    { key: 'PURE_SECRET', source: 'Secrets Only', isInline: false, secret: true, overriddenCount: 0 },
     { key: 'TEMP', source: 'inline', isInline: true, secret: false, overriddenCount: 0 },
   ]);
   assert.equal(JSON.stringify(preview).includes('override-secret'), false);
@@ -138,4 +167,20 @@ test('env group IPC wrappers and SessionEnvPicker are wired into every launch an
   const workbench = read('src/features/sessions/SessionWorkbench.tsx');
   assert.ok(workbench.includes('launchEnv'), 'SessionWorkbench must wire launchEnv state');
   assert.ok(workbench.includes('failure.retry.environment'), 'SessionWorkbench retry must preserve resume environment');
+  assert.ok(workbench.includes('formatSkippedProtectedKeysNotice'), 'SessionWorkbench must surface skippedProtectedKeys');
+  for (const caller of [
+    'src/features/home/ManagedTools.tsx',
+    'src/features/home/ProjectLauncher.tsx',
+    'src/features/workspaces/WorkspaceBrowser.tsx',
+    'src/features/library/LibraryPage.tsx',
+    'src/features/records/RecordsPage.tsx',
+    'src/features/tools/ToolWorkspace.tsx',
+    'src/App.tsx',
+    'src/features/sessions/acp/AcpAuthPanel.tsx',
+  ]) {
+    assert.ok(
+      read(caller).includes('formatSkippedProtectedKeysNotice'),
+      `${caller} must surface skippedProtectedKeys notices`,
+    );
+  }
 });

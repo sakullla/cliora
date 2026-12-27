@@ -762,6 +762,7 @@ export default {
     previewInlineSource: '临时',
     previewOverridden: '覆盖前序',
     protectedNotice: '受管账号、连接密钥与适配器隔离键始终优先，冲突时自动跳过用户同名变量并保留隔离。',
+    skippedProtectedNotice: '以下变量与受管账号、连接密钥或适配器隔离键冲突，已自动跳过并保留隔离：{{keys}}',
     missingSecretWarning: '含 {{count}} 项待补填敏感值，启动前需先在资料库补齐。',
     clearAll: '清空',
     done: '完成',

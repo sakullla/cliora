@@ -265,6 +265,7 @@ export type WorkbenchLauncherProps = {
   // Session environment variable selection (R4)
   launchEnv?: LaunchEnvironmentSelection;
   onChangeLaunchEnv?: (next: LaunchEnvironmentSelection) => void;
+  skippedProtectedKeys?: string[];
 };
 
 export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
@@ -351,6 +352,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     compareLaunching = false,
     launchEnv,
     onChangeLaunchEnv,
+    skippedProtectedKeys = [],
     baseBusy,
     baseError,
     baseStale,
@@ -1439,6 +1441,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                         value={launchEnv ?? emptyEnvironmentSelection()}
                         onChange={onChangeLaunchEnv}
                         context={promptContext ? { workspaceId: promptContext.workspaceId, repositoryId: promptContext.repositoryId } : null}
+                        skippedProtectedKeys={skippedProtectedKeys}
                         disabled={launching || compareLaunching}
                       />
                     )}

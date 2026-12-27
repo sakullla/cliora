@@ -71,9 +71,24 @@ async function installEnvHarness(
         favorite: false,
         lastUsed: 0,
       },
+      {
+        id: 'env-sole-secret',
+        name: 'Sole Secret Group',
+        description: 'Contains only a single stored secret',
+        scope: { kind: 'global' },
+        tags: ['secret'],
+        entries: [
+          { key: 'ONLY_SECRET', secret: true, secretStatus: 'available' },
+        ],
+        version: 1,
+        updatedAt: 1790758700,
+        favorite: false,
+        lastUsed: 0,
+      },
     ];
     const secretStore: Record<string, string> = {
       'env-1:SECRET_TOKEN': 'TOP-SECRET-VALUE-999',
+      'env-sole-secret:ONLY_SECRET': 'SOLE-SECRET-VALUE',
     };
 
     const customAgents = [
@@ -394,6 +409,9 @@ async function installEnvHarness(
           };
         }
         if (command === 'launch_cli' || command === 'launch_workspace_cli' || command === 'resume_history_session' || command === 'resume_remote_history_session') {
+          const env = (command === 'resume_history_session' || command === 'resume_remote_history_session')
+            ? args.environment
+            : (args.request as Record<string, unknown> | undefined)?.environment;
           return {
             toolId: 'codex',
             projectId: null,
@@ -403,6 +421,12 @@ async function installEnvHarness(
             status: 'terminal_requested',
             sessionId: null,
             warnings: [],
+            ...(env ? {
+              envSummary: {
+                appliedKeys: [{ key: 'API_BASE', secret: false, source: 'Staging Base' }],
+                skippedProtectedKeys: ['OPENAI_API_KEY'],
+              },
+            } : {}),
           };
         }
         if (command === 'query_env_groups') {
@@ -456,7 +480,14 @@ async function installEnvHarness(
         if (command === 'save_env_group') {
           if (shouldConflict) {
             shouldConflict = false;
-            throw { message: '版本冲突：该环境变量组已被其他操作修改' };
+            const draft = args.draft as { id?: string | null };
+            const target = envGroups.find((item) => item.id === draft?.id);
+            if (target) {
+              target.name = `${target.name} (Remote Updated)`;
+              target.version += 1;
+            }
+            // Match the exact Rust cliora-storage optimistic-lock error message.
+            throw { message: '环境变量组已在其他窗口更改，请重新读取后再保存' };
           }
           const draft = args.draft as {
             id?: string | null;
@@ -539,25 +570,64 @@ test('Library Environment Variables: CRUD, secret masking/on-demand reveal, .env
   await expect(panel.locator('[data-env-detail="env-1"] [data-secret-masked="true"]')).toContainText('••••••••');
   await expect(panel).not.toContainText('TOP-SECRET-VALUE-999');
 
-  // Open edit dialog, reveal stored secret on demand via reveal_env_group_secret, and test optimistic lock conflict feedback.
+  // Open edit dialog, reveal stored secret on demand via reveal_env_group_secret, and verify reveal does NOT dirty the draft.
   await panel.getByRole('button', { name: '修改', exact: true }).click();
   const editDialog = page.getByRole('dialog', { name: '编辑环境变量组' });
   await expect(editDialog).toBeVisible();
   await editDialog.getByRole('button', { name: '显示敏感值' }).click();
   await expect(editDialog.locator('input[value="TOP-SECRET-VALUE-999"]')).toBeVisible();
+  // Closing immediately after Reveal without making any edit must close cleanly with no discard confirmation.
+  await editDialog.getByRole('button', { name: '关闭' }).click();
+  await expect(editDialog).toBeHidden();
 
+  // Re-open edit dialog and test real Rust optimistic-lock conflict + reload recovery button.
+  await panel.getByRole('button', { name: '修改', exact: true }).click();
+  await expect(editDialog).toBeVisible();
   await page.evaluate(() => {
     (window as unknown as { __setConflictOnNextSave: (v: boolean) => void }).__setConflictOnNextSave(true);
   });
   await editDialog.getByLabel('组名称').fill('Staging Base v2');
   await editDialog.getByRole('button', { name: '保存', exact: true }).click();
-  await expect(editDialog.getByRole('alert')).toContainText('版本冲突');
+  const conflictAlert = editDialog.getByRole('alert');
+  await expect(conflictAlert).toContainText('版本冲突');
+  const reloadBtn = conflictAlert.getByRole('button', { name: '重试读取' });
+  await expect(reloadBtn).toBeVisible();
+  await reloadBtn.click();
+  await expect(editDialog.getByLabel('组名称')).toHaveValue('Staging Base (Remote Updated)');
+  // Now close cleanly (reloaded draft is not dirty).
   await editDialog.getByRole('button', { name: '关闭' }).click();
-  // Confirm discard when dirty confirmation dialog opens
-  const discardConfirm = page.getByRole('dialog').last().getByRole('button', { name: /确认|继续|放弃|确定|离开/ });
-  if (await discardConfirm.isVisible().catch(() => false)) {
-    await discardConfirm.click();
-  }
+  await expect(editDialog).toBeHidden();
+
+  // Verify deleting a group's sole stored secret row AND renaming a stored secret row's key.
+  await panel.locator('[data-env-group-id="env-sole-secret"]').click();
+  await panel.getByRole('button', { name: '修改', exact: true }).click();
+  await expect(editDialog).toBeVisible();
+  const soleRow = editDialog.locator('[data-env-editor-row]').first();
+  // Renaming the stored secret key without filling a value must be rejected client-side and not call reveal with the unsaved key.
+  await soleRow.getByLabel('VARIABLE_NAME').fill('RENAMED_SECRET');
+  await soleRow.getByRole('button', { name: '显示敏感值' }).click();
+  const badRevealCalls = await page.evaluate(() =>
+    ((window as unknown as { __envCalls: Array<{ command: string; args: Record<string, unknown> }> }).__envCalls)
+      .filter((c) => c.command === 'reveal_env_group_secret' && c.args.key === 'RENAMED_SECRET'),
+  );
+  expect(badRevealCalls).toHaveLength(0);
+  await editDialog.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(editDialog.getByRole('alert')).toContainText('RENAMED_SECRET');
+  // Delete the sole row (button must be enabled) and save -> submits empty entries array.
+  const removeBtn = soleRow.getByRole('button', { name: '删除变量行' });
+  await expect(removeBtn).toBeEnabled();
+  await removeBtn.click();
+  await editDialog.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(editDialog).toBeHidden();
+  const soleSaveCall = await page.evaluate(() =>
+    ((window as unknown as { __envCalls: Array<{ command: string; args: Record<string, unknown> }> }).__envCalls)
+      .filter((c) => c.command === 'save_env_group')
+      .at(-1),
+  );
+  expect(soleSaveCall?.args?.draft).toMatchObject({
+    id: 'env-sole-secret',
+    entries: [],
+  });
 
   // Create new env group with .env paste import and secret toggle.
   await page.getByRole('button', { name: '新建环境变量组', exact: true }).click();
@@ -613,6 +683,9 @@ test('SessionEnvPicker wires multi-select groups and inline overrides into Libra
     await inlineRow.locator('input[type="checkbox"]').check();
     // Masked merged preview shows overridden key without leaking inline secret plaintext.
     await expect(popover.locator('[data-env-preview] [data-preview-key="SHARED_FLAG"]')).toBeVisible();
+    // Mixed group (env-1) must not falsely render a lock icon on plain keys like API_BASE, whereas inline secret TEMP_TOKEN does.
+    await expect(popover.locator('[data-env-preview] [data-preview-key="API_BASE"] svg')).toHaveCount(0);
+    await expect(popover.locator('[data-env-preview] [data-preview-key="TEMP_TOKEN"] svg')).toHaveCount(1);
     await expect(popover.locator('[data-env-preview]')).not.toContainText('inline-secret-123');
     await popover.getByRole('button', { name: '完成' }).click();
   }
@@ -625,18 +698,26 @@ test('SessionEnvPicker wires multi-select groups and inline overrides into Libra
   await expect(launchDialog.locator('[data-session-env-trigger]')).toBeVisible();
   await pickTwoGroupsAndInline(launchDialog);
   await launchDialog.locator('[data-dialog-save]').click();
+  // Protected-key conflict notice returned by launch_cli.envSummary must be surfaced visibly.
+  await expect(page.getByText(/OPENAI_API_KEY/)).toBeVisible();
 
   // 2. Records local history resume
   await page.getByRole('button', { name: '记录' }).click();
   await expect(page.getByRole('button', { name: /继续对话/ })).toBeEnabled();
   await pickTwoGroupsAndInline(page.locator('main'));
   await page.getByRole('button', { name: /继续对话/ }).click();
+  await expect(page.getByText(/OPENAI_API_KEY/)).toBeVisible();
+  // Re-opening SessionEnvPicker on Records also surfaces the skippedProtectedKeys warning.
+  await page.locator('main [data-session-env-trigger]').first().click();
+  await expect(page.locator('[data-session-env-popover] [data-env-skipped-keys]')).toContainText('OPENAI_API_KEY');
+  await page.locator('[data-session-env-popover]').getByRole('button', { name: '完成' }).click();
 
   // 3. Tools (ToolWorkspace) launch
   await page.getByRole('button', { name: '工具' }).click();
   await expect(page.locator('[data-tools-actions]')).toBeVisible();
   await pickTwoGroupsAndInline(page.locator('[data-tools-actions]'));
   await page.locator('[data-tools-actions]').getByRole('button', { name: '启动', exact: true }).click();
+  await expect(page.getByText(/OPENAI_API_KEY/)).toBeVisible();
 
   const recorded = await page.evaluate(() =>
     (window as unknown as { __envCalls: Array<{ command: string; args: Record<string, unknown> }> }).__envCalls,
@@ -679,6 +760,7 @@ test('SessionEnvPicker wires Home (HomeComposer, WorkspaceBrowser, ProjectLaunch
   await expect(launcherSubmit).toBeVisible();
   await expect(page.locator('[data-session-env-trigger][data-active="true"]')).toBeVisible();
   await launcherSubmit.click();
+  await expect(page.locator('[data-workbench-notice]')).toContainText('OPENAI_API_KEY');
 
   // Return to Home and test WorkspaceBrowser launch_workspace_cli with env selected.
   await page.getByRole('button', { name: '首页' }).click();

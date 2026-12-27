@@ -762,6 +762,7 @@ export default {
     previewInlineSource: 'Inline',
     previewOverridden: 'Overrides earlier',
     protectedNotice: 'Managed account, connection credential, and adapter isolation keys always take priority and are never overridden.',
+    skippedProtectedNotice: 'Skipped user environment variable(s) colliding with managed account, connection credential, or adapter isolation keys: {{keys}}',
     missingSecretWarning: '{{count}} missing secret value(s) — fill them in the library before launching.',
     clearAll: 'Clear',
     done: 'Done',

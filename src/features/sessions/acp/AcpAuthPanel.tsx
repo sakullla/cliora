@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { confirmAction } from '../../../lib/confirm';
+import { formatSkippedProtectedKeysNotice } from '../../../lib/envVars';
 import type { AcpSessionSnapshot } from '../../../types/acp';
 import type { LaunchPreview } from '../../../types/launch';
 import { acpProtocolLoginMethods } from '../acpSession';
@@ -69,6 +70,7 @@ export function AcpAuthPanel({ snapshot, toolName, onAuthenticate, onLoginTermin
         const preview = await onPreviewTerminalLogin();
         // The arguments are shown as the array they are, so a value that holds
         // spaces stays one argument instead of reading as two.
+        const skippedNotice = formatSkippedProtectedKeysNotice(preview.env, t);
         const facts = [
           t('sessions.acpLoginPreviewProgram', { program: preview.program }),
           t('sessions.acpLoginPreviewArgs', { args: JSON.stringify(preview.args) }),
@@ -76,6 +78,7 @@ export function AcpAuthPanel({ snapshot, toolName, onAuthenticate, onLoginTermin
           t('sessions.acpLoginPreviewDirectory', { directory: preview.directory }),
           t('sessions.acpLoginPreviewMethod', { tool: toolName }),
           preview.account ? t('sessions.acpLoginPreviewAccount', { account: preview.account }) : '',
+          skippedNotice,
         ].filter(Boolean).join('\n');
         const accepted = await confirmAction(facts, () => true, {
           title: t('sessions.acpLoginTerminal'),

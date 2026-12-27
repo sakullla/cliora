@@ -14,7 +14,7 @@ import type { ConfigurationDraft, ConfigurationSaveResult, ConfigurationSubject 
 import type { AccountImpactScope } from '../../types/accounts';
 import type { LaunchEnvironmentSelection, Project, TrayRepairTarget } from '../../types/launch';
 import { SessionEnvPicker } from '../../components/SessionEnvPicker';
-import { emptyEnvironmentSelection, normalizeEnvironmentSelection } from '../../lib/envVars';
+import { emptyEnvironmentSelection, extractSkippedProtectedKeys, formatSkippedProtectedKeysNotice, normalizeEnvironmentSelection } from '../../lib/envVars';
 import type { RemoteCliProbe, RemoteToolStore } from '../../types/remote';
 import type { BusinessWorkspace } from '../../types/workspaces';
 import { FOCUS_REFRESH_INTERVAL, WORKSPACES_CHANGED } from '../../lib/workspaceEvents';
@@ -186,6 +186,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   const [accountUsageQuery, setAccountUsageQuery] = useState<UsageQuery | null>(null);
   const [launching, setLaunching] = useState(false);
   const [launchEnv, setLaunchEnv] = useState<LaunchEnvironmentSelection>(emptyEnvironmentSelection);
+  const [skippedEnvKeys, setSkippedEnvKeys] = useState<string[]>([]);
   const quota = useUsageQuota(active && remoteTargetId === 'local' && (resource === 'config' || resource === 'accounts'));
   const accounts = useAccounts(toolId, active && (resource === 'config' || resource === 'accounts' || !!frame), remoteTargetId === 'local' ? null : remoteTargetId);
   const loadSequence = useRef(0);
@@ -494,9 +495,18 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
       const environment = normalizeEnvironmentSelection(launchEnv);
       const request = { toolId, projectId, sessionId: null, ...(projectId ? { remoteIntent: { kind: 'new' as const } } : {}), mode: preferredLaunchMode(settings, 'cli', preferredYoloAvailable(descriptor, settings, { remote: !!projectId })), directory, worktreeIntent: worktreeIntentForNewWorkbench(settings, { desktop, remote: !!projectId }), ...(environment ? { environment } : {}) };
       const result = await native.launchCli(request);
+      const skippedKeys = extractSkippedProtectedKeys(result.envSummary);
+      setSkippedEnvKeys(skippedKeys);
+      const skippedNotice = formatSkippedProtectedKeysNotice(result.envSummary, t);
       const opened = workbenchSessionId(result);
-      if (opened) { onWorkbenchSession?.(opened); return; }
-      setNotice(desktop ? t('tools.workspace.launchedDesktop', { name: descriptor?.name ?? toolId }) : t('tools.workspace.launched', { name: descriptor?.name ?? toolId }));
+      if (opened) {
+        if (skippedNotice) setWarning(skippedNotice);
+        onWorkbenchSession?.(opened);
+        return;
+      }
+      const launchedText = desktop ? t('tools.workspace.launchedDesktop', { name: descriptor?.name ?? toolId }) : t('tools.workspace.launched', { name: descriptor?.name ?? toolId });
+      if (skippedNotice) setWarning(`${launchedText} ${skippedNotice}`);
+      else setNotice(launchedText);
     } catch (failure) {
       if (await failedInWorkbench(desktop)) {
         const settings = await native.getLaunchSettings().catch(() => null);
@@ -962,7 +972,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
       <div className={styles.scopeBar} data-tools-scope hidden={!scoped}><span className={styles.scopeLabel} aria-hidden="true">{t('tools.workspace.scopeApplies')}</span><FilterSelect className={styles.projectSelect} label={t('tools.workspace.scopeLabel')} title={scope === 'global' ? t(isRemote ? 'tools.workspace.scopeGlobalRemoteHint' : 'tools.workspace.scopeGlobalHint') : t('tools.workspace.scopeProjectHint', { path: displayPath(projectPath) })} value={scope === 'global' ? '__global__' : projectPath} forceSearch searchLabel={t('home.launcher.searchLabel')} options={scopeOptions} onChange={value => void switchScope(value === '__global__' ? 'global' : 'project', value === '__global__' ? '' : value)} onPickFolder={() => void pickProject()} pickFolderLabel={t('common.filterSelect.pickFolder')} /></div>
       {resource === 'config' && workspace && <div className={styles.barActions} data-tools-actions>
         <span className={styles.barSecondary}>
-          {descriptor.launchForm !== 'desktop' && <SessionEnvPicker variant="quiet" value={launchEnv} onChange={setLaunchEnv} disabled={launching} />}
+          {descriptor.launchForm !== 'desktop' && <SessionEnvPicker variant="quiet" value={launchEnv} onChange={(next) => { setLaunchEnv(next); setSkippedEnvKeys([]); }} skippedProtectedKeys={skippedEnvKeys} disabled={launching} />}
           <Button variant="ghost" size="sm" icon={<Icon name="play" size={14} />} title={launchBlocks || launchTitle} disabled={launching} aria-disabled={!!launchBlocks || undefined} onClick={requestLaunch} onContextMenu={(event) => { event.preventDefault(); requestLaunch(); }}>{launching ? t('tools.workspace.launching') : t('home.tools.launch')}</Button>
           <Button variant="ghost" size="sm" icon={<Icon name="settings" size={14} />} title={t('tools.workspace.commonTitle')} onPointerEnter={warmEditor} onFocus={warmEditor} onClick={() => void openFrame('common')}>{t('tools.workspace.common')}</Button>
           {currentFile && <Button data-kind="native" variant="ghost" size="sm" icon={<Icon name="file" size={14} />} title={`${t('tools.workspace.currentFileHint')}${!isRemote && nativeFileLabel ? `\n${nativeFileLabel}` : ''}`} onPointerEnter={warmEditor} onFocus={warmEditor} onClick={() => void openFrame('current')}>{t('tools.workspace.currentFile')}</Button>}

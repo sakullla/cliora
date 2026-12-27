@@ -10,7 +10,7 @@ import type { LaunchEnvironmentSelection, LaunchRequest } from '../../types/laun
 import type { LaunchPreferences } from './useLaunchSettings';
 import { cappedLaunchMode, preferredLaunchMode, worktreeIntentForNewWorkbench } from '../../types/launch';
 import { SessionEnvPicker } from '../../components/SessionEnvPicker';
-import { emptyEnvironmentSelection, normalizeEnvironmentSelection } from '../../lib/envVars';
+import { emptyEnvironmentSelection, extractSkippedProtectedKeys, formatSkippedProtectedKeysNotice, normalizeEnvironmentSelection } from '../../lib/envVars';
 import { preferredYoloAvailable, type AdapterDescriptor, type ApplyComparison, type RegisteredToolWorkspace, type ToolProbe } from '../../types/native';
 import type { RemoteCliProbe } from '../../types/remote';
 import type { WorkspaceOpenIntent } from '../tools/ToolWorkspace';
@@ -165,6 +165,7 @@ export function ManagedTools({ tools, launchPreferences, visible = true, remoteT
   const [conflictError, setConflictError] = useState('');
   const [conflictBusy, setConflictBusy] = useState(false);
   const [toolEnvs, setToolEnvs] = useState<Record<string, LaunchEnvironmentSelection>>({});
+  const [toolSkippedKeys, setToolSkippedKeys] = useState<Record<string, string[]>>({});
   const generation = useRef(0);
   const requests = useRef(new Map<string, number>());
   const recheck = useRef<(toolId: string) => void>(() => {});
@@ -417,10 +418,19 @@ export function ManagedTools({ tools, launchPreferences, visible = true, remoteT
       const environment = normalizeEnvironmentSelection(toolEnvs[toolId]);
       request = { toolId, projectId: remoteProjectId, sessionId: null, ...(remote ? { remoteIntent: { kind: 'new' as const } } : {}), mode: cappedLaunchMode(modeOf(launchSettings), modeOf(settings)), directory, worktreeIntent: unread && !desktop && !remote ? 'preference' : worktreeIntentForNewWorkbench(settings, { desktop, remote }), ...(environment ? { environment } : {}) };
       const result = await native.launchCli(request);
+      const skippedKeys = extractSkippedProtectedKeys(result.envSummary);
+      setToolSkippedKeys((prev) => ({ ...prev, [toolId]: skippedKeys }));
+      const skippedNotice = formatSkippedProtectedKeysNotice(result.envSummary, t);
       markRecent(toolId);
       const opened = workbenchSessionId(result);
-      if (opened) { onWorkbenchSession?.(opened); setStates((old) => ({ ...old, [toolId]: settle(previous, null) })); return; }
-      const notice = lineNotice('ok', desktop ? t('home.tools.launchedDesktop', { name: toolName }) : t('home.tools.launchedCli', { name: toolName }));
+      if (opened) {
+        if (skippedNotice) toasts?.showWarning(skippedNotice);
+        onWorkbenchSession?.(opened);
+        setStates((old) => ({ ...old, [toolId]: settle(previous, null) }));
+        return;
+      }
+      if (skippedNotice) toasts?.showWarning(skippedNotice);
+      const notice = lineNotice('ok', desktop ? t('home.tools.launchedDesktop', { name: toolName }) : t('home.tools.launchedCli', { name: toolName }), skippedNotice || undefined);
       setStates((old) => ({ ...old, [toolId]: settle(previous, notice) }));
       clearNoticeLater(toolId, notice);
     } catch (error) {
@@ -605,7 +615,7 @@ export function ManagedTools({ tools, launchPreferences, visible = true, remoteT
         <div className={styles.status}>{status}</div>
         <div className={styles.rowActions}>
           <button type="button" className={styles.favorite} aria-pressed={favorites.includes(tool.id)} aria-label={t('home.tools.favorite', { name: tool.name })} title={favorites.includes(tool.id) ? t('home.tools.unfavoriteTitle') : t('home.tools.favoriteTitle')} onClick={() => toggleFavorite(tool.id)}><Icon name="star" size={14} /></button>
-          {!desktop && installed && <SessionEnvPicker compact variant="quiet" value={toolEnvs[tool.id] ?? emptyEnvironmentSelection()} onChange={(next) => setToolEnvs((prev) => ({ ...prev, [tool.id]: next }))} disabled={!!loaded?.busy} />}
+          {!desktop && installed && <SessionEnvPicker compact variant="quiet" value={toolEnvs[tool.id] ?? emptyEnvironmentSelection()} onChange={(next) => { setToolEnvs((prev) => ({ ...prev, [tool.id]: next })); setToolSkippedKeys((prev) => ({ ...prev, [tool.id]: [] })); }} skippedProtectedKeys={toolSkippedKeys[tool.id]} disabled={!!loaded?.busy} />}
           {isRemote && remote?.detail ? <Button size="sm" className={styles.recheck} icon={<Icon name="refresh" size={14} />} disabled={remoteChecking.has(tool.id)} onClick={() => setRemoteProbeRetry((value) => value + 1)}>{remoteChecking.has(tool.id) ? t('home.tools.statusChecking') : t('home.tools.recheck')}</Button>
             : !installed && (workspace || loaded?.error) ? <Button size="sm" className={styles.recheck} icon={<Icon name="refresh" size={14} />} disabled={checking.has(tool.id) || remoteChecking.has(tool.id) || loaded?.busy} onClick={() => isRemote ? setRemoteProbeRetry((value) => value + 1) : recheck.current(tool.id)}>{checking.has(tool.id) || remoteChecking.has(tool.id) ? t('home.tools.statusChecking') : t('home.tools.recheck')}</Button>
             : <Button size="sm" icon={<Icon name="play" size={14} />} disabled={!installed || loaded?.busy} loading={loaded?.activity === 'launch'} title={launchTitle} onClick={() => void launchTool(tool.id)} onContextMenu={(event) => { event.preventDefault(); if (!installed || loaded?.busy) return; void launchTool(tool.id, true); }}>{loaded?.activity === 'launch' ? t('home.tools.launching') : t('home.tools.launch')}</Button>}
