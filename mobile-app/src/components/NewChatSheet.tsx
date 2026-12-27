@@ -17,6 +17,7 @@ import {
   buildResumeSessionRequest,
   extractTargetProjects,
   findToolConfigCatalog,
+  hasExtendedLaunchFields,
   loadObservedAcpConfigCatalog,
   mergeAcpConfigCatalogs,
   normalizeCatalogAdapters,
@@ -29,6 +30,7 @@ import type {
   LaunchResult,
   RemoteAcpAttachment,
   RemoteAcpInitialSetting,
+  RemoteLaunchRequest,
   RemotePromptSummary,
   RemoteWorktreeBase,
   WorktreeBasePreview,
@@ -185,6 +187,9 @@ export function NewChatSheet({
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pendingCompatRequest, setPendingCompatRequest] = useState<RemoteLaunchRequest | null>(
+    null,
+  );
 
   const stopVoiceDictation = useCallback(() => {
     const rec = recognitionRef.current;
@@ -222,17 +227,20 @@ export function NewChatSheet({
       setSelectedPresetId('');
       setInitialSettings([]);
       setTargetId('local');
+      setPendingCompatRequest(null);
       return;
     }
 
     let active = true;
     setError(null);
+    setPendingCompatRequest(null);
     setCatalogState('loading');
 
     if (initialResume) {
       setShowAdvanced(true);
       setInteraction('acp');
       setSelectedToolId(initialResume.toolId);
+      setYoloTool(null);
       setSelectedResume({
         id: `resume:${initialResume.nativeSessionId}`,
         toolId: initialResume.toolId,
@@ -288,27 +296,57 @@ export function NewChatSheet({
     [catalog, targetId],
   );
 
-  const adapters = useMemo(() => {
-    const normalized = normalizeCatalogAdapters(catalog?.adapters ?? []);
-    return normalized.filter(
-      (a) =>
-        a.launchSupported &&
-        (targetId !== 'local' || a.installed) &&
-        (interaction === 'acp'
-          ? a.acpSupported && (targetId === 'local' || !a.remoteAcpRefusal)
-          : !a.custom),
-    );
-  }, [catalog, interaction, targetId]);
+  const allAdapters = useMemo(
+    () => normalizeCatalogAdapters(catalog?.adapters ?? []),
+    [catalog],
+  );
+
+  const adapters = useMemo(
+    () =>
+      allAdapters.filter(
+        (a) =>
+          a.launchSupported &&
+          (targetId !== 'local' || a.installed) &&
+          (interaction === 'acp'
+            ? a.acpSupported && (targetId === 'local' || !a.remoteAcpRefusal)
+            : !a.custom),
+      ),
+    [allAdapters, interaction, targetId],
+  );
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId) ?? projects[0];
-  const selectedTool = adapters.find((tool) => tool.id === selectedToolId) ?? adapters[0];
+  const selectedTool = selectedResume
+    ? allAdapters.find((tool) => tool.id === selectedResume.toolId)
+    : adapters.find((tool) => tool.id === selectedToolId) ?? adapters[0];
   const supportsYolo = supportsLaunchYolo(selectedTool, interaction);
   const allowYolo = capabilities.canLaunchYolo && supportsYolo;
-  const yolo = allowYolo && yoloTool === selectedTool?.id;
+  const yolo = Boolean(selectedTool && allowYolo && yoloTool === selectedTool.id);
 
   useEffect(() => {
-    if (!allowYolo || selectedTool?.id !== yoloTool) setYoloTool(null);
-  }, [allowYolo, selectedTool?.id, yoloTool]);
+    if (!allowYolo || !selectedTool || selectedTool.id !== yoloTool) setYoloTool(null);
+  }, [allowYolo, selectedTool, yoloTool]);
+
+  // Clear any pending basic-compat fallback prompt whenever the user modifies launch options
+  useEffect(() => {
+    setPendingCompatRequest(null);
+  }, [
+    targetId,
+    selectedProjectId,
+    useCustomPath,
+    pathDraft,
+    selectedToolId,
+    interaction,
+    worktreeChoice,
+    existingWorktreePath,
+    worktreeBaseKind,
+    worktreeBaseRef,
+    worktreeBranch,
+    selectedResume,
+    selectedPresetId,
+    initialSettings,
+    attachments,
+    yoloTool,
+  ]);
 
   // Reset worktree mode when switching to remote target
   useEffect(() => {
@@ -604,13 +642,17 @@ export function NewChatSheet({
         (custom ? customPath.trim().length > 0 : Boolean(selectedProject)) &&
         (worktreeChoice !== 'create' || !worktreePreviewError));
 
-  const handleStart = async () => {
-    if (!canStart || !hostId) return;
+  const handleStart = async (compatOverride?: RemoteLaunchRequest) => {
+    if (!hostId || submitting) return;
+    if (!compatOverride && !canStart) return;
+    if (!compatOverride && !selectedResume && !selectedTool) return;
     stopVoiceDictation();
     setSubmitting(true);
     setError(null);
-    try {
-      const req = selectedResume
+
+    const req =
+      compatOverride ??
+      (selectedResume
         ? buildResumeSessionRequest({
             session: selectedResume,
             interaction,
@@ -620,7 +662,7 @@ export function NewChatSheet({
             catalog,
           })
         : buildNewSessionRequest({
-            toolId: selectedTool.id,
+            toolId: selectedTool!.id,
             interaction,
             targetId,
             locationKind: custom ? 'custom' : 'project',
@@ -651,22 +693,24 @@ export function NewChatSheet({
                 : [],
             acpInitialSettings: initialSettings,
             catalogEntry: toolConfigCatalog,
-          });
+          }));
 
-      let result: LaunchResult;
-      try {
-        result = await remoteRpc.launchSession(req, hostId);
-      } catch (err) {
-        if (!isUnsupportedHostMethodError(err)) throw err;
-        const basic = buildBasicCompatLaunchRequest(req);
-        result = await remoteRpc.launchSession(basic, hostId);
-      }
+    try {
+      const result = await remoteRpc.launchSession(req, hostId);
+      setPendingCompatRequest(null);
       setPromptText('');
       setAttachments([]);
       setSelectedResume(null);
       onLaunched(result);
     } catch (err) {
-      setError(normalizeCommandError(err).message);
+      if (!compatOverride && isUnsupportedHostMethodError(err) && hasExtendedLaunchFields(req)) {
+        // Require explicit user confirmation before dropping worktree_mode/attachments/initial_settings
+        setPendingCompatRequest(buildBasicCompatLaunchRequest(req));
+        setError(t('launch.olderHostCompatHint'));
+      } else {
+        setPendingCompatRequest(null);
+        setError(normalizeCommandError(err).message);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -737,7 +781,11 @@ export function NewChatSheet({
                 <button
                   type="button"
                   className={styles.toggleLink}
-                  onClick={() => setSelectedResume(null)}
+                  onClick={() => {
+                    setSelectedResume(null);
+                    setYoloTool(null);
+                    setError(null);
+                  }}
                   data-testid="new-chat-clear-resume-btn"
                 >
                   {t('common.cancel')}
@@ -1061,7 +1109,11 @@ export function NewChatSheet({
                         type="button"
                         aria-pressed={!selectedResume}
                         className={`${styles.chipSmall} ${!selectedResume ? styles.chipActive : ''}`}
-                        onClick={() => setSelectedResume(null)}
+                        onClick={() => {
+                          setSelectedResume(null);
+                          setYoloTool(null);
+                          setError(null);
+                        }}
                         data-testid="new-chat-resume-none"
                       >
                         {t('newChat.resumeNone')}
@@ -1082,7 +1134,10 @@ export function NewChatSheet({
                               }`}
                               onClick={() => {
                                 setSelectedResume(item);
+                                setSelectedToolId(item.toolId);
                                 setInteraction('acp');
+                                setYoloTool(null);
+                                setError(null);
                               }}
                               data-testid={`new-chat-resume-item-${item.id}`}
                             >
@@ -1354,17 +1409,33 @@ export function NewChatSheet({
             {error && (
               <div className={styles.error} role="alert">
                 {error}
-                {interaction === 'acp' && selectedTool && !selectedTool.custom && (
+                {pendingCompatRequest && (
                   <div>
                     <button
                       type="button"
                       className={styles.toggleLink}
-                      onClick={() => switchInteraction('terminal')}
+                      disabled={submitting}
+                      onClick={() => void handleStart(pendingCompatRequest)}
+                      data-testid="new-chat-basic-compat-btn"
                     >
-                      {t('launch.guard.switchToPty')}
+                      {t('launch.olderHostCompatAction')}
                     </button>
                   </div>
                 )}
+                {!pendingCompatRequest &&
+                  interaction === 'acp' &&
+                  selectedTool &&
+                  !selectedTool.custom && (
+                    <div>
+                      <button
+                        type="button"
+                        className={styles.toggleLink}
+                        onClick={() => switchInteraction('terminal')}
+                      >
+                        {t('launch.guard.switchToPty')}
+                      </button>
+                    </div>
+                  )}
               </div>
             )}
 

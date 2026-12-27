@@ -168,6 +168,7 @@ export function OverviewScreen({
   const [historyDetailError, setHistoryDetailError] = useState<string | null>(null);
 
   const requestSeqRef = useRef(0);
+  const historyDetailSeqRef = useRef(0);
   const hostIdRef = useRef(hostId);
   hostIdRef.current = hostId;
 
@@ -176,6 +177,7 @@ export function OverviewScreen({
     true,
     () => {
       if (selectedHistory) {
+        ++historyDetailSeqRef.current;
         setSelectedHistory(null);
         return true;
       }
@@ -188,6 +190,7 @@ export function OverviewScreen({
   // Strictly reset all host-scoped state when switching hosts (R6 zero cross-host leakage)
   useEffect(() => {
     ++requestSeqRef.current;
+    ++historyDetailSeqRef.current;
     setSnapshot(null);
     setFromCache(false);
     setCachedAt(null);
@@ -195,6 +198,7 @@ export function OverviewScreen({
     setHistoryItems([]);
     setSelectedHistory(null);
     setHistoryDetail(null);
+    setHistoryDetailLoading(false);
     setHistoryDetailError(null);
     setHistoryQuery('');
     setHistoryToolFilter('all');
@@ -335,20 +339,29 @@ export function OverviewScreen({
   }, [activeTab, hostId, isOnline, historyQuery, historyToolFilter]);
 
   const openHistoryDetail = async (item: HistorySession) => {
+    const targetHostId = hostId;
+    const detailSeq = ++historyDetailSeqRef.current;
     setSelectedHistory(item);
     setHistoryDetail(null);
     setHistoryDetailError(null);
-    if (!hostId || !isOnline) return;
+    if (!targetHostId || !isOnline) {
+      setHistoryDetailLoading(false);
+      return;
+    }
     setHistoryDetailLoading(true);
     try {
-      const detail = await remoteRpc.overviewHistoryDetail(item.id, item.toolId, hostId);
-      if (hostIdRef.current !== hostId) return;
+      // Desktop handle_overview_history_detail treats non-empty source != "local" as SSH target_id;
+      // overview history entries come from the desktop local history DB, so pass source = null.
+      const detail = await remoteRpc.overviewHistoryDetail(item.id, null, targetHostId);
+      if (detailSeq !== historyDetailSeqRef.current || hostIdRef.current !== targetHostId) return;
       setHistoryDetail(detail);
     } catch (err) {
-      if (hostIdRef.current !== hostId) return;
+      if (detailSeq !== historyDetailSeqRef.current || hostIdRef.current !== targetHostId) return;
       setHistoryDetailError(normalizeCommandError(err).message);
     } finally {
-      if (hostIdRef.current === hostId) setHistoryDetailLoading(false);
+      if (detailSeq === historyDetailSeqRef.current && hostIdRef.current === targetHostId) {
+        setHistoryDetailLoading(false);
+      }
     }
   };
 
@@ -802,7 +815,10 @@ export function OverviewScreen({
 
       <BottomSheet
         open={Boolean(selectedHistory)}
-        onClose={() => setSelectedHistory(null)}
+        onClose={() => {
+          ++historyDetailSeqRef.current;
+          setSelectedHistory(null);
+        }}
         title={selectedHistory?.title || t('overview.historyDetailTitle')}
         subtitle={
           selectedHistory

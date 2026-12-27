@@ -15,7 +15,6 @@ import {
   type AcpDiffComment,
 } from '@cliora/features/sessions/acp/diffCommentsModel';
 import {
-  diffHunkRanges,
   extractDiffHunks,
   stepHunkIndex,
   type DiffHunk,
@@ -91,7 +90,7 @@ type RewindConfirmState =
   | {
       kind: 'turn';
       checkpoint: AcpCheckpointSummary;
-      target: RewindTarget;
+      target: Extract<RewindTarget, { kind: 'turn' }>;
       preview: AcpRevertPreview | null;
       previewError: string | null;
       previewBlocked?: boolean;
@@ -103,7 +102,7 @@ type RewindConfirmState =
       startLine: number;
       oldCount: number;
       newCount: number;
-      target: RewindTarget;
+      target: Extract<RewindTarget, { kind: 'hunk' }>;
       previewError: string | null;
       previewBlocked?: boolean;
     }
@@ -139,6 +138,14 @@ function isSafeExternalUrl(raw: string | null | undefined): string | null {
 
 function isRevertPreviewPayload(val: unknown): val is AcpRevertPreview {
   return Boolean(val && typeof val === 'object' && Array.isArray((val as AcpRevertPreview).files));
+}
+
+function isReviewFileDiffPayload(val: unknown): val is AcpReviewFileDiff {
+  return Boolean(
+    val &&
+      typeof val === 'object' &&
+      typeof (val as AcpReviewFileDiff).available === 'boolean',
+  );
 }
 
 function formatCheckpointTime(ms: number, locale: string): string {
@@ -204,8 +211,19 @@ export function ChangesScreen({
   const { t, locale } = useMobileI18n();
   const caps = capabilities ?? DEFAULT_FALLBACK_CAPS;
   const hostKey = hostId || 'default';
-  const commentKey = `${hostKey}::${sessionId}`;
+  const sessionKey = `${hostKey}::${sessionId}`;
+  const commentKey = sessionKey;
   const allComments = useSessionDiffComments(commentKey);
+
+  const sessionKeyRef = useRef(sessionKey);
+  sessionKeyRef.current = sessionKey;
+  const prevSessionKeyRef = useRef(sessionKey);
+
+  const filesSeqRef = useRef(0);
+  const checkpointsSeqRef = useRef(0);
+  const gitStatusSeqRef = useRef(0);
+  const fileDiffSeqRef = useRef(0);
+  const rewindPreviewSeqRef = useRef(0);
 
   const [activeTab, setActiveTab] = useState<ChangesTab>('files');
   const [reviewScope, setReviewScope] = useState<DiffReviewScope>('all');
@@ -217,8 +235,16 @@ export function ChangesScreen({
   const [checkpoints, setCheckpoints] = useState<AcpCheckpointList | null>(null);
   const [checkpointsLoading, setCheckpointsLoading] = useState(false);
 
-  // Selected file diff state
-  const [selectedPath, setSelectedPath] = useState<string | null>(initialPath);
+  // Selected file diff state (bound to sessionKey so switching session never flashes or fetches stale paths)
+  const [selectedPathEntry, setSelectedPathEntry] = useState<{
+    key: string;
+    path: string | null;
+  }>({ key: sessionKey, path: initialPath });
+  const selectedPath =
+    selectedPathEntry.key === sessionKey ? selectedPathEntry.path : initialPath;
+  const setSelectedPath = useCallback((next: string | null) => {
+    setSelectedPathEntry({ key: sessionKeyRef.current, path: next });
+  }, []);
   const [fileDiff, setFileDiff] = useState<AcpWorktreeFileDiff | null>(null);
   const [fileReview, setFileReview] = useState<AcpReviewFileDiff | null>(null);
   const [fileTexts, setFileTexts] = useState<{ before: string | null; after: string } | null>(null);
@@ -241,7 +267,7 @@ export function ChangesScreen({
   const [lastUndo, setLastUndo] = useState<{ undoId: string; summary: string } | null>(null);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
 
-  // Git delivery state (preserved across errors so users never lose Commit/PR drafts)
+  // Git delivery state (preserved across errors within a session, reset when switching session/host)
   const [gitStatus, setGitStatus] = useState<GitDeliveryStatus | null>(null);
   const [gitLoading, setGitLoading] = useState(false);
   const [gitError, setGitError] = useState<string | null>(null);
@@ -259,6 +285,57 @@ export function ChangesScreen({
   const [prDraft, setPrDraft] = useState(false);
   const [prResult, setPrResult] = useState<GitCreatePrResult | null>(null);
 
+  // Reset all session/host-scoped state and invalidate in-flight RPCs whenever sessionId or hostId changes
+  useEffect(() => {
+    if (prevSessionKeyRef.current === sessionKey) return;
+    prevSessionKeyRef.current = sessionKey;
+    ++filesSeqRef.current;
+    ++checkpointsSeqRef.current;
+    ++gitStatusSeqRef.current;
+    ++fileDiffSeqRef.current;
+    ++rewindPreviewSeqRef.current;
+
+    setSelectedPathEntry({ key: sessionKey, path: initialPath ?? null });
+    if (initialPath) setActiveTab('files');
+    setChanges(null);
+    setLoading(true);
+    setError(null);
+    setCheckpoints(null);
+    setCheckpointsLoading(false);
+    setFileDiff(null);
+    setFileReview(null);
+    setFileTexts(null);
+    setFileLoading(false);
+    setFileError(null);
+    setActiveHunkIndex(0);
+    hunkRefs.current.clear();
+    setDraftComment(null);
+    setEditingCommentId(null);
+    setEditingCommentBody('');
+    setRewindConfirm(null);
+    setRewindPreviewLoading(false);
+    setRewindBusy(false);
+    setRewindError(null);
+    setLastUndo(null);
+    setInlineNotice(null);
+    setGitStatus(null);
+    setGitLoading(false);
+    setGitError(null);
+    setGitBusy(false);
+    setCommitTitle('');
+    setCommitBody('');
+    setCommitStageAll(false);
+    setPushSetUpstream(true);
+    setMergeMode('merge');
+    setMergeTargetBranch('');
+    setMergeOutcome(null);
+    setPrTitle('');
+    setPrBody('');
+    setPrBaseBranch('');
+    setPrDraft(false);
+    setPrResult(null);
+  }, [sessionKey, initialPath]);
+
   const notify = useCallback(
     (msg: string) => {
       if (onToast) onToast(msg);
@@ -272,14 +349,17 @@ export function ChangesScreen({
       setSelectedPath(initialPath);
       setActiveTab('files');
     }
-  }, [initialPath]);
+  }, [initialPath, setSelectedPath]);
 
   useBackHandler(
     BACK_PRIORITY.SESSION_SUBVIEW,
     !embedded || Boolean(selectedPath || rewindConfirm),
     () => {
       if (rewindConfirm) {
-        if (!rewindBusy) setRewindConfirm(null);
+        if (!rewindBusy) {
+          ++rewindPreviewSeqRef.current;
+          setRewindConfirm(null);
+        }
         return true;
       }
       if (selectedPath) {
@@ -315,46 +395,64 @@ export function ChangesScreen({
   );
 
   const loadFiles = useCallback(async () => {
+    const reqKey = sessionKey;
+    const seq = ++filesSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const res = await remoteRpc.acpGetWorktreeDiff(sessionId, hostId);
+      if (filesSeqRef.current !== seq || sessionKeyRef.current !== reqKey) return;
       setChanges(res);
     } catch (err) {
+      if (filesSeqRef.current !== seq || sessionKeyRef.current !== reqKey) return;
       setError(normalizeCommandError(err).message);
     } finally {
-      setLoading(false);
+      if (filesSeqRef.current === seq && sessionKeyRef.current === reqKey) {
+        setLoading(false);
+      }
     }
-  }, [sessionId, hostId]);
+  }, [sessionId, hostId, sessionKey]);
 
   const loadCheckpoints = useCallback(async () => {
+    const reqKey = sessionKey;
+    const seq = ++checkpointsSeqRef.current;
     setCheckpointsLoading(true);
     try {
       const list = await remoteRpc.acpListCheckpoints(sessionId, hostId);
+      if (checkpointsSeqRef.current !== seq || sessionKeyRef.current !== reqKey) return;
       setCheckpoints(list);
     } catch {
+      if (checkpointsSeqRef.current !== seq || sessionKeyRef.current !== reqKey) return;
       setCheckpoints(null);
     } finally {
-      setCheckpointsLoading(false);
+      if (checkpointsSeqRef.current === seq && sessionKeyRef.current === reqKey) {
+        setCheckpointsLoading(false);
+      }
     }
-  }, [sessionId, hostId]);
+  }, [sessionId, hostId, sessionKey]);
 
   const loadGitStatus = useCallback(async () => {
+    const reqKey = sessionKey;
+    const seq = ++gitStatusSeqRef.current;
     setGitLoading(true);
     setGitError(null);
     try {
       const st = await remoteRpc.gitDeliveryStatus(sessionId, hostId);
+      if (gitStatusSeqRef.current !== seq || sessionKeyRef.current !== reqKey) return;
       setGitStatus(st);
       if (st.defaultBaseBranch) {
         setMergeTargetBranch((prev) => prev || st.defaultBaseBranch || '');
         setPrBaseBranch((prev) => prev || st.defaultBaseBranch || '');
       }
     } catch (err) {
+      if (gitStatusSeqRef.current !== seq || sessionKeyRef.current !== reqKey) return;
       setGitError(formatPermissionError(err));
     } finally {
-      setGitLoading(false);
+      if (gitStatusSeqRef.current === seq && sessionKeyRef.current === reqKey) {
+        setGitLoading(false);
+      }
     }
-  }, [sessionId, hostId, formatPermissionError]);
+  }, [sessionId, hostId, sessionKey, formatPermissionError]);
 
   useEffect(() => {
     void loadFiles();
@@ -369,10 +467,13 @@ export function ChangesScreen({
 
   const loadFileDiff = useCallback(
     async (path: string, scope: DiffReviewScope) => {
+      const reqKey = sessionKey;
+      const seq = ++fileDiffSeqRef.current;
       setFileLoading(true);
       setFileError(null);
       try {
         const { wt, review, texts } = await fetchReviewSources(sessionId, path, hostId, scope);
+        if (fileDiffSeqRef.current !== seq || sessionKeyRef.current !== reqKey) return;
         setFileDiff(wt);
         setFileReview(review);
         setFileTexts(texts);
@@ -381,22 +482,27 @@ export function ChangesScreen({
           reconcileDiffComments(commentKey, path, directory, texts.before, texts.after, scope);
         }
       } catch (err) {
+        if (fileDiffSeqRef.current !== seq || sessionKeyRef.current !== reqKey) return;
         setFileDiff(null);
         setFileReview(null);
         setFileTexts(null);
         setFileError(normalizeCommandError(err).message);
       } finally {
-        setFileLoading(false);
+        if (fileDiffSeqRef.current === seq && sessionKeyRef.current === reqKey) {
+          setFileLoading(false);
+        }
       }
     },
-    [sessionId, hostId, commentKey, directory],
+    [sessionId, hostId, sessionKey, commentKey, directory],
   );
 
   useEffect(() => {
     if (!selectedPath) {
+      ++fileDiffSeqRef.current;
       setFileDiff(null);
       setFileReview(null);
       setFileTexts(null);
+      setFileLoading(false);
       setFileError(null);
       setDraftComment(null);
       setEditingCommentId(null);
@@ -436,7 +542,6 @@ export function ChangesScreen({
   }, [fileTexts]);
 
   const hunks = useMemo(() => extractDiffHunks(diffRows), [diffRows]);
-  const hunkRanges = useMemo(() => diffHunkRanges(diffRows, hunks), [diffRows, hunks]);
 
   const hunkStartMap = useMemo(() => {
     const map = new Map<number, DiffHunk>();
@@ -544,7 +649,9 @@ export function ChangesScreen({
       notify(caps.isReadOnly ? t('diff.readonlyRewind') : t('changes.gitHighRiskLocked'));
       return;
     }
-    const target: RewindTarget = { kind: 'turn', turn_id: cp.turnId };
+    const reqKey = sessionKey;
+    const reqSeq = ++rewindPreviewSeqRef.current;
+    const target: Extract<RewindTarget, { kind: 'turn' }> = { kind: 'turn', turn_id: cp.turnId };
     setRewindError(null);
     setRewindPreviewLoading(true);
     setRewindConfirm({
@@ -556,6 +663,7 @@ export function ChangesScreen({
     });
     try {
       const res = await remoteRpc.acpPreviewRewind(sessionId, target, hostId);
+      if (rewindPreviewSeqRef.current !== reqSeq || sessionKeyRef.current !== reqKey) return;
       setRewindConfirm((prev) =>
         prev && prev.kind === 'turn' && prev.checkpoint.turnId === cp.turnId
           ? {
@@ -566,6 +674,7 @@ export function ChangesScreen({
           : prev,
       );
     } catch (err) {
+      if (rewindPreviewSeqRef.current !== reqSeq || sessionKeyRef.current !== reqKey) return;
       const norm = normalizeCommandError(err);
       const blocked =
         norm.code === 'forbidden_read_only' || norm.code === 'forbidden_high_risk_locked';
@@ -576,7 +685,9 @@ export function ChangesScreen({
           : prev,
       );
     } finally {
-      setRewindPreviewLoading(false);
+      if (rewindPreviewSeqRef.current === reqSeq && sessionKeyRef.current === reqKey) {
+        setRewindPreviewLoading(false);
+      }
     }
   };
 
@@ -586,17 +697,17 @@ export function ChangesScreen({
       notify(caps.isReadOnly ? t('diff.readonlyRewind') : t('changes.gitHighRiskLocked'));
       return;
     }
+    const reqKey = sessionKey;
+    const reqSeq = ++rewindPreviewSeqRef.current;
     const range = hunkToRemoteHunkRange(diffRows, hunk);
-    const matchedRange = hunkRanges.find((r) => r.index === hunk.index);
-    const targetPath = fileReview?.path || selectedPath;
-    const baseRef = fileReview?.baseRef || 'HEAD';
-    const expectedHash = fileReview?.currentHash || matchedRange?.hash || '';
-    const target: RewindTarget = {
+    const reviewedSnapshot = fileReview?.available ? fileReview : null;
+    const targetPath = reviewedSnapshot?.path || selectedPath;
+    const target: Extract<RewindTarget, { kind: 'hunk' }> = {
       kind: 'hunk',
       scope: reviewScope,
       path: targetPath,
-      base_ref: baseRef,
-      expected_hash: expectedHash,
+      base_ref: reviewedSnapshot?.baseRef ?? '',
+      expected_hash: reviewedSnapshot?.currentHash ?? '',
       hunk: range,
     };
 
@@ -611,21 +722,146 @@ export function ChangesScreen({
       newCount: range.new_count,
       target,
       previewError: null,
+      previewBlocked: !reviewedSnapshot,
     });
     try {
-      await remoteRpc.acpPreviewRewind(sessionId, target, hostId);
+      const res = await remoteRpc.acpPreviewRewind(sessionId, target, hostId);
+      if (rewindPreviewSeqRef.current !== reqSeq || sessionKeyRef.current !== reqKey) return;
+
+      if (isReviewFileDiffPayload(res)) {
+        if (!res.available) {
+          setRewindConfirm((prev) =>
+            prev && prev.kind === 'hunk' && prev.hunkIndex === hunk.index
+              ? {
+                  ...prev,
+                  previewError: t('diff.unavailable', { reason: res.reason || 'unavailable' }),
+                  previewBlocked: true,
+                }
+              : prev,
+          );
+          return;
+        }
+
+        if (reviewedSnapshot) {
+          const baseChanged = Boolean(res.baseRef && res.baseRef !== reviewedSnapshot.baseRef);
+          const fileChanged = Boolean(
+            res.currentHash && res.currentHash !== reviewedSnapshot.currentHash,
+          );
+          if (baseChanged || fileChanged) {
+            setRewindConfirm((prev) =>
+              prev && prev.kind === 'hunk' && prev.hunkIndex === hunk.index
+                ? {
+                    ...prev,
+                    previewError: `${t('changes.commentStale')} (${
+                      fileChanged ? 'file_changed' : 'base_changed'
+                    })`,
+                    previewBlocked: true,
+                  }
+                : prev,
+            );
+            return;
+          }
+          setRewindConfirm((prev) =>
+            prev && prev.kind === 'hunk' && prev.hunkIndex === hunk.index
+              ? {
+                  ...prev,
+                  path: res.path || prev.path,
+                  target: {
+                    ...prev.target,
+                    kind: 'hunk',
+                    path: res.path || targetPath,
+                    base_ref: res.baseRef || reviewedSnapshot.baseRef,
+                    expected_hash: res.currentHash || reviewedSnapshot.currentHash,
+                  },
+                  previewError: null,
+                  previewBlocked: false,
+                }
+              : prev,
+          );
+          return;
+        }
+
+        // Diff was rendered without an available review snapshot (e.g., worktree fallback):
+        // only allow confirm if the preview returned authoritative OID/SHA-256 matching displayed texts.
+        if (!res.baseRef || !res.currentHash) {
+          setRewindConfirm((prev) =>
+            prev && prev.kind === 'hunk' && prev.hunkIndex === hunk.index
+              ? {
+                  ...prev,
+                  previewError: t('diff.unavailable', { reason: res.reason || 'no_checkpoint' }),
+                  previewBlocked: true,
+                }
+              : prev,
+          );
+          return;
+        }
+        const displayedBaseMatches =
+          res.baseText === undefined || (res.baseText ?? null) === (fileTexts?.before ?? null);
+        const displayedCurrentMatches =
+          res.currentText === undefined || (res.currentText ?? '') === (fileTexts?.after ?? '');
+        if (!displayedBaseMatches || !displayedCurrentMatches) {
+          setRewindConfirm((prev) =>
+            prev && prev.kind === 'hunk' && prev.hunkIndex === hunk.index
+              ? {
+                  ...prev,
+                  previewError: `${t('changes.commentStale')} (file_changed)`,
+                  previewBlocked: true,
+                }
+              : prev,
+          );
+          return;
+        }
+        setRewindConfirm((prev) =>
+          prev && prev.kind === 'hunk' && prev.hunkIndex === hunk.index
+            ? {
+                ...prev,
+                path: res.path || prev.path,
+                target: {
+                  ...prev.target,
+                  kind: 'hunk',
+                  path: res.path || targetPath,
+                  base_ref: res.baseRef,
+                  expected_hash: res.currentHash,
+                },
+                previewError: null,
+                previewBlocked: false,
+              }
+            : prev,
+        );
+        return;
+      }
+
+      if (!reviewedSnapshot) {
+        setRewindConfirm((prev) =>
+          prev && prev.kind === 'hunk' && prev.hunkIndex === hunk.index
+            ? {
+                ...prev,
+                previewError: t('diff.unavailable', {
+                  reason: fileReview?.reason || 'no_checkpoint',
+                }),
+                previewBlocked: true,
+              }
+            : prev,
+        );
+      } else {
+        setRewindConfirm((prev) =>
+          prev && prev.kind === 'hunk' && prev.hunkIndex === hunk.index
+            ? { ...prev, previewError: null, previewBlocked: false }
+            : prev,
+        );
+      }
     } catch (err) {
-      const norm = normalizeCommandError(err);
-      const blocked =
-        norm.code === 'forbidden_read_only' || norm.code === 'forbidden_high_risk_locked';
+      if (rewindPreviewSeqRef.current !== reqSeq || sessionKeyRef.current !== reqKey) return;
       const msg = formatPermissionError(err);
       setRewindConfirm((prev) =>
         prev && prev.kind === 'hunk' && prev.hunkIndex === hunk.index
-          ? { ...prev, previewError: msg, previewBlocked: blocked }
+          ? { ...prev, previewError: msg, previewBlocked: true }
           : prev,
       );
     } finally {
-      setRewindPreviewLoading(false);
+      if (rewindPreviewSeqRef.current === reqSeq && sessionKeyRef.current === reqKey) {
+        setRewindPreviewLoading(false);
+      }
     }
   };
 
@@ -645,11 +881,13 @@ export function ChangesScreen({
 
   const executeRewindOrUndo = async () => {
     if (!rewindConfirm || rewindBusy) return;
+    const reqKey = sessionKey;
     setRewindBusy(true);
     setRewindError(null);
     try {
       if (rewindConfirm.kind === 'undo') {
         const res = await remoteRpc.acpUndoRewind(sessionId, rewindConfirm.undoId, true, hostId);
+        if (sessionKeyRef.current !== reqKey) return;
         if (res.status !== 'restored') {
           setRewindError(res.reason || res.status);
           return;
@@ -676,6 +914,7 @@ export function ChangesScreen({
         true,
         hostId,
       );
+      if (sessionKeyRef.current !== reqKey) return;
 
       if ('status' in outcome) {
         if (outcome.status !== 'reverted') {
@@ -709,9 +948,12 @@ export function ChangesScreen({
       ]);
       await onRewindComplete?.();
     } catch (err) {
+      if (sessionKeyRef.current !== reqKey) return;
       setRewindError(formatPermissionError(err));
     } finally {
-      setRewindBusy(false);
+      if (sessionKeyRef.current === reqKey) {
+        setRewindBusy(false);
+      }
     }
   };
 
@@ -723,6 +965,7 @@ export function ChangesScreen({
       setGitError(caps.isReadOnly ? t('git.readonlyNotice') : t('changes.gitHighRiskLocked'));
       return;
     }
+    const reqKey = sessionKey;
     setGitBusy(true);
     setGitError(null);
     try {
@@ -732,12 +975,14 @@ export function ChangesScreen({
         expectedRevision: gitStatus?.worktreeRevision ?? gitStatus?.indexRevision ?? null,
         hostId,
       });
+      if (sessionKeyRef.current !== reqKey) return;
       setGitStatus(next);
       void loadFiles();
     } catch (err) {
+      if (sessionKeyRef.current !== reqKey) return;
       setGitError(formatPermissionError(err));
     } finally {
-      setGitBusy(false);
+      if (sessionKeyRef.current === reqKey) setGitBusy(false);
     }
   };
 
@@ -748,6 +993,7 @@ export function ChangesScreen({
       setGitError(caps.isReadOnly ? t('git.readonlyNotice') : t('changes.gitHighRiskLocked'));
       return;
     }
+    const reqKey = sessionKey;
     setGitBusy(true);
     setGitError(null);
     try {
@@ -758,6 +1004,7 @@ export function ChangesScreen({
         expectedRevision: gitStatus?.indexRevision ?? gitStatus?.worktreeRevision ?? null,
         hostId,
       });
+      if (sessionKeyRef.current !== reqKey) return;
       setGitStatus(res.status);
       setCommitTitle('');
       setCommitBody('');
@@ -765,9 +1012,10 @@ export function ChangesScreen({
       void loadFiles();
       await onRewindComplete?.();
     } catch (err) {
+      if (sessionKeyRef.current !== reqKey) return;
       setGitError(formatPermissionError(err));
     } finally {
-      setGitBusy(false);
+      if (sessionKeyRef.current === reqKey) setGitBusy(false);
     }
   };
 
@@ -776,6 +1024,7 @@ export function ChangesScreen({
       setGitError(caps.isReadOnly ? t('git.readonlyNotice') : t('changes.gitHighRiskLocked'));
       return;
     }
+    const reqKey = sessionKey;
     setGitBusy(true);
     setGitError(null);
     try {
@@ -784,12 +1033,14 @@ export function ChangesScreen({
         setUpstream: pushSetUpstream,
         hostId,
       });
+      if (sessionKeyRef.current !== reqKey) return;
       setGitStatus(res.status);
       notify(t('git.pushSuccess', { branch: res.branch, remote: res.remote }));
     } catch (err) {
+      if (sessionKeyRef.current !== reqKey) return;
       setGitError(formatPermissionError(err));
     } finally {
-      setGitBusy(false);
+      if (sessionKeyRef.current === reqKey) setGitBusy(false);
     }
   };
 
@@ -798,6 +1049,7 @@ export function ChangesScreen({
       setGitError(caps.isReadOnly ? t('git.readonlyNotice') : t('changes.gitHighRiskLocked'));
       return;
     }
+    const reqKey = sessionKey;
     setGitBusy(true);
     setGitError(null);
     setMergeOutcome(null);
@@ -808,6 +1060,7 @@ export function ChangesScreen({
         keepConflicts,
         hostId,
       });
+      if (sessionKeyRef.current !== reqKey) return;
       setMergeOutcome(res);
       setGitStatus(res.status);
       if (res.outcome === 'merged' || res.outcome === 'rebased') {
@@ -818,9 +1071,10 @@ export function ChangesScreen({
         notify(t('git.conflictHandedOff'));
       }
     } catch (err) {
+      if (sessionKeyRef.current !== reqKey) return;
       setGitError(formatPermissionError(err));
     } finally {
-      setGitBusy(false);
+      if (sessionKeyRef.current === reqKey) setGitBusy(false);
     }
   };
 
@@ -831,6 +1085,7 @@ export function ChangesScreen({
       setGitError(caps.isReadOnly ? t('git.readonlyNotice') : t('changes.gitHighRiskLocked'));
       return;
     }
+    const reqKey = sessionKey;
     setGitBusy(true);
     setGitError(null);
     try {
@@ -841,6 +1096,7 @@ export function ChangesScreen({
         draft: prDraft,
         hostId,
       });
+      if (sessionKeyRef.current !== reqKey) return;
       setPrResult(res);
       if (res.created) {
         setPrTitle('');
@@ -848,9 +1104,10 @@ export function ChangesScreen({
         notify(t('git.prCreated', { url: res.prUrl || res.fallbackWebUrl || res.branch }));
       }
     } catch (err) {
+      if (sessionKeyRef.current !== reqKey) return;
       setGitError(formatPermissionError(err));
     } finally {
-      setGitBusy(false);
+      if (sessionKeyRef.current === reqKey) setGitBusy(false);
     }
   };
 
@@ -926,7 +1183,10 @@ export function ChangesScreen({
     <BottomSheet
       open={Boolean(rewindConfirm)}
       onClose={() => {
-        if (!rewindBusy) setRewindConfirm(null);
+        if (!rewindBusy) {
+          ++rewindPreviewSeqRef.current;
+          setRewindConfirm(null);
+        }
       }}
       title={
         rewindConfirm?.kind === 'undo'
@@ -1013,7 +1273,10 @@ export function ChangesScreen({
               type="button"
               className={styles.secondaryBtn}
               disabled={rewindBusy}
-              onClick={() => setRewindConfirm(null)}
+              onClick={() => {
+                ++rewindPreviewSeqRef.current;
+                setRewindConfirm(null);
+              }}
             >
               {t('common.cancel')}
             </button>
