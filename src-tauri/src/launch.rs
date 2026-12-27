@@ -1252,6 +1252,7 @@ fn remote_launch_plan(
 /// One remote launch on a resolved project and host. A history resume plans
 /// here against the project it creates before it is saved, so the command the
 /// record previews is the one its launch runs.
+#[allow(clippy::too_many_arguments)]
 fn remote_terminal_plan(
     db: &Database,
     registry: &Registry,
@@ -4620,7 +4621,12 @@ mod conversation_resume_tests {
             format!("fixture-cli/codex{}", std::env::consts::EXE_SUFFIX),
         );
         terminal_preference(&db).unwrap();
-        set_terminal(&db, TerminalId::Auto).unwrap();
+        write_setting(
+            &db,
+            "preferred_terminal",
+            &serde_json::to_string(&TerminalId::Auto).unwrap(),
+        )
+        .unwrap();
         let mut session = envelope();
         session.request.tool_id = "codex".into();
         session.request.directory = Some(temp.path().display().to_string());
