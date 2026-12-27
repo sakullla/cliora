@@ -15,7 +15,11 @@ import {
 } from '@cliora/lib/acpSendPolicy';
 import { ACP_LEGACY_MODEL_CONFIG, type AcpAvailableCommand, type AcpSessionSnapshot } from '@cliora/types/acp';
 import { useMobileI18n } from '../i18n/mobileI18n';
-import { remoteRpc } from '../lib/mobileClient';
+import {
+  isUnsupportedHostMethodError,
+  normalizeCommandError,
+  remoteRpc,
+} from '../lib/mobileClient';
 import {
   formatCompactImageSize,
   processImageAttachmentFile,
@@ -24,12 +28,18 @@ import {
   MAX_IMAGE_ATTACHMENTS,
   type CapabilitySet,
 } from '../models/companionModels';
-import type { RemoteAcpAttachment } from '../types/companion';
+import type { RemoteAcpAttachment, RemotePromptSummary } from '../types/companion';
+import { BottomSheet } from './BottomSheet';
 import {
   IconArrowUp,
+  IconBookOpen,
   IconFile,
   IconImage,
+  IconLock,
+  IconMic,
+  IconMicOff,
   IconSliders,
+  IconStar,
   IconStopCircle,
   IconX,
 } from './Icons';
@@ -43,13 +53,60 @@ export type DraftImageItem = {
   size: number;
 };
 
+type SpeechRecognitionAlternativeLike = {
+  transcript?: string;
+};
+
+type SpeechRecognitionResultLike = {
+  isFinal?: boolean;
+  length: number;
+  [index: number]: SpeechRecognitionAlternativeLike | undefined;
+};
+
+type SpeechRecognitionEventLike = {
+  resultIndex?: number;
+  results: {
+    length: number;
+    [index: number]: SpeechRecognitionResultLike | undefined;
+  };
+};
+
+type SpeechRecognitionErrorEventLike = {
+  error?: string;
+};
+
+type SpeechRecognitionInstanceLike = {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((ev: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+};
+
+type SpeechRecognitionCtorLike = new () => SpeechRecognitionInstanceLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtorLike | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtorLike;
+    webkitSpeechRecognition?: SpeechRecognitionCtorLike;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
+
 type ChatComposerProps = {
+  hostId?: string | null;
   snapshot: AcpSessionSnapshot;
   turnActive: boolean;
   capabilities: CapabilitySet;
   draftText: string;
   draftImages: readonly DraftImageItem[];
   sending: boolean;
+  submissionLocked?: boolean;
   stoppingSince: number | null;
   onDraftTextChange: (next: string) => void;
   onAddImages: (items: DraftImageItem[]) => void;
@@ -70,12 +127,14 @@ type ChatComposerProps = {
 const FORCE_STOP_GRACE_MS = 3000;
 
 export function ChatComposer({
+  hostId = null,
   snapshot,
   turnActive,
   capabilities,
   draftText,
   draftImages,
   sending,
+  submissionLocked = false,
   stoppingSince,
   onDraftTextChange,
   onAddImages,
@@ -88,17 +147,230 @@ export function ChatComposer({
   onOpenQueueSheet,
   onToast,
 }: ChatComposerProps) {
-  const { t } = useMobileI18n();
+  const { t, locale } = useMobileI18n();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composingRef = useRef(false);
+  const draftTextRef = useRef(draftText);
+  draftTextRef.current = draftText;
+  const onDraftTextChangeRef = useRef(onDraftTextChange);
+  onDraftTextChangeRef.current = onDraftTextChange;
 
   const [caretPos, setCaretPos] = useState(0);
+  const caretPosRef = useRef(0);
+  caretPosRef.current = caretPos;
   const [dismissedToken, setDismissedToken] = useState<string | null>(null);
   const [mentionFiles, setMentionFiles] = useState<string[]>([]);
   const [mentionLoading, setMentionLoading] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [sendMode, setSendMode] = useState<'queue' | 'steer'>('queue');
+
+  // Prompt template picker sheet state
+  const [promptSheetOpen, setPromptSheetOpen] = useState(false);
+  const [promptQuery, setPromptQuery] = useState('');
+  const [promptItems, setPromptItems] = useState<RemotePromptSummary[]>([]);
+  const [promptLoading, setPromptLoading] = useState(false);
+  const [promptError, setPromptError] = useState<string | null>(null);
+  const [promptInsertingId, setPromptInsertingId] = useState<string | null>(null);
+
+  // Voice dictation state (native Web SpeechRecognition — draft only, NEVER auto-send)
+  const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
+  const interimRef = useRef('');
+  const voiceErroredRef = useRef(false);
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceInterim, setVoiceInterim] = useState('');
+  const speechCtor = getSpeechRecognitionCtor();
+  const voiceSupported = Boolean(speechCtor);
+
+  const stopVoiceDictation = useCallback((abort = false) => {
+    const rec = recognitionRef.current;
+    if (!rec) return;
+    try {
+      if (abort) rec.abort();
+      else rec.stop();
+    } catch {
+      // Ignore already-stopped recognition errors
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {
+          // ignore
+        }
+        recognitionRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!capabilities.canWriteSession && voiceListening) {
+      stopVoiceDictation(true);
+    }
+  }, [capabilities.canWriteSession, voiceListening, stopVoiceDictation]);
+
+  const appendTextToDraft = useCallback((snippet: string) => {
+    const cleaned = snippet.trim();
+    if (!cleaned) return;
+    const current = draftTextRef.current;
+    const pos = Math.max(0, Math.min(caretPosRef.current, current.length));
+    const before = current.slice(0, pos);
+    const after = current.slice(pos);
+    const needLeadingSpace = before.length > 0 && !/[\s\n]$/.test(before);
+    const needTrailingSpace = after.length > 0 && !/^[\s\n]/.test(after);
+    const inserted = `${needLeadingSpace ? ' ' : ''}${cleaned}${needTrailingSpace ? ' ' : ''}`;
+    const next = `${before}${inserted}${after}`;
+    const nextCaret = before.length + inserted.length;
+    draftTextRef.current = next;
+    caretPosRef.current = nextCaret;
+    onDraftTextChangeRef.current(next);
+    setCaretPos(nextCaret);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el && document.activeElement === el) {
+        el.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+  }, []);
+
+  const handleToggleVoice = () => {
+    if (!capabilities.canWriteSession) return;
+    if (voiceListening) {
+      stopVoiceDictation(false);
+      return;
+    }
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      onToast(t('chat.voiceUnsupported'));
+      return;
+    }
+    try {
+      const rec = new Ctor();
+      rec.lang = locale === 'zh' ? 'zh-CN' : 'en-US';
+      rec.continuous = true;
+      rec.interimResults = true;
+      voiceErroredRef.current = false;
+      interimRef.current = '';
+      setVoiceInterim('');
+
+      rec.onresult = (event) => {
+        let finalChunk = '';
+        let interimChunk = '';
+        const startIdx = typeof event.resultIndex === 'number' ? event.resultIndex : 0;
+        for (let i = startIdx; i < event.results.length; i += 1) {
+          const res = event.results[i];
+          const transcript = res?.[0]?.transcript ?? '';
+          if (!transcript) continue;
+          if (res?.isFinal) finalChunk += transcript;
+          else interimChunk += transcript;
+        }
+        if (finalChunk.trim()) {
+          appendTextToDraft(finalChunk);
+        }
+        interimRef.current = interimChunk;
+        setVoiceInterim(interimChunk);
+      };
+
+      rec.onerror = (event) => {
+        voiceErroredRef.current = true;
+        interimRef.current = '';
+        setVoiceInterim('');
+        setVoiceListening(false);
+        recognitionRef.current = null;
+        const code = event?.error ?? '';
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          onToast(t('chat.voiceDenied'));
+        } else if (code !== 'aborted' && code !== 'no-speech') {
+          onToast(t('acp.voice.error'));
+        }
+      };
+
+      rec.onend = () => {
+        if (!voiceErroredRef.current && interimRef.current.trim()) {
+          appendTextToDraft(interimRef.current);
+        }
+        interimRef.current = '';
+        setVoiceInterim('');
+        setVoiceListening(false);
+        recognitionRef.current = null;
+      };
+
+      recognitionRef.current = rec;
+      setVoiceListening(true);
+      rec.start();
+    } catch {
+      recognitionRef.current = null;
+      setVoiceListening(false);
+      onToast(t('acp.voice.error'));
+    }
+  };
+
+  // Load prompt templates when sheet is open
+  useEffect(() => {
+    if (!promptSheetOpen) return;
+    if (!capabilities.isConnected) {
+      setPromptItems([]);
+      setPromptError(t('prompt.offlineHint'));
+      setPromptLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setPromptLoading(true);
+    setPromptError(null);
+    const timer = window.setTimeout(() => {
+      remoteRpc
+        .promptsList({ query: promptQuery.trim() || null, limit: 30, hostId })
+        .then((res) => {
+          if (!cancelled) setPromptItems(res.items ?? []);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          if (isUnsupportedHostMethodError(err)) {
+            setPromptError(t('prompt.unsupportedHost'));
+          } else {
+            setPromptError(normalizeCommandError(err).message);
+          }
+          setPromptItems([]);
+        })
+        .finally(() => {
+          if (!cancelled) setPromptLoading(false);
+        });
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [promptSheetOpen, promptQuery, capabilities.isConnected, hostId, t]);
+
+  const handleInsertPrompt = async (id: string) => {
+    if (promptInsertingId) return;
+    setPromptInsertingId(id);
+    try {
+      const doc = await remoteRpc.promptsGet(id, hostId);
+      const rawBody = doc.body ?? '';
+      if (rawBody) {
+        const current = draftTextRef.current;
+        const pos = Math.max(0, Math.min(caretPosRef.current, current.length));
+        const before = current.slice(0, pos);
+        const after = current.slice(pos);
+        const sepBefore = before.length > 0 && !before.endsWith('\n') ? '\n' : '';
+        const sepAfter = after.length > 0 && !after.startsWith('\n') ? '\n' : '';
+        const next = `${before}${sepBefore}${rawBody}${sepAfter}${after}`;
+        const nextCaret = before.length + sepBefore.length + rawBody.length;
+        onDraftTextChange(next);
+        setCaretPos(nextCaret);
+      }
+      setPromptSheetOpen(false);
+      onToast(t('acp.composer.promptInserted'));
+    } catch (err) {
+      onToast(normalizeCommandError(err).message);
+    } finally {
+      setPromptInsertingId(null);
+    }
+  };
 
   // Force-stop grace timer
   useEffect(() => {
@@ -150,7 +422,7 @@ export function ChatComposer({
     setMentionLoading(true);
     const timer = window.setTimeout(() => {
       remoteRpc
-        .acpListFiles(snapshot.id, activeMention.query || null, 12)
+        .acpListFiles(snapshot.id, activeMention.query || null, 12, hostId)
         .then((res) => {
           if (!cancelled) setMentionFiles(res.files ?? []);
         })
@@ -165,7 +437,7 @@ export function ChatComposer({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [activeMention, capabilities.isConnected, snapshot.id]);
+  }, [activeMention, capabilities.isConnected, snapshot.id, hostId]);
 
   // Reset dismissed token once text changes away
   useEffect(() => {
@@ -273,7 +545,7 @@ export function ChatComposer({
   };
 
   const hasContent = draftText.trim().length > 0 || draftImages.length > 0;
-  const canSubmit = capabilities.canWriteSession && hasContent && !sending;
+  const canSubmit = capabilities.canWriteSession && hasContent && !sending && !submissionLocked;
 
   const handlePrimaryAction = async () => {
     if (!canSubmit) return;
@@ -348,6 +620,29 @@ export function ChatComposer({
               </button>
             ))
           )}
+        </div>
+      )}
+
+      {/* Voice Listening Banner (draft-only dictation, NEVER auto-sends) */}
+      {voiceListening && (
+        <div className={styles.voiceStrip} data-testid="voice-listening-strip" role="status">
+          <span className={styles.voicePulse} aria-hidden="true" />
+          <div className={styles.voiceBody}>
+            <span className={styles.voiceLabel}>{t('chat.voiceListening')}</span>
+            {voiceInterim && (
+              <span className={styles.voiceInterim} data-testid="voice-interim-text">
+                {voiceInterim}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            className={styles.voiceStopBtn}
+            onClick={() => stopVoiceDictation(false)}
+            data-testid="voice-stop-btn"
+          >
+            {t('chat.voiceStop')}
+          </button>
         </div>
       )}
 
@@ -456,6 +751,31 @@ export function ChatComposer({
               </>
             )}
 
+            <button
+              type="button"
+              className={styles.toolBtn}
+              disabled={!capabilities.canWriteSession}
+              onClick={() => setPromptSheetOpen(true)}
+              aria-label={t('chat.promptsTitle')}
+              data-testid="composer-prompts-btn"
+            >
+              <IconBookOpen size={17} />
+            </button>
+
+            {voiceSupported && (
+              <button
+                type="button"
+                className={`${styles.toolBtn} ${voiceListening ? styles.toolBtnVoiceActive : ''}`}
+                disabled={!capabilities.canWriteSession}
+                aria-pressed={voiceListening}
+                aria-label={voiceListening ? t('chat.voiceStop') : t('chat.voiceStart')}
+                onClick={handleToggleVoice}
+                data-testid="composer-voice-btn"
+              >
+                {voiceListening ? <IconMicOff size={17} /> : <IconMic size={17} />}
+              </button>
+            )}
+
             {settingsList.length > 0 && (
               <button
                 type="button"
@@ -510,20 +830,87 @@ export function ChatComposer({
             )}
 
             {!turnActive && (
-              <button
-                type="button"
-                className={styles.sendBtn}
-                disabled={!canSubmit}
-                onClick={() => void handlePrimaryAction()}
-                data-testid="composer-send-btn"
-              >
-                <IconArrowUp size={16} />
-                <span>{t('chat.send')}</span>
-              </button>
+              <>
+                <span className={styles.shortcutHint}>{t('chat.shortcutSendHint')}</span>
+                <button
+                  type="button"
+                  className={styles.sendBtn}
+                  disabled={!canSubmit}
+                  onClick={() => void handlePrimaryAction()}
+                  data-testid="composer-send-btn"
+                >
+                  <IconArrowUp size={16} />
+                  <span>{t('chat.send')}</span>
+                </button>
+              </>
             )}
           </div>
         </div>
       </div>
+
+      {/* Read-only Prompt Template Picker Sheet (preserves {{cliora-secret:...}} placeholders verbatim) */}
+      <BottomSheet
+        open={promptSheetOpen}
+        onClose={() => setPromptSheetOpen(false)}
+        title={t('chat.promptsTitle')}
+        testId="prompt-picker-sheet"
+      >
+        <div className={styles.promptSheetStack}>
+          <input
+            type="search"
+            className={styles.promptSearchInput}
+            value={promptQuery}
+            onChange={(e) => setPromptQuery(e.target.value)}
+            placeholder={t('prompt.searchPlaceholder')}
+            data-testid="prompt-search-input"
+          />
+
+          <div className={styles.promptNotice}>
+            <IconLock size={12} />
+            <span>{t('chat.promptsSecretNotice')}</span>
+          </div>
+
+          {promptLoading ? (
+            <div className={styles.promptEmpty}>{t('prompt.loading')}</div>
+          ) : promptError ? (
+            <div className={styles.promptError} role="alert">
+              {promptError}
+            </div>
+          ) : promptItems.length === 0 ? (
+            <div className={styles.promptEmpty}>{t('chat.promptsEmpty')}</div>
+          ) : (
+            <div className={styles.promptList}>
+              {promptItems.map((item) => (
+                <div key={item.id} className={styles.promptCard} data-testid={`prompt-item-${item.id}`}>
+                  <div className={styles.promptCardBody}>
+                    <div className={styles.promptCardTitleRow}>
+                      {item.favorite && <IconStar size={12} className={styles.promptStar} />}
+                      <span className={styles.promptCardTitle}>{item.title}</span>
+                      {item.has_secret_refs && (
+                        <span className={styles.promptSecretBadge}>
+                          {t('prompt.secretRefsBadge')}
+                        </span>
+                      )}
+                    </div>
+                    {item.preview && (
+                      <div className={styles.promptCardPreview}>{item.preview}</div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.promptInsertBtn}
+                    disabled={promptInsertingId !== null}
+                    onClick={() => void handleInsertPrompt(item.id)}
+                    data-testid={`prompt-insert-${item.id}`}
+                  >
+                    {promptInsertingId === item.id ? t('prompt.inserting') : t('prompt.insertBtn')}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </BottomSheet>
     </div>
   );
 }

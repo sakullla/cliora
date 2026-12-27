@@ -31,8 +31,16 @@
   justify-content: flex-end;
 }
 
-.userBubble {
+.userCol {
   max-width: 85%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+
+.userBubble {
+  max-width: 100%;
   padding: var(--space-2_5) var(--space-3_5);
   border-radius: var(--acp-bubble-radius);
   border-bottom-right-radius: var(--radius-sm);
@@ -43,9 +51,158 @@
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.userText {
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .agentTurn {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
+}
+
+.msgActionsUser,
+.msgActionsAgent {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.msgActionsUser {
+  justify-content: flex-end;
+}
+
+.msgActionBtn {
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.msgActionBtn:active {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.mediaGrid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.mediaCard {
+  max-width: 100%;
+}
+
+.mediaThumbBtn {
+  display: block;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  max-width: 220px;
+}
+
+.mediaImg {
+  display: block;
+  max-width: 220px;
+  max-height: 180px;
+  width: auto;
+  height: auto;
+  object-fit: cover;
+}
+
+.mediaLoading,
+.mediaFallback {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  padding: var(--space-1_5) var(--space-2_5);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+
+.mediaRetryBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-0_5) var(--space-2);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--control-line);
+  background: var(--surface);
+  color: var(--accent-ink);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+}
+
+.attachChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.attachChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-0_5) var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+}
+
+.segmentSlot {
+  width: 100%;
+  border-radius: var(--radius-lg);
+  transition: background var(--fast) var(--ease);
+}
+
+.searchHit {
+  background: var(--warning-soft);
+  padding: var(--space-1);
+}
+
+.searchHitActive {
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent-line);
+  padding: var(--space-1);
+}
+
+.searchMark {
+  background: var(--warning-soft);
+  color: var(--warning);
+  border-radius: var(--radius-2xs);
+  padding: 0 var(--space-0_5);
+}
+
+.virtualCanvas {
+  position: relative;
+  width: 100%;
+}
+
+.virtualRow {
+  position: absolute;
+  top: 0;
+  left: 0;
   width: 100%;
 }
 

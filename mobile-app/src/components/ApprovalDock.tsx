@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { collectBatchablePermissions } from '@cliora/features/sessions/acp/acpBatchApproval';
+import {
+  collectBatchablePermissions,
+  type BatchApprovalPlanItem,
+} from '@cliora/features/sessions/acp/acpBatchApproval';
 import {
   buildAskUserSteps,
   computeAskUserProgress,
@@ -27,11 +30,13 @@ import type {
   SecretApprovalReadonlyNotice,
 } from '../types/companion';
 import {
+  IconCheck,
   IconChevronLeft,
   IconChevronRight,
   IconLock,
   IconShield,
   IconSparkles,
+  IconX,
 } from './Icons';
 import { SecretExpiryCountdown } from './LiveTimers';
 import styles from './ApprovalDock.module.css';
@@ -41,6 +46,22 @@ type PendingEntry =
   | { kind: 'question'; requestId: string; item: AskUserQuestionItem }
   | { kind: 'access'; requestId: string; item: AcpAccess }
   | { kind: 'elicitation'; requestId: string; item: AcpElicitation };
+
+type BatchPreviewItem = BatchApprovalPlanItem & {
+  scope?: string;
+};
+
+type BatchPreviewState = {
+  mode: 'allow' | 'reject';
+  items: BatchPreviewItem[];
+};
+
+type BatchResultState = {
+  mode: 'allow' | 'reject';
+  settled: Array<{ requestId: string; title: string }>;
+  alreadySettled: Array<{ requestId: string; title: string }>;
+  failed: Array<BatchPreviewItem & { error?: string | null }>;
+};
 
 type ApprovalDockProps = {
   hostId: string | null;
@@ -54,7 +75,8 @@ type ApprovalDockProps = {
 /**
  * One-tap Approval & Question Bottom Dock rendered directly in the Chat screen:
  * zero extra tap through collapsed warning bars or nested modal sheets.
- * Enforces Prompt Secrets security redline (read-only desktop notice only, zero approve/read buttons).
+ * Enforces Prompt Secrets security redline (read-only desktop notice only, zero approve/read buttons)
+ * and R1 batch approval preview + per-item partial result reconciliation.
  */
 export function ApprovalDock({
   hostId,
@@ -70,6 +92,22 @@ export function ApprovalDock({
   const [error, setError] = useState<string | null>(null);
   const [questionDrafts, setQuestionDrafts] = useState<Record<string, string>>({});
   const [formValues, setFormValues] = useState<Record<string, Record<string, unknown>>>({});
+  const [batchPreview, setBatchPreview] = useState<BatchPreviewState | null>(null);
+  const [batchResult, setBatchResult] = useState<BatchResultState | null>(null);
+
+  // Clear ephemeral batch states when switching host or session
+  useEffect(() => {
+    setBatchPreview(null);
+    setBatchResult(null);
+    setError(null);
+  }, [hostId, snapshot.id]);
+
+  // Clear pending batch preview if device loses control/connection
+  useEffect(() => {
+    if (!capabilities.canApproveStandard) {
+      setBatchPreview(null);
+    }
+  }, [capabilities.canApproveStandard]);
 
   const pendingSet = useMemo(() => new Set(snapshot.pending ?? []), [snapshot.pending]);
 
@@ -109,6 +147,17 @@ export function ApprovalDock({
     [snapshot.timeline, pendingSet],
   );
 
+  const scopeByRequestId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of livePendingTimeline) {
+      if (item.kind === 'tool' && item.permission?.requestId) {
+        const scope = item.permission.subject || item.permission.description || '';
+        if (scope) map.set(item.permission.requestId, scope);
+      }
+    }
+    return map;
+  }, [livePendingTimeline]);
+
   const batchPlan = useMemo(
     () => collectBatchablePermissions(livePendingTimeline),
     [livePendingTimeline],
@@ -141,7 +190,17 @@ export function ApprovalDock({
     [questionItems],
   );
 
-  if (entries.length === 0 && sessionSecrets.length === 0) return null;
+  const liveBatchPreviewItems = useMemo(
+    () => (batchPreview ? batchPreview.items.filter((i) => pendingSet.has(i.requestId)) : []),
+    [batchPreview, pendingSet],
+  );
+
+  const retryableFailedItems = useMemo(
+    () => (batchResult ? batchResult.failed.filter((i) => pendingSet.has(i.requestId)) : []),
+    [batchResult, pendingSet],
+  );
+
+  if (entries.length === 0 && sessionSecrets.length === 0 && !batchResult) return null;
 
   const current = entries[activeIdx] ?? entries[0] ?? null;
 
@@ -166,10 +225,44 @@ export function ApprovalDock({
     }
   };
 
-  const respondBatch = async (mode: 'allow' | 'reject') => {
+  const addPersistentRule = async (requestId: string) => {
+    if (!capabilities.canManagePersistentRules || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await remoteRpc.acpAddPermissionRule(snapshot.id, requestId, hostId);
+      onToast(t('chat.persistentRuleAdded'));
+      await onSettled();
+    } catch (err) {
+      setError(normalizeCommandError(err).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openBatchPreview = (mode: 'allow' | 'reject', customItems?: BatchPreviewItem[]) => {
     if (!capabilities.canApproveStandard || busy) return;
-    const items = mode === 'allow' ? batchPlan.allowOnce : batchPlan.rejectOnce;
-    if (items.length < 2) return;
+    const rawItems =
+      customItems ??
+      (mode === 'allow' ? batchPlan.allowOnce : batchPlan.rejectOnce).map((item) => ({
+        ...item,
+        scope: scopeByRequestId.get(item.requestId),
+      }));
+    const valid = rawItems.filter((item) => pendingSet.has(item.requestId));
+    if (valid.length === 0) return;
+    setError(null);
+    setBatchPreview({ mode, items: valid });
+  };
+
+  const confirmBatchSubmit = async () => {
+    if (!capabilities.canApproveStandard || busy || !batchPreview) return;
+    const items = liveBatchPreviewItems;
+    if (items.length === 0) {
+      setBatchPreview(null);
+      return;
+    }
+    const mode = batchPreview.mode;
+    const byReqId = new Map(items.map((item) => [item.requestId, item]));
     const decisions = items.map((entry) => ({
       request_id: entry.requestId,
       option_id: entry.optionId,
@@ -179,10 +272,44 @@ export function ApprovalDock({
     setError(null);
     try {
       const ack = await remoteRpc.acpRespondBatchPermission(snapshot.id, decisions, hostId);
-      if (ack.already_settled) onToast(t('acp.alreadySettled'));
+      setBatchPreview(null);
+      const results = ack.batch_results;
+      if (Array.isArray(results) && results.length > 0) {
+        const settled: BatchResultState['settled'] = [];
+        const alreadySettled: BatchResultState['alreadySettled'] = [];
+        const failed: BatchResultState['failed'] = [];
+        for (const res of results) {
+          const orig = byReqId.get(res.request_id);
+          const title = orig?.title || res.request_id;
+          if (res.status === 'settled') {
+            settled.push({ requestId: res.request_id, title });
+          } else if (res.status === 'already_settled') {
+            alreadySettled.push({ requestId: res.request_id, title });
+          } else {
+            failed.push({
+              itemId: orig?.itemId ?? res.request_id,
+              requestId: res.request_id,
+              optionId: orig?.optionId ?? '',
+              title,
+              scope: orig?.scope,
+              error: res.error ?? null,
+            });
+          }
+        }
+        if (failed.length > 0 || alreadySettled.length > 0) {
+          setBatchResult({ mode, settled, alreadySettled, failed });
+        } else {
+          setBatchResult(null);
+        }
+      } else {
+        setBatchResult(null);
+        if (ack.already_settled) onToast(t('acp.alreadySettled'));
+      }
       await onSettled();
     } catch (err) {
+      setBatchPreview(null);
       setError(normalizeCommandError(err).message);
+      await onSettled();
     } finally {
       setBusy(false);
     }
@@ -193,7 +320,7 @@ export function ApprovalDock({
     setBusy(true);
     setError(null);
     try {
-      const ack = await remoteRpc.acpRespondAccess(snapshot.id, requestId, decision);
+      const ack = await remoteRpc.acpRespondAccess(snapshot.id, requestId, decision, hostId);
       if (ack.already_settled) onToast(t('acp.alreadySettled'));
       await onSettled();
     } catch (err) {
@@ -218,6 +345,7 @@ export function ApprovalDock({
         reqId,
         action,
         content,
+        hostId,
       );
       if (ack.already_settled) onToast(t('acp.alreadySettled'));
       await onSettled();
@@ -304,6 +432,82 @@ export function ApprovalDock({
           </div>
         </div>
       ))}
+
+      {/* R1 Batch Result Panel: per-item settled / already_settled / failed breakdown */}
+      {batchResult && (
+        <div className={styles.batchResultCard} data-testid="batch-result-panel" role="status">
+          <div className={styles.batchResultHead}>
+            <span className={styles.batchResultTitle}>{t('chat.batchResultTitle')}</span>
+            <button
+              type="button"
+              className={styles.dismissIconBtn}
+              onClick={() => setBatchResult(null)}
+              aria-label={t('common.close')}
+              data-testid="batch-result-dismiss-btn"
+            >
+              <IconX size={14} />
+            </button>
+          </div>
+
+          {batchResult.settled.length > 0 && (
+            <div className={styles.batchGroup} data-testid="batch-result-settled">
+              <div className={`${styles.batchGroupLabel} ${styles.batchGroupOk}`}>
+                <IconCheck size={12} />
+                <span>{t('chat.batchSettled', { count: batchResult.settled.length })}</span>
+              </div>
+              <ul className={styles.batchItemList}>
+                {batchResult.settled.map((item) => (
+                  <li key={item.requestId} className={styles.batchItemRow}>
+                    <span className={styles.batchItemTitle}>{item.title}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {batchResult.alreadySettled.length > 0 && (
+            <div className={styles.batchGroup} data-testid="batch-result-already-settled">
+              <div className={styles.batchGroupLabel}>
+                <span>{t('chat.batchAlreadySettled', { count: batchResult.alreadySettled.length })}</span>
+              </div>
+              <ul className={styles.batchItemList}>
+                {batchResult.alreadySettled.map((item) => (
+                  <li key={item.requestId} className={styles.batchItemRow}>
+                    <span className={styles.batchItemTitleMuted}>{item.title}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {batchResult.failed.length > 0 && (
+            <div className={styles.batchGroup} data-testid="batch-result-failed">
+              <div className={`${styles.batchGroupLabel} ${styles.batchGroupFail}`}>
+                <span>{t('chat.batchFailed', { count: batchResult.failed.length })}</span>
+              </div>
+              <ul className={styles.batchItemList}>
+                {batchResult.failed.map((item) => (
+                  <li key={item.requestId} className={styles.batchItemRow}>
+                    <span className={styles.batchItemTitle}>{item.title}</span>
+                    {item.error && <span className={styles.batchItemErr}>{item.error}</span>}
+                  </li>
+                ))}
+              </ul>
+              {capabilities.canApproveStandard && retryableFailedItems.length > 0 && (
+                <button
+                  type="button"
+                  className={styles.batchRetryBtn}
+                  disabled={busy}
+                  onClick={() => openBatchPreview(batchResult.mode, retryableFailedItems)}
+                  data-testid="batch-retry-failed-btn"
+                >
+                  {t('chat.batchRetryFailed', { count: retryableFailedItems.length })}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {current && (
         <div
@@ -423,31 +627,110 @@ export function ApprovalDock({
                   </div>
                 )}
 
-                {capabilities.canApproveStandard && batchPlan.hasBatchActions && (
-                  <div className={styles.batchRow}>
-                    {batchPlan.canBatchAllow && (
+                {/* Secondary gated persistent rule action (separated from primary buttons) */}
+                {capabilities.canApproveStandard && perm.ruleCandidate && (
+                  <div className={styles.ruleRow}>
+                    {capabilities.canManagePersistentRules ? (
                       <button
                         type="button"
-                        className={styles.batchAllowBtn}
+                        className={styles.ruleBtn}
                         disabled={busy}
-                        onClick={() => void respondBatch('allow')}
-                        data-testid="approve-all-batch-btn"
+                        onClick={() => void addPersistentRule(perm.requestId)}
+                        data-testid={`add-permission-rule-${perm.requestId}`}
                       >
-                        {t('chat.approveAll', { count: batchPlan.allowOnce.length })}
+                        <IconShield size={13} />
+                        <span>{t('chat.addPersistentRule')}</span>
+                        <span className={styles.ruleBadge}>{perm.ruleCandidate.label}</span>
                       </button>
-                    )}
-                    {batchPlan.canBatchReject && (
-                      <button
-                        type="button"
-                        className={styles.batchRejectBtn}
-                        disabled={busy}
-                        onClick={() => void respondBatch('reject')}
-                        data-testid="reject-all-batch-btn"
+                    ) : (
+                      <div
+                        className={styles.ruleLockedHint}
+                        data-testid={`add-permission-rule-locked-${perm.requestId}`}
                       >
-                        {t('chat.rejectAll')}
-                      </button>
+                        <IconLock size={12} />
+                        <span>{t('chat.persistentRuleLocked')}</span>
+                      </div>
                     )}
                   </div>
+                )}
+
+                {/* Batch Preview Confirmation or Batch Trigger Buttons */}
+                {capabilities.canApproveStandard && batchPreview && liveBatchPreviewItems.length > 0 ? (
+                  <div className={styles.batchPreview} data-testid="batch-preview-panel">
+                    <div className={styles.batchPreviewTitle}>
+                      {t('chat.batchPreviewTitle', { count: liveBatchPreviewItems.length })}
+                    </div>
+                    <div className={styles.batchPreviewDesc}>
+                      {batchPreview.mode === 'allow'
+                        ? t('chat.batchPreviewAllowDesc', { count: liveBatchPreviewItems.length })
+                        : t('chat.batchPreviewRejectDesc', { count: liveBatchPreviewItems.length })}
+                    </div>
+                    <ul className={styles.batchPreviewList}>
+                      {liveBatchPreviewItems.map((item) => (
+                        <li
+                          key={item.requestId}
+                          className={styles.batchPreviewItem}
+                          data-testid={`batch-preview-item-${item.requestId}`}
+                        >
+                          <span className={styles.batchItemTitle}>{item.title}</span>
+                          {item.scope && (
+                            <span className={styles.batchPreviewScope}>{item.scope}</span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                    <div className={styles.batchPreviewActions}>
+                      <button
+                        type="button"
+                        className={styles.batchCancelBtn}
+                        disabled={busy}
+                        onClick={() => setBatchPreview(null)}
+                        data-testid="batch-preview-cancel-btn"
+                      >
+                        {t('common.cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        className={
+                          batchPreview.mode === 'allow'
+                            ? styles.batchConfirmAllowBtn
+                            : styles.batchConfirmRejectBtn
+                        }
+                        disabled={busy}
+                        onClick={() => void confirmBatchSubmit()}
+                        data-testid="batch-preview-confirm-btn"
+                      >
+                        {t('chat.batchPreviewConfirm')}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  capabilities.canApproveStandard && batchPlan.hasBatchActions && (
+                    <div className={styles.batchRow}>
+                      {batchPlan.canBatchAllow && (
+                        <button
+                          type="button"
+                          className={styles.batchAllowBtn}
+                          disabled={busy}
+                          onClick={() => openBatchPreview('allow')}
+                          data-testid="approve-all-batch-btn"
+                        >
+                          {t('chat.approveAll', { count: batchPlan.allowOnce.length })}
+                        </button>
+                      )}
+                      {batchPlan.canBatchReject && (
+                        <button
+                          type="button"
+                          className={styles.batchRejectBtn}
+                          disabled={busy}
+                          onClick={() => openBatchPreview('reject')}
+                          data-testid="reject-all-batch-btn"
+                        >
+                          {t('chat.rejectAll')}
+                        </button>
+                      )}
+                    </div>
+                  )
                 )}
               </>
             );
