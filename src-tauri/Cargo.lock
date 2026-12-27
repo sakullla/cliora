@@ -625,7 +625,11 @@ dependencies = [
  "bytes",
  "chacha20poly1305",
  "chrono",
+ "cliora-acp-core",
+ "cliora-core",
  "cliora-mobile-relay",
+ "cliora-remote-core",
+ "cliora-storage",
  "dirs",
  "flate2",
  "futures-util",
@@ -684,6 +688,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "cliora-acp-core"
+version = "0.4.296"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "h2",
+ "http",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tungstenite",
+ "url",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "cliora-core"
+version = "0.4.296"
+dependencies = [
+ "argon2",
+ "base64 0.23.1",
+ "chacha20poly1305",
+ "dirs",
+ "indexmap 2.15.0",
+ "jsonc-parser",
+ "keyring",
+ "libc",
+ "memchr",
+ "rand",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
+ "toml",
+ "toml_edit",
+ "uuid",
+ "windows-sys 0.101.0",
+ "zeroize",
+]
+
+[[package]]
 name = "cliora-mobile-relay"
 version = "0.4.296"
 dependencies = [
@@ -700,6 +749,42 @@ dependencies = [
  "tokio-tungstenite",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "cliora-remote-core"
+version = "0.4.296"
+dependencies = [
+ "base64 0.23.1",
+ "cliora-core",
+ "dirs",
+ "flate2",
+ "libc",
+ "minisign-verify",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "url",
+ "uuid",
+ "windows-sys 0.101.0",
+ "zip",
+]
+
+[[package]]
+name = "cliora-storage"
+version = "0.4.296"
+dependencies = [
+ "cliora-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]

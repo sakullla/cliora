@@ -1206,21 +1206,7 @@ pub fn load_notify_channel_credential(
 // --- Audit Trail (bounded 500 entries / 30 days) ---
 
 pub fn prune_audit(conn: &Connection, now: i64) -> rusqlite::Result<()> {
-    let cutoff = now.saturating_sub(AUDIT_RETENTION_SECS);
-    conn.execute(
-        "DELETE FROM remote_mobile_audit WHERE timestamp < ?1",
-        params![cutoff],
-    )?;
-    conn.execute(
-        "DELETE FROM remote_mobile_audit
-         WHERE id NOT IN (
-             SELECT id FROM remote_mobile_audit
-             ORDER BY timestamp DESC, id DESC
-             LIMIT ?1
-         )",
-        params![i64::try_from(MAX_AUDIT_ENTRIES).unwrap_or(500)],
-    )?;
-    Ok(())
+    cliora_storage::prune_mobile_remote_audit(conn, now)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -1,4 +1,4 @@
-pub mod crypto;
+pub use cliora_core::portable_crypto as crypto;
 pub mod sync;
 mod paths;
 mod organization;

@@ -1,0 +1,25 @@
+[package]
+name = "cliora-acp-core"
+version = "0.4.296"
+edition = "2021"
+rust-version = "1.100"
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tungstenite = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+bytes = { workspace = true }
+h2 = { workspace = true }
+http = { workspace = true }
+tempfile = { workspace = true }

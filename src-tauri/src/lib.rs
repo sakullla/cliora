@@ -1,98 +1,111 @@
 pub mod adapters;
 
-pub(crate) fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
-}
-mod path_policy {
-    use std::fs;
-    use std::path::{Component, Path};
+pub(crate) use cliora_core::hex_lower;
+pub(crate) use cliora_core::path_policy;
 
-    /// macOS publishes `/var`, `/tmp`, and `/etc` as symlinks into `/private`.
-    /// Those three root aliases are operating-system directories, so ancestor
-    /// checks may cross them. A symlink anywhere else stays rejected.
-    pub fn is_platform_directory_alias(path: &Path) -> bool {
-        if path.parent() != Some(Path::new("/")) {
-            return false;
-        }
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            return false;
-        };
-        if !matches!(name, "var" | "tmp" | "etc") {
-            return false;
-        }
-        let Ok(metadata) = fs::symlink_metadata(path) else {
-            return false;
-        };
-        if !metadata.file_type().is_symlink() {
-            return false;
-        }
-        let Ok(target) = fs::read_link(path) else {
-            return false;
-        };
-        let parts: Vec<String> = target
-            .components()
-            .filter_map(|component| match component {
-                Component::RootDir | Component::CurDir => None,
-                Component::Normal(part) => part.to_str().map(str::to_owned),
-                _ => Some(String::new()),
-            })
-            .collect();
-        parts == ["private".to_owned(), name.to_owned()]
+#[cfg(test)]
+mod workspace_bridge_tests {
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_inside_the_managed_tree_is_not_a_platform_alias() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(!crate::path_policy::is_platform_directory_alias(&link));
+        let error = crate::accounts::context::check_path(&link).unwrap_err();
+        assert_eq!(error, "账号目录不可包含符号链接");
     }
 
-    #[cfg(test)]
-    mod tests {
-        #[cfg(unix)]
-        use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_temp_directory_under_the_var_alias_can_be_checked() {
+        let temp = tempfile::tempdir().unwrap();
+        crate::accounts::context::check_path(temp.path()).unwrap();
+    }
 
-        #[cfg(target_os = "macos")]
-        #[test]
-        fn macos_root_aliases_point_at_private_directories() {
-            for path in ["/var", "/tmp", "/etc"] {
-                assert!(
-                    is_platform_directory_alias(Path::new(path)),
-                    "{path} -> {:?}",
-                    fs::read_link(path)
-                );
+    #[test]
+    fn migrated_integrity_and_backup_keys_restore_existing_native_history() {
+        use crate::credentials::{CredentialStore, LocalCredentialStore};
+        use crate::native::transaction::{self, TextPatch};
+        struct Migrating<'a> {
+            local: &'a LocalCredentialStore,
+            legacy: &'a LocalCredentialStore,
+        }
+        impl CredentialStore for Migrating<'_> {
+            fn put(&self, id: &str, value: &str) -> Result<(), String> {
+                self.local.put(id, value)
+            }
+            fn delete(&self, id: &str) -> Result<(), String> {
+                self.local.delete(id)
+            }
+            fn get(&self, id: &str) -> Result<String, String> {
+                self.lookup(id)?.ok_or_else(|| "missing".into())
+            }
+            fn lookup(&self, id: &str) -> Result<Option<String>, String> {
+                self.local
+                    .lookup_or_migrate(id, |id| self.legacy.lookup(id))
             }
         }
-
-        #[cfg(unix)]
-        #[test]
-        fn a_symlink_inside_the_managed_tree_is_not_a_platform_alias() {
-            let temp = tempfile::tempdir().unwrap();
-            let real = temp.path().join("real");
-            fs::create_dir(&real).unwrap();
-            let link = temp.path().join("link");
-            std::os::unix::fs::symlink(&real, &link).unwrap();
-            assert!(!is_platform_directory_alias(&link));
-            let error = crate::accounts::context::check_path(&link).unwrap_err();
-            assert_eq!(error, "账号目录不可包含符号链接");
-        }
-
-        #[cfg(target_os = "macos")]
-        #[test]
-        fn a_temp_directory_under_the_var_alias_can_be_checked() {
-            let temp = tempfile::tempdir().unwrap();
-            crate::accounts::context::check_path(temp.path()).unwrap();
-        }
+        let root = tempfile::tempdir().unwrap();
+        let db = crate::database::Database::open(&root.path().join("app.db")).unwrap();
+        let legacy = LocalCredentialStore::new(root.path().join("legacy"));
+        let current = LocalCredentialStore::new(root.path().join("current"));
+        let target = root.path().join("settings.json");
+        std::fs::write(&target, "original configuration").unwrap();
+        let outcome = transaction::apply_text(
+            &db,
+            &legacy,
+            &[TextPatch {
+                path: target.clone(),
+                baseline: "original configuration".into(),
+                contents: "updated configuration".into(),
+                sensitive: true,
+            }],
+            |_| Ok(()),
+        )
+        .unwrap();
+        let integrity = transaction::integrity_key(&db, &legacy).unwrap();
+        let migration = Migrating {
+            local: &current,
+            legacy: &legacy,
+        };
+        assert_eq!(
+            transaction::preview_backup(&db, &migration, &target, &outcome.transaction_id)
+                .unwrap()
+                .original,
+            "original configuration"
+        );
+        assert_eq!(
+            transaction::integrity_key(&db, &current).unwrap(),
+            integrity
+        );
+        std::fs::remove_dir_all(root.path().join("legacy")).unwrap();
+        transaction::restore_backup(
+            &db,
+            &current,
+            &target,
+            &outcome.transaction_id,
+            "updated configuration",
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(target).unwrap(),
+            "original configuration"
+        );
     }
 }
 pub mod accounts;
 pub mod attention;
-mod background_process;
+pub(crate) use cliora_core::background_process;
 pub mod acp;
 pub mod acp_presets;
 pub mod commands;
-pub mod credentials;
+pub use cliora_core::credentials;
 pub mod database;
-pub mod domain;
+pub use cliora_core::domain;
 mod external;
 pub mod history;
 pub mod launch;
@@ -101,7 +114,7 @@ pub mod git_context;
 pub mod git_delivery;
 pub mod git_status;
 pub mod git_worktree;
-pub mod workspace_files;
+pub use cliora_core::workspace_files;
 pub mod mobile_remote;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "../../tests/platform/macos.rs"]
@@ -109,25 +122,25 @@ mod macos_tests;
 pub mod native;
 pub mod portable;
 mod power;
-mod process_environment;
+pub(crate) use cliora_core::process_environment;
 pub mod projects;
 pub mod prompts;
 pub mod secrets;
 pub mod workspaces;
 pub mod remote;
 pub mod resources;
-mod safe_fs;
+pub(crate) use cliora_core::safe_fs;
 pub mod session_host;
 mod session_baseline;
 pub mod workbench_restore;
-pub mod terminal_replay;
+pub use cliora_core::terminal_replay;
 mod terminal_program_resume;
 mod terminal_paths;
 pub mod tray;
 pub mod twiglane;
 pub mod usage;
 mod window_state;
-mod windows_registry;
+pub(crate) use cliora_core::windows_registry;
 #[cfg(windows)]
 #[path = "../../remote-agent/src/windows_security.rs"]
 mod windows_security;

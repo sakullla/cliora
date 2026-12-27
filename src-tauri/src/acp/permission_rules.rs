@@ -44,16 +44,7 @@ pub struct RequestScope {
     pub tokens: Option<Vec<String>>,
 }
 
-/// The rule a request could be allowed by from now on, shown in the card's
-/// secondary menu. `label` is the command prefix or the kind.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AcpRuleCandidate {
-    pub tool_kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub command_prefix: Option<String>,
-    pub label: String,
-}
+pub use cliora_acp_core::{AcpRuleBasis, AcpRuleCandidate};
 
 /// One stored rule.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -66,18 +57,6 @@ pub struct AcpPermissionRule {
     pub command_prefix: Option<String>,
     pub label: String,
     pub created_at: i64,
-}
-
-/// Why a request was allowed without asking: the rule that matched. Carried
-/// on the `rule_allowed` notice so the timeline can show it.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AcpRuleBasis {
-    pub rule_id: String,
-    pub tool_kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub command_prefix: Option<String>,
-    pub label: String,
 }
 
 impl From<&AcpPermissionRule> for AcpRuleBasis {

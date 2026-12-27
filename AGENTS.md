@@ -7,7 +7,12 @@ Cliora is a React/TypeScript desktop CLI manager powered by Tauri 2 and Rust.
 - `src/features/`: feature UI; `src/components/`: shared components; `src/lib/`: helpers and typed native IPC; `src/types/`: frontend contracts.
 - `src/adapters/`: the single frontend adapter package.
 - `src-tauri/src/adapters/`: the single backend adapter package: registry, capability ports, CLI implementations, and quota providers.
-- `src-tauri/src/`: backend commands, SQLite, credentials, launch, history, and sync services.
+- `src-tauri/crates/`: internal Cargo workspace crates inside `src-tauri/Cargo.toml` with zero dependency on `tauri`, `wry`, `webview2`, or `src-tauri/src/adapters/`:
+  - `cliora-core`: pure domain types, `safe_fs`, `process_environment`, `background_process`, `windows_registry`, `process_tree`, `terminal_replay`, `workspace_files`, `credentials`, `native_format`, `portable_crypto`, `skill_manifest`, and `secret_primitives`.
+  - `cliora-storage`: SQLite `database` and schema migrations (depends only on `cliora-core` + `rusqlite`).
+  - `cliora-acp-core`: pure ACP protocol v1/v2, `timeline`, `capabilities`, `media`, `permission_profile`, `services`, `io`, and HTTP/WebSocket `transport`.
+  - `cliora-remote-core`: pure SSH target/proxy/password/operations/read-cache/agent-protocol/agent-store/agent-bootstrap/agent-pool and Twiglane SSH trust/config primitives.
+- `src-tauri/src/`: `cliora` (`cliora_lib`) desktop shell, Tauri commands, adapters, launch, history, sync, and re-exports of the workspace crates. Sibling standalone manifests (`mobile-protocol/`, `mobile-relay/`, `remote-agent/`, `mobile-app/src-tauri/`) remain independent of `src-tauri/Cargo.toml`.
 - `tests/ui/`: Playwright specs; `tests/native/`: Node tests; other `tests/` subdirectories and `src-tauri/tests/`: Rust test sources. Sanitized inputs live in `tests/fixtures/`.
 - `src/assets/tools/` and `src-tauri/icons/`: visual assets. `scripts/` contains verification utilities; `docs/` holds design and verification material.
 
@@ -23,9 +28,10 @@ The app registers the `cliora://` scheme through the deep-link plugin; `cliora:/
 - `npx playwright install chromium-headless-shell`: install the browser test prerequisite.
 - `npm run verify:projects`: reuse the current build (rebuild when inputs change) and run the business-project, large picker, and dialog menu regressions.
 - `npm run verify`: run Node tests, Playwright tests, and the frontend build.
-- `npm run test:unit:all`: run Rust library tests, then Node tests.
-- `cargo test --manifest-path src-tauri/Cargo.toml`: run Rust tests.
-- `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets`: run the Rust lint check used in CI.
+- `npm run test:unit:all`: run Rust workspace library tests (`--workspace --lib`), then Node tests.
+- `cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib`: run all Rust workspace library tests.
+- `cargo test --manifest-path src-tauri/Cargo.toml -p cliora-core --lib` (or `-p cliora-storage`, `-p cliora-acp-core`, `-p cliora-remote-core`): fast incremental compile & test for non-Tauri core crates (`[profile.dev]` and `[profile.test]` use `debug = "line-tables-only"` while preserving `opt-level = 3` on `argon2`/`blake2`; same-machine Windows incremental compile+test: `cliora-core` ~2.4s, `cliora-storage` ~2.4s, `cliora-acp-core` ~2.4s, `cliora-remote-core` ~8.5s, warm `--workspace --all-targets` clippy ~1.2s vs 44.3s pre-split).
+- `cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets`: run the Rust workspace lint check used in CI.
 - `npm run tauri build -- --no-bundle`: build a desktop executable.
 
 ## Coding Style & Naming Conventions
@@ -91,7 +97,7 @@ Recent history uses `fix:` and `feat:` prefixes, often with Chinese summaries. K
 
 Adapter architecture is a mandatory repository constraint:
 
-- Keep adapter implementations under **at most two module/package roots**: `src-tauri/src/adapters/` for Rust and `src/adapters/` for TypeScript. These are module packages within the existing application; do not add a Cargo/npm workspace merely to relocate code.
+- Keep adapter implementations under **at most two module/package roots**: `src-tauri/src/adapters/` for Rust and `src/adapters/` for TypeScript. The `src-tauri/` Cargo workspace (`src-tauri/crates/*`) separates non-Tauri core libraries for incremental compilation and testing only; Rust adapters stay exclusively inside `src-tauri/src/adapters/` and must never be split across crates or relocated into another package root.
 - Group each CLI and quota supplier in its own directory within those roots. Its paths, native commands/protocols, schemas, parsers, configuration mappings, query templates, and authentication/session environment variables (including `remove_environment`) belong there.
 - Shared services and UI consume capability interfaces and registry metadata. Do not dispatch on concrete CLI/provider IDs in commands, account/resource/usage services, or shared UI.
 - Register implementations at a composition root. Adding a CLI or supplier must not require editing service switch statements or adding parallel hardcoded ID catalogs.

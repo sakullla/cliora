@@ -59,7 +59,7 @@
 
 pub mod access;
 pub mod acp_registry;
-pub mod capabilities;
+pub use cliora_acp_core::capabilities;
 pub mod checkpoint;
 pub mod client_fs;
 pub mod config_catalog;
@@ -70,17 +70,17 @@ pub mod elicitation;
 pub mod endpoints;
 pub mod files;
 pub mod history;
-pub mod media;
-pub mod permission_profile;
+pub use cliora_acp_core::media;
+pub use cliora_acp_core::permission_profile;
 pub mod permission_rules;
 pub mod prompt;
-pub mod protocol;
+pub use cliora_acp_core::protocol;
 pub mod queue;
-pub mod services;
+pub use cliora_acp_core::services;
 pub mod target;
 pub mod terminal;
-pub mod timeline;
-pub mod transport;
+pub use cliora_acp_core::timeline;
+pub use cliora_acp_core::transport;
 pub mod worktree_diff;
 
 use std::collections::{HashMap, VecDeque};
@@ -148,8 +148,7 @@ const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_HOSTED_FRAME_BYTES: usize = 32 * 1024 * 1024;
 /// Retained standard-error lines.
 const MAX_DIAGNOSTICS: usize = 40;
-/// Retained text per diagnostic line.
-const MAX_DIAGNOSTIC_CHARS: usize = 500;
+pub use cliora_acp_core::{redact, AcpIo, MAX_DIAGNOSTIC_CHARS};
 /// The kind recorded for a permission option the agent sent without one. It
 /// matches no allow or reject kind, so nothing approves it automatically.
 pub const UNKNOWN_PERMISSION_KIND: &str = "unknown";
@@ -653,19 +652,6 @@ pub enum AcpUpdate {
     Suggestions { suggestions: Vec<AcpPromptSuggestion> },
 }
 
-/// The streams a session talks to. A subprocess supplies its pipes; a test
-/// supplies an in-memory pair, so the protocol is exercised without an
-/// external agent, a model or a paid inference call.
-pub(crate) struct AcpIo {
-    pub reader: Box<dyn Read + Send>,
-    pub writer: Box<dyn Write + Send>,
-    /// The agent's standard error: diagnostics only, never conversation.
-    pub diagnostics: Option<Box<dyn Read + Send>>,
-    /// Stops the agent. A test pair simply drops its stream.
-    #[allow(clippy::type_complexity)]
-    pub shutdown: Option<Box<dyn FnMut() + Send>>,
-}
-
 fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
@@ -978,51 +964,6 @@ fn select_reconcile_candidate<'a>(
         [only] => Some(*only),
         _ => None,
     }
-}
-
-/// A diagnostic line never carries a secret reference or a token-shaped run.
-pub fn redact(line: &str) -> String {
-    let mut text = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(start) = rest.find("{{cliora-secret:") {
-        text.push_str(&rest[..start]);
-        match rest[start..].find("}}") {
-            Some(end) => {
-                text.push_str("{{cliora-secret:<已隐藏>}}");
-                rest = &rest[start + end + 2..];
-            }
-            None => {
-                text.push_str("{{cliora-secret:<已隐藏>");
-                rest = "";
-            }
-        }
-    }
-    text.push_str(rest);
-    // A long unbroken run of token characters is treated as a credential.
-    let mut masked = String::with_capacity(text.len());
-    let mut run = String::new();
-    fn flush(run: &mut String, masked: &mut String) {
-        if run.len() >= 32 {
-            masked.push_str("<已隐藏>");
-        } else {
-            masked.push_str(run);
-        }
-        run.clear();
-    }
-    for character in text.chars() {
-        if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '+' | '/' | '=' | '.') {
-            run.push(character);
-        } else {
-            flush(&mut run, &mut masked);
-            masked.push(character);
-        }
-    }
-    flush(&mut run, &mut masked);
-    if masked.chars().count() > MAX_DIAGNOSTIC_CHARS {
-        let kept: String = masked.chars().take(MAX_DIAGNOSTIC_CHARS).collect();
-        return format!("{kept}…（已截断）");
-    }
-    masked
 }
 
 /// An open authorization request: the protocol id to answer and the tool call

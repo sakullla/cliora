@@ -83,7 +83,7 @@ test('language check detection, ActivitySummary, input footer fluff, and solid g
   assert.match(i18nSrc, /detectLanguage/);
   assert.equal(existsSync(new URL('../../src/features/sessions/acp/acpHighlight.ts', import.meta.url)), true);
   assert.equal(existsSync(new URL('../../src/features/sessions/acp/AcpDiff.tsx', import.meta.url)), true);
-  assert.equal(existsSync(new URL('../../src-tauri/src/workspace_files.rs', import.meta.url)), true);
+  assert.equal(existsSync(new URL('../../src-tauri/crates/cliora-core/src/workspace_files.rs', import.meta.url)), true);
 
   // R11: redundant shortcut footers and draft disclaimers are removed.
   const composerSrc = readFileSync(new URL('../../src/features/sessions/WorkbenchComposer.tsx', import.meta.url), 'utf8');

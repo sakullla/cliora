@@ -7,14 +7,14 @@
 //! live tool-session approval for raw reads, masks executor output and audits
 //! each decision. The MCP stdio helper and the CLI helper reach the same broker
 //! over the per-user local IPC address and never open the database themselves.
-pub mod approval;
+pub use cliora_core::secret_primitives::approval;
 pub mod audit;
 pub mod broker;
 pub mod cli;
 pub mod executor;
 pub mod ipc;
 pub mod mcp;
-pub mod reference;
+pub use cliora_core::secret_primitives::reference;
 pub(crate) mod session;
 pub mod store;
 

@@ -9,8 +9,12 @@ import { test } from 'node:test';
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 
-const rust = ['mod', 'timeline', 'capabilities', 'access', 'client_fs', 'terminal', 'elicitation', 'prompt', 'files', 'history', 'media', 'worktree_diff', 'checkpoint', 'permission_rules', 'permission_profile', 'custom_agents', 'acp_registry']
-  .map((name) => read(`src-tauri/src/acp/${name}.rs`)).join('\n');
+const rust = [
+  ...['mod', 'access', 'client_fs', 'terminal', 'elicitation', 'prompt', 'files', 'history', 'worktree_diff', 'checkpoint', 'permission_rules', 'custom_agents', 'acp_registry']
+    .map((name) => `src-tauri/src/acp/${name}.rs`),
+  ...['timeline', 'capabilities', 'media', 'permission_profile', 'rule_types']
+    .map((name) => `src-tauri/crates/cliora-acp-core/src/${name}.rs`),
+].map(read).join('\n');
 const commandsRs = read('src-tauri/src/commands.rs');
 const libRs = read('src-tauri/src/lib.rs');
 const typesTs = read('src/types/acp.ts');
@@ -289,7 +293,7 @@ test('a draft attachment has the same variants and fields on both sides (ADR-6)'
 });
 
 test('the keep-awake preference and its command match on both sides, and the host reports every state (ADR-8)', () => {
-  const domainRs = read('src-tauri/src/domain.rs');
+  const domainRs = read('src-tauri/crates/cliora-core/src/domain.rs');
   const domainTs = read('src/types/domain.ts');
   // Stored with the preferences, on unless saved off.
   assert.match(block(domainRs, 'pub struct Preferences {'), /pub keep_awake_while_generating: bool,/);
@@ -308,9 +312,9 @@ test('the keep-awake preference and its command match on both sides, and the hos
 
 test('auto-approval switches while running and "always allow" rules stay local and host-decided (ADR-9)', () => {
   const rules = read('src-tauri/src/acp/permission_rules.rs');
-  const database = read('src-tauri/src/database.rs');
+  const database = read('src-tauri/crates/cliora-storage/src/database.rs');
   // Migration 42 creates the table and no sync trigger: rules never leave this machine.
-  const latestVersion = Number(database.match(/pub\(crate\) const LATEST_VERSION: u32 = (\d+);/)?.[1]);
+  const latestVersion = Number(database.match(/pub(?:\(crate\))? const LATEST_VERSION: u32 = (\d+);/)?.[1]);
   assert.ok(Number.isInteger(latestVersion) && latestVersion >= 42, `expected LATEST_VERSION >= 42, got ${latestVersion}`);
   const migration = database.slice(database.indexOf('if version < 42 {'), database.indexOf('PRAGMA user_version = 42;'));
   assert.match(migration, /CREATE TABLE IF NOT EXISTS acp_permission_rules \(/);
@@ -398,11 +402,11 @@ test('the launch request carries the ACP version preference and session environm
 });
 
 test('every protocol revision is encoded in its own module and never in shared code', () => {
-  const v1 = read('src-tauri/src/acp/protocol/v1.rs');
-  const v2 = read('src-tauri/src/acp/protocol/v2.rs');
-  assert.match(v1, /pub fn initialize\(services: &crate::acp::AcpClientServices\)/);
+  const v1 = read('src-tauri/crates/cliora-acp-core/src/protocol/v1.rs');
+  const v2 = read('src-tauri/crates/cliora-acp-core/src/protocol/v2.rs');
+  assert.match(v1, /pub fn initialize\(services: &crate::(?:acp::)?AcpClientServices\)/);
   assert.match(v1, /"session\/load"|fn session_load/);
-  assert.match(read('src-tauri/src/acp/protocol/mod.rs'), /"sse"/);
+  assert.match(read('src-tauri/crates/cliora-acp-core/src/protocol/mod.rs'), /"sse"/);
   assert.match(v2, /"protocolVersion": WireVersion::V2\.number\(\)/);
   // v2 removed session/load and the client file-system/terminal services.
   assert.doesNotMatch(v2, /fn session_load/);
@@ -430,7 +434,7 @@ test('every protocol revision is encoded in its own module and never in shared c
   assert.match(v2, /session\.get\("systemPrompt"\)/);
   // The shared file publishes the official system prompt frame and the version
   // type the host and UI read.
-  const shared = read('src-tauri/src/acp/protocol/mod.rs');
+  const shared = read('src-tauri/crates/cliora-acp-core/src/protocol/mod.rs');
   assert.match(shared, /"content": \[\{ "type": "text", "text": prompt\.text\.trim\(\) \}\]/);
   assert.match(shared, /pub struct AcpConnectionDescriptor/);
   assert.match(shared, /VERSION_REJECTED_CODE: i64 = -32022/);
@@ -467,8 +471,8 @@ test('applyAcpEvent folds suggestions updates onto snapshot.suggestions', async 
 });
 
 test('SQLite v44 persists local-only acp_turn_checkpoints and worktree hunk / candidate diff commands stay synchronized', () => {
-  const database = read('src-tauri/src/database.rs');
-  const latestVersion = Number(database.match(/pub\(crate\) const LATEST_VERSION: u32 = (\d+);/)?.[1]);
+  const database = read('src-tauri/crates/cliora-storage/src/database.rs');
+  const latestVersion = Number(database.match(/pub(?:\(crate\))? const LATEST_VERSION: u32 = (\d+);/)?.[1]);
   assert.ok(Number.isInteger(latestVersion) && latestVersion >= 44, `expected LATEST_VERSION >= 44, got ${latestVersion}`);
   const migration44 = database.slice(database.indexOf('if version < 44 {'), database.indexOf('PRAGMA user_version = 44;'));
   assert.match(migration44, /CREATE TABLE IF NOT EXISTS acp_turn_checkpoints \(/);

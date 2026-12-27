@@ -1,23 +1,22 @@
-[package]
-name = "cliora"
-version = "0.4.296"
-description = "Cliora desktop CLI manager"
-edition = "2021"
-rust-version = "1.100"
+[workspace]
+members = [
+    ".",
+    "crates/cliora-core",
+    "crates/cliora-storage",
+    "crates/cliora-acp-core",
+    "crates/cliora-remote-core",
+]
+resolver = "2"
 
-[lints.rust]
+[workspace.lints.rust]
 # rustc excludes linker_messages from the warnings lint group.
 linker_messages = "deny"
 
-[lib]
-name = "cliora_lib"
-crate-type = ["rlib"]
-
-[build-dependencies]
-tauri-build = { version = "2.8", features = [] }
-
-[dependencies]
-tauri = { version = "2.13", features = ["tray-icon"] }
+[workspace.dependencies]
+cliora-core = { path = "crates/cliora-core" }
+cliora-storage = { path = "crates/cliora-storage" }
+cliora-acp-core = { path = "crates/cliora-acp-core" }
+cliora-remote-core = { path = "crates/cliora-remote-core" }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 indexmap = { version = "2", features = ["serde"] }
@@ -49,6 +48,77 @@ rand = "0.10"
 dirs = "7"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 argon2 = "0.6"
+portable-pty = "0.9.0"
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "process", "io-util", "io-std", "sync", "time"] }
+futures-util = "0.3"
+zeroize = { version = "1.9", features = ["derive"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-native-roots"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "connect", "rustls-tls-native-roots"] }
+ring = "0.17"
+socket2 = "0.6"
+keyring = "4.2"
+security-framework = "3.7"
+libc = "0.2"
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Globalization", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Diagnostics_ProcessSnapshotting", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+h2 = "0.4"
+bytes = "1"
+http = "1"
+
+[package]
+name = "cliora"
+version = "0.4.296"
+description = "Cliora desktop CLI manager"
+edition = "2021"
+rust-version = "1.100"
+
+[lints]
+workspace = true
+
+[lib]
+name = "cliora_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+cliora-core = { workspace = true }
+cliora-storage = { workspace = true }
+cliora-acp-core = { workspace = true }
+cliora-remote-core = { workspace = true }
+tauri = { version = "2.13", features = ["tray-icon"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+indexmap = { workspace = true }
+semver = { workspace = true }
+unicode-normalization = { workspace = true }
+serde_yaml = { workspace = true }
+rquickjs = { workspace = true }
+memchr = { workspace = true }
+glob = { workspace = true }
+rusqlite = { workspace = true }
+thiserror = { workspace = true }
+toml_edit = { workspace = true }
+toml = { workspace = true }
+jsonc-parser = { workspace = true }
+sha2 = { workspace = true }
+minisign-verify = { workspace = true }
+zstd = { workspace = true }
+uuid = { workspace = true }
+reqwest = { workspace = true }
+httpdate = { workspace = true }
+zip = { workspace = true }
+url = { workspace = true }
+percent-encoding = { workspace = true }
+flate2 = { workspace = true }
+tar = { workspace = true }
+base64 = { workspace = true }
+chacha20poly1305 = { workspace = true }
+rand = { workspace = true }
+dirs = { workspace = true }
+chrono = { workspace = true }
+argon2 = { workspace = true }
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-dialog = "2"
@@ -57,45 +127,52 @@ tauri-plugin-process = "2"
 tauri-plugin-notification = "2.8.1"
 tauri-plugin-global-shortcut = "2.4.1"
 tauri-plugin-updater = "2"
-portable-pty = "0.9.0"
-tempfile = "3"
+portable-pty = { workspace = true }
+tempfile = { workspace = true }
 # The official MCP SDK owns the stdio JSON-RPC lifecycle for the secret helper, and
 # the same client half performs the real initialize/tools/list health check.
 rmcp = { version = "3.11", default-features = false, features = ["server", "transport-io", "macros", "client", "transport-child-process"] }
 # rmcp derives each tool's input schema; the derive resolves this crate by name.
 schemars = { version = "1", default-features = false }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "process", "io-util", "io-std", "sync", "time"] }
-futures-util = "0.3"
+tokio = { workspace = true }
+futures-util = { workspace = true }
 mobile-protocol = { path = "../mobile-protocol" }
-zeroize = { version = "1.9", features = ["derive"] }
+zeroize = { workspace = true }
 
 # The ACP host is a blocking host; the WebSocket transport is a blocking,
 # rustls client that verifies against the system trust store.
-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-native-roots"] }
-tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "connect", "rustls-tls-native-roots"] }
-ring = "0.17"
-socket2 = "0.6"
+tungstenite = { workspace = true }
+tokio-tungstenite = { workspace = true }
+ring = { workspace = true }
+socket2 = { workspace = true }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-keyring = "4.2"
+keyring = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-security-framework = "3.7"
+security-framework = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Globalization", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Diagnostics_ProcessSnapshotting", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true }
 
 [dev-dependencies]
+cliora-core = { workspace = true, features = ["test-support"] }
 cliora-mobile-relay = { path = "../mobile-relay" }
 # A controllable HTTP/2 peer for the ACP transport tests. It runs a
 # current-thread runtime inside one test thread, never in a product path.
-h2 = "0.4"
-bytes = "1"
-http = "1"
-tokio = { version = "1", features = ["net", "rt", "time", "sync"] }
+h2 = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+tokio = { workspace = true }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
 
 [profile.release]
 lto = "thin"

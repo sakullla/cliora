@@ -389,7 +389,7 @@ test('verifies Rust agent_store.rs minisign test vectors for cross-implementatio
   // Confirm production pubkey in tauri.conf.json matches agent_store.rs CLIORA_AGENT_PUBKEY.
   const { keyLine } = parseMinisignPubkey(readDefaultPubkey(REPO_ROOT));
   const agentStoreSource = fs.readFileSync(
-    path.join(REPO_ROOT, 'src-tauri', 'src', 'remote', 'agent_store.rs'),
+    path.join(REPO_ROOT, 'src-tauri', 'crates', 'cliora-remote-core', 'src', 'agent_store.rs'),
     'utf8',
   );
   assert.ok(agentStoreSource.includes(`CLIORA_AGENT_PUBKEY: &str = "${keyLine}"`));

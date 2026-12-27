@@ -90,18 +90,9 @@ fn opaque_id(value: Option<&str>) -> Option<&str> {
 }
 
 const MAX_ACCESSES: u32 = 100;
-const RETENTION_SECONDS: u64 = 30 * 24 * 60 * 60;
 
 pub(crate) fn prune(conn: &rusqlite::Connection, now: u64) -> rusqlite::Result<()> {
-    // Earlier releases stored a separate confirmation before each read result.
-    conn.execute(
-        "DELETE FROM secret_audit WHERE id NOT IN (
-           SELECT id FROM secret_audit WHERE at >= ?1 AND operation NOT IN ('approve','decline')
-           ORDER BY at DESC, id DESC LIMIT ?2
-         )",
-        params![now.saturating_sub(RETENTION_SECONDS) as i64, MAX_ACCESSES],
-    )?;
-    Ok(())
+    cliora_storage::prune_secret_audit(conn, now)
 }
 
 /// Appends one row. Audit writes never carry a value and never fail the caller's

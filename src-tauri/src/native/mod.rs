@@ -1,7 +1,7 @@
 pub mod adapter;
 pub mod apply;
 pub mod auth;
-pub mod format;
+pub use cliora_core::native_format as format;
 pub mod intake;
 pub mod models;
 pub mod profile;

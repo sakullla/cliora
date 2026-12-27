@@ -12,7 +12,7 @@ const started = performance.now();
 // those startups exceed the probe deadline on a busy Windows host.
 const threads = Math.min(4, Math.max(2, availableParallelism()));
 const results = await Promise.all([
-  ['Rust units', 'cargo', ['test', '--manifest-path', 'src-tauri/Cargo.toml', '--lib', '--', `--test-threads=${threads}`]],
+  ['Rust units', 'cargo', ['test', '--manifest-path', 'src-tauri/Cargo.toml', '--workspace', '--lib', '--', `--test-threads=${threads}`]],
   ['Node units', process.execPath, ['--test', ...nodeTests]],
 ].map(async ([label, executable, args]) => {
   const start = performance.now();
