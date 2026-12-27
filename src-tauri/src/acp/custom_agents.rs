@@ -165,6 +165,8 @@ pub struct CustomAgentLaunchOptions {
     pub resume_native_id: Option<String>,
     pub session_environment: Option<SessionEnvironment>,
     pub initial_prompt: Option<String>,
+    #[serde(default)]
+    pub environment: Option<crate::launch::LaunchEnvironmentSelection>,
 }
 
 pub fn tool_id_for(id: &str) -> String {
@@ -469,6 +471,33 @@ pub fn build_acp_start(
     resume_native_id: Option<String>,
     session_environment: SessionEnvironment,
 ) -> Result<AcpStart, String> {
+    build_acp_start_with_env(
+        agent,
+        credentials,
+        directory,
+        project_id,
+        mode,
+        protocol,
+        initial_prompt,
+        resume_native_id,
+        session_environment,
+        Vec::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_acp_start_with_env(
+    agent: &AcpCustomAgent,
+    credentials: &dyn CredentialStore,
+    directory: PathBuf,
+    project_id: Option<String>,
+    mode: LaunchMode,
+    protocol: ProtocolPreference,
+    initial_prompt: Option<String>,
+    resume_native_id: Option<String>,
+    session_environment: SessionEnvironment,
+    user_environment: Vec<(String, String)>,
+) -> Result<AcpStart, String> {
     if !agent.confirmed {
         return Err("此自定义 ACP Agent 尚未经过安全确认，请先在设置中确认后再启动".into());
     }
@@ -492,6 +521,7 @@ pub fn build_acp_start(
         mode,
         command,
         environment: Vec::new(),
+        user_environment,
         remove_environment: Vec::new(),
         credential: None,
         session_markers: &[],

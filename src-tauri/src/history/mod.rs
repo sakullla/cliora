@@ -2021,7 +2021,19 @@ pub fn resume_plan_with_directory(
     mode: crate::adapters::LaunchMode,
     directory_override: Option<&str>,
 ) -> Result<crate::launch::LaunchPlan, ResumePlanError> {
-    staged_resume_plan(db, registry, home, id, mode, directory_override, None)
+    staged_resume_plan(db, registry, home, id, mode, directory_override, None, None)
+}
+
+pub fn resume_plan_with_directory_and_environment(
+    db: &Database,
+    registry: &Registry,
+    home: &Path,
+    id: &str,
+    mode: crate::adapters::LaunchMode,
+    directory_override: Option<&str>,
+    environment: Option<crate::launch::LaunchEnvironmentSelection>,
+) -> Result<crate::launch::LaunchPlan, ResumePlanError> {
+    staged_resume_plan(db, registry, home, id, mode, directory_override, None, environment)
 }
 
 pub fn resume_plan_with_options(
@@ -2033,10 +2045,26 @@ pub fn resume_plan_with_options(
     directory_override: Option<&str>,
     initial_prompt: Option<&str>,
 ) -> Result<crate::launch::LaunchPlan, String> {
-    staged_resume_plan(db, registry, home, id, mode, directory_override, initial_prompt)
+    staged_resume_plan(db, registry, home, id, mode, directory_override, initial_prompt, None)
         .map_err(|error| error.message)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn resume_plan_with_options_and_environment(
+    db: &Database,
+    registry: &Registry,
+    home: &Path,
+    id: &str,
+    mode: crate::adapters::LaunchMode,
+    directory_override: Option<&str>,
+    initial_prompt: Option<&str>,
+    environment: Option<crate::launch::LaunchEnvironmentSelection>,
+) -> Result<crate::launch::LaunchPlan, String> {
+    staged_resume_plan(db, registry, home, id, mode, directory_override, initial_prompt, environment)
+        .map_err(|error| error.message)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn staged_resume_plan(
     db: &Database,
     registry: &Registry,
@@ -2045,6 +2073,7 @@ fn staged_resume_plan(
     mode: crate::adapters::LaunchMode,
     directory_override: Option<&str>,
     initial_prompt: Option<&str>,
+    environment: Option<crate::launch::LaunchEnvironmentSelection>,
 ) -> Result<crate::launch::LaunchPlan, ResumePlanError> {
     // Rendering the resume button needs launch metadata only. The transcript
     // and its usage report have already been loaded by the session reader.
@@ -2101,6 +2130,7 @@ fn staged_resume_plan(
             // A history resume continues an existing CLI conversation, so it is
             // a terminal even when the stored preference is ACP.
             interaction: Some(crate::launch::InteractionMode::Terminal),
+            environment,
         },
         &cwd,
         context,

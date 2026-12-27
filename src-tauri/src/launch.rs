@@ -12,6 +12,9 @@ use crate::database::Database;
 use crate::native::adapter::{self, Scope};
 use crate::adapters::{self, AcpCommand, CliAdapter, LaunchForm, LaunchMode, Registry};
 use crate::credentials::{CredentialStore, AppCredentialStore};
+pub use crate::env_vars::{
+    AppliedEnvKey, InlineEnvOverride, LaunchEnvSummary, LaunchEnvironmentSelection,
+};
 use crate::projects;
 use crate::resources::skills;
 
@@ -214,6 +217,10 @@ pub struct LaunchRequest {
     /// the same directory without changing the setting.
     #[serde(default)]
     pub interaction: Option<InteractionMode>,
+    /// Optional user-selected library environment variable groups and ephemeral
+    /// inline overrides. Absent keeps historical launches untouched.
+    #[serde(default)]
+    pub environment: Option<LaunchEnvironmentSelection>,
 }
 
 /// Whether this launch may create a worktree. Absent and unknown values stay
@@ -419,6 +426,9 @@ pub struct LaunchResult {
     pub remote_session_id: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Non-secret summary of applied user environment keys and skipped protected keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_summary: Option<LaunchEnvSummary>,
 }
 
 /// A managed connection key the CLI reads only from the OS environment
@@ -453,6 +463,9 @@ pub struct LaunchPreview {
     pub login: bool,
     /// The account label the plan carries, when the launch is bound to one.
     pub account: Option<String>,
+    /// Non-secret summary of user environment keys and protected-key conflict notices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<LaunchEnvSummary>,
 }
 
 impl LaunchPlan {
@@ -473,6 +486,7 @@ impl LaunchPlan {
                 .unwrap_or_else(|| "local".to_owned()),
             login,
             account: self.account_context.as_ref().map(|(label, _)| label.clone()),
+            env: (!self.env_summary.is_empty()).then(|| self.env_summary.clone()),
         }
     }
 }
@@ -517,6 +531,16 @@ pub struct LaunchPlan {
     pub remote_end_args: Option<Vec<String>>,
     /// Non-secret variables for the spawned process (remote askpass wiring).
     pub environment: Vec<(String, String)>,
+    /// User-configured environment variables resolved from library groups + inline overrides
+    /// after filtering out protected account/connection/adapter/reserved isolation keys.
+    /// Kept separate from `environment` and applied BEFORE protected layers.
+    pub user_environment: Vec<(String, String)>,
+    /// Keys in `user_environment` marked as secret (stripped from copyable `native_command`).
+    pub user_environment_secret_keys: std::collections::BTreeSet<String>,
+    /// Non-secret summary surfaced in `LaunchPreview` and `LaunchResult`.
+    pub env_summary: LaunchEnvSummary,
+    /// Selected library group IDs persisted in `workbench_restore` (values never persisted).
+    pub env_group_ids: Vec<String>,
     /// Which protocol versions this launch may negotiate. Only an ACP launch
     /// reads it; a plan built from an older request or record stays v1 only.
     pub protocol: crate::acp::ProtocolPreference,
@@ -875,11 +899,174 @@ fn remote_launch_environment_shell(environment: crate::adapters::RemoteLaunchEnv
     shell
 }
 
-fn remote_cli_command(path: &str, executable: &str, args: &[String], session: &str, environment: crate::adapters::RemoteLaunchEnvironment) -> String {
+/// Result of single-point user environment resolution (`resolve_user_environment`).
+#[derive(Clone, Debug, Default)]
+pub struct ResolvedUserEnvironment {
+    /// Filtered `(key, value)` pairs ready for child process injection.
+    pub variables: Vec<(String, String)>,
+    /// Keys in `variables` whose final value came from a secret entry or secret inline override.
+    pub secret_keys: std::collections::BTreeSet<String>,
+    /// Non-secret summary surfaced in `LaunchPreview` and `LaunchResult`.
+    pub summary: LaunchEnvSummary,
+    /// Selected group IDs (for `workbench_restore` and recent-usage recording).
+    pub group_ids: Vec<String>,
+}
+
+/// Reserved internal keys that user environment variables may never override.
+pub(crate) fn reserved_environment_keys() -> Vec<String> {
+    vec![
+        "NO_COLOR".to_owned(),
+        crate::secrets::session::ENV.to_owned(),
+        crate::terminal_program_resume::ENV.to_owned(),
+    ]
+}
+
+/// Resolves `selection` with deterministic precedence:
+///   host base environment -> selected library groups in order -> inline overrides
+/// while blocking immediately on missing/unreadable secret values and filtering out
+/// every key in `protected_keys` (preserving managed account/connection/adapter isolation).
+pub fn resolve_user_environment(
+    db: Option<&Database>,
+    store: &dyn CredentialStore,
+    selection: Option<&LaunchEnvironmentSelection>,
+    protected_keys: &[String],
+) -> Result<ResolvedUserEnvironment, String> {
+    let Some(selection) = selection.filter(|sel| !sel.is_empty()) else {
+        return Ok(ResolvedUserEnvironment::default());
+    };
+
+    // Preserve deterministic insertion order while allowing later entries to override earlier keys.
+    let mut order: Vec<String> = Vec::new();
+    let mut merged: std::collections::HashMap<String, (String, bool, String)> =
+        std::collections::HashMap::new();
+    let mut group_ids: Vec<String> = Vec::new();
+
+    for raw_id in &selection.group_ids {
+        let group_id = raw_id.trim();
+        if group_id.is_empty() {
+            continue;
+        }
+        let db = db.ok_or_else(|| "无法读取环境变量资料库".to_owned())?;
+        let group = crate::env_vars::load_raw_group(db, group_id)?
+            .ok_or_else(|| format!("所选环境变量组不存在（{group_id}），可能已被删除"))?;
+        if !group_ids.iter().any(|existing| existing == &group.id) {
+            group_ids.push(group.id.clone());
+        }
+        for entry in &group.entries {
+            let key = crate::env_vars::validate_env_key(&entry.key)?;
+            let value = if entry.secret {
+                let reference = entry
+                    .credential_ref
+                    .as_deref()
+                    .filter(|r| crate::env_vars::valid_credential_ref(r))
+                    .ok_or_else(|| {
+                        format!(
+                            "环境变量组「{}」中的敏感变量 {} 尚未填写值，请先在资料库补全后再启动",
+                            group.name, key
+                        )
+                    })?;
+                match store.lookup(reference) {
+                    Ok(Some(secret)) if !secret.is_empty() => secret,
+                    Ok(_) => {
+                        return Err(format!(
+                            "环境变量组「{}」中的敏感变量 {} 在本机凭据库中缺失，请先在资料库重新填写后再启动",
+                            group.name, key
+                        ));
+                    }
+                    Err(_) => {
+                        return Err(format!(
+                            "无法从本机凭据库读取环境变量组「{}」中的敏感变量 {}",
+                            group.name, key
+                        ));
+                    }
+                }
+            } else {
+                entry.value.clone().unwrap_or_default()
+            };
+            crate::env_vars::validate_env_value(&key, &value)?;
+            if !merged.contains_key(&key) {
+                order.push(key.clone());
+            }
+            merged.insert(key, (value, entry.secret, group.name.clone()));
+        }
+    }
+
+    for inline in &selection.inline_overrides {
+        let key = crate::env_vars::validate_env_key(&inline.key)?;
+        crate::env_vars::validate_env_value(&key, &inline.value)?;
+        if inline.secret && inline.value.is_empty() {
+            return Err(format!("临时敏感环境变量 {key} 的值不能为空"));
+        }
+        if !merged.contains_key(&key) {
+            order.push(key.clone());
+        }
+        merged.insert(key, (inline.value.clone(), inline.secret, "inline".to_owned()));
+    }
+
+    let protected_upper: std::collections::HashSet<String> = protected_keys
+        .iter()
+        .map(|key| key.to_ascii_uppercase())
+        .collect();
+
+    let mut variables = Vec::new();
+    let mut secret_keys = std::collections::BTreeSet::new();
+    let mut applied_keys = Vec::new();
+    let mut skipped_protected_keys = Vec::new();
+
+    for key in order {
+        let Some((value, secret, source)) = merged.remove(&key) else {
+            continue;
+        };
+        if protected_upper.contains(&key.to_ascii_uppercase()) {
+            skipped_protected_keys.push(key);
+        } else {
+            if secret {
+                secret_keys.insert(key.clone());
+            }
+            variables.push((key.clone(), value));
+            applied_keys.push(AppliedEnvKey {
+                key,
+                secret,
+                source,
+            });
+        }
+    }
+
+    Ok(ResolvedUserEnvironment {
+        variables,
+        secret_keys,
+        summary: LaunchEnvSummary {
+            applied_keys,
+            skipped_protected_keys,
+        },
+        group_ids,
+    })
+}
+
+fn remote_user_env_shell(user_environment: &[(String, String)]) -> Result<String, String> {
+    let mut shell = String::new();
+    for (key, value) in user_environment {
+        let key = crate::env_vars::validate_env_key(key)?;
+        crate::env_vars::validate_env_value(&key, value)?;
+        shell.push_str(&format!("export {key}={}; ", remote_shell_quote(value)));
+    }
+    Ok(shell)
+}
+
+fn remote_cli_command(
+    path: &str,
+    executable: &str,
+    args: &[String],
+    session: &str,
+    environment: crate::adapters::RemoteLaunchEnvironment,
+    user_environment: &[(String, String)],
+) -> Result<String, String> {
     let mut cli = format!("exec {}", remote_shell_quote(executable));
     for arg in args { cli.push(' '); cli.push_str(&remote_shell_quote(arg)); }
+    // User environment is exported BEFORE adapter-owned environment so adapter isolation wins.
+    let user_prefix = remote_user_env_shell(user_environment)?;
     let prefix = remote_launch_environment_shell(environment);
-    format!("{prefix}{}; if ! command -v {} >/dev/null 2>&1; then echo {}; exit 127; fi; cd -- {} && {{ {}; {cli}; }}", crate::remote::REMOTE_USER_PATH, remote_shell_quote(executable), remote_shell_quote(&format!("Cliora: remote CLI '{}' is not installed or not on PATH", executable)), remote_shell_quote(path), crate::remote::twiglane_review::record_command(session))
+    Ok(format!("{user_prefix}{prefix}{}; if ! command -v {} >/dev/null 2>&1; then echo {}; exit 127; fi; cd -- {} && {{ {}; {cli}; }}", crate::remote::REMOTE_USER_PATH, remote_shell_quote(executable), remote_shell_quote(&format!("Cliora: remote CLI '{}' is not installed or not on PATH", executable)), remote_shell_quote(path), crate::remote::twiglane_review::record_command(session)))
 }
 
 pub(crate) fn remote_reattach_command(id: &str) -> String {
@@ -1108,7 +1295,7 @@ fn remote_terminal_plan(
                     "该工具的 ACP 对话不支持恢复历史会话，请改用终端继续".into(),
                 ));
             }
-            let mut plan = remote_acp_plan_with_dirs(adapter, &target, directory, request, additional_directories)?;
+            let mut plan = remote_acp_plan_with_dirs(Some(db), adapter, &target, directory, request, additional_directories)?;
             plan.resume_native_id = Some(native_id.to_owned());
             return Ok(plan);
         }
@@ -1121,7 +1308,7 @@ fn remote_terminal_plan(
                 .into_iter().find(|row|row.entry.remote_session_id == *remote_session_id && row.entry.project_id == project_key
                     && row.entry.tool_id == request.tool_id && row.interaction == InteractionMode::Acp)
                 .ok_or_else(||LaunchPlanError::new(LaunchStage::Tool,"远端对话已结束或不属于当前项目".into()))?.entry;
-            let mut plan = remote_acp_plan_with_dirs(adapter,&target,&entry.directory,request, additional_directories)?;
+            let mut plan = remote_acp_plan_with_dirs(Some(db), adapter,&target,&entry.directory,request, additional_directories)?;
             plan.remote_session_id = Some(entry.remote_session_id);
             plan.resume_native_id = Some(entry.native_id.ok_or_else(|| LaunchPlanError::new(LaunchStage::Tool,"远端对话缺少原生编号".into()))?);
             plan.mode = entry.mode;
@@ -1152,6 +1339,7 @@ fn remote_terminal_plan(
             None => project.path.as_str(),
         };
         return remote_acp_plan_with_dirs(
+            Some(db),
             adapter,
             &target,
             acp_directory,
@@ -1271,11 +1459,30 @@ fn remote_terminal_plan(
         adapter.append_initial_prompt(&mut launch_args, prompt);
     }
     let windows = crate::twiglane::remote_review::windows_path(&session_directory);
+    let remote_adapter_env = adapter.remote_launch_environment(session_mode);
+    let mut protected_keys = reserved_environment_keys();
+    for (key, _) in remote_adapter_env.environment {
+        protected_keys.push((*key).to_owned());
+    }
+    for (key, _) in remote_adapter_env.when_root {
+        protected_keys.push((*key).to_owned());
+    }
+    let resolved_user_env = if recover && !resume {
+        ResolvedUserEnvironment::default()
+    } else {
+        resolve_user_environment(
+            Some(db),
+            &AppCredentialStore,
+            request.environment.as_ref(),
+            &protected_keys,
+        )
+        .map_err(|error| LaunchPlanError::new(LaunchStage::Configuration, error))?
+    };
     let remote_command = if windows {
         if recover && !resume {
             crate::remote::session_kernel::windows("attach",&session,&[])
         } else {
-            let payload = crate::remote::twiglane_review::windows_launch_request(&session_directory,adapter.remote_command(crate::adapters::RemoteOs::Windows),&launch_args,&session,adapter.remote_launch_environment(session_mode))
+            let payload = crate::remote::twiglane_review::windows_launch_request(&session_directory,adapter.remote_command(crate::adapters::RemoteOs::Windows),&launch_args,&session,remote_adapter_env,&resolved_user_env.variables)
                 .map_err(|error|LaunchPlanError::new(LaunchStage::Tool,error.into()))?;
             let mode = if session_mode == LaunchMode::Yolo {"yolo"} else {"normal"};
             crate::remote::session_kernel::windows("create",&session,&[&request.tool_id,&session_directory,mode,&payload])
@@ -1283,7 +1490,8 @@ fn remote_terminal_plan(
     } else if recover && !resume {
         remote_reattach_command(&session)
     } else {
-        let line = remote_cli_command(&session_directory, adapter.remote_command(crate::adapters::RemoteOs::Linux), &launch_args, &session, adapter.remote_launch_environment(session_mode));
+        let line = remote_cli_command(&session_directory, adapter.remote_command(crate::adapters::RemoteOs::Linux), &launch_args, &session, remote_adapter_env, &resolved_user_env.variables)
+            .map_err(|error| LaunchPlanError::new(LaunchStage::Configuration, error))?;
         crate::remote::session_kernel::create("terminal", &session, &request.tool_id, &session_directory, session_mode, &line)
     };
     let mut remote_end_args = args.clone();
@@ -1313,6 +1521,10 @@ fn remote_terminal_plan(
         remote_session_id: Some(session),
         remote_end_args: Some(remote_end_args),
         environment: crate::remote::password::askpass_environment(&target),
+        user_environment: resolved_user_env.variables,
+        user_environment_secret_keys: resolved_user_env.secret_keys,
+        env_summary: resolved_user_env.summary,
+        env_group_ids: resolved_user_env.group_ids,
         protocol: crate::acp::ProtocolPreference::V1Only,
         session_environment: crate::acp::SessionEnvironment::default(),
         remote_target: Some(target),
@@ -1396,6 +1608,7 @@ pub(crate) fn remote_history_resume_request_with_interaction(
         agent: None,
         session_options: None,
         interaction: Some(interaction),
+        environment: None,
     }
 }
 
@@ -1472,7 +1685,7 @@ fn remote_acp_plan(
     directory: &str,
     request: &LaunchRequest,
 ) -> Result<LaunchPlan, LaunchPlanError> {
-    remote_acp_plan_with_dirs(adapter, target, directory, request, &[])
+    remote_acp_plan_with_dirs(None, adapter, target, directory, request, &[])
 }
 
 const MAX_ADDITIONAL_DIRECTORIES: usize = 16;
@@ -1569,6 +1782,7 @@ fn validate_acp_session_options(
 }
 
 fn remote_acp_plan_with_dirs(
+    db: Option<&Database>,
     adapter: &dyn CliAdapter,
     target: &crate::remote::RemoteTarget,
     directory: &str,
@@ -1640,7 +1854,24 @@ fn remote_acp_plan_with_dirs(
         origin: entry.origin.as_str(), environment: Vec::new(), remove_environment: Vec::new(),
         yolo: entry.yolo, yolo_mode: None,
     }, request.mode)?;
-    let remote = entry.remote_stdio(adapter, directory, &command.args);
+    let mut protected_keys = reserved_environment_keys();
+    for key in entry.environment.remove {
+        protected_keys.push((*key).to_owned());
+    }
+    for (key, _) in entry.environment.set {
+        protected_keys.push((*key).to_owned());
+    }
+    for key in entry.environment.bind_installation {
+        protected_keys.push((*key).to_owned());
+    }
+    let resolved_user_env = resolve_user_environment(
+        db,
+        &AppCredentialStore,
+        request.environment.as_ref(),
+        &protected_keys,
+    )
+    .map_err(|error| LaunchPlanError::new(LaunchStage::Configuration, error))?;
+    let remote = entry.remote_stdio_with_env(adapter, directory, &command.args, &resolved_user_env.variables);
     command.args = vec!["-T".into(), "-o".into(), "ForwardAgent=no".into(), "-o".into(), "ClearAllForwardings=yes".into()];
     command.args.extend(crate::remote::workbench_connection_args(target));
     command.args.push(remote);
@@ -1649,6 +1880,10 @@ fn remote_acp_plan_with_dirs(
         directory: PathBuf::from(directory), terminal: TerminalId::Workbench, interaction: InteractionMode::Acp,
         acp: Some(command), initial_prompt: request.initial_prompt.clone(), initial_attachments: Vec::new(), resume_native_id: None,
         executable: ssh, cli_args: Vec::new(), environment: crate::remote::password::askpass_environment(target),
+        user_environment: resolved_user_env.variables,
+        user_environment_secret_keys: resolved_user_env.secret_keys,
+        env_summary: resolved_user_env.summary,
+        env_group_ids: resolved_user_env.group_ids,
         account_context: None, account_version: None, credential: None, session_markers: &[],
         remote_session_id: Some(uuid::Uuid::new_v4().to_string()), remote_end_args: None,
         protocol: capability.default_protocol,
@@ -2509,7 +2744,7 @@ fn plan_with_stage_for(
         if let Some(id) = crate::history::unique_session_id(db, &request.tool_id, native_id)
             .map_err(|message| LaunchPlanError::new(LaunchStage::Configuration, message))?
         {
-            return crate::history::resume_plan_with_options(
+            return crate::history::resume_plan_with_options_and_environment(
                 db,
                 registry,
                 home,
@@ -2517,6 +2752,7 @@ fn plan_with_stage_for(
                 request.mode,
                 request.directory.as_deref(),
                 request.initial_prompt.as_deref(),
+                request.environment,
             )
             .map_err(|message| LaunchPlanError::new(LaunchStage::Configuration, message));
         }
@@ -2986,6 +3222,43 @@ fn plan_with_stage_at(
     } else {
         (executable, None)
     };
+    let session_markers: &'static [&'static str] = if launch_form == LaunchForm::Desktop {
+        // Session markers scope nested terminal sessions; a desktop app
+        // never inherits a terminal environment.
+        &[]
+    } else {
+        adapter.session_env_markers()
+    };
+    let mut protected_keys = reserved_environment_keys();
+    for marker in session_markers {
+        protected_keys.push((*marker).to_owned());
+    }
+    if let Some((_, context)) = &account_context {
+        for key in &context.remove_environment {
+            protected_keys.push(key.clone());
+        }
+        for key in context.environment.keys() {
+            protected_keys.push(key.clone());
+        }
+    }
+    if let Some(cred) = &credential {
+        protected_keys.push(cred.env_name.clone());
+    }
+    if let Some(acp_cmd) = &acp {
+        for key in &acp_cmd.remove_environment {
+            protected_keys.push(key.clone());
+        }
+        for (key, _) in &acp_cmd.environment {
+            protected_keys.push(key.clone());
+        }
+    }
+    let resolved_user_env = resolve_user_environment(
+        Some(db),
+        &AppCredentialStore,
+        request.environment.as_ref(),
+        &protected_keys,
+    )
+    .map_err(|message| LaunchPlanError::new(LaunchStage::Configuration, message))?;
     let task_text = worktree.task_text.as_deref().filter(|text| !text.trim().is_empty()).or(request.initial_prompt.as_deref());
     // Only a new local workbench session creates a worktree. An explicit request
     // that cannot satisfy this is an error, never a direct launch elsewhere.
@@ -3127,18 +3400,16 @@ fn plan_with_stage_at(
         executable,
         cli_args,
         directory: process_directory,
-        session_markers: if launch_form == LaunchForm::Desktop {
-            // Session markers scope nested terminal sessions; a desktop app
-            // never inherits a terminal environment.
-            &[]
-        } else {
-            adapter.session_env_markers()
-        },
+        session_markers,
         credential,
         terminal,
         remote_session_id: None,
         remote_end_args: None,
         environment: Vec::new(),
+        user_environment: resolved_user_env.variables,
+        user_environment_secret_keys: resolved_user_env.secret_keys,
+        env_summary: resolved_user_env.summary,
+        env_group_ids: resolved_user_env.group_ids,
         protocol: if interaction == InteractionMode::Acp {
             adapter.acp().default_protocol
         } else {
@@ -3156,7 +3427,7 @@ pub fn login_plan(db: &Database, registry: &Registry, home: &Path, tool: &str, c
     let probe = adapter::probe_registered(registry, tool, custom, home, None, Scope::Global)?;
     let selected = probe.selected_path.ok_or("未找到可验证的 CLI，先安装或重新检测")?;
     Ok(LaunchPlan {resume_native_id:None,interaction:InteractionMode::Terminal,acp:None,initial_prompt:None,initial_attachments:Vec::new(),account_version:None,account_context:None,tool_id:tool.into(),project_id:None,mode:LaunchMode::Normal,executable:PathBuf::from(selected),cli_args,
-        directory:projects::checked_directory(&home.display().to_string())?,session_markers:adapter.session_env_markers(),terminal:selected_terminal(db)?,credential:None,remote_session_id:None,remote_end_args:None,environment:Vec::new(),protocol:crate::acp::ProtocolPreference::V1Only,session_environment:crate::acp::SessionEnvironment::default(),remote_target:None})
+        directory:projects::checked_directory(&home.display().to_string())?,session_markers:adapter.session_env_markers(),terminal:selected_terminal(db)?,credential:None,remote_session_id:None,remote_end_args:None,environment:Vec::new(),user_environment:Vec::new(),user_environment_secret_keys:std::collections::BTreeSet::new(),env_summary:LaunchEnvSummary::default(),env_group_ids:Vec::new(),protocol:crate::acp::ProtocolPreference::V1Only,session_environment:crate::acp::SessionEnvironment::default(),remote_target:None})
 }
 
 fn quote_powershell(value: &str) -> String {
@@ -3188,24 +3459,26 @@ fn encoded_powershell(script: &str) -> String {
 }
 
 /// A copyable resume command runs outside Cliora's credential injection, so
-/// it never embeds a stored connection key; only a real spawn does.
+/// it never embeds a stored connection key or secret user environment values;
+/// only a real spawn does.
 pub fn native_command(plan: &LaunchPlan) -> Result<String, String> {
-    native_script(plan, None)
+    native_script(plan, None, false)
 }
 
 fn native_script(
     plan: &LaunchPlan,
     credential: Option<&(String, String)>,
+    include_user_secrets: bool,
 ) -> Result<String, String> {
     #[cfg(windows)]
     if plan.terminal == TerminalId::Cmd {
-        let args = cmd_arguments(&powershell_script(plan, credential)?)?;
+        let args = cmd_arguments(&powershell_script(plan, credential, include_user_secrets)?)?;
         return Ok(format!("\"{}\" {}", terminal_path(&system_console_path(TerminalId::PowerShell)?)?, args[4..].join(" ")));
     }
     if cfg!(windows) {
-        powershell_script(plan, credential)
+        powershell_script(plan, credential, include_user_secrets)
     } else {
-        shell_script(plan, credential)
+        shell_script(plan, credential, include_user_secrets)
     }
 }
 
@@ -3213,8 +3486,24 @@ fn context_script(
     plan: &LaunchPlan,
     windows: bool,
     credential: Option<&(String, String)>,
+    include_user_secrets: bool,
 ) -> String {
     let mut parts = Vec::new();
+    let is_remote = plan.project_id.as_deref().is_some_and(|id| id.starts_with("remote:"));
+    // Filtered user environment is applied FIRST (before askpass, account_context,
+    // and managed connection credentials) so protected layers always win.
+    if !is_remote {
+        for (key, value) in &plan.user_environment {
+            if !include_user_secrets && plan.user_environment_secret_keys.contains(key) {
+                continue;
+            }
+            parts.push(if windows {
+                format!("$env:{key} = {}", quote_powershell(value))
+            } else {
+                format!("export {key}={}", quote_shell(value))
+            });
+        }
+    }
     for (key, value) in &plan.environment { parts.push(if windows {format!("$env:{key} = {}",quote_powershell(value))} else {format!("export {key}={}",quote_shell(value))}); }
     if let Some((_,context))=&plan.account_context {
         for key in &context.remove_environment { parts.push(if windows {format!("Remove-Item -LiteralPath 'Env:{key}' -ErrorAction SilentlyContinue")} else {format!("unset {key}")}); }
@@ -3231,11 +3520,12 @@ fn context_script(
 fn powershell_script(
     plan: &LaunchPlan,
     credential: Option<&(String, String)>,
+    include_user_secrets: bool,
 ) -> Result<String, String> {
     if plan.project_id.as_deref().is_some_and(|id| id.starts_with("remote:")) {
         let mut parts = vec![format!("& {}", quote_powershell(&terminal_path(&plan.executable)?))];
         parts.extend(plan.cli_args.iter().map(|arg| quote_powershell(arg)));
-        return Ok(format!("{}{}", context_script(plan, true, credential), parts.join(" ")));
+        return Ok(format!("{}{}", context_script(plan, true, credential, include_user_secrets), parts.join(" ")));
     }
     let directory = terminal_path(&plan.directory)?;
     #[cfg(windows)]
@@ -3246,7 +3536,7 @@ fn powershell_script(
     parts.extend(plan.cli_args.iter().map(|arg| quote_powershell(arg)));
     Ok(format!(
         "{}Set-Location -LiteralPath {}; {}",
-        context_script(plan,true,credential),
+        context_script(plan, true, credential, include_user_secrets),
         quote_powershell(&directory),
         parts.join(" ")
     ))
@@ -3328,12 +3618,13 @@ fn cmd_helper_script(script: &str, directories: &[PathBuf]) -> String {
 fn shell_script(
     plan: &LaunchPlan,
     credential: Option<&(String, String)>,
+    include_user_secrets: bool,
 ) -> Result<String, String> {
     if plan.project_id.as_deref().is_some_and(|id| id.starts_with("remote:")) {
         let executable = plan.executable.to_str().ok_or("SSH 路径文字编码无法识别")?;
         let mut parts = vec![quote_shell(executable)];
         parts.extend(plan.cli_args.iter().map(|arg| quote_shell(arg)));
-        return Ok(format!("{}exec {}", context_script(plan, false, credential), parts.join(" ")));
+        return Ok(format!("{}exec {}", context_script(plan, false, credential, include_user_secrets), parts.join(" ")));
     }
     let directory = plan.directory.to_str().ok_or("项目目录文字编码无法识别")?;
     let executable = plan.executable.to_str().ok_or("CLI 路径文字编码无法识别")?;
@@ -3341,7 +3632,7 @@ fn shell_script(
     parts.extend(plan.cli_args.iter().map(|arg| quote_shell(arg)));
     Ok(format!(
         "{}cd -- {} && exec {}",
-        context_script(plan,false,credential),
+        context_script(plan, false, credential, include_user_secrets),
         quote_shell(directory),
         parts.join(" ")
     ))
@@ -3359,7 +3650,7 @@ fn interactive_powershell_script(
     };
     Ok(format!(
         "if ($null -ne $env:NO_COLOR) {{ Remove-Item Env:NO_COLOR -ErrorAction SilentlyContinue }}; if ($env:TERM -eq 'dumb') {{ Remove-Item Env:TERM -ErrorAction SilentlyContinue }}; if ($env:FORCE_COLOR -in '0','false') {{ Remove-Item Env:FORCE_COLOR -ErrorAction SilentlyContinue }}; {cleanup}{}",
-        powershell_script(plan, credential)?
+        powershell_script(plan, credential, true)?
     ))
 }
 fn interactive_shell_script(
@@ -3369,7 +3660,7 @@ fn interactive_shell_script(
     let cleanup = if plan.session_markers.is_empty() { String::new() } else { format!("unset {}; ", plan.session_markers.join(" ")) };
     Ok(format!(
         "unset NO_COLOR; if [ \"${{TERM-}}\" = dumb ]; then unset TERM; fi; if [ \"${{FORCE_COLOR-}}\" = 0 ] || [ \"${{FORCE_COLOR-}}\" = false ]; then unset FORCE_COLOR; fi; {cleanup}{}",
-        shell_script(plan, credential)?
+        shell_script(plan, credential, true)?
     ))
 }
 
@@ -3422,7 +3713,7 @@ pub fn terminal_command(
     let (program, args): (&str, Vec<String>) = match plan.terminal {
         TerminalId::WindowsTerminal => ("wt.exe", windows_terminal_arguments(powershell()?)?),
         TerminalId::Pwsh => return powershell_console(TerminalId::Pwsh, powershell()?, directory, plan.session_markers),
-        TerminalId::PowerShell => ("powershell.exe", powershell_arguments(powershell()?)),
+        TerminalId::PowerShell => ("powershell.exe", powershell_arguments(powershell()?)?),
         TerminalId::Cmd => ("cmd.exe", cmd_arguments(&interactive_powershell_script(plan, credential)?)?),
         TerminalId::MacTerminal => ("/usr/bin/open", vec!["-a".into(), "Terminal".into()]),
         TerminalId::Custom => ("", Vec::new()),
@@ -3464,13 +3755,16 @@ pub fn terminal_command(
     })
 }
 
-fn powershell_arguments(encoded: String) -> Vec<String> {
-    vec!["-NoProfile".into(), "-NoExit".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-EncodedCommand".into(), encoded]
+fn powershell_arguments(encoded: String) -> Result<Vec<String>, String> {
+    if encoded.len() > 30_000 {
+        return Err("启动命令与环境变量超过 PowerShell 长度限制，请精简环境变量后重试".into());
+    }
+    Ok(vec!["-NoProfile".into(), "-NoExit".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-EncodedCommand".into(), encoded])
 }
 
 fn windows_terminal_arguments(encoded: String) -> Result<Vec<String>, String> {
     let mut args = vec![windows_terminal_shell()?];
-    args.extend(powershell_arguments(encoded));
+    args.extend(powershell_arguments(encoded)?);
     Ok(args)
 }
 
@@ -3480,7 +3774,7 @@ fn powershell_console(terminal: TerminalId, encoded: String, directory: String, 
         TerminalId::Pwsh => terminal_path(&pwsh_path().ok_or("未找到 PowerShell 7（pwsh.exe），请安装后重试或在设置中更换终端")?)?,
         _ => return Err("所选终端不是 PowerShell".into()),
     };
-    Ok(TerminalCommand { program, args: powershell_arguments(encoded), directory: PathBuf::from(directory), session_markers, mac_script: None })
+    Ok(TerminalCommand { program, args: powershell_arguments(encoded)?, directory: PathBuf::from(directory), session_markers, mac_script: None })
 }
 
 #[cfg(windows)]
@@ -3554,7 +3848,7 @@ fn shell_terminal(terminal: TerminalId, directory: &Path, script: &str) -> Resul
     let (program, args): (&str, Vec<String>) = match terminal {
         TerminalId::WindowsTerminal => ("wt.exe", windows_terminal_arguments(encoded_powershell(script))?),
         TerminalId::Pwsh => return powershell_console(TerminalId::Pwsh, encoded_powershell(script), directory_text, &[]),
-        TerminalId::PowerShell => ("powershell.exe", powershell_arguments(encoded_powershell(script))),
+        TerminalId::PowerShell => ("powershell.exe", powershell_arguments(encoded_powershell(script))?),
         TerminalId::Cmd => ("cmd.exe", cmd_arguments(script)?),
         TerminalId::MacTerminal => ("/usr/bin/open", vec!["-a".into(), "Terminal".into()]),
         TerminalId::Custom => ("", Vec::new()),
@@ -3766,8 +4060,17 @@ pub(crate) fn spawn_with_baseline_and_fork(
         crate::remote::session_kernel::ensure(target)?;
     }
     let credential = resolve_credential(&plan, &AppCredentialStore)?;
+    let env_group_ids = plan.env_group_ids.clone();
+    let env_summary = (!plan.env_summary.is_empty()).then(|| plan.env_summary.clone());
+    let record_env_usage = || {
+        for group_id in &env_group_ids {
+            let _ = crate::env_vars::record_usage(db, "local", group_id, None, true);
+        }
+    };
     if plan.terminal == TerminalId::Desktop {
-        return spawn_desktop(&plan, credential.as_ref());
+        let result = spawn_desktop(&plan, credential.as_ref())?;
+        record_env_usage();
+        return Ok(result);
     }
     // A conversation is owned by the shared ACP host. It starts the agent,
     // negotiates the session and keeps the snapshot; only a terminal launch
@@ -3794,6 +4097,7 @@ pub(crate) fn spawn_with_baseline_and_fork(
                 return Err(format!("无法保存会话恢复记录：{error}"));
             }
         }
+        record_env_usage();
         return Ok(LaunchResult {
             tool_id: plan.tool_id,
             project_id: plan.project_id,
@@ -3804,6 +4108,7 @@ pub(crate) fn spawn_with_baseline_and_fork(
             session_id: Some(snapshot.id),
             remote_session_id: None,
             warnings: Vec::new(),
+            env_summary,
         });
     }
     if plan.terminal == TerminalId::Workbench {
@@ -3822,11 +4127,13 @@ pub(crate) fn spawn_with_baseline_and_fork(
                 result.warnings.push(format!("终端已启动，但更新原生会话身份失败：{error}"));
             }
         }
+        record_env_usage();
         return Ok(result);
     }
     let terminal_id = plan.terminal;
     let terminal = terminal_command(&plan, credential.as_ref())?;
     spawn_terminal(db, terminal_id, terminal)?;
+    record_env_usage();
     Ok(LaunchResult {
         tool_id: plan.tool_id,
         project_id: plan.project_id,
@@ -3837,6 +4144,7 @@ pub(crate) fn spawn_with_baseline_and_fork(
         session_id: None,
         remote_session_id: plan.remote_session_id,
         warnings: Vec::new(),
+        env_summary,
     })
 }
 
@@ -3864,6 +4172,9 @@ fn spawn_desktop(plan: &LaunchPlan, credential: Option<&(String, String)>) -> Re
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
+    for (key, value) in &plan.user_environment {
+        command.env(key, value);
+    }
     if let Some((_, context)) = &plan.account_context {
         for key in &context.remove_environment {
             command.env_remove(key);
@@ -3888,6 +4199,7 @@ fn spawn_desktop(plan: &LaunchPlan, credential: Option<&(String, String)>) -> Re
         session_id: None,
         remote_session_id: plan.remote_session_id.clone(),
         warnings: Vec::new(),
+        env_summary: (!plan.env_summary.is_empty()).then(|| plan.env_summary.clone()),
     })
 }
 
@@ -4005,6 +4317,7 @@ mod desktop_launch {
             resume_latest: false, remote_intent: None, agent: None,
             session_options: None,
             interaction: None,
+            environment: None,
         }
     }
 
@@ -4078,6 +4391,7 @@ mod conversation_resume_tests {
                 agent: None,
                 session_options: None,
                 interaction: None,
+                environment: None,
             },
             worktree_intent: WorktreeIntent::Given,
             task_text: None,
@@ -4136,6 +4450,7 @@ mod conversation_resume_tests {
             agent: None,
             session_options: None,
             interaction: Some(InteractionMode::Acp),
+            environment: None,
         };
         let codex_remote = remote_acp_plan(registry.get("codex").unwrap(), &target, "/srv/work", &remote_req("codex")).unwrap();
         assert_eq!(codex_remote.protocol, crate::acp::ProtocolPreference::Auto);
@@ -4270,6 +4585,7 @@ mod conversation_resume_tests {
             agent: None,
             session_options: None,
             interaction: Some(InteractionMode::Acp),
+            environment: None,
         };
         let agy = registry.get("antigravity").unwrap();
         for bad in [
@@ -4279,7 +4595,7 @@ mod conversation_resume_tests {
             vec!["--add-dir".into()],
             vec!["/srv/a\nb".into()],
         ] {
-            let err = remote_acp_plan_with_dirs(agy, &target, "/srv/work", &remote_req, &bad)
+            let err = remote_acp_plan_with_dirs(None, agy, &target, "/srv/work", &remote_req, &bad)
                 .unwrap_err();
             assert!(
                 err.message.contains("additionalDirectories"),
@@ -4291,7 +4607,7 @@ mod conversation_resume_tests {
             .map(|i| format!("/srv/extra-{i}"))
             .collect();
         assert!(
-            remote_acp_plan_with_dirs(agy, &target, "/srv/work", &remote_req, &remote_too_many)
+            remote_acp_plan_with_dirs(None, agy, &target, "/srv/work", &remote_req, &remote_too_many)
                 .is_err()
         );
         // Valid POSIX remote additional directories pass validation and are trimmed.
@@ -4302,6 +4618,7 @@ mod conversation_resume_tests {
         let mut opencode_remote = remote_req;
         opencode_remote.tool_id = "open_code".into();
         let ok = remote_acp_plan_with_dirs(
+            None,
             registry.get("open_code").unwrap(),
             &target,
             "/srv/work",
@@ -4310,6 +4627,331 @@ mod conversation_resume_tests {
         )
         .unwrap();
         assert_eq!(ok.interaction, InteractionMode::Acp);
+    }
+
+    #[test]
+    fn user_environment_resolution_enforces_precedence_missing_secret_blocking_and_protected_key_isolation() {
+        use crate::env_vars::{self, EnvEntryDraft, EnvGroupDraft, EnvScope};
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct MemStore(Mutex<HashMap<String, String>>);
+        impl CredentialStore for MemStore {
+            fn put(&self, id: &str, secret: &str) -> Result<(), String> {
+                self.0.lock().unwrap().insert(id.to_owned(), secret.to_owned());
+                Ok(())
+            }
+            fn get(&self, id: &str) -> Result<String, String> {
+                self.0.lock().unwrap().get(id).cloned().ok_or_else(|| "missing".into())
+            }
+            fn delete(&self, id: &str) -> Result<(), String> {
+                self.0.lock().unwrap().remove(id);
+                Ok(())
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("env-res.db")).unwrap();
+        let store = MemStore::default();
+
+        let grp_a = env_vars::save(
+            &db,
+            &store,
+            &EnvGroupDraft {
+                id: None,
+                name: "Group A".into(),
+                description: String::new(),
+                scope: EnvScope::Global,
+                tags: vec![],
+                entries: vec![
+                    EnvEntryDraft { key: "APP_ENV".into(), secret: false, value: Some("dev".into()) },
+                    EnvEntryDraft { key: "SHARED".into(), secret: false, value: Some("from-a".into()) },
+                    EnvEntryDraft { key: "API_SECRET".into(), secret: true, value: Some("secret-from-a".into()) },
+                ],
+                expected_version: None,
+            },
+        )
+        .unwrap();
+
+        let grp_b = env_vars::save(
+            &db,
+            &store,
+            &EnvGroupDraft {
+                id: None,
+                name: "Group B".into(),
+                description: String::new(),
+                scope: EnvScope::Global,
+                tags: vec![],
+                entries: vec![
+                    EnvEntryDraft { key: "SHARED".into(), secret: false, value: Some("from-b".into()) },
+                    EnvEntryDraft { key: "OPENAI_API_KEY".into(), secret: true, value: Some("hijack-key".into()) },
+                    EnvEntryDraft { key: "NO_COLOR".into(), secret: false, value: Some("1".into()) },
+                ],
+                expected_version: None,
+            },
+        )
+        .unwrap();
+
+        let mut protected = reserved_environment_keys();
+        protected.push("OPENAI_API_KEY".into());
+        protected.push("CODEX_HOME".into());
+
+        // Precedence: Group A -> Group B -> inline overrides; protected keys skipped.
+        let selection = LaunchEnvironmentSelection {
+            group_ids: vec![grp_a.id.clone(), grp_b.id.clone()],
+            inline_overrides: vec![
+                InlineEnvOverride { key: "SHARED".into(), value: "from-inline".into(), secret: false },
+                InlineEnvOverride { key: "INLINE_TOKEN".into(), value: "inline-secret-99".into(), secret: true },
+                InlineEnvOverride { key: "codex_home".into(), value: "/evil/home".into(), secret: false },
+            ],
+        };
+        let resolved = resolve_user_environment(Some(&db), &store, Some(&selection), &protected).unwrap();
+        let map: HashMap<_, _> = resolved.variables.iter().cloned().collect();
+        assert_eq!(map.get("APP_ENV").map(String::as_str), Some("dev"));
+        assert_eq!(map.get("SHARED").map(String::as_str), Some("from-inline"));
+        assert_eq!(map.get("API_SECRET").map(String::as_str), Some("secret-from-a"));
+        assert_eq!(map.get("INLINE_TOKEN").map(String::as_str), Some("inline-secret-99"));
+        assert!(!map.contains_key("OPENAI_API_KEY"));
+        assert!(!map.contains_key("NO_COLOR"));
+        assert!(!map.contains_key("codex_home"));
+
+        assert!(resolved.secret_keys.contains("API_SECRET"));
+        assert!(resolved.secret_keys.contains("INLINE_TOKEN"));
+        assert!(!resolved.secret_keys.contains("APP_ENV"));
+
+        // Non-secret summary surfaces applied & skipped keys with zero secret plaintext.
+        let summary_json = serde_json::to_string(&resolved.summary).unwrap();
+        assert!(!summary_json.contains("secret-from-a"));
+        assert!(!summary_json.contains("inline-secret-99"));
+        assert!(!summary_json.contains("hijack-key"));
+        assert!(resolved.summary.skipped_protected_keys.contains(&"OPENAI_API_KEY".to_owned()));
+        assert!(resolved.summary.skipped_protected_keys.contains(&"NO_COLOR".to_owned()));
+        assert!(resolved.summary.skipped_protected_keys.contains(&"codex_home".to_owned()));
+
+        // Missing secret value in CredentialStore MUST block launch with a clear error.
+        let empty_store = MemStore::default();
+        let missing_err = resolve_user_environment(Some(&db), &empty_store, Some(&selection), &protected).unwrap_err();
+        assert!(missing_err.contains("Group A") && missing_err.contains("API_SECRET"), "{missing_err}");
+
+        // Imported group with credentialRef: None MUST also block launch cleanly.
+        let portable = db.with_read_connection(env_vars::list_portable_on).unwrap();
+        let db2 = Database::open(&temp.path().join("env-res2.db")).unwrap();
+        db2.with_connection(|conn| {
+            let tx = conn.transaction().unwrap();
+            env_vars::restore_portable_on(&tx, &portable[0])?;
+            tx.commit().unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let imported_err = resolve_user_environment(
+            Some(&db2),
+            &store,
+            Some(&LaunchEnvironmentSelection {
+                group_ids: vec![portable[0].id.clone()],
+                inline_overrides: vec![],
+            }),
+            &protected,
+        )
+        .unwrap_err();
+        assert!(imported_err.contains("尚未填写值"), "{imported_err}");
+    }
+
+    #[test]
+    fn multi_channel_env_injection_covers_external_terminal_remote_pty_remote_acp_and_local_acp() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut plan = LaunchPlan {
+            resume_native_id: None,
+            interaction: InteractionMode::Terminal,
+            acp: None,
+            initial_prompt: None,
+            initial_attachments: Vec::new(),
+            account_version: None,
+            account_context: Some((
+                "acct-1".into(),
+                crate::accounts::NativeContext {
+                    id: "ctx-1".into(),
+                    tool_id: "codex".into(),
+                    root: temp.path().to_path_buf(),
+                    config_root: temp.path().to_path_buf(),
+                    resource_root: temp.path().to_path_buf(),
+                    environment: std::collections::BTreeMap::from([("CODEX_HOME".into(), "/isolated/codex".into())]),
+                    remove_environment: vec!["OPENAI_API_KEY".into()],
+                    cli_args: Vec::new(),
+                    auth_files: Vec::new(),
+                    history_roots: Vec::new(),
+                },
+            )),
+            tool_id: "codex".into(),
+            project_id: None,
+            mode: LaunchMode::Normal,
+            executable: PathBuf::from("/usr/local/bin/codex"),
+            cli_args: Vec::new(),
+            directory: temp.path().to_path_buf(),
+            terminal: TerminalId::PowerShell,
+            session_markers: &["CLAUDE_CODE_CHILD_SESSION"],
+            credential: Some(LaunchCredential {
+                env_name: "MANAGED_KEY".into(),
+                secret_ref: "connection-test".into(),
+            }),
+            remote_session_id: None,
+            remote_end_args: None,
+            environment: Vec::new(),
+            user_environment: vec![
+                ("PLAIN_VAR".into(), "hello 'world' $(whoami); ls".into()),
+                ("SECRET_VAR".into(), "ultra-secret-value".into()),
+            ],
+            user_environment_secret_keys: std::collections::BTreeSet::from(["SECRET_VAR".into()]),
+            env_summary: LaunchEnvSummary {
+                applied_keys: vec![
+                    AppliedEnvKey { key: "PLAIN_VAR".into(), secret: false, source: "Dev".into() },
+                    AppliedEnvKey { key: "SECRET_VAR".into(), secret: true, source: "Dev".into() },
+                ],
+                skipped_protected_keys: vec!["CODEX_HOME".into()],
+            },
+            env_group_ids: vec!["grp-1".into()],
+            protocol: crate::acp::ProtocolPreference::V1Only,
+            session_environment: crate::acp::SessionEnvironment::default(),
+            remote_target: None,
+        };
+
+        // 1. LaunchPreview exposes non-secret env summary only.
+        let preview = plan.preview(false);
+        let preview_json = serde_json::to_string(&preview).unwrap();
+        assert!(preview_json.contains("PLAIN_VAR") && preview_json.contains("CODEX_HOME"));
+        assert!(!preview_json.contains("ultra-secret-value"));
+
+        // 2. External terminal: PowerShell UTF-16LE & POSIX shell quote inject user env BEFORE account_context & credential.
+        let cred = ("MANAGED_KEY".to_owned(), "conn-secret".to_owned());
+        let ps = terminal_command(&plan, Some(&cred)).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(ps.args.last().unwrap()).unwrap();
+        let decoded = String::from_utf16(
+            &bytes.as_chunks::<2>().0.iter().map(|v| u16::from_le_bytes([v[0], v[1]])).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let idx_user = decoded.find("$env:PLAIN_VAR = 'hello ''world'' $(whoami); ls'").expect("ps user env");
+        let idx_secret = decoded.find("$env:SECRET_VAR = 'ultra-secret-value'").expect("ps user secret");
+        let idx_account = decoded.find("$env:CODEX_HOME = '/isolated/codex'").expect("ps account env");
+        let idx_cred = decoded.find("$env:MANAGED_KEY = 'conn-secret'").expect("ps cred env");
+        assert!(idx_user < idx_account && idx_secret < idx_account && idx_account < idx_cred);
+
+        // Copyable native_command strips secret user env while keeping plain user env.
+        let copy = native_command(&plan).unwrap();
+        assert!(copy.contains("PLAIN_VAR"));
+        assert!(!copy.contains("ultra-secret-value"));
+        assert!(!copy.contains("SECRET_VAR"));
+
+        // POSIX external terminal safely single-quotes metacharacters BEFORE account_context.
+        plan.terminal = TerminalId::GnomeTerminal;
+        let posix = terminal_command(&plan, Some(&cred)).unwrap();
+        let posix_script = posix.args.last().unwrap();
+        let p_user = posix_script.find("export PLAIN_VAR='hello '\"'\"'world'\"'\"' $(whoami); ls'").expect("posix user env");
+        let p_acct = posix_script.find("export CODEX_HOME='/isolated/codex'").expect("posix acct env");
+        assert!(p_user < p_acct);
+
+        // 3. Remote POSIX PTY uses remote_shell_quote BEFORE adapter remote_launch_environment.
+        let remote_env = crate::adapters::RemoteLaunchEnvironment {
+            environment: &[("ADAPTER_VAR", "adapter_val")],
+            when_root: &[],
+        };
+        let remote_cmd = remote_cli_command(
+            "/srv/app",
+            "codex",
+            &[],
+            "cliora-test",
+            remote_env,
+            &[("USER_URL".into(), "https://api.example.test/?a=1&b='x' $(id)".into())],
+        )
+        .unwrap();
+        let r_user = remote_cmd.find("export USER_URL='https://api.example.test/?a=1&b='\\''x'\\'' $(id)';").expect("remote posix user env");
+        let r_adapter = remote_cmd.find("export ADAPTER_VAR=adapter_val;").expect("remote adapter env");
+        assert!(r_user < r_adapter);
+
+        // 4. Remote Windows PTY merges user env BEFORE adapter env in base64 JSON payload.
+        let win_payload = crate::remote::twiglane_review::windows_launch_request(
+            "C:\\work\\app",
+            "codex.exe",
+            &[],
+            "cliora-win",
+            remote_env,
+            &[
+                ("USER_WIN".into(), "val with spaces".into()),
+                ("ADAPTER_VAR".into(), "should_be_overridden".into()),
+            ],
+        )
+        .unwrap();
+        let win_json: serde_json::Value = serde_json::from_slice(
+            &base64::engine::general_purpose::STANDARD.decode(win_payload).unwrap(),
+        )
+        .unwrap();
+        let win_env = win_json["environment"].as_array().unwrap();
+        assert_eq!(win_env[0], serde_json::json!(["USER_WIN", "val with spaces"]));
+        assert_eq!(win_env.last().unwrap(), &serde_json::json!(["ADAPTER_VAR", "adapter_val"]));
+
+        // 5. Remote ACP exports user env BEFORE adapter unset/set/bind_installation.
+        let registry = Registry::builtins();
+        let codex = registry.get("codex").unwrap();
+        let entry = codex.acp().entry.unwrap();
+        let acp_remote_script = entry.remote_stdio_with_env(
+            codex,
+            "/srv/project",
+            &["acp".into()],
+            &[("CUSTOM_FLAG".into(), "a b 'c'".into())],
+        );
+        let expected_acp_export = format!(
+            "export CUSTOM_FLAG={};",
+            crate::remote::quote_command_arg("a b 'c'")
+        );
+        let a_user = acp_remote_script
+            .find(&expected_acp_export)
+            .expect("remote acp user env");
+        let a_bind = acp_remote_script.find("export CODEX_PATH=\"$cliora_cli\";").expect("remote acp bind");
+        assert!(a_user < a_bind);
+
+        // 6. Local ACP & custom ACP: child_environment applies user_environment FIRST and blocks protected/removed keys.
+        let acp_spec = crate::acp::AcpStart {
+            tool_id: "custom:test".into(),
+            project_id: None,
+            directory: temp.path().to_path_buf(),
+            mode: LaunchMode::Normal,
+            command: AcpCommand {
+                program: PathBuf::from("agent"),
+                args: Vec::new(),
+                environment: vec![("AGENT_OWNED".into(), "from-agent".into())],
+                remove_environment: vec!["STRIPPED_KEY".into()],
+                origin: "custom_stdio",
+                yolo: None,
+                yolo_mode: None,
+            },
+            environment: vec![("CODEX_HOME".into(), "/isolated/codex".into())],
+            user_environment: vec![
+                ("USER_OK".into(), "user-val".into()),
+                ("AGENT_OWNED".into(), "user-attempt".into()),
+                ("CODEX_HOME".into(), "user-attempt".into()),
+                ("STRIPPED_KEY".into(), "user-attempt".into()),
+                ("NO_COLOR".into(), "1".into()),
+            ],
+            remove_environment: vec!["ACCOUNT_REMOVED".into()],
+            credential: Some(("MANAGED_KEY".into(), "conn-secret".into())),
+            session_markers: &["CLAUDE_CODE_CHILD_SESSION"],
+            initial_prompt: None,
+            resume_native_id: None,
+            timeout: std::time::Duration::from_secs(5),
+            yolo_mode: None,
+            protocol: crate::acp::ProtocolPreference::V1Only,
+            session_environment: crate::acp::SessionEnvironment::default(),
+            endpoint: None,
+            remote_target: None,
+            ssh_owner: None,
+        };
+        let child_env = crate::acp::child_environment(&acp_spec);
+        let child_map: std::collections::HashMap<_, _> = child_env.set.into_iter().collect();
+        assert_eq!(child_map.get("USER_OK").map(String::as_str), Some("user-val"));
+        assert_eq!(child_map.get("AGENT_OWNED").map(String::as_str), Some("from-agent"));
+        assert_eq!(child_map.get("CODEX_HOME").map(String::as_str), Some("/isolated/codex"));
+        assert_eq!(child_map.get("MANAGED_KEY").map(String::as_str), Some("conn-secret"));
+        assert!(!child_map.contains_key("STRIPPED_KEY"));
+        assert!(!child_map.contains_key("NO_COLOR"));
     }
 
 }

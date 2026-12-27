@@ -103,6 +103,11 @@ pub struct SavedSession {
     /// marked so a restore says the values must be entered again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<SavedMcpServer>,
+    /// Non-secret library environment variable group IDs applied to this session.
+    /// Plaintext values and inline overrides are NEVER persisted here; secrets are
+    /// re-resolved from `CredentialStore` at restore time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_group_ids: Vec<String>,
 }
 
 /// One MCP server as a restore record keeps it: the parts that are not secret.
@@ -183,6 +188,7 @@ pub fn from_plan(plan: &LaunchPlan) -> Option<SavedSession> {
         additional_directories,
         system_prompt: plan.session_environment.system_prompt.clone(),
         mcp_servers: plan.session_environment.mcp_servers.iter().map(SavedMcpServer::from_spec).collect(),
+        env_group_ids: plan.env_group_ids.clone(),
     })
 }
 
@@ -776,12 +782,19 @@ fn restore_items(
         }
         progress(scope, session, RestoreStage::Starting, None, Vec::new(), None);
         let attempt = (|| -> Result<String, String> {
+            let env_selection = (!session.env_group_ids.is_empty()).then(|| {
+                launch::LaunchEnvironmentSelection {
+                    group_ids: session.env_group_ids.clone(),
+                    inline_overrides: Vec::new(),
+                }
+            });
             let mut plan = launch::plan_history_context(db, registry, home, launch::LaunchRequest {
                 tool_id: session.tool_id.clone(), project_id: session.project_id.clone(), session_id: Some(native),
                 directory: None, initial_prompt: None, mode: session.mode, resume_latest: false, remote_intent: None, agent: None,
                 // This worker matched a terminal record, so the launch stays a
                 // terminal even when the stored preference is ACP.
                 session_options: None, interaction: Some(session.interaction),
+                environment: env_selection,
             }, Path::new(&session.directory), context.cloned()).map_err(|error| error.message)?;
             plan.terminal = TerminalId::Workbench;
             let baseline = saved_baseline(db, &session.id)?;
@@ -874,6 +887,12 @@ fn restore_conversation_items(
                 return Err("此会话已经恢复".into());
             }
             progress(scope, session, RestoreStage::Starting, None, Vec::new(), None);
+            let env_selection = (!session.env_group_ids.is_empty()).then(|| {
+                launch::LaunchEnvironmentSelection {
+                    group_ids: session.env_group_ids.clone(),
+                    inline_overrides: Vec::new(),
+                }
+            });
             let mut plan = launch::plan_history_context(
                 db,
                 registry,
@@ -890,6 +909,7 @@ fn restore_conversation_items(
                     agent: None,
                     session_options: None,
                     interaction: Some(crate::launch::InteractionMode::Acp),
+                    environment: env_selection,
                 },
                 Path::new(&session.directory),
                 context.cloned(),
@@ -1004,6 +1024,7 @@ mod tests {
         additional_directories: Vec::new(),
         system_prompt: None,
         mcp_servers: Vec::new(),
+        env_group_ids: Vec::new(),
     };
         save(&db, &session).unwrap();
         assert_eq!(list(&db).unwrap()[0].id, "tab");
@@ -1051,6 +1072,74 @@ mod tests {
         // A second read finds nothing left to scrub.
         assert_eq!(list(&db).unwrap().len(), 1);
         assert_eq!(list(&db).unwrap()[0].mcp_servers[0].name, "docs");
+    }
+
+    #[test]
+    fn workbench_restore_persists_only_env_group_ids_without_secret_plaintext() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("restore-env.db")).unwrap();
+        let plan = LaunchPlan {
+            resume_native_id: Some("native-1".into()),
+            interaction: crate::launch::InteractionMode::Terminal,
+            acp: None,
+            initial_prompt: None,
+            initial_attachments: Vec::new(),
+            account_version: None,
+            account_context: None,
+            tool_id: "codex".into(),
+            project_id: None,
+            mode: LaunchMode::Normal,
+            executable: std::path::PathBuf::from("codex"),
+            cli_args: Vec::new(),
+            directory: temp.path().to_path_buf(),
+            terminal: TerminalId::Workbench,
+            session_markers: &[],
+            credential: None,
+            remote_session_id: None,
+            remote_end_args: None,
+            environment: Vec::new(),
+            user_environment: vec![
+                ("PLAIN_K".into(), "plain-v".into()),
+                ("SECRET_K".into(), "never-persisted-secret".into()),
+            ],
+            user_environment_secret_keys: std::collections::BTreeSet::from(["SECRET_K".into()]),
+            env_summary: crate::launch::LaunchEnvSummary::default(),
+            env_group_ids: vec!["grp-a".into(), "grp-b".into()],
+            protocol: crate::acp::ProtocolPreference::V1Only,
+            session_environment: crate::acp::SessionEnvironment::default(),
+            remote_target: None,
+        };
+
+        let mut saved = from_plan(&plan).expect("workbench plan creates restore record");
+        saved.id = "tab-env".into();
+        assert_eq!(saved.env_group_ids, vec!["grp-a", "grp-b"]);
+        save(&db, &saved).unwrap();
+
+        let stored: String = db
+            .with_read_connection(|conn| {
+                conn.query_row(
+                    "SELECT value FROM app_settings WHERE key=?1",
+                    [format!("{PREFIX}tab-env")],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())
+            })
+            .unwrap();
+        assert!(stored.contains("grp-a") && stored.contains("grp-b"));
+        assert!(!stored.contains("never-persisted-secret"));
+        assert!(!stored.contains("plain-v"));
+        assert!(!stored.contains("SECRET_K"));
+
+        let loaded = list(&db).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].env_group_ids, vec!["grp-a", "grp-b"]);
+
+        // Backward compatibility: legacy SavedSession JSON without envGroupIds still deserializes cleanly.
+        let legacy: SavedSession = serde_json::from_str(
+            r#"{"id":"old","toolId":"codex","projectId":null,"directory":"/work","mode":"normal","startedAt":1,"stoppedAt":null,"nativeId":null,"accountId":null,"contextId":null}"#,
+        )
+        .unwrap();
+        assert!(legacy.env_group_ids.is_empty());
     }
 }
 

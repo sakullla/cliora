@@ -294,6 +294,8 @@ pub struct AcpStart {
     pub command: AcpCommand,
     /// Extra variables the plan already holds (remote wiring, account context).
     pub environment: Vec<(String, String)>,
+    /// Filtered user environment variables applied BEFORE adapter/account/credential layers.
+    pub user_environment: Vec<(String, String)>,
     pub remove_environment: Vec<String>,
     /// The stored connection key, handed over at spawn time only.
     pub credential: Option<(String, String)>,
@@ -372,6 +374,11 @@ impl AcpStart {
             yolo_mode,
             command,
             environment,
+            user_environment: if plan.remote_target.is_some() {
+                Vec::new()
+            } else {
+                plan.user_environment.clone()
+            },
             remove_environment,
             credential,
             session_markers: plan.session_markers,
@@ -1169,6 +1176,8 @@ pub(crate) struct Session {
     tool_id: String,
     project_id: Option<String>,
     directory: PathBuf,
+    /// Filtered local user environment held in memory for companion terminal inheritance.
+    user_environment: Vec<(String, String)>,
     mode: LaunchMode,
     state: Mutex<&'static str>,
     /// Unix timestamp in milliseconds when the session entered `stopping`;
@@ -1439,6 +1448,11 @@ impl Session {
             tool_id: spec.tool_id.clone(),
             project_id: spec.project_id.clone(),
             directory: spec.directory.clone(),
+            user_environment: if target == services::TargetKind::Local {
+                spec.user_environment.clone()
+            } else {
+                Vec::new()
+            },
             mode: spec.mode,
             state: Mutex::new("starting"),
             stopping_since: Mutex::new(None),
@@ -7413,6 +7427,16 @@ pub(crate) fn local_directory(id: &str) -> Result<Option<PathBuf>, String> {
     Ok((session.target() == services::TargetKind::Local).then(|| session.directory.clone()))
 }
 
+pub(crate) fn owner_user_environment(id: &str) -> Vec<(String, String)> {
+    let Ok(session) = lookup(id) else {
+        return Vec::new();
+    };
+    if session.target() != services::TargetKind::Local {
+        return Vec::new();
+    }
+    session.user_environment.clone()
+}
+
 pub(crate) fn local_path_context(id: &str) -> Result<Option<LocalPathContext>, String> {
     let session = lookup(id)?;
     if session.target() != services::TargetKind::Local {
@@ -7841,6 +7865,7 @@ pub(crate) fn fork_session_prepare(
             session_options: None,
             remote_intent: None,
             interaction: Some(crate::launch::InteractionMode::Acp),
+            environment: None,
         },
         worktree_intent: crate::launch::WorktreeIntent::Given,
         task_text: None,
@@ -8139,6 +8164,7 @@ fn endpoint_spec() -> AcpStart {
             yolo_mode: None,
         },
         environment: Vec::new(),
+        user_environment: Vec::new(),
         remove_environment: Vec::new(),
         credential: None,
         session_markers: &[],
@@ -10111,7 +10137,11 @@ pub(crate) fn child_environment(spec: &AcpStart) -> ChildEnvironment {
     // A session token belongs to the process that owns the broker session. The
     // child gets the token of its own session; whatever this process holds must
     // never be inherited, so the name is removed before that value is written.
-    let mut forbidden = vec!["NO_COLOR".to_owned(), crate::secrets::session::ENV.to_owned()];
+    let mut forbidden = vec![
+        "NO_COLOR".to_owned(),
+        crate::secrets::session::ENV.to_owned(),
+        crate::terminal_program_resume::ENV.to_owned(),
+    ];
     forbidden.extend(spec.session_markers.iter().map(|name| (*name).to_owned()));
     forbidden.extend(spec.command.remove_environment.iter().cloned());
     // Clear inherited account values first. An explicit binding then supplies
@@ -10121,6 +10151,17 @@ pub(crate) fn child_environment(spec: &AcpStart) -> ChildEnvironment {
         if !remove.contains(key) { remove.push(key.clone()); }
     }
     let mut set = std::collections::BTreeMap::new();
+    // User environment is applied FIRST (skipping every forbidden/removed isolation key),
+    // then overridden by adapter command, account_context, and managed credential layers.
+    for (name, value) in &spec.user_environment {
+        let blocked = forbidden
+            .iter()
+            .chain(&remove)
+            .any(|key| key.eq_ignore_ascii_case(name));
+        if !blocked {
+            set.insert(name.clone(), value.clone());
+        }
+    }
     for (name, value) in spec.command.environment.iter().chain(&spec.environment).chain(&spec.credential) {
         if !forbidden.contains(name) { set.insert(name.clone(), value.clone()); }
     }

@@ -587,6 +587,7 @@ fn webdav_entity(entity: &PortableEntity) -> bool {
         PortablePayload::Prompt(value) => value.item.project_id.is_none() && matches!(value.metadata.scope,crate::prompts::PromptScope::Global),
         PortablePayload::Library(value) => value.project_id.is_none(),
         PortablePayload::AcpPreset(value) => !preset_has_local_paths(value),
+        PortablePayload::EnvGroup(value) => matches!(value.scope, crate::env_vars::EnvScope::Global),
         _ => true,
     }
 }
@@ -632,6 +633,25 @@ pub(crate) fn remember_preset_scope(conn: &Connection, preset: crate::acp_preset
     remember_scope(conn, preset_item(&portable), preset_has_local_paths(&portable))
 }
 
+fn env_group_local_item(id: &str, name: &str) -> LocalOnlyItem {
+    LocalOnlyItem {
+        key: format!("env_group:{id}"),
+        label: name.to_owned(),
+        kind: "env_group".into(),
+        reason: "项目或仓库范围的环境变量组保留在本机，可通过加密迁移包迁移".into(),
+    }
+}
+
+pub(crate) fn remember_env_group_scope(
+    conn: &Connection,
+    id: &str,
+    name: &str,
+    scope: &crate::env_vars::EnvScope,
+) -> Result<(), String> {
+    let local = !matches!(scope, crate::env_vars::EnvScope::Global);
+    remember_scope(conn, env_group_local_item(id, name), local)
+}
+
 fn remember_scope(conn: &Connection, item: LocalOnlyItem, local: bool) -> Result<(), String> {
     let key = item.key.clone();
     let mut keys=setting_keys(conn,"webdav_local_only_keys")?;
@@ -662,6 +682,11 @@ fn scoped_local_items(conn:&Connection)->Result<Vec<LocalOnlyItem>,String>{
         let portable = preset.into();
         if preset_has_local_paths(&portable) { result.push(preset_item(&portable)); }
     }
+    for group in crate::env_vars::list_portable_on(conn)? {
+        if !matches!(group.scope, crate::env_vars::EnvScope::Global) {
+            result.push(env_group_local_item(&group.id, &group.name));
+        }
+    }
     Ok(result)
 }
 fn local_only_items(db:&Database)->Result<Vec<LocalOnlyItem>,String>{
@@ -674,7 +699,7 @@ fn local_only_items(db:&Database)->Result<Vec<LocalOnlyItem>,String>{
         let details:Option<String>=conn.query_row("SELECT value FROM app_settings WHERE key='webdav_local_only_details'",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
         let details:BTreeMap<String,LocalOnlyItem>=details.as_deref().map(serde_json::from_str).transpose().map_err(|_|"本机同步保留记录损坏")?.unwrap_or_default();
         for key in setting_keys(conn,"webdav_local_only_keys")? {
-            if (key.starts_with("library:") || key.starts_with("acp_preset:"))&&!remote.contains(&key)&&items.iter().all(|item|item.key!=key) {
+            if (key.starts_with("library:") || key.starts_with("acp_preset:") || key.starts_with("env_group:"))&&!remote.contains(&key)&&items.iter().all(|item|item.key!=key) {
                 items.push(details.get(&key).cloned().unwrap_or_else(||LocalOnlyItem{label:key.clone(),key,kind:"library".into(),reason:"此前的范围提示词保留屏障仍在，未发布云端删除；请通过兼容迁移包处理".into()}));
             }
         }
@@ -816,6 +841,7 @@ fn forget_untracked_outbox(db: &Database) -> Result<(), String> {
         remember_present(conn, &mut tracked, "skill", "SELECT id FROM skill_packages")?;
         remember_present(conn, &mut tracked, "account", "SELECT id FROM auth_accounts")?;
         remember_present(conn, &mut tracked, "acp_preset", "SELECT id FROM acp_launch_presets")?;
+        remember_present(conn, &mut tracked, "env_group", "SELECT id FROM env_groups")?;
         let preferences: Option<String> = conn
             .query_row("SELECT value FROM app_settings WHERE key='preferences'", [], |row| row.get(0))
             .optional()
@@ -1407,7 +1433,7 @@ fn delete_local(
     expected_digest: &str,
 ) -> Result<(), String> {
     let (kind, id) = entity_key.split_once(':').ok_or("同步实体标识无效")?;
-    let releases = db.with_connection(|conn| {
+    let (releases, retired_env_secrets) = db.with_connection(|conn| {
         let tx = conn.transaction().map_err(|error| error.to_string())?;
         let current = super::collect_snapshot_on(&tx, store, registry)?
             .snapshot
@@ -1418,6 +1444,7 @@ fn delete_local(
             return Err("本机资料已变化，请重新同步后处理冲突".into());
         }
         let mut releases = Vec::new();
+        let mut retired_env_secrets = Vec::new();
         match kind {
             "preferences" => {
                 tx.execute("DELETE FROM app_settings WHERE key='preferences'", []).map_err(|error| error.to_string())?;
@@ -1479,11 +1506,17 @@ fn delete_local(
                 tx.execute("DELETE FROM acp_launch_presets WHERE id=?1", [id])
                     .map_err(|error| error.to_string())?;
             }
+            "env_group" => {
+                retired_env_secrets.extend(crate::env_vars::delete_on(&tx, id)?);
+            }
             _ => return Err("未知同步资料类型".into()),
         }
         tx.commit().map_err(|error| error.to_string())?;
-        Ok(releases)
+        Ok((releases, retired_env_secrets))
     })?;
+    for secret_ref in retired_env_secrets {
+        let _ = store.delete(&secret_ref);
+    }
     for release in releases {
         // The row is already gone. A failed CLI update has to be retried on its own,
         // including when WebDAV is not configured and the entity digest will not change.
@@ -1654,7 +1687,7 @@ fn seen_versions(db: &Database) -> Result<BTreeSet<String>, String> {
 
 fn seen_id(entity_key: &str, version: &Version) -> String {
     // Old clients marked even skipped heads as seen, before checking project rules and preset paths.
-    if entity_key.starts_with("library:") || entity_key.starts_with("acp_preset:") {
+    if entity_key.starts_with("library:") || entity_key.starts_with("acp_preset:") || entity_key.starts_with("env_group:") {
         format!("scoped:{}", version.id)
     } else {
         version.id.clone()
@@ -2448,6 +2481,15 @@ fn summary(entity: Option<&PortableEntity>) -> String {
                 value.mcp_servers.len()
             )
         }
+        PortablePayload::EnvGroup(value) => {
+            let secret_count = value.entries.iter().filter(|entry| entry.secret).count();
+            format!(
+                "{} · {} 个变量（{} 个敏感）",
+                value.name,
+                value.entries.len(),
+                secret_count
+            )
+        }
     }
 }
 
@@ -2629,6 +2671,24 @@ fn detail(entity: Option<&PortableEntity>) -> String {
                 }
             }
         }
+        PortablePayload::EnvGroup(value) => {
+            lines.push(format!("名称: {}", value.name));
+            if !value.description.is_empty() {
+                lines.push(format!("说明: {}", value.description));
+            }
+            lines.push(format!("范围: {}", serde_json::to_string(&value.scope).unwrap_or_default()));
+            if !value.tags.is_empty() {
+                lines.push(format!("标签: {}", value.tags.join("、")));
+            }
+            lines.push(format!("环境变量 ({}):", value.entries.len()));
+            for entry in &value.entries {
+                if entry.secret {
+                    lines.push(format!("  {} = {}", entry.key, redact(true)));
+                } else {
+                    lines.push(format!("  {} = {}", entry.key, entry.value.as_deref().unwrap_or("")));
+                }
+            }
+        }
     }
     lines.join("\n")
 }
@@ -2725,3 +2785,158 @@ pub fn preview_conflict(
 #[cfg(test)]
 #[path = "../../tests/sync/sync.rs"]
 mod tests;
+
+#[cfg(test)]
+mod env_group_sync_tests {
+    use super::*;
+    use crate::env_vars::{self, EnvEntryDraft, EnvGroupDraft, EnvScope, EnvSecretStatus};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct MemStore(Mutex<HashMap<String, String>>);
+
+    impl CredentialStore for MemStore {
+        fn put(&self, id: &str, secret: &str) -> Result<(), String> {
+            self.0.lock().unwrap().insert(id.to_owned(), secret.to_owned());
+            Ok(())
+        }
+        fn get(&self, id: &str) -> Result<String, String> {
+            self.0.lock().unwrap().get(id).cloned().ok_or_else(|| "missing".into())
+        }
+        fn delete(&self, id: &str) -> Result<(), String> {
+            self.0.lock().unwrap().remove(id);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn portable_bundle_and_webdav_sync_strip_env_secrets_and_keep_non_global_groups_local_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_a = Database::open(&temp.path().join("a.db")).unwrap();
+        let store_a = MemStore::default();
+        let registry = Registry::builtins();
+
+        db_a.with_connection(|conn| {
+            conn.execute("INSERT INTO workspace_projects(id, name) VALUES ('ws-1', 'Work')", [])
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+
+        let global_group = env_vars::save_with_scope_hook(
+            &db_a,
+            &store_a,
+            &EnvGroupDraft {
+                id: None,
+                name: "Global Env".into(),
+                description: "Synced".into(),
+                scope: EnvScope::Global,
+                tags: vec!["global".into()],
+                entries: vec![
+                    EnvEntryDraft {
+                        key: "LOG_LEVEL".into(),
+                        secret: false,
+                        value: Some("info".into()),
+                    },
+                    EnvEntryDraft {
+                        key: "GLOBAL_TOKEN".into(),
+                        secret: true,
+                        value: Some("super-secret-global-val".into()),
+                    },
+                ],
+                expected_version: None,
+            },
+            remember_env_group_scope,
+        )
+        .unwrap();
+
+        let ws_group = env_vars::save_with_scope_hook(
+            &db_a,
+            &store_a,
+            &EnvGroupDraft {
+                id: None,
+                name: "Workspace Env".into(),
+                description: "Local only".into(),
+                scope: EnvScope::Workspace {
+                    workspace_id: "ws-1".into(),
+                },
+                tags: vec![],
+                entries: vec![EnvEntryDraft {
+                    key: "WS_TOKEN".into(),
+                    secret: true,
+                    value: Some("super-secret-ws-val".into()),
+                }],
+                expected_version: None,
+            },
+            remember_env_group_scope,
+        )
+        .unwrap();
+
+        let snapshot = collect_snapshot(&db_a, &store_a, &registry).unwrap();
+        let snapshot_json = serde_json::to_string(&snapshot).unwrap();
+        assert!(!snapshot_json.contains("super-secret-global-val"));
+        assert!(!snapshot_json.contains("super-secret-ws-val"));
+        assert!(!snapshot_json.contains("credentialRef"));
+
+        let global_entity = snapshot
+            .entities
+            .iter()
+            .find(|e| e.key() == format!("env_group:{}", global_group.id))
+            .expect("global env group in portable snapshot");
+        let ws_entity = snapshot
+            .entities
+            .iter()
+            .find(|e| e.key() == format!("env_group:{}", ws_group.id))
+            .expect("workspace env group in portable snapshot");
+
+        // WebDAV syncs Global groups only; non-Global stays strictly local-only.
+        assert!(webdav_entity(global_entity));
+        assert!(!webdav_entity(ws_entity));
+        assert!(!global_entity.pending_fields().is_empty());
+
+        let local_only = local_only_items(&db_a).unwrap();
+        assert!(local_only
+            .iter()
+            .any(|item| item.key == format!("env_group:{}", ws_group.id)));
+
+        // Conflict summary & detail redact secrets and never leak plaintext.
+        let conflict_text = detail(Some(global_entity));
+        assert!(conflict_text.contains("LOG_LEVEL = info"));
+        assert!(conflict_text.contains("GLOBAL_TOKEN = "));
+        assert!(!conflict_text.contains("super-secret-global-val"));
+
+        // Full encrypted bundle round-trip onto device B: plain restored, secret marked Missing.
+        let bundle_path = temp.path().join("env-bundle.cliora");
+        let selected = BTreeSet::from([format!("env_group:{}", global_group.id)]);
+        super::super::export_bundle(
+            &db_a,
+            &store_a,
+            &registry,
+            "bundle-pass-1234",
+            Some(&selected),
+            &bundle_path,
+        )
+        .unwrap();
+
+        let db_b = Database::open(&temp.path().join("b.db")).unwrap();
+        let store_b = MemStore::default();
+        let unlocked = super::super::unlock_bundle(&bundle_path, "bundle-pass-1234").unwrap();
+        let draft = super::super::preview_import(
+            &db_b,
+            &store_b,
+            &registry,
+            unlocked,
+        )
+        .unwrap();
+        assert_eq!(draft.items.len(), 1);
+        assert!(!draft.items[0].pending_fields.is_empty());
+        super::super::apply_import(&db_b, &store_b, &registry, &draft, &selected).unwrap();
+
+        let imported = env_vars::get(&db_b, &store_b, &global_group.id, None).unwrap();
+        assert_eq!(imported.entries[0].value.as_deref(), Some("info"));
+        assert!(imported.entries[1].secret);
+        assert_eq!(imported.entries[1].value, None);
+        assert_eq!(imported.entries[1].secret_status, Some(EnvSecretStatus::Missing));
+    }
+}

@@ -215,6 +215,9 @@ struct Session {
     remote_session_id: Option<String>,
     remote_end_args: Option<Vec<String>>,
     environment: Vec<(String, String)>,
+    /// Filtered user environment held strictly in process memory for companion
+    /// terminal inheritance; dropped when the session ends and never persisted.
+    user_environment: Vec<(String, String)>,
     connection: AtomicU8,
     state_revision: AtomicU64,
     remote_end_result: Mutex<Option<RemoteEndResult>>,
@@ -357,6 +360,7 @@ pub(crate) fn start_with_baseline(plan: LaunchPlan, credential: Option<&(String,
         remote_session_id: plan.remote_session_id.clone(),
         remote_end_args: plan.remote_end_args.clone(),
         environment: plan.environment.clone(),
+        user_environment: if remote { Vec::new() } else { plan.user_environment.clone() },
         connection: AtomicU8::new(if remote { CONNECTING } else { CONNECTED }),
         state_revision: AtomicU64::new(0),
         remote_end_result: Mutex::new(None),
@@ -376,6 +380,7 @@ pub(crate) fn start_with_baseline(plan: LaunchPlan, credential: Option<&(String,
     let created_snapshot = session.snapshot();
     emit(CREATED_EVENT, created_snapshot.clone());
     crate::mobile_remote::events::publish_pty_created(&created_snapshot);
+    let env_summary = (!plan.env_summary.is_empty()).then_some(plan.env_summary);
     Ok(LaunchResult {
         tool_id: plan.tool_id,
         project_id: plan.project_id,
@@ -386,6 +391,7 @@ pub(crate) fn start_with_baseline(plan: LaunchPlan, credential: Option<&(String,
         session_id: Some(id),
         remote_session_id: plan.remote_session_id,
         warnings: Vec::new(),
+        env_summary,
     })
 }
 
@@ -467,6 +473,18 @@ fn close_pty(session: &Session) {
     drop(master);
 }
 
+/// Returns the in-memory filtered user environment of a live local PTY session
+/// for companion terminal inheritance. Returns empty for remote or unknown sessions.
+pub fn owner_user_environment(owner_session_id: &str) -> Vec<(String, String)> {
+    let Ok(session) = lookup(owner_session_id) else {
+        return Vec::new();
+    };
+    if session.remote || session.companion_owner.is_some() {
+        return Vec::new();
+    }
+    session.user_environment.clone()
+}
+
 /// Open an isolated local companion PTY terminal bound to `owner_session_id`.
 /// Companion terminals are strictly excluded from `list()`, `cliora:session-created`,
 /// `mobile_remote`, and `workbench_restore`, and are torn down automatically via
@@ -475,16 +493,40 @@ pub fn open_companion(
     owner_session_id: &str,
     directory: &std::path::Path,
 ) -> Result<CompanionTerminalSnapshot, String> {
-    let (program, args, shell_label) = default_interactive_shell()?;
-    open_companion_with_command(owner_session_id, directory, program, args, shell_label)
+    let inherited = owner_user_environment(owner_session_id);
+    open_companion_with_env(owner_session_id, directory, &inherited)
 }
 
+/// Open a companion terminal inheriting `inherited_env` from its owning local session
+/// (PTY or ACP). Reserved internal keys are never overridden.
+pub fn open_companion_with_env(
+    owner_session_id: &str,
+    directory: &std::path::Path,
+    inherited_env: &[(String, String)],
+) -> Result<CompanionTerminalSnapshot, String> {
+    let (program, args, shell_label) = default_interactive_shell()?;
+    open_companion_with_command_and_env(owner_session_id, directory, program, args, shell_label, inherited_env)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn open_companion_with_command(
     owner_session_id: &str,
     directory: &std::path::Path,
     program: std::path::PathBuf,
     args: Vec<String>,
     shell_label: String,
+) -> Result<CompanionTerminalSnapshot, String> {
+    let inherited = owner_user_environment(owner_session_id);
+    open_companion_with_command_and_env(owner_session_id, directory, program, args, shell_label, &inherited)
+}
+
+fn open_companion_with_command_and_env(
+    owner_session_id: &str,
+    directory: &std::path::Path,
+    program: std::path::PathBuf,
+    args: Vec<String>,
+    shell_label: String,
+    inherited_env: &[(String, String)],
 ) -> Result<CompanionTerminalSnapshot, String> {
     let owner = owner_session_id.trim();
     if owner.is_empty() {
@@ -512,6 +554,15 @@ fn open_companion_with_command(
     command.args(args);
     if let Some(path) = crate::process_environment::path() {
         command.env("PATH", path);
+    }
+    // Inherit owning session's filtered user environment BEFORE reserved terminal/security guards.
+    for (key, value) in inherited_env {
+        if !key.eq_ignore_ascii_case("NO_COLOR")
+            && !key.eq_ignore_ascii_case(crate::secrets::session::ENV)
+            && !key.eq_ignore_ascii_case(terminal_program_resume::ENV)
+        {
+            command.env(key, value);
+        }
     }
     command.env_remove("NO_COLOR");
     command.env("TERM", "xterm-256color");
@@ -578,6 +629,7 @@ fn open_companion_with_command(
         remote_session_id: None,
         remote_end_args: None,
         environment: Vec::new(),
+        user_environment: Vec::new(),
         connection: AtomicU8::new(CONNECTED),
         state_revision: AtomicU64::new(0),
         remote_end_result: Mutex::new(None),
@@ -1540,6 +1592,14 @@ fn apply_environment(command: &mut CommandBuilder, plan: &LaunchPlan, credential
     if let Some(path) = crate::process_environment::path() {
         command.env("PATH", path);
     }
+    let remote = plan.project_id.as_deref().is_some_and(|id| id.starts_with("remote:"));
+    // Filtered user environment is applied BEFORE session_markers, account_context,
+    // askpass environment, and managed connection credentials so protected layers always win.
+    if !remote {
+        for (key, value) in &plan.user_environment {
+            command.env(key, value);
+        }
+    }
     command.env_remove("NO_COLOR");
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
@@ -1707,6 +1767,10 @@ fn ending_a_session_terminates_the_process_tree() {
         remote_session_id: None,
         remote_end_args: None,
         environment: Vec::new(),
+        user_environment: Vec::new(),
+        user_environment_secret_keys: std::collections::BTreeSet::new(),
+        env_summary: crate::launch::LaunchEnvSummary::default(),
+        env_group_ids: Vec::new(),
         protocol: crate::acp::ProtocolPreference::V1Only,
         session_environment: crate::acp::SessionEnvironment::default(),
         remote_target: None,
@@ -1868,6 +1932,96 @@ mod remote_state_tests {
         shutdown();
         assert!(list_companions("owner-b").is_empty());
         assert!(lookup(&other.id).is_err());
+    }
+
+    #[test]
+    fn workbench_pty_and_companion_terminal_inherit_filtered_user_environment() {
+        let _guard = lock_for_tests();
+        shutdown();
+        let temp = tempfile::tempdir().unwrap();
+        let (program, args) = shell_executable().expect("shell available");
+        let plan = LaunchPlan {
+            resume_native_id: None,
+            account_version: None,
+            account_context: None,
+            tool_id: "cliora-env-test".into(),
+            project_id: None,
+            mode: LaunchMode::Normal,
+            executable: program,
+            cli_args: args,
+            directory: temp.path().to_path_buf(),
+            terminal: TerminalId::Workbench,
+            session_markers: &[],
+            credential: None,
+            remote_session_id: None,
+            remote_end_args: None,
+            environment: Vec::new(),
+            user_environment: vec![
+                ("CLIORA_USER_ENV_INHERIT".into(), "inherited-val-42".into()),
+                ("NO_COLOR".into(), "1".into()),
+            ],
+            user_environment_secret_keys: std::collections::BTreeSet::from(["CLIORA_USER_ENV_INHERIT".into()]),
+            env_summary: crate::launch::LaunchEnvSummary {
+                applied_keys: vec![crate::launch::AppliedEnvKey {
+                    key: "CLIORA_USER_ENV_INHERIT".into(),
+                    secret: true,
+                    source: "Dev".into(),
+                }],
+                skipped_protected_keys: vec!["NO_COLOR".into()],
+            },
+            env_group_ids: vec!["grp-1".into()],
+            protocol: crate::acp::ProtocolPreference::V1Only,
+            session_environment: crate::acp::SessionEnvironment::default(),
+            remote_target: None,
+            interaction: crate::launch::InteractionMode::Terminal,
+            acp: None,
+            initial_prompt: None,
+            initial_attachments: Vec::new(),
+        };
+        let started = start(plan, None).expect("owner PTY started");
+        let owner_id = started.session_id.clone().expect("owner session id");
+        assert!(started.env_summary.is_some());
+        // Never leak secret value into snapshots or launch result JSON.
+        assert!(!serde_json::to_string(&started).unwrap().contains("inherited-val-42"));
+        assert!(!format!("{:?}", list()).contains("inherited-val-42"));
+
+        let echo_cmd = if cfg!(windows) {
+            "echo PTY=%CLIORA_USER_ENV_INHERIT%\r\n"
+        } else {
+            "printf 'PTY=%s\\n' \"$CLIORA_USER_ENV_INHERIT\"\n"
+        };
+        write(
+            &owner_id,
+            &base64::engine::general_purpose::STANDARD.encode(echo_cmd.as_bytes()),
+        )
+        .unwrap();
+        wait_for_replay(&owner_id, "PTY=inherited-val-42").unwrap();
+
+        // Companion terminal inherits the owning session's user environment automatically.
+        let (comp_program, comp_args) = shell_executable().expect("shell available");
+        let companion = open_companion_with_command(
+            &owner_id,
+            temp.path(),
+            comp_program,
+            comp_args,
+            "shell".into(),
+        )
+        .expect("companion started");
+        assert!(!format!("{:?}", list_companions(&owner_id)).contains("inherited-val-42"));
+        let comp_echo = if cfg!(windows) {
+            "echo COMP=%CLIORA_USER_ENV_INHERIT%\r\n"
+        } else {
+            "printf 'COMP=%s\\n' \"$CLIORA_USER_ENV_INHERIT\"\n"
+        };
+        write(
+            &companion.id,
+            &base64::engine::general_purpose::STANDARD.encode(comp_echo.as_bytes()),
+        )
+        .unwrap();
+        wait_for_replay(&companion.id, "COMP=inherited-val-42").unwrap();
+
+        close(&owner_id).unwrap();
+        shutdown();
     }
 
 }

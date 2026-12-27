@@ -105,6 +105,7 @@ pub mod acp_presets;
 pub mod commands;
 pub use cliora_core::credentials;
 pub mod database;
+pub use cliora_storage::env_vars;
 pub use cliora_core::domain;
 mod external;
 pub mod history;
@@ -347,6 +348,12 @@ pub fn run() {
             commands::preview_prompt_import,
             commands::delete_prompt,
             commands::record_prompt_usage,
+            commands::query_env_groups,
+            commands::get_env_group,
+            commands::save_env_group,
+            commands::delete_env_group,
+            commands::record_env_group_usage,
+            commands::reveal_env_group_secret,
             commands::list_prompt_secrets,
             commands::list_prompt_secret_page,
             commands::create_prompt_secret,

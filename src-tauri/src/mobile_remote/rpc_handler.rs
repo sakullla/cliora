@@ -2189,6 +2189,7 @@ fn build_launch_envelope_with_workspace(
             session_options: None,
             remote_intent,
             interaction: Some(interaction),
+            environment: None,
         },
         worktree_intent,
         task_text,
@@ -2305,6 +2306,7 @@ fn handle_launch_session(
             session_id: Some(snap.id),
             remote_session_id: None,
             warnings: Vec::new(),
+            env_summary: None,
         };
         return Ok(RpcResponse::LaunchResult {
             result: to_json(&result)?,
@@ -2398,6 +2400,7 @@ pub(crate) fn build_attach_remote_envelope(
                 remote_session_id: remote_session_id.to_owned(),
             }),
             interaction: Some(interaction),
+            environment: None,
         },
         worktree_intent: crate::launch::WorktreeIntent::Given,
         task_text: None,

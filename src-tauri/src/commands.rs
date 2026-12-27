@@ -1330,6 +1330,7 @@ pub async fn resume_history_session(
     mode: adapters::LaunchMode,
     directory_override: Option<String>,
     recreate_missing_dir: Option<bool>,
+    environment: Option<launch::LaunchEnvironmentSelection>,
 ) -> Result<launch::LaunchResult, ApiError> {
     blocking(move || {
         let home = home()?;
@@ -1337,13 +1338,14 @@ pub async fn resume_history_session(
             if recreate_missing_dir.unwrap_or(false) {
                 history::recreate_missing_directory(db, &id).map_err(native_error)?;
             }
-            let plan = history::resume_plan_with_directory(
+            let plan = history::resume_plan_with_directory_and_environment(
                 db,
                 &adapters::Registry::builtins(),
                 &home,
                 &id,
                 mode,
                 directory_override.as_deref(),
+                environment,
             )
             .map_err(resume_error)?;
             launch::spawn(db, plan).map_err(native_error)
@@ -4545,7 +4547,20 @@ pub async fn acp_start_custom_agent(
             return Err(native_error("请选择有效的本地工作区目录".into()));
         }
         let opts = options.unwrap_or_default();
-        let spec = crate::acp::custom_agents::build_acp_start(
+        let mut protected_keys = launch::reserved_environment_keys();
+        for var in &agent.env {
+            protected_keys.push(var.key.clone());
+        }
+        let resolved_user_env = app.state::<AppState>().with_database(&app, |db| {
+            launch::resolve_user_environment(
+                Some(db),
+                &AppCredentialStore,
+                opts.environment.as_ref(),
+                &protected_keys,
+            )
+            .map_err(native_error)
+        })?;
+        let spec = crate::acp::custom_agents::build_acp_start_with_env(
             &agent,
             &AppCredentialStore,
             dir,
@@ -4555,9 +4570,19 @@ pub async fn acp_start_custom_agent(
             opts.initial_prompt,
             opts.resume_native_id,
             opts.session_environment.unwrap_or_default(),
+            resolved_user_env.variables,
         )
         .map_err(native_error)?;
-        crate::acp::start(spec, None, None).map_err(native_error)
+        let snapshot = crate::acp::start(spec, None, None).map_err(native_error)?;
+        if !resolved_user_env.group_ids.is_empty() {
+            let _ = app.state::<AppState>().with_database(&app, |db| {
+                for group_id in &resolved_user_env.group_ids {
+                    let _ = crate::env_vars::record_usage(db, "local", group_id, None, true);
+                }
+                Ok::<(), ApiError>(())
+            });
+        }
+        Ok(snapshot)
     })
     .await
 }
@@ -5320,6 +5345,7 @@ pub async fn copy_remote_history_resume_command(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn resume_remote_history_session(
     window: tauri::WebviewWindow,
     operation: Option<crate::remote::operations::Request>,
@@ -5328,11 +5354,12 @@ pub async fn resume_remote_history_session(
     id: String,
     mode: adapters::LaunchMode,
     interaction: Option<launch::InteractionMode>,
+    environment: Option<launch::LaunchEnvironmentSelection>,
 ) -> Result<launch::LaunchResult, ApiError> {
     remote_blocking(window, operation, crate::remote::operations::Kind::Write, move || {
         // The directory becomes a remote project first: the launch, its
         // session index and a later resume all name the same one.
-        let (request, created) = app.state::<AppState>().with_database(&app, |db| {
+        let (mut request, created) = app.state::<AppState>().with_database(&app, |db| {
             let target = enabled_target(db, &target_id)?;
             bind_remote_target(&target)?;
             let (request, project, created) =
@@ -5343,6 +5370,7 @@ pub async fn resume_remote_history_session(
             }
             Ok::<_, ApiError>((request, created))
         })?;
+        request.environment = environment;
         let mut result = launch_now(&app, request)?;
         if let Some((path, name)) = created {
             result.warnings.push(format!("已将 {path} 添加为远程项目「{name}」"));
@@ -5491,7 +5519,11 @@ fn open_companion_terminal_sync(
 ) -> Result<crate::session_host::CompanionTerminalSnapshot, String> {
     let directory = companion_owner_local_directory(owner_session_id)?
         .ok_or_else(|| "仅本地会话支持打开伴随终端".to_owned())?;
-    crate::session_host::open_companion(owner_session_id, &directory)
+    let mut inherited_env = crate::session_host::owner_user_environment(owner_session_id);
+    if inherited_env.is_empty() {
+        inherited_env = crate::acp::owner_user_environment(owner_session_id);
+    }
+    crate::session_host::open_companion_with_env(owner_session_id, &directory, &inherited_env)
 }
 
 /// Open an isolated local companion PTY terminal bound to a live local session.
@@ -9654,6 +9686,93 @@ pub async fn record_prompt_usage(
 
 // Prompt secrets are local-only: metadata and reference status never travel with a
 // remote target, and the value enters the native credential store only.
+#[tauri::command]
+pub async fn query_env_groups(
+    app: AppHandle,
+    query: Option<crate::env_vars::EnvGroupQuery>,
+) -> Result<crate::env_vars::EnvGroupPage, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::env_vars::query(&db, &AppCredentialStore, &query.unwrap_or_default())
+            .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_env_group(
+    app: AppHandle,
+    id: String,
+    expected_version: Option<u64>,
+) -> Result<crate::env_vars::EnvGroupDocument, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::env_vars::get(&db, &AppCredentialStore, &id, expected_version)
+            .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_env_group(
+    app: AppHandle,
+    draft: crate::env_vars::EnvGroupDraft,
+) -> Result<crate::env_vars::EnvGroupDocument, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::env_vars::save_with_scope_hook(
+            &db,
+            &AppCredentialStore,
+            &draft,
+            crate::portable::sync::remember_env_group_scope,
+        )
+        .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_env_group(
+    app: AppHandle,
+    id: String,
+    expected_version: Option<u64>,
+) -> Result<(), ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::env_vars::delete(&db, &AppCredentialStore, &id, expected_version)
+            .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn record_env_group_usage(
+    app: AppHandle,
+    id: String,
+    favorite: Option<bool>,
+    used: Option<bool>,
+) -> Result<(), ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::env_vars::record_usage(&db, "local", &id, favorite, used.unwrap_or(false))
+            .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn reveal_env_group_secret(
+    app: AppHandle,
+    id: String,
+    key: String,
+) -> Result<String, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::env_vars::reveal_secret(&db, &AppCredentialStore, &id, &key).map_err(native_error)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn list_prompt_secrets(
     app: AppHandle,

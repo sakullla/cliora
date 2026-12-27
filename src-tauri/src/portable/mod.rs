@@ -24,7 +24,7 @@ use crate::native::format::{self, FileKind};
 use crate::native::profile::{RegisteredCommon, RegisteredProfile};
 use crate::resources::mcp::McpDefinition;
 
-pub(crate) const SNAPSHOT_VERSION: u32 = 6;
+pub(crate) const SNAPSHOT_VERSION: u32 = 7;
 const MAX_ENTITIES: usize = 10_000;
 
 pub(crate) fn dependency_order(key: &str) -> u8 {
@@ -36,7 +36,7 @@ pub(crate) fn dependency_order(key: &str) -> u8 {
         Some("account") => 4,
         Some("common") => 5,
         Some("profile") => 6,
-        Some("mcp" | "skill" | "library" | "acp_preset") => 7,
+        Some("mcp" | "skill" | "library" | "acp_preset" | "env_group") => 7,
         Some("binding") => 8,
         Some("deployment") => 9,
         _ => 10,
@@ -353,6 +353,7 @@ pub enum PortablePayload {
     Binding(PortableBinding),
     Deployment(resources::PortableDeployment),
     AcpPreset(PortableAcpLaunchPreset),
+    EnvGroup(crate::env_vars::PortableEnvGroup),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -378,6 +379,7 @@ impl PortableEntity {
             PortablePayload::Binding(_) => "binding",
             PortablePayload::Deployment(_) => "deployment",
             PortablePayload::AcpPreset(_) => "acp_preset",
+            PortablePayload::EnvGroup(_) => "env_group",
         }
     }
     pub fn key(&self) -> String {
@@ -397,6 +399,7 @@ impl PortableEntity {
             PortablePayload::Mcp(value) => value.pending_fields.clear(),
             PortablePayload::Skill(value) => value.pending_fields.clear(),
             PortablePayload::AcpPreset(value) => value.pending_fields.clear(),
+            PortablePayload::EnvGroup(value) => value.updated_at = 0,
             PortablePayload::Account(value) => {
                 normalize_account_digest(&mut value.account);
                 // The directory is restored with the file, but it is not a second version of the login.
@@ -425,6 +428,7 @@ impl PortableEntity {
             PortablePayload::Binding(value) => format!("{} 活动配置", value.tool),
             PortablePayload::Deployment(value) => format!("{} · {} 启用状态", value.tool, value.resource_kind),
             PortablePayload::AcpPreset(value) => value.name.clone(),
+            PortablePayload::EnvGroup(value) => value.name.clone(),
         }
     }
     pub fn pending_fields(&self) -> Vec<String> {
@@ -441,6 +445,22 @@ impl PortableEntity {
             PortablePayload::Mcp(value) => value.pending_fields.clone(),
             PortablePayload::Skill(value) => value.pending_fields.clone(),
             PortablePayload::AcpPreset(value) => value.pending_fields.clone(),
+            PortablePayload::EnvGroup(value) => {
+                let secret_keys: Vec<&str> = value
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.secret)
+                    .map(|entry| entry.key.as_str())
+                    .collect();
+                if secret_keys.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![format!(
+                        "敏感环境变量值未包含在迁移包中，导入后需在本机重新填写：{}",
+                        secret_keys.join("、")
+                    )]
+                }
+            }
             PortablePayload::Account(value) if value.account.context.is_none() && value.account.state == crate::accounts::AccountState::SignedIn => {
                 vec!["登录材料需要在本机重新登录".into()]
             }
@@ -1109,6 +1129,12 @@ fn collect_snapshot_on(
             payload: PortablePayload::AcpPreset(preset.into()),
         });
     }
+    for group in crate::env_vars::list_portable_on(conn)? {
+        entities.push(PortableEntity {
+            id: group.id.clone(),
+            payload: PortablePayload::EnvGroup(group),
+        });
+    }
     if entities.len() > MAX_ENTITIES {
         return Err("可迁移资料超过 10000 项".into());
     }
@@ -1200,6 +1226,10 @@ pub fn validate_snapshot(snapshot: &PortableSnapshot) -> Result<(), String> {
                 if snapshot.schema_version >= 6
                     && value.id == entity.id
                     && crate::acp_presets::validate_portable_preset(value).is_ok() => {}
+            PortablePayload::EnvGroup(value)
+                if snapshot.schema_version >= 7
+                    && value.id == entity.id
+                    && crate::env_vars::validate_portable_group(value).is_ok() => {}
             _ => return Err("配置包包含无效资料".into()),
         }
     }
@@ -1517,6 +1547,7 @@ fn apply_import_selecting(
                 }
             }
         }
+        let mut env_retired_secrets = Vec::new();
         for entity in &mut prepared {
             let chosen_conflict = apply_native && draft.items.iter().any(|item| item.key == entity.key() && item.status == "conflict");
             resource_names::prepare(&tx, entity, chosen_conflict)?;
@@ -1616,14 +1647,20 @@ fn apply_import_selecting(
                 }
                 PortablePayload::Deployment(value) => resources::queue(&tx, value, false)?,
                 PortablePayload::AcpPreset(value) => crate::acp_presets::restore_on(&tx, value)?,
+                PortablePayload::EnvGroup(value) => {
+                    sync::remember_env_group_scope(&tx, &value.id, &value.name, &value.scope)?;
+                    let retired = crate::env_vars::restore_portable_on(&tx, value)?;
+                    env_retired_secrets.extend(retired);
+                }
             }
         }
         resources::refresh_changed(&tx, &prepared)?;
-        let retired_secrets = if remember_conflicts {
+        let mut retired_secrets = if remember_conflicts {
             retain_bundle_conflicts(&tx, store, draft, &current, selected, unchanged, &mut created_secrets)?
         } else {
             Vec::new()
         };
+        retired_secrets.extend(env_retired_secrets);
         if !apply_native {
             let mut pending = pending_native_on(&tx)?;
             pending.extend(touched.iter().cloned());

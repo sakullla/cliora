@@ -28,7 +28,7 @@ pub const WRITE_SLICE: Duration = Duration::from_millis(50);
 /// Background work goes on after this long even when requests keep arriving.
 const YIELD_LIMIT: Duration = Duration::from_millis(250);
 
-pub const LATEST_VERSION: u32 = 44;
+pub const LATEST_VERSION: u32 = 45;
 
 impl Database {
     /// Independent consumers can read a configured desktop without creating or migrating its DB.
@@ -1054,6 +1054,45 @@ impl Database {
             )?;
             tx.commit()?;
         }
+        if version < 45 {
+            // Library environment variable groups (R3). Plain values live in SQLite
+            // while secret-flagged entries store only opaque credentialRef IDs; actual
+            // secret values live strictly in CredentialStore.
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS env_groups (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   name TEXT NOT NULL,
+                   description TEXT NOT NULL DEFAULT '',
+                   scope_json TEXT NOT NULL CHECK(json_valid(scope_json)),
+                   tags_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(tags_json)),
+                   entries_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(entries_json)),
+                   version INTEGER NOT NULL DEFAULT 1,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_env_groups_updated
+                   ON env_groups(updated_at DESC, name COLLATE NOCASE, id);
+                 CREATE TABLE IF NOT EXISTS env_group_usage (
+                   host_id TEXT NOT NULL,
+                   group_id TEXT NOT NULL,
+                   favorite INTEGER NOT NULL DEFAULT 0,
+                   last_used INTEGER NOT NULL DEFAULT 0,
+                   PRIMARY KEY(host_id, group_id)
+                 );",
+            )?;
+            for (event, row) in [("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")] {
+                let trigger = format!(
+                    "CREATE TRIGGER IF NOT EXISTS sync_env_groups_{event} AFTER {event} ON env_groups BEGIN
+                       INSERT INTO sync_outbox (id,entity_key,object_json,created_at)
+                       VALUES ('env_group:' || {row}.id,'env_group:' || {row}.id,hex(randomblob(16)),strftime('%s','now'))
+                       ON CONFLICT(id) DO UPDATE SET object_json=excluded.object_json,created_at=excluded.created_at;
+                     END;"
+                );
+                tx.execute_batch(&trigger)?;
+            }
+            tx.execute_batch("PRAGMA user_version = 45;")?;
+            tx.commit()?;
+        }
         let now = timestamp_secs();
         prune_secret_audit(&connection, now)?;
         prune_mobile_remote_audit(&connection, i64::try_from(now).unwrap_or(0))?;
@@ -1282,6 +1321,9 @@ pub fn prune_mobile_remote_audit(conn: &Connection, now: i64) -> rusqlite::Resul
 }
 
 pub fn remove_later_fixture_tables(conn: &Connection, target_version: u32) -> rusqlite::Result<()> {
+    if target_version < 45 {
+        conn.execute_batch("DROP TABLE IF EXISTS env_group_usage; DROP TABLE IF EXISTS env_groups;")?;
+    }
     if target_version < 44 {
         conn.execute_batch("DROP TABLE IF EXISTS acp_turn_checkpoints;")?;
     }
@@ -1845,6 +1887,78 @@ mod tests {
                 )
                 .map_err(|error| error.to_string())?;
             assert_eq!(triggers, 0, "acp_turn_checkpoints must remain local-only without sync triggers");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn v44_database_migrates_to_v45_with_env_groups_and_sync_outbox_triggers() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cliora-v44.db");
+        {
+            let db = Database::open(&path).unwrap();
+            db.with_connection(|conn| {
+                conn.execute(
+                    "INSERT INTO acp_turn_checkpoints
+                       (session_id, directory, turn_id, before_tree_oid, created_at)
+                     VALUES ('sess-1', '/repo', 'turn-1', 'abc123', 100)",
+                    [],
+                )
+                .map_err(|error| error.to_string())?;
+                super::remove_later_fixture_tables(conn, 44)
+                    .map_err(|error| error.to_string())?;
+                conn.execute_batch("PRAGMA user_version = 44;")
+                    .map_err(|error| error.to_string())?;
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        let db = Database::open(&path).unwrap();
+        db.with_connection(|conn| {
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(version, LATEST_VERSION);
+
+            let kept: String = conn
+                .query_row(
+                    "SELECT before_tree_oid FROM acp_turn_checkpoints WHERE session_id = 'sess-1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            assert_eq!(kept, "abc123");
+
+            let triggers: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'env_groups'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            assert_eq!(triggers, 3, "env_groups must have INSERT/UPDATE/DELETE sync_outbox triggers");
+
+            conn.execute(
+                "INSERT INTO env_groups (id, name, description, scope_json, tags_json, entries_json, version, updated_at)
+                 VALUES ('grp-1', 'Dev', '', '{\"kind\":\"global\"}', '[]', '[]', 1, 10)",
+                [],
+            )
+            .map_err(|error| error.to_string())?;
+            let queued: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sync_outbox WHERE entity_key = 'env_group:grp-1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            assert_eq!(queued, 1);
+
+            let usage_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM env_group_usage", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(usage_count, 0);
             Ok(())
         })
         .unwrap();

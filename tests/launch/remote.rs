@@ -46,6 +46,7 @@ fn remote_project_plan_uses_strict_ssh_and_remote_working_directory() {
         resume_latest: false, remote_intent: None, agent: None,
         session_options: None,
         interaction: None,
+        environment: None,
     };
     let mut chat = request.clone();
     chat.interaction = Some(InteractionMode::Acp);
@@ -83,6 +84,7 @@ fn remote_project_plan_uses_strict_ssh_and_remote_working_directory() {
         resume_latest: false, remote_intent: None, agent: None,
         session_options: None,
         interaction: None,
+        environment: None,
     };
     let claude = plan(&db, &Registry::builtins(), directory.path(), claude_request).unwrap();
     let command = claude.cli_args.last().unwrap();

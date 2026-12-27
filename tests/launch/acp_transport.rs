@@ -64,6 +64,7 @@ fn spec(protocol: ProtocolPreference) -> AcpStart {
             yolo_mode: None,
         },
         environment: Vec::new(),
+        user_environment: Vec::new(),
         remove_environment: Vec::new(),
         credential: None,
         session_markers: &["CLIORA_TEST_SESSION"],

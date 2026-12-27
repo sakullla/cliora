@@ -27,6 +27,10 @@ fn sample(terminal: TerminalId) -> LaunchPlan {
         remote_session_id: None,
         remote_end_args: None,
         environment: Vec::new(),
+        user_environment: Vec::new(),
+        user_environment_secret_keys: std::collections::BTreeSet::new(),
+        env_summary: LaunchEnvSummary::default(),
+        env_group_ids: Vec::new(),
         protocol: crate::acp::ProtocolPreference::V1Only,
         session_environment: crate::acp::SessionEnvironment::default(),
         remote_target: None,
@@ -172,7 +176,7 @@ fn windows_child_process_environment_receives_the_resolved_credential() {
         "CLIORA_TEST_LAUNCH_KEY".to_owned(),
         "ksk-test-917".to_owned(),
     );
-    let script = powershell_script(&plan, Some(&credential)).unwrap();
+    let script = powershell_script(&plan, Some(&credential), true).unwrap();
     let output = crate::background_process::command(system_console_path(TerminalId::PowerShell).unwrap())
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &encoded_powershell(&script)])
         .output()
@@ -204,6 +208,10 @@ fn workbench_session_accepts_input_resize_and_close_without_leaking_credentials(
         remote_session_id: None,
         remote_end_args: None,
         environment: Vec::new(),
+        user_environment: Vec::new(),
+        user_environment_secret_keys: std::collections::BTreeSet::new(),
+        env_summary: LaunchEnvSummary::default(),
+        env_group_ids: Vec::new(),
         protocol: crate::acp::ProtocolPreference::V1Only,
         session_environment: crate::acp::SessionEnvironment::default(),
         remote_target: None,

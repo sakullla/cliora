@@ -32,11 +32,22 @@ pub(crate) fn windows_launch_request(
     args: &[String],
     session: &str,
     environment: crate::adapters::RemoteLaunchEnvironment,
+    user_environment: &[(String, String)],
 ) -> Result<String, &'static str> {
     if !crate::twiglane::remote_review::path(directory) {
         return Err("Windows 项目必须使用绝对盘符路径");
     }
-    let request = json!({"directory":directory,"executable":executable,"args":args,"session":session,"environment":environment.environment});
+    // User environment goes first so adapter-owned entries always override collisions
+    // when Python constructs `dict(request["environment"])`.
+    let mut merged: Vec<(String, String)> =
+        Vec::with_capacity(user_environment.len() + environment.environment.len());
+    for (key, value) in user_environment {
+        merged.push((key.clone(), value.clone()));
+    }
+    for (key, value) in environment.environment {
+        merged.push(((*key).to_owned(), (*value).to_owned()));
+    }
+    let request = json!({"directory":directory,"executable":executable,"args":args,"session":session,"environment":merged});
     let packed = base64::engine::general_purpose::STANDARD.encode(request.to_string());
     Ok(packed)
 }

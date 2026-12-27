@@ -263,7 +263,18 @@ impl AcpEntry {
         Ok(probe.status == "installed")
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn remote_stdio(&self, adapter: &dyn CliAdapter, directory: &str, args: &[String]) -> String {
+        self.remote_stdio_with_env(adapter, directory, args, &[])
+    }
+
+    pub(crate) fn remote_stdio_with_env(
+        &self,
+        adapter: &dyn CliAdapter,
+        directory: &str,
+        args: &[String],
+        user_environment: &[(String, String)],
+    ) -> String {
         let mut script = self.remote_lookup(adapter, RemoteOs::Linux);
         script.push_str("test -x \"$cliora_entry\" || { echo 'ACP executable unavailable' >&2; exit 127; }; ");
         let cli = quote(adapter.remote_command(RemoteOs::Linux));
@@ -272,6 +283,13 @@ impl AcpEntry {
         ));
         if let Some(program) = self.dependency.and_then(|dep| dep.program) {
             script.push_str(&format!("command -v {} >/dev/null || exit 127; ", quote(program)));
+        }
+        // User environment is exported BEFORE adapter removals, fixed variables,
+        // and installation bindings so adapter isolation always takes precedence.
+        for (key, value) in user_environment {
+            if crate::env_vars::validate_env_key(key).is_ok() && !value.contains('\0') {
+                script.push_str(&format!("export {key}={}; ", quote(value)));
+            }
         }
         for key in self.environment.remove {
             script.push_str(&format!("unset {key}; "));
