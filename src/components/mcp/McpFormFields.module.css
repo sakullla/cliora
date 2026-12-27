@@ -8,7 +8,7 @@
 /* Examples stay visibly apart from typed values (see KeyValueRows). */
 .field input:placeholder-shown:not(:focus):not([aria-invalid='true']) { border-style: dashed; background: transparent; box-shadow: none; }
 .field input::placeholder { color: color-mix(in srgb, var(--text-3) 72%, transparent); font-family: var(--font-sans); font-style: italic; font-size: var(--fs-caption); }
-.field input[aria-invalid='true']:focus { box-shadow: 0 0 0 3px var(--danger-soft); }
+.field input[aria-invalid='true']:focus { border-color: var(--danger); }
 .mono { font-family: var(--font-mono); font-size: var(--fs-body); font-weight: var(--fw-regular); }
 .fieldError { margin: 0; color: var(--danger); font-size: var(--fs-body); font-weight: var(--fw-medium); line-height: 1.45; }
 
@@ -55,7 +55,7 @@
   gap: var(--space-1) var(--space-2);
   min-width: 0;
   padding: var(--space-2) var(--space-2) var(--space-2_5) var(--space-3);
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: var(--radius);
   background: var(--surface-2);
 }
@@ -67,8 +67,8 @@
 .remoteKind { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); padding: var(--space-0_5); border-radius: var(--radius); background: var(--surface-3); justify-self: start; }
 .remoteKind button, .remoteKind button:hover:not(:disabled) { min-height: var(--control-h-sm); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
 .remoteKind button:hover:not(:disabled):not([aria-checked='true']) { background: var(--row-hover); color: var(--text); }
-.remoteKind button[aria-checked='true'], .remoteKind button[aria-checked='true']:hover:not(:disabled) { background: var(--segment-raised); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-pill-active); }
-.legacyNote { margin: 0; padding: var(--space-2) var(--space-3); border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--line)); border-radius: var(--radius); background: color-mix(in srgb, var(--warning) 8%, var(--surface)); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; }
+.remoteKind button[aria-checked='true'], .remoteKind button[aria-checked='true']:hover:not(:disabled) { background: var(--segment-raised); color: var(--text); font-weight: var(--fw-semibold); box-shadow: none; }
+.legacyNote { margin: 0; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius); background: var(--warning-soft); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; }
 
 .previewCopy, .previewCopy:hover:not(:disabled) { grid-area: copy; display: grid; place-items: center; width: var(--control-h-sm); min-width: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-3); }
 .previewCopy:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
@@ -90,13 +90,13 @@
 }
 .pasteToggle:hover:not(:disabled) { border-color: var(--control-line-hover); background: var(--surface-hover); color: var(--text); box-shadow: none; }
 .pasteToggle[aria-expanded='true'] { border-color: transparent; background: var(--selected); color: var(--text); }
-.pasteBox { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); animation: reveal var(--medium) var(--ease); }
+.pasteBox { display: grid; gap: var(--space-2); padding: var(--space-3); border: 0; border-radius: var(--radius-lg); background: var(--surface-2); animation: reveal var(--medium) var(--ease); }
 .pasteHead { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
 .pasteHead > p { margin: 0; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; }
 .pasteClose, .pasteClose:hover:not(:disabled) { flex: none; display: grid; place-items: center; width: var(--control-h-xs); height: var(--control-h-xs); min-height: var(--control-h-xs); padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-3); box-shadow: none; }
 .pasteClose:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
 .pasteBox textarea { width: 100%; font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; }
-.pastePreview { display: grid; gap: var(--space-2); padding: var(--space-2) var(--space-2_5); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.pastePreview { display: grid; gap: var(--space-2); padding: var(--space-2) var(--space-2_5); border: 0; border-radius: var(--radius); background: var(--surface); }
 .pasteMultiHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); font-size: var(--fs-caption); color: var(--text-2); }
 .pasteMultiList { display: grid; gap: var(--space-1_5); margin: 0; padding: 0; list-style: none; }
 .pasteMultiList > li + li { padding-top: var(--space-1_5); border-top: 1px solid var(--line); }

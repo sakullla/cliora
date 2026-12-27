@@ -440,11 +440,10 @@ test('the configurations are one choice: the one in use leads and is checked, a 
   await page.keyboard.press('Escape');
   await expect(page.locator('dialog[open]')).toHaveCount(0);
   expect(await applied()).toBe(1);
-  // The raw file is a separate way in, after every configuration.
-  const advanced = page.getByRole('region', { name: '高级' });
-  expect((await advanced.boundingBox())!.y).toBeGreaterThan((await rows.last().boundingBox())!.y);
+  // The raw file is kept in the configuration toolbar instead of a redundant card below the rows.
+  await expect(page.locator('[data-tools-overview]')).toHaveCount(0);
   await expect(group.getByText('正在使用的文件')).toHaveCount(0);
-  await advanced.getByRole('button', { name: '正在使用的文件' }).click();
+  await page.locator('[data-tools-toolbar]').getByRole('button', { name: '正在使用的文件', exact: true }).click();
   await expect(page.getByRole('dialog', { name: '修改正在使用的文件' })).toBeVisible();
 });
 
@@ -1570,28 +1569,81 @@ test('a page that is scrolled and rendered again at once stays where it was scro
 test('the page has no second sidebar, and a short list leaves no empty panel', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await setup(page);
+  await expect(page.locator('[data-tools-overview]')).toHaveCount(0);
   const places = await page.evaluate(() => {
     const box = (selector: string) => { const { left, right, top, bottom } = document.querySelector(selector)!.getBoundingClientRect(); return { left: Math.round(left), right: Math.round(right), top, bottom }; };
-    return { cards: box('[data-tool-list]'), bar: box('[data-tools-taskbar]'), tools: box('[data-tools-toolbar]'), board: box('[data-tools-board]'), last: box('[data-profile-id="p2"]'), below: box('[data-tools-overview]') };
+    return { cards: box('[data-tool-list]'), bar: box('[data-tools-taskbar]'), tools: box('[data-tools-toolbar]'), board: box('[data-tools-board]'), last: box('[data-profile-id="p2"]') };
   });
   // Cards, tabs and rows share both edges and follow each other.
-  for (const part of [places.bar, places.board, places.below]) expect(part.left).toBe(places.cards.left);
-  for (const part of [places.tools, places.board, places.below]) expect(Math.abs(part.right - places.cards.right)).toBeLessThanOrEqual(1);
+  for (const part of [places.bar, places.board]) expect(part.left).toBe(places.cards.left);
+  for (const part of [places.tools, places.board]) expect(Math.abs(part.right - places.cards.right)).toBeLessThanOrEqual(1);
   expect(places.bar.top).toBeGreaterThanOrEqual(places.cards.bottom);
   expect(places.board.top).toBeGreaterThanOrEqual(places.bar.bottom);
-  // What follows the rows stands right below the last of them.
-  expect(places.below.top - places.last.bottom).toBeLessThanOrEqual(24);
+  expect(places.board.bottom - places.last.bottom).toBeLessThanOrEqual(8);
 });
 
-test('the places below the configurations open their tabs and the file', async ({ page }) => {
+test('the native files entry lives in the toolbar and narrow menu, without redundant overview cards or idle dots', async ({ page }) => {
   await page.setViewportSize({ width: 1160, height: 780 });
-  await setup(page, { editor: true });
-  const below = page.locator('[data-tools-overview]');
-  await below.getByRole('button', { name: 'MCP', exact: true }).click();
-  await expect(page.getByRole('tab', { name: 'MCP', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await page.getByRole('tab', { name: '配置', exact: true }).click();
-  await below.getByRole('button', { name: '正在使用的文件', exact: true }).click();
-  await expect(page.getByRole('dialog')).toBeVisible();
+  await setup(page, { editor: true, latest: '2.1.300' });
+  await expect(page.locator('[data-tools-overview]')).toHaveCount(0);
+  // Idle installed CLI cards stay silent without a permanent status dot.
+  await expect(page.locator('[data-tool-id="claude_code"][data-state="current"]')).toBeVisible();
+  await expect(page.locator('[data-tool-id="claude_code"] i')).toHaveCount(0);
+  // Ordinary active rows without version mismatch omit the redundant version-history toggle.
+  await expect(page.locator('[data-profile-id="p1"] [class*="profileDetails"]')).toHaveCount(0);
+  // Wide viewports offer the native file directly in the toolbar.
+  await page.locator('[data-tools-toolbar]').getByRole('button', { name: '正在使用的文件', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: '修改正在使用的文件' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  // Narrow viewports fold the native file into the toolbar More menu.
+  await resize(page, 720, 780);
+  await page.locator('[data-tools-toolbar]').getByRole('button', { name: '更多配置操作' }).click();
+  await page.getByRole('menuitem', { name: '正在使用的文件', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: '修改正在使用的文件' })).toBeVisible();
+});
+
+for (const locale of ['zh', 'en'] as const) test(`refreshing quota controls never overlap outdated or reset notes (${locale})`, async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await setup(page, { locale, ageMinutes: 600 });
+  await page.evaluate(() => {
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    const refreshing = new Set<string>();
+    internals.invoke = async (command: string, args: any) => {
+      if (command === 'refresh_usage_query') { refreshing.add(args.id); return null; }
+      if (command === 'cancel_usage_refresh') { refreshing.delete(args.id); return null; }
+      const value = await invoke(command, args);
+      if (command === 'list_usage_cache' && Array.isArray(value)) {
+        return value.map((entry: any) => ({ ...entry, refreshing: refreshing.has(entry.queryId) }));
+      }
+      return value;
+    };
+  });
+  const row = page.locator('[data-profile-id="p1"]');
+  const refreshLabel = locale === 'en' ? 'Refresh quota' : '刷新额度';
+  const refreshingLabel = locale === 'en' ? 'Refreshing' : '刷新中';
+  const stopLabel = locale === 'en' ? 'Stop' : '停止刷新';
+  await row.hover();
+  await row.getByRole('button', { name: refreshLabel, exact: true }).click();
+  await expect(row.getByText(refreshingLabel, { exact: true })).toBeVisible();
+  await expect(row.getByRole('button', { name: stopLabel, exact: true })).toBeVisible();
+  for (const width of [720, 940, 1160, 1440, 1920]) {
+    await resize(page, width, 780);
+    const where = `${locale} ${width}px`;
+    const overlap = await row.evaluate((node) => {
+      const summary = node.querySelector<HTMLElement>('[data-quota-summary]')!.getBoundingClientRect();
+      const actions = node.querySelector<HTMLElement>('[class*="refreshActions"]')!.getBoundingClientRect();
+      const horizontalOverlap = summary.left < actions.right - 1 && actions.left < summary.right - 1;
+      const verticalOverlap = summary.top < actions.bottom - 1 && actions.top < summary.bottom - 1;
+      return horizontalOverlap && verticalOverlap;
+    });
+    expect(overlap, where).toBe(false);
+    await expectReadable(row, where);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), where).toBeLessThanOrEqual(0);
+  }
+  await row.getByRole('button', { name: stopLabel, exact: true }).click();
+  await expect(row.getByText(refreshingLabel, { exact: true })).toHaveCount(0);
 });
 
 test('what a row shows under the pointer is reached by keyboard, and one row changes nothing of another', async ({ page }) => {

@@ -57,15 +57,15 @@
   padding: 0 var(--space-4);
   border: 0;
   border-radius: var(--radius-lg);
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--line), var(--shadow-xs);
+  background: transparent;
+  box-shadow: none;
   color: var(--text);
   text-align: left;
-  transition: background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease), color var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .card:hover:not(:disabled) {
-  background: var(--surface-hover);
-  box-shadow: inset 0 0 0 1px var(--control-line-hover), var(--shadow-card);
+  background: var(--row-hover);
+  box-shadow: none;
 }
 .card[aria-current="true"],
 .card[aria-current="true"]:hover:not(:disabled) {
@@ -89,10 +89,8 @@
 .card[data-state="problem"] .state { color: var(--danger); }
 .state > svg, .dot { display: block; flex: none; }
 .state > .dot { display: none; }
-.list[data-many] .state > .dot,
-.card:is([data-state="current"], [data-state="unverified"]) .state > .dot { display: block; }
+.list[data-many] .state > .dot { display: block; }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--wait); }
-.card:is([data-state="current"], [data-state="unverified"]) .dot { background: var(--live); }
 .card[data-state="problem"] .dot { background: var(--danger); }
 .card[data-state="missing"] .dot { background: var(--text-3); }
 

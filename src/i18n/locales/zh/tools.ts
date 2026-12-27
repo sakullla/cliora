@@ -208,8 +208,6 @@ export default {
     createLogin: '登录新账号',
     capabilitySummary: '登录支持范围',
   },
-  overview: { label: '这个 CLI 的其他内容', none: '还没有添加',
-    seeAccounts: '查看登录与账号', noAccount: '未登录', managedAccounts: '{{count}} 个独立账号', mcp: '{{count}} 个 · {{on}} 个已启用', skills: '{{count}} 个' },
   list: {
     label: '工具列表',
     attention: '需要处理',

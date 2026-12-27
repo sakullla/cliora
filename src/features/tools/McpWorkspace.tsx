@@ -435,7 +435,7 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
           <Badge data-minor="">{mcpTransportBadge(item.transport)}</Badge>
           {item.source && <Badge><Icon name="lock" size={10} />{item.source}</Badge>}
           {item.issue && <Badge tone="warning">{item.issue}</Badge>}
-          <Badge tone={item.enabled ? 'success' : 'neutral'} dot>{item.enabled ? t('tools.plugins.enabled') : t('tools.quota.disabled')}</Badge>
+          <Badge tone={item.enabled ? 'success' : 'neutral'}>{item.enabled ? t('tools.plugins.enabled') : t('tools.quota.disabled')}</Badge>
         </span>
       </button>
     </li>;
@@ -509,11 +509,9 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
         <DocumentHeader
           title={selected.name}
           badges={<>
-            <Badge tone={isRemoteMcp(selected.transport) ? 'info' : 'neutral'}>{mcpTransportBadge(selected.transport)}</Badge>
-            <Badge tone={enabled ? 'success' : 'neutral'} dot>{enabled ? t('tools.plugins.enabled') : t('tools.quota.disabled')}</Badge>
+            <Badge tone={enabled ? 'success' : 'neutral'}>{enabled ? t('tools.plugins.enabled') : t('tools.quota.disabled')}</Badge>
             {selected.source && <Badge><Icon name="lock" size={10} />{selected.source}</Badge>}
             {selected.issue && <Badge tone="warning">{selected.issue}</Badge>}
-            {linkedInLibrary && <Badge tone="info">{t('tools.mcp.inLibrary')}</Badge>}
             {selected.protectedValues && <Badge><Icon name="lock" size={10} />{t('tools.mcp.detailProtected')}</Badge>}
           </>}
           tools={<>
@@ -522,7 +520,7 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
             {openedLibrary && onOpenLibrary && <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.mcp.openLibrary')} title={t('tools.mcp.openLibrary')} onClick={() => onOpenLibrary(openedLibrary.id)} icon={<Icon name="library" size={15} />} />}
             {!selected.readOnly && <IconButton size="sm" className={doc.iconButton} data-tone="danger" aria-label={t('tools.mcp.removeFromTool')} title={t('tools.mcp.removeFromTool')} disabled={busy} onClick={() => void removeNative(selected)} icon={<Icon name="trash" size={15} />} />}
           </>}
-          meta={<><ToolIcon toolId={toolId} size={14} /><span>{where || toolId}</span>{remoteTargetId && <span>{t('tools.mcp.targetRemoteHint')}</span>}{selected.readOnly && selected.detail && <span>{selected.detail}</span>}</>}
+          meta={<><ToolIcon toolId={toolId} size={14} /><span>{where || toolId}</span><span>{mcpTransportBadge(selected.transport)}</span>{linkedInLibrary && <span>{t('tools.mcp.inLibrary')}</span>}{remoteTargetId && <span>{t('tools.mcp.targetRemoteHint')}</span>}{selected.readOnly && selected.detail && <span>{selected.detail}</span>}</>}
         />
         {errorStrip}
         {review ?? (mode === 'read'

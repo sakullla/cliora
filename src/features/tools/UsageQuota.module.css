@@ -7,10 +7,10 @@
 .expected { height: calc(var(--quota-line) * 2); }
 .linked { color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-regular); }
 .actions { display: flex; align-items: center; gap: var(--space-1_5); flex-wrap: wrap; }
-.query { position: relative; min-width: 0; display: grid; gap: var(--space-1); }
-.quotaDetails { min-width: 0; color: var(--text-2); font-size: var(--fs-caption); }
-/* The lines are one press target; the refresh beside them is another. */
-.quotaDetails > summary { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; min-width: 0; min-height: calc(var(--quota-line) * 2); padding-right: var(--control-h-xs); border-radius: var(--radius-xs); }
+.query { position: relative; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--space-1); }
+.quotaDetails { grid-column: 1; grid-row: 1; min-width: 0; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); }
+/* The lines are one press target; the refresh column sits beside them without overlapping. */
+.quotaDetails > summary { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; min-width: 0; min-height: calc(var(--quota-line) * 2); border-radius: var(--radius-xs); }
 .quotaDetails > summary::before { display: none; }
 .quotaDetails > summary:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 .queryName { min-width: 0; overflow: hidden; color: var(--text-3); line-height: var(--quota-line); text-overflow: ellipsis; white-space: nowrap; }
@@ -27,30 +27,35 @@
 .metricLine { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; min-width: 0; }
 .more { grid-column: 1 / -1; color: var(--text-3); font-variant-numeric: tabular-nums; line-height: var(--quota-line); }
 .reset, .depletion > span { min-width: 0; overflow: hidden; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
-.updated { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); min-width: 0; padding: 0 var(--space-1_25); border-radius: var(--radius-pill); background: var(--warning-soft); color: var(--warning); font-weight: var(--fw-medium); line-height: 18px; }
+.updated { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; padding: 0; color: var(--warning); font-weight: var(--fw-medium); line-height: 18px; }
+.updated > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .depletion { display: flex; flex: 0 1 auto; align-items: center; gap: var(--space-1); min-width: 0; color: var(--warning); font-weight: var(--fw-medium); }
-.outdated { flex: none; display: inline-flex; align-items: center; min-height: var(--quota-line); }
+.outdated { flex: 0 1 auto; display: inline-flex; align-items: center; min-width: 0; min-height: var(--quota-line); }
 /* Beside a warning the age is only its clock; the words are in the tooltip and for a screen reader. */
 .outdated[data-short] .updated { padding: 0; background: none; }
 .outdated[data-short] .updated > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 :is(.updated, .depletion) > svg { flex: none; }
 .noReading { min-width: 0; color: var(--text-3); }
-/* Its place at the end of the lines is always kept. */
-.refreshActions { position: absolute; top: 0; right: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-1); height: calc(var(--quota-line) * 2); opacity: 0; transition: opacity var(--fast) var(--ease); }
+/* Dedicated right-hand grid column so refreshing/stop controls never overlap status or reset text. */
+.refreshActions { grid-column: 2; grid-row: 1; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-1); height: calc(var(--quota-line) * 2); opacity: 0; transition: opacity var(--fast) var(--ease); }
 .query[data-named] > .refreshActions { height: calc(var(--quota-line) * 3); }
 .quotaDetails[open] ~ .refreshActions, .query[data-named] > .quotaDetails[open] ~ .refreshActions { height: calc(var(--quota-line) * 2); }
 .refreshActions > .refresh { width: var(--control-h-xs); min-height: var(--control-h-xs); }
-.refreshActions > button:not(.refresh) { min-height: var(--control-h-xs); padding: 0 var(--space-1_5); background: var(--surface-raised); font-size: var(--fs-caption); }
-.refreshing { padding: 0 var(--space-1_5); background: var(--surface-raised); color: var(--text-2); line-height: var(--control-h-xs); }
+.refreshActions > button:not(.refresh) { min-height: var(--control-h-xs); padding: 0 var(--space-1_5); font-size: var(--fs-caption); white-space: nowrap; }
+.refreshing { padding: 0 var(--space-0_5); color: var(--text-2); line-height: var(--control-h-xs); white-space: nowrap; }
 :is([data-profile-id]:hover, [data-profile-id]:focus-within) .refreshActions,
 .query:is([data-refreshing], [data-unread]) > .refreshActions { opacity: 1; }
 @media (hover: none) { .refreshActions { opacity: 1; } }
 .query[data-refreshing="true"] .lines { opacity: .72; transition: opacity var(--fast) var(--ease); }
+@container (max-width: 460px) {
+  .query[data-refreshing="true"] { grid-template-columns: minmax(0, 1fr); }
+  .query[data-refreshing="true"] > .refreshActions { grid-column: 1; grid-row: 2; justify-self: end; height: var(--control-h-xs); }
+}
 .summaryMetrics { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2_5); align-items: start; }
 @container (min-width: 432px) {
   .summaryMetrics { grid-template-columns: repeat(auto-fit, minmax(min(212px, 100%), 1fr)); gap: var(--space-2_5) var(--space-3); }
 }
-.summaryMetric { display: grid; gap: var(--space-1); align-content: start; min-width: 0; padding: var(--space-2_5) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+.summaryMetric { display: grid; gap: var(--space-1); align-content: start; min-width: 0; padding: var(--space-2_5) var(--space-3); border: 0; border-radius: var(--radius); background: var(--surface-2); }
 .summaryMetric small { overflow-wrap: anywhere; line-height: 1.45; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .burnDown { display: grid; gap: var(--space-1); margin: 0; }
 .burnDownPlot { position: relative; height: 36px; margin-top: var(--space-1); color: var(--accent); border-bottom: 1px solid var(--line); }
@@ -67,7 +72,7 @@
 .quotaDetails > .summaryMetrics { padding-top: var(--space-2); color: var(--text); }
 .values { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
 .error { color: var(--danger); font-size: var(--fs-body); font-weight: var(--fw-regular); white-space: pre-wrap; margin: var(--space-1) 0; }
-.query > .error { margin: 0; font-size: var(--fs-caption); overflow-wrap: anywhere; }
+.query > .error { grid-column: 1 / -1; margin: 0; font-size: var(--fs-caption); overflow-wrap: anywhere; }
 .editor { display: grid; gap: var(--space-3); border: 0; padding: 0; min-width: 0; }
 .editor label { display: grid; gap: var(--space-1_5); font-size: var(--fs-body); font-weight: var(--fw-regular); }
 .editor input, .editor select, .editor textarea { width: 100%; box-sizing: border-box; }
@@ -81,7 +86,7 @@ section.quota > small { font-size: var(--fs-caption); font-weight: var(--fw-regu
 .editor > details { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-3) var(--space-4); }
 .editor > details > summary { cursor: pointer; color: var(--text-2); font-size: var(--fs-body); font-weight: var(--fw-regular); }
 .editorActions { position: sticky; bottom: -1px; padding: var(--space-3) 0; background: var(--surface); border-top: 1px solid var(--line); z-index: 2; }
-.credential, .target { display: grid; gap: var(--space-2); padding: var(--space-3); margin: var(--space-2) 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+.credential, .target { display: grid; gap: var(--space-2); padding: var(--space-3); margin: var(--space-2) 0; border: 0; border-radius: var(--radius); background: var(--surface-2); }
 
 /* Beside the name the label belongs to its bar, and the bars of all rows still start at one place. */
 @container tools-row (min-width: 820px) { .metricLine [class*="label"] { text-align: right; } }

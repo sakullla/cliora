@@ -153,8 +153,8 @@ export function SecretMcpPanel({ toolId, scope, projectPath, contextId, onConfig
       <Icon name="shield" size={13} className={styles.shieldIcon} />
       <strong>{t('library.secrets.mcp.title')}</strong>
       <span className={styles.gap} />
-      {state && <Badge tone={stateTone[state.state]} dot>{t(`library.secrets.mcp.state.${state.state}`)}</Badge>}
-      {state && <Badge tone={healthTone[state.health]}>{t(`library.secrets.mcp.health.${state.health}`)}</Badge>}
+      {state && <Badge tone={stateTone[state.state]} dot={state.state === 'unverified'}>{t(`library.secrets.mcp.state.${state.state}`)}</Badge>}
+      {state && state.health !== 'unknown' && <Badge tone={healthTone[state.health]}>{t(`library.secrets.mcp.health.${state.health}`)}</Badge>}
     </button>
     {open && <div className={styles.body}>
       {loading && !state && <p className={styles.hint} role="status">{t('library.secrets.mcp.loading')}</p>}

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ExternalLink } from '../../components/ExternalLink';
 import { Icon } from '../../components/Icon';
-import { Badge, Button } from '../../components/ui';
+import { Button } from '../../components/ui';
 import i18n from '../../i18n';
 import { acp, nativeAvailable } from '../../lib/native';
 import { displayPath } from '../../lib/paths';
@@ -193,9 +193,9 @@ export function AcpBridgeSection({
           <span>{t('tools.install.currentVersion')}</span><strong>{currentVersion || t('tools.install.unknown')}</strong>
           {(behind || unknownCurrent) && <><Icon name="arrowRight" size={12} /><span>{t('tools.install.latestVersion')}</span><strong data-state={behind ? 'behind' : undefined}>{latest.version}</strong></>}
         </span>}
-        {!behind && <Badge tone={statusTone} dot>{statusLabel}</Badge>}
-        {probe && (installed || probe.status === 'obsolete') && <Badge title={place || undefined}>{t(probe.managed ? 'tools.install.acpBridge.sourceManaged' : 'tools.install.acpBridge.sourceSystem')}</Badge>}
-        {probe && !installed && latest.state === 'ready' && <Badge>{t('tools.install.acpBridge.latestBadge', { latest: latest.version })}</Badge>}
+        {!behind && <span className={styles.installState} data-tone={statusTone}>{statusLabel}</span>}
+        {probe && (installed || probe.status === 'obsolete') && <span className={styles.installMeta} title={place || undefined}>{t(probe.managed ? 'tools.install.acpBridge.sourceManaged' : 'tools.install.acpBridge.sourceSystem')}</span>}
+        {probe && !installed && latest.state === 'ready' && <span className={styles.installMeta}>{t('tools.install.acpBridge.latestBadge', { latest: latest.version })}</span>}
         {note && <small className={styles.installHint} data-tone={probeState.kind === 'error' ? 'danger' : undefined} role={probeState.kind === 'loading' ? 'status' : undefined}>{note}</small>}
         {probe && !installed && latest.state === 'unknown' && <small className={styles.installHint}>{t('tools.install.acpBridge.latestUnavailable')}</small>}
         <span className={styles.installActions}>

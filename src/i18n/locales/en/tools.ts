@@ -208,8 +208,6 @@ export default {
     createLogin: 'Sign in a new account',
     capabilitySummary: 'Sign-in support',
   },
-  overview: {
-    seeAccounts: 'See sign-in and accounts', label: 'More of this CLI', none: 'None yet', noAccount: 'Not signed in', managedAccounts: '{{count}} managed accounts', mcp: '{{count}} · {{on}} enabled', skills: '{{count}} installed' },
   list: {
     label: 'Tool list',
     attention: 'Needs attention',

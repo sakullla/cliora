@@ -195,10 +195,10 @@ export function InstallPanel({ toolName, broken = false, probe, acp, remoteTarge
               <span>{t('tools.install.currentVersion')}</span><strong>{currentVersion || t('tools.install.unknown')}</strong>
               {(behind || unknownCurrent) && <><Icon name="arrowRight" size={12} /><span>{t('tools.install.latestVersion')}</span><strong data-state={behind ? 'behind' : undefined}>{latest.version}</strong></>}
             </span>
-            <Badge title={displayPath(selected.path)}>{sourceLabel(selected.source)}</Badge>
+            <span className={styles.installMeta} title={displayPath(selected.path)}>{sourceLabel(selected.source)}</span>
             {latestNote && <small className={styles.installHint}>{latestNote}</small>}
           </> : <>
-            <Badge tone="warning">{t('tools.install.notInstalled')}</Badge>
+            <span className={styles.installState} data-tone="warning">{t('tools.install.notInstalled')}</span>
             <small className={styles.installHint}>{remoteInstall ? t('tools.workspace.remoteInstallHint') : probe.nativeWrites.reason}</small>
           </>}
           <span className={styles.installActions}>

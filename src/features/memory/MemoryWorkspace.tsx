@@ -867,7 +867,6 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
 
   const footer = aggregate && (master || switchGroups.length > 0 || storeSwitches.length > 0 || offWithoutSwitch) ? <div className={styles.switchPanel}>
     {master && <span className={styles.autoToggle} data-state={master.inUse ? 'on' : 'off'} title={limitation || undefined}>
-      <span className={styles.autoDot} aria-hidden="true" />
       <span className={styles.autoLabel}>{t('common.memory.autoTitle')}</span>
       <Switch checked={master.inUse} aria-checked={master.inUse} aria-label={t('common.memory.master')} title={t('common.memory.master')} disabled={busy} onChange={value => void setEnabled(value, master.target)} />
     </span>}

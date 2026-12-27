@@ -26,36 +26,36 @@
 .installStatus { display: flex; flex: 1 1 0; align-items: baseline; gap: var(--space-2); min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
 .installStatus > strong { flex: none; max-width: 100%; overflow: hidden; color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
 .installStatus > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Above the cards the name, the version and the update stand together at the end of the line. */
-/* It starts from nothing and takes what is left, so a long name is cut and never opens a second line. */
-.workspace[data-list] .chromeTitle { flex: 1 1 0; justify-content: flex-end; max-width: none; margin-left: auto; color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-semibold); }
-.workspace[data-list] .installStatus { flex: 0 1 auto; }
+/* Above the cards, the selected card already names the CLI; keep the heading for screen readers only. */
+.workspace[data-list] .chromeTitle { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.workspace[data-list] .installStatus { flex: 0 1 auto; margin-left: auto; }
+.workspace[data-list] .chromeTitle + .manage { margin-left: auto; }
 /* The open card has the version already. */
 .workspace[data-list] .installStatus > strong { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-/* The one update entry: the update itself and, joined to it, the arrow that opens the rows. */
-.updateEntry { display: inline-flex; flex: none; align-items: center; }
+/* The one update entry: lightweight button + quiet fold button, no heavy double box or shadow. */
+.updateEntry { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); }
 .updateEntry > button[aria-controls] { margin-left: 0; }
-.updateEntry[data-split] { margin-left: var(--space-1); border-radius: var(--radius); box-shadow: var(--shadow-xs); }
-.updateEntry[data-split] > button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; box-shadow: none; }
-.updateEntry[data-split] > button[aria-controls] { border: 1px solid var(--control-line); border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; background: var(--surface); box-shadow: none; }
-.updateEntry[data-split] > button[aria-controls]:hover { background: var(--surface-hover); border-color: var(--control-line-hover); }
+.updateEntry[data-split] { margin-left: var(--space-1); }
 .updateEntry > button:focus-visible { position: relative; z-index: 1; }
 .updateEntry > button[data-compact] { position: relative; justify-content: center; width: var(--control-h-sm); padding: 0; }
 /* A long CLI name leaves the progress enough room beside it. */
 .chromeHead:has(.installProgress) > .chromeTitle { max-width: 26%; }
-.workspace[data-list] .chromeHead:has(.installProgress) > .chromeTitle { margin-left: var(--space-2); }
+.workspace[data-list] .chromeHead:has(.installProgress) > .chromeTitle { max-width: none; }
 .installProgress { flex: 1 1 0; min-width: 0; }
+.workspace[data-list] .installProgress { margin-left: var(--space-3); }
 /* A failure keeps its whole reason; it takes a line of its own. */
-.installProgress:has([data-phase="error"]) { flex: 1 0 100%; order: 5; padding: var(--space-1) 0; }
+.workspace[data-list] .installProgress:has([data-phase="error"]),
+.installProgress:has([data-phase="error"]) { flex: 1 0 100%; order: 5; margin-left: 0; padding: var(--space-1) 0; }
 @container tools-main (max-width: 719px) {
-  .installProgress { flex: 1 0 100%; order: 5; padding-top: var(--space-1); }
+  .workspace[data-list] .installProgress,
+  .installProgress { flex: 1 0 100%; order: 5; margin-left: 0; padding-top: var(--space-1); }
 }
 
 /* ---------- Tabs, and on the same line the scope and the actions of the open one ---------- */
 .bar { position: sticky; top: var(--window-bar-h); z-index: 4; display: flex; align-items: center; justify-content: space-between; gap: 0 var(--space-3); min-width: 0; margin: var(--space-4) 0 var(--space-5); padding: 0; border-bottom: 1px solid var(--line); background: var(--bg); }
 .taskBar { flex: 0 1 auto; min-width: 0; }
 /* Crisp bottom-indicator tab strip aligned flush on the bar's hairline divider. */
-.taskBar > .views { gap: var(--space-5); padding: 0; box-shadow: none; }
+.taskBar > .views { gap: var(--space-3); padding: 0; box-shadow: none; }
 .taskBar > .views > button { height: calc(var(--control-h) + var(--space-0_5)); padding: 0 var(--space-0_5); font-size: var(--fs-control); font-weight: var(--fw-medium); }
 .taskBar > .views > button[aria-selected="false"] { color: var(--text-2); font-weight: var(--fw-medium); }
 .taskBar > .views > button[aria-selected="false"]:hover { color: var(--text); }
@@ -64,12 +64,12 @@
 .toolbar[hidden], .scopeBar[hidden] { display: none; }
 .scopeBar { display: flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .scopeLabel { flex: none; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; }
-.scopeBar .projectSelect { flex: 0 1 176px; width: 176px; min-width: 132px; }
+.scopeBar .projectSelect { flex: 0 1 164px; width: 164px; min-width: 132px; }
 .scopeBar .projectSelect > button { min-height: var(--control-h-sm); font-size: var(--fs-control); }
 .barActions { display: flex; flex: none; align-items: center; gap: var(--space-1); }
-.barSecondary { display: none; align-items: center; gap: var(--space-0_5); }
+.barSecondary { --control-pad-x-sm: var(--space-1_5); display: none; align-items: center; gap: 0; }
 .barMore { display: inline-flex; }
-@container tools-main (min-width: 600px) {
+@container tools-main (min-width: 640px) {
   .barSecondary { display: inline-flex; }
   .barMore { display: none; }
 }
@@ -79,17 +79,17 @@
   .barMore { display: inline-flex; }
 }
 /* English labels need more room. */
-@container tools-main (max-width: 759px) {
+@container tools-main (max-width: 799px) {
   .bar:lang(en) .barSecondary { display: none; }
   .bar:lang(en) .barMore { display: inline-flex; }
 }
 /* Where both do not fit side by side, the scope and the actions take the next line, from edge to edge. */
-@container tools-main (max-width: 799px) {
+@container tools-main (max-width: 829px) {
   .bar[data-actions] { flex-wrap: wrap; }
   .bar[data-actions] > .taskBar { flex-basis: 100%; border-bottom: 1px solid var(--line-subtle); }
   .bar[data-actions] > .toolbar { flex: 1 1 100%; justify-content: space-between; padding: var(--space-1_5) 0; }
 }
-@container tools-main (max-width: 979px) {
+@container tools-main (max-width: 1059px) {
   .bar[data-actions]:lang(en) { flex-wrap: wrap; }
   .bar[data-actions]:lang(en) > .taskBar { flex-basis: 100%; border-bottom: 1px solid var(--line-subtle); }
   .bar[data-actions]:lang(en) > .toolbar { flex: 1 1 100%; justify-content: space-between; padding: var(--space-1_5) 0; }
@@ -108,7 +108,7 @@
 div > .feedback { margin-bottom: var(--space-3); }
 
 /* ---------- Installation rows ---------- */
-.installBody { display: grid; flex: 1 0 100%; order: 6; min-width: 0; margin: var(--space-2) 0 0; padding: var(--space-1_5) 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); }
+.installBody { display: grid; flex: 1 0 100%; order: 6; min-width: 0; margin: var(--space-2) 0 0; padding: var(--space-1_5) 0; overflow: hidden; border: 0; border-radius: var(--radius-lg); background: var(--surface-2); }
 .installBody[hidden] { display: none; }
 .installFoot { display: flex; padding: 0 var(--space-1) var(--space-0_5); }
 .installWaits { display: flex; align-items: center; gap: var(--space-1_5); margin: 0; padding: var(--space-1_5) var(--space-3); color: var(--text-2); font-size: var(--fs-caption); }
@@ -119,6 +119,11 @@ div > .feedback { margin-bottom: var(--space-3); }
 .installVersions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1_5); min-width: 0; color: var(--text-3); font-size: var(--fs-caption); }
 .installVersions > strong { color: var(--text); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .installVersions > strong[data-state="behind"] { color: var(--warning); }
+.installState { flex: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
+.installState[data-tone="success"] { color: var(--success); }
+.installState[data-tone="warning"] { color: var(--warning); }
+.installState[data-tone="danger"] { color: var(--danger); }
+.installMeta { flex: none; color: var(--text-3); font-size: var(--fs-caption); }
 .installHint { flex: 0 1 auto; min-width: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.45; overflow-wrap: anywhere; }
 .installHint[data-tone="danger"] { color: var(--danger); }
 .installActions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1) var(--space-1_5); margin-left: auto; font-size: var(--fs-caption); }
@@ -137,9 +142,9 @@ div > .feedback { margin-bottom: var(--space-3); }
 .installDiagnostics { display: grid; gap: var(--space-1); min-width: 0; margin: 0 var(--space-3) var(--space-1_5); }
 .installNote, .installFail { display: flex; align-items: flex-start; gap: var(--space-1_5); min-width: 0; margin: 0; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; overflow-wrap: anywhere; }
 .installNote > svg, .installFail > svg { flex: none; margin-top: var(--space-0_5); color: var(--text-3); }
-.installFail { padding: var(--space-1_5) var(--space-2_5); border: 1px solid var(--danger-line); border-radius: var(--radius-sm); background: var(--danger-soft); color: var(--text); }
+.installFail { padding: var(--space-1_5) var(--space-2_5); border: 0; border-radius: var(--radius-sm); background: var(--danger-soft); color: var(--text); }
 .installFail > svg { color: var(--danger); }
-.installFail[data-secondary] { border-color: var(--warning-line); background: var(--warning-soft); }
+.installFail[data-secondary] { background: var(--warning-soft); }
 .installFail[data-secondary] > svg { color: var(--warning); }
 .installFailCopy { display: grid; min-width: 0; }
 .installFailTitle { font-weight: var(--fw-medium); color: var(--text); }
@@ -148,12 +153,12 @@ div > .feedback { margin-bottom: var(--space-3); }
 .acpBridgeDanger { color: var(--danger); }
 .acpBridgeDanger:hover:not(:disabled) { background: var(--danger-soft); }
 
-/* ---------- Configurations: one choice in one elevated frame, as high as its rows ---------- */
+/* ---------- Configurations: clean unframed rows directly on the page surface ---------- */
 .profileList { display: flex; flex-direction: column; min-width: 0; }
-.boardBody { display: flex; flex-direction: column; min-width: 0; padding: var(--space-0_5); overflow: clip; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-card); }
+.boardBody { display: flex; flex-direction: column; min-width: 0; padding: 0; overflow: clip; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .boardBody > div[role="radiogroup"] { min-width: 0; }
 .profileCards, .profileGroup { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
-.profileFilter { display: flex; align-items: center; gap: var(--space-2_5); padding: var(--space-1) var(--space-2) var(--space-1_5); color: var(--text-3); }
+.profileFilter { display: flex; align-items: center; gap: var(--space-2_5); padding: 0 0 var(--space-2); color: var(--text-3); }
 .profileFilter > :global(.search-field) { flex: 0 1 320px; min-width: 0; }
 .profileFilter > span:last-child:not(:global(.search-field)) { flex: none; font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
 .groupLabel { display: flex; align-items: center; gap: var(--space-1_5); min-height: var(--rail-group-h); padding: var(--space-1) var(--space-3) 0; color: var(--text-3); font-size: var(--fs-caption); }
@@ -162,7 +167,6 @@ div > .feedback { margin-bottom: var(--space-3); }
 
 /* The choice, the name over its model and source, the quotas, the actions: one place each in every row and state. */
 .profileRow { --choice-w: 20px; --warning-min: 64px; min-width: 0; border-radius: var(--radius); transition: background-color var(--fast) var(--ease); container: tools-row / inline-size; }
-.profileRow + .profileRow:not(:hover):not([data-active]) { box-shadow: inset 0 1px 0 var(--line-subtle); }
 .profileRow:hover { background: var(--row-hover); }
 .profileRow[data-active] { background: var(--selected); }
 .profileRow[data-active]:hover { background: var(--selected-hover); }
@@ -187,9 +191,9 @@ div > .feedback { margin-bottom: var(--space-3); }
 /* As tall as the state beside the name, which comes and goes. */
 .profileTitle { display: flex; grid-column: 1; align-items: center; gap: var(--space-1_5); min-width: 0; min-height: var(--tag-h); }
 .profileState { flex: none; }
-/* Active configuration gets a crisp Emerald pill; warning badges stay compact so names keep priority. */
-.profileState[data-tone] { padding: 0 var(--space-2); border-radius: var(--radius-pill); background: var(--live-soft); color: var(--success); font-weight: var(--fw-medium); box-shadow: inset 0 0 0 1px var(--success-line); }
-.profileWarning [data-tone] { padding: 0 var(--space-1); border-radius: var(--radius-pill); background: var(--warning-soft); color: var(--warning); }
+/* Active and warning states read as restrained semantic words without bordered pills. */
+.profileState[data-tone] { min-height: 0; padding: 0; border-radius: 0; background: transparent; color: var(--success); font-size: var(--fs-caption); font-weight: var(--fw-medium); box-shadow: none; }
+.profileWarning [data-tone] { padding: 0; border-radius: 0; background: transparent; color: var(--warning); font-weight: var(--fw-medium); }
 .profileName:has(+ .profileWarning) { flex: none; max-width: calc(100% - var(--warning-min)); }
 /* The whole wording takes all of the line. Where it does not fit it wraps out of sight, and the short one, which
    has no width of its own, grows into the line instead. The tooltip and the strip have it in full. */

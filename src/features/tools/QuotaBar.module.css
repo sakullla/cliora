@@ -47,9 +47,7 @@
 .value[data-unlimited] > strong {
   display: inline-flex;
   align-items: center;
-  padding: 0 var(--space-1_5);
-  border-radius: var(--radius-pill);
-  background: var(--live-soft);
+  padding: 0;
   color: var(--success);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
@@ -63,7 +61,6 @@
   overflow: hidden;
   border-radius: var(--radius-pill);
   background: var(--surface-3);
-  box-shadow: var(--shadow-well-soft);
 }
 
 .fill {
@@ -80,8 +77,7 @@
   align-self: center;
   align-items: center;
   gap: var(--space-0_75);
-  padding: 0 var(--space-1_25);
-  border-radius: var(--radius-pill);
+  padding: 0;
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
   line-height: 18px;
@@ -92,10 +88,10 @@
 :is(.wrap, .line)[data-health="normal"] .fill { background: var(--accent); }
 
 .wrap[data-level="near"] .value > strong { color: var(--warning); }
-.wrap[data-level="near"] .level { background: var(--warning-soft); color: var(--warning); }
+.wrap[data-level="near"] .level { color: var(--warning); }
 .wrap[data-level="near"] .fill { background: var(--wait); }
 .wrap:is([data-level="over"], [data-level="spent"]) .value > strong { color: var(--danger); }
-.wrap:is([data-level="over"], [data-level="spent"]) .level { background: var(--danger-soft); color: var(--danger); }
+.wrap:is([data-level="over"], [data-level="spent"]) .level { color: var(--danger); }
 .wrap:is([data-level="over"], [data-level="spent"]) .fill { background: var(--danger); }
 
 /* ---------- One line of a configuration row ---------- */
@@ -107,12 +103,12 @@
 .line > .value > strong { font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
 .line > .note { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; line-height: 1.4; white-space: nowrap; }
 .line > .note > * { min-width: 0; }
-.line > .note > .level { flex: none; gap: var(--space-0_5); padding: 0 var(--space-1); font-weight: var(--fw-medium); }
+.line > .note > .level { flex: none; gap: var(--space-0_5); padding: 0; font-weight: var(--fw-medium); }
 .line[data-level="near"] .value > strong { color: var(--warning); }
-.line[data-level="near"] .level { background: var(--warning-soft); color: var(--warning); }
+.line[data-level="near"] .level { color: var(--warning); }
 .line[data-level="near"] .fill { background: var(--wait); }
 .line:is([data-level="over"], [data-level="spent"]) .value > strong { color: var(--danger); }
-.line:is([data-level="over"], [data-level="spent"]) .level { background: var(--danger-soft); color: var(--danger); }
+.line:is([data-level="over"], [data-level="spent"]) .level { color: var(--danger); }
 .line:is([data-level="over"], [data-level="spent"]) .fill { background: var(--danger); }
 
 /* Nothing is left to draw, so the empty track carries a crisp Rose tint instead of a harsh slab. */

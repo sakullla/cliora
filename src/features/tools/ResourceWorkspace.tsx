@@ -858,12 +858,10 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     <DocumentHeader
       title={docTitle}
       badges={<>
-        {origin === 'plugin' && <Badge><Icon name="package" size={11} />{t('tools.skills.sourcePlugin')}</Badge>}
         {origin === 'read_only' && <Badge><Icon name="lock" size={11} />{t('tools.skills.stateReadOnly')}</Badge>}
-        {external && origin === 'writable' && <Badge>{t('tools.skills.stateExternal')}</Badge>}
         {subject?.issues?.includes('duplicate_name') && <Badge tone="warning"><Icon name="alert" size={11} />{t('tools.skills.stateDuplicate')}</Badge>}
         {/* The enable switch already says "disabled"; the badge only adds install states the switch cannot. */}
-        {selected && canEditSkill && installed?.state !== 'disabled' && <Badge tone={installState.tone}>{installState.label}</Badge>}
+        {selected && canEditSkill && installed?.state !== 'disabled' && installed?.state !== 'current' && <Badge tone={installState.tone}>{installState.label}</Badge>}
       </>}
       tools={<>
         {skillDoc && <ModeSwitch mode={mode} editable={canEditSkill && !openedFile} onChange={setMode} />}
@@ -872,7 +870,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
         {selected && selected.inLibrary !== false && onOpenLibrary && <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.skills.openLibrary')} title={t('tools.skills.openLibrary')} onClick={() => onOpenLibrary(selected.id)} icon={<Icon name="library" size={15} />} />}
         {(skillPath || selected) && <IconButton size="sm" className={doc.iconButton} aria-expanded={infoOpen} aria-label={t('tools.skills.pathToggle')} title={t('tools.skills.pathToggle')} onClick={() => setInfoOpen(value => !value)} icon={<Icon name="info" size={15} />} />}
       </>}
-      meta={metaNote || packageMeta ? <>{metaNote && <span>{metaNote}</span>}{packageMeta && <span>{packageMeta}</span>}</> : undefined}
+      meta={origin === 'plugin' || (external && origin === 'writable') || (selected && canEditSkill && installed?.state === 'current') || metaNote || packageMeta ? <>{origin === 'plugin' && <span>{t('tools.skills.sourcePlugin')}</span>}{external && origin === 'writable' && <span>{t('tools.skills.stateExternal')}</span>}{selected && canEditSkill && installed?.state === 'current' && <span>{installState.label}</span>}{metaNote && <span>{metaNote}</span>}{packageMeta && <span>{packageMeta}</span>}</> : undefined}
       metaActions={showLibrary || showRemove || showUpdate ? <>
         {showUpdate && <Button variant="ghost" size="sm" className={doc.ghostButton} data-tone="accent" disabled={busy || needsProject} onClick={() => void change(false)}><Icon name="refresh" size={13} />{t('tools.skills.updateToScope')}</Button>}
         {showLibrary && <Button variant="ghost" size="sm" className={doc.ghostButton} data-tone="accent" disabled={busy} onClick={() => void syncExternal()}><Icon name="library" size={13} />{t('tools.skills.addToLibrary')}</Button>}
