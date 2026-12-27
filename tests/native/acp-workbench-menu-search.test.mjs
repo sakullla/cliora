@@ -23,81 +23,6 @@ import {
 
 import { finishCompareCandidates, planRejectedWorktreeCleanup } from '../../src/features/sessions/compare/compareGroupModel.ts';
 
-test('comparison cleanup requires matching inspection and completion timestamps freeze at first observation', () => {
-  const candidate = { id: 'c1', sessionId: 's1', worktreePath: '/repo/wt', startedAt: 100, finishedAt: null };
-  const group = { candidates: [candidate, { ...candidate, id: 'c2', sessionId: 's2', worktreePath: '/repo/kept' }] };
-  const plan = inspection => planRejectedWorktreeCleanup(group, 'c2', { c1: inspection })[0];
-  const inspection = { managed: true, worktreePath: '/repo/wt', cleanAndMerged: true,
-    otherRunningSessions: [], dirtyFiles: [], unmergedCommits: [] };
-  assert.equal(plan(null).blockedReason, 'inspection_unavailable');
-  assert.equal(plan({ ...inspection, worktreePath: '/repo/kept' }).blockedReason, 'inspection_unavailable');
-  assert.equal(plan({ ...inspection, otherRunningSessions: ['s1'] }).blockedReason, 'other_sessions_running');
-  assert.equal(plan(inspection).blockedReason, null);
-  const groups = [group];
-  assert.equal(finishCompareCandidates(groups, new Map([['s1', 50]])), groups);
-  const observed = finishCompareCandidates(groups, new Map([['s1', 500]]));
-  assert.equal(observed[0].candidates[0].finishedAt, 500);
-  assert.equal(observed[0].candidates[1].finishedAt, null);
-  assert.equal(finishCompareCandidates(observed, new Map([['s1', 1100]])), observed);
-});
-
-test('task center scopes matching, identity and handoff to the selected visible source', () => {
-  const item = { kind: 'message', id: 'm1', role: 'agent', text: 'Public update\napi_key=example-secret' };
-  const tool = { kind: 'tool', id: 't1', status: 'completed', locations: [], content: [
-    { type: 'diff', path: 'lib/sample.ts', newText: 'private diff body' },
-  ], rawInput: 'private arguments' };
-  const entry = { session: { id: 't' }, tool: 'Tool', hostId: 'local', project: 'Dashboard',
-    snapshot: { directory: '/tmp', timeline: [item, tool, { ...item, id: 'm2', role: 'thought', text: 'private reasoning' }] } };
-  assert.notEqual(taskIdentity(entry), taskIdentity({ ...entry, hostId: 'ssh' }));
-  assert.ok(taskMatches(entry, 'UPDATE'));
-  assert.ok(taskMatches(entry, 'sample.ts'));
-  assert.ok(taskMatches(entry, 'Dashboard'));
-  assert.equal(taskMatches(entry, 'private'), false);
-  const parts = handoffParts(entry, 'en', 'Summary');
-  assert.deepEqual(parts.map(part => part.id), ['summary', 'message:m1', 'path:lib/sample.ts']);
-  assert.doesNotMatch(JSON.stringify(parts), /private|example-secret/);
-  assert.doesNotMatch(handoffText('Bearer abc\n{{cliora-secret:abc}}\nhttps://user:pass@host/'), /abc|user:pass/);
-});
-
-test('language check detection, ActivitySummary, input footer fluff, and solid grid blocks are removed (R1, R8, R11, R12)', () => {
-  assert.equal(existsSync(new URL('../../src/features/sessions/VerificationSummary.tsx', import.meta.url)), false);
-  assert.equal(existsSync(new URL('../../src/features/sessions/VerificationSummary.module.css', import.meta.url)), false);
-  assert.equal(existsSync(new URL('../../src/features/sessions/ActivitySummary.tsx', import.meta.url)), false);
-
-  const taskModelSrc = readFileSync(new URL('../../src/features/sessions/taskCenterModel.ts', import.meta.url), 'utf8');
-  for (const removed of ['checkKind', 'verificationEvidence', 'reportedCode', 'activityCursor', 'activityAfter']) {
-    assert.equal(taskModelSrc.includes(removed), false, `taskCenterModel.ts should not contain ${removed}`);
-  }
-  assert.deepEqual(
-    taskChanges([
-      { kind: 'message', id: 'm1', role: 'agent', text: 'Done' },
-      { kind: 'tool', id: 't1', toolKind: 'execute', status: 'completed', content: [] },
-      { kind: 'tool', id: 't2', toolKind: 'execute', status: 'failed', content: [] },
-      { kind: 'tool', id: 't3', toolKind: 'edit', status: 'completed', content: [{ type: 'diff', path: 'src/a.ts' }] },
-    ]),
-    { files: ['src/a.ts'], failures: 1, replies: 1, commands: 1 },
-  );
-
-  // R8: UI language auto-detection and syntax highlighting language mapping remain intact.
-  const i18nSrc = readFileSync(new URL('../../src/i18n/index.ts', import.meta.url), 'utf8');
-  assert.match(i18nSrc, /detectLanguage/);
-  assert.equal(existsSync(new URL('../../src/features/sessions/acp/acpHighlight.ts', import.meta.url)), true);
-  assert.equal(existsSync(new URL('../../src/features/sessions/acp/AcpDiff.tsx', import.meta.url)), true);
-  assert.equal(existsSync(new URL('../../src-tauri/crates/cliora-core/src/workspace_files.rs', import.meta.url)), true);
-
-  // R11: redundant shortcut footers and draft disclaimers are removed.
-  const composerSrc = readFileSync(new URL('../../src/features/sessions/WorkbenchComposer.tsx', import.meta.url), 'utf8');
-  const timelineSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpTimeline.tsx', import.meta.url), 'utf8');
-  assert.equal(composerSrc.includes('composerFoot'), false);
-  assert.equal(composerSrc.includes('composerDraftHint'), false);
-  assert.equal(timelineSrc.includes('emptyShortcuts'), false);
-
-  // R12: WorkbenchGridPicker uses wireframe SVG glyphs without popover keyboard hint clutter.
-  const gridSrc = readFileSync(new URL('../../src/features/sessions/grid/WorkbenchGrid.tsx', import.meta.url), 'utf8');
-  assert.match(gridSrc, /<svg[\s\S]*data-topology-glyph=\{topology\}/);
-  assert.equal(gridSrc.includes('gridKeyboardHint'), false);
-});
-
 const STAGE_LABELS = {
   acpHistoryOpen: '历史会话…',
   createSubmenuLabel: '新建与衍生',
@@ -197,7 +122,129 @@ function toolItem(id, title, outputText, turnId = 't1') {
   };
 }
 
-test('buildStageMoreMenu separates conversation/derive, tools/view-settings, and danger cleanly while removing all duplicates (R13)', () => {
+const CTX_LABELS = {
+  copyCode: '复制代码',
+  quoteCode: '引用代码到输入框',
+  wrapOn: '自动换行',
+  wrapOff: '取消换行',
+  copyCommand: '复制命令',
+  copyOutput: '复制输出',
+  expand: '展开',
+  collapse: '收起',
+  stop: '停止',
+  copyPath: '复制文件路径',
+  mentionPath: '引用为 @ 文件',
+  openPath: '在外部打开',
+  copyId: '复制完整会话 ID',
+  copyContent: '复制派发内容',
+  copyMessage: '复制消息',
+  quoteMessage: '引用这条消息',
+};
+const noop = () => {};
+const ALL_CALLBACKS = {
+  onCopyText: noop,
+  onQuoteText: noop,
+  onToggleWrap: noop,
+  onCopyCommand: noop,
+  onCopyOutput: noop,
+  onToggleOpen: noop,
+  onStop: noop,
+  onCopyPath: noop,
+  onMentionPath: noop,
+  onOpenPath: noop,
+  onCopyId: noop,
+};
+const SELECTION = [{ kind: 'action', id: 'conv-copy', label: '复制', icon: 'copy' }];
+const GENERAL = [
+  { kind: 'action', id: 'conv-find', label: '查找对话内容', icon: 'search' },
+  { kind: 'divider', id: 'conv-more-divider' },
+  { kind: 'action', id: 'conv-more-actions', label: '会话操作…', icon: 'more' },
+];
+const labelsOf = (nodes) => nodes.map((node) => (node.kind === 'divider' ? '|' : node.label));
+
+test("task center, comparison cleanup, and workbench workspace guards", () => {
+  // comparison cleanup requires matching inspection and completion timestamps freeze at first observation
+  (() => {
+  const candidate = { id: 'c1', sessionId: 's1', worktreePath: '/repo/wt', startedAt: 100, finishedAt: null };
+  const group = { candidates: [candidate, { ...candidate, id: 'c2', sessionId: 's2', worktreePath: '/repo/kept' }] };
+  const plan = inspection => planRejectedWorktreeCleanup(group, 'c2', { c1: inspection })[0];
+  const inspection = { managed: true, worktreePath: '/repo/wt', cleanAndMerged: true,
+    otherRunningSessions: [], dirtyFiles: [], unmergedCommits: [] };
+  assert.equal(plan(null).blockedReason, 'inspection_unavailable');
+  assert.equal(plan({ ...inspection, worktreePath: '/repo/kept' }).blockedReason, 'inspection_unavailable');
+  assert.equal(plan({ ...inspection, otherRunningSessions: ['s1'] }).blockedReason, 'other_sessions_running');
+  assert.equal(plan(inspection).blockedReason, null);
+  const groups = [group];
+  assert.equal(finishCompareCandidates(groups, new Map([['s1', 50]])), groups);
+  const observed = finishCompareCandidates(groups, new Map([['s1', 500]]));
+  assert.equal(observed[0].candidates[0].finishedAt, 500);
+  assert.equal(observed[0].candidates[1].finishedAt, null);
+  assert.equal(finishCompareCandidates(observed, new Map([['s1', 1100]])), observed);
+  })();
+
+  // task center scopes matching, identity and handoff to the selected visible source
+  (() => {
+  const item = { kind: 'message', id: 'm1', role: 'agent', text: 'Public update\napi_key=example-secret' };
+  const tool = { kind: 'tool', id: 't1', status: 'completed', locations: [], content: [
+    { type: 'diff', path: 'lib/sample.ts', newText: 'private diff body' },
+  ], rawInput: 'private arguments' };
+  const entry = { session: { id: 't' }, tool: 'Tool', hostId: 'local', project: 'Dashboard',
+    snapshot: { directory: '/tmp', timeline: [item, tool, { ...item, id: 'm2', role: 'thought', text: 'private reasoning' }] } };
+  assert.notEqual(taskIdentity(entry), taskIdentity({ ...entry, hostId: 'ssh' }));
+  assert.ok(taskMatches(entry, 'UPDATE'));
+  assert.ok(taskMatches(entry, 'sample.ts'));
+  assert.ok(taskMatches(entry, 'Dashboard'));
+  assert.equal(taskMatches(entry, 'private'), false);
+  const parts = handoffParts(entry, 'en', 'Summary');
+  assert.deepEqual(parts.map(part => part.id), ['summary', 'message:m1', 'path:lib/sample.ts']);
+  assert.doesNotMatch(JSON.stringify(parts), /private|example-secret/);
+  assert.doesNotMatch(handoffText('Bearer abc\n{{cliora-secret:abc}}\nhttps://user:pass@host/'), /abc|user:pass/);
+  })();
+
+  // language check detection, ActivitySummary, input footer fluff, and solid grid blocks are removed (R1, R8, R11, R12)
+  (() => {
+  assert.equal(existsSync(new URL('../../src/features/sessions/VerificationSummary.tsx', import.meta.url)), false);
+  assert.equal(existsSync(new URL('../../src/features/sessions/VerificationSummary.module.css', import.meta.url)), false);
+  assert.equal(existsSync(new URL('../../src/features/sessions/ActivitySummary.tsx', import.meta.url)), false);
+
+  const taskModelSrc = readFileSync(new URL('../../src/features/sessions/taskCenterModel.ts', import.meta.url), 'utf8');
+  for (const removed of ['checkKind', 'verificationEvidence', 'reportedCode', 'activityCursor', 'activityAfter']) {
+    assert.equal(taskModelSrc.includes(removed), false, `taskCenterModel.ts should not contain ${removed}`);
+  }
+  assert.deepEqual(
+    taskChanges([
+      { kind: 'message', id: 'm1', role: 'agent', text: 'Done' },
+      { kind: 'tool', id: 't1', toolKind: 'execute', status: 'completed', content: [] },
+      { kind: 'tool', id: 't2', toolKind: 'execute', status: 'failed', content: [] },
+      { kind: 'tool', id: 't3', toolKind: 'edit', status: 'completed', content: [{ type: 'diff', path: 'src/a.ts' }] },
+    ]),
+    { files: ['src/a.ts'], failures: 1, replies: 1, commands: 1 },
+  );
+
+  // R8: UI language auto-detection and syntax highlighting language mapping remain intact.
+  const i18nSrc = readFileSync(new URL('../../src/i18n/index.ts', import.meta.url), 'utf8');
+  assert.match(i18nSrc, /detectLanguage/);
+  assert.equal(existsSync(new URL('../../src/features/sessions/acp/acpHighlight.ts', import.meta.url)), true);
+  assert.equal(existsSync(new URL('../../src/features/sessions/acp/AcpDiff.tsx', import.meta.url)), true);
+  assert.equal(existsSync(new URL('../../src-tauri/crates/cliora-core/src/workspace_files.rs', import.meta.url)), true);
+
+  // R11: redundant shortcut footers and draft disclaimers are removed.
+  const composerSrc = readFileSync(new URL('../../src/features/sessions/WorkbenchComposer.tsx', import.meta.url), 'utf8');
+  const timelineSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpTimeline.tsx', import.meta.url), 'utf8');
+  assert.equal(composerSrc.includes('composerFoot'), false);
+  assert.equal(composerSrc.includes('composerDraftHint'), false);
+  assert.equal(timelineSrc.includes('emptyShortcuts'), false);
+
+  // R12: WorkbenchGridPicker uses wireframe SVG glyphs without popover keyboard hint clutter.
+  const gridSrc = readFileSync(new URL('../../src/features/sessions/grid/WorkbenchGrid.tsx', import.meta.url), 'utf8');
+  assert.match(gridSrc, /<svg[\s\S]*data-topology-glyph=\{topology\}/);
+  assert.equal(gridSrc.includes('gridKeyboardHint'), false);
+  })();
+});
+
+test("workbench stage, row, and conversation target menus prune dividers and clamp positions", () => {
+  // buildStageMoreMenu separates conversation/derive, tools/view-settings, and danger cleanly while removing all duplicates (R13)
+  (() => {
   let revoked = 0;
   let toggledCompanion = 0;
   let openedMobile = 0;
@@ -283,9 +330,10 @@ test('buildStageMoreMenu separates conversation/derive, tools/view-settings, and
   ]) {
     assert.equal(byId.has(removed), false, `${removed} must not appear in stage More menu`);
   }
-});
+  })();
 
-test('buildStageMoreMenu omits ACP-only & unavailable entries for terminal & remote sessions cleanly', () => {
+  // buildStageMoreMenu omits ACP-only & unavailable entries for terminal & remote sessions cleanly
+  (() => {
   const terminalNodes = buildStageMoreMenu({
     isAcp: false,
     acpIsLive: false,
@@ -328,9 +376,10 @@ test('buildStageMoreMenu omits ACP-only & unavailable entries for terminal & rem
   assert.ok(remoteActions.some((action) => action.id === 'acp-summary' && action.dataAttrs?.['data-acp-menu-summary'] === ''));
   assert.ok(!remoteActions.some((action) => action.id === 'acp-fork'));
   assert.ok(!remoteActions.some((action) => action.id === 'acp-revoke-grants'));
-});
+  })();
 
-test('pruneMenuNodes strips redundant dividers and recursively promotes single-item submenus', () => {
+  // pruneMenuNodes strips redundant dividers and recursively promotes single-item submenus
+  (() => {
   const pruned = pruneMenuNodes([
     { kind: 'divider', id: 'd0' },
     { kind: 'submenu', id: 'empty', label: 'Empty', icon: 'info', items: [{ kind: 'divider', id: 'ed1' }] },
@@ -355,9 +404,10 @@ test('pruneMenuNodes strips redundant dividers and recursively promotes single-i
     pruned.map((node) => `${node.kind}:${node.id}`),
     ['action:only', 'divider:d1', 'action:tail'],
   );
-});
+  })();
 
-test('buildSessionRowMenu focuses strictly on organize, collaboration/flow (with lightweight More submenu), and close (R13)', () => {
+  // buildSessionRowMenu focuses strictly on organize, collaboration/flow (with lightweight More submenu), and close (R13)
+  (() => {
   const nodes = buildSessionRowMenu({
     isAcp: true,
     busy: false,
@@ -389,9 +439,10 @@ test('buildSessionRowMenu focuses strictly on organize, collaboration/flow (with
   ]) {
     assert.ok(!allIds.has(removed), `removed entry ${removed} should not be present`);
   }
-});
+  })();
 
-test('computeRootMenuPosition & computeSubmenuPosition flip left at right edge and clamp cleanly for 720px and 1360px', () => {
+  // computeRootMenuPosition & computeSubmenuPosition flip left at right edge and clamp cleanly for 720px and 1360px
+  (() => {
   for (const width of [720, 1360]) {
     const viewport = { width, height: 640 };
     const rootPos = computeRootMenuPosition({ x: width - 12, y: 42 }, { width: 220, height: 260 }, viewport);
@@ -432,9 +483,49 @@ test('computeRootMenuPosition & computeSubmenuPosition flip left at right edge a
   const bottomSub = computeSubmenuPosition(bottomParent, { width: 210, height: 220 }, { width: 1360, height: 640 }, { rootRect: railRoot });
   assert.ok(bottomSub.top >= 8);
   assert.ok(bottomSub.top + 220 <= 640 - 8);
+  })();
+
+  // conversation target menu lists each part\
+  (() => {
+  const build = (target, callbacks = ALL_CALLBACKS, selectionItems = []) => buildConversationTargetMenu({
+    target, selectionItems, generalItems: GENERAL, labels: CTX_LABELS, callbacks,
+  });
+  assert.deepEqual(labelsOf(build({ kind: 'code', wrap: false })), ['复制代码', '引用代码到输入框', '自动换行', '|', '查找对话内容', '|', '会话操作…']);
+  assert.deepEqual(labelsOf(build({ kind: 'code', wrap: true, open: true })).slice(0, 4), ['复制代码', '引用代码到输入框', '取消换行', '收起']);
+  assert.deepEqual(labelsOf(build({ kind: 'tool', open: true })).slice(0, 4), ['复制命令', '复制输出', '收起', '停止']);
+  assert.deepEqual(labelsOf(build({ kind: 'terminal', open: false, wrap: true })).slice(0, 5), ['复制命令', '复制输出', '展开', '取消换行', '停止']);
+  assert.deepEqual(labelsOf(build({ kind: 'path' })).slice(0, 3), ['复制文件路径', '引用为 @ 文件', '在外部打开']);
+  assert.deepEqual(labelsOf(build({ kind: 'agent', open: false })).slice(0, 3), ['复制完整会话 ID', '复制派发内容', '展开']);
+  assert.deepEqual(labelsOf(build({ kind: 'message' })).slice(0, 2), ['复制消息', '引用这条消息']);
+  const stop = build({ kind: 'terminal' }).find((node) => node.id === 'ctx-stop');
+  assert.equal(stop.danger, true);
+  assert.deepEqual(stop.dataAttrs, { 'data-acp-ctx-item': 'stop' });
+  })();
+
+  // conversation target menu keeps selection entries on top and never comes out empty
+  (() => {
+  const withSelection = buildConversationTargetMenu({
+    target: { kind: 'message' }, selectionItems: SELECTION, generalItems: GENERAL, labels: CTX_LABELS, callbacks: ALL_CALLBACKS,
+  });
+  assert.deepEqual(labelsOf(withSelection), ['复制', '|', '复制消息', '引用这条消息', '|', '查找对话内容', '|', '会话操作…']);
+
+  const readOnly = buildConversationTargetMenu({
+    target: { kind: 'path' }, selectionItems: [], generalItems: GENERAL, labels: CTX_LABELS, callbacks: { onCopyPath: noop },
+  });
+  assert.deepEqual(labelsOf(readOnly), ['复制文件路径', '|', '查找对话内容', '|', '会话操作…']);
+
+  for (const target of [null, { kind: 'tool' }]) {
+    const fallback = buildConversationTargetMenu({ target, selectionItems: [], generalItems: GENERAL, labels: CTX_LABELS, callbacks: {} });
+    assert.deepEqual(labelsOf(fallback), ['查找对话内容', '|', '会话操作…']);
+  }
+  const selectionOnly = buildConversationTargetMenu({ target: null, selectionItems: SELECTION, generalItems: [], labels: CTX_LABELS, callbacks: {} });
+  assert.deepEqual(labelsOf(selectionOnly), ['复制']);
+  })();
 });
 
-test('Find skips replies suppressed on replay but keeps the same reply in a later round', () => {
+test("ACP timeline and cross-session search handle replay suppression, metacharacters, and secret redaction", () => {
+  // Find skips replies suppressed on replay but keeps the same reply in a later round
+  (() => {
   const reply = 'The desktop startup check has finished.';
   const snapshot = makeSnapshot('one', [
     userMsg('u1', 'Check the application'),
@@ -452,9 +543,10 @@ test('Find skips replies suppressed on replay but keeps the same reply in a late
   assert.deepEqual(single.map(hit => hit.itemId), ['a1', 'a5']);
   assert.equal(all.totalMatches, 2);
   assert.deepEqual(all.groups[0].matches.map(hit => hit.itemId), ['a1', 'a5']);
-});
+  })();
 
-test('searchOpenAcpSessions searches across multiple open ACP conversations, orders active first, and matches searchAcpTimeline indices', () => {
+  // searchOpenAcpSessions searches across multiple open ACP conversations, orders active first, and matches searchAcpTimeline indices
+  (() => {
   const snapA = makeSnapshot('sess-a', [
     userMsg('u1', 'Please check the deployment pipeline config'),
     thoughtMsg('th1', 'Reviewing deployment token and pipeline stages'),
@@ -509,9 +601,10 @@ test('searchOpenAcpSessions searches across multiple open ACP conversations, ord
   assert.equal(caseResult.matchedSessionCount, 1);
   assert.equal(caseResult.groups[0].sessionId, 'sess-c');
   assert.equal(caseResult.groups[0].matches.length, 1);
-});
+  })();
 
-test('searchOpenAcpSessions safely handles empty queries, regex metacharacters, secret placeholders, and truncation caps', () => {
+  // searchOpenAcpSessions safely handles empty queries, regex metacharacters, secret placeholders, and truncation caps
+  (() => {
   const secretToken = '{{cliora-secret:12345678-1234-4123-8123-123456789abc}}';
   const longPrefix = 'A'.repeat(90);
   const longSuffix = 'B'.repeat(90);
@@ -561,88 +654,17 @@ test('searchOpenAcpSessions safely handles empty queries, regex metacharacters, 
   assert.equal(capped.groups[1].matches.length, 5);
   assert.equal(capped.groups[0].truncated, true);
   assert.equal(capped.groups[1].truncated, true);
+  })();
 });
 
-test('a draft-only prefill ends with the launcher and an opened menu keeps its box while it updates', () => {
+test("draft-only prefill and opened menu geometry stability", () => {
+  // a draft-only prefill ends with the launcher and an opened menu keeps its box while it updates
+  (() => {
   const workbenchSrc = readFileSync(new URL('../../src/features/sessions/SessionWorkbench.tsx', import.meta.url), 'utf8');
   const menuSrc = readFileSync(new URL('../../src/features/sessions/WorkbenchMenu.tsx', import.meta.url), 'utf8');
   assert.match(workbenchSrc, /prefillDraftOnly:\s*!!options\?\.prefillDraft/);
   assert.match(workbenchSrc, /if \(!newDialogOpen \|\| !launcherOpen\) dialogPrefillDraftOnly\.current = false;/);
   assert.doesNotMatch(menuSrc, /setRootBox\(\s*null\s*\)/);
   assert.match(menuSrc, /setRootBox\(\(prev\)\s*=>/);
-});
-
-const CTX_LABELS = {
-  copyCode: '复制代码',
-  quoteCode: '引用代码到输入框',
-  wrapOn: '自动换行',
-  wrapOff: '取消换行',
-  copyCommand: '复制命令',
-  copyOutput: '复制输出',
-  expand: '展开',
-  collapse: '收起',
-  stop: '停止',
-  copyPath: '复制文件路径',
-  mentionPath: '引用为 @ 文件',
-  openPath: '在外部打开',
-  copyId: '复制完整会话 ID',
-  copyContent: '复制派发内容',
-  copyMessage: '复制消息',
-  quoteMessage: '引用这条消息',
-};
-const noop = () => {};
-const ALL_CALLBACKS = {
-  onCopyText: noop,
-  onQuoteText: noop,
-  onToggleWrap: noop,
-  onCopyCommand: noop,
-  onCopyOutput: noop,
-  onToggleOpen: noop,
-  onStop: noop,
-  onCopyPath: noop,
-  onMentionPath: noop,
-  onOpenPath: noop,
-  onCopyId: noop,
-};
-const SELECTION = [{ kind: 'action', id: 'conv-copy', label: '复制', icon: 'copy' }];
-const GENERAL = [
-  { kind: 'action', id: 'conv-find', label: '查找对话内容', icon: 'search' },
-  { kind: 'divider', id: 'conv-more-divider' },
-  { kind: 'action', id: 'conv-more-actions', label: '会话操作…', icon: 'more' },
-];
-const labelsOf = (nodes) => nodes.map((node) => (node.kind === 'divider' ? '|' : node.label));
-
-test('conversation target menu lists each part\'s own entries first (ADR-6)', () => {
-  const build = (target, callbacks = ALL_CALLBACKS, selectionItems = []) => buildConversationTargetMenu({
-    target, selectionItems, generalItems: GENERAL, labels: CTX_LABELS, callbacks,
-  });
-  assert.deepEqual(labelsOf(build({ kind: 'code', wrap: false })), ['复制代码', '引用代码到输入框', '自动换行', '|', '查找对话内容', '|', '会话操作…']);
-  assert.deepEqual(labelsOf(build({ kind: 'code', wrap: true, open: true })).slice(0, 4), ['复制代码', '引用代码到输入框', '取消换行', '收起']);
-  assert.deepEqual(labelsOf(build({ kind: 'tool', open: true })).slice(0, 4), ['复制命令', '复制输出', '收起', '停止']);
-  assert.deepEqual(labelsOf(build({ kind: 'terminal', open: false, wrap: true })).slice(0, 5), ['复制命令', '复制输出', '展开', '取消换行', '停止']);
-  assert.deepEqual(labelsOf(build({ kind: 'path' })).slice(0, 3), ['复制文件路径', '引用为 @ 文件', '在外部打开']);
-  assert.deepEqual(labelsOf(build({ kind: 'agent', open: false })).slice(0, 3), ['复制完整会话 ID', '复制派发内容', '展开']);
-  assert.deepEqual(labelsOf(build({ kind: 'message' })).slice(0, 2), ['复制消息', '引用这条消息']);
-  const stop = build({ kind: 'terminal' }).find((node) => node.id === 'ctx-stop');
-  assert.equal(stop.danger, true);
-  assert.deepEqual(stop.dataAttrs, { 'data-acp-ctx-item': 'stop' });
-});
-
-test('conversation target menu keeps selection entries on top and never comes out empty', () => {
-  const withSelection = buildConversationTargetMenu({
-    target: { kind: 'message' }, selectionItems: SELECTION, generalItems: GENERAL, labels: CTX_LABELS, callbacks: ALL_CALLBACKS,
-  });
-  assert.deepEqual(labelsOf(withSelection), ['复制', '|', '复制消息', '引用这条消息', '|', '查找对话内容', '|', '会话操作…']);
-
-  const readOnly = buildConversationTargetMenu({
-    target: { kind: 'path' }, selectionItems: [], generalItems: GENERAL, labels: CTX_LABELS, callbacks: { onCopyPath: noop },
-  });
-  assert.deepEqual(labelsOf(readOnly), ['复制文件路径', '|', '查找对话内容', '|', '会话操作…']);
-
-  for (const target of [null, { kind: 'tool' }]) {
-    const fallback = buildConversationTargetMenu({ target, selectionItems: [], generalItems: GENERAL, labels: CTX_LABELS, callbacks: {} });
-    assert.deepEqual(labelsOf(fallback), ['查找对话内容', '|', '会话操作…']);
-  }
-  const selectionOnly = buildConversationTargetMenu({ target: null, selectionItems: SELECTION, generalItems: [], labels: CTX_LABELS, callbacks: {} });
-  assert.deepEqual(labelsOf(selectionOnly), ['复制']);
+  })();
 });

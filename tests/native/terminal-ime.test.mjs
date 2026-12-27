@@ -125,56 +125,9 @@ async function drawnFixture(output) {
   return { ...f, write, dispose: () => { f.ime.dispose(); real.dispose(); } };
 }
 
-test('background decorations do not override the drawn blank caret or select the origin', async () => {
-  for (const [output, expected] of [
-    ['\x1b[41m!\x1b[49m\x1b[18;1H> input', ['0px', '342px']],
-    ['\x1b[41m!\x1b[49m\x1b[8;10H\x1b[44m \x1b[49m', ['72px', '126px']],
-    ['\x1b[41m \x1b[49m', ['0px', '342px']],
-    ['\x1b[8;10H\x1b[44m字\x1b[49m', ['0px', '342px']],
-  ]) {
-    const f = await drawnFixture(output);
-    try {
-      f.ime.refresh();
-      assert.deepEqual([f.textarea.style.left, f.textarea.style.top], expected);
-    } finally { f.dispose(); }
-  }
-});
-
-test('hidden-cursor scans reuse unchanged output and read solid backgrounds only once per cell', async () => {
-  const f = await drawnFixture('\x1b[44m' + ' '.repeat(1999) + '\x1b[49m');
-  try {
-    const buffer = f.term.buffer.active;
-    const getLine = buffer.getLine.bind(buffer);
-    let reads = 0;
-    buffer.getLine = row => {
-      const line = getLine(row);
-      if (!line) return line;
-      return { getCell: (...args) => { reads++; return line.getCell(...args); } };
-    };
-    f.ime.refresh();
-    assert.ok(reads <= 2040, `solid background cell reads: ${reads}`);
-    const first = reads;
-    for (let i = 0; i < 5; i++) { f.ime.schedule(); flushFrames(); }
-    f.ev.start();
-    assert.equal(reads, first, 'renders and composition start reuse the current parsed output');
-    f.ev.end('');
-    await f.write('\x1b[0m\x1b[2J\x1b[8;10H\x1b[44m \x1b[49m\x1b[H');
-    f.ime.refresh();
-    assert.ok(reads > first);
-    assert.deepEqual([f.textarea.style.left, f.textarea.style.top], ['72px', '126px']);
-    const updated = reads;
-    f.term.rows = 19;
-    f.ime.refresh();
-    assert.ok(reads > updated, 'resizing invalidates the viewport scan');
-    f.setFocused(false);
-    await f.write('\x1b[2J');
-    const unfocused = reads;
-    f.ime.refresh();
-    assert.equal(reads, unfocused, 'an unfocused terminal does not scan for IME placement');
-  } finally { f.dispose(); }
-});
-
-test('same-turn and both reproduced cross-turn commit orders send the word once', () => {
+test("IME composition commits once across cross-turn orders, punctuation, echoes, and blur/deactivation", () => {
+  // same-turn and both reproduced cross-turn commit orders send the word once
+  (() => {
   for (const order of ['same-turn', 'delayed-end', 'delayed-trailing-input']) {
     const { ev, sent } = fixture();
     ev.start();
@@ -187,9 +140,10 @@ test('same-turn and both reproduced cross-turn commit orders send the word once'
     ev.insert('升级');
     assert.deepEqual(sent, ['升级'], order);
   }
-});
+  })();
 
-test('a word confirmed twice is sent twice, and so is a word confirmed by digit or Enter', () => {
+  // a word confirmed twice is sent twice, and so is a word confirmed by digit or Enter
+  (() => {
   const { ev, sent } = fixture();
   for (const [key, code] of [[' ', 32], [' ', 32], ['1', 49], ['Enter', 13]]) {
     ev.start();
@@ -200,9 +154,10 @@ test('a word confirmed twice is sent twice, and so is a word confirmed by digit 
     ev.insert('哈');
   }
   assert.deepEqual(sent, ['哈', '哈', '哈', '哈']);
-});
+  })();
 
-test('cancel, English, emoji and Chinese punctuation keep their own paths', () => {
+  // cancel, English, emoji and Chinese punctuation keep their own paths
+  (() => {
   const { ev, sent, textarea } = fixture();
   ev.start();
   ev.update('sheng');
@@ -220,9 +175,10 @@ test('cancel, English, emoji and Chinese punctuation keep their own paths', () =
   assert.deepEqual(sent, ['a', '好', '🙂']);
   ev.insert('🙂', false);
   assert.deepEqual(sent, ['a', '好', '🙂', '🙂']);
-});
+  })();
 
-test('the commit echo is absorbed only before the next keystroke', () => {
+  // the commit echo is absorbed only before the next keystroke
+  (() => {
   const { ev, sent } = fixture();
   ev.start();
   ev.update('你好');
@@ -232,9 +188,10 @@ test('the commit echo is absorbed only before the next keystroke', () => {
   // A keystroke ended the transaction: an identical insertText now is the user's input.
   ev.insert('你好');
   assert.deepEqual(sent, ['你好', '你好']);
-});
+  })();
 
-test('a commit the textarea shows only at the trailing insertText is still sent once', () => {
+  // a commit the textarea shows only at the trailing insertText is still sent once
+  (() => {
   const { ev, sent, textarea } = fixture();
   ev.start();
   textarea.value = '';
@@ -244,9 +201,10 @@ test('a commit the textarea shows only at the trailing insertText is still sent 
   ev.insert('升级');
   ev.insert('升级');
   assert.deepEqual(sent, ['升级', '升级']);
-});
+  })();
 
-test('IME text outside a composition is sent once whichever xterm senders report it', () => {
+  // IME text outside a composition is sent once whichever xterm senders report it
+  (() => {
   // Chinese punctuation: keydown 229, the textarea gains the character, keyup.
   const punctuation = fixture();
   punctuation.ev.key('Process', 229);
@@ -282,9 +240,10 @@ test('IME text outside a composition is sent once whichever xterm senders report
   away.setFocused(false);
   away.ev.edit('，', 'insertText', '，');
   assert.deepEqual(away.sent, []);
-});
+  })();
 
-test('blur or deactivation during a composition never sends it later or elsewhere', () => {
+  // blur or deactivation during a composition never sends it later or elsewhere
+  (() => {
   const blurred = fixture();
   blurred.ev.start();
   blurred.ev.update('shengji');
@@ -310,9 +269,10 @@ test('blur or deactivation during a composition never sends it later or elsewher
   moved.setFocused(false);
   moved.ev.end('升级');
   assert.deepEqual(moved.sent, []);
-});
+  })();
 
-test('an incomplete xterm internal surface installs nothing', () => {
+  // an incomplete xterm internal surface installs nothing
+  (() => {
   const warn = console.warn;
   const warnings = [];
   console.warn = (message) => warnings.push(message);
@@ -329,9 +289,63 @@ test('an incomplete xterm internal surface installs nothing', () => {
   } finally { console.warn = warn; }
   assert.deepEqual(inspectImeBridge(undefined), { ok: false, missing: ['_core'] });
   assert.equal(fixture().host.dataset.imeBridge, 'ready');
+  })();
 });
 
-test('placement rejects zero or hidden layout and clamps a held anchor into a smaller screen', () => {
+test("IME cursor scan and anchor placement handle hidden cursors, decorations, collapse, and moves", async () => {
+  // background decorations do not override the drawn blank caret or select the origin
+  await (async() => {
+  for (const [output, expected] of [
+    ['\x1b[41m!\x1b[49m\x1b[18;1H> input', ['0px', '342px']],
+    ['\x1b[41m!\x1b[49m\x1b[8;10H\x1b[44m \x1b[49m', ['72px', '126px']],
+    ['\x1b[41m \x1b[49m', ['0px', '342px']],
+    ['\x1b[8;10H\x1b[44m字\x1b[49m', ['0px', '342px']],
+  ]) {
+    const f = await drawnFixture(output);
+    try {
+      f.ime.refresh();
+      assert.deepEqual([f.textarea.style.left, f.textarea.style.top], expected);
+    } finally { f.dispose(); }
+  }
+  })();
+
+  // hidden-cursor scans reuse unchanged output and read solid backgrounds only once per cell
+  await (async() => {
+  const f = await drawnFixture('\x1b[44m' + ' '.repeat(1999) + '\x1b[49m');
+  try {
+    const buffer = f.term.buffer.active;
+    const getLine = buffer.getLine.bind(buffer);
+    let reads = 0;
+    buffer.getLine = row => {
+      const line = getLine(row);
+      if (!line) return line;
+      return { getCell: (...args) => { reads++; return line.getCell(...args); } };
+    };
+    f.ime.refresh();
+    assert.ok(reads <= 2040, `solid background cell reads: ${reads}`);
+    const first = reads;
+    for (let i = 0; i < 5; i++) { f.ime.schedule(); flushFrames(); }
+    f.ev.start();
+    assert.equal(reads, first, 'renders and composition start reuse the current parsed output');
+    f.ev.end('');
+    await f.write('\x1b[0m\x1b[2J\x1b[8;10H\x1b[44m \x1b[49m\x1b[H');
+    f.ime.refresh();
+    assert.ok(reads > first);
+    assert.deepEqual([f.textarea.style.left, f.textarea.style.top], ['72px', '126px']);
+    const updated = reads;
+    f.term.rows = 19;
+    f.ime.refresh();
+    assert.ok(reads > updated, 'resizing invalidates the viewport scan');
+    f.setFocused(false);
+    await f.write('\x1b[2J');
+    const unfocused = reads;
+    f.ime.refresh();
+    assert.equal(reads, unfocused, 'an unfocused terminal does not scan for IME placement');
+  } finally { f.dispose(); }
+  })();
+
+  // placement rejects zero or hidden layout and clamps a held anchor into a smaller screen
+  (() => {
   const cell = { width: 8, height: 18 };
   assert.equal(imePlacement({ col: 3, row: 2 }, { cols: 80, rows: 20 }, cell, { width: 640, height: 0 }), null);
   assert.equal(imePlacement({ col: 3, row: 2 }, { cols: 80, rows: 20 }, null, { width: 640, height: 360 }), null);
@@ -341,9 +355,10 @@ test('placement rejects zero or hidden layout and clamps a held anchor into a sm
   assert.deepEqual(imePlacement({ col: 79, row: 19 }, { cols: 40, rows: 5 }, cell, { width: 320, height: 90 }), { left: 312, top: 72, width: 8, height: 18 });
   // Long pre-edit text near the right edge stays inside the clip.
   assert.deepEqual(imePlacement({ col: 38, row: 0 }, { cols: 40, rows: 5 }, cell, { width: 320, height: 90 }, 64), { left: 256, top: 0, width: 64, height: 18 });
-});
+  })();
 
-test('a hidden or collapsed terminal keeps its last anchor and writes a valid one when it returns', () => {
+  // a hidden or collapsed terminal keeps its last anchor and writes a valid one when it returns
+  (() => {
   const { ime, textarea, screen, cursor } = fixture();
   ime.refresh();
   assert.equal(textarea.style.top, '36px');
@@ -369,9 +384,10 @@ test('a hidden or collapsed terminal keeps its last anchor and writes a valid on
   term.element.clientHeight = 30;
   clipped.refresh();
   assert.equal(field.style.top, '12px');
-});
+  })();
 
-test('a hidden TUI cursor without a drawn marker keeps the last confirmed input point', () => {
+  // a hidden TUI cursor without a drawn marker keeps the last confirmed input point
+  (() => {
   const { ime, textarea, core, cursor, term } = fixture();
   ime.refresh();
   assert.deepEqual([textarea.style.left, textarea.style.top], ['32px', '36px']);
@@ -382,9 +398,10 @@ test('a hidden TUI cursor without a drawn marker keeps the last confirmed input 
   term.buffer.active.getLine = () => ({ getCell: () => ({ isBlink: () => 0, isInverse: () => 0, getBgColorMode: () => 0, getBgColor: () => 0 }) });
   ime.refresh();
   assert.deepEqual([textarea.style.left, textarea.style.top], ['32px', '36px']);
-});
+  })();
 
-test('placement writes only real moves', () => {
+  // placement writes only real moves
+  (() => {
   const { ime, textarea } = fixture();
   ime.refresh();
   let writes = 0;
@@ -392,9 +409,12 @@ test('placement writes only real moves', () => {
   textarea.style = new Proxy(style, { set(target, key, value) { writes += 1; target[key] = value; return true; } });
   for (let index = 0; index < 5; index += 1) { ime.schedule(); flushFrames(); }
   assert.equal(writes, 0);
+  })();
 });
 
-test('native IME report rejects double sends, origin candidates and missing candidate evidence', async () => {
+test("native IME report, CDP attach guard, build isolation, and trace checks", async () => {
+  // native IME report rejects double sends, origin candidates and missing candidate evidence
+  await (async() => {
   const { summarizeScenario, SCENARIOS } = await import('../../scripts/verify-ime.mjs');
   assert.ok(SCENARIOS.some((item) => item.id === 'repeat') && SCENARIOS.some((item) => item.id === 'session-switch'));
   const anchor = { left: 500, top: 400, right: 508, bottom: 421 };
@@ -410,9 +430,10 @@ test('native IME report rejects double sends, origin candidates and missing cand
   assert.equal(unseen.ok, false);
   const leaked = summarizeScenario({ id: 'session-switch', expected: '' }, { events, writes: [{ sessionId: 's2', text: '升级' }], candidates: [{ left: 500, top: 425, right: 800, bottom: 470 }] });
   assert.equal(leaked.ok, false);
-});
+  })();
 
-test('native IME attach refuses any CDP port that is not the test instance', async () => {
+  // native IME attach refuses any CDP port that is not the test instance
+  await (async() => {
   const { checkIsolation, IDENTIFIER } = await import('../../scripts/verify-ime.mjs');
   const app = { ProcessId: 500, ParentProcessId: 1, Name: 'cliora.exe' };
   const browser = (parent, profile, port = 9333) => ({ ProcessId: parent + 1, ParentProcessId: parent, Name: 'msedgewebview2.exe',
@@ -430,9 +451,10 @@ test('native IME attach refuses any CDP port that is not the test instance', asy
   assert.ok(checkIsolation({ pid: 500, port: 9333, identifier: IDENTIFIER, processes: [app, browser(500, own, 9222)] }).some((item) => /No WebView2/.test(item)));
   assert.ok(checkIsolation({ pid: 500, port: 9333, identifier: 'com.cliora.desktop', processes: [app, browser(500, user)] }).length > 0);
   assert.ok(checkIsolation({ pid: 500, port: 9333, identifier: IDENTIFIER, processes: [{ ...app, Name: 'notepad.exe' }, browser(500, own)] }).some((item) => /not a Cliora/.test(item)));
-});
+  })();
 
-test('native IME build config isolates identifier and output without touching the shared dist', async () => {
+  // native IME build config isolates identifier and output without touching the shared dist
+  await (async() => {
   const { testBuildConfig, IDENTIFIER } = await import('../../scripts/verify-ime.mjs');
   const path = await import('node:path');
   const repoRoot = path.join(path.parse(process.cwd()).root, 'cliora-ime-config-fixture');
@@ -443,9 +465,10 @@ test('native IME build config isolates identifier and output without touching th
   assert.match(config.build.beforeBuildCommand.script, /--outDir \.vite\/ime-native\/dist /);
   assert.doesNotMatch(config.build.beforeBuildCommand.script, /"/);
   assert.throws(() => testBuildConfig(path.join(repoRoot, 'my dir'), repoRoot), /spaces/);
-});
+  })();
 
-test('native IME trace records the orders only a real IME can produce', async () => {
+  // native IME trace records the orders only a real IME can produce
+  await (async() => {
   const { traceOrders, SCENARIOS } = await import('../../scripts/verify-ime.mjs');
   for (const id of ['commit-then-key', 'ctrl-c-after', 'ctrl-c-composing']) assert.ok(SCENARIOS.some((item) => item.id === id), id);
   // (a) the commit repeated as insertText after another keydown.
@@ -459,4 +482,5 @@ test('native IME trace records the orders only a real IME can produce', async ()
   assert.deepEqual(open.nonImeKeyWhileComposing, [{ key: 'c', keyCode: 67, isComposing: false }]);
   const clean = traceOrders([{ type: 'compositionstart' }, { type: 'keydown', keyCode: 229 }, { type: 'compositionend', data: '升级', valueLength: 2 }, { type: 'input', inputType: 'insertText', data: '升级' }]);
   assert.deepEqual(clean, { nonImeKeyWhileComposing: [], repeatAfterKeydown: 0, endDataWithoutInsert: 0, openWithoutEnd: false });
+  })();
 });

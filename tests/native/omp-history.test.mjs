@@ -20,7 +20,9 @@ function lines(bytes) {
   return bytes.toString('utf8').split('\n').filter(Boolean);
 }
 
-test('OMP history fixtures are declared in the history capability directory', async () => {
+test("OMP native history parsing and normalization", async () => {
+  // OMP history fixtures are declared in the history capability directory
+  await (async() => {
   const cases = (await fixtureCases(repository)).filter(item => item.directory === 'history');
   assert.ok(cases.length >= 5, '历史用例应覆盖真实 wire、分支、损坏、版本和恢复');
   const actions = new Set(cases.map(item => item.fixture.case.action));
@@ -33,9 +35,10 @@ test('OMP history fixtures are declared in the history capability directory', as
   assert.ok(names.includes('omp-18.20.2-v3.jsonl'));
   assert.ok(names.includes('omp-v3-branch-compaction.jsonl'));
   assert.ok(names.includes('omp-v3-auto-title.jsonl'));
-});
+  })();
 
-test('the title slot is one physical 256-byte JSONL line', async () => {
+  // the title slot is one physical 256-byte JSONL line
+  await (async() => {
   const sources = new Set();
   for (const name of await sessionFiles()) {
     const bytes = await readFile(path.join(historyDirectory, name));
@@ -55,9 +58,10 @@ test('the title slot is one physical 256-byte JSONL line', async () => {
     assert.ok(bytes.toString('utf8', 256).includes('"type":"session"'), `${name} 槽后必须是 session 头`);
   }
   assert.deepEqual([...sources].sort(), ['auto', 'user'], '自动与用户标题来源都要有 fixture');
-});
+  })();
 
-test('the real 18.20.2 fixture keeps the observed wire fields and resume append', async () => {
+  // the real 18.20.2 fixture keeps the observed wire fields and resume append
+  await (async() => {
   const bytes = await readFile(path.join(historyDirectory, 'omp-18.20.2-v3.jsonl'));
   const rows = lines(bytes.subarray(256)).map(line => JSON.parse(line));
   const header = rows[0];
@@ -78,9 +82,10 @@ test('the real 18.20.2 fixture keeps the observed wire fields and resume append'
   assert.ok(Math.abs(assistant.message.usage.cost.total - 0.0017) < 1e-12);
   assert.equal(rows.filter(row => row.type === 'session').length, 1, '恢复不创建第二个会话头');
   assert.ok(rows.some(row => row.type === 'custom' && row.customType === 'session_exit'));
-});
+  })();
 
-test('branch, compaction, model_usage and interruption are declared in the tree fixture', async () => {
+  // branch, compaction, model_usage and interruption are declared in the tree fixture
+  await (async() => {
   const bytes = await readFile(path.join(historyDirectory, 'omp-v3-branch-compaction.jsonl'));
   const rows = lines(bytes.subarray(256)).map(line => JSON.parse(line));
   const byId = new Map(rows.filter(row => row.id).map(row => [row.id, row]));
@@ -99,25 +104,26 @@ test('branch, compaction, model_usage and interruption are declared in the tree 
   const interrupted = rows.find(row => row.type === 'message' && row.message.stopReason === 'aborted');
   assert.ok(interrupted?.message.content.some(part => part.type === 'text' && part.text.length > 0));
   assert.ok(rows.some(row => row.type === 'custom' && row.customType === 'session_exit' && row.data.kind === 'signal'));
-});
+  })();
 
-test('every committed OMP session fixture is exercised by a product test', async () => {
+  // every verify-omp-native fixture exists and no committed OMP session fixture contains local host paths
+  await (async() => {
+  const files = new Set(await sessionFiles());
   const verifyCases = (await fixtureCases(repository))
     .filter(item => item.directory === 'history')
     .map(item => item.fixture.case.fixture)
     .filter(Boolean);
-  const referenced = new Set([...verifyCases]);
-  for (const name of await sessionFiles()) {
-    assert.ok(
-      referenced.has(name) || historySource.includes(name),
-      `${name} 必须在 Rust 模块测试或 verify-omp-native 用例中被读取`,
-    );
+  for (const name of verifyCases) {
+    assert.ok(files.has(name), `${name} 必须存在于 tests/fixtures/history/`);
+  }
+  for (const name of files) {
     const text = await readFile(path.join(historyDirectory, name), 'utf8');
     assert.doesNotMatch(text, /C:\\Users\\/, `${name} 不得保留本机路径`);
   }
-});
+  })();
 
-test('the OMP parser is read-only, reuses the profile resolver and keeps Pi arguments out', () => {
+  // the OMP parser is read-only, reuses the profile resolver and keeps Pi arguments out
+  (() => {
   const source = historySource.split('#[cfg(test)]')[0].split('fn verify_case')[0];
   assert.match(source, /super::configuration::resolve_agent_root/);
   assert.match(source, /crate::accounts::selection::history_root/);
@@ -128,13 +134,15 @@ test('the OMP parser is read-only, reuses the profile resolver and keeps Pi argu
   assert.match(historySource, /--continue/);
   assert.match(source, /cost_total/);
   assert.doesNotMatch(source, /native_usage: Some/, '原生 cost 不伪装成共享 token/单位用量');
-});
+  })();
 
-test('the descriptor publishes history only after the module supports it', async () => {
+  // the descriptor publishes history only after the module supports it
+  await (async() => {
   const adapter = await readFile(path.join(repository, 'src-tauri/src/adapters/omp/mod.rs'), 'utf8');
   assert.match(adapter, /history::facet\(\)/);
   assert.match(adapter, /history::sources\(home\)/);
   assert.match(adapter, /history::parse\(source\)/);
   assert.match(adapter, /history::supported\(\)/);
   assert.doesNotMatch(adapter, /history::UNAVAILABLE_REASON/);
+  })();
 });

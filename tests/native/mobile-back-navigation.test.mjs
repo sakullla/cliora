@@ -114,7 +114,9 @@ function createMockHistoryWindow({
   return win;
 }
 
-test('back navigation resolves layers by priority and LIFO order', () => {
+test("mobile back navigation layer stack, sentinel history bridge, and edge swipe geometry", async () => {
+  // back navigation resolves layers by priority and LIFO order
+  (() => {
   const ctrl = createBackNavigationController();
   const log = [];
 
@@ -166,9 +168,10 @@ test('back navigation resolves layers by priority and LIFO order', () => {
 
   assert.equal(ctrl.canHandleBack(), false);
   assert.equal(ctrl.dispatchBack('popstate'), false);
-});
+  })();
 
-test('single-sentinel history bridge pushes once, steps through layers, and exits cleanly at root', async () => {
+  // single-sentinel history bridge pushes once, steps through layers, and exits cleanly at root
+  await (async() => {
   const win = createMockHistoryWindow({
     href: 'http://127.0.0.1:1421/?deep=1#keep',
   });
@@ -224,9 +227,10 @@ test('single-sentinel history bridge pushes once, steps through layers, and exit
   assert.equal(ctrl.getSentinelState(), 'idle');
 
   detach();
-});
+  })();
 
-test('non-dismissible handler returning false keeps sentinel armed on popstate', () => {
+  // non-dismissible handler returning false keeps sentinel armed on popstate
+  (() => {
   const win = createMockHistoryWindow();
   const ctrl = createBackNavigationController();
   const detach = ctrl.attachHistoryBridge(win);
@@ -249,9 +253,10 @@ test('non-dismissible handler returning false keeps sentinel armed on popstate',
 
   off();
   detach();
-});
+  })();
 
-test('UI-driven close pops sentinel with suppressed popstate and avoids churn on simultaneous swap', async () => {
+  // UI-driven close pops sentinel with suppressed popstate and avoids churn on simultaneous swap
+  await (async() => {
   const win = createMockHistoryWindow();
   const ctrl = createBackNavigationController();
   const detach = ctrl.attachHistoryBridge(win);
@@ -282,9 +287,10 @@ test('UI-driven close pops sentinel with suppressed popstate and avoids churn on
   assert.equal(ctrl.getSentinelState(), 'idle');
 
   detach();
-});
+  })();
 
-test('async history.back() race re-arms sentinel cleanly if a new layer opens before popstate settles', async () => {
+  // async history.back() race re-arms sentinel cleanly if a new layer opens before popstate settles
+  await (async() => {
   const win = createMockHistoryWindow({ asyncBack: true });
   const ctrl = createBackNavigationController();
   const detach = ctrl.attachHistoryBridge(win);
@@ -318,9 +324,10 @@ test('async history.back() race re-arms sentinel cleanly if a new layer opens be
   assert.equal(win.index, 0);
 
   detach();
-});
+  })();
 
-test('UI-driven close skips history.back() when history.state was externally replaced', async () => {
+  // UI-driven close skips history.back() when history.state was externally replaced
+  await (async() => {
   const win = createMockHistoryWindow();
   const ctrl = createBackNavigationController();
   const detach = ctrl.attachHistoryBridge(win);
@@ -335,9 +342,10 @@ test('UI-driven close skips history.back() when history.state was externally rep
   assert.equal(ctrl.getSentinelState(), 'idle');
 
   detach();
-});
+  })();
 
-test('edge swipe geometry helpers enforce start zone, threshold, and flick velocity', () => {
+  // edge swipe geometry helpers enforce start zone, threshold, and flick velocity
+  (() => {
   assert.equal(isEdgeSwipeStartPoint(12, 200, 844), true);
   assert.equal(isEdgeSwipeStartPoint(34, 200, 844), false);
   assert.equal(isEdgeSwipeStartPoint(10, 20, 844), false); // top bar zone
@@ -350,4 +358,5 @@ test('edge swipe geometry helpers enforce start zone, threshold, and flick veloc
   assert.equal(shouldTriggerEdgeSwipe(50, 0.7, 390), true);
   assert.equal(shouldTriggerEdgeSwipe(30, 0.9, 390), false);
   assert.equal(shouldTriggerEdgeSwipe(50, 0.2, 390), false);
+  })();
 });

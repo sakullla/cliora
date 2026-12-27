@@ -3,7 +3,9 @@ import { test } from 'node:test';
 import { createTemplate, fileName, humanize, parseMemory, storeLabelParts } from '../../src/features/memory/memoryDocument.ts';
 import { memoryLinks } from '../../src/features/memory/memoryLinks.ts';
 
-test('parseMemory extracts frontmatter title, type, description, nested metadata, and strips leading heading from displayBody', () => {
+test("memoryDocument and memoryLinks parsing and normalization", () => {
+  // parseMemory extracts frontmatter title, type, description, nested metadata, and strips leading heading from displayBody
+  (() => {
   const withFrontmatter = [
     '---',
     'name: "Release Checklist"',
@@ -30,9 +32,10 @@ test('parseMemory extracts frontmatter title, type, description, nested metadata
   assert.equal(headingParsed.title, 'Deployment Notes');
   assert.equal(headingParsed.displayBody, '> Keep rollbacks reversible.');
   assert.equal(headingParsed.excerpt, 'Keep rollbacks reversible.');
-});
+  })();
 
-test('humanize, fileName, storeLabelParts, and createTemplate format memory identifiers cleanly', () => {
+  // humanize, fileName, storeLabelParts, and createTemplate format memory identifiers cleanly
+  (() => {
   assert.equal(humanize('project_sample_playback'), 'Project sample playback');
   assert.equal(humanize('kebab-case-note'), 'Kebab case note');
   assert.equal(humanize('中文标题'), '中文标题');
@@ -40,9 +43,10 @@ test('humanize, fileName, storeLabelParts, and createTemplate format memory iden
   assert.deepEqual(storeLabelParts('/srv/project/cliora'), { name: 'cliora', path: '/srv/project/cliora' });
   assert.deepEqual(storeLabelParts('全局'), { name: '全局', path: '' });
   assert.match(createTemplate('alpha'), /^---\nname: alpha\ndescription: \n---\n\n$/);
-});
+  })();
 
-test('memoryLinks resolves id and frontmatter name aliases with same-store preference and normalization', () => {
+  // memoryLinks resolves id and frontmatter name aliases with same-store preference and normalization
+  (() => {
   const rows = [
     { store: 'global', entry: { id: 'release_notes' }, parsed: { properties: [{ key: 'name', value: 'Release Guide' }] } },
     { store: 'project-a', entry: { id: 'release_notes' }, parsed: { properties: [{ key: 'name', value: 'Project Release' }] } },
@@ -57,4 +61,5 @@ test('memoryLinks resolves id and frontmatter name aliases with same-store prefe
   assert.equal(resolve('Release Guide', 'project-b')?.store, 'global');
   assert.equal(resolve('architecture_overview', 'global')?.store, 'project-b');
   assert.equal(resolve('nonexistent', 'global'), null);
+  })();
 });

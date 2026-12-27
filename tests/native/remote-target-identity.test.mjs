@@ -28,7 +28,9 @@ async function loadNative() {
   return import(moduleUrl(code));
 }
 
-test('remote session launch forwards the literal reference without querying local secret metadata', async () => {
+test("remote secret forwarding, ordered settings IPC, and host-scoped history resume", async () => {
+  // remote session launch forwards the literal reference without querying local secret metadata
+  await (async() => {
   const initialPrompt = 'Use {{cliora-secret:00000000-0000-4000-a000-000000000001}}';
   const calls = [];
   globalThis.__targetIdentityInvoke = async (name, args) => {
@@ -43,9 +45,10 @@ test('remote session launch forwards the literal reference without querying loca
     await native.launchCli({ toolId: 'codex', projectId: 'remote:fixture', initialPrompt });
     assert.deepEqual(calls, ['list_remote_projects', 'launch_cli']);
   } finally { delete globalThis.__targetIdentityInvoke; }
-});
+  })();
 
-test('quick setting changes reach the native side one after another, so the last one stays', async () => {
+  // quick setting changes reach the native side one after another, so the last one stays
+  await (async() => {
   const calls = [];
   let saved = { theme: 'system', language: 'zh' };
   // The native side answers on a thread pool: the first call takes longest.
@@ -65,9 +68,10 @@ test('quick setting changes reach the native side one after another, so the last
     ]);
     assert.deepEqual(calls, ['set_theme', 'set_theme', 'set_language', 'get_bootstrap'].flatMap(name => [`${name} starts`, `${name} ends`]));
   } finally { delete globalThis.__targetIdentityInvoke; }
-});
+  })();
 
-test('a remote history resume and its command preview stay on the record host and never touch the local index', async () => {
+  // a remote history resume and its command preview stay on the record host and never touch the local index
+  await (async() => {
   const calls = [];
   globalThis.__targetIdentityInvoke = async (name, args) => { calls.push({ name, args }); return { status: 'session_started', sessionId: 'remote-session-1' }; };
   try {
@@ -81,9 +85,10 @@ test('a remote history resume and its command preview stay on the record host an
     // A remote record never falls through to the local resume commands.
     assert.deepEqual(calls.filter(call => ['resume_history_session', 'copy_history_resume_command', 'list_remote_projects'].includes(call.name)), []);
   } finally { delete globalThis.__targetIdentityInvoke; }
-});
+  })();
 
-test('native error normalization supplies nonblank detail without losing remote advice or original messages', async () => {
+  // native error normalization supplies nonblank detail without losing remote advice or original messages
+  await (async() => {
   const action = 'Check the remote directory permissions';
   const remote = { code: 'remote_remote_command', stage: 'remote_command', reason: 'remote_command', message: '', action, outcome: 'failed', retryable: false, exitCode: 46 };
   const originalInvoke = globalThis.__targetIdentityInvoke;
@@ -107,9 +112,10 @@ test('native error normalization supplies nonblank detail without losing remote 
     globalThis.__targetIdentityInvoke = async () => { throw ' \n '; };
     await assert.rejects(native.getRemoteResourceStore('empty-string-error', 'codex', 'skills'), { message: 'common.nativeError.operationFailed' });
   } finally { globalThis.__targetIdentityInvoke = originalInvoke; }
-});
+  })();
 
-test('a local unresolved write exposes recovery with the original receipt and makes no native submission', async () => {
+  // a local unresolved write exposes recovery with the original receipt and makes no native submission
+  await (async() => {
   const receipt = { id: 'receipt', targetId: 'local-blocked', targetRevision: 7, outcome: 'recovering', items: [] };
   const calls = [];
   const events = [];
@@ -128,9 +134,10 @@ test('a local unresolved write exposes recovery with the original receipt and ma
   } finally {
     globalThis.window = oldWindow; delete globalThis.__writeReceipts; delete globalThis.__targetIdentityInvoke;
   }
-});
+  })();
 
-test('a receipt-less transaction failure preserves its captured host revision for fault-only discovery', async () => {
+  // a receipt-less transaction failure preserves its captured host revision for fault-only discovery
+  await (async() => {
   const calls = [];
   const events = [];
   const oldWindow = globalThis.window;
@@ -153,9 +160,12 @@ test('a receipt-less transaction failure preserves its captured host revision fo
   } finally {
     globalThis.window = oldWindow; delete globalThis.__writeFaults; delete globalThis.__targetIdentityInvoke;
   }
+  })();
 });
 
-test('a late target list cannot roll back saved identity, notify consumers, or invalidate their warm reads', async () => {
+test("remote target identity, write recovery, and cache isolation", async () => {
+  // a late target list cannot roll back saved identity, notify consumers, or invalidate their warm reads
+  await (async() => {
   const old = { id: 'revision-race', name: 'before', host: 'old.invalid', port: 22, user: 'fixture', authMethod: 'key', enabled: true, createdAt: 1, updatedAt: 1 };
   const saved = { ...old, name: 'after', host: 'new.invalid', updatedAt: 2 };
   let hold = false;
@@ -193,9 +203,10 @@ test('a late target list cannot roll back saved identity, notify consumers, or i
   } finally {
     delete globalThis.__targetIdentityInvoke;
   }
-});
+  })();
 
-test('name-only confirmed saves survive late equal-revision lists and subsequent relists without changing identity', async () => {
+  // name-only confirmed saves survive late equal-revision lists and subsequent relists without changing identity
+  await (async() => {
   const old = { id: 'name-race', name: 'old name', host: 'same.invalid', port: 22, user: 'fixture', authMethod: 'key', enabled: true, createdAt: 1, updatedAt: 7 };
   let backend = old;
   let hold = false;
@@ -231,9 +242,10 @@ test('name-only confirmed saves survive late equal-revision lists and subsequent
     assert.equal(reads, 1, 'display labels do not invalidate connection-bound warm reads');
     stop();
   } finally { delete globalThis.__targetIdentityInvoke; }
-});
+  })();
 
-test('remote writes invalidate only affected resource domains instead of wiping the whole host cache', async () => {
+  // remote writes invalidate only affected resource domains instead of wiping the whole host cache
+  await (async() => {
   const counts = {};
   const count = name => { counts[name] = (counts[name] ?? 0) + 1; };
   globalThis.__targetIdentityInvoke = async (name, args) => {
@@ -280,9 +292,10 @@ test('remote writes invalidate only affected resource domains instead of wiping 
   } finally {
     delete globalThis.__targetIdentityInvoke;
   }
-});
+  })();
 
-test('Windows directory listings, probe platform metadata, local agent IPC, and draft defaults work cleanly', async () => {
+  // Windows directory listings, probe platform metadata, local agent IPC, and draft defaults work cleanly
+  await (async() => {
   const calls = [];
   const winTarget = {
     id: 'win-host', name: 'Win', host: 'win.invalid', port: 22, user: 'alice',
@@ -337,9 +350,10 @@ test('Windows directory listings, probe platform metadata, local agent IPC, and 
   } finally {
     delete globalThis.__targetIdentityInvoke;
   }
-});
+  })();
 
-test('reading 500 hosts notifies once, keeps an unchanged list and learns host results only from real operations', async () => {
+  // reading 500 hosts notifies once, keeps an unchanged list and learns host results only from real operations
+  await (async() => {
   const hosts = Array.from({ length: 500 }, (_, index) => ({ id: `scale-${index}`, name: `host ${index}`, host: '192.0.2.1', port: 22, user: 'dev', authMethod: 'key', enabled: true, createdAt: 1, updatedAt: 5 }));
   const calls = [];
   let failure = null;
@@ -386,4 +400,5 @@ test('reading 500 hosts notifies once, keeps an unchanged list and learns host r
     await native.deleteRemoteTarget('scale-2');
     assert.deepEqual(results(), []);
   } finally { globalThis.__targetIdentityInvoke = originalInvoke; }
+  })();
 });

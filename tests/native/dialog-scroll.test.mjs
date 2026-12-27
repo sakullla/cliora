@@ -17,7 +17,9 @@ function box(parentNode, { top = 0, left = 0, height = 100, width = 100, y = 'vi
 }
 const wheel = (deltaY, deltaX = 0, shiftKey = false) => ({ deltaX, deltaY, shiftKey });
 
-test('only a box with room left in the wheel direction counts, up to the dialog and no further', () => {
+test("dialogScroll preserves scroll containers and focus boundaries", () => {
+  // only a box with room left in the wheel direction counts, up to the dialog and no further
+  (() => {
   const page = box(null, { height: 900, top: 100, y: 'auto' });
   const dialog = box(page);
   const list = box(dialog, { height: 300, y: 'auto' });
@@ -33,27 +35,30 @@ test('only a box with room left in the wheel direction counts, up to the dialog 
   assert.equal(canScrollWithin({ nodeType: 3, parentNode: row }, dialog, wheel(-10)), true);
   // Clipped content is not a scroll box.
   assert.equal(canScrollWithin(box(dialog, { height: 300, y: 'hidden' }), dialog, wheel(10)), false);
-});
+  })();
 
-test('nested boxes chain inside the dialog unless they contain their own overscroll', () => {
+  // nested boxes chain inside the dialog unless they contain their own overscroll
+  (() => {
   const dialog = box(null);
   const body = box(dialog, { height: 400, y: 'auto', overscroll: 'contain' });
   const inner = box(body, { height: 200, top: 100, y: 'auto' });
   assert.equal(canScrollWithin(inner, dialog, wheel(10)), true);
   inner.style.overscrollBehaviorY = 'contain';
   assert.equal(canScrollWithin(inner, dialog, wheel(10)), false);
-});
+  })();
 
-test('the dominant axis decides, and Shift turns a plain wheel sideways', () => {
+  // the dominant axis decides, and Shift turns a plain wheel sideways
+  (() => {
   const dialog = box(null);
   const code = box(dialog, { width: 500, x: 'auto' });
   assert.equal(canScrollWithin(code, dialog, wheel(2, 30)), true);
   assert.equal(canScrollWithin(code, dialog, wheel(30, 2)), false);
   assert.equal(canScrollWithin(code, dialog, wheel(30, 0, true)), true);
   assert.equal(canScrollWithin(code, dialog, wheel(0, -30)), false);
-});
+  })();
 
-test('the guard refuses dead wheels, keeps pinch and handled wheels, and releases cleanly', () => {
+  // the guard refuses dead wheels, keeps pinch and handled wheels, and releases cleanly
+  (() => {
   const eventTarget = (listeners) => ({
     addEventListener: (type, listener, options) => { assert.deepEqual(options, { passive: false }); listeners.set(type, listener); },
     removeEventListener: (type, listener) => { if (listeners.get(type) === listener) listeners.delete(type); },
@@ -76,9 +81,10 @@ test('the guard refuses dead wheels, keeps pinch and handled wheels, and release
   assert.deepEqual(send({ cancelable: false }), [false, true]);
   release();
   assert.equal(listeners.size + pageListeners.size, 0);
-});
+  })();
 
-test('every component that opens a modal dialog attaches the guard', () => {
+  // every component that opens a modal dialog attaches the guard
+  (() => {
   const root = fileURLToPath(new URL('../../src/', import.meta.url));
   const files = readdirSync(root, { recursive: true }).filter((name) => name.endsWith('.tsx'));
   const modal = files.filter((name) => {
@@ -88,4 +94,5 @@ test('every component that opens a modal dialog attaches the guard', () => {
   assert.ok(modal.length >= 8);
   const unguarded = modal.filter((name) => !readFileSync(path.join(root, name), 'utf8').includes('containDialogScroll('));
   assert.deepEqual(unguarded, []);
+  })();
 });

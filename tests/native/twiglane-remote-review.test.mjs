@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 const helper = fileURLToPath(new URL('../../remote-agent/src/twiglane_review_metadata.py', import.meta.url));
 
-test('Windows launch records a drive checkout, keeps its original baseline, and refuses replacement', {skip: process.platform !== 'win32'}, t => {
+test("Windows launch records a drive checkout, keeps its original baseline, and refuses replacement", { skip: process.platform !== 'win32' }, (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'cliora-review-windows-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const repo = path.join(dir, '目录 with spaces');
@@ -73,7 +73,9 @@ test('Windows launch records a drive checkout, keeps its original baseline, and 
   assert.deepEqual(inspect(), {status: 2, error: 'worktree_changed'});
 });
 
-test('captures a remote launch baseline in the actual linked worktree and refuses a replacement checkout', {skip: process.platform === 'win32'}, t => {
+test("POSIX linked worktree baselines, dirty submodules, and UUID remote ACP receipts", { skip: process.platform === 'win32' }, (t) => {
+  // captures a remote launch baseline in the actual linked worktree and refuses a replacement checkout
+  (() => {
   const dir = mkdtempSync(path.join(tmpdir(),'cliora-review-'));
   t.after(() => rmSync(dir,{recursive:true,force:true}));
   const repo=path.join(dir,'main'), tree=path.join(dir,'linked tree'), tools=path.join(dir,'bin');
@@ -135,9 +137,10 @@ test('captures a remote launch baseline in the actual linked worktree and refuse
   }
   assert.equal(inspect(id,tree).status,2);
 
-});
+  })();
 
-test('reads dirty submodules and rejects a recorded start commit that no longer belongs to HEAD', {skip: process.platform === 'win32'}, t => {
+  // reads dirty submodules and rejects a recorded start commit that no longer belongs to HEAD
+  (() => {
   const dir = mkdtempSync(path.join(tmpdir(),'cliora-review-history-'));
   t.after(() => rmSync(dir,{recursive:true,force:true}));
   const repo = path.join(dir,'repo'), sub = path.join(dir,'sub');
@@ -183,9 +186,10 @@ test('reads dirty submodules and rejects a recorded start commit that no longer 
   git(repo,'rebase','--onto','upstream',parent,'topic');
   assert.equal(git(repo,'merge-base',original,'HEAD'),parent);
   assert.equal(read(2).error,'invalid_baseline');
-});
+  })();
 
-test('supports UUID remote ACP sessions with recorded baselines and requires a receipt', {skip: process.platform === 'win32'}, t => {
+  // supports UUID remote ACP sessions with recorded baselines and requires a receipt
+  (() => {
   const dir = mkdtempSync(path.join(tmpdir(),'cliora-review-acp-'));
   t.after(() => rmSync(dir,{recursive:true,force:true}));
   const repo = path.join(dir,'repo'), other = path.join(dir,'other');
@@ -225,4 +229,5 @@ test('supports UUID remote ACP sessions with recorded baselines and requires a r
   // An ACP session without a recorded checkout receipt must restart instead of falling back.
   const missingId = randomUUID();
   assert.equal(inspect(missingId, repo).error, 'remote_review_restart');
+  })();
 });

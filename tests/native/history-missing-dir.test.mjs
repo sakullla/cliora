@@ -43,7 +43,9 @@ async function loadWorkbenchLaunch() {
   return import(moduleUrl(code));
 }
 
-test('recent resumes use the permission available for the actual route and never exceed the mode on screen', async () => {
+test("history handles missing session directories cleanly", async () => {
+  // recent resumes use the permission available for the actual route and never exceed the mode on screen
+  await (async() => {
   const { recentResumePlan } = await loadWorkbenchLaunch();
   const session = { toolId: 'example', nativeId: 'thread-1', cwd: '/work', projectId: 'p1' };
   const settings = { interaction: 'acp', cliMode: 'yolo' };
@@ -69,9 +71,10 @@ test('recent resumes use the permission available for the actual route and never
   assert.deepEqual(recentResumePlan(terminal, settings, session), { request: null, mode: 'yolo' });
   assert.deepEqual(recentResumePlan(terminal, settings, session, 'normal'), { request: null, mode: 'normal' });
   assert.deepEqual(recentResumePlan(terminal, null, session, 'yolo'), { request: null, mode: 'normal' });
-});
+  })();
 
-test('historyConversationRequest prioritizes directoryOverride, then effectiveCwd, then session.cwd', async () => {
+  // historyConversationRequest prioritizes directoryOverride, then effectiveCwd, then session.cwd
+  await (async() => {
   const { historyConversationRequest } = await loadWorkbenchLaunch();
   const descriptor = {
     id: 'codex',
@@ -120,9 +123,10 @@ test('historyConversationRequest prioritizes directoryOverride, then effectiveCw
     'normal',
   );
   assert.equal(noDir, null);
-});
+  })();
 
-test('native history commands forward optional directoryOverride and recreateMissingDir while keeping legacy payloads minimal', async () => {
+  // native history commands forward optional directoryOverride and recreateMissingDir while keeping legacy payloads minimal
+  await (async() => {
   const calls = [];
   globalThis.__historyMissingDirInvoke = async (name, args) => {
     calls.push({ name, args });
@@ -150,4 +154,5 @@ test('native history commands forward optional directoryOverride and recreateMis
   } finally {
     delete globalThis.__historyMissingDirInvoke;
   }
+  })();
 });

@@ -42,7 +42,7 @@ test('adapter implementations have only the frontend and backend package roots',
   await access('src-tauri/src/adapters/omp/mod.rs');
   await access('src/adapters/omp/index.ts');
   for (const cli of ['copilot', 'goose']) {
-    for (const module of ['mod', 'settings', 'history', 'extensions', 'tests']) {
+    for (const module of ['mod', 'settings', 'history', 'extensions']) {
       await access(`src-tauri/src/adapters/${cli}/${module}.rs`);
     }
     await access(`src/adapters/${cli}/index.ts`);

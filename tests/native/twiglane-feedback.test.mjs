@@ -107,23 +107,28 @@ function urlValid(url) {
   return Number(revision) <= Number.MAX_SAFE_INTEGER;
 }
 
-test('the shared fixture uses the documented canonical digest order', () => {
+test("Twiglane feedback-v1 protocol canonical digest, schema validation, and URL rules", () => {
+  // the shared fixture uses the documented canonical digest order
+  (() => {
   const valid = fixture.batches.filter((batch) => batch.valid);
   assert.ok(valid.length >= 3);
   for (const batch of valid) assert.equal(digestOf(batch.file), batch.file.digest, batch.name);
-});
+  })();
 
-test('every reject batch fails at the stage the fixture declares', () => {
+  // every reject batch fails at the stage the fixture declares
+  (() => {
   for (const batch of fixture.batches.filter((entry) => !entry.valid)) {
     assert.equal(validate(batch.file), batch.reject, batch.name);
   }
-});
+  })();
 
-test('the fixture URL cases agree with the inbound grammar', () => {
+  // the fixture URL cases agree with the inbound grammar
+  (() => {
   for (const entry of fixture.urls) assert.equal(urlValid(entry.url), entry.valid, entry.name);
-});
+  })();
 
-test('a received batch is consumed once and a duplicate id cannot be staged again', () => {
+  // a received batch is consumed once and a duplicate id cannot be staged again
+  (() => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cliora-feedback-test-'));
   const batch = fixture.batches.find((entry) => entry.name === 'valid-two-comments').file;
   const file = path.join(directory, batch.feedbackId + '.json');
@@ -145,13 +150,17 @@ test('a received batch is consumed once and a duplicate id cannot be staged agai
   assert.equal(fs.existsSync(file), false);
   assert.equal(stage(), 'duplicate');
   fs.rmSync(directory, { recursive: true, force: true });
+  })();
 });
 
-test('the Cliora and Twiglane copies of the fixture stay byte identical', (t) => {
+test("Twiglane sibling checkout feedback fixture parity", (t) => {
+  // the Cliora and Twiglane copies of the fixture stay byte identical
+  (() => {
   const sibling = path.resolve(root, '..', 'Twiglane-lightweight-task-workbench/tests/fixtures/reviews/protocol-feedback-v1.json');
   if (!fs.existsSync(sibling)) {
     t.skip('the Twiglane worktree is not next to this checkout');
     return;
   }
   assert.equal(fs.readFileSync(sibling, 'utf8'), fs.readFileSync(fixturePath, 'utf8'));
+  })();
 });

@@ -12,7 +12,9 @@ const source = (await transformWithOxc(readFileSync(new URL('../../src/lib/hostL
 let loads = 0;
 const load = () => import(`data:text/javascript;base64,${Buffer.from(`${source}\n// ${loads++}`).toString('base64')}`);
 
-test('a row window covers the viewport and stays bounded for any list length', () => {
+test("host-list rowWindow virtualization bounds and edge cases", async () => {
+  // a row window covers the viewport and stays bounded for any list length
+  (() => {
   const naive = (offsets, heights, top, viewport, overscan) => {
     const seen = offsets.map((offset, index) => [offset, offset + heights[index], index]).filter(([start, end]) => end > top && start < top + viewport);
     return { start: Math.max(0, seen[0][2] - overscan), end: Math.min(offsets.length, seen.at(-1)[2] + 1 + overscan) };
@@ -29,9 +31,10 @@ test('a row window covers the viewport and stays bounded for any list length', (
   assert.deepEqual(rowWindow([], 0, 384, 6), { start: 0, end: 0 });
   // A list that shrank under an old scroll position still renders its end.
   assert.deepEqual(rowWindow([0, 32, 64], 9000, 384, 1), { start: 1, end: 3 });
-});
+  })();
 
-test('pinned and recent hosts keep ids only, survive a restart and drop deleted hosts', async () => {
+  // pinned and recent hosts keep ids only, survive a restart and drop deleted hosts
+  await (async() => {
   const hosts = await load();
   for (let index = 0; index < 20; index += 1) hosts.noteRecentHost(`h${index}`);
   hosts.noteRecentHost('local');
@@ -48,9 +51,10 @@ test('pinned and recent hosts keep ids only, survive a restart and drop deleted 
   assert.deepEqual([...store.entries()], [['cliora:host-pins', '["h3"]'], ['cliora:host-recents', '["h19"]']]);
   store.set('cliora:host-pins', '{broken');
   assert.deepEqual((await load()).getHostOrder().pinned, []);
-});
+  })();
 
-test('hosts are found by name, address, user and IPv6 in either spelling', async () => {
+  // hosts are found by name, address, user and IPv6 in either spelling
+  await (async() => {
   const { hostAddress, hostQuery } = await load();
   const host = { name: '构建机 A', user: 'deploy', host: '2001:db8::1f', port: 2222 };
   assert.equal(hostAddress(host), 'deploy@[2001:db8::1f]:2222');
@@ -58,4 +62,5 @@ test('hosts are found by name, address, user and IPv6 in either spelling', async
   assert.equal(hostAddress({ ...host, host: 'build.example', port: 2222 }), 'deploy@build.example:2222');
   for (const query of ['构建机', 'DEPLOY', '2001:db8::1f', '[2001:db8::1f]:2222', 'deploy 构建', '']) assert.ok(hostQuery(query)(host), query);
   assert.ok(!hostQuery('deploy staging')(host));
+  })();
 });

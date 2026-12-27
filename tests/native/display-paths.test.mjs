@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { distinctPaths } from '../../src/lib/paths.ts';
 
-test('project labels distinguish checkouts sharing the same final directories', () => {
+test("display path formatting normalizes home and repository paths", () => {
+  // project labels distinguish checkouts sharing the same final directories
+  (() => {
   const local = '\\\\?\\C:\\work\\desktop\\shared\\app';
   const remote = '/work/staging/shared/app';
   const shorter = '/shared/app';
@@ -13,9 +15,10 @@ test('project labels distinguish checkouts sharing the same final directories', 
     [shorter, '/shared/app'],
     [url, 'example.org'],
   ]));
-});
+  })();
 
-test('a single name expands to the shortest distinct suffix for like-named files', () => {
+  // a single name expands to the shortest distinct suffix for like-named files
+  (() => {
   const first = 'C:/work/app/src/index.ts';
   const second = 'C:/work/lib/src/index.ts';
   const third = '/project/scripts/index.ts';
@@ -26,4 +29,5 @@ test('a single name expands to the shortest distinct suffix for like-named files
     [third, '…/scripts/index.ts'],
     [single, 'README.md'],
   ]));
+  })();
 });

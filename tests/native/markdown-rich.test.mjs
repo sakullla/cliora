@@ -43,7 +43,40 @@ function parseMathNodes(markdown) {
   return { nodes, text: texts.join(''), links, guarded };
 }
 
-test('guardCurrencyMath prevents currency amounts and shell variables from triggering inline math', () => {
+/** Minimal DOM node helper to exercise `sanitizeSvgTree` & `sanitizeMermaidSvg` in pure Node. */
+function makeEl(tagName, attrs = {}, children = [], textContent = null) {
+  const attrList = Object.entries(attrs).map(([name, value]) => ({ name, value }));
+  const node = {
+    nodeType: 1,
+    tagName,
+    textContent,
+    attributes: attrList,
+    childNodes: [...children],
+    removeAttribute(name) {
+      const idx = attrList.findIndex((a) => a.name === name);
+      if (idx >= 0) attrList.splice(idx, 1);
+    },
+    removeChild(child) {
+      const idx = node.childNodes.indexOf(child);
+      if (idx >= 0) node.childNodes.splice(idx, 1);
+      return child;
+    },
+  };
+  return node;
+}
+
+function serializeMockEl(node) {
+  if (node.nodeType === 3) return node.textContent ?? '';
+  const attrs = node.attributes.map((a) => ` ${a.name}="${a.value}"`).join('');
+  const inner = node.childNodes.length
+    ? node.childNodes.map(serializeMockEl).join('')
+    : (node.textContent ?? '');
+  return `<${node.tagName}${attrs}>${inner}</${node.tagName}>`;
+}
+
+test("mathGuard and acpHighlight preserve currency text and tokenize languages accurately", async () => {
+  // guardCurrencyMath prevents currency amounts and shell variables from triggering inline math
+  (() => {
   const currencyCases = [
     'Price is $100 and $200 today.',
     '成本 $10 与 $20 之间。',
@@ -68,9 +101,10 @@ test('guardCurrencyMath prevents currency amounts and shell variables from trigg
   // Code spans and fenced code blocks stay completely untouched.
   const codeCase = guardCurrencyMath('Inline `$100 and $200` and:\n```sh\necho $100 $200\n```');
   assert.equal(codeCase, 'Inline `$100 and $200` and:\n```sh\necho $100 $200\n```');
-});
+  })();
 
-test('guardCurrencyMath preserves legitimate inline and display LaTeX alongside currency', () => {
+  // guardCurrencyMath preserves legitimate inline and display LaTeX alongside currency
+  (() => {
   const mixedEn = parseMathNodes('Costs $100 for $x^2 + y^2 = z^2$ formula.');
   assert.deepEqual(mixedEn.nodes, [{ type: 'inlineMath', value: 'x^2 + y^2 = z^2' }]);
   assert.ok(mixedEn.text.includes('$100'));
@@ -108,9 +142,10 @@ test('guardCurrencyMath preserves legitimate inline and display LaTeX alongside 
   assert.equal(isLikelyInlineMath('100/月，公式是'), false);
   assert.equal(isLikelyInlineMath('100(含税)，公式是'), false);
   assert.equal(isLikelyInlineMath('\\text{面积} = a \\times b'), true);
-});
+  })();
 
-test('renderLatexToHtml renders KaTeX with trust:false and blocks active HTML/script payloads', () => {
+  // renderLatexToHtml renders KaTeX with trust:false and blocks active HTML/script payloads
+  (() => {
   const inlineHtml = renderLatexToHtml('x^2 + y^2 = z^2', false, katex.renderToString);
   assert.ok(inlineHtml && inlineHtml.includes('class="katex"'));
 
@@ -136,9 +171,10 @@ test('renderLatexToHtml renders KaTeX with trust:false and blocks active HTML/sc
   // Empty and oversize inputs fail gracefully.
   assert.equal(renderLatexToHtml('   ', false, katex.renderToString), null);
   assert.equal(renderLatexToHtml('x'.repeat(MAX_MATH_SOURCE_LENGTH + 1), false, katex.renderToString), null);
-});
+  })();
 
-test('controlled Markdown image guards reject external URLs, traversals and active schemes', () => {
+  // controlled Markdown image guards reject external URLs, traversals and active schemes
+  (() => {
   const blockedSrcs = [
     '',
     'https://tracker.example/pixel.png',
@@ -177,9 +213,10 @@ test('controlled Markdown image guards reject external URLs, traversals and acti
   assert.equal(isSafeResolvedImageUrl('javascript:alert(1)'), false);
   assert.equal(isSafeResolvedImageUrl('data:image/svg+xml;base64,PHN2Zy8+'), false);
   assert.equal(isSafeResolvedImageUrl('data:text/html;base64,PHNjcmlwdD4='), false);
-});
+  })();
 
-test('isUnclosedMermaidFence accurately identifies streaming unclosed mermaid fences', () => {
+  // isUnclosedMermaidFence accurately identifies streaming unclosed mermaid fences
+  (() => {
   const unclosed = 'Intro\n```mermaid\ngraph TD\n  A --> B';
   assert.equal(isUnclosedMermaidFence(unclosed, 'graph TD\n  A --> B'), true);
 
@@ -188,40 +225,10 @@ test('isUnclosedMermaidFence accurately identifies streaming unclosed mermaid fe
 
   const otherUnclosed = '```mermaid\ngraph TD\n  A --> B\n```\n```ts\nconst x = 1;';
   assert.equal(isUnclosedMermaidFence(otherUnclosed, 'graph TD\n  A --> B'), false);
-});
+  })();
 
-/** Minimal DOM node helper to exercise `sanitizeSvgTree` & `sanitizeMermaidSvg` in pure Node. */
-function makeEl(tagName, attrs = {}, children = [], textContent = null) {
-  const attrList = Object.entries(attrs).map(([name, value]) => ({ name, value }));
-  const node = {
-    nodeType: 1,
-    tagName,
-    textContent,
-    attributes: attrList,
-    childNodes: [...children],
-    removeAttribute(name) {
-      const idx = attrList.findIndex((a) => a.name === name);
-      if (idx >= 0) attrList.splice(idx, 1);
-    },
-    removeChild(child) {
-      const idx = node.childNodes.indexOf(child);
-      if (idx >= 0) node.childNodes.splice(idx, 1);
-      return child;
-    },
-  };
-  return node;
-}
-
-function serializeMockEl(node) {
-  if (node.nodeType === 3) return node.textContent ?? '';
-  const attrs = node.attributes.map((a) => ` ${a.name}="${a.value}"`).join('');
-  const inner = node.childNodes.length
-    ? node.childNodes.map(serializeMockEl).join('')
-    : (node.textContent ?? '');
-  return `<${node.tagName}${attrs}>${inner}</${node.tagName}>`;
-}
-
-test('sanitizeSvgTree and sanitizeMermaidSvg enforce strict SVG DOM whitelist', () => {
+  // sanitizeSvgTree and sanitizeMermaidSvg enforce strict SVG DOM whitelist
+  (() => {
   const styleEl = makeEl(
     'style',
     {},
@@ -282,9 +289,10 @@ test('sanitizeSvgTree and sanitizeMermaidSvg enforce strict SVG DOM whitelist', 
   assert.equal(cleanedCss.includes('https://'), false);
   assert.equal(cleanedCss.includes('<'), false);
   assert.ok(cleanedCss.includes('.a > .b'));
-});
+  })();
 
-test('acpHighlight supports extended language suite, preserves text and enforces HIGHLIGHT_LIMIT', async () => {
+  // acpHighlight supports extended language suite, preserves text and enforces HIGHLIGHT_LIMIT
+  await (async() => {
   const expectedAliases = [
     ['c', 'c'],
     ['cpp', 'cpp'],
@@ -340,4 +348,5 @@ test('acpHighlight supports extended language suite, preserves text and enforces
   const oversize = 'const x = 1;\n'.repeat(Math.ceil((HIGHLIGHT_LIMIT + 100) / 13));
   assert.ok(oversize.length > HIGHLIGHT_LIMIT);
   assert.equal(await highlight(oversize, 'ts'), null);
+  })();
 });

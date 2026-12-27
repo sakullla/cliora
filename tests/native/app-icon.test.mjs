@@ -244,13 +244,6 @@ function assertTransparentLeaf(image, label) {
   }
 }
 
-test('product marks are the leaf on a transparent canvas', () => {
-  for (const path of productPngs) assertTransparentLeaf(decodePng(read(path)), path);
-  imagesFromIco(read('src-tauri/icons/icon.ico')).forEach((image, index) => {
-    assertTransparentLeaf(image, `icon.ico#${index} ${image.width}x${image.height}`);
-  });
-});
-
 // macOS places a bare mark on a grey system plate in the Dock (it reads as a
 // dimmed icon), so the bundle icon is the leaf on the standard light tile:
 // transparent corners outside the rounded square, a light plate inside it.
@@ -267,13 +260,24 @@ function assertMacTile(image, label) {
   assert.ok(seen.dark > 0, `${label} lost the dark vein`);
 }
 
-test('macOS bundle icon is the leaf on a full rounded tile', () => {
+test("desktop product icons, macOS tile icns, tray template, and dark brandmark stay valid", () => {
+  // product marks are the leaf on a transparent canvas
+  (() => {
+  for (const path of productPngs) assertTransparentLeaf(decodePng(read(path)), path);
+  imagesFromIco(read('src-tauri/icons/icon.ico')).forEach((image, index) => {
+    assertTransparentLeaf(image, `icon.ico#${index} ${image.width}x${image.height}`);
+  });
+  })();
+
+  // macOS bundle icon is the leaf on a full rounded tile
+  (() => {
   const images = imagesFromIcns(read('src-tauri/icons/icon.icns'));
   images.forEach((image, index) => assertMacTile(image, `icon.icns#${index} ${image.width}x${image.height}`));
   assertMacTile(decodePng(read('src-tauri/icons/macos-tile-1024.png')), 'macos-tile-1024.png');
-});
+  })();
 
-test('tray template stays a monochrome leaf on transparency', () => {
+  // tray template stays a monochrome leaf on transparency
+  (() => {
   const image = decodePng(read('src-tauri/icons/tray-template.png'));
   const seen = inspect(image);
   seen.cornerAlpha.forEach((alpha) => assert.equal(alpha, 0));
@@ -296,13 +300,15 @@ test('tray template stays a monochrome leaf on transparency', () => {
   }
   assert.ok(mono > count * 0.2, 'tray leaf shrank');
   assert.equal(colored, 0, 'tray leaf is no longer monochrome');
-});
+  })();
 
-test('dark brandmark does not dim the leaf', () => {
+  // dark brandmark does not dim the leaf
+  (() => {
   const css = styleSource().replace(/\/\*[\s\S]*?\*\//g, '');
   assert.match(css, /\.brandmark\s*\{/);
   for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     if (!match[1].includes('.brandmark')) continue;
     assert.doesNotMatch(match[2], /brightness\s*\(/i, match[1].trim());
   }
+  })();
 });

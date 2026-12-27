@@ -18,7 +18,9 @@ async function loadFeedback() {
   return import(moduleUrl(code));
 }
 
-test('POSIX path normalization, joining, parent, baseName, breadcrumbs, and childOnTheWay', () => {
+test("POSIX and Windows remote path normalization, joins, parents, and breadcrumbs", () => {
+  // POSIX path normalization, joining, parent, baseName, breadcrumbs, and childOnTheWay
+  (() => {
   assert.equal(remotePath.normalizeRemotePath('/srv//project/./app/', 'posix'), '/srv/project/app');
   assert.equal(remotePath.normalizeRemotePath('///', 'posix'), '/');
   assert.equal(remotePath.normalizeRemotePath('/srv/my project/', 'posix'), '/srv/my project');
@@ -38,9 +40,10 @@ test('POSIX path normalization, joining, parent, baseName, breadcrumbs, and chil
   ]);
   assert.equal(remotePath.childOnTheWay('/srv', '/srv/work/sub', 'posix'), '/srv/work');
   assert.equal(remotePath.childOnTheWay('/', '/srv/work', 'posix'), '/srv');
-});
+  })();
 
-test('Windows path normalization, drives, joining, parent, breadcrumbs, completion, and childOnTheWay', () => {
+  // Windows path normalization, drives, joining, parent, breadcrumbs, completion, and childOnTheWay
+  (() => {
   assert.equal(remotePath.normalizeRemotePath('c:/Users//Alice Smith/./work/', 'windows'), 'C:\\Users\\Alice Smith\\work');
   assert.equal(remotePath.normalizeRemotePath('d:', 'windows'), 'D:\\');
   assert.equal(remotePath.normalizeRemotePath('d:/', 'windows'), 'D:\\');
@@ -65,9 +68,10 @@ test('Windows path normalization, drives, joining, parent, breadcrumbs, completi
   assert.deepEqual(remotePath.remoteParentAndPartial('C:\\Users\\Al', 'windows'), { parent: 'C:\\Users', partial: 'Al' });
   assert.deepEqual(remotePath.remoteParentAndPartial('c:/Us', 'windows'), { parent: 'C:\\', partial: 'Us' });
   assert.deepEqual(remotePath.remoteParentAndPartial('/srv/pro', 'posix'), { parent: '/srv', partial: 'pro' });
-});
+  })();
 
-test('folder name and path validation enforce POSIX and Windows rules including reserved names and illegal chars', () => {
+  // folder name and path validation enforce POSIX and Windows rules including reserved names and illegal chars
+  (() => {
   assert.deepEqual(remotePath.validateRemoteFolderName('my project', 'posix'), { valid: true });
   assert.deepEqual(remotePath.validateRemoteFolderName('CON', 'posix'), { valid: true });
   assert.deepEqual(remotePath.validateRemoteFolderName('a/b', 'posix'), { valid: false, reason: 'separator' });
@@ -92,9 +96,12 @@ test('folder name and path validation enforce POSIX and Windows rules including 
   assert.equal(remotePath.validateRemotePath('~/work', 'posix').valid, false);
   assert.equal(remotePath.validateRemotePath('/srv/../etc', 'posix').valid, false);
   assert.equal(remotePath.validateRemotePath('$APPDATA/devin/config.json', 'windows').valid, true);
+  })();
 });
 
-test('path comparison and start path follow remote platform style without reading navigator.platform', () => {
+test("remote path validation, traversal guards, and feedback formatting", async () => {
+  // path comparison and start path follow remote platform style without reading navigator.platform
+  (() => {
   // POSIX stays case-sensitive; Windows folds case, slashes, and extended prefix.
   assert.equal(remotePath.sameRemotePath('/srv/App', '/srv/app'), false);
   assert.equal(remotePath.sameRemotePath('/srv/App/', '/srv/App'), true);
@@ -110,9 +117,10 @@ test('path comparison and start path follow remote platform style without readin
 
   const cliMarksSource = readFileSync(new URL('../../src/features/library/CliMarks.tsx', import.meta.url), 'utf8');
   assert.equal(cliMarksSource.includes('navigator.platform'), false, 'CliMarks must not depend on local navigator.platform');
-});
+  })();
 
-test('feedback extracts all structured remote agent failure stages and preserves download metadata', async () => {
+  // feedback extracts all structured remote agent failure stages and preserves download metadata
+  await (async() => {
   const feedback = await loadFeedback();
   for (const stage of [
     'agent_unsupported_platform',
@@ -150,9 +158,10 @@ test('feedback extracts all structured remote agent failure stages and preserves
     }
   }
   assert.equal(feedback.extractRemoteAgentFailure({ code: 'remote_error', remote: { stage: 'connect', reason: 'connect' } }), null);
-});
+  })();
 
-test('invalid-path detection matches real Rust RemoteError::InvalidPath and guessed POSIX start handles tilde defaultPath', () => {
+  // invalid-path detection matches real Rust RemoteError::InvalidPath and guessed POSIX start handles tilde defaultPath
+  (() => {
   // Real Rust commands::native_error("远程路径无效") has code='native_error' and no .remote envelope.
   assert.equal(remotePath.isRemoteInvalidPathError({
     code: 'native_error',
@@ -189,9 +198,10 @@ test('invalid-path detection matches real Rust RemoteError::InvalidPath and gues
   assert.equal(remotePath.isGuessedPosixStartPath({ defaultPath: null }, '/srv/app', null), false);
   assert.equal(remotePath.isGuessedPosixStartPath({ defaultPath: null }, '', { os: 'linux', pathStyle: 'posix' }), false);
   assert.equal(remotePath.isGuessedPosixStartPath({ defaultPath: '~' }, '', { os: 'windows', pathStyle: 'windows', drives: ['C:\\'] }), false);
-});
+  })();
 
-test('observed host platform locks picker pathStyle and rejects cross-OS navigation targets and stale defaults', () => {
+  // observed host platform locks picker pathStyle and rejects cross-OS navigation targets and stale defaults
+  (() => {
   const winPlatform = { os: 'windows', pathStyle: 'windows', home: 'C:\\Users\\Alice', drives: ['C:\\', 'D:\\'] };
   const linuxPlatform = { os: 'linux', pathStyle: 'posix', home: '/home/alice' };
 
@@ -224,4 +234,5 @@ test('observed host platform locks picker pathStyle and rejects cross-OS navigat
     path: '/srv/work',
     style: 'posix',
   });
+  })();
 });

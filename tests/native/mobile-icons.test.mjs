@@ -202,139 +202,6 @@ function inspectMobileIcon(image) {
   };
 }
 
-test('mobile icon vector source exists and defines full-bleed opaque plate with leaf and vein paths', () => {
-  const svgFile = repoPath('mobile-app/assets/icon-source.svg');
-  assert.ok(fs.existsSync(svgFile), 'mobile-app/assets/icon-source.svg must exist');
-  const svg = fs.readFileSync(svgFile, 'utf8');
-  assert.match(svg, /<svg[^>]*viewBox="0 0 1024 1024"/);
-  assert.match(svg, /<rect[^>]*width="1024"[^>]*height="1024"/);
-  const paths = [...svg.matchAll(/<path\b/g)];
-  assert.ok(paths.length >= 2, 'icon-source.svg must define leaf and vein paths');
-});
-
-test('all generated mobile PNG icons exist with exact sizes, opaque edges (alpha=255), brand mark, and ~60% safe-zone clearance', () => {
-  const expectedRelPaths = [
-    'mobile-app/public/icons/apple-touch-icon.png',
-    'mobile-app/public/icons/icon-192.png',
-    'mobile-app/public/icons/icon-512.png',
-    'mobile-app/public/icons/icon-maskable-512.png',
-    'mobile-app/src-tauri/icons/32x32.png',
-    'mobile-app/src-tauri/icons/128x128.png',
-    'mobile-app/src-tauri/icons/128x128@2x.png',
-    'mobile-app/src-tauri/icons/icon.png',
-  ];
-  assert.deepEqual(
-    MOBILE_PNG_TARGETS.map((item) => item.relPath),
-    expectedRelPaths,
-    'generator target list must cover all required mobile PNG assets',
-  );
-
-  for (const { relPath, size } of MOBILE_PNG_TARGETS) {
-    const absPath = repoPath(relPath);
-    assert.ok(fs.existsSync(absPath), `missing mobile icon asset: ${relPath}`);
-    const image = decodePng(fs.readFileSync(absPath));
-    assert.equal(image.width, size, `${relPath} width must be ${size}`);
-    assert.equal(image.height, size, `${relPath} height must be ${size}`);
-
-    const stats = inspectMobileIcon(image);
-    assert.equal(stats.edgeMinAlpha, 255, `${relPath} edges must be fully opaque (alpha=255)`);
-    assert.equal(stats.minAlpha, 255, `${relPath} must not contain any transparent pixels`);
-    assert.equal(stats.edgeNonLightCount, 0, `${relPath} perimeter must stay on the light jade-ivory plate`);
-    assert.ok(stats.greenCount > 0, `${relPath} must contain the Cliora jade-green leaf`);
-    assert.ok(stats.darkVeinCount > 0, `${relPath} must contain the dark leaf vein`);
-
-    // Safe-zone clearance: >= 18% outer margin on every side and strictly inside Android Adaptive 66/108 (61.1%)
-    // and PWA maskable (80%) circular safe zones.
-    assert.ok(
-      stats.minMarginRatio >= 0.18,
-      `${relPath} safe-zone margin ${(stats.minMarginRatio * 100).toFixed(1)}% must be >= 18%`,
-    );
-    assert.ok(
-      stats.maxDiameterRatio <= 0.62,
-      `${relPath} foreground diameter ${(stats.maxDiameterRatio * 100).toFixed(1)}% must stay within ~60% safe zone (<= 62%)`,
-    );
-  }
-});
-
-test('mobile-app/src-tauri/icons/icon.ico contains opaque multi-resolution frames with brand leaf', () => {
-  const icoPath = repoPath(ICO_TARGET_REL_PATH);
-  assert.ok(fs.existsSync(icoPath), 'missing mobile-app/src-tauri/icons/icon.ico');
-  const frames = decodeIco(fs.readFileSync(icoPath));
-  assert.deepEqual(
-    frames.map((frame) => frame.width),
-    [...ICO_SIZES],
-    'icon.ico must embed all expected sizes',
-  );
-
-  for (const frame of frames) {
-    const stats = inspectMobileIcon(frame);
-    assert.equal(stats.edgeMinAlpha, 255, `icon.ico ${frame.width}x${frame.height} edges must be opaque`);
-    assert.equal(stats.minAlpha, 255, `icon.ico ${frame.width}x${frame.height} must have zero transparent pixels`);
-    assert.equal(stats.edgeNonLightCount, 0, `icon.ico ${frame.width}x${frame.height} perimeter must remain light plate`);
-    assert.ok(stats.greenCount > 0, `icon.ico ${frame.width}x${frame.height} must retain the green leaf`);
-    if (frame.width >= 32) {
-      assert.ok(stats.darkVeinCount > 0, `icon.ico ${frame.width}x${frame.height} must retain the dark vein`);
-    }
-  }
-});
-
-test('manifest.webmanifest separates any and maskable icons and matches actual PNG files, index.html, and tauri.conf.json', () => {
-  const manifestPath = repoPath('mobile-app/public/manifest.webmanifest');
-  const htmlPath = repoPath('mobile-app/index.html');
-  const tauriConfPath = repoPath('mobile-app/src-tauri/tauri.conf.json');
-
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  assert.equal(manifest.display, 'standalone');
-  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 3);
-
-  const anyIcons = manifest.icons.filter((icon) => icon.purpose === 'any');
-  const maskableIcons = manifest.icons.filter((icon) => icon.purpose === 'maskable');
-  assert.ok(anyIcons.length >= 2, 'manifest must declare dedicated purpose="any" icons (192 and 512)');
-  assert.ok(maskableIcons.length >= 1, 'manifest must declare a dedicated purpose="maskable" icon');
-  for (const icon of manifest.icons) {
-    assert.ok(
-      icon.purpose === 'any' || icon.purpose === 'maskable',
-      `manifest icon ${icon.src} must separate any and maskable purposes (got "${icon.purpose}")`,
-    );
-    const rel = icon.src.replace(/^\/+/, '');
-    const filePath = repoPath(path.join('mobile-app/public', rel));
-    assert.ok(fs.existsSync(filePath), `manifest icon missing on disk: ${icon.src}`);
-    const decoded = decodePng(fs.readFileSync(filePath));
-    assert.equal(`${decoded.width}x${decoded.height}`, icon.sizes, `manifest size mismatch for ${icon.src}`);
-  }
-  assert.ok(
-    maskableIcons.some((icon) => icon.src === '/icons/icon-maskable-512.png' && icon.sizes === '512x512'),
-    'manifest must reference /icons/icon-maskable-512.png (512x512) for maskable purpose',
-  );
-
-  const html = fs.readFileSync(htmlPath, 'utf8');
-  assert.match(html, /<link\s+rel="manifest"\s+href="\/manifest\.webmanifest"\s*\/>/);
-  assert.match(html, /<link\s+rel="apple-touch-icon"\s+sizes="180x180"\s+href="\/icons\/apple-touch-icon\.png"\s*\/>/);
-
-  const iconLinks = [...html.matchAll(/<link\b[^>]*rel="(?:icon|apple-touch-icon)"[^>]*>/g)];
-  assert.ok(iconLinks.length >= 2, 'index.html must link standard icon and apple-touch-icon');
-  for (const [tag] of iconLinks) {
-    const hrefMatch = tag.match(/href="(\/[^"]+)"/);
-    const sizesMatch = tag.match(/sizes="(\d+x\d+)"/);
-    assert.ok(hrefMatch, `icon link missing href: ${tag}`);
-    const filePath = repoPath(path.join('mobile-app/public', hrefMatch[1].replace(/^\/+/, '')));
-    assert.ok(fs.existsSync(filePath), `index.html icon link missing on disk: ${hrefMatch[1]}`);
-    if (sizesMatch) {
-      const decoded = decodePng(fs.readFileSync(filePath));
-      assert.equal(`${decoded.width}x${decoded.height}`, sizesMatch[1], `index.html size mismatch for ${hrefMatch[1]}`);
-    }
-  }
-
-  const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8'));
-  const bundleIcons = tauriConf?.bundle?.icon ?? [];
-  assert.ok(Array.isArray(bundleIcons) && bundleIcons.length >= 4);
-  for (const rel of bundleIcons) {
-    const filePath = repoPath(path.join('mobile-app/src-tauri', rel));
-    assert.ok(fs.existsSync(filePath), `tauri.conf.json bundle icon missing: ${rel}`);
-    assert.ok(fs.statSync(filePath).size > 0, `tauri.conf.json bundle icon empty: ${rel}`);
-  }
-});
-
 function crc32(buf) {
   let crc = 0xffffffff;
   for (let i = 0; i < buf.length; i += 1) {
@@ -402,7 +269,146 @@ function snapshotTrackedIcons() {
   );
 }
 
-test('native project regeneration restores ML Kit rules and platform icons without changing tracked icons', (context) => {
+test("mobile app icon generation and release asset consistency", (context) => {
+  // mobile icon vector source exists and defines full-bleed opaque plate with leaf and vein paths
+  (() => {
+  const svgFile = repoPath('mobile-app/assets/icon-source.svg');
+  assert.ok(fs.existsSync(svgFile), 'mobile-app/assets/icon-source.svg must exist');
+  const svg = fs.readFileSync(svgFile, 'utf8');
+  assert.match(svg, /<svg[^>]*viewBox="0 0 1024 1024"/);
+  assert.match(svg, /<rect[^>]*width="1024"[^>]*height="1024"/);
+  const paths = [...svg.matchAll(/<path\b/g)];
+  assert.ok(paths.length >= 2, 'icon-source.svg must define leaf and vein paths');
+  })();
+
+  // all generated mobile PNG icons exist with exact sizes, opaque edges (alpha=255), brand mark, and ~60% safe-zone clearance
+  (() => {
+  const expectedRelPaths = [
+    'mobile-app/public/icons/apple-touch-icon.png',
+    'mobile-app/public/icons/icon-192.png',
+    'mobile-app/public/icons/icon-512.png',
+    'mobile-app/public/icons/icon-maskable-512.png',
+    'mobile-app/src-tauri/icons/32x32.png',
+    'mobile-app/src-tauri/icons/128x128.png',
+    'mobile-app/src-tauri/icons/128x128@2x.png',
+    'mobile-app/src-tauri/icons/icon.png',
+  ];
+  assert.deepEqual(
+    MOBILE_PNG_TARGETS.map((item) => item.relPath),
+    expectedRelPaths,
+    'generator target list must cover all required mobile PNG assets',
+  );
+
+  for (const { relPath, size } of MOBILE_PNG_TARGETS) {
+    const absPath = repoPath(relPath);
+    assert.ok(fs.existsSync(absPath), `missing mobile icon asset: ${relPath}`);
+    const image = decodePng(fs.readFileSync(absPath));
+    assert.equal(image.width, size, `${relPath} width must be ${size}`);
+    assert.equal(image.height, size, `${relPath} height must be ${size}`);
+
+    const stats = inspectMobileIcon(image);
+    assert.equal(stats.edgeMinAlpha, 255, `${relPath} edges must be fully opaque (alpha=255)`);
+    assert.equal(stats.minAlpha, 255, `${relPath} must not contain any transparent pixels`);
+    assert.equal(stats.edgeNonLightCount, 0, `${relPath} perimeter must stay on the light jade-ivory plate`);
+    assert.ok(stats.greenCount > 0, `${relPath} must contain the Cliora jade-green leaf`);
+    assert.ok(stats.darkVeinCount > 0, `${relPath} must contain the dark leaf vein`);
+
+    // Safe-zone clearance: >= 18% outer margin on every side and strictly inside Android Adaptive 66/108 (61.1%)
+    // and PWA maskable (80%) circular safe zones.
+    assert.ok(
+      stats.minMarginRatio >= 0.18,
+      `${relPath} safe-zone margin ${(stats.minMarginRatio * 100).toFixed(1)}% must be >= 18%`,
+    );
+    assert.ok(
+      stats.maxDiameterRatio <= 0.62,
+      `${relPath} foreground diameter ${(stats.maxDiameterRatio * 100).toFixed(1)}% must stay within ~60% safe zone (<= 62%)`,
+    );
+  }
+  })();
+
+  // mobile-app/src-tauri/icons/icon.ico contains opaque multi-resolution frames with brand leaf
+  (() => {
+  const icoPath = repoPath(ICO_TARGET_REL_PATH);
+  assert.ok(fs.existsSync(icoPath), 'missing mobile-app/src-tauri/icons/icon.ico');
+  const frames = decodeIco(fs.readFileSync(icoPath));
+  assert.deepEqual(
+    frames.map((frame) => frame.width),
+    [...ICO_SIZES],
+    'icon.ico must embed all expected sizes',
+  );
+
+  for (const frame of frames) {
+    const stats = inspectMobileIcon(frame);
+    assert.equal(stats.edgeMinAlpha, 255, `icon.ico ${frame.width}x${frame.height} edges must be opaque`);
+    assert.equal(stats.minAlpha, 255, `icon.ico ${frame.width}x${frame.height} must have zero transparent pixels`);
+    assert.equal(stats.edgeNonLightCount, 0, `icon.ico ${frame.width}x${frame.height} perimeter must remain light plate`);
+    assert.ok(stats.greenCount > 0, `icon.ico ${frame.width}x${frame.height} must retain the green leaf`);
+    if (frame.width >= 32) {
+      assert.ok(stats.darkVeinCount > 0, `icon.ico ${frame.width}x${frame.height} must retain the dark vein`);
+    }
+  }
+  })();
+
+  // manifest.webmanifest separates any and maskable icons and matches actual PNG files, index.html, and tauri.conf.json
+  (() => {
+  const manifestPath = repoPath('mobile-app/public/manifest.webmanifest');
+  const htmlPath = repoPath('mobile-app/index.html');
+  const tauriConfPath = repoPath('mobile-app/src-tauri/tauri.conf.json');
+
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(manifest.display, 'standalone');
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 3);
+
+  const anyIcons = manifest.icons.filter((icon) => icon.purpose === 'any');
+  const maskableIcons = manifest.icons.filter((icon) => icon.purpose === 'maskable');
+  assert.ok(anyIcons.length >= 2, 'manifest must declare dedicated purpose="any" icons (192 and 512)');
+  assert.ok(maskableIcons.length >= 1, 'manifest must declare a dedicated purpose="maskable" icon');
+  for (const icon of manifest.icons) {
+    assert.ok(
+      icon.purpose === 'any' || icon.purpose === 'maskable',
+      `manifest icon ${icon.src} must separate any and maskable purposes (got "${icon.purpose}")`,
+    );
+    const rel = icon.src.replace(/^\/+/, '');
+    const filePath = repoPath(path.join('mobile-app/public', rel));
+    assert.ok(fs.existsSync(filePath), `manifest icon missing on disk: ${icon.src}`);
+    const decoded = decodePng(fs.readFileSync(filePath));
+    assert.equal(`${decoded.width}x${decoded.height}`, icon.sizes, `manifest size mismatch for ${icon.src}`);
+  }
+  assert.ok(
+    maskableIcons.some((icon) => icon.src === '/icons/icon-maskable-512.png' && icon.sizes === '512x512'),
+    'manifest must reference /icons/icon-maskable-512.png (512x512) for maskable purpose',
+  );
+
+  const html = fs.readFileSync(htmlPath, 'utf8');
+  assert.match(html, /<link\s+rel="manifest"\s+href="\/manifest\.webmanifest"\s*\/>/);
+  assert.match(html, /<link\s+rel="apple-touch-icon"\s+sizes="180x180"\s+href="\/icons\/apple-touch-icon\.png"\s*\/>/);
+
+  const iconLinks = [...html.matchAll(/<link\b[^>]*rel="(?:icon|apple-touch-icon)"[^>]*>/g)];
+  assert.ok(iconLinks.length >= 2, 'index.html must link standard icon and apple-touch-icon');
+  for (const [tag] of iconLinks) {
+    const hrefMatch = tag.match(/href="(\/[^"]+)"/);
+    const sizesMatch = tag.match(/sizes="(\d+x\d+)"/);
+    assert.ok(hrefMatch, `icon link missing href: ${tag}`);
+    const filePath = repoPath(path.join('mobile-app/public', hrefMatch[1].replace(/^\/+/, '')));
+    assert.ok(fs.existsSync(filePath), `index.html icon link missing on disk: ${hrefMatch[1]}`);
+    if (sizesMatch) {
+      const decoded = decodePng(fs.readFileSync(filePath));
+      assert.equal(`${decoded.width}x${decoded.height}`, sizesMatch[1], `index.html size mismatch for ${hrefMatch[1]}`);
+    }
+  }
+
+  const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8'));
+  const bundleIcons = tauriConf?.bundle?.icon ?? [];
+  assert.ok(Array.isArray(bundleIcons) && bundleIcons.length >= 4);
+  for (const rel of bundleIcons) {
+    const filePath = repoPath(path.join('mobile-app/src-tauri', rel));
+    assert.ok(fs.existsSync(filePath), `tauri.conf.json bundle icon missing: ${rel}`);
+    assert.ok(fs.statSync(filePath).size > 0, `tauri.conf.json bundle icon empty: ${rel}`);
+  }
+  })();
+
+  // native project regeneration restores ML Kit rules and platform icons without changing tracked icons
+  (() => {
   const beforeTrackedIcons = snapshotTrackedIcons();
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cliora-mobile-native-icons-'));
   context.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
@@ -555,9 +561,10 @@ test('native project regeneration restores ML Kit rules and platform icons witho
     beforeTrackedIcons,
     'native icon sync must not modify or pollute mobile-app/src-tauri/icons/',
   );
-});
+  })();
 
-test('verifyNativeMobileIconPng rejects Tauri default yellow/cyan logos, blank placeholders, and transparent iOS icons', () => {
+  // verifyNativeMobileIconPng rejects Tauri default yellow/cyan logos, blank placeholders, and transparent iOS icons
+  (() => {
   const tauriLike = encodeSyntheticRgbaPng(64, 64, (x) =>
     x < 32 ? [255, 193, 49, 255] : [36, 200, 219, 255],
   );
@@ -582,9 +589,10 @@ test('verifyNativeMobileIconPng rejects Tauri default yellow/cyan logos, blank p
     () => verifyNativeMobileIconPng(transparentEdge, { label: 'transparent-ios', expectedSize: 64, requireOpaque: true }),
     /fully opaque/,
   );
-});
+  })();
 
-test('release.yml and MOBILE_BUILD.md invoke patch-android and patch-ios after native init and guard tracked icons', () => {
+  // release.yml and MOBILE_BUILD.md invoke patch-android and patch-ios after native init and guard tracked icons
+  (() => {
   const releaseYml = fs.readFileSync(repoPath('.github/workflows/release.yml'), 'utf8');
   const androidInitIdx = releaseYml.indexOf('tauri -- android init');
   const androidPatchIdx = releaseYml.indexOf(
@@ -613,9 +621,10 @@ test('release.yml and MOBILE_BUILD.md invoke patch-android and patch-ios after n
     mobileBuildDoc.includes('node ../scripts/mobile-release.mjs patch-ios --apple-dir src-tauri/gen/apple'),
     'MOBILE_BUILD.md must document patch-ios after tauri ios init',
   );
-});
+  })();
 
-test('mobile-app/public/sw.js precaches /icons/icon-maskable-512.png alongside other manifest icons', () => {
+  // mobile-app/public/sw.js precaches /icons/icon-maskable-512.png alongside other manifest icons
+  (() => {
   const swSource = fs.readFileSync(repoPath('mobile-app/public/sw.js'), 'utf8');
   const precacheMatch = swSource.match(/const\s+PRECACHE_SHELL_URLS\s*=\s*\[([\s\S]*?)\];/);
   assert.ok(precacheMatch, 'sw.js must define PRECACHE_SHELL_URLS');
@@ -631,4 +640,5 @@ test('mobile-app/public/sw.js precaches /icons/icon-maskable-512.png alongside o
       `sw.js PRECACHE_SHELL_URLS must include ${expectedUrl}`,
     );
   }
+  })();
 });

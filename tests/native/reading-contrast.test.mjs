@@ -95,7 +95,9 @@ const themes = [
 const surfaces = ['bg', 'sidebar', 'surface', 'surface-2', 'surface-3', 'selection', 'selected', 'selected-hover'];
 const reading = ['text', 'text-2', 'text-3'];
 
-test('body, secondary, and description text stay at WCAG 4.5:1 on every page surface', () => {
+test("WCAG contrast holds for text, status, buttons, badges, charts, errors, toasts, diff marks, and editor cursor", () => {
+  // body, secondary, and description text stay at WCAG 4.5:1 on every page surface
+  (() => {
   for (const [name, theme] of themes) {
     for (const token of reading) {
       for (const surface of surfaces) {
@@ -103,18 +105,20 @@ test('body, secondary, and description text stay at WCAG 4.5:1 on every page sur
       }
     }
   }
-});
+  })();
 
-test('status inks on a selected row and the selected fill itself stay visible', () => {
+  // status inks on a selected row and the selected fill itself stay visible
+  (() => {
   for (const [name, theme] of themes) {
     for (const token of ['warning', 'danger']) ratioAtLeast(wcag(hexBytes(theme[token]), hexBytes(theme.selected)), 4.5, `${name} --${token} on --selected`);
     // The focus ring is drawn on selected rows too.
     ratioAtLeast(wcag(hexBytes(theme.accent), hexBytes(theme.selected)), 3, `${name} focus ring on --selected`);
     for (const surface of ['surface', 'bg', 'sidebar']) assert.ok(wcag(hexBytes(theme.selected), hexBytes(theme[surface])) >= 1.07, `${name} --selected is lost on --${surface}`);
   }
-});
+  })();
 
-test('emphasis and status text stay at WCAG 4.5:1 on their backgrounds', () => {
+  // emphasis and status text stay at WCAG 4.5:1 on their backgrounds
+  (() => {
   for (const [name, theme] of themes) {
     ratioAtLeast(wcag(hexBytes(theme['on-accent']), hexBytes(theme.accent)), 4.5, `${name} --on-accent on --accent`);
     ratioAtLeast(wcag(hexBytes(theme['on-warning']), hexBytes(theme.warning)), 4.5, `${name} --on-warning on --warning`);
@@ -136,9 +140,10 @@ test('emphasis and status text stay at WCAG 4.5:1 on their backgrounds', () => {
   }
   ratioAtLeast(wcag(hexBytes(light.warning), hexBytes(light['accent-soft'])), 4.5, 'light --warning on --accent-soft');
   ratioAtLeast(wcag(hexBytes(dark.accent), hexBytes(dark.surface)), 4.5, 'dark --accent on --surface');
-});
+  })();
 
-test('syntax colors stay distinct and at WCAG 4.5:1 on the editor surface', () => {
+  // syntax colors stay distinct and at WCAG 4.5:1 on the editor surface
+  (() => {
   for (const token of ['code-property', 'code-string', 'code-literal']) {
     assert.match(sharedCode[token], /^var\(--acp-syn-[a-z0-9-]+\)$/, `CodeEditor --${token} should reference --acp-syn-*`);
   }
@@ -152,9 +157,10 @@ test('syntax colors stay distinct and at WCAG 4.5:1 on the editor surface', () =
   }
   assert.match(editor, /\.code-comment\s*\{[^}]*color:\s*var\(--text-3\)/);
   assert.equal(editor.includes('--code-comment'), false);
-});
+  })();
 
-test('danger buttons and icon strokes follow the text colors', () => {
+  // danger buttons and icon strokes follow the text colors
+  (() => {
   // Filled danger buttons (the shared Button's danger variant, used by the confirmation dialog) take their label ink from --on-danger in both themes.
   assert.match(button, /\.button\[data-variant="danger"\][^{]*\{[^}]*color:\s*var\(--on-danger\)/);
   assert.equal(/:root\[data-theme="dark"\][^{]*\[data-variant="danger"\]/.test(style + button), false, 'dark danger label overrides --on-danger');
@@ -168,9 +174,10 @@ test('danger buttons and icon strokes follow the text colors', () => {
   assert.equal(stroke(light['search-icon']), light['text-3']);
   assert.equal(stroke(dark.chevron), dark['text-2']);
   assert.equal(stroke(dark['search-icon']), dark['text-3']);
-});
+  })();
 
-test('badge tones and description text on the raised surface stay at WCAG 4.5:1', () => {
+  // badge tones and description text on the raised surface stay at WCAG 4.5:1
+  (() => {
   const tones = ['neutral', 'accent', 'success', 'warning', 'danger', 'info'];
   for (const tone of tones) {
     const rule = badge.match(new RegExp(String.raw`\[data-tone="${tone}"\]\s*\{([^}]*)\}`));
@@ -196,9 +203,10 @@ test('badge tones and description text on the raised surface stay at WCAG 4.5:1'
   assertTokenPair(/\.chip\[data-active="true"\],\s*\.chip\[aria-pressed="true"\]\s*\{([^}]*)\}/, 'FilterChip active');
   assertTokenPair(/\.count\s*\{([^}]*)\}/, 'FilterChip resting count');
   assertTokenPair(/\.chip\[data-active="true"\]\s+\.count,\s*\.chip\[aria-pressed="true"\]\s+\.count\s*\{([^}]*)\}/, 'FilterChip active count');
-});
+  })();
 
-test('chart series are distinct and keep non-text contrast in both themes', () => {
+  // chart series are distinct and keep non-text contrast in both themes
+  (() => {
   const tokens = ['chart-input', 'chart-output', 'chart-read', 'chart-write'];
   for (const [name, theme] of themes) {
     assert.equal(new Set(tokens.map(token => theme[token])).size, tokens.length, `${name} chart colors must be distinct`);
@@ -206,14 +214,16 @@ test('chart series are distinct and keep non-text contrast in both themes', () =
       ratioAtLeast(wcag(hexBytes(theme[token]), hexBytes(theme.surface)), 3, `${name} --${token} on --surface`);
     }
   }
-});
+  })();
 
-test('static window background matches the declared light page background', () => {
+  // static window background matches the declared light page background
+  (() => {
   const background = tauriConfig.app.windows[0].backgroundColor;
   assert.equal(String(background).toLowerCase(), light.bg.toLowerCase());
-});
+  })();
 
-test('error paths and active line numbers stay readable on their actual surfaces', () => {
+  // error paths and active line numbers stay readable on their actual surfaces
+  (() => {
   const declaredMix = (css, pattern) => {
     const match = css.match(pattern);
     assert.ok(match, pattern);
@@ -230,9 +240,10 @@ test('error paths and active line numbers stay readable on their actual surfaces
     const gutter = composite(hexBytes(theme.accent), hexBytes(theme['surface-2']), gutterMix);
     ratioAtLeast(wcag(hexBytes(theme['text-2']), gutter), 4.5, `${name} --text-2 on the active line number`);
   }
-});
+  })();
 
-test('toast icons stay readable on the opaque toast surface', () => {
+  // toast icons stay readable on the opaque toast surface
+  (() => {
   assert.match(style, /\.toast\s*\{[^}]*background:\s*var\(--surface-raised\)/);
   assert.match(style, /\.toast-icon\s*\{[^}]*color:\s*var\(--toast-tone\)/);
   for (const [name, theme] of themes) {
@@ -241,9 +252,10 @@ test('toast icons stay readable on the opaque toast surface', () => {
       ratioAtLeast(wcag(hexBytes(theme[tone]), hexBytes(resolveColor(theme['surface-raised'], theme))), 4.5, `${name} --${tone} on the toast icon`);
     }
   }
-});
+  })();
 
-test('conflict diff marks keep body text readable at rest', () => {
+  // conflict diff marks keep body text readable at rest
+  (() => {
   const compare = readFileSync(new URL('src/components/configuration/ConflictCompare.module.css', root), 'utf8');
   const declaredMix = (kind, token) => {
     const match = compare.match(new RegExp(String.raw`\.row\[data-kind='${kind}'\] mark \{[^}]*color-mix\(in srgb, var\(--${token}\) ([\d.]+)%`));
@@ -268,9 +280,10 @@ test('conflict diff marks keep body text readable at rest', () => {
     resting.delete[0] - resting.delete[1] > resting.insert[0] - resting.insert[1],
     'deletion and insertion marks stay distinguishable',
   );
-});
+  })();
 
-test('comments, syntax colors, and secondary text stay readable on the cursor line', () => {
+  // comments, syntax colors, and secondary text stay readable on the cursor line
+  (() => {
   const declared = editor.match(/\.cm-activeLine\s*\{[^}]*color-mix\(in srgb, var\(--accent\) ([\d.]+)%/);
   assert.ok(declared, 'cursor line accent mix');
   const cursorAlpha = Number(declared[1]) / 100;
@@ -288,9 +301,12 @@ test('comments, syntax colors, and secondary text stay readable on the cursor li
       ratioAtLeast(wcag(rgb, cursorLine), 4.5, `${name} --${token} on the cursor line`);
     }
   }
+  })();
 });
 
-test('ACP Quiet Studio surfaces, user bubble, diff rows, and syntax tokens stay at WCAG 4.5:1', () => {
+test("ACP Quiet Studio surfaces, user bubble, diff rows, and syntax tokens stay at WCAG 4.5:1", () => {
+  // ACP Quiet Studio surfaces, user bubble, diff rows, and syntax tokens stay at WCAG 4.5:1
+  (() => {
   const acpSurfaces = [
     'acp-canvas',
     'acp-surface',
@@ -374,4 +390,5 @@ test('ACP Quiet Studio surfaces, user bubble, diff rows, and syntax tokens stay 
       }
     }
   }
+  })();
 });

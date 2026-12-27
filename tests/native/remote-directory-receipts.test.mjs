@@ -15,7 +15,9 @@ async function loadStore(native) {
 }
 const target = { id: 'fixture', name: 'fixture', host: 'fixture.invalid', port: 22, user: 'fixture', updatedAt: 7 };
 
-test('a late intent from a cancelled consumer preserves another path unknown receipt on normal reopen', async () => {
+test("directory receipts preserve unknown outcomes, enforce capacity, and handle out-of-order intents", async () => {
+  // a late intent from a cancelled consumer preserves another path unknown receipt on normal reopen
+  await (async() => {
   let release;
   let lists = 0;
   const durable = new Map();
@@ -42,9 +44,10 @@ test('a late intent from a cancelled consumer preserves another path unknown rec
   assert.equal(store.useDirectoryReceipts().find(item => item.id === a.id)?.outcome, 'failed');
   assert.equal(store.useDirectoryReceipts().some(item => store.blocksDirectoryCreation(item, target, b.path)), true);
   assert.equal(await store.beginDirectoryReceipt(target, b.path), null);
-});
+  })();
 
-test('pending intent reservations enforce capacity and same-path exclusion before a delayed save returns', async () => {
+  // pending intent reservations enforce capacity and same-path exclusion before a delayed save returns
+  await (async() => {
   const initial = Array.from({ length: 31 }, (_, index) => ({ id: `existing-${index}`, target, path: `/fixture/${index}`, outcome: 'unknown', detail: '' }));
   let release;
   let saves = 0;
@@ -61,9 +64,10 @@ test('pending intent reservations enforce capacity and same-path exclusion befor
     assert.equal(await store.beginDirectoryReceipt(target, '/fixture/B'), null);
     assert.equal(saves, 1, 'do not persist a 33rd unresolved intent');
   } finally { release(); await a; }
-});
+  })();
 
-test('out-of-order different-path intents evict only current resolved feedback at the 32 receipt limit', async () => {
+  // out-of-order different-path intents evict only current resolved feedback at the 32 receipt limit
+  await (async() => {
   const initial = Array.from({ length: 32 }, (_, index) => ({ id: `existing-${index}`, target, path: `/fixture/${index}`, outcome: 'unknown', detail: '' }));
   let release;
   const store = await loadStore({
@@ -88,9 +92,10 @@ test('out-of-order different-path intents evict only current resolved feedback a
   assert.equal(current.some(item => item.id === 'existing-0' || item.id === 'existing-1'), false);
   assert.equal(initial.slice(2).every(item => current.some(visible => visible.id === item.id)), true);
   assert.equal(await store.beginDirectoryReceipt(target, '/fixture/full'), null);
-});
+  })();
 
-test('a same-path intent is not admitted while the first durable response is pending', async () => {
+  // a same-path intent is not admitted while the first durable response is pending
+  await (async() => {
   let release;
   let saves = 0;
   const store = await loadStore({
@@ -107,9 +112,10 @@ test('a same-path intent is not admitted while the first durable response is pen
     assert.equal(saves, 1);
   } finally { release(); await pending; }
   assert.equal(store.useDirectoryReceipts().length, 1);
-});
+  })();
 
-test('a late intent acknowledgement deduplicates its ID and preserves a newer hydrated inspection', async () => {
+  // a late intent acknowledgement deduplicates its ID and preserves a newer hydrated inspection
+  await (async() => {
   let release;
   const durable = new Map();
   const store = await loadStore({
@@ -128,9 +134,10 @@ test('a late intent acknowledgement deduplicates its ID and preserves a newer hy
   assert.equal(store.useDirectoryReceipts().length, 1);
   assert.equal(store.useDirectoryReceipts()[0].outcome, 'unknown');
   assert.equal(store.useDirectoryReceipts()[0].inspection.state, 'exists');
-});
+  })();
 
-test('pending is published only after durable intent and failed persistence permits a safe explicit retry', async () => {
+  // pending is published only after durable intent and failed persistence permits a safe explicit retry
+  await (async() => {
   let release;
   let reject = true;
   const saved = [];
@@ -153,9 +160,12 @@ test('pending is published only after durable intent and failed persistence perm
   assert.equal(store.useDirectoryReceipts()[0].id, receipt.id);
   assert.equal(store.blocksDirectoryCreation(receipt, target, receipt.path), true);
   assert.equal(await store.beginDirectoryReceipt(target, receipt.path), null);
+  })();
 });
 
-test('native active pending is preserved across fresh modules; only native completion releases busy state', async () => {
+test("directory receipts inspection, recovery, and persistence transitions", async () => {
+  // native active pending is preserved across fresh modules; only native completion releases busy state
+  await (async() => {
   let receipt = { id: 'active', target, path: '/fixture/active', outcome: 'pending', detail: '', active: true };
   const native = { listRemoteDirectoryReceipts: async () => [structuredClone(receipt)] };
   const original = await loadStore(native);
@@ -172,9 +182,10 @@ test('native active pending is preserved across fresh modules; only native compl
     assert.equal(store.useDirectoryReceipts()[0].outcome, 'unknown');
     assert.equal(store.blocksDirectoryCreation(store.useDirectoryReceipts()[0], target, receipt.path), true);
   }
-});
+  })();
 
-test('an older list cannot overwrite a newer saved outcome', async () => {
+  // an older list cannot overwrite a newer saved outcome
+  await (async() => {
   let release;
   let hold = false;
   let saved = { id: 'race', target, path: '/fixture/race', outcome: 'unknown', detail: '' };
@@ -192,9 +203,10 @@ test('an older list cannot overwrite a newer saved outcome', async () => {
   await store.updateDirectoryReceipt(saved.id, { outcome: 'created' });
   release(); await stale;
   assert.equal(store.useDirectoryReceipts()[0].outcome, 'created');
-});
+  })();
 
-test('rejected late inspection rehydrates the authoritative native terminal result', async () => {
+  // rejected late inspection rehydrates the authoritative native terminal result
+  await (async() => {
   let saved = { id: 'terminal', target, path: '/fixture/terminal', outcome: 'unknown', detail: '' };
   const store = await loadStore({
     listRemoteDirectoryReceipts: async () => [structuredClone(saved)],
@@ -204,9 +216,10 @@ test('rejected late inspection rehydrates the authoritative native terminal resu
   assert.equal(await store.updateDirectoryReceipt(saved.id, { inspection: { state: 'missing', detail: 'late observation' } }), false);
   assert.equal(store.useDirectoryReceipts()[0].outcome, 'created');
   assert.equal(store.useDirectoryReceipts()[0].inspection, undefined);
-});
+  })();
 
-test('fresh application restores only unresolved faults, while a current view retains its completion feedback', async () => {
+  // fresh application restores only unresolved faults, while a current view retains its completion feedback
+  await (async() => {
   const records = [
     { id: 'success', target, path: '/fixture/success', outcome: 'created', detail: '' },
     { id: 'missing', target, path: '/fixture/missing', outcome: 'unknown', detail: '', inspection: { state: 'missing', detail: 'confirmed' } },
@@ -218,9 +231,10 @@ test('fresh application restores only unresolved faults, while a current view re
   records[2].outcome = 'created';
   await store.loadDirectoryReceipts(true);
   assert.equal(store.useDirectoryReceipts()[0].outcome, 'created');
-});
+  })();
 
-test('a replaced inspection cannot publish or persist its late missing result over the newer check', async () => {
+  // a replaced inspection cannot publish or persist its late missing result over the newer check
+  await (async() => {
   let saved = { id: 'inspection', target, path: '/fixture/inspection', outcome: 'unknown', detail: '' };
   let release;
   let hold = true;
@@ -243,4 +257,5 @@ test('a replaced inspection cannot publish or persist its late missing result ov
   assert.equal(await store.updateDirectoryReceipt(saved.id, { inspection: { state: 'missing', detail: 'old observation' } }, older), false);
   assert.equal(saved.inspection.state, 'exists');
   assert.equal(store.useDirectoryReceipts()[0].inspection.state, 'exists');
+  })();
 });

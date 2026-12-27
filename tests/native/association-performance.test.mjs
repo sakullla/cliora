@@ -8,7 +8,11 @@ import { memoryLinks } from '../../src/features/memory/memoryLinks.ts';
 const message = (id, role, text, timestamp = null, kind = 'conversation') => ({ id, role, text, timestamp, kind });
 const child = (key, messages) => ({ key, messages, readable: true, children: [] });
 
-test('child previews keep first task, last nonempty reply and earliest timestamp', () => {
+const row = (id, store, name) => ({ entry: { id }, store, parsed: name === undefined ? null : { properties: [{ key: 'NAME', value: name }] } });
+
+test("records agentNotice, messageKind, and sessionTimeline association performance", () => {
+  // child previews keep first task, last nonempty reply and earliest timestamp
+  (() => {
   const node = child('review', [
     message('context', 'user', 'Project context', 40, 'project_context'),
     message('env', 'user', 'Environment', 30, 'environment_context'),
@@ -25,9 +29,10 @@ test('child previews keep first task, last nonempty reply and earliest timestamp
   assert.equal(summary.reply, ('Final reply ' + 'x'.repeat(200)).slice(0, 180) + '…');
   assert.deepEqual(childSummary(child('empty', [])), { at: null, ask: '', reply: '' });
   assert.equal(childSummary(child('blank-task', [message('a', 'user', ''), message('b', 'user', 'Later')])).ask, '');
-});
+  })();
 
-test('repeated parent/child navigation reuses previews and refreshed transcripts invalidate them', () => {
+  // repeated parent/child navigation reuses previews and refreshed transcripts invalidate them
+  (() => {
   let visits = 0;
   const messages = Array.from({ length: 1000 }, (_, index) => {
     const item = message(`${index}`, index % 2 ? 'assistant' : 'user', `Message ${index}`, index);
@@ -45,9 +50,10 @@ test('repeated parent/child navigation reuses previews and refreshed transcripts
   const refreshed = child('review', [...messages, message('new', 'assistant', 'Fresh reply', -1)]);
   assert.deepEqual(childSummary(refreshed), { at: -1, ask: 'Message 0', reply: 'Fresh reply' });
   assert.equal(childSummary(node), first, 'old snapshots remain unchanged');
-});
+  })();
 
-test('timeline keeps equal-time child order, unknown timestamps and parent message order', () => {
+  // timeline keeps equal-time child order, unknown timestamps and parent message order
+  (() => {
   const children = [child('unknown', []), child('equal-a', [message('a', 'assistant', 'A', 20)]), child('early', [message('b', 'assistant', 'B', 10)]), child('equal-b', [message('c', 'assistant', 'C', 20)])];
   const messages = [message('unknown-parent', 'user', 'Unknown'), message('p15', 'user', 'Between', 15), message('p20', 'assistant', 'Equal', 20)];
   const rows = timelineRows(messages, children);
@@ -55,11 +61,10 @@ test('timeline keeps equal-time child order, unknown timestamps and parent messa
   assert.deepEqual(rows.map(row => row.at), [null, 10, 15, 20, 20, 20, null]);
   assert.deepEqual(children.map(node => node.key), ['unknown', 'equal-a', 'early', 'equal-b']);
   assert.deepEqual(timelineRows([], children).map(row => row.child.key), ['early', 'equal-a', 'equal-b', 'unknown']);
-});
+  })();
 
-const row = (id, store, name) => ({ entry: { id }, store, parsed: name === undefined ? null : { properties: [{ key: 'NAME', value: name }] } });
-
-test('memory links normalize aliases and preserve same-store and first-match precedence', () => {
+  // memory links normalize aliases and preserve same-store and first-match precedence
+  (() => {
   const global = row('release_ritual', 'global', 'Shared name');
   const local = row('local', 'project', 'Release ritual');
   const duplicate = row('duplicate', 'project', 'release_ritual');
@@ -72,9 +77,10 @@ test('memory links normalize aliases and preserve same-store and first-match pre
   assert.equal(resolve('SHARED_NAME', 'other'), global);
   assert.equal(resolve('missing', 'project'), null);
   assert.equal(resolve('toString', 'project'), null);
-});
+  })();
 
-test('large memory link resolution does not revisit rows and a rebuilt index drops old aliases', () => {
+  // large memory link resolution does not revisit rows and a rebuilt index drops old aliases
+  (() => {
   let visits = 0;
   const rows = Array.from({ length: 3000 }, (_, index) => ({
     entry: { id: `note-${index}` }, store: `store-${index % 5}`,
@@ -91,9 +97,10 @@ test('large memory link resolution does not revisit rows and a rebuilt index dro
   assert.equal(refreshed('Memory 5', 'store-0'), null);
   assert.equal(refreshed('Renamed', 'store-0').entry.id, 'note-0');
   assert.equal(refreshed('note-0', 'store-0').entry.id, 'note-0');
-});
+  })();
 
-test('injected text is told apart by kind alone and is never a question', () => {
+  // injected text is told apart by kind alone and is never a question
+  (() => {
   for (const kind of ['project_context', 'environment_context', 'agent_notification']) {
     assert.equal(isInjected(message('a', 'user', 'Text', 1, kind)), true);
     assert.equal(isQuestion(message('a', 'user', 'Text', 1, kind)), false);
@@ -101,9 +108,10 @@ test('injected text is told apart by kind alone and is never a question', () => 
   // Records indexed before kinds existed carry none.
   assert.equal(isQuestion({ id: 'a', role: 'user', text: '<subagent_notification>', timestamp: 1 }), true);
   assert.equal(isQuestion(message('a', 'assistant', 'Text')), false);
-});
+  })();
 
-test('a run of messages keeps one head for the same role within five minutes', () => {
+  // a run of messages keeps one head for the same role within five minutes
+  (() => {
   const head = { role: 'assistant', at: 1_000 };
   const minutes = (count) => 1_000 + count * 60_000;
   assert.equal(continuesRun(head, message('a', 'assistant', 'A', minutes(5))), true);
@@ -113,13 +121,15 @@ test('a run of messages keeps one head for the same role within five minutes', (
   assert.equal(continuesRun({ role: 'assistant', at: null }, message('a', 'assistant', 'A')), true);
   assert.equal(continuesRun({ role: 'user', at: 1_000 }, message('a', 'user', 'A', 1_000, 'agent_notification')), false);
   assert.equal(continuesRun(null, message('a', 'user', 'A', 1_000)), false);
-});
+  })();
 
-test('an agent notice is read only when nothing of it would be dropped', () => {
+  // an agent notice is read only when nothing of it would be dropped
+  (() => {
   const wrap = (value) => `<subagent_notification>\n${JSON.stringify(value)}\n</subagent_notification>`;
   assert.deepEqual(readAgentNotice(wrap({ agent_path: '/root/demo', status: { completed: '## Done' } })), { source: '/root/demo', state: 'completed', body: '## Done' });
   assert.deepEqual(readAgentNotice(wrap({ agent_path: '/root/demo', status: { completed: null } })), { source: '/root/demo', state: 'completed', body: '' });
   assert.deepEqual(readAgentNotice(wrap({ agent_path: '/root/demo', status: 'shutdown' })), { source: '/root/demo', state: 'shutdown', body: '' });
   for (const text of ['<subagent_notification>{', 'plain', wrap([1]), wrap({ agent_path: '/root/demo' }), wrap({ agent_path: '/root/demo', extra: 'x', status: 'running' }),
     wrap({ agent_path: '/root/demo', status: { completed: 'a', errored: 'b' } }), wrap({ agent_path: '/root/demo', status: { completed: { nested: true } } })]) assert.equal(readAgentNotice(text), null, text);
+  })();
 });

@@ -148,7 +148,28 @@ import {
   REQUIRED_IOS_PLIST_STRINGS,
 } from '../../scripts/mobile-release.mjs';
 
-test('mobile reading anchors count visible replies once and tolerate replay, growth and truncated history', () => {
+// ---------------------------------------------------------------------------
+// 12. Prompt-First Session Launcher models: MRU, ACP catalog merge, guards & resume (R4–R8)
+// ---------------------------------------------------------------------------
+
+function createMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem(key) {
+      return map.has(key) ? map.get(key) : null;
+    },
+    setItem(key, value) {
+      map.set(key, String(value));
+    },
+    removeItem(key) {
+      map.delete(key);
+    },
+  };
+}
+
+test("mobile reading anchors, relay diagnostics, PWA controller claim, and late notification isolation", () => {
+  // mobile reading anchors count visible replies once and tolerate replay, growth and truncated history
+  (() => {
   const msg = { id: 'first', kind: 'message', role: 'agent', text: 'Hello' };
   const prior = [msg, { ...msg, id: 'background', subagent: { id: 'hidden' } }, { kind: 'end_turn' }];
   const anchor = latestReply(prior);
@@ -159,9 +180,10 @@ test('mobile reading anchors count visible replies once and tolerate replay, gro
   assert.deepEqual(unreadReplies([grown, grown, second, second, { kind: 'end_turn' }], anchor), ['first', 'second']);
   assert.deepEqual(unreadReplies([second], anchor), []);
   assert.deepEqual(unreadReplies([second], null), []);
-});
+  })();
 
-test('relay diagnostics distinguish host state and capacity without displaying untrusted details', () => {
+  // relay diagnostics distinguish host state and capacity without displaying untrusted details
+  (() => {
   const attempt = { kind: 'relay', outcome: 'failed' };
   assert.equal(routeDiagnostic({ ...attempt, detail: 'relay error (RoomFull): sensitive' }), 'hosts.relayCapacity');
   assert.equal(routeDiagnostic({ ...attempt, detail: 'auth_failed' }), 'hosts.relayCredentials');
@@ -169,9 +191,10 @@ test('relay diagnostics distinguish host state and capacity without displaying u
   assert.equal(routeDiagnostic({ ...attempt, outcome: 'host_offline' }), 'hosts.relayDesktopOffline');
   assert.equal(routeDiagnostic({ ...attempt, detail: 'a private message' }), null);
   assert.equal(routeDiagnostic({ ...attempt, outcome: 'connected', detail: 'HTTP 503' }), null);
-});
+  })();
 
-test('PWA first controller claim preserves the launch, while replacing a controller reloads exactly once', () => {
+  // PWA first controller claim preserves the launch, while replacing a controller reloads exactly once
+  (() => {
   const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   try {
@@ -207,9 +230,10 @@ test('PWA first controller claim preserves the launch, while replacing a control
     if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
     else delete globalThis.window;
   }
-});
+  })();
 
-test('late notifications never inherit a newer request even if it is the only one still pending', () => {
+  // late notifications never inherit a newer request even if it is the only one still pending
+  (() => {
   const session = {
     state: 'running', pending: ['req-1', 'req-2'],
     timeline: [
@@ -231,9 +255,12 @@ test('late notifications never inherit a newer request even if it is the only on
   assert.equal(waitingForUser(session), false);
   assert.equal(requestForAlert(session, 'approval'), undefined);
   assert.equal(waitingForUser({ state: 'auth_required' }), true);
+  })();
 });
 
-test('Attention prioritization orders secret_desktop_only > approval > answer > failure, then newest updated_at', () => {
+test("attention prioritization, reconnect transitions, capability gating, and Prompt Secrets red line", () => {
+  // Attention prioritization orders secret_desktop_only > approval > answer > failure, then newest updated_at
+  (() => {
   assert.equal(ATTENTION_PRIORITY.secret_desktop_only, 0);
   assert.equal(ATTENTION_PRIORITY.approval, 1);
   assert.equal(ATTENTION_PRIORITY.answer, 2);
@@ -328,9 +355,10 @@ test('Attention prioritization orders secret_desktop_only > approval > answer > 
   assert.equal(formatRemainingCountdown(2180, 2055), '2:05');
   assert.equal(formatRemainingCountdown(2000, 2055), '0:00');
   assert.equal(formatRemainingCountdown(null, 2055), null);
-});
+  })();
 
-test('Reconnect state transitions cleanly separate reconnecting, host_offline, revoked, and session_ended', () => {
+  // Reconnect state transitions cleanly separate reconnecting, host_offline, revoked, and session_ended
+  (() => {
   const initial = {
     hostId: 'host-a',
     hostName: 'Studio-Linux',
@@ -411,9 +439,10 @@ test('Reconnect state transitions cleanly separate reconnecting, host_offline, r
   const revokedBanner = describeConnectionBanner(revoked.state, revoked.reason);
   assert.equal(revokedBanner.revoked, true);
   assert.equal(revokedBanner.canRetry, false);
-});
+  })();
 
-test('Read-only capability gating, high-risk persistent lock, and Prompt Secrets red line', () => {
+  // Read-only capability gating, high-risk persistent lock, and Prompt Secrets red line
+  (() => {
   // 1. Read-only connected device
   const readonlyCaps = deriveCapabilities({
     permission: 'readonly',
@@ -515,9 +544,12 @@ test('Read-only capability gating, high-risk persistent lock, and Prompt Secrets
     allowed: false,
     reason: 'session_ended',
   });
+  })();
 });
 
-test('PTY width-mode ownership prevents desktop resize storms and encodes accessory keys accurately', () => {
+test("PTY width-mode, offline cache/quota/history, diff hunk ranges, and auto-connect/SSH routing", () => {
+  // PTY width-mode ownership prevents desktop resize storms and encodes accessory keys accurately
+  (() => {
   const desktopGrid = { session_id: 'pty-1', cols: 120, rows: 36, owner: { mode: 'desktop' } };
   const myMobileGrid = {
     session_id: 'pty-1',
@@ -591,9 +623,10 @@ test('PTY width-mode ownership prevents desktop resize storms and encodes access
   const step2 = ptyBytesPastEnd(overlap, 103, step1.endOffset);
   assert.equal(step2.endOffset, 112);
   assert.equal(new TextDecoder().decode(step2.bytes), '世界');
-});
+  })();
 
-test('Offline overview cache freshness, faithful quota classification, and history filtering', () => {
+  // Offline overview cache freshness, faithful quota classification, and history filtering
+  (() => {
   const now = 1_765_600_000;
   assert.deepEqual(evaluateOfflineCacheFreshness(now - 30, false, now), {
     isOfflineCache: false,
@@ -651,9 +684,10 @@ test('Offline overview cache freshness, faithful quota classification, and histo
     filterHistoryItems(history, '', 'claude').map((h) => h.id),
     ['h1'],
   );
-});
+  })();
 
-test('Shared diff hunk range conversion matches diffHunkRanges across line-1, mid-file, and post-skip pure insertions/deletions', () => {
+  // Shared diff hunk range conversion matches diffHunkRanges across line-1, mid-file, and post-skip pure insertions/deletions
+  (() => {
   const cases = [
     {
       name: 'replacement hunk',
@@ -743,9 +777,10 @@ test('Shared diff hunk range conversion matches diffHunkRanges across line-1, mi
     validateImageAttachment({ mimeType: 'image/png', size: 1024 }, 8, { image: true }),
     { ok: false, code: 'too_many' },
   );
-});
+  })();
 
-test('Cold-boot auto-connect policy, persistent option lock, notification routing, and SSH remote project -> target resolution', () => {
+  // Cold-boot auto-connect policy, persistent option lock, notification routing, and SSH remote project -> target resolution
+  (() => {
   // 1. Cold-boot auto-connect (R1/R2)
   assert.equal(
     shouldAutoConnectOnBootstrap('host-studio', { state: 'host_offline', reason: null }),
@@ -871,9 +906,12 @@ test('Cold-boot auto-connect policy, persistent option lock, notification routin
     resolveSessionRemoteHost({ id: 'pty-local', projectId: 'proj-cliora' }, lookup),
     { isRemote: false, targetId: null, hostLabel: 'local' },
   );
+  })();
 });
 
-test('Theme preference resolution, readable connection error classification, semantic quota tones, pairing normalization & adaptive diff gutter', () => {
+test("theme/error/usage formatters, path basename reduction, visualViewport, and draft/unread helpers", () => {
+  // Theme preference resolution, readable connection error classification, semantic quota tones, pairing normalization & adaptive diff gutter
+  (() => {
   // 1. Theme resolution & theme-color sync
   assert.equal(parseThemePreference('dark'), 'dark');
   assert.equal(parseThemePreference('light'), 'light');
@@ -1075,48 +1113,10 @@ test('Theme preference resolution, readable connection error classification, sem
   assert.equal(normalizeRouteOutcome('host_offline'), 'host_offline');
   assert.equal(normalizeRouteOutcome('skipped'), 'skipped');
   assert.equal(normalizeRouteOutcome('timeout'), 'failed');
-});
+  })();
 
-test('Safe lightweight Markdown parser extracts code blocks, lists, quotes, inline tokens and rejects unsafe javascript: links', () => {
-  const sample = [
-    '## Summary',
-    'Updated `authz.rs` with **strict** *checks* and [docs](https://cliora.dev) plus [bad](javascript:alert(1)).',
-    '',
-    '- First item',
-    '- Second item',
-    '',
-    '> Red line stays desktop-only',
-    '',
-    '```rust',
-    'fn allow_secret() -> bool { false }',
-    '```',
-  ].join('\n');
-
-  const blocks = parseLightweightMarkdown(sample);
-  assert.equal(blocks.length, 5);
-  assert.deepEqual(blocks[0], { type: 'heading', level: 2, text: 'Summary' });
-  assert.equal(blocks[1].type, 'paragraph');
-  assert.deepEqual(blocks[2], { type: 'list', ordered: false, items: ['First item', 'Second item'] });
-  assert.deepEqual(blocks[3], { type: 'blockquote', text: 'Red line stays desktop-only' });
-  assert.deepEqual(blocks[4], {
-    type: 'code',
-    language: 'rust',
-    code: 'fn allow_secret() -> bool { false }',
-  });
-
-  const inline = parseInlineMarkdown(blocks[1].type === 'paragraph' ? blocks[1].text : '');
-  assert.ok(inline.some((tok) => tok.type === 'code' && tok.text === 'authz.rs'));
-  assert.ok(inline.some((tok) => tok.type === 'bold' && tok.text === 'strict'));
-  assert.ok(inline.some((tok) => tok.type === 'italic' && tok.text === 'checks'));
-  assert.ok(inline.some((tok) => tok.type === 'link' && tok.href === 'https://cliora.dev'));
-  // javascript: link is NOT parsed as a link token
-  assert.equal(
-    inline.some((tok) => tok.type === 'link' && tok.href.startsWith('javascript:')),
-    false,
-  );
-});
-
-test('Cross-platform path basename extraction, SSH host/UUID noise reduction, and short session IDs (R3)', () => {
+  // Cross-platform path basename extraction, SSH host/UUID noise reduction, and short session IDs (R3)
+  (() => {
   // Windows & POSIX path basenames
   assert.equal(
     extractDirectoryBasename('C:\\Users\\demo\\project\\nginx-reverse-emby'),
@@ -1183,9 +1183,10 @@ test('Cross-platform path basename extraction, SSH host/UUID noise reduction, an
   assert.equal(formatShortSessionId('#801be3'), '#801be3');
   assert.equal(formatShortSessionId('   '), '');
   assert.equal(formatShortSessionId(null), '');
-});
+  })();
 
-test('Usage count/token/currency formatters and canonical CLI tool display names (R4)', () => {
+  // Usage count/token/currency formatters and canonical CLI tool display names (R4)
+  (() => {
   // Compact counts with thousands separators
   assert.equal(formatCompactCount(357230), '357,230');
   assert.equal(formatCompactCount(2675), '2,675');
@@ -1247,9 +1248,10 @@ test('Usage count/token/currency formatters and canonical CLI tool display names
     formatToolDisplayName('codex', new Map([['codex', 'Codex Enterprise']])),
     'Codex Enterprise',
   );
-});
+  })();
 
-test('visualViewport layout calculation and extended PTY accessory keybar definitions (R1/R2)', () => {
+  // visualViewport layout calculation and extended PTY accessory keybar definitions (R1/R2)
+  (() => {
   // Fallback to 100dvh when visualViewport is unavailable
   assert.deepEqual(
     computeViewportLayoutState({ innerHeight: 844, visualViewportHeight: null }),
@@ -1331,97 +1333,10 @@ test('visualViewport layout calculation and extended PTY accessory keybar defini
   assert.equal(buildPtyAccessorySequence('dash'), '-');
   assert.equal(buildPtyAccessorySequence('pipe'), '|');
   assert.equal(buildPtyAccessorySequence('tilde'), '~');
-});
+  })();
 
-test('GFM Markdown table parser handles alignments, escaped/code pipes, padding, mixed blocks, and rejects non-tables (R1)', () => {
-  const sample = [
-    '## Matrix',
-    'Intro line right above table:',
-    '| Tool | Mode | Score |',
-    '| :--- | :---: | ---: |',
-    '| `codex | claude` | **ready** | 98 |',
-    '| foo \\| bar | [docs](https://cliora.dev) |',
-    '| extra | col | 100 | ignored |',
-    '- Next list item without blank line',
-    '',
-    'Col A | Col B',
-    '--- | ---',
-    '1 | 2',
-    '',
-    '> Quote after table',
-    '',
-    '```markdown',
-    '| Not | A Table |',
-    '| --- | --- |',
-    '```',
-  ].join('\n');
-
-  const blocks = parseLightweightMarkdown(sample);
-  assert.equal(blocks.length, 7);
-  assert.deepEqual(blocks[0], { type: 'heading', level: 2, text: 'Matrix' });
-  assert.deepEqual(blocks[1], { type: 'paragraph', text: 'Intro line right above table:' });
-  assert.deepEqual(blocks[2], {
-    type: 'table',
-    headers: ['Tool', 'Mode', 'Score'],
-    alignments: ['left', 'center', 'right'],
-    rows: [
-      ['`codex | claude`', '**ready**', '98'],
-      ['foo | bar', '[docs](https://cliora.dev)', ''],
-      ['extra', 'col', '100'],
-    ],
-  });
-  assert.deepEqual(blocks[3], {
-    type: 'list',
-    ordered: false,
-    items: ['Next list item without blank line'],
-  });
-  assert.deepEqual(blocks[4], {
-    type: 'table',
-    headers: ['Col A', 'Col B'],
-    alignments: [null, null],
-    rows: [['1', '2']],
-  });
-  assert.deepEqual(blocks[5], { type: 'blockquote', text: 'Quote after table' });
-  assert.deepEqual(blocks[6], {
-    type: 'code',
-    language: 'markdown',
-    code: '| Not | A Table |\n| --- | --- |',
-  });
-
-  // Header-only table (no body rows)
-  const headerOnly = parseLightweightMarkdown('| Name | Value |\n| --- | ---: |');
-  assert.deepEqual(headerOnly, [
-    {
-      type: 'table',
-      headers: ['Name', 'Value'],
-      alignments: [null, 'right'],
-      rows: [],
-    },
-  ]);
-
-  // Non-tables must NOT be misparsed as tables
-  const mismatchedCols = parseLightweightMarkdown('| A | B |\n| --- |\n| 1 | 2 |');
-  assert.equal(mismatchedCols.length, 1);
-  assert.equal(mismatchedCols[0].type, 'paragraph');
-
-  const setextLike = parseLightweightMarkdown('Heading\n---');
-  assert.equal(setextLike.length, 1);
-  assert.equal(setextLike[0].type, 'paragraph');
-
-  const nonDelimiter = parseLightweightMarkdown('| A | B |\n| foo | bar |');
-  assert.equal(nonDelimiter.length, 1);
-  assert.equal(nonDelimiter[0].type, 'paragraph');
-
-  // Inline tokens inside table cell preserve safe links and block javascript: links
-  const cellInline = parseInlineMarkdown('[ok](https://cliora.dev) [bad](javascript:alert(1))');
-  assert.ok(cellInline.some((tok) => tok.type === 'link' && tok.href === 'https://cliora.dev'));
-  assert.equal(
-    cellInline.some((tok) => tok.type === 'link' && tok.href.startsWith('javascript:')),
-    false,
-  );
-});
-
-test('Per-host-and-session draft storage helpers isolate sessions and handle storage errors safely (R2)', () => {
+  // Per-host-and-session draft storage helpers isolate sessions and handle storage errors safely (R2)
+  (() => {
   assert.equal(MOBILE_DRAFT_STORAGE_PREFIX, 'cliora.mobile.draft');
   assert.equal(
     buildSessionDraftStorageKey('host-studio', 'acp-1'),
@@ -1488,9 +1403,10 @@ test('Per-host-and-session draft storage helpers isolate sessions and handle sto
   assert.equal(loadSessionDraft('host-a', 'acp-1', throwingStorage), '');
   assert.equal(saveSessionDraft('host-a', 'acp-1', 'draft', throwingStorage), false);
   assert.equal(clearSessionDraft('host-a', 'acp-1', throwingStorage), false);
-});
+  })();
 
-test('Unread document title formatter, active-session notification suppression, and older-host RPC classification (R5/R7/R8)', () => {
+  // Unread document title formatter, active-session notification suppression, and older-host RPC classification (R5/R7/R8)
+  (() => {
   // 1. Browser tab unread-title badge
   assert.equal(DEFAULT_DOCUMENT_TITLE, 'Cliora');
   assert.equal(formatUnreadDocumentTitle(0), 'Cliora');
@@ -1669,28 +1585,221 @@ test('Unread document title formatter, active-session notification suppression, 
   assert.equal(isUnsupportedHostMethodError(null), false);
   assert.equal(isUnsupportedHostMethodError(undefined), false);
   assert.equal(isUnsupportedHostMethodError({}), false);
+  })();
 });
 
-// ---------------------------------------------------------------------------
-// 12. Prompt-First Session Launcher models: MRU, ACP catalog merge, guards & resume (R4–R8)
-// ---------------------------------------------------------------------------
+test("Markdown, GFM table, KaTeX math parsing, mobileI18n, and diff path disambiguation", () => {
+  // Safe lightweight Markdown parser extracts code blocks, lists, quotes, inline tokens and rejects unsafe javascript: links
+  (() => {
+  const sample = [
+    '## Summary',
+    'Updated `authz.rs` with **strict** *checks* and [docs](https://cliora.dev) plus [bad](javascript:alert(1)).',
+    '',
+    '- First item',
+    '- Second item',
+    '',
+    '> Red line stays desktop-only',
+    '',
+    '```rust',
+    'fn allow_secret() -> bool { false }',
+    '```',
+  ].join('\n');
 
-function createMemoryStorage() {
-  const map = new Map();
-  return {
-    getItem(key) {
-      return map.has(key) ? map.get(key) : null;
-    },
-    setItem(key, value) {
-      map.set(key, String(value));
-    },
-    removeItem(key) {
-      map.delete(key);
-    },
-  };
-}
+  const blocks = parseLightweightMarkdown(sample);
+  assert.equal(blocks.length, 5);
+  assert.deepEqual(blocks[0], { type: 'heading', level: 2, text: 'Summary' });
+  assert.equal(blocks[1].type, 'paragraph');
+  assert.deepEqual(blocks[2], { type: 'list', ordered: false, items: ['First item', 'Second item'] });
+  assert.deepEqual(blocks[3], { type: 'blockquote', text: 'Red line stays desktop-only' });
+  assert.deepEqual(blocks[4], {
+    type: 'code',
+    language: 'rust',
+    code: 'fn allow_secret() -> bool { false }',
+  });
 
-test('mobile Web checks the relay without a ticket and blocks same-origin code exchange only on a known relay', async () => {
+  const inline = parseInlineMarkdown(blocks[1].type === 'paragraph' ? blocks[1].text : '');
+  assert.ok(inline.some((tok) => tok.type === 'code' && tok.text === 'authz.rs'));
+  assert.ok(inline.some((tok) => tok.type === 'bold' && tok.text === 'strict'));
+  assert.ok(inline.some((tok) => tok.type === 'italic' && tok.text === 'checks'));
+  assert.ok(inline.some((tok) => tok.type === 'link' && tok.href === 'https://cliora.dev'));
+  // javascript: link is NOT parsed as a link token
+  assert.equal(
+    inline.some((tok) => tok.type === 'link' && tok.href.startsWith('javascript:')),
+    false,
+  );
+  })();
+
+  // GFM Markdown table parser handles alignments, escaped/code pipes, padding, mixed blocks, and rejects non-tables (R1)
+  (() => {
+  const sample = [
+    '## Matrix',
+    'Intro line right above table:',
+    '| Tool | Mode | Score |',
+    '| :--- | :---: | ---: |',
+    '| `codex | claude` | **ready** | 98 |',
+    '| foo \\| bar | [docs](https://cliora.dev) |',
+    '| extra | col | 100 | ignored |',
+    '- Next list item without blank line',
+    '',
+    'Col A | Col B',
+    '--- | ---',
+    '1 | 2',
+    '',
+    '> Quote after table',
+    '',
+    '```markdown',
+    '| Not | A Table |',
+    '| --- | --- |',
+    '```',
+  ].join('\n');
+
+  const blocks = parseLightweightMarkdown(sample);
+  assert.equal(blocks.length, 7);
+  assert.deepEqual(blocks[0], { type: 'heading', level: 2, text: 'Matrix' });
+  assert.deepEqual(blocks[1], { type: 'paragraph', text: 'Intro line right above table:' });
+  assert.deepEqual(blocks[2], {
+    type: 'table',
+    headers: ['Tool', 'Mode', 'Score'],
+    alignments: ['left', 'center', 'right'],
+    rows: [
+      ['`codex | claude`', '**ready**', '98'],
+      ['foo | bar', '[docs](https://cliora.dev)', ''],
+      ['extra', 'col', '100'],
+    ],
+  });
+  assert.deepEqual(blocks[3], {
+    type: 'list',
+    ordered: false,
+    items: ['Next list item without blank line'],
+  });
+  assert.deepEqual(blocks[4], {
+    type: 'table',
+    headers: ['Col A', 'Col B'],
+    alignments: [null, null],
+    rows: [['1', '2']],
+  });
+  assert.deepEqual(blocks[5], { type: 'blockquote', text: 'Quote after table' });
+  assert.deepEqual(blocks[6], {
+    type: 'code',
+    language: 'markdown',
+    code: '| Not | A Table |\n| --- | --- |',
+  });
+
+  // Header-only table (no body rows)
+  const headerOnly = parseLightweightMarkdown('| Name | Value |\n| --- | ---: |');
+  assert.deepEqual(headerOnly, [
+    {
+      type: 'table',
+      headers: ['Name', 'Value'],
+      alignments: [null, 'right'],
+      rows: [],
+    },
+  ]);
+
+  // Non-tables must NOT be misparsed as tables
+  const mismatchedCols = parseLightweightMarkdown('| A | B |\n| --- |\n| 1 | 2 |');
+  assert.equal(mismatchedCols.length, 1);
+  assert.equal(mismatchedCols[0].type, 'paragraph');
+
+  const setextLike = parseLightweightMarkdown('Heading\n---');
+  assert.equal(setextLike.length, 1);
+  assert.equal(setextLike[0].type, 'paragraph');
+
+  const nonDelimiter = parseLightweightMarkdown('| A | B |\n| foo | bar |');
+  assert.equal(nonDelimiter.length, 1);
+  assert.equal(nonDelimiter[0].type, 'paragraph');
+
+  // Inline tokens inside table cell preserve safe links and block javascript: links
+  const cellInline = parseInlineMarkdown('[ok](https://cliora.dev) [bad](javascript:alert(1))');
+  assert.ok(cellInline.some((tok) => tok.type === 'link' && tok.href === 'https://cliora.dev'));
+  assert.equal(
+    cellInline.some((tok) => tok.type === 'link' && tok.href.startsWith('javascript:')),
+    false,
+  );
+  })();
+
+  // M2 R5: Rich Markdown parser handles GFM task lists, display/inline KaTeX math with currency guards, and unclosed streaming blocks
+  (() => {
+  // GFM task lists
+  assert.deepEqual(parseTaskListItem('[ ] Todo item'), { checked: false, text: 'Todo item' });
+  assert.deepEqual(parseTaskListItem('[x] Done item'), { checked: true, text: 'Done item' });
+  assert.deepEqual(parseTaskListItem('[X] Done upper'), { checked: true, text: 'Done upper' });
+  assert.equal(parseTaskListItem('Regular bullet'), null);
+
+  // Display math (single-line & multi-line) + streaming unclosed fallback
+  const md = [
+    'Before $E = mc^2$ and currency $100 and $200 with code `$x^2$`.',
+    '',
+    '$$',
+    '\\sum_{i=1}^n i = \\frac{n(n+1)}{2}',
+    '$$',
+    '',
+    '$$a^2 + b^2 = c^2$$',
+    '',
+    '$$',
+    'unclosed_streaming_math',
+  ].join('\n');
+
+  const blocks = parseLightweightMarkdown(md);
+  assert.equal(blocks[0].type, 'paragraph');
+  assert.deepEqual(blocks[1], { type: 'math', latex: '\\sum_{i=1}^n i = \\frac{n(n+1)}{2}' });
+  assert.deepEqual(blocks[2], { type: 'math', latex: 'a^2 + b^2 = c^2' });
+  // Unclosed display math stays plain paragraph instead of crashing or swallowing
+  assert.equal(blocks[3].type, 'paragraph');
+  assert.ok(blocks[3].text.includes('unclosed_streaming_math'));
+
+  // Inline math with currency guard
+  const tokens = parseInlineMarkdown(blocks[0].type === 'paragraph' ? blocks[0].text : '');
+  assert.ok(tokens.some((tok) => tok.type === 'math' && tok.text === 'E = mc^2'));
+  assert.ok(tokens.some((tok) => tok.type === 'code' && tok.text === '$x^2$'));
+  // Currency `$100 and $200` MUST NOT become math
+  assert.equal(
+    tokens.some((tok) => tok.type === 'math' && tok.text.includes('100')),
+    false,
+  );
+  })();
+
+  // T5 R9: mobileI18n drops desktop @cliora/i18n/catalog and strict markdownContainsMath ignores ordinary $ characters
+  (() => {
+  const i18nSrc = fs.readFileSync(
+    new URL('../../mobile-app/src/i18n/mobileI18n.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(i18nSrc, /@cliora\/i18n\/catalog/);
+
+  // Ordinary $ characters, shell prompts, currency, and code blocks must NEVER trigger KaTeX download
+  assert.equal(markdownContainsMath('Run `$ npm test` to verify.'), false);
+  assert.equal(markdownContainsMath('$ npm test\necho $HOME'), false);
+  assert.equal(markdownContainsMath('Budget is $100 to $250 per month.'), false);
+  assert.equal(markdownContainsMath('```bash\necho $FOO\n```'), false);
+  assert.equal(markdownContainsMath('```tex\n$$x^2 + y^2 = z^2$$\n```'), false);
+
+  // Genuine inline and display LaTeX math DO trigger KaTeX loading
+  assert.equal(markdownContainsMath('Euler identity: $e^{i\\pi} + 1 = 0$.'), true);
+  assert.equal(markdownContainsMath('$$\nE = mc^2\n$$'), true);
+  })();
+
+  // T5 R7: disambiguateDiffPaths prepends minimal distinguishing parent segments only for colliding basenames
+  (() => {
+  const map = disambiguateDiffPaths([
+    'src/authz.rs',
+    'packages/alpha/index.ts',
+    'packages/beta/index.ts',
+    'crates/a/shared/mod.rs',
+    'crates/b/shared/mod.rs',
+  ]);
+  assert.equal(map.get('src/authz.rs')?.label, 'authz.rs');
+  assert.equal(map.get('src/authz.rs')?.parentHint, null);
+  assert.equal(map.get('packages/alpha/index.ts')?.label, 'alpha/index.ts');
+  assert.equal(map.get('packages/beta/index.ts')?.label, 'beta/index.ts');
+  assert.equal(map.get('crates/a/shared/mod.rs')?.label, 'a/shared/mod.rs');
+  assert.equal(map.get('crates/b/shared/mod.rs')?.label, 'b/shared/mod.rs');
+  })();
+});
+
+test("relay check without ticket and launcherModels MRU, catalog, readiness, and request builders", async () => {
+  // mobile Web checks the relay without a ticket and blocks same-origin code exchange only on a known relay
+  await (async () => {
   const previousWindow = globalThis.window;
   const previousFetch = globalThis.fetch;
   const calls = [];
@@ -1723,9 +1832,10 @@ test('mobile Web checks the relay without a ticket and blocks same-origin code e
     else globalThis.window = previousWindow;
     globalThis.fetch = previousFetch;
   }
-});
+  })();
 
-test('launcherModels: per-host MRU persistence, workspace/project resolution, and adapter capability normalization (R5)', () => {
+  // launcherModels: per-host MRU persistence, workspace/project resolution, and adapter capability normalization (R5)
+  (() => {
   const store = createMemoryStorage();
   assert.equal(buildLauncherMruStorageKey('host-a'), 'cliora.mobile.launcher.mru.host-a');
   assert.equal(loadLauncherMru('host-a', store), null);
@@ -1912,9 +2022,10 @@ test('launcherModels: per-host MRU persistence, workspace/project resolution, an
   assert.equal(extractWorkspaceRepos(catalog.workspaces, 'local').length, 1);
   assert.equal(extractWorkspaceRepos(catalog.workspaces, 'prod-gpu').length, 0);
   assert.equal(extractTargetProjects(catalog, 'prod-gpu')[0].id, 'remote:gpu-train');
-});
+  })();
 
-test('launcherModels: per-host ACP config catalog merge, live snapshot observation, and pre-launch sanitization (R6)', () => {
+  // launcherModels: per-host ACP config catalog merge, live snapshot observation, and pre-launch sanitization (R6)
+  (() => {
   const store = createMemoryStorage();
   const snap = {
     toolId: 'claude',
@@ -1994,9 +2105,10 @@ test('launcherModels: per-host ACP config catalog merge, live snapshot observati
   assert.equal(sanitized.length, 1);
   assert.equal(sanitized[0].selector, 'model');
   assert.equal(sanitized[0].value, 'claude-opus-4');
-});
+  })();
 
-test('launcherModels: launch readiness guards, PTY attachment block, resume helpers, and clean request builders (R4–R8)', () => {
+  // launcherModels: launch readiness guards, PTY attachment block, resume helpers, and clean request builders (R4–R8)
+  (() => {
   const baseCaps = deriveCapabilities({
     permission: 'control',
     allowPersistentRules: false,
@@ -2274,9 +2386,12 @@ test('launcherModels: launch readiness guards, PTY attachment block, resume help
   assert.equal(computeParentDirectory('/'), null);
   assert.equal(computeParentDirectory('C:\\work\\repo'), 'C:\\work');
   assert.equal(computeParentDirectory('C:\\'), null);
+  })();
 });
 
-test('R1 & R2: strips Windows verbatim prefixes, handles mixed slashes/UNC parents, and removes microphone/speech permissions', () => {
+test("Windows verbatim path normalization, permission brake, Git write gate, and PWA SW/push safety", () => {
+  // R1 & R2: strips Windows verbatim prefixes, handles mixed slashes/UNC parents, and removes microphone/speech permissions
+  (() => {
   // Windows verbatim prefix stripping
   assert.equal(stripWindowsVerbatimPrefix('\\\\?\\C:\\Users\\dev\\repo'), 'C:\\Users\\dev\\repo');
   assert.equal(stripWindowsVerbatimPrefix('\\\\?\\UNC\\fileserver\\share\\proj'), '\\\\fileserver\\share\\proj');
@@ -2437,49 +2552,10 @@ test('R1 & R2: strips Windows verbatim prefixes, handles mixed slashes/UNC paren
   assert.ok(!OPTIONAL_ANDROID_FEATURES.includes('android.hardware.microphone'));
   assert.ok(!('NSMicrophoneUsageDescription' in REQUIRED_IOS_PLIST_STRINGS));
   assert.ok(!('NSSpeechRecognitionUsageDescription' in REQUIRED_IOS_PLIST_STRINGS));
-});
+  })();
 
-test('M2 R5: Rich Markdown parser handles GFM task lists, display/inline KaTeX math with currency guards, and unclosed streaming blocks', () => {
-  // GFM task lists
-  assert.deepEqual(parseTaskListItem('[ ] Todo item'), { checked: false, text: 'Todo item' });
-  assert.deepEqual(parseTaskListItem('[x] Done item'), { checked: true, text: 'Done item' });
-  assert.deepEqual(parseTaskListItem('[X] Done upper'), { checked: true, text: 'Done upper' });
-  assert.equal(parseTaskListItem('Regular bullet'), null);
-
-  // Display math (single-line & multi-line) + streaming unclosed fallback
-  const md = [
-    'Before $E = mc^2$ and currency $100 and $200 with code `$x^2$`.',
-    '',
-    '$$',
-    '\\sum_{i=1}^n i = \\frac{n(n+1)}{2}',
-    '$$',
-    '',
-    '$$a^2 + b^2 = c^2$$',
-    '',
-    '$$',
-    'unclosed_streaming_math',
-  ].join('\n');
-
-  const blocks = parseLightweightMarkdown(md);
-  assert.equal(blocks[0].type, 'paragraph');
-  assert.deepEqual(blocks[1], { type: 'math', latex: '\\sum_{i=1}^n i = \\frac{n(n+1)}{2}' });
-  assert.deepEqual(blocks[2], { type: 'math', latex: 'a^2 + b^2 = c^2' });
-  // Unclosed display math stays plain paragraph instead of crashing or swallowing
-  assert.equal(blocks[3].type, 'paragraph');
-  assert.ok(blocks[3].text.includes('unclosed_streaming_math'));
-
-  // Inline math with currency guard
-  const tokens = parseInlineMarkdown(blocks[0].type === 'paragraph' ? blocks[0].text : '');
-  assert.ok(tokens.some((tok) => tok.type === 'math' && tok.text === 'E = mc^2'));
-  assert.ok(tokens.some((tok) => tok.type === 'code' && tok.text === '$x^2$'));
-  // Currency `$100 and $200` MUST NOT become math
-  assert.equal(
-    tokens.some((tok) => tok.type === 'math' && tok.text.includes('100')),
-    false,
-  );
-});
-
-test('M2 R2/R3/R14/R16: Permission profile emergency brake, Git write high-risk gate, line-range mention, and custom agent badge', () => {
+  // M2 R2/R3/R14/R16: Permission profile emergency brake, Git write high-risk gate, line-range mention, and custom agent badge
+  (() => {
   // R3 line-range mention formatting
   assert.equal(formatWorkspaceLineRangeMention('src/App.tsx', 12), '@src/App.tsx:L12');
   assert.equal(formatWorkspaceLineRangeMention('/src/App.tsx', 12, 25), '@src/App.tsx:L12-L25');
@@ -2599,9 +2675,10 @@ test('M2 R2/R3/R14/R16: Permission profile emergency brake, Git write high-risk 
   ]);
   assert.equal(normalized[0].custom, true);
   assert.equal(normalized[1].custom, false);
-});
+  })();
 
-test('M2 R7/R9: PWA Service Worker cache safety policy, deep-link routing, and Web Push HTTPS guard', () => {
+  // M2 R7/R9: PWA Service Worker cache safety policy, deep-link routing, and Web Push HTTPS guard
+  (() => {
   const origin = 'https://studio.tailnet.ts.net';
 
   // Allowed static shell assets
@@ -2722,9 +2799,12 @@ test('M2 R7/R9: PWA Service Worker cache safety policy, deep-link routing, and W
   const b64u = arrayBufferToBase64Url(sampleBytes.buffer);
   assert.ok(!b64u.includes('+') && !b64u.includes('/') && !b64u.includes('='));
   assert.deepEqual(Array.from(urlBase64ToUint8Array(b64u)), Array.from(sampleBytes));
+  })();
 });
 
-test('R7 & R11: mobile companion aligns with shared subagentGroup / nested parent tree, compact Plan, Sheet/Drawer deep inspection, and removes launcher kbd-hint', () => {
+test("subagent group alignment, desensitized push formatting, and media/image budget helpers", () => {
+  // R7 & R11: mobile companion aligns with shared subagentGroup / nested parent tree, compact Plan, Sheet/Drawer deep inspection, and removes launcher kbd-hint
+  (() => {
   // 1. Shared timelineModel keeps parallel subagents outside Process at fixed position and builds nested parent tree
   const timeline = [
     { kind: 'message', id: 'u1', role: 'user', text: 'Run parallel checks', truncated: false, turnId: 't1', subagent: null },
@@ -2774,44 +2854,70 @@ test('R7 & R11: mobile companion aligns with shared subagentGroup / nested paren
   assert.match(timelineSrc, /seg\.kind === 'subagentGroup'/);
   assert.match(timelineSrc, /unifiedProcess: true/);
   assert.match(chatSrc, /testId="step-detail-sheet"/);
-});
+  })();
 
-test('T5 R9: mobileI18n drops desktop @cliora/i18n/catalog and strict markdownContainsMath ignores ordinary $ characters', () => {
-  const i18nSrc = fs.readFileSync(
-    new URL('../../mobile-app/src/i18n/mobileI18n.tsx', import.meta.url),
-    'utf8',
+  // T5 R7: desensitized push formatting shows host_name + closed-set event_kind and strips secrets; iOS non-standalone gets Add to Home Screen guidance
+  (() => {
+  const formatted = formatDesensitizedPushNotification(
+    {
+      host_name: 'Studio-Mac {{cliora-secret:API_KEY}}\n',
+      event_kind: 'approval',
+      title: 'UNTRUSTED RAW PROMPT TEXT',
+      body: 'rm -rf /secret/path',
+    },
+    'zh',
   );
-  assert.doesNotMatch(i18nSrc, /@cliora\/i18n\/catalog/);
+  assert.equal(formatted.title, 'Cliora · Studio-Mac');
+  assert.equal(formatted.body, '等待权限审批');
+  assert.ok(!formatted.title.includes('cliora-secret'));
+  assert.ok(!formatted.body.includes('UNTRUSTED'));
+  assert.ok(!formatted.body.includes('rm -rf'));
 
-  // Ordinary $ characters, shell prompts, currency, and code blocks must NEVER trigger KaTeX download
-  assert.equal(markdownContainsMath('Run `$ npm test` to verify.'), false);
-  assert.equal(markdownContainsMath('$ npm test\necho $HOME'), false);
-  assert.equal(markdownContainsMath('Budget is $100 to $250 per month.'), false);
-  assert.equal(markdownContainsMath('```bash\necho $FOO\n```'), false);
-  assert.equal(markdownContainsMath('```tex\n$$x^2 + y^2 = z^2$$\n```'), false);
+  const enCompleted = formatDesensitizedPushNotification(
+    { host_name: 'BuildBox', event_kind: 'completed' },
+    'en',
+  );
+  assert.equal(enCompleted.title, 'Cliora · BuildBox');
+  assert.equal(enCompleted.body, 'Task completed');
 
-  // Genuine inline and display LaTeX math DO trigger KaTeX loading
-  assert.equal(markdownContainsMath('Euler identity: $e^{i\\pi} + 1 = 0$.'), true);
-  assert.equal(markdownContainsMath('$$\nE = mc^2\n$$'), true);
+  const iosSupport = evaluateWebPushContextSupport({
+    protocol: 'https:',
+    hostname: 'relay.example.com',
+    isSecureContext: true,
+    isNativeApp: false,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1',
+    isStandalone: false,
+    hasServiceWorker: true,
+    hasPushManager: false,
+    hasNotification: false,
+  });
+  assert.deepEqual(iosSupport, { supported: false, reason: 'ios_requires_homescreen' });
+  })();
+
+  // T5 R8: image compressor helpers, aggregate payload budget, HEIC detection, voice support detection, and protocol_version_mismatch classification
+  (() => {
+  assert.equal(isHeicImageFile({ name: 'IMG_001.HEIC', type: '' }), true);
+  assert.equal(isHeicImageFile({ name: 'photo.heif', type: 'image/heif' }), true);
+  assert.equal(isHeicImageFile({ name: 'shot.png', type: 'image/png' }), false);
+
+  assert.deepEqual(computeScaledDimensions(4000, 3000, 2000), { width: 2000, height: 1500, scaled: true });
+  assert.deepEqual(computeScaledDimensions(800, 600, 2048), { width: 800, height: 600, scaled: false });
+  assert.equal(formatCompactImageSize(2 * 1024 * 1024), '2.0 MB');
+
+  assert.equal(checkAggregateImageBudget(1_000_000, 1_000_000).ok, true);
+  assert.equal(checkAggregateImageBudget(MAX_AGGREGATE_ENCODED_IMAGE_BYTES - 100, 500).ok, false);
+
+  assert.equal(classifyConnectionReason('protocol_version_mismatch').code, 'protocol_version_mismatch');
+  assert.equal(
+    classifyPairingError({ code: 'protocol_version_mismatch', message: 'Protocol version mismatch' }),
+    'protocol_version_mismatch',
+  );
+  })();
 });
 
-test('T5 R7: disambiguateDiffPaths prepends minimal distinguishing parent segments only for colliding basenames', () => {
-  const map = disambiguateDiffPaths([
-    'src/authz.rs',
-    'packages/alpha/index.ts',
-    'packages/beta/index.ts',
-    'crates/a/shared/mod.rs',
-    'crates/b/shared/mod.rs',
-  ]);
-  assert.equal(map.get('src/authz.rs')?.label, 'authz.rs');
-  assert.equal(map.get('src/authz.rs')?.parentHint, null);
-  assert.equal(map.get('packages/alpha/index.ts')?.label, 'alpha/index.ts');
-  assert.equal(map.get('packages/beta/index.ts')?.label, 'beta/index.ts');
-  assert.equal(map.get('crates/a/shared/mod.rs')?.label, 'a/shared/mod.rs');
-  assert.equal(map.get('crates/b/shared/mod.rs')?.label, 'b/shared/mod.rs');
-});
-
-test('T5 R9: MobileSessionStore isolates streaming deltas from App meta listeners, deduplicates config fingerprints, and caches per host', () => {
+test("MobileSessionStore streaming isolation, unhydrated delta buffering, and summary reconciliation", () => {
+  // T5 R9: MobileSessionStore isolates streaming deltas from App meta listeners, deduplicates config fingerprints, and caches per host
+  (() => {
   const store = new MobileSessionStore();
   let listCalls = 0;
   let sessionCalls = 0;
@@ -2894,9 +3000,10 @@ test('T5 R9: MobileSessionStore isolates streaming deltas from App meta listener
   unsubList();
   unsubSession();
   unsubPty();
-});
+  })();
 
-test('T5-A2 R9: MobileSessionStore buffers unhydrated deltas until full snapshot arrives and reconciles summary pending counts', () => {
+  // T5-A2 R9: MobileSessionStore buffers unhydrated deltas until full snapshot arrives and reconciles summary pending counts
+  (() => {
   const store = new MobileSessionStore();
 
   // 1. Seed unhydrated summary stub (seq: 0, timeline: [], acpHydrated: false)
@@ -3155,65 +3262,12 @@ test('T5-A2 R9: MobileSessionStore buffers unhydrated deltas until full snapshot
   assert.equal(store.isSessionHydrated('host-1', 'acp-ev-snap'), true);
   assert.equal(store.getAcpSession('host-1', 'acp-ev-snap')?.seq, 12);
   assert.equal(store.getAcpSession('host-1', 'acp-ev-snap')?.timeline[0]?.text, 'Hello world');
+  })();
 });
 
-test('T5 R7: desensitized push formatting shows host_name + closed-set event_kind and strips secrets; iOS non-standalone gets Add to Home Screen guidance', () => {
-  const formatted = formatDesensitizedPushNotification(
-    {
-      host_name: 'Studio-Mac {{cliora-secret:API_KEY}}\n',
-      event_kind: 'approval',
-      title: 'UNTRUSTED RAW PROMPT TEXT',
-      body: 'rm -rf /secret/path',
-    },
-    'zh',
-  );
-  assert.equal(formatted.title, 'Cliora · Studio-Mac');
-  assert.equal(formatted.body, '等待权限审批');
-  assert.ok(!formatted.title.includes('cliora-secret'));
-  assert.ok(!formatted.body.includes('UNTRUSTED'));
-  assert.ok(!formatted.body.includes('rm -rf'));
-
-  const enCompleted = formatDesensitizedPushNotification(
-    { host_name: 'BuildBox', event_kind: 'completed' },
-    'en',
-  );
-  assert.equal(enCompleted.title, 'Cliora · BuildBox');
-  assert.equal(enCompleted.body, 'Task completed');
-
-  const iosSupport = evaluateWebPushContextSupport({
-    protocol: 'https:',
-    hostname: 'relay.example.com',
-    isSecureContext: true,
-    isNativeApp: false,
-    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1',
-    isStandalone: false,
-    hasServiceWorker: true,
-    hasPushManager: false,
-    hasNotification: false,
-  });
-  assert.deepEqual(iosSupport, { supported: false, reason: 'ios_requires_homescreen' });
-});
-
-test('T5 R8: image compressor helpers, aggregate payload budget, HEIC detection, voice support detection, and protocol_version_mismatch classification', () => {
-  assert.equal(isHeicImageFile({ name: 'IMG_001.HEIC', type: '' }), true);
-  assert.equal(isHeicImageFile({ name: 'photo.heif', type: 'image/heif' }), true);
-  assert.equal(isHeicImageFile({ name: 'shot.png', type: 'image/png' }), false);
-
-  assert.deepEqual(computeScaledDimensions(4000, 3000, 2000), { width: 2000, height: 1500, scaled: true });
-  assert.deepEqual(computeScaledDimensions(800, 600, 2048), { width: 800, height: 600, scaled: false });
-  assert.equal(formatCompactImageSize(2 * 1024 * 1024), '2.0 MB');
-
-  assert.equal(checkAggregateImageBudget(1_000_000, 1_000_000).ok, true);
-  assert.equal(checkAggregateImageBudget(MAX_AGGREGATE_ENCODED_IMAGE_BYTES - 100, 500).ok, false);
-
-  assert.equal(classifyConnectionReason('protocol_version_mismatch').code, 'protocol_version_mismatch');
-  assert.equal(
-    classifyPairingError({ code: 'protocol_version_mismatch', message: 'Protocol version mismatch' }),
-    'protocol_version_mismatch',
-  );
-});
-
-test('T5 R6/R9: MobileSessionStore persists windowed ACP pagination, prepends older pages without clobbering live seq/state, and guards non-progress cursors', () => {
+test("MobileSessionStore windowed ACP pagination and PTY replay snapshot classification", () => {
+  // T5 R6/R9: MobileSessionStore persists windowed ACP pagination, prepends older pages without clobbering live seq/state, and guards non-progress cursors
+  (() => {
   const store = new MobileSessionStore();
   let paginationNotifies = 0;
   const unsub = store.subscribeAcpHistoryPagination('host-1', 'acp-long', () => {
@@ -3434,9 +3488,10 @@ test('T5 R6/R9: MobileSessionStore persists windowed ACP pagination, prepends ol
   assert.equal(store.getAcpHistoryPagination('host-1', 'acp-long').totalItems, null);
   assert.ok(paginationNotifies > countBeforeRemove);
   unsub();
-});
+  })();
 
-test('T5 R6.1: isFullPtyReplaySnapshot classifies full snapshots, wrapped mode preludes, and incremental deltas accurately', () => {
+  // T5 R6.1: isFullPtyReplaySnapshot classifies full snapshots, wrapped mode preludes, and incremental deltas accurately
+  (() => {
   // Explicit fullReset (e.g. stream_lagged recovery) is always a full snapshot even when spans match
   assert.equal(
     isFullPtyReplaySnapshot({ start_offset: 0, end_offset: 120, truncated: false }, 120, true),
@@ -3491,4 +3546,5 @@ test('T5 R6.1: isFullPtyReplaySnapshot classifies full snapshots, wrapped mode p
   assert.equal(entry?.replay.end_offset, 1999);
   assert.equal(observedChunksWhenReplayFired, 1);
   unsubReplay();
+  })();
 });

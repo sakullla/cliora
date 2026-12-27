@@ -155,7 +155,9 @@ function sampleSnapshot(overrides = {}) {
   };
 }
 
-test('multi-category @ mentions include files, git diff, terminals, and prompts on local Git sessions', () => {
+test("multi-category @ mentions isolate non-local sessions and strip ANSI while preserving secret placeholders", () => {
+  // multi-category @ mentions include files, git diff, terminals, and prompts on local Git sessions
+  (() => {
   const git = {
     available: true,
     branch: 'feat/auth',
@@ -229,9 +231,10 @@ test('multi-category @ mentions include files, git diff, terminals, and prompts 
   assert.equal(promptOnly.length, 1);
   assert.equal(promptOnly[0].sourceId, 'p1');
   assert.equal(promptOnly[0].promptVersion, 2);
-});
+  })();
 
-test('endpoint / non-local sessions exclude files & git mentions while keeping terminals and prompts available', () => {
+  // endpoint / non-local sessions exclude files & git mentions while keeping terminals and prompts available
+  (() => {
   const categories = availableMentionCategories({ canListFiles: false, hasGit: true });
   assert.deepEqual(categories, [
     { id: 'all', enabled: true },
@@ -258,15 +261,17 @@ test('endpoint / non-local sessions exclude files & git mentions while keeping t
 
   assert.equal(rows.some((row) => row.kind === 'file' || row.kind === 'directory' || row.kind === 'git_diff'), false);
   assert.deepEqual(rows.map((row) => row.kind), ['terminal', 'prompt']);
-});
+  })();
 
-test('removeMentionToken strips only the active @query token without corrupting surrounding draft', () => {
+  // removeMentionToken strips only the active @query token without corrupting surrounding draft
+  (() => {
   const removed = removeMentionToken('Please check @gitdiff now', 13, 21);
   assert.equal(removed.text, 'Please check now');
   assert.equal(removed.caret, 13);
-});
+  })();
 
-test('terminal and git diff context formatters strip ANSI, enforce UTF-8 byte caps, and preserve secret placeholders', () => {
+  // terminal and git diff context formatters strip ANSI, enforce UTF-8 byte caps, and preserve secret placeholders
+  (() => {
   const longTerminal = `${'\u001b[33mwarn\u001b[0m line\n'.repeat(3000)}${SECRET_TOKEN}`;
   const formattedTerm = formatTerminalContextContent({
     command: 'cargo test',
@@ -305,9 +310,12 @@ test('terminal and git diff context formatters strip ANSI, enforce UTF-8 byte ca
   assert.ok(composed.includes('[Note: context truncated to size limit]'));
   assert.ok(composed.endsWith('Explain the test output'));
   assert.equal(composePromptWithContexts('Plain text', [{ id: 'f1', type: 'file', name: 'a.ts', path: 'a.ts' }]), 'Plain text');
+  })();
 });
 
-test('acpSummary builds bounded editable continuation summary, respects upToTurnId, and preserves secret placeholders intact', () => {
+test("ACP summary, Markdown export, and prompt draft insertion redact raw secrets and keep placeholders intact", () => {
+  // acpSummary builds bounded editable continuation summary, respects upToTurnId, and preserves secret placeholders intact
+  (() => {
   assert.equal(buildSessionSummaryPrompt, buildAcpConversationSummary);
   const snap = sampleSnapshot();
 
@@ -340,9 +348,10 @@ test('acpSummary builds bounded editable continuation summary, respects upToTurn
   const truncated = safeTruncatePreservingSecrets(`${prefix}${SECRET_TOKEN} tail`, prefix.length + 12, '…');
   assert.ok(!truncated.includes('{{cliora-secret:123e'), 'Partial secret placeholder must not be emitted');
   assert.equal(truncated, `${prefix}…`);
-});
+  })();
 
-test('acpExport formats Markdown with optional thinking/tools, redacts raw secrets, and keeps {{cliora-secret:...}} verbatim', () => {
+  // acpExport formats Markdown with optional thinking/tools, redacts raw secrets, and keeps {{cliora-secret:...}} verbatim
+  (() => {
   const snap = sampleSnapshot();
 
   const basic = formatAcpMarkdown(snap, {
@@ -422,9 +431,10 @@ test('acpExport formats Markdown with optional thinking/tools, redacts raw secre
   );
   assert.equal(filename, 'cliora-fix-auth-retry-2026-12-07.md');
   assert.ok(!filename.includes('/') && !filename.includes('..'));
-});
+  })();
 
-test('a prompt is inserted at the caret of its own draft, a retry finds the composed text, and an export is saved once', () => {
+  // a prompt is inserted at the caret of its own draft, a retry finds the composed text, and an export is saved once
+  (() => {
   const composerSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpComposer.tsx', import.meta.url), 'utf8');
   // T5-A2 regression guards:
   // 1. Prompt insertion accepts explicit caret position and guards DOM selection & session identity.
@@ -436,4 +446,5 @@ test('a prompt is inserted at the caret of its own draft, a retry finds the comp
   // 3. handleSave guards the entire picker + write lifecycle against double clicks.
   const exportDialogSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpExportDialog.tsx', import.meta.url), 'utf8');
   assert.match(exportDialogSrc, /if \(savingRef\.current \|\| saving\) return;\s*savingRef\.current = true;\s*setSaving\(true\);/);
+  })();
 });

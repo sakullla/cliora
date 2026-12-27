@@ -171,7 +171,52 @@ function createMockWsRegistry() {
 // 1. Pure-TS cryptography (Ed25519, X25519, HKDF, ChaCha20-Poly1305)
 // ---------------------------------------------------------------------------
 
-test('WebIdentityKeyPair & WebPublicIdentity derive ID/fingerprint and enforce strict Ed25519', () => {
+// ---------------------------------------------------------------------------
+// 2. Dual pairing URI (`cliora-pair://` & Web `#pair=`), hash scrubbing & short code
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 3. Browser mixed-content safe route planning
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 4. Relay binary framing codec
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 5. Storage persistence, redaction & per-host isolation
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 6. End-to-end WebCompanionEngine: Direct WS, Relay WS, Catch-up, Revocation & Shutdown
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 7. Native QR barcode scanner state machine (`runBarcodeScannerFlow`)
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 8. PWA manifest, icons & viewport accessibility
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 9. Review regression tests: send+immediate-close ordering, PairResponse close,
+//    single-use hash consumption, and malformed ticket runtime validation
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 10. Short-code HTTP error classification & same-origin runtime guard
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 15. Protocol v2 upgrades: deflate-raw compression, zip-bomb cap,
+//     protocol_version_mismatch, Relay Waiting Room, Happy Eyeballs,
+//     and 2s foreground liveness probe
+// ---------------------------------------------------------------------------
+
+test("crypto identity, X25519+Ed25519 handshake, ChaCha20-Poly1305 cipher, v2 compression, and zero crypto.subtle", async () => {
+  // WebIdentityKeyPair & WebPublicIdentity derive ID/fingerprint and enforce strict Ed25519
+  (() => {
   const kp = WebIdentityKeyPair.generate();
   const pub = kp.publicIdentity();
 
@@ -199,9 +244,10 @@ test('WebIdentityKeyPair & WebPublicIdentity derive ID/fingerprint and enforce s
   assert.throws(() => WebPublicIdentity.fromBytes(identityPoint), {
     code: 'pairing_invalid',
   });
-});
+  })();
 
-test('Mutual X25519+Ed25519 handshake & ChaCha20-Poly1305 SessionCipher enforce anti-replay and direction', () => {
+  // Mutual X25519+Ed25519 handshake & ChaCha20-Poly1305 SessionCipher enforce anti-replay and direction
+  (() => {
   const hostKp = WebIdentityKeyPair.generate();
   const deviceKp = WebIdentityKeyPair.generate();
 
@@ -262,13 +308,124 @@ test('Mutual X25519+Ed25519 handshake & ChaCha20-Poly1305 SessionCipher enforce 
     () => WebServerHandshake.respond(hostKp, badHello, deviceKp.publicIdentity(), 'control', false),
     { code: 'unauthenticated' },
   );
+  })();
+
+  // webEngine has zero crypto.subtle dependencies and authenticates PairRequest MAC + Ed25519
+  (() => {
+  // Static check: no source file in webEngine/ references crypto.subtle.
+  const webEngineDir = path.join(MOBILE_APP_DIR, 'src/lib/webEngine');
+  for (const file of fs.readdirSync(webEngineDir)) {
+    if (!file.endsWith('.ts')) continue;
+    const src = fs.readFileSync(path.join(webEngineDir, file), 'utf8');
+    // Ignore comments mentioning "crypto.subtle" by checking executable tokens outside comments
+    const stripped = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    assert.equal(
+      stripped.includes('subtle'),
+      false,
+      `${file} must not reference crypto.subtle for LAN HTTP non-secure context compatibility`,
+    );
+  }
+
+  // Verify PairRequest HMAC-SHA256 + Ed25519 signature transcript matches specification.
+  const hostKp = WebIdentityKeyPair.generate();
+  const deviceKp = WebIdentityKeyPair.generate();
+  const now = 1_700_000_000;
+  const ticket = issuePairingTicket(
+    hostKp,
+    'LAN Host',
+    [{ kind: 'lan', url: 'ws://192.168.1.50:37219/ws', priority: 10 }],
+    { nowSecs: now, ttlSecs: 300 },
+  );
+  const ephPub = x25519.getPublicKey(x25519.utils.randomSecretKey());
+  const req = buildPairRequest(ticket, deviceKp, ephPub, 'Safari LAN', 'web');
+  const transcript = canonicalPairRequestTranscript(req, ticket.host_id);
+  const expectedMac = encodeBase64(hmac(sha256, decodeBase64(ticket.pairing_secret_b64), transcript));
+  assert.equal(req.mac_b64, expectedMac);
+  deviceKp.publicIdentity().verifyB64(transcript, req.device_signature_b64);
+
+  // Verify WebCompanionEngine captures and scrubs `#pair=...` automatically on boot.
+  const payload = encodeBase64Url(utf8ToBytes(JSON.stringify(ticket)));
+  const scrubbed = [];
+  const engine = new WebCompanionEngine({
+    storage: new MemoryStorage(),
+    consumeLocationHash: true,
+    locationObj: { hash: `#pair=${payload}&session=s-7&kind=acp`, pathname: '/', search: '' },
+    historyObj: {
+      replaceState(_d, _u, url) {
+        scrubbed.push(url);
+      },
+    },
+  });
+  try {
+    assert.deepEqual(scrubbed, ['/']);
+    const pending = engine.peekPendingHashPairing();
+    assert.equal(pending?.targetSessionId, 's-7');
+    assert.equal(pending?.targetSessionKind, 'acp');
+    const consumed = engine.consumePendingHashPairing();
+    assert.equal(consumed?.payload, payload);
+    assert.equal(engine.peekPendingHashPairing(), null);
+  } finally {
+    engine.dispose();
+  }
+  })();
+
+  // v2 SessionCipher deflate-raw compression, incompressible fallback, async path, and zip-bomb cap
+  await (async () => {
+  const hostKp = WebIdentityKeyPair.generate();
+  const deviceKp = WebIdentityKeyPair.generate();
+  const { handshake: clientHs, clientHello } = WebClientHandshake.initiate(
+    deviceKp,
+    hostKp.publicIdentity(),
+    1_700_000_000,
+  );
+  const { handshake: serverHs, serverHello } = WebServerHandshake.respond(
+    hostKp,
+    clientHello,
+    deviceKp.publicIdentity(),
+    'control',
+    false,
+  );
+  const { clientFinish, cipher: clientCipher } = clientHs.processServerHello(serverHello);
+  const { cipher: serverCipher } = serverHs.verifyClientFinish(clientFinish);
+
+  // 1. Repetitive >= 1 KiB payload compresses via deflate-raw (codec = 0x01)
+  const bigObj = { type: 'event', text: 'cliora-acp-log-line-0123456789\n'.repeat(160) };
+  const rawJsonLen = utf8ToBytes(JSON.stringify(bigObj)).length;
+  const compressedFrame = await clientCipher.encryptJsonAsync(bigObj);
+  assert.equal(compressedFrame[0], 0x02);
+  assert.ok(compressedFrame.length < rawJsonLen / 3, 'repetitive payload should shrink >3x');
+  assert.deepEqual(await serverCipher.decryptJsonAsync(compressedFrame), bigObj);
+
+  // 2. Legacy v1 header (0x01) rejected with protocol_version_mismatch without advancing seq
+  const fakeV1Frame = new Uint8Array(compressedFrame);
+  fakeV1Frame[0] = 0x01;
+  assert.throws(
+    () => serverCipher.decrypt(fakeV1Frame),
+    (err) => err && err.code === 'protocol_version_mismatch',
+  );
+  assert.equal(serverCipher.recv.nextExpectedSeq(), 1n);
+
+  // 3. Zip bomb (> MAX_DECOMPRESSED_BYTES = 16 MiB) rejected cleanly without desyncing seq
+  const zlib = process.getBuiltinModule('node:zlib');
+  const hugeZeros = new Uint8Array(17 * 1024 * 1024);
+  const bombDeflated = zlib.deflateRawSync(hugeZeros);
+  const bombInner = new Uint8Array(1 + bombDeflated.length);
+  bombInner[0] = 0x01;
+  bombInner.set(bombDeflated, 1);
+  // Encrypt using seq=1 (clientCipher.send is at seq=1)
+  const bombFrame = clientCipher.send.encryptRawInner(bombInner);
+  assert.throws(
+    () => serverCipher.decrypt(bombFrame),
+    (err) => err && err.code === 'invalid_request',
+  );
+  // Sequence counter must NOT have advanced past 1
+  assert.equal(serverCipher.recv.nextExpectedSeq(), 1n);
+  })();
 });
 
-// ---------------------------------------------------------------------------
-// 2. Dual pairing URI (`cliora-pair://` & Web `#pair=`), hash scrubbing & short code
-// ---------------------------------------------------------------------------
-
-test('Dual pairing parser supports cliora-pair:// and Web #pair=, rejects expired/tampered, and clears hash', async () => {
+test("pairing URI/hash/ticket decoding, short-code redemption, and browser route planning", async () => {
+  // Dual pairing parser supports cliora-pair:// and Web #pair=, rejects expired/tampered, and clears hash
+  await (async () => {
   const hostKp = WebIdentityKeyPair.generate();
   const now = 1_700_000_000;
   const ticket = issuePairingTicket(
@@ -348,13 +505,10 @@ test('Dual pairing parser supports cliora-pair:// and Web #pair=, rejects expire
   assert.equal(redeemed.uri, nativeUri);
   assert.equal(redeemed.targetSessionId, 'acp-42/main');
   assert.equal(redeemed.targetSessionKind, 'acp');
-});
+  })();
 
-// ---------------------------------------------------------------------------
-// 3. Browser mixed-content safe route planning
-// ---------------------------------------------------------------------------
-
-test('planBrowserRoutes blocks non-loopback ws:// on HTTPS pages and prefers same-origin routes', () => {
+  // planBrowserRoutes blocks non-loopback ws:// on HTTPS pages and prefers same-origin routes
+  (() => {
   const endpoints = [
     { kind: 'lan', url: 'ws://192.168.1.10:37219/ws', priority: 10 },
     { kind: 'lan', url: 'ws://192.168.1.50:37219/ws', priority: 10 },
@@ -385,13 +539,432 @@ test('planBrowserRoutes blocks non-loopback ws:// on HTTPS pages and prefers sam
   assert.equal(httpPlan[0].candidate.url, 'ws://192.168.1.50:37219/ws');
   assert.equal(httpPlan[0].skipReason, null);
   assert.equal(httpPlan.filter((r) => r.skipReason).length, 0);
+  })();
+
+  // consumePendingHashPairing returns a post-init #pair=... ticket only once (single-use)
+  (() => {
+  const prevWindow = globalThis.window;
+  const hostKp = WebIdentityKeyPair.generate();
+  const ticket = issuePairingTicket(
+    hostKp,
+    'Hash Host',
+    [{ kind: 'lan', url: 'ws://192.168.1.50:37219/ws', priority: 10 }],
+  );
+  const payload = encodeBase64Url(utf8ToBytes(JSON.stringify(ticket)));
+
+  const mockLocation = { hash: '', pathname: '/', search: '' };
+  const mockHistory = {
+    replaceState(_data, _unused, url) {
+      const idx = typeof url === 'string' ? url.indexOf('#') : -1;
+      mockLocation.hash = idx >= 0 ? url.slice(idx) : '';
+    },
+  };
+
+  globalThis.window = {
+    location: mockLocation,
+    history: mockHistory,
+  };
+
+  try {
+    // Initial boot with empty hash
+    assert.equal(consumePendingHashPairing(), null);
+
+    // Simulate post-init hashchange delivering a new #pair=... ticket
+    mockLocation.hash = `#pair=${payload}&session=acp-99&kind=acp`;
+
+    const first = consumePendingHashPairing();
+    assert.equal(first?.payload, payload);
+    assert.equal(first?.targetSessionId, 'acp-99');
+    assert.equal(mockLocation.hash, '');
+
+    // Second call (e.g. React StrictMode double effect) MUST return null, never replay the ticket
+    const second = consumePendingHashPairing();
+    assert.equal(second, null);
+  } finally {
+    if (prevWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = prevWindow;
+    }
+  }
+  })();
+
+  // decodePairingTicket rejects malformed JSON field types with pairing_invalid (never raw TypeError/RangeError)
+  (() => {
+  const hostKp = WebIdentityKeyPair.generate();
+  const now = 1_700_000_000;
+  const validTicket = issuePairingTicket(
+    hostKp,
+    'Valid Host',
+    [{ kind: 'lan', url: 'ws://192.168.1.50:37219/ws', priority: 10 }],
+    { nowSecs: now, ttlSecs: 300 },
+  );
+
+  const malformedCases = [
+    { ...validTicket, host_name: 12345 },
+    { ...validTicket, host_id: null },
+    { ...validTicket, host_pubkey_b64: 999 },
+    { ...validTicket, pairing_secret_b64: {} },
+    { ...validTicket, host_signature_b64: [] },
+    { ...validTicket, issued_at: 'not-a-number' },
+    { ...validTicket, expires_at: -5 },
+    { ...validTicket, relay_room_id: 42 },
+    { ...validTicket, relay_room_token_b64: true },
+    { ...validTicket, endpoints: [{ kind: 'carrier_pigeon', url: 'ws://x/ws', priority: 1 }] },
+    { ...validTicket, endpoints: [{ kind: 'lan', url: 123, priority: 1 }] },
+    { ...validTicket, endpoints: [{ kind: 'lan', url: 'ws://x/ws', priority: 999 }] },
+    { ...validTicket, endpoints: [null] },
+  ];
+
+  for (const bad of malformedCases) {
+    const badUri = `cliora-pair://v2/${encodeBase64Url(utf8ToBytes(JSON.stringify(bad)))}`;
+    assert.throws(
+      () => decodePairingTicket(badUri, now),
+      (err) => err && err.name === 'ProtocolEngineError' && err.code === 'pairing_invalid',
+      `Expected ProtocolEngineError(pairing_invalid) for ${JSON.stringify(bad)}`,
+    );
+  }
+
+  // Legacy v1 pairing URIs must fail explicitly with protocol_version_mismatch
+  const v1Uri = `cliora-pair://v1/${encodeBase64Url(utf8ToBytes(JSON.stringify({ ...validTicket, version: 1 })))}`;
+  assert.throws(
+    () => decodePairingTicket(v1Uri, now),
+    (err) => err && err.name === 'ProtocolEngineError' && err.code === 'protocol_version_mismatch',
+    'Expected protocol_version_mismatch for legacy v1 pairing URI',
+  );
+  })();
+
+  // redeemPairingShortCode classifies desktop 404/429/500/200 and non-desktop 405/404/200 HTML responses accurately
+  await (async () => {
+  const hostKp = WebIdentityKeyPair.generate();
+  const ticket = issuePairingTicket(
+    hostKp,
+    'Short Code Desktop',
+    [{ kind: 'lan', url: 'ws://192.168.1.50:37219/ws', priority: 10 }],
+  );
+  const validUri = encodePairingUri(ticket);
+
+  const mockFetch = (status, body, contentType = 'application/json; charset=utf-8') => async () =>
+    new Response(body, { status, headers: { 'Content-Type': contentType } });
+
+  // 1. 404 JSON { error: 'invalid_or_expired_code' } -> pairing_expired
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'http://192.168.1.50:37219',
+        'ABCD-2345',
+        mockFetch(404, JSON.stringify({ error: 'invalid_or_expired_code' })),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'pairing_expired' &&
+      err.retryable === false,
+  );
+
+  // 1b. 404 JSON { error: 'pairing_expired' } -> pairing_expired
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'http://192.168.1.50:37219',
+        'ABCD-2345',
+        mockFetch(404, JSON.stringify({ error: 'pairing_expired' })),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'pairing_expired' &&
+      err.retryable === false,
+  );
+
+  // 2. 429 -> rate_limited (retryable: true)
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'http://192.168.1.50:37219',
+        'ABCD-2345',
+        mockFetch(429, JSON.stringify({ error: 'rate_limited' })),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'rate_limited' &&
+      err.retryable === true,
+  );
+
+  // 3. 405 (Relay / static host) -> short_code_unsupported_origin
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'https://relay.example.com',
+        'ABCD-2345',
+        mockFetch(405, JSON.stringify({ error: 'method_not_allowed' })),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'short_code_unsupported_origin' &&
+      err.retryable === false,
+  );
+
+  // 4. 404 non-JSON HTML (non-desktop host) -> short_code_unsupported_origin
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'https://static.example.com',
+        'ABCD-2345',
+        mockFetch(404, '<!doctype html><html><body>404 Not Found</body></html>', 'text/html'),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'short_code_unsupported_origin' &&
+      err.retryable === false,
+  );
+
+  // 4b. 404 non-desktop JSON payload -> short_code_unsupported_origin
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'https://static.example.com',
+        'ABCD-2345',
+        mockFetch(404, JSON.stringify({ error: 'not_found' })),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'short_code_unsupported_origin' &&
+      err.retryable === false,
+  );
+
+  // 5. 200 non-JSON HTML SPA fallback -> short_code_unsupported_origin
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'https://spa-host.example.com',
+        'ABCD-2345',
+        mockFetch(200, '<!doctype html><html><div id="root"></div></html>', 'text/html'),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'short_code_unsupported_origin' &&
+      err.retryable === false,
+  );
+
+  // 6. 500 JSON error -> short_code_failed
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'http://192.168.1.50:37219',
+        'ABCD-2345',
+        mockFetch(500, JSON.stringify({ error: 'internal_server_error' })),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'short_code_failed' &&
+      err.retryable === true,
+  );
+
+  // 6b. 400 JSON error -> short_code_failed
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'http://192.168.1.50:37219',
+        'ABCD-2345',
+        mockFetch(400, JSON.stringify({ error: 'invalid_json' })),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'short_code_failed' &&
+      err.retryable === false,
+  );
+
+  // 7. 200 valid JSON missing `uri` -> pairing_invalid
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'http://192.168.1.50:37219',
+        'ABCD-2345',
+        mockFetch(200, JSON.stringify({ ticketId: ticket.ticket_id })),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'pairing_invalid' &&
+      err.retryable === false,
+  );
+
+  // 8. 200 valid JSON -> decoded ShortCodeRedeemResult
+  const redeemed = await redeemPairingShortCode(
+    'http://192.168.1.50:37219/',
+    'ABCD-2345',
+    mockFetch(
+      200,
+      JSON.stringify({
+        uri: validUri,
+        ticketId: ticket.ticket_id,
+        expiresAt: ticket.expires_at,
+        targetSessionId: 'acp-7',
+        targetSessionKind: 'ACP',
+      }),
+    ),
+  );
+  assert.deepEqual(redeemed, {
+    uri: validUri,
+    ticketId: ticket.ticket_id,
+    expiresAt: ticket.expires_at,
+    targetSessionId: 'acp-7',
+    targetSessionKind: 'acp',
+  });
+  })();
+
+  // canRedeemSameOriginShortCode and mobileClient.redeemPairingShortCode guard non-Web/Tauri origins and support test bridges
+  await (async () => {
+  const prevWindow = globalThis.window;
+  const prevFetch = globalThis.fetch;
+  let fetchCalls = 0;
+
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error('fetch should not have been called');
+  };
+
+  try {
+    // 1. Desktop-served LAN HTTP Web origin -> allowed
+    globalThis.window = {
+      location: {
+        protocol: 'http:',
+        hostname: '192.168.1.50',
+        origin: 'http://192.168.1.50:37219',
+      },
+    };
+    assert.equal(canRedeemSameOriginShortCode(), true);
+
+    // 2. HTTPS tunnel Web origin -> allowed
+    globalThis.window = {
+      location: {
+        protocol: 'https:',
+        hostname: 'studio.trycloudflare.com',
+        origin: 'https://studio.trycloudflare.com',
+      },
+    };
+    assert.equal(canRedeemSameOriginShortCode(), true);
+
+    // 3. Tauri native WebView (`__TAURI_INTERNALS__`) -> blocked without fetch
+    globalThis.window = {
+      __TAURI_INTERNALS__: { invoke: async () => null },
+      location: {
+        protocol: 'tauri:',
+        hostname: 'localhost',
+        origin: 'tauri://localhost',
+      },
+    };
+    assert.equal(canRedeemSameOriginShortCode(), false);
+    await assert.rejects(
+      () => redeemClientShortCode('ABCD-2345'),
+      (err) => err.code === 'short_code_unsupported_origin' && err.retryable === false,
+    );
+    assert.equal(fetchCalls, 0);
+
+    // 4. Android/Windows Tauri WebView hostname `http://tauri.localhost` -> blocked without fetch
+    globalThis.window = {
+      location: {
+        protocol: 'http:',
+        hostname: 'tauri.localhost',
+        origin: 'http://tauri.localhost',
+      },
+    };
+    assert.equal(canRedeemSameOriginShortCode(), false);
+    await assert.rejects(
+      () => redeemClientShortCode('ABCD-2345'),
+      (err) => err.code === 'short_code_unsupported_origin' && err.retryable === false,
+    );
+    assert.equal(fetchCalls, 0);
+
+    // 5. Injected Native App bridge (no redeemShortCode, no override) -> blocked without fetch
+    globalThis.window = {
+      __CLIORA_MOBILE_BRIDGE__: {
+        invoke: async () => null,
+      },
+      location: {
+        protocol: 'http:',
+        hostname: '127.0.0.1',
+        origin: 'http://127.0.0.1:4173',
+      },
+    };
+    assert.equal(canRedeemSameOriginShortCode(), false);
+    await assert.rejects(
+      () => redeemClientShortCode('ABCD-2345'),
+      (err) => err.code === 'short_code_unsupported_origin' && err.retryable === false,
+    );
+    assert.equal(fetchCalls, 0);
+
+    // 6. Injected bridge with `redeemShortCode` -> allowed & delegates + normalizes errors
+    let delegatedCode = null;
+    globalThis.window = {
+      __CLIORA_MOBILE_BRIDGE__: {
+        invoke: async () => null,
+        redeemShortCode: async (code) => {
+          delegatedCode = code;
+          if (code === 'FAIL-9999') {
+            throw { code: 'short_code_unsupported_origin', message: 'Relay 405', retryable: false };
+          }
+          return {
+            uri: 'cliora-pair://v1/mock',
+            ticketId: 't-1',
+            expiresAt: 1_800_000_000,
+            targetSessionId: 'acp-1',
+            targetSessionKind: 'acp',
+          };
+        },
+      },
+      location: {
+        protocol: 'http:',
+        hostname: '127.0.0.1',
+        origin: 'http://127.0.0.1:4173',
+      },
+    };
+    assert.equal(canRedeemSameOriginShortCode(), true);
+    const bridgeResult = await redeemClientShortCode('ABCD-2345');
+    assert.equal(delegatedCode, 'ABCD-2345');
+    assert.equal(bridgeResult.uri, 'cliora-pair://v1/mock');
+    await assert.rejects(
+      () => redeemClientShortCode('FAIL-9999'),
+      (err) => err.code === 'short_code_unsupported_origin' && err.message === 'Relay 405',
+    );
+    assert.equal(fetchCalls, 0);
+
+    // 7. Injected bridge with explicit `canRedeemSameOriginShortCode: false` overrides `redeemShortCode`
+    let shouldNotBeCalled = false;
+    globalThis.window = {
+      __CLIORA_MOBILE_BRIDGE__: {
+        invoke: async () => null,
+        canRedeemSameOriginShortCode: false,
+        redeemShortCode: async () => {
+          shouldNotBeCalled = true;
+          throw new Error('should not run');
+        },
+      },
+      location: {
+        protocol: 'http:',
+        hostname: '127.0.0.1',
+        origin: 'http://127.0.0.1:4173',
+      },
+    };
+    assert.equal(canRedeemSameOriginShortCode(), false);
+    await assert.rejects(
+      () => redeemClientShortCode('ABCD-2345'),
+      (err) => err.code === 'short_code_unsupported_origin' && err.retryable === false,
+    );
+    assert.equal(shouldNotBeCalled, false);
+    assert.equal(fetchCalls, 0);
+  } finally {
+    if (prevWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = prevWindow;
+    }
+    globalThis.fetch = prevFetch;
+  }
+  })();
 });
 
-// ---------------------------------------------------------------------------
-// 4. Relay binary framing codec
-// ---------------------------------------------------------------------------
-
-test('RelayFrame encode/decode round-trips Register, Forward opaque payload, and control signals', () => {
+test("RelayFrame codec, WebMobileStore persistence/secret isolation, and PWA manifest/scanner flows", async () => {
+  // RelayFrame encode/decode round-trips Register, Forward opaque payload, and control signals
+  (() => {
   const token = utf8ToBytes('super-secret-relay-room-token');
   const reg = buildRelayRegister(token, 'room-42', 'client', null, 1_700_000_000, encodeBase64(new Uint8Array(16)));
   const encodedReg = encodeRelayFrame({ type: 'register', data: reg });
@@ -412,13 +985,10 @@ test('RelayFrame encode/decode round-trips Register, Forward opaque payload, and
     encodeRelayFrame({ type: 'host_offline', room_id: 'room-42', reason: 'sleeping' }),
   );
   assert.deepEqual(offline, { type: 'host_offline', room_id: 'room-42', reason: 'sleeping' });
-});
+  })();
 
-// ---------------------------------------------------------------------------
-// 5. Storage persistence, redaction & per-host isolation
-// ---------------------------------------------------------------------------
-
-test('WebMobileStore persists web identity, isolates per-host caches, and never leaks secrets in DTOs', () => {
+  // WebMobileStore persists web identity, isolates per-host caches, and never leaks secrets in DTOs
+  (() => {
   const mem = new MemoryStorage();
   const store1 = new WebMobileStore(mem);
   const id1 = store1.deviceIdentitySummary();
@@ -501,13 +1071,139 @@ test('WebMobileStore persists web identity, isolates per-host caches, and never 
   store2.removeHost(hostIdA);
   assert.equal(store2.loadOverviewCache(hostIdA), null);
   assert.equal(store2.loadOverviewCache(hostIdB)?.snapshot.host_name, 'Linux Box');
+  })();
+
+  // scanner startup failures stay retryable and never echo raw plugin diagnostics
+  await (async () => {
+  for (const [message, reason] of [
+    ['CAMERA_IN_USE', 'camera_busy'],
+    ['Camera initialization failed: sensitive details', 'scan_failed'],
+  ]) {
+    const doc = { dataset: {} };
+    const result = await runBarcodeScannerFlow({
+      Format: { QRCode: 'QR_CODE' },
+      checkPermissions: async () => 'granted',
+      scan: async () => { throw new Error(message); },
+    }, doc);
+    assert.deepEqual(result, { status: 'failed', reason });
+    assert.equal(doc.dataset.qrScanning, undefined);
+  }
+  })();
+
+  // runBarcodeScannerFlow handles scanned, prompt->denied, cancelled, unsupported, and data-qr-scanning cleanup
+  await (async () => {
+  const makeDoc = () => ({ dataset: {} });
+
+  // Case 1: Granted & scanned, verifies `data-qr-scanning` is set during scan and removed after.
+  {
+    const doc = makeDoc();
+    let seenDuringScan = null;
+    const res = await runBarcodeScannerFlow(
+      {
+        Format: { QRCode: 'QR_CODE' },
+        checkPermissions: async () => 'granted',
+        requestPermissions: async () => 'granted',
+        scan: async () => {
+          seenDuringScan = doc.dataset.qrScanning;
+          return { content: 'https://demo.trycloudflare.com/#pair=abc123' };
+        },
+        cancel: async () => {},
+      },
+      doc,
+    );
+    assert.equal(seenDuringScan, 'true');
+    assert.equal(doc.dataset.qrScanning, undefined);
+    assert.deepEqual(res, {
+      status: 'scanned',
+      value: 'https://demo.trycloudflare.com/#pair=abc123',
+    });
+  }
+
+  // Case 2: Prompt -> requestPermissions denied -> structured `denied`
+  {
+    const doc = makeDoc();
+    let scanCalled = false;
+    const res = await runBarcodeScannerFlow(
+      {
+        Format: { QRCode: 'QR_CODE' },
+        checkPermissions: async () => 'prompt',
+        requestPermissions: async () => 'denied',
+        scan: async () => {
+          scanCalled = true;
+          return { content: 'never' };
+        },
+        cancel: async () => {},
+      },
+      doc,
+    );
+    assert.equal(scanCalled, false);
+    assert.equal(res.status, 'denied');
+    assert.equal(doc.dataset.qrScanning, undefined);
+  }
+
+  // Case 3: User cancels scan -> structured `cancelled` & cleanup
+  {
+    const doc = makeDoc();
+    const res = await runBarcodeScannerFlow(
+      {
+        Format: { QRCode: 'QR_CODE' },
+        checkPermissions: async () => 'granted',
+        requestPermissions: async () => 'granted',
+        scan: async () => {
+          assert.equal(doc.dataset.qrScanning, 'true');
+          throw new Error('User cancelled barcode scanning');
+        },
+        cancel: async () => {},
+      },
+      doc,
+    );
+    assert.deepEqual(res, { status: 'cancelled' });
+    assert.equal(doc.dataset.qrScanning, undefined);
+  }
+
+  // Case 4: Plugin unsupported on platform -> structured `unsupported`
+  {
+    const doc = makeDoc();
+    const res = await runBarcodeScannerFlow(
+      {
+        Format: { QRCode: 'QR_CODE' },
+        checkPermissions: async () => {
+          throw new Error('Plugin barcode-scanner is not implemented on desktop');
+        },
+        requestPermissions: async () => 'denied',
+        scan: async () => ({ content: '' }),
+        cancel: async () => {},
+      },
+      doc,
+    );
+    assert.equal(res.status, 'unsupported');
+    assert.equal(doc.dataset.qrScanning, undefined);
+  }
+  })();
+
+  // PWA manifest, icons, and accessible viewport (no user-scalable=no) are configured
+  (() => {
+  const manifestPath = path.join(MOBILE_APP_DIR, 'public/manifest.webmanifest');
+  const htmlPath = path.join(MOBILE_APP_DIR, 'index.html');
+
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(manifest.display, 'standalone');
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
+  for (const icon of manifest.icons) {
+    const rel = icon.src.replace(/^\/+/, '');
+    const iconFile = path.join(MOBILE_APP_DIR, 'public', rel);
+    assert.ok(fs.existsSync(iconFile), `Missing PWA icon referenced by manifest: ${icon.src}`);
+  }
+
+  const html = fs.readFileSync(htmlPath, 'utf8');
+  assert.ok(html.includes('rel="manifest"'), 'index.html must link manifest.webmanifest');
+  assert.ok(!html.includes('user-scalable=no'), 'index.html must not block pinch zoom with user-scalable=no');
+  })();
 });
 
-// ---------------------------------------------------------------------------
-// 6. End-to-end WebCompanionEngine: Direct WS, Relay WS, Catch-up, Revocation & Shutdown
-// ---------------------------------------------------------------------------
-
-test('WebCompanionEngine completes Direct WS pairing, E2EE RPC, live events, cache fallback & revocation lockout', async () => {
+test("WebCompanionEngine Direct WS pairing, E2EE RPC, plaintext rejection, and pairWithUri cleanup", async () => {
+  // WebCompanionEngine completes Direct WS pairing, E2EE RPC, live events, cache fallback & revocation lockout
+  await (async () => {
   const hostKp = WebIdentityKeyPair.generate();
   const hostUrl = 'ws://192.168.1.50:37219/ws';
   const registry = createMockWsRegistry();
@@ -738,9 +1434,108 @@ test('WebCompanionEngine completes Direct WS pairing, E2EE RPC, live events, cac
   } finally {
     engine.dispose();
   }
+  })();
+
+  // Direct WS transport rejects unexpected plaintext text frames (no plaintext downgrade)
+  await (async () => {
+  const hostKp = WebIdentityKeyPair.generate();
+  const hostUrl = 'ws://192.168.1.77:37219/ws';
+  const registry = createMockWsRegistry();
+  const now = Math.floor(Date.now() / 1000);
+  const ticket = issuePairingTicket(
+    hostKp,
+    'Plaintext Attacker',
+    [{ kind: 'lan', url: hostUrl, priority: 10 }],
+    { nowSecs: now, ttlSecs: 300 },
+  );
+
+  registry.register(hostUrl, (peer) => {
+    peer.onClientMessage = () => {
+      peer.sendText('{"stage":"pair_response","fake":true}');
+    };
+  });
+
+  const engine = new WebCompanionEngine({
+    storage: new MemoryStorage(),
+    webSocketFactory: registry.factory,
+    pageOrigin: { protocol: 'http:', host: '192.168.1.77:37219' },
+    autoReconnect: false,
+    consumeLocationHash: false,
+  });
+
+  try {
+    await assert.rejects(
+      () => engine.invoke('mobile_pair_host', { uri: encodePairingUri(ticket) }),
+      (err) => err.code === 'reconnecting',
+    );
+  } finally {
+    engine.dispose();
+  }
+  })();
+
+  // pairWithUri closes transport cleanly when PairResponse verification throws
+  await (async () => {
+  const hostKp = WebIdentityKeyPair.generate();
+  const wrongHostKp = WebIdentityKeyPair.generate();
+  const hostUrl = 'ws://192.168.1.90:37219/ws';
+  const registry = createMockWsRegistry();
+  const now = Math.floor(Date.now() / 1000);
+  const ticket = issuePairingTicket(
+    hostKp,
+    'Real Host',
+    [{ kind: 'lan', url: hostUrl, priority: 10 }],
+    { nowSecs: now, ttlSecs: 300 },
+  );
+
+  let serverPeerRef = null;
+  registry.register(hostUrl, (peer) => {
+    serverPeerRef = peer;
+    peer.onClientMessage = (bytes) => {
+      const msg = JSON.parse(bytesToUtf8(bytes));
+      if (msg.stage === 'pair_request') {
+        const devicePub = WebPublicIdentity.fromB64(msg.device_pubkey_b64);
+        // Signed by the WRONG host key -> verifyPairResponse will throw!
+        const forgedResp = signPairResponse(
+          wrongHostKp,
+          msg.ticket_id,
+          'Evil Host',
+          devicePub,
+          'control',
+          [{ kind: 'lan', url: hostUrl, priority: 10 }],
+          null,
+          now,
+        );
+        peer.sendBinary(utf8ToBytes(JSON.stringify({ stage: 'pair_response', ...forgedResp })));
+      }
+    };
+  });
+
+  const engine = new WebCompanionEngine({
+    storage: new MemoryStorage(),
+    webSocketFactory: registry.factory,
+    pageOrigin: { protocol: 'http:', host: '192.168.1.90:37219' },
+    autoReconnect: false,
+    consumeLocationHash: false,
+  });
+
+  try {
+    await assert.rejects(
+      () => engine.invoke('mobile_pair_host', { uri: encodePairingUri(ticket) }),
+      (err) => err.code === 'pairing_invalid',
+    );
+    assert.ok(
+      serverPeerRef.clientClosedCount >= 1,
+      'Transport WebSocket must be closed when verifyPairResponse throws',
+    );
+  } finally {
+    engine.dispose();
+  }
+  })();
 });
 
-test('WebCompanionEngine communicates over Relay binary Forward frames and handles HostOffline', async () => {
+test("WebCompanionEngine Relay binary Forward frames and Direct/Relay terminal frame preservation", async () => {
+  // WebCompanionEngine communicates over Relay binary Forward frames and handles HostOffline
+  await (async () => {
   const hostKp = WebIdentityKeyPair.generate();
   const relayUrl = 'wss://relay.example.com/ws';
   const roomId = 'room-relay-1';
@@ -905,240 +1700,10 @@ test('WebCompanionEngine communicates over Relay binary Forward frames and handl
   } finally {
     engine.dispose();
   }
-});
+  })();
 
-test('Direct WS transport rejects unexpected plaintext text frames (no plaintext downgrade)', async () => {
-  const hostKp = WebIdentityKeyPair.generate();
-  const hostUrl = 'ws://192.168.1.77:37219/ws';
-  const registry = createMockWsRegistry();
-  const now = Math.floor(Date.now() / 1000);
-  const ticket = issuePairingTicket(
-    hostKp,
-    'Plaintext Attacker',
-    [{ kind: 'lan', url: hostUrl, priority: 10 }],
-    { nowSecs: now, ttlSecs: 300 },
-  );
-
-  registry.register(hostUrl, (peer) => {
-    peer.onClientMessage = () => {
-      peer.sendText('{"stage":"pair_response","fake":true}');
-    };
-  });
-
-  const engine = new WebCompanionEngine({
-    storage: new MemoryStorage(),
-    webSocketFactory: registry.factory,
-    pageOrigin: { protocol: 'http:', host: '192.168.1.77:37219' },
-    autoReconnect: false,
-    consumeLocationHash: false,
-  });
-
-  try {
-    await assert.rejects(
-      () => engine.invoke('mobile_pair_host', { uri: encodePairingUri(ticket) }),
-      (err) => err.code === 'reconnecting',
-    );
-  } finally {
-    engine.dispose();
-  }
-});
-
-// ---------------------------------------------------------------------------
-// 7. Native QR barcode scanner state machine (`runBarcodeScannerFlow`)
-// ---------------------------------------------------------------------------
-
-test('scanner startup failures stay retryable and never echo raw plugin diagnostics', async () => {
-  for (const [message, reason] of [
-    ['CAMERA_IN_USE', 'camera_busy'],
-    ['Camera initialization failed: sensitive details', 'scan_failed'],
-  ]) {
-    const doc = { dataset: {} };
-    const result = await runBarcodeScannerFlow({
-      Format: { QRCode: 'QR_CODE' },
-      checkPermissions: async () => 'granted',
-      scan: async () => { throw new Error(message); },
-    }, doc);
-    assert.deepEqual(result, { status: 'failed', reason });
-    assert.equal(doc.dataset.qrScanning, undefined);
-  }
-});
-
-test('runBarcodeScannerFlow handles scanned, prompt->denied, cancelled, unsupported, and data-qr-scanning cleanup', async () => {
-  const makeDoc = () => ({ dataset: {} });
-
-  // Case 1: Granted & scanned, verifies `data-qr-scanning` is set during scan and removed after.
-  {
-    const doc = makeDoc();
-    let seenDuringScan = null;
-    const res = await runBarcodeScannerFlow(
-      {
-        Format: { QRCode: 'QR_CODE' },
-        checkPermissions: async () => 'granted',
-        requestPermissions: async () => 'granted',
-        scan: async () => {
-          seenDuringScan = doc.dataset.qrScanning;
-          return { content: 'https://demo.trycloudflare.com/#pair=abc123' };
-        },
-        cancel: async () => {},
-      },
-      doc,
-    );
-    assert.equal(seenDuringScan, 'true');
-    assert.equal(doc.dataset.qrScanning, undefined);
-    assert.deepEqual(res, {
-      status: 'scanned',
-      value: 'https://demo.trycloudflare.com/#pair=abc123',
-    });
-  }
-
-  // Case 2: Prompt -> requestPermissions denied -> structured `denied`
-  {
-    const doc = makeDoc();
-    let scanCalled = false;
-    const res = await runBarcodeScannerFlow(
-      {
-        Format: { QRCode: 'QR_CODE' },
-        checkPermissions: async () => 'prompt',
-        requestPermissions: async () => 'denied',
-        scan: async () => {
-          scanCalled = true;
-          return { content: 'never' };
-        },
-        cancel: async () => {},
-      },
-      doc,
-    );
-    assert.equal(scanCalled, false);
-    assert.equal(res.status, 'denied');
-    assert.equal(doc.dataset.qrScanning, undefined);
-  }
-
-  // Case 3: User cancels scan -> structured `cancelled` & cleanup
-  {
-    const doc = makeDoc();
-    const res = await runBarcodeScannerFlow(
-      {
-        Format: { QRCode: 'QR_CODE' },
-        checkPermissions: async () => 'granted',
-        requestPermissions: async () => 'granted',
-        scan: async () => {
-          assert.equal(doc.dataset.qrScanning, 'true');
-          throw new Error('User cancelled barcode scanning');
-        },
-        cancel: async () => {},
-      },
-      doc,
-    );
-    assert.deepEqual(res, { status: 'cancelled' });
-    assert.equal(doc.dataset.qrScanning, undefined);
-  }
-
-  // Case 4: Plugin unsupported on platform -> structured `unsupported`
-  {
-    const doc = makeDoc();
-    const res = await runBarcodeScannerFlow(
-      {
-        Format: { QRCode: 'QR_CODE' },
-        checkPermissions: async () => {
-          throw new Error('Plugin barcode-scanner is not implemented on desktop');
-        },
-        requestPermissions: async () => 'denied',
-        scan: async () => ({ content: '' }),
-        cancel: async () => {},
-      },
-      doc,
-    );
-    assert.equal(res.status, 'unsupported');
-    assert.equal(doc.dataset.qrScanning, undefined);
-  }
-});
-
-// ---------------------------------------------------------------------------
-// 8. PWA manifest, icons & viewport accessibility
-// ---------------------------------------------------------------------------
-
-test('PWA manifest, icons, and accessible viewport (no user-scalable=no) are configured', () => {
-  const manifestPath = path.join(MOBILE_APP_DIR, 'public/manifest.webmanifest');
-  const htmlPath = path.join(MOBILE_APP_DIR, 'index.html');
-
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  assert.equal(manifest.display, 'standalone');
-  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
-  for (const icon of manifest.icons) {
-    const rel = icon.src.replace(/^\/+/, '');
-    const iconFile = path.join(MOBILE_APP_DIR, 'public', rel);
-    assert.ok(fs.existsSync(iconFile), `Missing PWA icon referenced by manifest: ${icon.src}`);
-  }
-
-  const html = fs.readFileSync(htmlPath, 'utf8');
-  assert.ok(html.includes('rel="manifest"'), 'index.html must link manifest.webmanifest');
-  assert.ok(!html.includes('user-scalable=no'), 'index.html must not block pinch zoom with user-scalable=no');
-});
-
-test('webEngine has zero crypto.subtle dependencies and authenticates PairRequest MAC + Ed25519', () => {
-  // Static check: no source file in webEngine/ references crypto.subtle.
-  const webEngineDir = path.join(MOBILE_APP_DIR, 'src/lib/webEngine');
-  for (const file of fs.readdirSync(webEngineDir)) {
-    if (!file.endsWith('.ts')) continue;
-    const src = fs.readFileSync(path.join(webEngineDir, file), 'utf8');
-    // Ignore comments mentioning "crypto.subtle" by checking executable tokens outside comments
-    const stripped = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-    assert.equal(
-      stripped.includes('subtle'),
-      false,
-      `${file} must not reference crypto.subtle for LAN HTTP non-secure context compatibility`,
-    );
-  }
-
-  // Verify PairRequest HMAC-SHA256 + Ed25519 signature transcript matches specification.
-  const hostKp = WebIdentityKeyPair.generate();
-  const deviceKp = WebIdentityKeyPair.generate();
-  const now = 1_700_000_000;
-  const ticket = issuePairingTicket(
-    hostKp,
-    'LAN Host',
-    [{ kind: 'lan', url: 'ws://192.168.1.50:37219/ws', priority: 10 }],
-    { nowSecs: now, ttlSecs: 300 },
-  );
-  const ephPub = x25519.getPublicKey(x25519.utils.randomSecretKey());
-  const req = buildPairRequest(ticket, deviceKp, ephPub, 'Safari LAN', 'web');
-  const transcript = canonicalPairRequestTranscript(req, ticket.host_id);
-  const expectedMac = encodeBase64(hmac(sha256, decodeBase64(ticket.pairing_secret_b64), transcript));
-  assert.equal(req.mac_b64, expectedMac);
-  deviceKp.publicIdentity().verifyB64(transcript, req.device_signature_b64);
-
-  // Verify WebCompanionEngine captures and scrubs `#pair=...` automatically on boot.
-  const payload = encodeBase64Url(utf8ToBytes(JSON.stringify(ticket)));
-  const scrubbed = [];
-  const engine = new WebCompanionEngine({
-    storage: new MemoryStorage(),
-    consumeLocationHash: true,
-    locationObj: { hash: `#pair=${payload}&session=s-7&kind=acp`, pathname: '/', search: '' },
-    historyObj: {
-      replaceState(_d, _u, url) {
-        scrubbed.push(url);
-      },
-    },
-  });
-  try {
-    assert.deepEqual(scrubbed, ['/']);
-    const pending = engine.peekPendingHashPairing();
-    assert.equal(pending?.targetSessionId, 's-7');
-    assert.equal(pending?.targetSessionKind, 'acp');
-    const consumed = engine.consumePendingHashPairing();
-    assert.equal(consumed?.payload, payload);
-    assert.equal(engine.peekPendingHashPairing(), null);
-  } finally {
-    engine.dispose();
-  }
-});
-
-// ---------------------------------------------------------------------------
-// 9. Review regression tests: send+immediate-close ordering, PairResponse close,
-//    single-use hash consumption, and malformed ticket runtime validation
-// ---------------------------------------------------------------------------
-
-test('Direct WS preserves terminal frames (HostShuttingDown, Reject) when server closes immediately (ArrayBuffer & Blob)', async () => {
+  // Direct WS preserves terminal frames (HostShuttingDown, Reject) when server closes immediately (ArrayBuffer & Blob)
+  await (async () => {
   for (const useBlob of [false, true]) {
     const hostKp = WebIdentityKeyPair.generate();
     const hostUrl = `ws://192.168.1.${useBlob ? '81' : '80'}:37219/ws`;
@@ -1339,9 +1904,10 @@ test('Direct WS preserves terminal frames (HostShuttingDown, Reject) when server
       engine.dispose();
     }
   }
-});
+  })();
 
-test('Relay WS preserves back-to-back RelayRegistered + Forward(Reject) + immediate close without race (ArrayBuffer & Blob)', async () => {
+  // Relay WS preserves back-to-back RelayRegistered + Forward(Reject) + immediate close without race (ArrayBuffer & Blob)
+  await (async () => {
   for (const asBlob of [false, true]) {
     const hostKp = WebIdentityKeyPair.generate();
     const relayUrl = `wss://relay-${asBlob ? 'blob' : 'buf'}.example.com/ws`;
@@ -1405,487 +1971,12 @@ test('Relay WS preserves back-to-back RelayRegistered + Forward(Reject) + immedi
       engine.dispose();
     }
   }
+  })();
 });
 
-test('pairWithUri closes transport cleanly when PairResponse verification throws', async () => {
-  const hostKp = WebIdentityKeyPair.generate();
-  const wrongHostKp = WebIdentityKeyPair.generate();
-  const hostUrl = 'ws://192.168.1.90:37219/ws';
-  const registry = createMockWsRegistry();
-  const now = Math.floor(Date.now() / 1000);
-  const ticket = issuePairingTicket(
-    hostKp,
-    'Real Host',
-    [{ kind: 'lan', url: hostUrl, priority: 10 }],
-    { nowSecs: now, ttlSecs: 300 },
-  );
-
-  let serverPeerRef = null;
-  registry.register(hostUrl, (peer) => {
-    serverPeerRef = peer;
-    peer.onClientMessage = (bytes) => {
-      const msg = JSON.parse(bytesToUtf8(bytes));
-      if (msg.stage === 'pair_request') {
-        const devicePub = WebPublicIdentity.fromB64(msg.device_pubkey_b64);
-        // Signed by the WRONG host key -> verifyPairResponse will throw!
-        const forgedResp = signPairResponse(
-          wrongHostKp,
-          msg.ticket_id,
-          'Evil Host',
-          devicePub,
-          'control',
-          [{ kind: 'lan', url: hostUrl, priority: 10 }],
-          null,
-          now,
-        );
-        peer.sendBinary(utf8ToBytes(JSON.stringify({ stage: 'pair_response', ...forgedResp })));
-      }
-    };
-  });
-
-  const engine = new WebCompanionEngine({
-    storage: new MemoryStorage(),
-    webSocketFactory: registry.factory,
-    pageOrigin: { protocol: 'http:', host: '192.168.1.90:37219' },
-    autoReconnect: false,
-    consumeLocationHash: false,
-  });
-
-  try {
-    await assert.rejects(
-      () => engine.invoke('mobile_pair_host', { uri: encodePairingUri(ticket) }),
-      (err) => err.code === 'pairing_invalid',
-    );
-    assert.ok(
-      serverPeerRef.clientClosedCount >= 1,
-      'Transport WebSocket must be closed when verifyPairResponse throws',
-    );
-  } finally {
-    engine.dispose();
-  }
-});
-
-test('consumePendingHashPairing returns a post-init #pair=... ticket only once (single-use)', () => {
-  const prevWindow = globalThis.window;
-  const hostKp = WebIdentityKeyPair.generate();
-  const ticket = issuePairingTicket(
-    hostKp,
-    'Hash Host',
-    [{ kind: 'lan', url: 'ws://192.168.1.50:37219/ws', priority: 10 }],
-  );
-  const payload = encodeBase64Url(utf8ToBytes(JSON.stringify(ticket)));
-
-  const mockLocation = { hash: '', pathname: '/', search: '' };
-  const mockHistory = {
-    replaceState(_data, _unused, url) {
-      const idx = typeof url === 'string' ? url.indexOf('#') : -1;
-      mockLocation.hash = idx >= 0 ? url.slice(idx) : '';
-    },
-  };
-
-  globalThis.window = {
-    location: mockLocation,
-    history: mockHistory,
-  };
-
-  try {
-    // Initial boot with empty hash
-    assert.equal(consumePendingHashPairing(), null);
-
-    // Simulate post-init hashchange delivering a new #pair=... ticket
-    mockLocation.hash = `#pair=${payload}&session=acp-99&kind=acp`;
-
-    const first = consumePendingHashPairing();
-    assert.equal(first?.payload, payload);
-    assert.equal(first?.targetSessionId, 'acp-99');
-    assert.equal(mockLocation.hash, '');
-
-    // Second call (e.g. React StrictMode double effect) MUST return null, never replay the ticket
-    const second = consumePendingHashPairing();
-    assert.equal(second, null);
-  } finally {
-    if (prevWindow === undefined) {
-      delete globalThis.window;
-    } else {
-      globalThis.window = prevWindow;
-    }
-  }
-});
-
-test('decodePairingTicket rejects malformed JSON field types with pairing_invalid (never raw TypeError/RangeError)', () => {
-  const hostKp = WebIdentityKeyPair.generate();
-  const now = 1_700_000_000;
-  const validTicket = issuePairingTicket(
-    hostKp,
-    'Valid Host',
-    [{ kind: 'lan', url: 'ws://192.168.1.50:37219/ws', priority: 10 }],
-    { nowSecs: now, ttlSecs: 300 },
-  );
-
-  const malformedCases = [
-    { ...validTicket, host_name: 12345 },
-    { ...validTicket, host_id: null },
-    { ...validTicket, host_pubkey_b64: 999 },
-    { ...validTicket, pairing_secret_b64: {} },
-    { ...validTicket, host_signature_b64: [] },
-    { ...validTicket, issued_at: 'not-a-number' },
-    { ...validTicket, expires_at: -5 },
-    { ...validTicket, relay_room_id: 42 },
-    { ...validTicket, relay_room_token_b64: true },
-    { ...validTicket, endpoints: [{ kind: 'carrier_pigeon', url: 'ws://x/ws', priority: 1 }] },
-    { ...validTicket, endpoints: [{ kind: 'lan', url: 123, priority: 1 }] },
-    { ...validTicket, endpoints: [{ kind: 'lan', url: 'ws://x/ws', priority: 999 }] },
-    { ...validTicket, endpoints: [null] },
-  ];
-
-  for (const bad of malformedCases) {
-    const badUri = `cliora-pair://v2/${encodeBase64Url(utf8ToBytes(JSON.stringify(bad)))}`;
-    assert.throws(
-      () => decodePairingTicket(badUri, now),
-      (err) => err && err.name === 'ProtocolEngineError' && err.code === 'pairing_invalid',
-      `Expected ProtocolEngineError(pairing_invalid) for ${JSON.stringify(bad)}`,
-    );
-  }
-
-  // Legacy v1 pairing URIs must fail explicitly with protocol_version_mismatch
-  const v1Uri = `cliora-pair://v1/${encodeBase64Url(utf8ToBytes(JSON.stringify({ ...validTicket, version: 1 })))}`;
-  assert.throws(
-    () => decodePairingTicket(v1Uri, now),
-    (err) => err && err.name === 'ProtocolEngineError' && err.code === 'protocol_version_mismatch',
-    'Expected protocol_version_mismatch for legacy v1 pairing URI',
-  );
-});
-
-// ---------------------------------------------------------------------------
-// 10. Short-code HTTP error classification & same-origin runtime guard
-// ---------------------------------------------------------------------------
-
-test('redeemPairingShortCode classifies desktop 404/429/500/200 and non-desktop 405/404/200 HTML responses accurately', async () => {
-  const hostKp = WebIdentityKeyPair.generate();
-  const ticket = issuePairingTicket(
-    hostKp,
-    'Short Code Desktop',
-    [{ kind: 'lan', url: 'ws://192.168.1.50:37219/ws', priority: 10 }],
-  );
-  const validUri = encodePairingUri(ticket);
-
-  const mockFetch = (status, body, contentType = 'application/json; charset=utf-8') => async () =>
-    new Response(body, { status, headers: { 'Content-Type': contentType } });
-
-  // 1. 404 JSON { error: 'invalid_or_expired_code' } -> pairing_expired
-  await assert.rejects(
-    () =>
-      redeemPairingShortCode(
-        'http://192.168.1.50:37219',
-        'ABCD-2345',
-        mockFetch(404, JSON.stringify({ error: 'invalid_or_expired_code' })),
-      ),
-    (err) =>
-      err.name === 'ProtocolEngineError' &&
-      err.code === 'pairing_expired' &&
-      err.retryable === false,
-  );
-
-  // 1b. 404 JSON { error: 'pairing_expired' } -> pairing_expired
-  await assert.rejects(
-    () =>
-      redeemPairingShortCode(
-        'http://192.168.1.50:37219',
-        'ABCD-2345',
-        mockFetch(404, JSON.stringify({ error: 'pairing_expired' })),
-      ),
-    (err) =>
-      err.name === 'ProtocolEngineError' &&
-      err.code === 'pairing_expired' &&
-      err.retryable === false,
-  );
-
-  // 2. 429 -> rate_limited (retryable: true)
-  await assert.rejects(
-    () =>
-      redeemPairingShortCode(
-        'http://192.168.1.50:37219',
-        'ABCD-2345',
-        mockFetch(429, JSON.stringify({ error: 'rate_limited' })),
-      ),
-    (err) =>
-      err.name === 'ProtocolEngineError' &&
-      err.code === 'rate_limited' &&
-      err.retryable === true,
-  );
-
-  // 3. 405 (Relay / static host) -> short_code_unsupported_origin
-  await assert.rejects(
-    () =>
-      redeemPairingShortCode(
-        'https://relay.example.com',
-        'ABCD-2345',
-        mockFetch(405, JSON.stringify({ error: 'method_not_allowed' })),
-      ),
-    (err) =>
-      err.name === 'ProtocolEngineError' &&
-      err.code === 'short_code_unsupported_origin' &&
-      err.retryable === false,
-  );
-
-  // 4. 404 non-JSON HTML (non-desktop host) -> short_code_unsupported_origin
-  await assert.rejects(
-    () =>
-      redeemPairingShortCode(
-        'https://static.example.com',
-        'ABCD-2345',
-        mockFetch(404, '<!doctype html><html><body>404 Not Found</body></html>', 'text/html'),
-      ),
-    (err) =>
-      err.name === 'ProtocolEngineError' &&
-      err.code === 'short_code_unsupported_origin' &&
-      err.retryable === false,
-  );
-
-  // 4b. 404 non-desktop JSON payload -> short_code_unsupported_origin
-  await assert.rejects(
-    () =>
-      redeemPairingShortCode(
-        'https://static.example.com',
-        'ABCD-2345',
-        mockFetch(404, JSON.stringify({ error: 'not_found' })),
-      ),
-    (err) =>
-      err.name === 'ProtocolEngineError' &&
-      err.code === 'short_code_unsupported_origin' &&
-      err.retryable === false,
-  );
-
-  // 5. 200 non-JSON HTML SPA fallback -> short_code_unsupported_origin
-  await assert.rejects(
-    () =>
-      redeemPairingShortCode(
-        'https://spa-host.example.com',
-        'ABCD-2345',
-        mockFetch(200, '<!doctype html><html><div id="root"></div></html>', 'text/html'),
-      ),
-    (err) =>
-      err.name === 'ProtocolEngineError' &&
-      err.code === 'short_code_unsupported_origin' &&
-      err.retryable === false,
-  );
-
-  // 6. 500 JSON error -> short_code_failed
-  await assert.rejects(
-    () =>
-      redeemPairingShortCode(
-        'http://192.168.1.50:37219',
-        'ABCD-2345',
-        mockFetch(500, JSON.stringify({ error: 'internal_server_error' })),
-      ),
-    (err) =>
-      err.name === 'ProtocolEngineError' &&
-      err.code === 'short_code_failed' &&
-      err.retryable === true,
-  );
-
-  // 6b. 400 JSON error -> short_code_failed
-  await assert.rejects(
-    () =>
-      redeemPairingShortCode(
-        'http://192.168.1.50:37219',
-        'ABCD-2345',
-        mockFetch(400, JSON.stringify({ error: 'invalid_json' })),
-      ),
-    (err) =>
-      err.name === 'ProtocolEngineError' &&
-      err.code === 'short_code_failed' &&
-      err.retryable === false,
-  );
-
-  // 7. 200 valid JSON missing `uri` -> pairing_invalid
-  await assert.rejects(
-    () =>
-      redeemPairingShortCode(
-        'http://192.168.1.50:37219',
-        'ABCD-2345',
-        mockFetch(200, JSON.stringify({ ticketId: ticket.ticket_id })),
-      ),
-    (err) =>
-      err.name === 'ProtocolEngineError' &&
-      err.code === 'pairing_invalid' &&
-      err.retryable === false,
-  );
-
-  // 8. 200 valid JSON -> decoded ShortCodeRedeemResult
-  const redeemed = await redeemPairingShortCode(
-    'http://192.168.1.50:37219/',
-    'ABCD-2345',
-    mockFetch(
-      200,
-      JSON.stringify({
-        uri: validUri,
-        ticketId: ticket.ticket_id,
-        expiresAt: ticket.expires_at,
-        targetSessionId: 'acp-7',
-        targetSessionKind: 'ACP',
-      }),
-    ),
-  );
-  assert.deepEqual(redeemed, {
-    uri: validUri,
-    ticketId: ticket.ticket_id,
-    expiresAt: ticket.expires_at,
-    targetSessionId: 'acp-7',
-    targetSessionKind: 'acp',
-  });
-});
-
-test('canRedeemSameOriginShortCode and mobileClient.redeemPairingShortCode guard non-Web/Tauri origins and support test bridges', async () => {
-  const prevWindow = globalThis.window;
-  const prevFetch = globalThis.fetch;
-  let fetchCalls = 0;
-
-  globalThis.fetch = async () => {
-    fetchCalls += 1;
-    throw new Error('fetch should not have been called');
-  };
-
-  try {
-    // 1. Desktop-served LAN HTTP Web origin -> allowed
-    globalThis.window = {
-      location: {
-        protocol: 'http:',
-        hostname: '192.168.1.50',
-        origin: 'http://192.168.1.50:37219',
-      },
-    };
-    assert.equal(canRedeemSameOriginShortCode(), true);
-
-    // 2. HTTPS tunnel Web origin -> allowed
-    globalThis.window = {
-      location: {
-        protocol: 'https:',
-        hostname: 'studio.trycloudflare.com',
-        origin: 'https://studio.trycloudflare.com',
-      },
-    };
-    assert.equal(canRedeemSameOriginShortCode(), true);
-
-    // 3. Tauri native WebView (`__TAURI_INTERNALS__`) -> blocked without fetch
-    globalThis.window = {
-      __TAURI_INTERNALS__: { invoke: async () => null },
-      location: {
-        protocol: 'tauri:',
-        hostname: 'localhost',
-        origin: 'tauri://localhost',
-      },
-    };
-    assert.equal(canRedeemSameOriginShortCode(), false);
-    await assert.rejects(
-      () => redeemClientShortCode('ABCD-2345'),
-      (err) => err.code === 'short_code_unsupported_origin' && err.retryable === false,
-    );
-    assert.equal(fetchCalls, 0);
-
-    // 4. Android/Windows Tauri WebView hostname `http://tauri.localhost` -> blocked without fetch
-    globalThis.window = {
-      location: {
-        protocol: 'http:',
-        hostname: 'tauri.localhost',
-        origin: 'http://tauri.localhost',
-      },
-    };
-    assert.equal(canRedeemSameOriginShortCode(), false);
-    await assert.rejects(
-      () => redeemClientShortCode('ABCD-2345'),
-      (err) => err.code === 'short_code_unsupported_origin' && err.retryable === false,
-    );
-    assert.equal(fetchCalls, 0);
-
-    // 5. Injected Native App bridge (no redeemShortCode, no override) -> blocked without fetch
-    globalThis.window = {
-      __CLIORA_MOBILE_BRIDGE__: {
-        invoke: async () => null,
-      },
-      location: {
-        protocol: 'http:',
-        hostname: '127.0.0.1',
-        origin: 'http://127.0.0.1:4173',
-      },
-    };
-    assert.equal(canRedeemSameOriginShortCode(), false);
-    await assert.rejects(
-      () => redeemClientShortCode('ABCD-2345'),
-      (err) => err.code === 'short_code_unsupported_origin' && err.retryable === false,
-    );
-    assert.equal(fetchCalls, 0);
-
-    // 6. Injected bridge with `redeemShortCode` -> allowed & delegates + normalizes errors
-    let delegatedCode = null;
-    globalThis.window = {
-      __CLIORA_MOBILE_BRIDGE__: {
-        invoke: async () => null,
-        redeemShortCode: async (code) => {
-          delegatedCode = code;
-          if (code === 'FAIL-9999') {
-            throw { code: 'short_code_unsupported_origin', message: 'Relay 405', retryable: false };
-          }
-          return {
-            uri: 'cliora-pair://v1/mock',
-            ticketId: 't-1',
-            expiresAt: 1_800_000_000,
-            targetSessionId: 'acp-1',
-            targetSessionKind: 'acp',
-          };
-        },
-      },
-      location: {
-        protocol: 'http:',
-        hostname: '127.0.0.1',
-        origin: 'http://127.0.0.1:4173',
-      },
-    };
-    assert.equal(canRedeemSameOriginShortCode(), true);
-    const bridgeResult = await redeemClientShortCode('ABCD-2345');
-    assert.equal(delegatedCode, 'ABCD-2345');
-    assert.equal(bridgeResult.uri, 'cliora-pair://v1/mock');
-    await assert.rejects(
-      () => redeemClientShortCode('FAIL-9999'),
-      (err) => err.code === 'short_code_unsupported_origin' && err.message === 'Relay 405',
-    );
-    assert.equal(fetchCalls, 0);
-
-    // 7. Injected bridge with explicit `canRedeemSameOriginShortCode: false` overrides `redeemShortCode`
-    let shouldNotBeCalled = false;
-    globalThis.window = {
-      __CLIORA_MOBILE_BRIDGE__: {
-        invoke: async () => null,
-        canRedeemSameOriginShortCode: false,
-        redeemShortCode: async () => {
-          shouldNotBeCalled = true;
-          throw new Error('should not run');
-        },
-      },
-      location: {
-        protocol: 'http:',
-        hostname: '127.0.0.1',
-        origin: 'http://127.0.0.1:4173',
-      },
-    };
-    assert.equal(canRedeemSameOriginShortCode(), false);
-    await assert.rejects(
-      () => redeemClientShortCode('ABCD-2345'),
-      (err) => err.code === 'short_code_unsupported_origin' && err.retryable === false,
-    );
-    assert.equal(shouldNotBeCalled, false);
-    assert.equal(fetchCalls, 0);
-  } finally {
-    if (prevWindow === undefined) {
-      delete globalThis.window;
-    } else {
-      globalThis.window = prevWindow;
-    }
-    globalThis.fetch = prevFetch;
-  }
-});
-
-test('isUnsupportedHostMethodError classifies older-host unknown-variant errors without false positives', () => {
+test("ACP remoteRpc wrappers, sync side effects, and older-host unsupported-method classification", async () => {
+  // isUnsupportedHostMethodError classifies older-host unknown-variant errors without false positives
+  (() => {
   assert.equal(
     isUnsupportedHostMethodError({
       code: 'invalid_request',
@@ -1946,9 +2037,10 @@ test('isUnsupportedHostMethodError classifies older-host unknown-variant errors 
   );
   assert.equal(isUnsupportedHostMethodError(null), false);
   assert.equal(isUnsupportedHostMethodError('unknown variant'), false);
-});
+  })();
 
-test('remoteRpc exposes typed wrappers for all 10 new ACP RPCs plus acpGetMedia', async () => {
+  // remoteRpc exposes typed wrappers for all 10 new ACP RPCs plus acpGetMedia
+  await (async () => {
   const prevWindow = globalThis.window;
   const sent = [];
 
@@ -2049,9 +2141,10 @@ test('remoteRpc exposes typed wrappers for all 10 new ACP RPCs plus acpGetMedia'
       globalThis.window = prevWindow;
     }
   }
-});
+  })();
 
-test('WebCompanionEngine handles new ACP RPC sync side effects and older-host unsupported-method errors without disconnecting', async () => {
+  // WebCompanionEngine handles new ACP RPC sync side effects and older-host unsupported-method errors without disconnecting
+  await (async () => {
   const hostKp = WebIdentityKeyPair.generate();
   const hostUrl = 'ws://192.168.1.51:37219/ws';
   const registry = createMockWsRegistry();
@@ -2307,9 +2400,12 @@ test('WebCompanionEngine handles new ACP RPC sync side effects and older-host un
   } finally {
     engine.dispose();
   }
+  })();
 });
 
-test('R1/R6: WebCompanionEngine omits voiceDictation, validates/reconnects endpoints, isolates multi-host pool up to MAX_CONCURRENT_HOSTS, and tags background notifications with source hostId', async () => {
+test("multi-host pool isolation, explicit hostId routing, and MAX_CONCURRENT_HOSTS regression", async () => {
+  // R1/R6: WebCompanionEngine omits voiceDictation, validates/reconnects endpoints, isolates multi-host pool up to MAX_CONCURRENT_HOSTS, and tags background notifications with source hostId
+  await (async () => {
   const registry = createMockWsRegistry();
 
   function createMockHostServer(hostName, wsUrl, { relayRoomId = null } = {}) {
@@ -2613,9 +2709,10 @@ test('R1/R6: WebCompanionEngine omits voiceDictation, validates/reconnects endpo
   } finally {
     engine.dispose();
   }
-});
+  })();
 
-test('R5/R6: mobileClient exposes typed wrappers for T2 RPCs, multi-host commands, and explicit hostId routing', async () => {
+  // R5/R6: mobileClient exposes typed wrappers for T2 RPCs, multi-host commands, and explicit hostId routing
+  await (async () => {
   const calls = [];
   const prevWindow = globalThis.window;
   globalThis.window = {
@@ -2681,9 +2778,10 @@ test('R5/R6: mobileClient exposes typed wrappers for T2 RPCs, multi-host command
       globalThis.window = prevWindow;
     }
   }
-});
+  })();
 
-test('R6 regression: offline 7th host never evicts healthy siblings and parallel >6 connects strictly enforce MAX_CONCURRENT_HOSTS', async () => {
+  // R6 regression: offline 7th host never evicts healthy siblings and parallel >6 connects strictly enforce MAX_CONCURRENT_HOSTS
+  await (async () => {
   const registry = createMockWsRegistry();
 
   function createPoolMockHost(hostName, wsUrl) {
@@ -2856,9 +2954,12 @@ test('R6 regression: offline 7th host never evicts healthy siblings and parallel
   } finally {
     engine.dispose();
   }
+  })();
 });
 
-test('M2 R7/R8/R9/R2/R3/R6/R14: sw.js security invariants, WebCompanionEngine LAN discovery, and all M2 remoteRpc wrappers', async () => {
+test("SW security invariants, LAN discovery, and M2 remoteRpc wrappers", async () => {
+  // M2 R7/R8/R9/R2/R3/R6/R14: sw.js security invariants, WebCompanionEngine LAN discovery, and all M2 remoteRpc wrappers
+  await (async () => {
   // 1. Verify sw.js exists in public/ and dist/ and enforces strict cache safety + zero blind approve/deny push actions
   const swPublic = fs.readFileSync(
     path.join(process.cwd(), 'mobile-app', 'public', 'sw.js'),
@@ -2975,67 +3076,12 @@ test('M2 R7/R8/R9/R2/R3/R6/R14: sw.js security invariants, WebCompanionEngine LA
       globalThis.window = prevWindow;
     }
   }
+  })();
 });
 
-// ---------------------------------------------------------------------------
-// 15. Protocol v2 upgrades: deflate-raw compression, zip-bomb cap,
-//     protocol_version_mismatch, Relay Waiting Room, Happy Eyeballs,
-//     and 2s foreground liveness probe
-// ---------------------------------------------------------------------------
-
-test('v2 SessionCipher deflate-raw compression, incompressible fallback, async path, and zip-bomb cap', async () => {
-  const hostKp = WebIdentityKeyPair.generate();
-  const deviceKp = WebIdentityKeyPair.generate();
-  const { handshake: clientHs, clientHello } = WebClientHandshake.initiate(
-    deviceKp,
-    hostKp.publicIdentity(),
-    1_700_000_000,
-  );
-  const { handshake: serverHs, serverHello } = WebServerHandshake.respond(
-    hostKp,
-    clientHello,
-    deviceKp.publicIdentity(),
-    'control',
-    false,
-  );
-  const { clientFinish, cipher: clientCipher } = clientHs.processServerHello(serverHello);
-  const { cipher: serverCipher } = serverHs.verifyClientFinish(clientFinish);
-
-  // 1. Repetitive >= 1 KiB payload compresses via deflate-raw (codec = 0x01)
-  const bigObj = { type: 'event', text: 'cliora-acp-log-line-0123456789\n'.repeat(160) };
-  const rawJsonLen = utf8ToBytes(JSON.stringify(bigObj)).length;
-  const compressedFrame = await clientCipher.encryptJsonAsync(bigObj);
-  assert.equal(compressedFrame[0], 0x02);
-  assert.ok(compressedFrame.length < rawJsonLen / 3, 'repetitive payload should shrink >3x');
-  assert.deepEqual(await serverCipher.decryptJsonAsync(compressedFrame), bigObj);
-
-  // 2. Legacy v1 header (0x01) rejected with protocol_version_mismatch without advancing seq
-  const fakeV1Frame = new Uint8Array(compressedFrame);
-  fakeV1Frame[0] = 0x01;
-  assert.throws(
-    () => serverCipher.decrypt(fakeV1Frame),
-    (err) => err && err.code === 'protocol_version_mismatch',
-  );
-  assert.equal(serverCipher.recv.nextExpectedSeq(), 1n);
-
-  // 3. Zip bomb (> MAX_DECOMPRESSED_BYTES = 16 MiB) rejected cleanly without desyncing seq
-  const zlib = process.getBuiltinModule('node:zlib');
-  const hugeZeros = new Uint8Array(17 * 1024 * 1024);
-  const bombDeflated = zlib.deflateRawSync(hugeZeros);
-  const bombInner = new Uint8Array(1 + bombDeflated.length);
-  bombInner[0] = 0x01;
-  bombInner.set(bombDeflated, 1);
-  // Encrypt using seq=1 (clientCipher.send is at seq=1)
-  const bombFrame = clientCipher.send.encryptRawInner(bombInner);
-  assert.throws(
-    () => serverCipher.decrypt(bombFrame),
-    (err) => err && err.code === 'invalid_request',
-  );
-  // Sequence counter must NOT have advanced past 1
-  assert.equal(serverCipher.recv.nextExpectedSeq(), 1n);
-});
-
-test('Relay Waiting Room keeps socket open on host_online=false and resumes instantly on host_online', async () => {
+test("Relay Waiting Room and Happy Eyeballs direct/relay race", async () => {
+  // Relay Waiting Room keeps socket open on host_online=false and resumes instantly on host_online
+  await (async () => {
   const hostKp = WebIdentityKeyPair.generate();
   const roomId = 'room-waiting-v2';
   const roomToken = new Uint8Array(32).fill(0x55);
@@ -3194,9 +3240,10 @@ test('Relay Waiting Room keeps socket open on host_online=false and resumes inst
   } finally {
     engine.dispose();
   }
-});
+  })();
 
-test('Happy Eyeballs races blackholed LAN against Relay without waiting for full direct timeout, and 2s foreground probe tears down zombie socket', async () => {
+  // Happy Eyeballs races blackholed LAN against Relay without waiting for full direct timeout, and 2s foreground probe tears down zombie socket
+  await (async () => {
   const hostKp = WebIdentityKeyPair.generate();
   const roomId = 'room-happy-eyeballs';
   const roomToken = new Uint8Array(32).fill(0x66);
@@ -3389,9 +3436,12 @@ test('Happy Eyeballs races blackholed LAN against Relay without waiting for full
   } finally {
     engine.dispose();
   }
+  })();
 });
 
-test('WebCompanionEngine re-handshakes immediately on the SAME Relay socket when HostOnline arrives mid-session (atomic host preemption)', async () => {
+test("Relay atomic HostOnline preemption and overlapping ping/offline handoff", async () => {
+  // WebCompanionEngine re-handshakes immediately on the SAME Relay socket when HostOnline arrives mid-session (atomic host preemption)
+  await (async () => {
   const hostKp = WebIdentityKeyPair.generate();
   const roomId = 'room-preempt-web';
   const roomToken = new Uint8Array(32).fill(0x77);
@@ -3613,9 +3663,10 @@ test('WebCompanionEngine re-handshakes immediately on the SAME Relay socket when
   } finally {
     engine.dispose();
   }
-});
+  })();
 
-test('WebCompanionEngine keeps the Relay socket open when an encrypted ping overlaps with HostOnline preemption or HostOffline waiting-room handoff', async () => {
+  // WebCompanionEngine keeps the Relay socket open when an encrypted ping overlaps with HostOnline preemption or HostOffline waiting-room handoff
+  await (async () => {
   const createRelayHarness = ({ autoReconnect, heartbeatIntervalMs = 0 }) => {
     const hostKp = WebIdentityKeyPair.generate();
     const roomId = `room-ping-race-${autoReconnect ? 'wait' : 'preempt'}-${heartbeatIntervalMs}`;
@@ -3961,8 +4012,5 @@ test('WebCompanionEngine keeps the Relay socket open when an encrypted ping over
       engine.dispose();
     }
   }
+  })();
 });
-
-
-
-

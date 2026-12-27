@@ -11,7 +11,9 @@ const locale = async (language) => (await import(`../../src/i18n/locales/${langu
 
 const cases = await fixtureCases(repository);
 
-test('every OMP fixture is a declaration owned by its capability directory', () => {
+test("OMP native lifecycle verification handles start, state, and teardown", async () => {
+  // every OMP fixture is a declaration owned by its capability directory
+  (() => {
   assert.ok(cases.length >= 5, 'OMP 生命周期用例应随适配器骨架一起交付');
   for (const { ref, directory, fixture } of cases) {
     assert.equal(fixture.capability, directory, `${ref} 的 capability 必须与目录一致`);
@@ -22,9 +24,10 @@ test('every OMP fixture is a declaration owned by its capability directory', () 
   assert.ok(lifecycle.some(item => item.fixture.case.kind === 'channels'));
   assert.ok(lifecycle.some(item => item.fixture.case.kind === 'version-policy'));
   assert.ok(lifecycle.some(item => item.fixture.case.kind === 'launch'));
-});
+  })();
 
-test('version fixtures stay wide: newer ordinary releases accepted, invalid versions unverified', () => {
+  // version fixtures stay wide: newer ordinary releases accepted, invalid versions unverified
+  (() => {
   const policy = cases.find(item => item.fixture.case.kind === 'version-policy').fixture.case;
   for (const version of ['19.0.0', '20.0.0', 'v20.3.1', '18.20.2']) {
     assert.ok(policy.accepted.includes(version), `${version} 应默认接受`);
@@ -32,9 +35,10 @@ test('version fixtures stay wide: newer ordinary releases accepted, invalid vers
   for (const version of ['invalid', '20', '19.0.0-beta.1']) {
     assert.ok(policy.rejected.includes(version), `${version} 不应被识别为已验证版本`);
   }
-});
+  })();
 
-test('launch fixtures use OMP resume arguments and never Pi --session', () => {
+  // launch fixtures use OMP resume arguments and never Pi --session
+  (() => {
   const launch = cases.find(item => item.fixture.case.kind === 'launch').fixture.case;
   const session = launch.cases.find(item => item.session === 'ses_01H');
   assert.deepEqual(session.args, ['--resume', 'ses_01H']);
@@ -42,9 +46,10 @@ test('launch fixtures use OMP resume arguments and never Pi --session', () => {
     assert.ok(!(item.args ?? []).includes('--session'), 'OMP 不得使用 Pi 的 --session');
   }
   assert.deepEqual(launch.cases.find(item => item.latest).args, ['--continue']);
-});
+  })();
 
-test('source and maintenance fixtures name Bun while the precompiled installer stays undeclared', () => {
+  // source and maintenance fixtures name Bun while the precompiled installer stays undeclared
+  (() => {
   const channels = cases.find(item => item.fixture.case.kind === 'channels').fixture.case;
   const bun = channels.cases.find(item => item.channel === 'bun');
   const standalone = channels.cases.find(item => item.channel === 'standalone');
@@ -58,9 +63,10 @@ test('source and maintenance fixtures name Bun while the precompiled installer s
   assert.equal(maintenance.nativeInstallWindows, 'irm https://omp.sh/install.ps1 | iex');
   assert.equal(maintenance.nativeInstallNull, true);
   assert.equal(maintenance.npmInstallNull, true);
-});
+  })();
 
-test('the isolated environment keeps Bun and OMP state inside the temporary tree', () => {
+  // the isolated environment keeps Bun and OMP state inside the temporary tree
+  (() => {
   const temporary = path.join(repository, 'tests', 'fixtures', 'omp', 'synthetic-temporary');
   const home = path.join(temporary, 'home');
   const bunRoot = path.join(temporary, 'bun');
@@ -73,9 +79,10 @@ test('the isolated environment keeps Bun and OMP state inside the temporary tree
   }
   assert.equal(environment.PATH, process.env.PATH, '只使用宿主 PATH 查找已安装的 Bun，不写宿主目录');
   assert.ok(!('https_proxy' in environment), '隔离安装需要真实包来源，不注入黑洞代理');
-});
+  })();
 
-test('OMP registers in both composition roots without sharing another CLI package', async () => {
+  // OMP registers in both composition roots without sharing another CLI package
+  await (async() => {
   const frontend = await readFile(path.join(repository, 'src/adapters/index.ts'), 'utf8');
   assert.match(frontend, /import \{ ompUiAdapter \} from '\.\/omp'/);
   assert.match(frontend, /\[ompUiAdapter\.id, ompUiAdapter\]/);
@@ -93,9 +100,10 @@ test('OMP registers in both composition roots without sharing another CLI packag
   const production = backend.split('#[cfg(test)]')[0];
   assert.ok(!production.includes('--session'), 'OMP 组合根不得复制 Pi 的恢复参数');
   await access(path.join(repository, 'src/assets/tools/omp.svg'));
-});
+  })();
 
-test('shared services never dispatch on the OMP id', async () => {
+  // shared services never dispatch on the OMP id
+  await (async() => {
   for (const relative of [
     'src-tauri/src/accounts/context.rs',
     'src-tauri/src/resources/plugins.rs',
@@ -107,9 +115,10 @@ test('shared services never dispatch on the OMP id', async () => {
     assert.doesNotMatch(source, /(?:===?|!==?)\s*['"]omp['"]/, relative);
     assert.doesNotMatch(source, /['"]omp['"]\s*=>/, relative);
   }
-});
+  })();
 
-test('resource fixtures use the resources capability and kind dispatch', async () => {
+  // resource fixtures use the resources capability and kind dispatch
+  await (async() => {
   const verifySource = await readFile(path.join(repository, 'src-tauri/src/adapters/omp/verify.rs'), 'utf8');
   const verify = verifySource.split('#[cfg(test)]')[0];
   assert.match(verify, /"resources" => match case\.get\("kind"\)/);
@@ -120,12 +129,14 @@ test('resource fixtures use the resources capability and kind dispatch', async (
   assert.ok(!verify.includes('"resources-skills"'), '不得保留 T4 无法落盘的 capability 名');
   const readme = await readFile(path.join(repository, 'tests/fixtures/omp/lifecycle/README.md'), 'utf8');
   assert.match(readme, /resources\/.*mcp.*skills.*rules.*agents/s);
-});
+  })();
 
-test('OMP copy exists in both languages while capabilities stay explicit', async () => {
+  // OMP copy exists in both languages while capabilities stay explicit
+  await (async() => {
   const zh = await locale('zh');
   const en = await locale('en');
   assert.ok(zh.adapters.omp.label.length > 0);
   assert.ok(en.adapters.omp.label.length > 0);
   assert.notEqual(zh.adapters.omp.label, en.adapters.omp.label);
+  })();
 });

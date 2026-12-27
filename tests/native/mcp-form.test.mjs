@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as mcp from '../../src/lib/mcp.ts';
 
-test('paste import accepts mcpServers, servers, name maps, snippets and bare servers', () => {
+test("MCP form parses and serializes stdio/http/sse definitions cleanly", () => {
+  // paste import accepts mcpServers, servers, name maps, snippets and bare servers
+  (() => {
   const wrapped = mcp.parseMcpServerJson(JSON.stringify({ mcpServers: { fs: { command: 'npx', args: ['-y', 'pkg'] }, other: { url: 'https://x.test/mcp' } } }));
   assert.equal(wrapped.name, 'fs');
   assert.equal(wrapped.total, 2);
@@ -34,9 +36,10 @@ test('paste import accepts mcpServers, servers, name maps, snippets and bare ser
   assert.equal(mcp.parseMcpServerJson('not json'), null);
   assert.equal(mcp.parseMcpServerJson(JSON.stringify({ mcpServers: { broken: { args: [] } } })), null);
   assert.equal(mcp.parseMcpServerJson('[]'), null);
-});
+  })();
 
-test('collection paste keeps every server, including entries needing field validation', () => {
+  // collection paste keeps every server, including entries needing field validation
+  (() => {
   const parsed = mcp.parseMcpServerCollection(JSON.stringify({ mcpServers: {
     first: { command: 'npx', args: ['first'] },
     second: { url: 'https://example.test/mcp', headers: { Authorization: 'Bearer token' } },
@@ -47,9 +50,10 @@ test('collection paste keeps every server, including entries needing field valid
   assert.equal(parsed[1].transport, 'http');
   assert.equal(mcp.mcpDraftIssues(parsed[2]).command, 'commandEmpty');
   assert.deepEqual(mcp.parseMcpServerCollection('not json'), []);
-});
+  })();
 
-test('a config pasted with typographic quotes and dashed flags still imports', () => {
+  // a config pasted with typographic quotes and dashed flags still imports
+  (() => {
   const pasted = `{
 ”type“: ”stdio“,
 ”command“: ”npx“,
@@ -71,9 +75,10 @@ test('a config pasted with typographic quotes and dashed flags still imports', (
   // Valid JSON is never rewritten: a literal em dash inside a real string stays as typed.
   const [literal] = mcp.parseMcpServerCollection(JSON.stringify({ command: 'npx', args: ['—note'] }));
   assert.deepEqual(literal.args, ['—note']);
-});
+  })();
 
-test('collection paste diagnoses invalid entries instead of silently dropping data', () => {
+  // collection paste diagnoses invalid entries instead of silently dropping data
+  (() => {
   const parsed = mcp.parseMcpServerCollection(JSON.stringify({ mcpServers: {
     scalar: 'not-a-server',
     badArgs: { command: 'npx', args: ['-y', 42, null] },
@@ -89,9 +94,10 @@ test('collection paste diagnoses invalid entries instead of silently dropping da
   assert.deepEqual(parsed[2].env, { VALID: 'yes' });
   assert.deepEqual(parsed[3].invalid, ['headersInvalid']);
   assert.equal(mcp.parseMcpServerJson(JSON.stringify({ command: 'npx', args: [false] })).invalid.includes('argsInvalid'), true);
-});
+  })();
 
-test('collection paste rejects every non-string env and header value without coercion', () => {
+  // collection paste rejects every non-string env and header value without coercion
+  (() => {
   const parsed = mcp.parseMcpServerCollection(JSON.stringify({ mcpServers: {
     local: { command: 'npx', env: { VALID: 'yes', NUMBER: 3000, BOOLEAN: false, NULL: null, ARRAY: ['x'], OBJECT: { value: 'x' } } },
     remote: { url: 'https://example.test/mcp', headers: { Authorization: 'Bearer token', NUMBER: 2, BOOLEAN: true, NULL: null, ARRAY: ['x'], OBJECT: { value: 'x' } } },
@@ -100,9 +106,10 @@ test('collection paste rejects every non-string env and header value without coe
   assert.deepEqual(parsed[0].invalid, ['envInvalid']);
   assert.deepEqual(parsed[1].headers, { Authorization: 'Bearer token' });
   assert.deepEqual(parsed[1].invalid, ['headersInvalid']);
-});
+  })();
 
-test('bare maps preserve every entry name and diagnostic without a bare-server feature', () => {
+  // bare maps preserve every entry name and diagnostic without a bare-server feature
+  (() => {
   const allInvalid = mcp.parseMcpServerCollection(JSON.stringify({ text: 'not-a-server', number: 42, nil: null, bool: false }));
   assert.equal(allInvalid.length, 4);
   assert.deepEqual(allInvalid.map(item => item.name), ['text', 'number', 'nil', 'bool']);
@@ -115,9 +122,10 @@ test('bare maps preserve every entry name and diagnostic without a bare-server f
   assert.deepEqual(mixed[0].invalid, []);
   assert.deepEqual(mixed[1].invalid, ['serverInvalid']);
   assert.deepEqual(mixed[2].invalid, ['serverInvalid']);
-});
+  })();
 
-test('server-like fields do not turn maps with unsupported keys into bare servers', () => {
+  // server-like fields do not turn maps with unsupported keys into bare servers
+  (() => {
   const nonObjects = mcp.parseMcpServerCollection(JSON.stringify({ command: 'not-a-server', other: 42 }));
   assert.equal(nonObjects.length, 2);
   assert.deepEqual(nonObjects.map(item => item.name), ['command', 'other']);
@@ -130,9 +138,10 @@ test('server-like fields do not turn maps with unsupported keys into bare server
   assert.deepEqual(mixed[0].invalid, []);
   assert.equal(mixed[0].command, 'npx');
   assert.deepEqual(mixed[1].invalid, ['serverInvalid']);
-});
+  })();
 
-test('draft issues mirror the backend validation', () => {
+  // draft issues mirror the backend validation
+  (() => {
   const base = { name: 'filesystem', transport: 'stdio', command: 'npx', url: '' };
   assert.deepEqual(mcp.mcpDraftIssues(base), {});
   assert.equal(mcp.mcpDraftIssues({ ...base, name: '' }).name, 'nameEmpty');
@@ -145,15 +154,17 @@ test('draft issues mirror the backend validation', () => {
   assert.equal(mcp.mcpDraftIssues({ ...base, transport: 'http', url: 'ftp://x.test' }).url, 'urlInvalid');
   assert.equal(mcp.mcpDraftIssues({ ...base, transport: 'http', url: 'example.com/mcp' }).url, 'urlInvalid');
   assert.deepEqual(mcp.mcpDraftIssues({ ...base, transport: 'http', command: '', url: 'http://127.0.0.1:3845/mcp' }), {});
-});
+  })();
 
-test('command preview quotes arguments with spaces and drops empty rows', () => {
+  // command preview quotes arguments with spaces and drops empty rows
+  (() => {
   assert.equal(mcp.mcpCommandLine('npx', ['-y', '', 'C:/Program Files/app']), 'npx -y "C:/Program Files/app"');
   assert.equal(mcp.mcpCommandLine('', []), '');
   assert.equal(mcp.mcpSummary({ transport: 'http', command: 'ignored', args: [], url: ' https://x.test/mcp ' }), 'https://x.test/mcp');
-});
+  })();
 
-test('secret masking only applies to literal values under sensitive keys', () => {
+  // secret masking only applies to literal values under sensitive keys
+  (() => {
   assert.equal(mcp.isSensitiveKey('GITHUB_TOKEN'), true);
   assert.equal(mcp.isSensitiveKey('Authorization'), true);
   assert.equal(mcp.isSensitiveKey('ROOT'), false);
@@ -161,9 +172,10 @@ test('secret masking only applies to literal values under sensitive keys', () =>
   assert.equal(mcp.isValueReference('Bearer ${API_TOKEN}'), true);
   assert.equal(mcp.isValueReference('$API_TOKEN'), true);
   assert.equal(mcp.isValueReference('ghp_literal'), false);
-});
+  })();
 
-test('cc-switch copies, records, config.json and ccswitch:// links import every server', () => {
+  // cc-switch copies, records, config.json and ccswitch:// links import every server
+  (() => {
   // "Copy as JSON" in cc-switch: an mcpServers block whose specs may carry type and cwd.
   const copied = mcp.parseMcpServerCollection(JSON.stringify({ mcpServers: {
     fetch: { type: 'stdio', command: 'uvx', args: ['mcp-server-fetch'], env: {} },
@@ -197,9 +209,10 @@ test('cc-switch copies, records, config.json and ccswitch:// links import every 
   assert.equal(mcp.parseMcpServerCollection(`ccswitch://v1/import?resource=mcp&config=${base64}`)[0].name, 'mcp-fetch');
   assert.deepEqual(mcp.parseMcpServerCollection(`ccswitch://v1/import?resource=provider&app=claude&name=x&config=${base64}`), []);
   assert.deepEqual(mcp.parseMcpServerCollection('ccswitch://v1/import?resource=mcp&config=%%%'), []);
-});
+  })();
 
-test('stdio cwd is kept as a real field and clears when blank', () => {
+  // stdio cwd is kept as a real field and clears when blank
+  (() => {
   const [local] = mcp.parseMcpServerCollection(JSON.stringify({ mcpServers: { local: { command: 'node', args: ['server.js'], cwd: '  C:/work/mcp  ' } } }));
   assert.equal(local.cwd, 'C:/work/mcp');
   assert.deepEqual(local.invalid, []);
@@ -216,9 +229,12 @@ test('stdio cwd is kept as a real field and clears when blank', () => {
   // A remote draft has no working directory; the saved value drops it.
   assert.equal(mcp.mcpCwdOf({ transport: 'http', cwd: '/tmp' }), '');
   assert.equal(mcp.mcpCwdOf({ transport: 'stdio', cwd: ' /tmp ' }), '/tmp');
+  })();
 });
 
-test('cwd that cannot be stored stays a diagnostic instead of being dropped', () => {
+test("MCP form validates fields, env/header pairs, and transport edge cases", () => {
+  // cwd that cannot be stored stays a diagnostic instead of being dropped
+  (() => {
   const parsed = mcp.parseMcpServerCollection(JSON.stringify({ mcpServers: {
     number: { command: 'node', cwd: 7 },
     remote: { url: 'https://x.test/mcp', cwd: '/tmp' },
@@ -226,9 +242,10 @@ test('cwd that cannot be stored stays a diagnostic instead of being dropped', ()
   assert.deepEqual(parsed.map(item => item.invalid), [['cwdInvalid'], ['cwdInvalid']]);
   assert.equal(parsed[0].command, 'node');
   assert.equal(parsed[1].url, 'https://x.test/mcp');
-});
+  })();
 
-test('Streamable HTTP and legacy SSE stay distinct through parsing, drafts and summaries', () => {
+  // Streamable HTTP and legacy SSE stay distinct through parsing, drafts and summaries
+  (() => {
   const parsed = mcp.parseMcpServerCollection(JSON.stringify({ mcpServers: {
     typeHttp: { type: 'http', url: 'https://x.test/mcp' },
     streamable: { type: 'streamable-http', url: 'https://x.test/mcp' },
@@ -251,9 +268,10 @@ test('Streamable HTTP and legacy SSE stay distinct through parsing, drafts and s
   assert.deepEqual(mcp.mcpDraftIssues({ ...base, transport: 'sse', url: 'https://x.test/sse' }), {});
   assert.equal(mcp.parseMcpServerJson(JSON.stringify({ type: 'sse', url: 'https://x.test/sse' })).transport, 'sse');
   assert.equal(mcp.parseMcpServerJson(JSON.stringify({ type: 'sse', command: 'npx' })), null);
-});
+  })();
 
-test('unknown transports and unrepresentable fields are diagnosed with their names', () => {
+  // unknown transports and unrepresentable fields are diagnosed with their names
+  (() => {
   const parsed = mcp.parseMcpServerCollection(JSON.stringify({ mcpServers: {
     websocket: { type: 'websocket', url: 'wss://x.test/mcp' },
     typed: { type: 5, command: 'npx' },
@@ -271,9 +289,10 @@ test('unknown transports and unrepresentable fields are diagnosed with their nam
   const texts = mcp.mcpParseIssueTexts((key, options) => { keys.push([key, options]); return key; }, parsed[2]);
   assert.deepEqual(texts, ['tools.mcp.parseIssue.fieldUnknown']);
   assert.deepEqual(keys[0][1].fields, 'timeout, autoApprove');
-});
+  })();
 
-test('cc-switch records without a name keep every field and wait for a default name', () => {
+  // cc-switch records without a name keep every field and wait for a default name
+  (() => {
   const record = { server: { type: 'stdio', command: 'uvx', args: ['mcp-server-fetch'], cwd: '/srv/fetch', env: { REGION: 'eu' } }, apps: { claude: true } };
   const [single] = mcp.parseMcpServerCollection(JSON.stringify(record));
   assert.equal(single.name, '');
@@ -288,9 +307,10 @@ test('cc-switch records without a name keep every field and wait for a default n
   const [broken] = mcp.parseMcpServerCollection(JSON.stringify({ server: { command: 'npx', args: [1], env: { N: 2 } }, apps: {} }));
   assert.equal(broken.name, '');
   assert.deepEqual(broken.invalid, ['argsInvalid', 'envInvalid']);
-});
+  })();
 
-test('default names are valid, ascii, and avoid every taken name', () => {
+  // default names are valid, ascii, and avoid every taken name
+  (() => {
   assert.equal(mcp.mcpDefaultName([]), 'mcp-server');
   assert.equal(mcp.mcpDefaultName(['mcp-server']), 'mcp-server-2');
   assert.equal(mcp.mcpDefaultName(new Set(['mcp-server', 'mcp-server-2', 'mcp-server-4'])), 'mcp-server-3');
@@ -299,9 +319,10 @@ test('default names are valid, ascii, and avoid every taken name', () => {
   assert.deepEqual(taken, ['mcp-server', 'mcp-server-2', 'mcp-server-3', 'mcp-server-4', 'mcp-server-5']);
   assert.ok(taken.every(name => mcp.MCP_NAME_PATTERN.test(name)));
   assert.deepEqual(mcp.mcpDraftIssues({ name: mcp.mcpDefaultName([]), transport: 'stdio', command: 'npx', url: '' }), {});
-});
+  })();
 
-test('text shown for a server masks credentials in arguments and addresses, one argument for one', () => {
+  // text shown for a server masks credentials in arguments and addresses, one argument for one
+  (() => {
   const mask = mcp.MASKED_VALUE;
   const cases = [
     [['--api-key=synthetic-1'], [`--api-key=${mask}`]],
@@ -325,9 +346,10 @@ test('text shown for a server masks credentials in arguments and addresses, one 
   assert.equal(mcp.maskMcpUrl('https://x.test/go?next=https%3A%2F%2Fy.test%2F%3Ftoken%3Dsynthetic'), `https://x.test/go?next=${mask}`);
   assert.equal(mcp.maskMcpUrl('https://synthetic@x.test/mcp'), `https://${mask}@x.test/mcp`);
   assert.doesNotMatch(mcp.mcpSummary({ transport: 'stdio', command: 'npx -y pkg --token synthetic', args: [], url: null }), /synthetic/);
-});
+  })();
 
-test('credentials without a plain name beside them are masked as well', () => {
+  // credentials without a plain name beside them are masked as well
+  (() => {
   const mask = mcp.MASKED_VALUE;
   const cases = [
     [['-H', 'Cookie: session=synthetic-1; theme=synthetic-2'], ['-H', `Cookie: ${mask}`]],
@@ -355,9 +377,10 @@ test('credentials without a plain name beside them are masked as well', () => {
   assert.equal(mcp.maskMcpUrl('https://x.test/callback?code=synthetic&page=2'), `https://x.test/callback?code=${mask}&page=2`);
   assert.equal(mcp.maskMcpUrl('https://x.test/sk-synthetic-0001/mcp'), `https://x.test/${mask}/mcp`);
   for (const [key, value, secret] of [['Cookie', 'a=synthetic', true], ['API_KEY', '${KEY:-synthetic}', true], ['API_KEY', '${KEY}', false], ['Authorization', 'Bearer ${T}', false], ['ROOT', '/tmp', false]]) assert.equal(mcp.isSecretEntry(key, value), secret, `${key}=${value}`);
-});
+  })();
 
-test('a huge or deeply nested argument is shown by its beginning and costs little', () => {
+  // a huge or deeply nested argument is shown by its beginning and costs little
+  (() => {
   const pieces = ['a'.repeat(64_000), 'a='.repeat(10_000), 'a:'.repeat(10_000), '${a:-'.repeat(10_000), '"'.repeat(64_000), '\\'.repeat(64_000), '-'.repeat(64_000), 'a@'.repeat(30_000), 'a:b=a:b@'.repeat(8_000), ' '.repeat(64_000), '?a='.repeat(20_000), 'eyJ'.repeat(20_000), `--token=${'synthetic'.repeat(8_000)}`, `https://demo:${'synthetic'.repeat(8_000)}@x.test`, `x ${'y '.repeat(20_000)}--token synthetic`];
   let nested = 'https://x.test/?token=synthetic';
   for (let depth = 0; depth < 12; depth++) nested = `https://x.test/?next=${encodeURIComponent(nested)}`;
@@ -372,9 +395,10 @@ test('a huge or deeply nested argument is shown by its beginning and costs littl
   assert.ok(mcp.maskMcpArgs([`run --verbose ${'y '.repeat(20_000)}`])[0].startsWith('run --verbose y'));
   // About 50 ms in all; the old version needed seconds for the first piece alone and overflowed on the second.
   assert.ok(performance.now() - started < 3_000);
-});
+  })();
 
-test('text that holds no credential of its own is shown as it is', () => {
+  // text that holds no credential of its own is shown as it is
+  (() => {
   for (const args of [
     ['-y', 'chrome-devtools-mcp@latest', '--port=3000', '--keyboard', 'us', '--max-tokens', '4096'],
     ['--api-key', '${API_KEY}', '--token=$TOKEN', '--header', 'Authorization: Bearer ${TOKEN}', '--secret={{cliora-secret:0190aaaa-0000-7000-8000-000000000001}}'],
@@ -387,9 +411,10 @@ test('text that holds no credential of its own is shown as it is', () => {
     ['localhost:3000/@x', '127.0.0.1:3000/@x', 'watch:dev@x', '--map', '8080:80@tcp', '--map=8080:80@udp'],
     ['--max-tokens=4096', 'MAX_TOKENS=4096', '--tokens-per-minute', '5', '--pass-through', '--auth0-domain', 'demo.test', '--compass', 'north', '--auth-mode', 'basic', '--verbose'],
   ]) assert.deepEqual(mcp.maskMcpArgs(args), args);
-});
+  })();
 
-test('an environment value or a header stays hidden for every name that was hidden before', () => {
+  // an environment value or a header stays hidden for every name that was hidden before
+  (() => {
   // The rule before the arguments were read by words, kept here for comparison.
   const before = (key, value) => ['key', 'token', 'secret', 'authorization', 'password'].some(word => key.toLowerCase().includes(word)) && !!value && !(/\$\{[^}]+\}|^\$[A-Za-z_][A-Za-z0-9_]*$/.test(value.trim()));
   const words = ['PASSWORD', 'PASSWORDS', 'KEY', 'KEYS', 'TOKEN', 'TOKENS', 'SECRET', 'SECRETS', 'AUTHORIZATION', 'MONKEY', 'PRIMARYKEY'];
@@ -404,9 +429,10 @@ test('an environment value or a header stays hidden for every name that was hidd
   for (const name of ['Cookie', 'Set-Cookie', 'PWD', 'DB_PWD', 'MYSQL_PWD', 'DB_PASS', 'PASSPHRASE', 'AUTH_MODE', 'JWT', 'SESSION']) assert.equal(mcp.isSecretEntry(name, 'synthetic'), true, name);
   for (const name of ['ROOT', 'REGION', 'PORT', 'COMPASS', 'AUTHOR']) assert.equal(mcp.isSecretEntry(name, 'synthetic'), false, name);
   assert.equal(mcp.isSecretEntry('PGPASSWORD', '${PGPASSWORD}'), false);
-});
+  })();
 
-test('glued, plural and numbered names and a header in pieces are masked in arguments', () => {
+  // glued, plural and numbered names and a header in pieces are masked in arguments
+  (() => {
   const mask = mcp.MASKED_VALUE;
   const names = ['PGPASSWORD', 'DBPASSWORD', 'MYSQLPASSWORD', 'SMTPPASSWORD', 'API_KEYS', 'OPENAI_API_KEYS', 'API_KEY2', 'TOKEN2', 'SECRET1', 'TOKENS', 'PASSWORDS', 'AUTHTOKENS', 'DBPASSWD', 'MYSQL_PWD', 'API_KEY_2'];
   for (const name of names) {
@@ -425,9 +451,10 @@ test('glued, plural and numbered names and a header in pieces are masked in argu
     // Too close to `user:password@host` to be shown.
     [['demo:3000@x', 'test:synthetic@x', 'demo.test:3000/@x'], [`${mask}@x`, `${mask}@x`, `${mask}@x`]],
   ]) assert.deepEqual(mcp.maskMcpArgs(args), shown);
-});
+  })();
 
-test('a plain word after a scheme or a sentence stays readable, and a value there does not', () => {
+  // a plain word after a scheme or a sentence stays readable, and a value there does not
+  (() => {
   const mask = mcp.MASKED_VALUE;
   for (const [args, shown] of [
     [['server', 'basic', 'run'], ['server', 'basic', 'run']],
@@ -440,4 +467,5 @@ test('a plain word after a scheme or a sentence stays readable, and a value ther
     [['--token', 'run', '--password', 'is'], ['--token', mask, '--password', mask]],
     [['-H', 'Authorization:', 'run'], ['-H', 'Authorization:', mask]],
   ]) assert.deepEqual(mcp.maskMcpArgs(args), shown);
+  })();
 });

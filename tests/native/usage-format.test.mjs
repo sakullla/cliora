@@ -14,27 +14,6 @@ const formatSource = readFileSync(new URL('src/features/records/usageFormat.ts',
   .replace("import i18n from '../../i18n';", "const i18n = { language: 'en', t: key => key === 'records.native.unknown' ? 'Unknown' : key };");
 const { compactNativeValue, formatNativeValue, formatTotalTokens, usageDetail, usageSummary } = await moduleFrom(formatSource, 'usageFormat.ts');
 
-test('unknown token records stay distinct from known zero and partial known totals', () => {
-  assert.equal(formatTotalTokens({ usageRecords: 2, unknownTokenRecords: 2, total: 0 }), 'Unknown');
-  assert.equal(formatTotalTokens({ usageRecords: 2, unknownTokenRecords: 0, total: 0 }), '0');
-  assert.equal(formatTotalTokens({ usageRecords: 2, unknownTokenRecords: 1, total: 50 }), '50+');
-});
-
-test('native fractions remain nonzero and unrelated units are not added', () => {
-  assert.equal(formatNativeValue(0.000000001), '0.000000001');
-  assert.equal(compactNativeValue(0.000000001), '0.000000001');
-  assert.equal(compactNativeValue(3.14159265358), '3.142');
-  assert.equal(compactNativeValue(12345.6), '12,346');
-  const mixed = { usageRecords: 3, unknownTokenRecords: 3, total: 0, nativeUsage: [
-    { unit: 'credits', value: 1.25, billable: false }, { unit: 'credits', value: 0.75, billable: true },
-    { unit: 'work_units', value: 4, billable: null },
-  ] };
-  assert.equal(usageSummary(mixed), 'records.native.unitsCount');
-  assert.equal(usageDetail(mixed), 'Unknown token · 2 Credits · 4 Work_units');
-  assert.equal(usageSummary({ ...mixed, nativeUsage: mixed.nativeUsage.slice(0, 2) }), '2 Credits');
-  assert.equal(usageSummary({ ...mixed, unknownTokenRecords: 1, total: 1500 }), '1.5K+');
-});
-
 function lookup(bundle, key) {
   let node = bundle;
   for (const part of key.split('.')) node = node?.[part];
@@ -54,7 +33,32 @@ const displaySource = readFileSync(new URL('src/features/tools/usageDisplay.ts',
 const { usageAmounts, usageLevel, usagePercent, usageReading, usageReset, usageUnit } = await moduleFrom(displaySource, 'usageDisplay.ts');
 const metric = { used: null, remaining: null, total: null, sourcePercent: null, unlimited: false, unit: { kind: 'credits' }, window: null };
 
-test('missing, zero, overage and unlimited remain distinct', () => {
+test("usage quota and token/cost formatters across locales", () => {
+  // unknown token records stay distinct from known zero and partial known totals
+  (() => {
+  assert.equal(formatTotalTokens({ usageRecords: 2, unknownTokenRecords: 2, total: 0 }), 'Unknown');
+  assert.equal(formatTotalTokens({ usageRecords: 2, unknownTokenRecords: 0, total: 0 }), '0');
+  assert.equal(formatTotalTokens({ usageRecords: 2, unknownTokenRecords: 1, total: 50 }), '50+');
+  })();
+
+  // native fractions remain nonzero and unrelated units are not added
+  (() => {
+  assert.equal(formatNativeValue(0.000000001), '0.000000001');
+  assert.equal(compactNativeValue(0.000000001), '0.000000001');
+  assert.equal(compactNativeValue(3.14159265358), '3.142');
+  assert.equal(compactNativeValue(12345.6), '12,346');
+  const mixed = { usageRecords: 3, unknownTokenRecords: 3, total: 0, nativeUsage: [
+    { unit: 'credits', value: 1.25, billable: false }, { unit: 'credits', value: 0.75, billable: true },
+    { unit: 'work_units', value: 4, billable: null },
+  ] };
+  assert.equal(usageSummary(mixed), 'records.native.unitsCount');
+  assert.equal(usageDetail(mixed), 'Unknown token · 2 Credits · 4 Work_units');
+  assert.equal(usageSummary({ ...mixed, nativeUsage: mixed.nativeUsage.slice(0, 2) }), '2 Credits');
+  assert.equal(usageSummary({ ...mixed, unknownTokenRecords: 1, total: 1500 }), '1.5K+');
+  })();
+
+  // missing, zero, overage and unlimited remain distinct
+  (() => {
   assert.equal(usagePercent(metric), null);
   assert.equal(usagePercent({ ...metric, used: 0, total: 100 }), 0);
   assert.equal(usagePercent({ ...metric, remaining: -25, total: 100 }), 125);
@@ -63,9 +67,10 @@ test('missing, zero, overage and unlimited remain distinct', () => {
   assert.equal(usagePercent({ ...metric, unlimited: true }), null);
   assert.equal(usagePercent({ ...metric, sourcePercent: 37 }), 37);
   assert.equal(usageUnit({ ...metric, unit: { kind: 'custom', label: 'quota' } }), 'quota');
-});
+  })();
 
-test('a reading says what is left and what is used together', () => {
+  // a reading says what is left and what is used together
+  (() => {
   const usd = { ...metric, unit: { kind: 'currency', code: 'USD' } };
   assert.deepEqual(usageReading({ ...usd, used: 21.5567, remaining: 98.4433, total: 120 }, true), { left: '剩余 98.44 USD', used: '已用 18%' });
   // The details keep the exact numbers.
@@ -75,9 +80,10 @@ test('a reading says what is left and what is used together', () => {
   assert.deepEqual(usageReading({ ...metric, sourcePercent: 104 }), { left: '剩余 0%', used: '已用 104%' });
   assert.deepEqual(usageReading({ ...metric, missingReason: '无账户权限' }), { left: '无账户权限', used: '比例未知' });
   assert.deepEqual(usageReading({ ...metric, unlimited: true, neverExpires: true }), { left: '无限额', used: '永不过期' });
-});
+  })();
 
-test('the details list every known amount that the reading does not say already', () => {
+  // the details list every known amount that the reading does not say already
+  (() => {
   // Codex reports a personal spending limit this way: used and total, nothing about what is left.
   assert.deepEqual(usageAmounts({ ...metric, used: 620, total: 1000 }), ['已用 620 积分', '总量 1,000 积分']);
   assert.deepEqual(usageAmounts({ ...metric, used: 620, remaining: 380, total: 1000 }), ['已用 620 积分', '总量 1,000 积分']);
@@ -85,22 +91,25 @@ test('the details list every known amount that the reading does not say already'
   assert.equal(usageReading({ ...metric, used: 620 }).left, '已用 620 积分');
   assert.deepEqual(usageAmounts({ ...metric, used: 620 }), []);
   assert.deepEqual(usageAmounts(metric), []);
-});
+  })();
 
-test('expiry is never a reset and elapsed windows wait for fresh data', () => {
+  // expiry is never a reset and elapsed windows wait for fresh data
+  (() => {
   const now = Date.parse('2026-10-02T12:00:00Z');
   assert.equal(usageReset({ ...metric, expiresAt: '2026-10-02T12:00:00Z' }, now), '');
   assert.match(usageReset({ ...metric, window: { recovery: 'rolling', resetsAt: '2026-10-02T11:00:00Z' } }, now), /滚动恢复时间已到，待刷新/);
   assert.match(usageReset({ ...metric, window: { recovery: 'fixed', resetsAt: '2026-10-02T14:00:00Z' } }, now), /^重置：2 小时后$/);
-});
+  })();
 
-test('a window without a reset time never leaves a bare reset label', () => {
+  // a window without a reset time never leaves a bare reset label
+  (() => {
   for (const recovery of ['rolling', 'fixed', 'unknown']) {
     assert.equal(usageReset({ ...metric, window: { recovery, resetsAt: null } }, 0), '', recovery);
   }
-});
+  })();
 
-test('exceeded, used up and nearly used up are different levels', () => {
+  // exceeded, used up and nearly used up are different levels
+  (() => {
   const level = (metric) => usageLevel({ unlimited: false, sourcePercent: null, used: null, remaining: null, total: null, ...metric });
   assert.equal(level({ total: 120, remaining: -0.3612 }), 'over');
   assert.equal(level({ sourcePercent: 100.3 }), 'over');
@@ -112,4 +121,5 @@ test('exceeded, used up and nearly used up are different levels', () => {
   assert.equal(level({ sourcePercent: 89.9 }), 'normal');
   assert.equal(level({}), 'normal');
   assert.equal(level({ unlimited: true, remaining: -1 }), 'normal');
+  })();
 });

@@ -6,7 +6,9 @@ import { createConfigurationSession, configurationAction, configurationApplicati
 const initial = { sessionId: 'one', revision: 0, issues: [], profile: { files: {} } };
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
 
-test('text writes consume their shared queue and closed sessions reject late responses', async () => {
+test("configuration draft guard tracks dirty state, validation, and conflict transitions", async () => {
+  // text writes consume their shared queue and closed sessions reject late responses
+  await (async() => {
   const session = createConfigurationSession(initial);
   const first = deferred();
   const second = deferred();
@@ -24,9 +26,10 @@ test('text writes consume their shared queue and closed sessions reject late res
   late.resolve({ ...initial, revision: 3 });
   assert.equal(await pendingLate, false);
   assert.equal(session.canSubmit, false);
-});
+  })();
 
-test('invalid text and field issues block submit; a failed request retains the draft', async () => {
+  // invalid text and field issues block submit; a failed request retains the draft
+  await (async() => {
   const session = createConfigurationSession(initial);
   await session.update(async () => ({ ...initial, revision: 1, profile: { files: { settings: '{broken' } }, issues: [{ field: 'settings', message: 'invalid' }] }));
   assert.equal(session.canSubmit, false);
@@ -35,16 +38,18 @@ test('invalid text and field issues block submit; a failed request retains the d
   assert.equal(session.draft.revision, 1);
   assert.equal(session.pending, false);
   assert.deepEqual(configurationAction('delete', { model: 'a' }), { version: 1, operation: 'delete', target: { model: 'a' }, field: null, value: null });
-});
+  })();
 
-test('foreign session and backwards revision responses are rejected', async () => {
+  // foreign session and backwards revision responses are rejected
+  await (async() => {
   const session = createConfigurationSession({ ...initial, revision: 4 });
   assert.equal(await session.update(async () => ({ ...initial, sessionId: 'two', revision: 5 })), false);
   assert.equal(await session.update(async () => ({ ...initial, revision: 3 })), false);
   assert.equal(session.draft.revision, 4);
-});
+  })();
 
-test('consecutive form actions preserve both edits and invalid control input blocks submit', async () => {
+  // consecutive form actions preserve both edits and invalid control input blocks submit
+  await (async() => {
   const session = createConfigurationSession(initial);
   const first = deferred();
   const editA = session.edit(async current => { await first.promise; return { ...current, revision: current.revision + 1, profile: { files: { ...current.profile.files, a: 'one' } } }; });
@@ -58,10 +63,10 @@ test('consecutive form actions preserve both edits and invalid control input blo
   assert.equal(session.canSubmit, false);
   session.setFieldValidity('window', true);
   assert.equal(session.canSubmit, true);
-});
+  })();
 
-
-test('a delayed text replacement becomes the baseline of the next form action', async () => {
+  // a delayed text replacement becomes the baseline of the next form action
+  await (async() => {
   const session = createConfigurationSession(initial);
   const raw = deferred();
   const pendingRaw = session.update(() => raw.promise);
@@ -76,9 +81,10 @@ test('a delayed text replacement becomes the baseline of the next form action', 
   assert.deepEqual(formBase.profile.files, { raw: 'text' });
   assert.deepEqual(session.draft.profile.files, { raw: 'text', newField: 'kept' });
   assert.equal(session.canSubmit, true);
-});
+  })();
 
-test('a delayed form action becomes the baseline of the next text replacement', async () => {
+  // a delayed form action becomes the baseline of the next text replacement
+  await (async() => {
   const session = createConfigurationSession(initial);
   const form = deferred();
   const pendingForm = session.edit(() => form.promise);
@@ -88,9 +94,10 @@ test('a delayed form action becomes the baseline of the next text replacement', 
   assert.equal(await pendingRaw, true);
   assert.deepEqual(session.draft.profile.files, { newField: 'kept', raw: 'updated' });
   assert.equal(await session.update(async current => ({ ...current })), false);
-});
+  })();
 
-test('saved identity is accepted only for the same idle live session without inventing a revision', async () => {
+  // saved identity is accepted only for the same idle live session without inventing a revision
+  await (async() => {
   const session = createConfigurationSession(initial);
   const wait = deferred(); const operation = session.edit(() => wait.promise);
   assert.equal(session.acceptSaved({ ...initial, profile: { id: 'saved' } }), false);
@@ -100,18 +107,21 @@ test('saved identity is accepted only for the same idle live session without inv
   assert.equal(session.draft.profile.id, 'saved');
   assert.equal(session.acceptSaved({ ...initial, sessionId: 'foreign', revision: 2 }), false);
   session.close(); assert.equal(session.acceptSaved({ ...initial, revision: 2 }), false);
-});
+  })();
 
-test('unsubmitted connection input blocks submission and can be recovered independently', () => {
+  // unsubmitted connection input blocks submission and can be recovered independently
+  (() => {
   const session = createConfigurationSession(initial);
   session.setFieldValidity('connection-form', false);
   assert.equal(session.canSubmit, false); assert.equal(session.isFieldValid('connection-form'), false);
   assert.equal(session.isFieldValid('unrelated'), true);
   session.setFieldValidity('connection-form', true); assert.equal(session.canSubmit, true);
+  })();
 });
 
-
-test('application state requires a trusted full version/revision snapshot and matching common identity', () => {
+test("native draft serialization and round-trip editing preserve structure", () => {
+  // application state requires a trusted full version/revision snapshot and matching common identity
+  (() => {
   const profile = { id:'p', version:3, revision:'r3', inheritCommon:true };
   const common = { version:2, revision:'c2' };
   const binding = { profileId:'p', profileVersion:3, commonVersion:2, commonRevision:'c2', appliedProfileAvailable:true, appliedSummary:{profileVersion:3,profileRevision:'r3'} };
@@ -121,9 +131,10 @@ test('application state requires a trusted full version/revision snapshot and ma
   assert.equal(configurationApplicationState(profile,binding,null).applied,false);
   assert.equal(configurationApplicationState(profile,{...binding,commonVersion:null,commonRevision:null},null).applied,true);
   assert.equal(configurationApplicationState(profile,binding,{version:2}).applied,false);
-});
+  })();
 
-test('API buffers are separated by provider, protocol and endpoint without using model names', () => {
+  // API buffers are separated by provider, protocol and endpoint without using model names
+  (() => {
   const a = {providerId:'a',interfaceFormat:'openai_responses',baseUrl:'https://a.example.test',model:'one'};
   const b = {...a,providerId:'b',baseUrl:'https://b.example.test'};
   const buffers = new Map([[configurationConnectionIdentity(a),{credential:{source:'api_key',secretRef:'old-a'},input:'unfinished-a'}]]);
@@ -132,10 +143,10 @@ test('API buffers are separated by provider, protocol and endpoint without using
   buffers.set(configurationConnectionIdentity(b),{credential:{source:'api_key',secretRef:null},input:'new-b'});
   assert.equal(buffers.get(configurationConnectionIdentity(a)).input,'unfinished-a');
   assert.equal(buffers.get(configurationConnectionIdentity(b)).credential.secretRef,null);
-});
+  })();
 
-
-test('request cancellation advances generation without changing files, revision or invalid input', () => {
+  // request cancellation advances generation without changing files, revision or invalid input
+  (() => {
   const draft = { ...initial, revision: 7, requestGeneration: 3, profile: { files: { settings: '{"model":"one"}' } } };
   const session = createConfigurationSession(draft);
   session.setFieldValidity('unsubmitted-number', false);
@@ -151,10 +162,10 @@ test('request cancellation advances generation without changing files, revision 
   assert.equal(configurationRequestMatches(session.draft, session.draft, { ...result, requestGeneration: 4, sessionId: 'foreign' }), false);
   session.setFieldValidity('unsubmitted-number', true);
   assert.equal(session.canSubmit, true);
-});
+  })();
 
-
-test('API edits cannot rebucket confirmed A references or A input under browsed B', () => {
+  // API edits cannot rebucket confirmed A references or A input under browsed B
+  (() => {
   const a = 'confirmed-A'; const b = 'browsed-B';
   for (const secretRef of ['stored-a', 'lease-a']) {
     const credential = { source: 'api_key', secretRef };
@@ -172,9 +183,10 @@ test('API edits cannot rebucket confirmed A references or A input under browsed 
     assert.equal(buffers.get(a).credential.secretRef, secretRef);
     assert.equal(buffers.get(b).credential.secretRef, 'lease-b');
   }
-});
+  })();
 
-test('the live strip states only what the binding supports: applied, invalid, unknown and unbound', () => {
+  // the live strip states only what the binding supports: applied, invalid, unknown and unbound
+  (() => {
   const profile = { id: 'p', name: 'Plan A', version: 3, revision: 'r3', inheritCommon: true };
   const profiles = [profile];
   const trusted = { profileId: 'p', profileVersion: 3, commonVersion: 2, commonRevision: 'c2', appliedProfileAvailable: true, appliedSummary: { profileVersion: 3, profileRevision: 'r3' } };
@@ -192,9 +204,10 @@ test('the live strip states only what the binding supports: applied, invalid, un
   // A project without its own binding is never reported as reading any configuration.
   assert.deepEqual(configurationLiveState(null, profiles, common, 'project', false), { tone: 'neutral', state: 'project_unbound', profile: null });
   assert.deepEqual(configurationLiveState(null, profiles, common, 'global', false), { tone: 'neutral', state: 'unapplied', profile: null });
-});
+  })();
 
-test('late native IPC result cannot replace an edited or switched draft', () => {
+  // late native IPC result cannot replace an edited or switched draft
+  (() => {
   const draft = { id: 'profile-1', files: { settings: 'original' } };
   const started = { context: JSON.stringify(['codex', 'global', '', 'profile-1', 'profile']), revision: 8, draft };
   assert.equal(sameDraftRequest(started, { ...started }), true);
@@ -208,9 +221,10 @@ test('late native IPC result cannot replace an edited or switched draft', () => 
   ]) {
     assert.equal(sameDraftRequest(started, { ...started, context: JSON.stringify(context) }), false);
   }
-});
+  })();
 
-test('native import preserves key-only isolation and explicit account updates', () => {
+  // native import preserves key-only isolation and explicit account updates
+  (() => {
   const current = { providerId: 'anthropic', interfaceFormat: 'anthropic_messages', baseUrl: 'https://api.anthropic.com', model: 'old-model', secretRef: 'old-key', authEnvVar: null };
   const inspection = (connection) => ({ providerId: 'anthropic', model: null, connection, reasoningEffort: null });
   assert.equal(importedConnection({ inspection: inspection(null), migratedSecret: true }, current), null);
@@ -219,4 +233,5 @@ test('native import preserves key-only isolation and explicit account updates', 
   assert.equal(importedConnection({ inspection: inspection(found), migratedSecret: true }, current).secretRef, 'native-key');
   assert.equal(importedConnection({ inspection: inspection({ ...found, secretRef: null }), migratedSecret: false }, current).secretRef, 'old-key');
   assert.equal(importedConnection({ inspection: inspection({ ...found, providerId: 'other', secretRef: null }), migratedSecret: false }, current).secretRef, null);
+  })();
 });

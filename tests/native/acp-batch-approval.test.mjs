@@ -38,7 +38,9 @@ const STANDARD_OPTIONS = [
   { optionId: 'opt-reject-once', name: 'Reject once', kind: 'reject_once' },
 ];
 
-test('findOnceAllowOption and findOnceRejectOption strictly match only allow_once and reject_once', () => {
+test("batch approval matches only unambiguous allow_once/reject_once and executes serially with failure isolation", async () => {
+  // findOnceAllowOption and findOnceRejectOption strictly match only allow_once and reject_once
+  (() => {
   const mixed = [
     { optionId: 'a1', name: 'Allow always', kind: 'allow_always' },
     { optionId: 'a2', name: 'Allow for session', kind: 'allow_session' },
@@ -66,9 +68,10 @@ test('findOnceAllowOption and findOnceRejectOption strictly match only allow_onc
     { optionId: 'r-1', name: 'Reject quietly', kind: 'reject_once' },
     { optionId: 'r-2', name: 'Reject and abort', kind: 'reject_once' },
   ]), null);
-});
+  })();
 
-test('collectBatchablePermissions requires >=2 ordinary permissions and excludes access, questions, elicitations, and lasting-only permissions', () => {
+  // collectBatchablePermissions requires >=2 ordinary permissions and excludes access, questions, elicitations, and lasting-only permissions
+  (() => {
   // Single ordinary permission -> no batch bar.
   const single = collectBatchablePermissions([
     toolPermission('t1', 'req-1', STANDARD_OPTIONS),
@@ -148,9 +151,10 @@ test('collectBatchablePermissions requires >=2 ordinary permissions and excludes
     plan.rejectOnce.map((entry) => [entry.requestId, entry.optionId]),
     [['req-1', 'opt-reject-once'], ['req-2', 'reject-2']],
   );
-});
+  })();
 
-test('collectBatchablePermissions enables reject-only batch when only reject_once has >=2 items', () => {
+  // collectBatchablePermissions enables reject-only batch when only reject_once has >=2 items
+  (() => {
   const plan = collectBatchablePermissions([
     toolPermission('t1', 'req-1', [
       { optionId: 'always-1', name: 'Allow always', kind: 'allow_always' },
@@ -166,9 +170,10 @@ test('collectBatchablePermissions enables reject-only batch when only reject_onc
   assert.equal(plan.canBatchReject, true);
   assert.equal(plan.hasBatchActions, true);
   assert.equal(plan.eligibleCount, 2);
-});
+  })();
 
-test('runBatchApproval submits serially, skips expired entries in real time, and isolates failures', async () => {
+  // runBatchApproval submits serially, skips expired entries in real time, and isolates failures
+  await (async() => {
   const plan = [
     { itemId: 'i1', requestId: 'req-1', optionId: 'opt-1', title: 'Tool 1' },
     { itemId: 'i2', requestId: 'req-2', optionId: 'opt-2', title: 'Tool 2' },
@@ -226,9 +231,10 @@ test('runBatchApproval submits serially, skips expired entries in real time, and
     'answer:req-4:opt-4',
   ]);
   assert.deepEqual(failedHooks, ['req-3']);
-});
+  })();
 
-test('collectBatchablePermissions excludes ambiguous multi-allow_once permissions from batch allow', () => {
+  // collectBatchablePermissions excludes ambiguous multi-allow_once permissions from batch allow
+  (() => {
   const plan = collectBatchablePermissions([
     toolPermission('t1', 'req-1', [
       { optionId: 'a-1', name: 'Allow mode A', kind: 'allow_once' },
@@ -242,9 +248,12 @@ test('collectBatchablePermissions excludes ambiguous multi-allow_once permission
   assert.equal(plan.allowOnce.length, 1);
   assert.equal(plan.canBatchReject, true);
   assert.equal(plan.rejectOnce.length, 2);
+  })();
 });
 
-test('AcpAskUserDock batch buttons never bind single-key shortcuts and mountedRef resets on StrictMode remount', () => {
+test("batch approval and always-allow rule entries never bind single-key shortcuts or auto-save rules (ADR-9)", () => {
+  // AcpAskUserDock batch buttons never bind single-key shortcuts and mountedRef resets on StrictMode remount
+  (() => {
   const dockSource = readFileSync(new URL('../../src/features/sessions/acp/AcpAskUserDock.tsx', import.meta.url), 'utf8');
   // Match each button on its own. The dock's minimize button advertises Esc.
   const buttons = dockSource.match(/<button\b[\s\S]*?<\/button>/g) ?? [];
@@ -260,9 +269,10 @@ test('AcpAskUserDock batch buttons never bind single-key shortcuts and mountedRe
     /useEffect\(\(\)\s*=>\s*\{\s*mountedRef\.current\s*=\s*true;\s*return\s*\(\)\s*=>\s*\{\s*mountedRef\.current\s*=\s*false;\s*\};\s*\},\s*\[\]\)/,
     'mountedRef must reset to true in mount effect for React StrictMode remount compatibility',
   );
-});
+  })();
 
-test('a rule candidate never changes what a batch approves (ADR-9)', () => {
+  // a rule candidate never changes what a batch approves (ADR-9)
+  (() => {
   const candidate = { ruleCandidate: { toolKind: 'execute', commandPrefix: 'cargo test', label: 'cargo test' } };
   const withRules = collectBatchablePermissions([
     toolPermission('t1', 'req-1', STANDARD_OPTIONS, candidate),
@@ -277,9 +287,10 @@ test('a rule candidate never changes what a batch approves (ADR-9)', () => {
   assert.ok(withRules.allowOnce.every((entry) => entry.optionId === 'opt-allow-once'));
   const batchSource = readFileSync(new URL('../../src/features/sessions/acp/acpBatchApproval.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(batchSource, /ruleCandidate|addPermissionRule|onAllowAlways/);
-});
+  })();
 
-test('the "always allow" rule entry is a secondary menu item with no single-key shortcut (ADR-9)', () => {
+  // the "always allow" rule entry is a secondary menu item with no single-key shortcut (ADR-9)
+  (() => {
   const cardSource = readFileSync(new URL('../../src/features/sessions/acp/AcpPermissionCard.tsx', import.meta.url), 'utf8');
   const item = cardSource.match(/<button[\s\S]*?data-permission-always-rule=""[\s\S]*?>/);
   const more = cardSource.match(/<button[\s\S]*?data-permission-more=""[\s\S]*?>/);
@@ -290,4 +301,5 @@ test('the "always allow" rule entry is a secondary menu item with no single-key 
   assert.match(item[0], /role="menuitem"/);
   // Only a request the host offered a rule for shows the menu.
   assert.match(cardSource, /const ruleMenu = request\.ruleCandidate && onAllowAlways/);
+  })();
 });

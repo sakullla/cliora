@@ -17,7 +17,9 @@ import {
   setNotificationEnabled,
 } from '../../mobile-app/src/lib/notificationPreferences.ts';
 
-test('attachment and send state belongs to one host and session, including an ACK after switching', () => {
+test("mobile redesign companion models, sync, and composer draft helpers", () => {
+  // attachment and send state belongs to one host and session, including an ACK after switching
+  (() => {
   const a = composerDraft('studio', 'main');
   a.setDraftText('one');
   a.setDraftImages([{ id: 'i', dataBase64: 'abc' }]);
@@ -42,9 +44,10 @@ test('attachment and send state belongs to one host and session, including an AC
   assert.deepEqual(back.read().images, []);
   assert.deepEqual(back.read().files, [{ id: 'new' }]);
   back.clear();
-});
+  })();
 
-test('ambiguous sends survive remount and only new matches warn of potential replay', () => {
+  // ambiguous sends survive remount and only new matches warn of potential replay
+  (() => {
   const draft = composerDraft('studio', 'retry');
   draft.setDraftText('repeat');
   const old = { kind: 'message', id: 'old', role: 'user', text: 'repeat' };
@@ -62,9 +65,10 @@ test('ambiguous sends survive remount and only new matches warn of potential rep
     assert.equal(sendRejected(code), false);
   }
   draft.clear();
-});
+  })();
 
-test('task center combines questions and permissions only in one execution target and session', () => {
+  // task center combines questions and permissions only in one execution target and session
+  (() => {
   const approval = {
     item_id: 'a', session_kind: 'acp', session_id: 's', host_label: 'same',
     target_id: 'alpha', updated_at: 2, pending_count: 2, kind: 'approval',
@@ -82,9 +86,10 @@ test('task center combines questions and permissions only in one execution targe
   assert.deepEqual(combined.requests, [approval, question]);
   assert.equal(approval.pending_count, 2);
   assert.equal(groupAttention([question])[0].pending_count, 1);
-});
+  })();
 
-test('readonly notices survive reconnect once per session without displacing actionable tasks', () => {
+  // readonly notices survive reconnect once per session without displacing actionable tasks
+  (() => {
   const notice = { aliases: ['A', 'B'], source: 'desktop', expires_at: 400, session_id: 's' };
   const notices = uniqueSecretNotices([notice, { ...notice, aliases: ['B', 'A'] }, { ...notice, session_id: 'y' }]);
   assert.equal(notices.length, 2);
@@ -93,9 +98,10 @@ test('readonly notices survive reconnect once per session without displacing act
   ], notices);
   assert.deepEqual(groupAttention(pinned).map((row) => row.kind),
     ['answer', 'secret_desktop_only', 'secret_desktop_only']);
-});
+  })();
 
-test('stale lifecycle updates cannot close or resurrect a newer session or duplicate turn completion', () => {
+  // stale lifecycle updates cannot close or resurrect a newer session or duplicate turn completion
+  (() => {
   const sync = new WebHostSyncState();
   const live = { id: 's', seq: 9, state: 'running' };
   const old = { id: 's', seq: 7, state: 'failed' };
@@ -112,18 +118,20 @@ test('stale lifecycle updates cannot close or resurrect a newer session or dupli
   sync.recordAcpEvent('s', 12, { state: 'closed' }, 5);
   sync.recordAcpEvent('s', 11, { state: 'running' }, 6);
   assert.equal(sync.isSessionEnded('s'), true);
-});
+  })();
 
-test('notification opt-out isolates hosts and kinds even without browser storage', () => {
+  // notification opt-out isolates hosts and kinds even without browser storage
+  (() => {
   setNotificationEnabled('a', 'completed', false);
   assert.equal(notificationEnabled('a', 'completed'), false);
   assert.equal(notificationEnabled('a', 'approval'), true);
   assert.equal(notificationEnabled('b', 'completed'), true);
   setNotificationEnabled('a', 'completed', true);
   assert.equal(notificationEnabled('a', 'completed'), true);
-});
+  })();
 
-test('activity replaces duplicate events only within the source host and session and never keeps payload text', () => {
+  // activity replaces duplicate events only within the source host and session and never keeps payload text
+  (() => {
   const event = { id: 'one', hostId: 'A', kind: 'completed', timestamp: 5,
     sessionId: 's1', sessionKind: 'acp', title: 'synthetic title', body: 'synthetic body' };
   let history = recordActivity([], event, 'A');
@@ -137,9 +145,10 @@ test('activity replaces duplicate events only within the source host and session
   assert.equal(updated.length, 3);
   assert.equal(updated[0].read, false);
   assert.doesNotMatch(JSON.stringify(updated), /synthetic/);
-});
+  })();
 
-test('ambiguous session IDs cannot redirect a local task to an SSH project or another remote target', () => {
+  // ambiguous session IDs cannot redirect a local task to an SSH project or another remote target
+  (() => {
   const local = { session_id: 's', target_id: null, host_label: 'local' };
   const ssh = { ...local, target_id: 'gpu', host_label: 'GPU' };
   const lookup = buildRemoteHostLookup({
@@ -157,4 +166,5 @@ test('ambiguous session IDs cannot redirect a local task to an SSH project or an
     remoteTargets: [{ id: 'gpu', projects: [{ id: 'p' }] }, { id: 'other', projects: [{ id: 'p' }] }],
   });
   assert.equal(matchesAttentionTarget(ssh, remote, conflict), false);
+  })();
 });
