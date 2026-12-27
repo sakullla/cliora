@@ -500,13 +500,12 @@ main.content:focus, main.content:focus-visible { outline: none; }
 
   .content {
     margin: var(--space-2) var(--space-2) var(--space-2) 0;
-    border: 1px solid var(--line);
     border-radius: var(--radius-lg);
   }
   html:is([data-native="windows"], [data-native="linux"]) .shell[data-window-band] .content { margin-top: var(--window-bar-h); }
-  html:is([data-native="windows"], [data-native="linux"]) .content-workbench { margin-top: 0; margin-right: 0; border-right: 0; border-radius: var(--radius-lg) 0 0 var(--radius-lg); }
+  html:is([data-native="windows"], [data-native="linux"]) .content-workbench { margin-top: 0; margin-right: 0; border-radius: var(--radius-lg) 0 0 var(--radius-lg); }
   /* Focus mode: the session owns the whole window. */
-  .shell[data-focus="true"] .content { margin: 0; border: 0; border-radius: 0; box-shadow: none; }
+  .shell[data-focus="true"] .content { margin: 0; border-radius: 0; box-shadow: none; }
   .shell[data-focus="true"] .sidebar { visibility: hidden; }
 
   /* Folded icon-only rail (56px; 76px on macOS so traffic lights x<76, y<40 stay clear). */
