@@ -2,11 +2,13 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useSt
 import { useTranslation } from 'react-i18next';
 import { FilterSelect, type FilterSelectOption } from '../../components/FilterSelect';
 import { Icon } from '../../components/Icon';
+import { SessionEnvPicker } from '../../components/SessionEnvPicker';
 import { toolOptions } from '../../components/ToolIcon';
 import { Button, IconButton } from '../../components/ui';
+import { emptyEnvironmentSelection, normalizeEnvironmentSelection } from '../../lib/envVars';
 import { native } from '../../lib/native';
 import { displayPath, distinctPaths, shortPath } from '../../lib/paths';
-import { preferredLaunchMode, type GitRootInfo, type LaunchSettings, type WorktreeBasePreview } from '../../types/launch';
+import { preferredLaunchMode, type GitRootInfo, type LaunchEnvironmentSelection, type LaunchSettings, type WorktreeBasePreview } from '../../types/launch';
 import { preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
 import { readLastLaunchTool, readProjectChoice, type LauncherPrefillRequest } from '../sessions/projectLaunchChoice';
 import { repositoryPlaces } from '../workspaces/WorkspaceBrowser';
@@ -44,6 +46,7 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
   const [pickedPlace, setPickedPlace] = useState(kept?.place ?? '');
   const [pickedTool, setPickedTool] = useState(kept?.tool ?? '');
   const [pickedBranch, setPickedBranch] = useState(kept?.branch ?? '');
+  const [pickedEnv, setPickedEnv] = useState<LaunchEnvironmentSelection>(() => kept?.environment ?? emptyEnvironmentSelection());
   const field = useRef<HTMLTextAreaElement>(null);
   const started = useRef(false);
   const remote = remoteTargetId !== 'local';
@@ -63,10 +66,11 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
   }), []);
 
   useEffect(() => {
-    if (text || pickedPlace || pickedTool || pickedBranch) {
-      homeMemory.drafts.set(remoteTargetId, { identity: remoteIdentity, text, place: pickedPlace, tool: pickedTool, branch: pickedBranch });
+    const normalizedEnv = normalizeEnvironmentSelection(pickedEnv);
+    if (text || pickedPlace || pickedTool || pickedBranch || normalizedEnv) {
+      homeMemory.drafts.set(remoteTargetId, { identity: remoteIdentity, text, place: pickedPlace, tool: pickedTool, branch: pickedBranch, ...(normalizedEnv ? { environment: normalizedEnv } : {}) });
     } else homeMemory.drafts.delete(remoteTargetId);
-  }, [remoteTargetId, remoteIdentity, text, pickedPlace, pickedTool, pickedBranch]);
+  }, [remoteTargetId, remoteIdentity, text, pickedPlace, pickedTool, pickedBranch, pickedEnv]);
   // The launcher has the task once this page is left; a refused page change leaves it here.
   useEffect(() => () => { if (started.current) homeMemory.drafts.delete(remoteTargetId); }, [remoteTargetId]);
   useLayoutEffect(() => {
@@ -192,6 +196,7 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
     const worktree = branchValue.startsWith(NEW_WORKTREE);
     const base = worktree ? branchValue.slice(NEW_WORKTREE.length) : '';
     const checkout = worktree || !branchValue ? directory : branchValue;
+    const environment = normalizeEnvironmentSelection(pickedEnv);
     return {
       targetId: remoteTargetId,
       ...(place.kind === 'project' ? { projectId: place.project.id, ...(directory ? { directory } : {}) }
@@ -203,6 +208,7 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
       ...(place.kind === 'repository' || pickedBranch ? { place: worktree ? 'worktree' as const : 'direct' as const } : {}),
       ...(base ? { base } : {}),
       ...(text.trim() ? { initialPrompt: text } : {}),
+      ...(environment ? { environment } : {}),
       ...(submit ? { submit, shownMode: yolo ? 'yolo' as const : 'normal' as const } : {}),
     };
   }
@@ -232,6 +238,13 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
         )}
       </div>
       <FilterSelect variant="quiet" className={styles.choice} triggerDetail={false} label={t('home.composer.tool')} searchLabel={t('home.launcher.searchTool')} value={toolId} options={toolOptions(launchable).map((option) => installs[option.value] === 'missing' ? { ...option, note: t('home.composer.notInstalled') } : option)} placeholder={t('home.launcher.pickTool')} onChange={setPickedTool} />
+      <SessionEnvPicker
+        variant="quiet"
+        value={pickedEnv}
+        onChange={setPickedEnv}
+        context={place.kind === 'repository' ? { workspaceId: place.workspace.id, repositoryId: place.repository.id } : null}
+        disabled={disabled}
+      />
       <Button size="sm" variant="ghost" className={styles.more} icon={<Icon name="sliders" size={14} />} disabled={disabled} aria-label={t('home.composer.more')} title={t('home.composer.moreHint')} onClick={() => start(false)}><span>{t('home.composer.more')}</span></Button>
       <span className={styles.end}>
         {!disabled && yolo && !missing && <span className={styles.mode} title={t('home.composer.yoloHint')} data-composer-mode="yolo">YOLO</span>}

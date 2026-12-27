@@ -23,7 +23,11 @@ import { FOCUS_REFRESH_INTERVAL, WORKSPACES_CHANGED } from '../../lib/workspaceE
 import { repositoryPlaces } from '../workspaces/WorkspaceBrowser';
 import { LibraryResources } from './LibraryResources';
 import { LibraryMcp } from './LibraryMcp';
+import { EnvGroupLibrary } from './EnvGroupLibrary';
 import { NativeRuleEditor } from './NativeRuleEditor';
+import { SessionEnvPicker } from '../../components/SessionEnvPicker';
+import { emptyEnvironmentSelection, normalizeEnvironmentSelection } from '../../lib/envVars';
+import type { LaunchEnvironmentSelection } from '../../types/envVars';
 import { FilterSelect, type FilterSelectOption } from '../../components/FilterSelect';
 import { SearchField } from '../../components/SearchField';
 import { GuideDialog } from '../../components/GuideDialog';
@@ -91,7 +95,7 @@ function edit(item: LibraryItem): LibraryDraft {
   return { id: item.id, kind: item.kind, title: item.title, body: item.body, category: item.category, projectId: item.projectId, expectedVersion: item.version };
 }
 
-type LibrarySection = LibraryKind | 'mcp' | 'skill' | 'secrets';
+type LibrarySection = LibraryKind | 'env' | 'mcp' | 'skill' | 'secrets';
 
 /** One save-and-distribute run of a saved rule version on one host. The body
  * save is already settled; this records what happened to its targets. */
@@ -203,6 +207,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
   const [launchPlace, setLaunchPlace] = useState('__home');
   const [launchFolder, setLaunchFolder] = useState('');
   const [launchText, setLaunchText] = useState('');
+  const [launchEnv, setLaunchEnv] = useState<LaunchEnvironmentSelection>(emptyEnvironmentSelection);
   const [launchError, setLaunchError] = useState('');
   const [launchBusy, setLaunchBusy] = useState(false);
   // Agent roster for the launch dialog: only shown when the selected CLI
@@ -257,7 +262,9 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
   remoteReads.bindWriteDraft(draft ? `${draft.id ?? 'new'}:${draft.expectedVersion ?? ''}` : null);
   const [promptDirty, setPromptDirty] = useState(false);
   const [promptDiscard, setPromptDiscard] = useState(0);
-  const dirty = promptDirty || (!!draft && (JSON.stringify(draft) !== savedText || !!tagText.trim()));
+  const [envDirty, setEnvDirty] = useState(false);
+  const [envDiscard, setEnvDiscard] = useState(0);
+  const dirty = promptDirty || envDirty || (!!draft && (JSON.stringify(draft) !== savedText || !!tagText.trim()));
   const latest = useRef(''); latest.current = JSON.stringify([kind, draft, active, busy]);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -379,6 +386,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     void settle([
       ['prompt', native.queryPrompts({ targetId: null }, { includeOtherScopes: true, limit: 1 }).then(page => page.total)],
       ['rule', native.listLibraryItems('rule', null, '').then((rows) => rows.length)],
+      ['env', native.queryEnvGroups({ includeOtherScopes: true, limit: 1 }).then((page) => page?.total ?? 0)],
       ['mcp', native.listMcpDefinitions().then((rows) => rows.filter((item) => item.inLibrary !== false).length)],
       ['skill', native.listSkillPackages().then((rows) => rows.filter((item) => item.inLibrary !== false).length)],
     ]);
@@ -487,6 +495,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
   async function openSection(next: LibrarySection) {
     if (next === section || !await canReplace()) return;
     setPromptDiscard(value => value + 1); setPromptDirty(false);
+    setEnvDiscard(value => value + 1); setEnvDirty(false);
     setSection(next); setDraft(null); setSavedText(''); toasts.setNotice(null); toasts.setError(null); clearDialogResult();
     if (next === 'prompt' || next === 'rule') { setKind(next); setCategoryFilter('*'); }
   }
@@ -747,6 +756,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     setLaunchText(item.body);
     setLaunchTool(initialTool);
     setLaunchPlace(initialPlace);
+    setLaunchEnv(emptyEnvironmentSelection());
     setPickedMode(null);
     setLaunchError('');
     // Reads once more when the last read failed; the dialog follows what it finds.
@@ -793,7 +803,8 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     const wantsYolo = shownMode === 'yolo' && (pickedMode ?? launchModeFor(settings, launchPlace, selectedDescriptor)) === 'yolo';
     const mode: LaunchMode = wantsYolo && yoloFor(selectedDescriptor, settings, desktop) ? 'yolo' : 'normal';
     const unreadNote = unread ? t(mode === 'yolo' ? 'home.launcher.settingsUnreadYolo' : 'home.launcher.settingsUnread') : '';
-    const request = { ...(repoOption ? { workspaceId: repoOption.selection.workspaceId, repositoryId: repoOption.selection.repositoryId } : {}), toolId: launchTool, projectId, sessionId: null, mode, directory, initialPrompt: launchText, worktreeIntent: repoOption ? 'given' as const : unread && !desktop && remoteTargetId === 'local' ? 'preference' as const : worktreeIntentForNewWorkbench(settings, { desktop }), agent: selectedDescriptor?.agentLaunchAvailable && launchAgent ? launchAgent : null, interaction: (settings?.interaction ?? launchSettings?.interaction) === 'acp' ? 'acp' as const : null };
+    const environment = normalizeEnvironmentSelection(launchEnv);
+    const request = { ...(repoOption ? { workspaceId: repoOption.selection.workspaceId, repositoryId: repoOption.selection.repositoryId } : {}), toolId: launchTool, projectId, sessionId: null, mode, directory, initialPrompt: launchText, worktreeIntent: repoOption ? 'given' as const : unread && !desktop && remoteTargetId === 'local' ? 'preference' as const : worktreeIntentForNewWorkbench(settings, { desktop }), agent: selectedDescriptor?.agentLaunchAvailable && launchAgent ? launchAgent : null, interaction: (settings?.interaction ?? launchSettings?.interaction) === 'acp' ? 'acp' as const : null, ...(environment ? { environment } : {}) };
     try {
       const result = await native.launchCli(request);
       const opened = workbenchSessionId(result);
@@ -949,6 +960,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
   const sectionTabs: Array<[LibrarySection, string]> = [
     ['prompt', t('library.page.prompt')],
     ['rule', t('library.page.rule')],
+    ['env', t('library.env.navLabel')],
     ['mcp', 'MCP'],
     ['skill', 'Skill'],
     ['secrets', t('library.secrets.navLabel')],
@@ -958,7 +970,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
   const listStale = listSection && listLoaded && !!listError;
   const filtering = !!search.trim() || projectFilter !== '*' || categoryFilter !== '*';
   function retryList() { setListError(''); setListAttempt((value) => value + 1); if (countsFailed.length) setCountStamp((value) => value + 1); }
-  function childCount(id: 'prompt' | 'mcp' | 'skill' | 'secrets', count: number) {
+  function childCount(id: 'prompt' | 'env' | 'mcp' | 'skill' | 'secrets', count: number) {
     setCounts((prev) => prev[id] === count ? prev : { ...prev, [id]: count });
     setCountsFailed((prev) => prev.includes(id) ? prev.filter((entry) => entry !== id) : prev);
   }
@@ -1039,7 +1051,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
          (only shown when some managed CLI publishes rule support) and stays local: per-file editing
          has no remote surface. */
       footer={native && <NativeRuleEditor tools={scopedTools} projects={projects} />}>
-      {current && <LibraryDetail key={current.id} title={current.title} actions={<>{copyButton(current)}<Button size="sm" icon={<Icon name="pencil" size={14} />} onClick={() => void choose(current)}>{t('tools.workspace.edit')}</Button>{itemMenu(current)}</>}
+      {current && <LibraryDetail key={current.id} title={current.title} actions={<>{copyButton(current)}<Button variant="ghost" size="sm" icon={<Icon name="play" size={14} />} onClick={() => openLaunch(current)} disabled={!current.body}>{t('library.page.launchCli')}</Button><Button size="sm" icon={<Icon name="pencil" size={14} />} onClick={() => void choose(current)}>{t('tools.workspace.edit')}</Button>{itemMenu(current)}</>}
         meta={<InlineMeta items={[{ content: scopeName(current), keep: !current.projectId, shrink: !!current.projectId }, ...tagged(current).map((tag) => ({ content: tag, keep: tag.length <= 24 })), current.updatedAt ? { content: fullTime(current.updatedAt), keep: true } : null]} />}
         facts={[{ label: t('library.detail.targets'), value: ruleMarks(current) }]}>
         <LibraryText text={current.body || t('library.page.emptyBody')} />
@@ -1050,11 +1062,12 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
   const header = active && <header className={styles.header}>
     <h1 tabIndex={-1}>{t('common.pages.library.title')}</h1>
     <Tabs variant="quiet" className={styles.sectionTabs} label={t('library.page.typesAria')} idBase="library" value={section} onChange={(next) => void openSection(next)} options={sectionTabs.map(([id, label]) => ({ value: id, label, count: countBadge(id) }))} />
-    {!createHidden && <Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => { if (section === 'rule') start(kind); else setCreateSignal((value) => value + 1); }}>{section === 'mcp' ? t('library.resources.newMcp') : section === 'skill' ? t('tools.skills.add') : section === 'secrets' ? t('library.secrets.create') : t('library.page.new', { kind: kindName(kind) })}</Button>}
+    {!createHidden && <Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => { if (section === 'rule') start(kind); else setCreateSignal((value) => value + 1); }}>{section === 'env' ? t('library.env.newGroup') : section === 'mcp' ? t('library.resources.newMcp') : section === 'skill' ? t('tools.skills.add') : section === 'secrets' ? t('library.secrets.create') : t('library.page.new', { kind: kindName(kind) })}</Button>}
   </header>;
   return <section className={styles.page} aria-label={t('library.page.label')} data-host-target={remoteTargetId}>{header}
     {!listStale && <RemoteReadStatus state={remoteReads} />}<RemoteRevalidatingNotice active={section === 'rule' && (remoteReads.status.revalidating || hostReads.status.revalidating) && !remoteReads.status.stale && !listStale} />{section === 'rule' && <RemoteAgentRecovery error={agentError} onRetry={() => { retryList(); void reloadRulePlacements(true).catch(() => {}); setCountStamp((value) => value + 1); notifyPromptsChanged(); }} />}
     {section === 'secrets' && <div {...tabPanelProps('library', 'secrets')} className={`${styles.tabPanel} ${styles.scrollPanel}`}><PromptSecrets standalone local={remoteTargetId === 'local'} createSignal={createSignal} onCountChange={(count) => childCount('secrets', count)} /></div>}
+    {section === 'env' && <div {...tabPanelProps('library', 'env')} className={styles.tabPanel}><EnvGroupLibrary remoteTargetId={remoteTargetId} active={active && section === 'env'} createSignal={createSignal} discardSignal={envDiscard} onDirtyChange={setEnvDirty} onCountChange={(count) => childCount('env', count)} /></div>}
     {section === 'mcp' && <div {...tabPanelProps('library', 'mcp')} className={styles.tabPanel}><LibraryMcp active={active} tools={scopedTools} projects={projects} remoteTargetId={remoteTargetId === 'local' ? null : remoteTargetId} spotlight={section === 'mcp' ? mcpSpotlight : null} onOpenConnections={mcpSpotlight?.source === 'connections' ? onOpenConnections : undefined} createSignal={createSignal} onCountChange={(count) => childCount('mcp', count)} /></div>}
     {section === 'skill' && <div {...tabPanelProps('library', 'skill')} className={styles.tabPanel}><LibraryResources active={active} tools={scopedTools} projects={projects} remoteTargetId={remoteTargetId === 'local' ? null : remoteTargetId} spotlight={section === 'skill' ? skillSpotlight : null} onOpenConnections={onOpenToolSkills ?? onOpenConnections} createSignal={createSignal} onCountChange={(count) => childCount('skill', count)} /></div>}
     {section === 'prompt' && <div {...tabPanelProps('library', 'prompt')} className={styles.tabPanel} ><PromptLibrary context={{ targetId: remoteTargetId === 'local' ? null : remoteTargetId }} active={active && section === 'prompt'} createSignal={createSignal} discardSignal={promptDiscard} spotlight={spotlight?.kind === 'prompt' ? spotlight : null} onDirtyChange={setPromptDirty} onCountChange={count => childCount('prompt', count)} onRetryCounts={() => { setAgentError(null); void reloadRulePlacements(true).catch(() => {}); setCountStamp(value => value + 1); }} onLaunch={openLaunch} /></div>}
@@ -1118,6 +1131,10 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
               { value: '', label: t('library.page.launchAgentNone') },
               ...(launchAgents ?? []).map((entry) => ({ value: entry.name, label: entry.name, detail: entry.description || undefined })),
             ]} onChange={(next) => setLaunchAgent(next)} /></label>}
+            {!desktop && (() => {
+              const repoOption = remoteTargetId === 'local' ? businessRepositoryOptions.find((option) => option.value === launchPlace) : undefined;
+              return <div className={styles.launchModeField}><span>{t('library.envPicker.triggerLabel')}</span><SessionEnvPicker variant="subtle" value={launchEnv} onChange={setLaunchEnv} context={repoOption ? { workspaceId: repoOption.selection.workspaceId, repositoryId: repoOption.selection.repositoryId } : null} disabled={launchBusy} /></div>;
+            })()}
           </div>
           <label className={styles.body}>{t('library.page.firstMessage')}<textarea aria-label={t('library.page.launchPromptAria')} rows={8} value={launchText} onChange={(event) => setLaunchText(event.target.value)} onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent.isComposing && !launchBusy && launchTool && launchText.trim()) { event.preventDefault(); void startSession(); } }} /></label>
           <div className="dialog-footer"><span className="dialog-footer-gap" /><Button onClick={() => setLaunchItem(null)} disabled={launchBusy}>{t('common.dialog.cancel')}</Button><Button variant="primary" data-dialog-save loading={launchBusy} disabled={launchBusy || !launchTool || !launchText.trim()} icon={<Icon name="play" size={14} />} onClick={() => void startSession()}>{submitLabel}</Button></div>

@@ -1,4 +1,5 @@
 import type { PromptContext, PromptQuery, PromptPage, PromptDocument, PromptDraft, PromptBatch, PromptBatchResult, PromptImportInput, PromptImportPreview } from '../types/prompts';
+import type { EnvGroupDocument, EnvGroupDraft, EnvGroupPage, EnvGroupQuery, LaunchEnvironmentSelection } from '../types/envVars';
 import type { BusinessWorkspace, WorkspaceScan, WorkspaceMemberResult, WorkspaceManifestPreview, WorkspaceSessionContext } from '../types/workspaces';
 import { afterPending, inOrder } from './orderedCommands';
 import { getWriteFaults, getWriteReceipts, rememberWriteFault, rememberWriteReceipt, requestWriteRecovery, unresolvedWrite } from '../features/remote/writeReceipts';
@@ -473,6 +474,21 @@ export const native = {
   previewPromptImport: (context: PromptContext, input: PromptImportInput, options?: RemoteOperationOptions<PromptImportPreview>) => promptCommand<PromptImportPreview>('preview_prompt_import', context, { input }, 'read', options),
   deletePrompt: (context: PromptContext, id: string, expectedVersion: number, options?: RemoteOperationOptions) => promptCommand<void>('delete_prompt', context, { id, expectedVersion }, 'write', options),
   recordPromptUsage: (context: PromptContext, id: string, favorite: boolean | null, used: boolean) => command<void>('record_prompt_usage', { targetId: context.targetId && context.targetId !== 'local' ? context.targetId : null, id, favorite, used }),
+  // Environment variable groups: plain entries live in SQLite, secret-flagged entries live strictly
+  // in the local CredentialStore and are revealed only on explicit user action during editing.
+  queryEnvGroups: (query: EnvGroupQuery = {}) => command<EnvGroupPage>('query_env_groups', { query }),
+  getEnvGroup: (id: string, expectedVersion: number | null = null) =>
+    command<EnvGroupDocument>('get_env_group', expectedVersion !== null ? { id, expectedVersion } : { id }),
+  saveEnvGroup: (draft: EnvGroupDraft) => command<EnvGroupDocument>('save_env_group', { draft }),
+  deleteEnvGroup: (id: string, expectedVersion: number | null = null) =>
+    command<void>('delete_env_group', expectedVersion !== null ? { id, expectedVersion } : { id }),
+  recordEnvGroupUsage: (id: string, options: { favorite?: boolean; used?: boolean } = {}) =>
+    command<void>('record_env_group_usage', {
+      id,
+      ...(options.favorite !== undefined ? { favorite: options.favorite } : {}),
+      ...(options.used !== undefined ? { used: options.used } : {}),
+    }),
+  revealEnvGroupSecret: (id: string, key: string) => command<string>('reveal_env_group_secret', { id, key }),
   // Prompt secrets are device-local: these wrappers never carry a target id, so a
   // remote library context cannot create, list or resolve a local secret.
   listPromptSecretPage: (search: string, offset: number, references: string) => command<PromptSecretPage>('list_prompt_secret_page', { search, offset, references }),
@@ -600,10 +616,25 @@ export const native = {
     command<string>('copy_history_resume_command', directoryOverride ? { id, mode, directoryOverride } : { id, mode }),
   // Both launch commands record the first-run launch fact here, at their definition site,
   // so destructured aliases stay tracked as well; failures never mark the fact.
-  resumeHistorySession: async (id: string, mode: LaunchRequest['mode'], directoryOverride?: string | null, recreateMissingDir?: boolean) => {
-    const payload: { id: string; mode: LaunchRequest['mode']; directoryOverride?: string; recreateMissingDir?: boolean } = { id, mode };
+  resumeHistorySession: async (
+    id: string,
+    mode: LaunchRequest['mode'],
+    directoryOverride?: string | null,
+    recreateMissingDir?: boolean,
+    environment?: LaunchEnvironmentSelection | null,
+  ) => {
+    const payload: {
+      id: string;
+      mode: LaunchRequest['mode'];
+      directoryOverride?: string;
+      recreateMissingDir?: boolean;
+      environment?: LaunchEnvironmentSelection;
+    } = { id, mode };
     if (directoryOverride) payload.directoryOverride = directoryOverride;
     if (recreateMissingDir) payload.recreateMissingDir = true;
+    if (environment && (environment.groupIds.length > 0 || environment.inlineOverrides.length > 0)) {
+      payload.environment = environment;
+    }
     const result = await command<LaunchResult>('resume_history_session', payload);
     markOnboardingLaunched();
     return result;
@@ -812,8 +843,23 @@ export const native = {
   /** What resuming a remote history record runs, without starting it: the same remote planner builds the launch. */
   copyRemoteHistoryResumeCommand: (targetId: string, id: string, mode: LaunchRequest['mode'], options?: RemoteOperationOptions) => remoteCommand<string>('copy_remote_history_resume_command', { targetId, id, mode }, 'read', options),
   // A launch like resumeHistorySession: it records the first-run launch fact here, at its definition site.
-  resumeRemoteHistorySession: async (targetId: string, id: string, mode: LaunchRequest['mode'], interaction?: 'terminal' | 'acp') => {
-    const payload = interaction ? { targetId, id, mode, interaction } : { targetId, id, mode };
+  resumeRemoteHistorySession: async (
+    targetId: string,
+    id: string,
+    mode: LaunchRequest['mode'],
+    interaction?: 'terminal' | 'acp',
+    environment?: LaunchEnvironmentSelection | null,
+  ) => {
+    const payload: {
+      targetId: string;
+      id: string;
+      mode: LaunchRequest['mode'];
+      interaction?: 'terminal' | 'acp';
+      environment?: LaunchEnvironmentSelection;
+    } = interaction ? { targetId, id, mode, interaction } : { targetId, id, mode };
+    if (environment && (environment.groupIds.length > 0 || environment.inlineOverrides.length > 0)) {
+      payload.environment = environment;
+    }
     const result = await remoteCommand<LaunchResult>('resume_remote_history_session', payload, 'write');
     markOnboardingLaunched();
     return result;

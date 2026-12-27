@@ -8,7 +8,9 @@ import { FilterSelect, type FilterSelectOption } from '../../components/FilterSe
 import { GuideDialog } from '../../components/GuideDialog';
 import { HostSwitcher } from '../../components/HostSwitcher';
 import { Icon } from '../../components/Icon';
+import { SessionEnvPicker } from '../../components/SessionEnvPicker';
 import { ToolIcon } from '../../components/ToolIcon';
+import { emptyEnvironmentSelection } from '../../lib/envVars';
 import { Button, IconButton, Segmented } from '../../components/ui';
 import { windowDragRegionProps, type WindowChrome } from '../../components/WindowControls';
 import type {
@@ -22,7 +24,7 @@ import type {
 } from '../../types/acp';
 import type { HistorySession } from '../../types/history';
 import type { LaunchStage } from '../../types/domain';
-import type { LaunchMode, WorktreeBase, WorktreeBasePreview } from '../../types/launch';
+import type { LaunchEnvironmentSelection, LaunchMode, WorktreeBase, WorktreeBasePreview } from '../../types/launch';
 import { defaultAcpProtocol, type AcpCapability, type AdapterDescriptor } from '../../types/native';
 import type { PromptContext, PromptSummary } from '../../types/prompts';
 import type { RemoteTarget } from '../../types/remote';
@@ -259,6 +261,10 @@ export type WorkbenchLauncherProps = {
   onChangeCompareCandidates?: (next: CompareCandidateSpec[]) => void;
   onLaunchCompare?: () => void;
   compareLaunching?: boolean;
+
+  // Session environment variable selection (R4)
+  launchEnv?: LaunchEnvironmentSelection;
+  onChangeLaunchEnv?: (next: LaunchEnvironmentSelection) => void;
 };
 
 export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
@@ -343,6 +349,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     onChangeCompareCandidates,
     onLaunchCompare,
     compareLaunching = false,
+    launchEnv,
+    onChangeLaunchEnv,
     baseBusy,
     baseError,
     baseStale,
@@ -1425,6 +1433,15 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                         scheduleCaret(text, text.length);
                       }}
                     />
+                    {!endpointId && onChangeLaunchEnv && (
+                      <SessionEnvPicker
+                        variant="quiet"
+                        value={launchEnv ?? emptyEnvironmentSelection()}
+                        onChange={onChangeLaunchEnv}
+                        context={promptContext ? { workspaceId: promptContext.workspaceId, repositoryId: promptContext.repositoryId } : null}
+                        disabled={launching || compareLaunching}
+                      />
+                    )}
                   </div>
                   {comparing ? (
                     <div className={styles.composerFootTail} data-launcher-composer-tail="">

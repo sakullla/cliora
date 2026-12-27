@@ -1,12 +1,12 @@
 import { native, nativeAvailable } from '../../lib/native';
 import type { HistorySession } from '../../types/history';
-import { cappedLaunchMode, preferredLaunchMode, type LaunchMode, type LaunchRequest, type LaunchResult, type LaunchSettings } from '../../types/launch';
+import { cappedLaunchMode, preferredLaunchMode, type LaunchEnvironmentSelection, type LaunchMode, type LaunchRequest, type LaunchResult, type LaunchSettings } from '../../types/launch';
 import { launchYoloSupport, preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
 
 export type WorkbenchRetry =
   | { kind: 'launch'; request: LaunchRequest }
   // A remote history record retries against its own host.
-  | { kind: 'resume'; id: string; mode: LaunchMode; targetId?: string; interaction?: 'terminal' | 'acp'; directoryOverride?: string };
+  | { kind: 'resume'; id: string; mode: LaunchMode; targetId?: string; interaction?: 'terminal' | 'acp'; directoryOverride?: string; environment?: LaunchEnvironmentSelection };
 export type WorkbenchFailure = { detail: string; retry: WorkbenchRetry };
 export type RemoteWorkbenchIntent = { token: number; toolId?: string; targetId?: string; quickLaunch?: boolean; chooseDirectory?: boolean };
 

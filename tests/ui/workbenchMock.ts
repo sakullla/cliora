@@ -517,6 +517,12 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
             bridge.listens[args.event] = [...(bridge.listens[args.event] ?? []), args.handler];
             return args.handler;
           }
+          if (command === 'query_env_groups') {
+            return { items: [], total: 0, nextOffset: null, tags: [] };
+          }
+          if (command === 'record_env_group_usage' || command === 'delete_env_group') {
+            return null;
+          }
           if (command === 'plugin:event|unlisten') {
             if (args.event && typeof args.eventId === 'number') {
               bridge.listens[args.event] = (bridge.listens[args.event] ?? []).filter((id) => id !== args.eventId);

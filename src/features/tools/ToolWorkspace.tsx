@@ -12,7 +12,9 @@ import { searchShortcutHint } from '../../lib/shortcut';
 import { preferredYoloAvailable, type AdapterDescriptor, type RegisteredProfile, type RegisteredToolWorkspace, type RegisteredToolContext, type Scope, type ApplyComparison, type MaintenanceProgress, type ToolProbe } from '../../types/native';
 import type { ConfigurationDraft, ConfigurationSaveResult, ConfigurationSubject } from '../../types/configuration';
 import type { AccountImpactScope } from '../../types/accounts';
-import type { Project, TrayRepairTarget } from '../../types/launch';
+import type { LaunchEnvironmentSelection, Project, TrayRepairTarget } from '../../types/launch';
+import { SessionEnvPicker } from '../../components/SessionEnvPicker';
+import { emptyEnvironmentSelection, normalizeEnvironmentSelection } from '../../lib/envVars';
 import type { RemoteCliProbe, RemoteToolStore } from '../../types/remote';
 import type { BusinessWorkspace } from '../../types/workspaces';
 import { FOCUS_REFRESH_INTERVAL, WORKSPACES_CHANGED } from '../../lib/workspaceEvents';
@@ -183,6 +185,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   const [quotaEdit, setQuotaEdit] = useState<{ profileId: string; query: string } | null>(null);
   const [accountUsageQuery, setAccountUsageQuery] = useState<UsageQuery | null>(null);
   const [launching, setLaunching] = useState(false);
+  const [launchEnv, setLaunchEnv] = useState<LaunchEnvironmentSelection>(emptyEnvironmentSelection);
   const quota = useUsageQuota(active && remoteTargetId === 'local' && (resource === 'config' || resource === 'accounts'));
   const accounts = useAccounts(toolId, active && (resource === 'config' || resource === 'accounts' || !!frame), remoteTargetId === 'local' ? null : remoteTargetId);
   const loadSequence = useRef(0);
@@ -488,7 +491,8 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
         if (typeof picked !== 'string') return;
         directory = picked;
       }
-      const request = { toolId, projectId, sessionId: null, ...(projectId ? { remoteIntent: { kind: 'new' as const } } : {}), mode: preferredLaunchMode(settings, 'cli', preferredYoloAvailable(descriptor, settings, { remote: !!projectId })), directory, worktreeIntent: worktreeIntentForNewWorkbench(settings, { desktop, remote: !!projectId }) };
+      const environment = normalizeEnvironmentSelection(launchEnv);
+      const request = { toolId, projectId, sessionId: null, ...(projectId ? { remoteIntent: { kind: 'new' as const } } : {}), mode: preferredLaunchMode(settings, 'cli', preferredYoloAvailable(descriptor, settings, { remote: !!projectId })), directory, worktreeIntent: worktreeIntentForNewWorkbench(settings, { desktop, remote: !!projectId }), ...(environment ? { environment } : {}) };
       const result = await native.launchCli(request);
       const opened = workbenchSessionId(result);
       if (opened) { onWorkbenchSession?.(opened); return; }
@@ -496,7 +500,8 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     } catch (failure) {
       if (await failedInWorkbench(desktop)) {
         const settings = await native.getLaunchSettings().catch(() => null);
-        onWorkbenchFailure?.({ detail: errorText(failure), retry: { kind: 'launch', request: { toolId, projectId, sessionId: null, ...(projectId ? { remoteIntent: { kind: 'new' as const } } : {}), mode: preferredLaunchMode(settings, 'cli', preferredYoloAvailable(descriptor, settings, { remote: !!projectId })), directory, worktreeIntent: worktreeIntentForNewWorkbench(settings, { desktop, remote: !!projectId }) } } });
+        const environment = normalizeEnvironmentSelection(launchEnv);
+        onWorkbenchFailure?.({ detail: errorText(failure), retry: { kind: 'launch', request: { toolId, projectId, sessionId: null, ...(projectId ? { remoteIntent: { kind: 'new' as const } } : {}), mode: preferredLaunchMode(settings, 'cli', preferredYoloAvailable(descriptor, settings, { remote: !!projectId })), directory, worktreeIntent: worktreeIntentForNewWorkbench(settings, { desktop, remote: !!projectId }), ...(environment ? { environment } : {}) } } });
         return;
       }
       setError(errorText(failure));
@@ -957,6 +962,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
       <div className={styles.scopeBar} data-tools-scope hidden={!scoped}><span className={styles.scopeLabel} aria-hidden="true">{t('tools.workspace.scopeApplies')}</span><FilterSelect className={styles.projectSelect} label={t('tools.workspace.scopeLabel')} title={scope === 'global' ? t(isRemote ? 'tools.workspace.scopeGlobalRemoteHint' : 'tools.workspace.scopeGlobalHint') : t('tools.workspace.scopeProjectHint', { path: displayPath(projectPath) })} value={scope === 'global' ? '__global__' : projectPath} forceSearch searchLabel={t('home.launcher.searchLabel')} options={scopeOptions} onChange={value => void switchScope(value === '__global__' ? 'global' : 'project', value === '__global__' ? '' : value)} onPickFolder={() => void pickProject()} pickFolderLabel={t('common.filterSelect.pickFolder')} /></div>
       {resource === 'config' && workspace && <div className={styles.barActions} data-tools-actions>
         <span className={styles.barSecondary}>
+          {descriptor.launchForm !== 'desktop' && <SessionEnvPicker variant="quiet" value={launchEnv} onChange={setLaunchEnv} disabled={launching} />}
           <Button variant="ghost" size="sm" icon={<Icon name="play" size={14} />} title={launchBlocks || launchTitle} disabled={launching} aria-disabled={!!launchBlocks || undefined} onClick={requestLaunch} onContextMenu={(event) => { event.preventDefault(); requestLaunch(); }}>{launching ? t('tools.workspace.launching') : t('home.tools.launch')}</Button>
           <Button variant="ghost" size="sm" icon={<Icon name="settings" size={14} />} title={t('tools.workspace.commonTitle')} onPointerEnter={warmEditor} onFocus={warmEditor} onClick={() => void openFrame('common')}>{t('tools.workspace.common')}</Button>
           {currentFile && <Button data-kind="native" variant="ghost" size="sm" icon={<Icon name="file" size={14} />} title={`${t('tools.workspace.currentFileHint')}${!isRemote && nativeFileLabel ? `\n${nativeFileLabel}` : ''}`} onPointerEnter={warmEditor} onFocus={warmEditor} onClick={() => void openFrame('current')}>{t('tools.workspace.currentFile')}</Button>}

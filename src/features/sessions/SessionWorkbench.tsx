@@ -27,8 +27,9 @@ import { Icon } from '../../components/Icon';
 import { Button, IconButton } from '../../components/ui';
 import { ToastPlacement } from '../../components/Toast';
 import { ToolIcon, toolOptions } from '../../components/ToolIcon';
-import type { GitRootInfo, LaunchMode, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TwiglaneFeedbackPreview, TwiglaneReviewSignal, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchExit, WorkbenchGitContext, WorkbenchWorktree, WorkbenchOutput, WorkbenchRestoreCandidate, WorkbenchRestoreEvent, WorkbenchRestoreStage, WorkbenchSession, WorktreeBase, WorktreeBasePreview, WorktreeCleanupInspection, WorktreeCopySummary, WorktreeLaunchEvent, WorktreeLaunchIntent, WorktreeLaunchStage, WorktreeLedgerEntry, WorktreeMenuStatus } from '../../types/launch';
+import type { GitRootInfo, LaunchEnvironmentSelection, LaunchMode, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TwiglaneFeedbackPreview, TwiglaneReviewSignal, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchExit, WorkbenchGitContext, WorkbenchWorktree, WorkbenchOutput, WorkbenchRestoreCandidate, WorkbenchRestoreEvent, WorkbenchRestoreStage, WorkbenchSession, WorktreeBase, WorktreeBasePreview, WorktreeCleanupInspection, WorktreeCopySummary, WorktreeLaunchEvent, WorktreeLaunchIntent, WorktreeLaunchStage, WorktreeLedgerEntry, WorktreeMenuStatus } from '../../types/launch';
 import { cappedLaunchMode, preferredLaunchMode } from '../../types/launch';
+import { emptyEnvironmentSelection, normalizeEnvironmentSelection } from '../../lib/envVars';
 import type { PromptContext } from '../../types/prompts';
 import { inferWorkspaceScope } from '../../lib/workspaceScope';
 import { defaultAcpProtocol, launchInteraction, launchYoloSupport, type AdapterDescriptor } from '../../types/native';
@@ -1232,6 +1233,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   // Advanced options start folded on every opening; the drafts they hold are dialog state.
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [initialPrompt, setInitialPrompt] = useState('');
+  const [launchEnv, setLaunchEnv] = useState<LaunchEnvironmentSelection>(emptyEnvironmentSelection);
+  const launchEnvRef = useRef<LaunchEnvironmentSelection>(emptyEnvironmentSelection());
+  const sessionEnvsRef = useRef(new Map<string, LaunchEnvironmentSelection>());
   // ACP session options of the next conversation: the protocol preference, the
   // extra working directories, the system prompt and the MCP servers. The
   // protocol follows the selected tool's adapter declaration until the user
@@ -4202,8 +4206,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setActionError('');
     try {
       const result = failure.retry.kind === 'launch' ? await native.launchCli(failure.retry.request)
-        : failure.retry.targetId ? await native.resumeRemoteHistorySession(failure.retry.targetId, failure.retry.id, failure.retry.mode, failure.retry.interaction)
-        : await native.resumeHistorySession(failure.retry.id, failure.retry.mode, failure.retry.directoryOverride);
+        : failure.retry.targetId ? await native.resumeRemoteHistorySession(failure.retry.targetId, failure.retry.id, failure.retry.mode, failure.retry.interaction, failure.retry.environment)
+        : await native.resumeHistorySession(failure.retry.id, failure.retry.mode, failure.retry.directoryOverride, undefined, failure.retry.environment);
       if (result.warnings?.length) setNotice(result.warnings.join('\n'));
       const opened = await adoptLaunchResult(result);
       if (opened) {
@@ -4292,6 +4296,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     launchModeShown.current = prefill?.shownMode ?? 'yolo';
     setCompareMode(Boolean(prefill?.compare));
     setInitialPrompt(prefill?.initialPrompt ?? '');
+    const initialEnv = prefill?.environment ?? emptyEnvironmentSelection();
+    launchEnvRef.current = initialEnv;
+    setLaunchEnv(initialEnv);
     setInitialAttachments([]);
     const dialogTarget = targetOverride || activeTargetId;
     const inheritedValue = adoptWorkspaceTarget(dialogTarget);
@@ -4698,11 +4705,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           readAcpConfigCatalog(effectiveLaunchToolId, acpProtocol),
         );
         const hasEnv = acpDirectories.length > 0 || !!acpPrompt.trim() || servers.length > 0 || effectiveInitialSettings.length > 0;
+        const userEnvironment = normalizeEnvironmentSelection(launchEnvRef.current);
         const customOptions: CustomAgentLaunchOptions = {
           protocol: acpProtocol,
           mode: launchMode,
           projectId,
           initialPrompt: promptText,
+          ...(userEnvironment ? { environment: userEnvironment } : {}),
           ...(hasEnv ? {
             sessionEnvironment: {
               ...(acpDirectories.length ? { additionalDirectories: acpDirectories } : {}),
@@ -4715,6 +4724,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (!isCurrent()) return;
         const snapshot = await acp.startCustomAgent(effectiveLaunchToolId, resolvedDirectory, customOptions);
         if (customOptions.sessionEnvironment) acpEnvironmentsRef.current.set(snapshot.id, customOptions.sessionEnvironment);
+        if (userEnvironment) sessionEnvsRef.current.set(snapshot.id, userEnvironment);
         if (prefillOnly && rawDraft.trim()) writeAcpDraft(snapshot.id, rawDraft);
         registerConversation(snapshot);
         if (!isCurrent()) return;
@@ -4785,6 +4795,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const effectiveInitialSettings = !fallback && dialogInteraction === 'acp'
         ? launchInitialSettings(acpInitialSettings, readAcpConfigCatalog(effectiveLaunchToolId, acpProtocol))
         : [];
+      const userEnvironment = normalizeEnvironmentSelection(launchEnvRef.current);
       const request: LaunchRequest = {
         ...(effectiveBusinessSelection ? { workspaceId: effectiveBusinessSelection.workspaceId, repositoryId: effectiveBusinessSelection.repositoryId } : {}),
         toolId: effectiveLaunchToolId,
@@ -4799,6 +4810,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         ...(!prefillOnly && !fallback && dialogInteraction === 'acp' && payloadAttachments.length > 0 ? { initialAttachments: payloadAttachments } : {}),
         ...(resume ? { resumeLatest: true } : {}),
         worktreeIntent,
+        ...(userEnvironment ? { environment: userEnvironment } : {}),
         // Only an ACP conversation, a retry that explicitly fell back to a terminal, or a
         // terminal chosen over a saved conversation mode needs the field (the host would
         // otherwise apply the saved mode): a plain terminal launch keeps its historical
@@ -4909,6 +4921,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (opened) {
         if (promptText) firstPrompts.current.set(opened, promptName(promptText));
         if (launchAcpEnv) acpEnvironmentsRef.current.set(opened, launchAcpEnv);
+        if (userEnvironment) sessionEnvsRef.current.set(opened, userEnvironment);
         if (prefillOnly && rawDraft.trim()) writeAcpDraft(opened, rawDraft);
         if (!isCurrent()) return;
         dialogPrefillDraftOnly.current = false;
@@ -5114,6 +5127,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       return;
     }
     const preference = original?.connection?.preference;
+    const inheritedEnv = sessionEnvsRef.current.get(session.id) ?? normalizeEnvironmentSelection(launchEnvRef.current);
     const result = await native.launchCli({
       ...inheritedBinding(session),
       toolId: session.toolId,
@@ -5127,6 +5141,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       interaction: 'acp',
       resumeNativeId: nativeId,
       ...(preference ? { protocol: preference } : {}),
+      ...(inheritedEnv ? { environment: inheritedEnv } : {}),
     });
     if (result.warnings?.length) setNotice(result.warnings.join('\n'));
     const opened = await adoptLaunchResult(result);
@@ -7804,6 +7819,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       for (const candidate of compareCandidates) {
         const startedAt = Date.now();
         try {
+          const compareEnv = normalizeEnvironmentSelection(launchEnvRef.current);
           const request: LaunchRequest = {
             toolId: candidate.toolId,
             projectId,
@@ -7817,6 +7833,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               base: resolvedBase,
             },
             initialPrompt: sharedPrompt,
+            ...(compareEnv ? { environment: compareEnv } : {}),
             ...(candidate.interaction === 'acp' && candidate.model?.trim()
               ? {
                   acpInitialSettings: [{ selector: 'model', value: candidate.model.trim() }],
@@ -8183,6 +8200,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // The row names the mode; the newest settings can only make it stricter.
       const mode = cappedLaunchMode(project.mode ?? 'normal', preferredLaunchMode(settings, 'project', yoloOk));
       const storedAcp = settings ? (!settings.interactionError && settings.interaction === 'acp') : savedInteraction === 'acp';
+      const quickEnv = normalizeEnvironmentSelection(launchEnvRef.current);
       const request: LaunchRequest = {
         toolId,
         projectId: project.isRemote ? `remote:${project.id}` : project.id,
@@ -8193,6 +8211,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         worktreeIntent: 'given',
         ...(selected.remembered || interaction === 'acp' || storedAcp || fallback === 'terminal' ? { interaction } : {}),
         ...(interaction === 'acp' ? { acpProtocol: defaultAcpProtocol(tool) } : {}),
+        ...(quickEnv ? { environment: quickEnv } : {}),
       };
       const result = await native.launchCli(request);
       if (result.warnings?.length) setNotice(noticeLines(unreadNote, ...result.warnings));
@@ -8248,7 +8267,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // The row names the mode; the newest settings can only make it stricter.
       const { request, mode } = recentResumePlan(descriptor, settings, session, quickSessionMode(session));
       if (request?.interaction === 'acp' && !await ensureAcpDependency(descriptor, 'local', () => launchSelection.current.open && launchSelection.current.host === activeTargetId)) return;
-      const result = request ? await native.launchCli(request) : await native.resumeHistorySession(session.id, mode);
+      const quickResumeEnv = normalizeEnvironmentSelection(launchEnvRef.current);
+      const result = request
+        ? await native.launchCli({ ...request, ...(quickResumeEnv ? { environment: quickResumeEnv } : {}) })
+        : await native.resumeHistorySession(session.id, mode, undefined, undefined, quickResumeEnv);
       if (result.warnings?.length) setNotice(noticeLines(unreadNote, ...result.warnings));
       const opened = await adoptLaunchResult(result);
       if (opened) {
@@ -9370,6 +9392,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           onChangeCompareCandidates={setCompareCandidates}
           onLaunchCompare={() => void launchCompareGroup()}
           compareLaunching={compareLaunching}
+          launchEnv={launchEnv}
+          onChangeLaunchEnv={(next) => { launchEnvRef.current = next; setLaunchEnv(next); }}
         />}
         <CompareSummaryDrawer
           open={Boolean(compareSummaryGroupId)}

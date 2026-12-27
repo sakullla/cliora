@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import {
+  buildMaskedEnvPreview,
+  countEnvironmentSelection,
+  envScopeValue,
+  isValidEnvKey,
+  normalizeEnvironmentSelection,
+  parseDotEnvText,
+  parseEnvScopeValue,
+  rankEnvGroupsForContext,
+} from '../../src/lib/envVars.ts';
+
+const root = new URL('../../', import.meta.url);
+const read = (rel) => readFileSync(new URL(rel, root), 'utf8');
+
+test('parseDotEnvText and isValidEnvKey handle quotes, export, comments, duplicates, and invalid lines', () => {
+  assert.equal(isValidEnvKey('RUST_LOG'), true);
+  assert.equal(isValidEnvKey('_PRIVATE_1'), true);
+  assert.equal(isValidEnvKey('1INVALID'), false);
+  assert.equal(isValidEnvKey('BAD-KEY'), false);
+  assert.equal(isValidEnvKey(''), false);
+
+  const parsed = parseDotEnvText([
+    '# Leading comment',
+    '',
+    'RUST_LOG=info',
+    'export API_BASE_URL="https://staging.example.com/v1" ',
+    "SINGLE='hello # not comment'",
+    'MULTILINE="line1\\nline2\\t\\"quoted\\""',
+    'INLINE_COMMENT=abc123 # trailing note',
+    'RUST_LOG=debug',
+    '9BAD=nope',
+    'NO_EQUALS_LINE',
+  ].join('\n'));
+
+  assert.deepEqual(parsed.entries, [
+    { key: 'RUST_LOG', value: 'debug' },
+    { key: 'API_BASE_URL', value: 'https://staging.example.com/v1' },
+    { key: 'SINGLE', value: 'hello # not comment' },
+    { key: 'MULTILINE', value: 'line1\nline2\t"quoted"' },
+    { key: 'INLINE_COMMENT', value: 'abc123' },
+  ]);
+  assert.equal(parsed.errors.length, 2);
+  assert.deepEqual(parsed.errors.map((item) => item.reason), ['invalid_key', 'syntax']);
+});
+
+test('normalizeEnvironmentSelection and countEnvironmentSelection preserve backward-compatible empty payloads', () => {
+  assert.equal(normalizeEnvironmentSelection(null), undefined);
+  assert.equal(normalizeEnvironmentSelection({ groupIds: ['  '], inlineOverrides: [{ key: '  ', value: 'x' }] }), undefined);
+
+  const normalized = normalizeEnvironmentSelection({
+    groupIds: [' g1 ', 'g2', 'g1'],
+    inlineOverrides: [
+      { key: ' FOO ', value: 'bar' },
+      { key: '', value: 'ignored' },
+      { key: 'SECRET_KEY', value: 'shh', secret: true },
+    ],
+  });
+  assert.deepEqual(normalized, {
+    groupIds: ['g1', 'g2'],
+    inlineOverrides: [
+      { key: 'FOO', value: 'bar', secret: false },
+      { key: 'SECRET_KEY', value: 'shh', secret: true },
+    ],
+  });
+  assert.deepEqual(countEnvironmentSelection(normalized), { groupCount: 2, inlineCount: 2, total: 4 });
+  assert.deepEqual(parseEnvScopeValue(envScopeValue({ kind: 'workspace', workspaceId: 'ws-1' })), { kind: 'workspace', workspaceId: 'ws-1' });
+  assert.deepEqual(parseEnvScopeValue(envScopeValue({ kind: 'repository', repositoryId: 'repo-1' })), { kind: 'repository', repositoryId: 'repo-1' });
+  assert.deepEqual(parseEnvScopeValue(envScopeValue({ kind: 'global' })), { kind: 'global' });
+});
+
+test('rankEnvGroupsForContext and buildMaskedEnvPreview enforce scope priority and deterministic merge order', () => {
+  const groups = [
+    {
+      id: 'g-other', name: 'Other Repo', description: '', scope: { kind: 'repository', repositoryId: 'repo-other' },
+      tags: [], keys: ['OTHER'], entryCount: 1, secretCount: 0, missingSecretCount: 0, version: 1, updatedAt: 50, favorite: true, lastUsed: 100,
+    },
+    {
+      id: 'g-global', name: 'Global', description: '', scope: { kind: 'global' },
+      tags: [], keys: ['SHARED', 'ONLY_GLOBAL'], entryCount: 2, secretCount: 1, missingSecretCount: 0, version: 1, updatedAt: 40, favorite: false, lastUsed: 20,
+    },
+    {
+      id: 'g-ws', name: 'Workspace', description: '', scope: { kind: 'workspace', workspaceId: 'ws-1' },
+      tags: [], keys: ['SHARED', 'WS_KEY'], entryCount: 2, secretCount: 0, missingSecretCount: 0, version: 1, updatedAt: 30, favorite: false, lastUsed: 10,
+    },
+    {
+      id: 'g-repo', name: 'Repo', description: '', scope: { kind: 'repository', repositoryId: 'repo-1' },
+      tags: [], keys: ['REPO_KEY'], entryCount: 1, secretCount: 0, missingSecretCount: 0, version: 1, updatedAt: 10, favorite: false, lastUsed: 0,
+    },
+  ];
+
+  const ranked = rankEnvGroupsForContext(groups, { workspaceId: 'ws-1', repositoryId: 'repo-1' });
+  assert.deepEqual(ranked.map((g) => g.id), ['g-repo', 'g-ws', 'g-global', 'g-other']);
+
+  const preview = buildMaskedEnvPreview(groups, {
+    groupIds: ['g-global', 'g-ws'],
+    inlineOverrides: [{ key: 'SHARED', value: 'override-secret', secret: true }, { key: 'TEMP', value: '1', secret: false }],
+  });
+  assert.deepEqual(preview, [
+    { key: 'SHARED', source: 'inline', isInline: true, secret: true, overriddenCount: 2 },
+    { key: 'ONLY_GLOBAL', source: 'Global', isInline: false, secret: true, overriddenCount: 0 },
+    { key: 'WS_KEY', source: 'Workspace', isInline: false, secret: false, overriddenCount: 0 },
+    { key: 'TEMP', source: 'inline', isInline: true, secret: false, overriddenCount: 0 },
+  ]);
+  assert.equal(JSON.stringify(preview).includes('override-secret'), false);
+});
+
+test('env group IPC wrappers and SessionEnvPicker are wired into every launch and resume entry point', () => {
+  const nativeTs = read('src/lib/native.ts');
+  for (const cmd of [
+    'query_env_groups',
+    'get_env_group',
+    'save_env_group',
+    'delete_env_group',
+    'record_env_group_usage',
+    'reveal_env_group_secret',
+  ]) {
+    assert.ok(nativeTs.includes(`'${cmd}'`), `native.ts must expose ${cmd}`);
+  }
+  assert.match(nativeTs, /resumeHistorySession:[\s\S]*?environment\?: LaunchEnvironmentSelection \| null/);
+  assert.match(nativeTs, /resumeRemoteHistorySession:[\s\S]*?environment\?: LaunchEnvironmentSelection \| null/);
+
+  const wiredEntries = [
+    'src/features/home/HomeComposer.tsx',
+    'src/features/home/ManagedTools.tsx',
+    'src/features/workspaces/WorkspaceBrowser.tsx',
+    'src/features/home/ProjectLauncher.tsx',
+    'src/features/sessions/WorkbenchLauncher.tsx',
+    'src/features/library/LibraryPage.tsx',
+    'src/features/records/RecordsPage.tsx',
+    'src/features/tools/ToolWorkspace.tsx',
+  ];
+  for (const file of wiredEntries) {
+    assert.ok(read(file).includes('SessionEnvPicker'), `${file} must wire SessionEnvPicker`);
+  }
+  const workbench = read('src/features/sessions/SessionWorkbench.tsx');
+  assert.ok(workbench.includes('launchEnv'), 'SessionWorkbench must wire launchEnv state');
+  assert.ok(workbench.includes('failure.retry.environment'), 'SessionWorkbench retry must preserve resume environment');
+});

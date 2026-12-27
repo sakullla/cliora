@@ -319,6 +319,16 @@ export const uiAreaDefinitions = {
         },
       },
       {
+        name: 'library-env', daily: true, title: '资料库 · 环境变量组与敏感变量边界', state: 'environment variable groups split view with masked secrets',
+        run: async (page, { t }) => {
+          await openPage(page, t, '资料库');
+          await page.getByRole('tab', { name: t('环境变量'), exact: true }).click();
+          const panel = page.locator('[data-env-library]');
+          await panel.locator('[data-env-group-id="env-staging"]').waitFor();
+          await panel.locator('[data-env-detail="env-staging"]').waitFor();
+        },
+      },
+      {
         name: 'library-skills', title: '资料库 · Skill 列表总览', state: 'library skill packages',
         run: async (page, { t }) => {
           await openPage(page, t, '资料库');

@@ -1668,6 +1668,12 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               ...(config.secretAccessOptions ?? {}),
             };
           }
+          if (command === 'query_env_groups') {
+            return { items: [], total: 0, nextOffset: null, tags: [] };
+          }
+          if (command === 'record_env_group_usage' || command === 'delete_env_group') {
+            return null;
+          }
           if (command === 'query_prompts') {
             const fixtures = config.promptFixtures ?? [];
             const search = String(args.query?.search ?? '').trim().toLowerCase();

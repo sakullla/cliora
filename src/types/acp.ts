@@ -3,6 +3,7 @@
 // fails when the two drift apart.
 
 import type { GitDeliveryStatus } from './gitDelivery';
+import type { LaunchEnvironmentSelection } from './envVars';
 
 /** Who a message comes from. 'session' is a message another session sent, as a
  *  subagent's transcript reports it. */
@@ -1255,6 +1256,7 @@ export type CustomAgentLaunchOptions = {
   resumeNativeId?: string | null;
   sessionEnvironment?: AcpSessionEnvironment | null;
   initialPrompt?: string | null;
+  environment?: LaunchEnvironmentSelection | null;
 };
 
 /** One configured official or private ACP Registry JSON source (R16). */

@@ -13,8 +13,10 @@ import { FilterSelect } from '../../components/FilterSelect';
 import { SearchField } from '../../components/SearchField';
 import { SkeletonList } from '../../components/Skeleton';
 import { GuideDialog } from '../../components/GuideDialog';
+import { SessionEnvPicker } from '../../components/SessionEnvPicker';
+import { emptyEnvironmentSelection, normalizeEnvironmentSelection } from '../../lib/envVars';
 import { preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
-import { cappedLaunchMode, preferredLaunchMode, type Project } from '../../types/launch';
+import { cappedLaunchMode, preferredLaunchMode, type LaunchEnvironmentSelection, type Project } from '../../types/launch';
 import type { BusinessWorkspace, WorkspaceCandidate, WorkspaceManifestPreview, WorkspaceRepository } from '../../types/workspaces';
 import i18n from '../../i18n';
 import { useReveal, type Reveal } from '../home/reveal';
@@ -185,6 +187,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
   const listRef = useRef<HTMLDivElement>(null);
   const [toolId, setToolId] = useState(() => stored(toolKey));
   const [launching, setLaunching] = useState('');
+  const [launchEnv, setLaunchEnv] = useState<LaunchEnvironmentSelection>(emptyEnvironmentSelection);
   // Keyed per project and repository: switching projects leaves every member's own choice alone,
   // and the remembered map survives this page (validity is re-checked beside each project below).
   const [paths, setPaths] = useState<Record<string, string>>(readPaths);
@@ -452,6 +455,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
       const { settings, unread } = await launchPreferences.ready();
       if (unread) toasts?.showWarning(t('home.launcher.settingsUnreadMode'));
       const preferred = preferredLaunchMode(settings, 'project', preferredYoloAvailable(chosenDescriptor, settings, { resume: options?.resumeLatest }));
+      const environment = normalizeEnvironmentSelection(launchEnv);
       const result = await native.launchCli({
         ...selection,
         toolId: chosenTool,
@@ -460,6 +464,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
         mode: options?.resumeLatest ? cappedLaunchMode(resumeMode, preferred) : preferred,
         ...(options?.resumeLatest ? { resumeLatest: true } : {}),
         worktreeIntent: 'given',
+        ...(environment ? { environment } : {}),
       });
       if (result.sessionId) onSession?.(result.sessionId);
       else setNotice(t('workspaces.external'));
@@ -641,6 +646,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
         <div className={rowStyles.headActions}>
           {allRepositories.length > 0 && <>
             <div className={rowStyles.search} onKeyDown={event => moveFocus(event, true)}><SearchField size="sm" label={t('workspaces.search')} pageSearch={enablePageSearch} value={query} onChange={setQuery} placeholder={t('home.repos.search')} /></div>
+            <SessionEnvPicker variant="quiet" value={launchEnv} onChange={setLaunchEnv} context={current ? { workspaceId: current.id } : null} disabled={busy} />
             {enabledTools.length > 0 && <FilterSelect variant="quiet" className={rowStyles.quiet} label={t('workspaces.tool')} title={`${t('workspaces.tool')} · ${launchDescriptor?.name ?? ''}`} value={launchTool} options={enabledTools.map(tool => ({ value: tool.id, label: tool.name, icon: <ToolIcon toolId={tool.id} size={16} /> }))} onChange={id => { setToolId(id); remember(toolKey, id); }} />}
             {allRepositories.length >= 4 && <Segmented size="sm" label={t('workspaces.viewMode')} value={viewMode} onChange={mode => { setViewPref(mode); remember(viewKey, mode); }} options={[
               { value: 'list', label: <Icon name="list" size={14} />, ariaLabel: t('workspaces.viewList'), title: t('workspaces.viewList') },
@@ -705,7 +711,10 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
                     aria-label={t('workspaces.newWorktreeThread')}
                     title={t('workspaces.newWorktreeThreadHint', { name: repo.name })}
                     icon={<Icon name="gitWorktree" size={13} />}
-                    onClick={() => onOpenLauncherPrefill({ projectId: available?.projectId ?? undefined, directory: selectedPath, toolId: launchTool || undefined, place: 'worktree' })}
+                    onClick={() => {
+                      const environment = normalizeEnvironmentSelection(launchEnv);
+                      onOpenLauncherPrefill({ projectId: available?.projectId ?? undefined, directory: selectedPath, toolId: launchTool || undefined, place: 'worktree', ...(environment ? { environment } : {}) });
+                    }}
                   />
                 )}
                 {!broken && launchDescriptor?.resumeLatestAvailable && (

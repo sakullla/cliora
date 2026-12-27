@@ -7,7 +7,9 @@ import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import { native, nativeAvailable } from '../../lib/native';
 import { confirmAction } from '../../lib/confirm';
-import type { LaunchMode, LaunchRequest, Project, TrayRepairTarget } from '../../types/launch';
+import type { LaunchEnvironmentSelection, LaunchMode, LaunchRequest, Project, TrayRepairTarget } from '../../types/launch';
+import { SessionEnvPicker } from '../../components/SessionEnvPicker';
+import { emptyEnvironmentSelection, normalizeEnvironmentSelection } from '../../lib/envVars';
 import type { GitRootInfo } from '../../types/launch';
 import { cappedLaunchMode, preferredLaunchMode, versionInRange, worktreeIntentForNewWorkbench } from '../../types/launch';
 import { preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
@@ -185,6 +187,7 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
   const [resumeIdProject, setResumeIdProject] = useState<string | null>(null);
   const [busy, setBusy] = useState('');
   const [launching, setLaunching] = useState('');
+  const [launchEnv, setLaunchEnv] = useState<LaunchEnvironmentSelection>(emptyEnvironmentSelection);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [dialogError, setDialogError] = useState('');
@@ -652,7 +655,8 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
     // `launchSettings` is what the page showed at the click.
     const chosenMode = mode !== 'preferred' ? mode : cappedLaunchMode(modeOf(launchSettings), modeOf(settings));
     const chosenOptions = Object.fromEntries(Object.entries(sessionOptionEdits[`${projectId}:${toolId}`] ?? {}).filter(([, value]) => value));
-    const request: LaunchRequest = { toolId, projectId, sessionId: resumeLatest ? null : (resumeId?.trim() || null), mode: chosenMode, directory: null, ...(remote ? { remoteIntent: { kind: 'new' as const } } : {}), ...(resumeLatest ? { resumeLatest: true } : {}), ...(Object.keys(chosenOptions).length ? { sessionOptions: chosenOptions } : {}), worktreeIntent: unread && !desktop && !remote && !resume ? 'preference' : worktreeIntentForNewWorkbench(settings, { desktop, remote, resume }) };
+    const environment = normalizeEnvironmentSelection(launchEnv);
+    const request: LaunchRequest = { toolId, projectId, sessionId: resumeLatest ? null : (resumeId?.trim() || null), mode: chosenMode, directory: null, ...(remote ? { remoteIntent: { kind: 'new' as const } } : {}), ...(resumeLatest ? { resumeLatest: true } : {}), ...(Object.keys(chosenOptions).length ? { sessionOptions: chosenOptions } : {}), ...(environment ? { environment } : {}), worktreeIntent: unread && !desktop && !remote && !resume ? 'preference' : worktreeIntentForNewWorkbench(settings, { desktop, remote, resume }) };
     // A mode the user chose is kept without the settings, and only a new session has a worktree to decide.
     const unreadNote = !unread ? '' : t(resume
       ? chosenMode === 'yolo' ? 'home.launcher.settingsUnreadModeYolo' : 'home.launcher.settingsUnreadMode'
@@ -803,6 +807,7 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
           {attentionCount > 0 && <FilterChip size="sm" active={attentionActive} title={t('home.launcher.attentionHint')} icon={<span className={rowStyles.dot} aria-hidden="true" />} onClick={() => setAttentionOnly(!attentionActive)}>{t('home.launcher.attention', { count: attentionCount })}</FilterChip>}
           <Segmented size="sm" label={t('home.launcher.sortLabel')} value={sortMode} onChange={changeSort} options={[{ value: 'recent', label: t('home.launcher.sortRecent') }, { value: 'name', label: t('home.launcher.sortName') }]} />
         </span>}
+        {totalProjects > 0 && <SessionEnvPicker variant="quiet" value={launchEnv} onChange={setLaunchEnv} disabled={!!busy} />}
         {totalProjects > 0 && <Button size="sm" variant="ghost" icon={<Icon name="plus" size={14} />} disabled={!!busy} onClick={() => void chooseDirectory()}>{t(remoteScope ? 'home.launcher.add' : 'workspaces.directoryAdd')}</Button>}
       </div>
     </div>
@@ -858,7 +863,10 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
                 aria-label={t('home.launcher.newWorktreeThread')}
                 title={t('home.launcher.newWorktreeThreadHint', { name: project.name })}
                 icon={<Icon name="gitWorktree" size={14} />}
-                onClick={() => onOpenLauncherPrefill({ projectId: project.id, directory: project.path ?? undefined, toolId: toolId || undefined, place: 'worktree' })}
+                onClick={() => {
+                  const environment = normalizeEnvironmentSelection(launchEnv);
+                  onOpenLauncherPrefill({ projectId: project.id, directory: project.path ?? undefined, toolId: toolId || undefined, place: 'worktree', ...(environment ? { environment } : {}) });
+                }}
               />
             )}
             {descriptor?.resumeLatestAvailable && <IconButton size="sm" className={rowStyles.extra} disabled={!!busy || !project.available || !toolId} aria-label={resumeLatest} title={resumeLatest} icon={<Icon name="clock" size={14} />} onClick={() => void launch(toolId, project.id, 'preferred', undefined, 'page', true)} />}

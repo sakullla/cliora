@@ -6,9 +6,11 @@ import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import { nativeAvailable } from '../../lib/native';
 import { useToastContext } from '../../lib/toast';
-import type { LaunchRequest } from '../../types/launch';
+import type { LaunchEnvironmentSelection, LaunchRequest } from '../../types/launch';
 import type { LaunchPreferences } from './useLaunchSettings';
 import { cappedLaunchMode, preferredLaunchMode, worktreeIntentForNewWorkbench } from '../../types/launch';
+import { SessionEnvPicker } from '../../components/SessionEnvPicker';
+import { emptyEnvironmentSelection, normalizeEnvironmentSelection } from '../../lib/envVars';
 import { preferredYoloAvailable, type AdapterDescriptor, type ApplyComparison, type RegisteredToolWorkspace, type ToolProbe } from '../../types/native';
 import type { RemoteCliProbe } from '../../types/remote';
 import type { WorkspaceOpenIntent } from '../tools/ToolWorkspace';
@@ -162,6 +164,7 @@ export function ManagedTools({ tools, launchPreferences, visible = true, remoteT
   const [conflict, setConflict] = useState<{ toolId: string; toolName: string; profileName: string; comparison: ApplyComparison } | null>(null);
   const [conflictError, setConflictError] = useState('');
   const [conflictBusy, setConflictBusy] = useState(false);
+  const [toolEnvs, setToolEnvs] = useState<Record<string, LaunchEnvironmentSelection>>({});
   const generation = useRef(0);
   const requests = useRef(new Map<string, number>());
   const recheck = useRef<(toolId: string) => void>(() => {});
@@ -411,7 +414,8 @@ export function ManagedTools({ tools, launchPreferences, visible = true, remoteT
       const remote = !!remoteProjectId;
       // `launchSettings` is what the row showed at the click.
       const modeOf = (from: typeof settings) => preferredLaunchMode(from, 'cli', preferredYoloAvailable(tool, from, { remote }));
-      request = { toolId, projectId: remoteProjectId, sessionId: null, ...(remote ? { remoteIntent: { kind: 'new' as const } } : {}), mode: cappedLaunchMode(modeOf(launchSettings), modeOf(settings)), directory, worktreeIntent: unread && !desktop && !remote ? 'preference' : worktreeIntentForNewWorkbench(settings, { desktop, remote }) };
+      const environment = normalizeEnvironmentSelection(toolEnvs[toolId]);
+      request = { toolId, projectId: remoteProjectId, sessionId: null, ...(remote ? { remoteIntent: { kind: 'new' as const } } : {}), mode: cappedLaunchMode(modeOf(launchSettings), modeOf(settings)), directory, worktreeIntent: unread && !desktop && !remote ? 'preference' : worktreeIntentForNewWorkbench(settings, { desktop, remote }), ...(environment ? { environment } : {}) };
       const result = await native.launchCli(request);
       markRecent(toolId);
       const opened = workbenchSessionId(result);
@@ -601,6 +605,7 @@ export function ManagedTools({ tools, launchPreferences, visible = true, remoteT
         <div className={styles.status}>{status}</div>
         <div className={styles.rowActions}>
           <button type="button" className={styles.favorite} aria-pressed={favorites.includes(tool.id)} aria-label={t('home.tools.favorite', { name: tool.name })} title={favorites.includes(tool.id) ? t('home.tools.unfavoriteTitle') : t('home.tools.favoriteTitle')} onClick={() => toggleFavorite(tool.id)}><Icon name="star" size={14} /></button>
+          {!desktop && installed && <SessionEnvPicker compact variant="quiet" value={toolEnvs[tool.id] ?? emptyEnvironmentSelection()} onChange={(next) => setToolEnvs((prev) => ({ ...prev, [tool.id]: next }))} disabled={!!loaded?.busy} />}
           {isRemote && remote?.detail ? <Button size="sm" className={styles.recheck} icon={<Icon name="refresh" size={14} />} disabled={remoteChecking.has(tool.id)} onClick={() => setRemoteProbeRetry((value) => value + 1)}>{remoteChecking.has(tool.id) ? t('home.tools.statusChecking') : t('home.tools.recheck')}</Button>
             : !installed && (workspace || loaded?.error) ? <Button size="sm" className={styles.recheck} icon={<Icon name="refresh" size={14} />} disabled={checking.has(tool.id) || remoteChecking.has(tool.id) || loaded?.busy} onClick={() => isRemote ? setRemoteProbeRetry((value) => value + 1) : recheck.current(tool.id)}>{checking.has(tool.id) || remoteChecking.has(tool.id) ? t('home.tools.statusChecking') : t('home.tools.recheck')}</Button>
             : <Button size="sm" icon={<Icon name="play" size={14} />} disabled={!installed || loaded?.busy} loading={loaded?.activity === 'launch'} title={launchTitle} onClick={() => void launchTool(tool.id)} onContextMenu={(event) => { event.preventDefault(); if (!installed || loaded?.busy) return; void launchTool(tool.id, true); }}>{loaded?.activity === 'launch' ? t('home.tools.launching') : t('home.tools.launch')}</Button>}
