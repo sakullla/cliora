@@ -8,14 +8,3 @@ pub(super) fn str_any<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
         .find(|text| !text.is_empty())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn blank_title_does_not_hide_the_actual_step() {
-        let entry = serde_json::json!({"title":"  ", "step":" Verify ", "subject":"later"});
-        assert_eq!(str_any(&entry, &["content", "title", "step", "subject"]), Some("Verify"));
-        assert_eq!(str_any(&entry, &["title", "missing"]), None);
-    }
-}

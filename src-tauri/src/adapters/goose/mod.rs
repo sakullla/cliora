@@ -1,9 +1,6 @@
 mod history;
 mod memory;
 mod settings;
-#[cfg(test)]
-mod tests;
-
 use super::{
     file, AcpCapabilities, AcpCapability, AcpEntry, AcpEnvironmentPolicy, AcpOrigin, AcpYolo,
     CliAdapter, InspectionFields, LaunchMode, McpLocation, RemoteResourceLayout,

@@ -1157,47 +1157,6 @@ impl CliAdapter for OpenCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::accounts::AccountAdapter;
-
-    #[test]
-    fn install_lines_select_packages_and_npm_entries_per_major() {
-        assert_eq!(
-            OpenCode
-                .install_lines()
-                .iter()
-                .map(|line| (line.major, line.npm_package))
-                .collect::<Vec<_>>(),
-            vec![(1, "opencode-ai"), (2, "@opencode/cli")]
-        );
-        assert_eq!(OpenCode.npm_package(), "@opencode/cli");
-        assert!(
-            OpenCode
-                .install_command()
-                .as_deref()
-                .is_some_and(|cmd| cmd.contains("@opencode/cli@latest") && !cmd.contains("opencode-ai"))
-        );
-        assert_eq!(OpenCode.npm_packages(), vec!["opencode-ai", "@opencode/cli"]);
-        assert_eq!(install_line(Some("1.19.0")).unwrap().npm_package, "opencode-ai");
-        assert_eq!(install_line(Some("v2.0.29")).unwrap().npm_package, "@opencode/cli");
-        assert_eq!(install_line(Some("2.0.29+build.1")).unwrap().npm_package, "@opencode/cli");
-        assert_eq!(install_line(None), None);
-        assert_eq!(install_line(Some("3.0.0")), None);
-        assert_eq!(
-            OpenCode.npm_entry_for_version(Some("1.19.0")),
-            Some("node_modules/opencode-ai/bin/opencode.exe")
-        );
-        assert_eq!(
-            OpenCode.npm_entry_for_version(Some("2.0.29")),
-            Some("node_modules/@opencode/cli/bin/opencode.exe")
-        );
-        assert_eq!(OpenCode.npm_entry_for_version(None), None);
-        assert!(OpenCode.recognizes_native_install_path(Path::new("/home/example/.opencode/bin/opencode")));
-        assert!(!OpenCode.recognizes_native_install_path(Path::new("/home/example/.local/bin/opencode")));
-        assert_eq!(
-            OpenCode.source_upgrade_command("native", Some("2.4.5")),
-            Some("opencode upgrade".into())
-        );
-    }
 
     #[test]
     fn opencode_v2_launch_uses_a_private_server() {

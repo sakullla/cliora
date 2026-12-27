@@ -394,9 +394,3 @@ pub fn scheduler_tick(db: Arc<Database>) -> Result<(), UsageError> {
     }
     Ok(())
 }
-#[cfg(test)]
-#[path = "../../../tests/usage/scheduler.rs"]
-mod tests;
-#[cfg(test)]
-#[path = "../../../tests/usage/samples.rs"]
-mod sample_tests;

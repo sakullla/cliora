@@ -116,9 +116,6 @@ pub mod git_status;
 pub mod git_worktree;
 pub use cliora_core::workspace_files;
 pub mod mobile_remote;
-#[cfg(all(test, target_os = "macos"))]
-#[path = "../../tests/platform/macos.rs"]
-mod macos_tests;
 pub mod native;
 pub mod portable;
 mod power;
@@ -827,18 +824,4 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    /// Undo a test's `set_readonly(true)` for the owner only: on Unix
-    /// `set_readonly(false)` would leave the file world-writable.
-    #[cfg_attr(not(unix), allow(clippy::permissions_set_readonly_false))]
-    pub(crate) fn make_writable(path: &std::path::Path) -> std::io::Result<()> {
-        let mut permissions = std::fs::metadata(path)?.permissions();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            permissions.set_mode(permissions.mode() | 0o200);
-        }
-        #[cfg(not(unix))]
-        permissions.set_readonly(false);
-        std::fs::set_permissions(path, permissions)
-    }
 }

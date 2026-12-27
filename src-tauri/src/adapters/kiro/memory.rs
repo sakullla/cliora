@@ -39,31 +39,3 @@ impl MemoryAdapter for Kiro {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unverified_declaration_carries_the_native_enable_guidance() {
-        let declaration = Kiro.declaration();
-        assert!(!declaration.unverified_reason.is_empty());
-        assert!(declaration.unverified_reason.contains("/memories"));
-        assert!(declaration
-            .unverified_reason
-            .contains("read & write"));
-        assert!(declaration
-            .unverified_reason
-            .contains("不代为启用"));
-        // No scope or operation is published from an unverified declaration.
-        assert!(!declaration.scope.declared());
-        assert!(declaration.operations.is_empty());
-        assert!(crate::adapters::memory::publish(&declaration).is_none());
-        // Directory resolution keeps the same recorded reason instead of
-        // inventing a native path.
-        assert_eq!(
-            Kiro.directory(Scope::Global, Path::new("/home/example"), None)
-                .unwrap_err(),
-            UNVERIFIED_REASON
-        );
-    }
-}

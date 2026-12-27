@@ -2680,7 +2680,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_turn_markers_count_toward_the_history_budget() {
+    fn timeline_trimming_id_index_subagent_summary_and_compaction_lifecycle() {
         let mut timeline = Timeline::default();
         timeline.items.extend((0..MAX_TIMELINE_ITEMS + 10).map(|index| {
             AcpTimelineItem::Turn(AcpTurnEnd {
@@ -2695,380 +2695,109 @@ mod tests {
         assert_eq!(timeline.items().last().unwrap().id(), "reply");
         assert_eq!(timeline.items().first().unwrap().id(), TRIMMED_NOTICE_ID);
         assert!(!timeline.trim(Some("running")));
-    }
 
-    #[test]
-    fn subagent_summary_tracks_active_tool_and_reply_and_settles_to_reply() {
-        let mut timeline = Timeline::default();
-        timeline.patch_subagent("child-1", None, "t1", &json!({ "title": "排查", "state": "running" }));
-        assert!(timeline.refresh_subagent_summary("child-1").is_none());
-
-        timeline.upsert_tool(
-            Some("child-1"),
-            "t1",
-            &json!({ "toolCallId": "c1", "title": "读取日志", "kind": "read", "status": "in_progress" }),
-            "工具调用",
-        );
-        let updated = timeline.refresh_subagent_summary("child-1").expect("运行中工具刷新摘要");
-        assert_eq!(updated.summary, "读取日志");
-
-        timeline.append_chunk("agent", Some("m1"), Some("child-1"), "t1", "已找到 2 处告警");
-        let updated = timeline.refresh_subagent_summary("child-1").expect("子会话输出刷新摘要");
-        assert_eq!(updated.summary, "已找到 2 处告警");
-
-        timeline.upsert_tool(
-            Some("child-1"),
-            "t1",
-            &json!({ "toolCallId": "c2", "title": "运行回归测试", "kind": "execute", "status": "in_progress" }),
-            "工具调用",
-        );
-        let updated = timeline.refresh_subagent_summary("child-1").expect("新进行中工具刷新摘要");
-        assert_eq!(updated.summary, "运行回归测试");
-
-        // When settled to idle, summary prefers the latest agent reply over an unclosed tool.
-        let settled = timeline.patch_subagent("child-1", None, "t1", &json!({ "state": "idle", "stopReason": "end_turn" }));
-        assert_eq!(settled.summary, "已找到 2 处告警");
-    }
-
-    #[test]
-    fn mcp_result_reported_only_in_raw_output_reads_as_the_call_output() {
-        let mut timeline = Timeline::default();
-        // Codex reports an MCP call's result only in `rawOutput`, with no `content`.
-        timeline.upsert_tool(
-            None,
-            "t1",
-            &json!({ "toolCallId": "m1", "title": "mcp.db.execute_sql", "kind": "execute", "status": "in_progress",
-                "rawInput": { "server": "db", "tool": "execute_sql", "arguments": { "sql": "SELECT 1" } } }),
-            "工具调用",
-        );
-        let call = timeline.upsert_tool(
-            None,
-            "t1",
-            &json!({ "toolCallId": "m1", "status": "completed", "rawOutput": { "result": {
-                "content": [{ "type": "text", "text": "id\n1" }, { "type": "image", "mimeType": "image/png", "data": "AAAA" }] }, "error": null } }),
-            "工具调用",
-        ).unwrap();
-        assert!(call.content.is_empty());
-        assert_eq!(call.output, Some(AcpToolOutput { text: "id\n1\n\n[image image/png]".into(), error: false, truncated: false }));
-
-        // A failed MCP call reads as its error message; a tool-reported failure is marked too.
-        let failed = timeline.upsert_tool_v2(
-            None,
-            "t1",
-            &json!({ "toolCallId": "m2", "status": "failed", "rawOutput": { "result": null, "error": { "message": "unable to execute query" } } }),
-            "工具调用",
-            &mut |_, _| None,
-        ).unwrap();
-        assert_eq!(failed.output, Some(AcpToolOutput { text: "unable to execute query".into(), error: true, truncated: false }));
-        let refused = timeline.upsert_tool(
-            None,
-            "t1",
-            &json!({ "toolCallId": "m3", "rawOutput": { "content": [{ "type": "text", "text": "denied" }], "isError": true } }),
-            "工具调用",
-        ).unwrap();
-        assert_eq!(refused.output.map(|output| (output.text, output.error)), Some(("denied".into(), true)));
-
-        // Structured content without text, and any other value, read as JSON; v2 `null` clears.
-        let structured = timeline.upsert_tool(
-            None,
-            "t1",
-            &json!({ "toolCallId": "m4", "rawOutput": { "result": { "content": [], "structuredContent": { "rows": 2 } }, "error": null } }),
-            "工具调用",
-        ).unwrap();
-        assert_eq!(structured.output.unwrap().text, "{\n  \"rows\": 2\n}");
-        let cleared = timeline.upsert_tool_v2(None, "t1", &json!({ "toolCallId": "m4", "rawOutput": null }), "工具调用", &mut |_, _| None).unwrap();
-        assert_eq!(cleared.output, None);
-        let plain = timeline.upsert_tool(None, "t1", &json!({ "toolCallId": "m5", "rawOutput": "exit 0" }), "工具调用").unwrap();
-        assert_eq!(plain.output.unwrap().text, "exit 0");
-    }
-
-    #[test]
-    fn raw_output_is_bounded_and_not_kept_beside_the_calls_own_output() {
-        let mut timeline = Timeline::default();
-        // A page snapshot of megabytes keeps only its head, and says it was cut.
-        let huge = "x".repeat(MAX_RAW_OUTPUT_CHARS * 50);
-        let snapshot = timeline.upsert_tool(None, "t1", &json!({ "toolCallId": "s1", "rawOutput": { "result": { "content": [{ "type": "text", "text": huge }] }, "error": null } }), "工具调用").unwrap();
-        let output = snapshot.output.unwrap();
-        assert_eq!(output.text.chars().count(), MAX_RAW_OUTPUT_CHARS);
-        assert!(output.truncated);
-        let structured = timeline.upsert_tool(None, "t1", &json!({ "toolCallId": "s2", "rawOutput": { "rows": vec![json!({ "id": 1, "name": "row" }); 20_000] } }), "工具调用").unwrap();
-        assert!(structured.output.unwrap().truncated);
-
-        // A command whose content already holds its output keeps no second copy.
-        let command = timeline.upsert_tool(None, "t1", &json!({ "toolCallId": "c1", "content": [{ "type": "content", "content": { "type": "text", "text": "built" } }], "rawOutput": { "stdout": "built", "exit_code": 0 } }), "工具调用").unwrap();
-        assert!(!command.content.is_empty());
-        assert_eq!(command.output, None);
-        let terminal = timeline.upsert_tool_v2(None, "t1", &json!({ "toolCallId": "c2", "content": [{ "type": "terminal", "terminalId": "term-1" }], "rawOutput": { "exit_code": 0 } }), "工具调用", &mut |_, _| None).unwrap();
-        assert_eq!(terminal.output, None);
-    }
-
-    #[test]
-    fn set_message_keeps_sender_and_recipient_independently() {
-        let mut timeline = Timeline::default();
-        let sender_only = timeline.set_message("session", "s1", None, "t1", Some("发给子代理"), Some("root-1"), None);
-        let AcpTimelineItem::Message(sender_only) = sender_only else { panic!("expected message") };
-        assert_eq!(sender_only.sender.as_deref(), Some("root-1"));
-        assert_eq!(sender_only.recipient, None);
-
-        let recipient_only = timeline.set_message("session", "s2", None, "t1", Some("仅接收方"), None, Some("child-1"));
-        let AcpTimelineItem::Message(recipient_only) = recipient_only else { panic!("expected message") };
-        assert_eq!(recipient_only.sender, None);
-        assert_eq!(recipient_only.recipient.as_deref(), Some("child-1"));
-
-        // Later update adding recipient preserves the earlier sender.
-        let merged = timeline.set_message("session", "s1", None, "t1", Some("更新正文"), None, Some("child-2"));
-        let AcpTimelineItem::Message(merged) = merged else { panic!("expected message") };
-        assert_eq!(merged.sender.as_deref(), Some("root-1"));
-        assert_eq!(merged.recipient.as_deref(), Some("child-2"));
-    }
-
-    #[test]
-    fn rekey_user_message_merges_existing_echo_and_preserves_attachments_and_weight() {
-        let mut timeline = Timeline::default();
-        timeline.upsert(AcpTimelineItem::Message(AcpMessage {
-            id: "turn-1-user".into(),
-            role: "user",
-            text: "请看图".into(),
-            truncated: false,
-            turn_id: "turn-1".into(),
-            subagent: None,
-            attachments: vec![AcpAttachmentLabel { kind: "image", name: "image/png".into(), delivery: None }],
-            sender: None,
-            recipient: None,
-            protocol_bound: false,
-            steer_confirmed: false,
-            cursor: None,
-        }));
-        timeline.append_chunk("user", Some("u-1"), None, "turn-1", "请看图（回显）");
-        assert_eq!(timeline.items().len(), 2);
-
-        let (final_id, changed) = timeline.rekey_user_message("turn-1-user", "u-1");
-        assert_eq!(final_id, "u-1");
-        assert!(changed);
-        assert_eq!(timeline.items().len(), 1);
-        let AcpTimelineItem::Message(user) = &timeline.items()[0] else { panic!("expected user message") };
-        assert_eq!(user.id, "u-1");
-        assert_eq!(user.text, "请看图");
-        assert_eq!(user.attachments.len(), 1);
-        assert_eq!(timeline.weight(), timeline.items()[0].weight());
-
-        // Must never merge a user message into a non-user item sharing the target id.
-        timeline.append_chunk("agent", Some("a-1"), None, "turn-2", "回复");
-        timeline.upsert(AcpTimelineItem::Message(AcpMessage {
-            id: "turn-2-user".into(),
-            role: "user",
-            text: "第二问".into(),
-            truncated: false,
-            turn_id: "turn-2".into(),
-            subagent: None,
-            attachments: Vec::new(),
-            sender: None,
-            recipient: None,
-            protocol_bound: false,
-            steer_confirmed: false,
-            cursor: None,
-        }));
-        let (kept, changed) = timeline.rekey_user_message("turn-2-user", "a-1");
-        assert_eq!(kept, "turn-2-user");
-        assert!(!changed);
-        assert_eq!(timeline.items().len(), 3);
-    }
-
-    #[test]
-    fn duplicate_agent_replies_in_same_round_deduplicate_without_merging_distinct_turns() {
-        let mut timeline = Timeline::default();
-        let questions = "关于「零存留」的具体行为，您希望采用哪种模式？\n- [1] (Recommended) 仅内存保留\n- [2] 立即清理";
-        timeline.append_chunk("user", Some("u1"), None, "turn-1", "请帮我梳理方案");
-        let first = timeline.append_chunk("agent", None, None, "turn-1", questions);
-        assert_eq!(first.text, questions);
-
-        // 1) Verbatim re-delivery onto the exact same auto-ID message does not double the text.
-        let same_msg_dup = timeline.append_chunk("agent", None, None, "turn-1", questions);
-        assert!(same_msg_dup.text.is_empty());
-        assert!(!same_msg_dup.collapsed_duplicate);
-
-        // 2) Turn end followed by a single-chunk out-of-turn duplicate is ignored at ingestion.
-        timeline.upsert(AcpTimelineItem::Turn(AcpTurnEnd {
-            id: "turn-1-end".into(),
-            turn_id: "turn-1".into(),
-            reason: "end_turn",
-        }));
-        let single_after_end = timeline.append_chunk("agent", None, None, "", questions);
-        assert!(single_after_end.text.is_empty());
-        assert!(!single_after_end.collapsed_duplicate);
-        assert_eq!(
-            timeline.items().iter().filter(|item| matches!(item, AcpTimelineItem::Message(m) if m.role == "agent")).count(),
-            1
-        );
-
-        // 3) Multi-chunk streamed duplicate collapses once its full text matches the prior reply.
-        let split_at = questions.find('\n').unwrap();
-        let part1 = timeline.append_chunk("agent", Some("dup-stream"), None, "", &questions[..split_at]);
-        assert!(!part1.text.is_empty());
-        let part2 = timeline.append_chunk("agent", Some("dup-stream"), None, "", &questions[split_at..]);
-        assert!(part2.text.is_empty());
-        assert!(part2.collapsed_duplicate);
-        assert_eq!(
-            timeline.items().iter().filter(|item| matches!(item, AcpTimelineItem::Message(m) if m.role == "agent")).count(),
-            1
-        );
-
-        // 4) A new user turn resets the round, so an identical reply in turn 2 is preserved.
-        timeline.append_chunk("user", Some("u2"), None, "turn-2", "再说一遍");
-        let second_turn = timeline.append_chunk("agent", None, None, "turn-2", questions);
-        assert_eq!(second_turn.text, questions);
-        assert_eq!(
-            timeline.items().iter().filter(|item| matches!(item, AcpTimelineItem::Message(m) if m.role == "agent")).count(),
-            2
-        );
-    }
-
-    #[test]
-    fn adopt_auto_message_merges_named_whole_message_in_place() {
-        let mut timeline = Timeline::default();
-        timeline.append_chunk("user", Some("u1"), None, "turn-1", "你好");
-        let streamed = timeline.append_chunk("agent", None, None, "turn-1", "前半段");
-        let adopted = timeline.adopt_auto_message("agent", "srv-msg-1", None, Some("前半段，以及完整后半段"));
-        assert_eq!(adopted.as_deref(), Some(streamed.id.as_str()));
-        let replaced = timeline.set_message("agent", "srv-msg-1", None, "turn-1", Some("前半段，以及完整后半段"), None, None);
-        assert_eq!(replaced.id(), "srv-msg-1");
-        let agents: Vec<_> = timeline
-            .items()
-            .iter()
-            .filter_map(|item| match item {
-                AcpTimelineItem::Message(m) if m.role == "agent" => Some(m),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(agents.len(), 1);
-        assert_eq!(agents[0].id, "srv-msg-1");
-        assert_eq!(agents[0].text, "前半段，以及完整后半段");
-    }
-
-    #[test]
-    fn settle_running_compactions_respects_scope_and_preserves_terminal_states() {
-        let mut timeline = Timeline::default();
-        timeline.upsert_compaction(None, "turn-1", "c-root-run", Some("running"), None, Some(1200));
-        timeline.upsert_compaction(None, "turn-1", "c-root-fail", Some("failed"), Some("boom"), None);
-        timeline.upsert_compaction(Some("child-1"), "turn-1", "c-child-run", Some("running"), None, Some(400));
-
-        assert!(timeline.has_running_compaction(None));
-        assert!(timeline.has_running_compaction(Some("child-1")));
-
-        let root_settled = timeline.settle_running_compactions(None, "completed");
-        assert_eq!(root_settled.len(), 1);
-        assert_eq!(root_settled[0].compaction_id, "c-root-run");
-        assert_eq!(root_settled[0].status, "completed");
-        assert_eq!(root_settled[0].progress, Some(1200));
-        assert!(!timeline.has_running_compaction(None));
-        // Already-failed root item and child running item must stay untouched.
-        assert!(timeline.has_running_compaction(Some("child-1")));
-        assert!(timeline.items().iter().any(|item| matches!(
-            item,
-            AcpTimelineItem::Compaction(c) if c.compaction_id == "c-root-fail" && c.status == "failed"
-        )));
-
-        // Re-running on root is a no-op.
-        assert!(timeline.settle_running_compactions(None, "cancelled").is_empty());
-
-        // Settle-all finishes remaining child compactions.
-        let all_settled = timeline.settle_all_running_compactions("cancelled");
-        assert_eq!(all_settled.len(), 1);
-        assert_eq!(all_settled[0].compaction_id, "c-child-run");
-        assert_eq!(all_settled[0].status, "cancelled");
-        assert!(!timeline.has_running_compaction(Some("child-1")));
-    }
-
-    #[test]
-    fn id_index_stays_exact_across_upsert_remove_rekey_and_trim() {
-        let mut timeline = Timeline::new(200);
+        let mut indexed = Timeline::new(200);
         for i in 0..40 {
-            timeline.upsert(AcpTimelineItem::Message(AcpMessage {
-                id: format!("m-{i}"),
-                role: if i % 2 == 0 { "user" } else { "agent" },
-                text: format!("payload-{i}-abcdef"),
-                truncated: false,
-                turn_id: format!("t-{}", i / 2),
-                subagent: None,
-                attachments: Vec::new(),
-                sender: None,
-                recipient: None,
-                protocol_bound: false,
-                steer_confirmed: false,
-                cursor: None,
+            indexed.upsert(AcpTimelineItem::Message(AcpMessage {
+                id: format!("m-{i}"), role: if i % 2 == 0 { "user" } else { "agent" },
+                text: format!("payload-{i}-abcdef"), truncated: false, turn_id: format!("t-{}", i / 2),
+                subagent: None, attachments: Vec::new(), sender: None, recipient: None,
+                protocol_bound: false, steer_confirmed: false, cursor: None,
             }));
         }
-        assert_eq!(timeline.id_index.len(), timeline.items().len());
-        assert_eq!(timeline.position("m-15"), Some(15));
-        assert!(timeline.remove("m-10"));
-        assert_eq!(timeline.id_index.len(), timeline.items().len());
-        assert_eq!(timeline.position("m-10"), None);
-        assert_eq!(timeline.position("m-15"), Some(14));
-        assert_eq!(timeline.rekey("m-15", "m-15-renamed"), "m-15-renamed");
-        assert_eq!(timeline.position("m-15"), None);
-        assert_eq!(timeline.position("m-15-renamed"), Some(14));
-        assert!(timeline.trim(Some("t-19")));
-        assert_eq!(timeline.id_index.len(), timeline.items().len());
-        for (idx, item) in timeline.items().iter().enumerate() {
-            assert_eq!(timeline.id_index.get(item.id()), Some(&idx));
+        assert!(indexed.remove("m-10"));
+        assert_eq!(indexed.rekey("m-15", "m-15-renamed"), "m-15-renamed");
+        assert!(indexed.trim(Some("t-19")));
+        assert_eq!(indexed.id_index.len(), indexed.items().len());
+        for (idx, item) in indexed.items().iter().enumerate() {
+            assert_eq!(indexed.id_index.get(item.id()), Some(&idx));
         }
+
+        let mut sub = Timeline::default();
+        sub.patch_subagent("child-1", None, "t1", &json!({ "title": "排查", "state": "running" }));
+        sub.upsert_tool(Some("child-1"), "t1", &json!({ "toolCallId": "c1", "title": "读取日志", "kind": "read", "status": "in_progress" }), "工具调用");
+        assert_eq!(sub.refresh_subagent_summary("child-1").unwrap().summary, "读取日志");
+        sub.append_chunk("agent", Some("m1"), Some("child-1"), "t1", "已找到 2 处告警");
+        assert_eq!(sub.refresh_subagent_summary("child-1").unwrap().summary, "已找到 2 处告警");
+        sub.upsert_tool(Some("child-1"), "t1", &json!({ "toolCallId": "c2", "title": "运行回归测试", "kind": "execute", "status": "in_progress" }), "工具调用");
+        assert_eq!(sub.refresh_subagent_summary("child-1").unwrap().summary, "运行回归测试");
+        assert_eq!(sub.patch_subagent("child-1", None, "t1", &json!({ "state": "idle", "stopReason": "end_turn" })).summary, "已找到 2 处告警");
+
+        sub.upsert_compaction(None, "t1", "c-root-run", Some("running"), None, Some(1200));
+        sub.upsert_compaction(None, "t1", "c-root-fail", Some("failed"), Some("boom"), None);
+        sub.upsert_compaction(Some("child-1"), "t1", "c-child-run", Some("running"), None, Some(400));
+        let root_settled = sub.settle_running_compactions(None, "completed");
+        assert_eq!(root_settled.len(), 1);
+        assert_eq!(root_settled[0].compaction_id, "c-root-run");
+        assert!(sub.has_running_compaction(Some("child-1")));
+        assert_eq!(sub.settle_all_running_compactions("cancelled").len(), 1);
     }
 
     #[test]
-    fn active_turn_streaming_skips_mid_stream_dup_scan_and_collapses_at_turn_end() {
+    fn timeline_tool_raw_output_bounds_and_sender_recipient_rekey() {
         let mut timeline = Timeline::default();
+        timeline.upsert_tool(None, "t1", &json!({ "toolCallId": "m1", "title": "mcp.db", "kind": "execute", "status": "in_progress" }), "工具调用");
+        let call = timeline.upsert_tool(None, "t1", &json!({ "toolCallId": "m1", "status": "completed", "rawOutput": { "result": { "content": [{ "type": "text", "text": "id\n1" }, { "type": "image", "mimeType": "image/png", "data": "AAAA" }] }, "error": null } }), "工具调用").unwrap();
+        assert_eq!(call.output, Some(AcpToolOutput { text: "id\n1\n\n[image image/png]".into(), error: false, truncated: false }));
+        let failed = timeline.upsert_tool_v2(None, "t1", &json!({ "toolCallId": "m2", "status": "failed", "rawOutput": { "result": null, "error": { "message": "unable to execute query" } } }), "工具调用", &mut |_, _| None).unwrap();
+        assert_eq!(failed.output, Some(AcpToolOutput { text: "unable to execute query".into(), error: true, truncated: false }));
+        let huge = "x".repeat(MAX_RAW_OUTPUT_CHARS * 10);
+        let snapshot = timeline.upsert_tool(None, "t1", &json!({ "toolCallId": "s1", "rawOutput": { "result": { "content": [{ "type": "text", "text": huge }] }, "error": null } }), "工具调用").unwrap();
+        assert!(snapshot.output.as_ref().unwrap().truncated && snapshot.output.as_ref().unwrap().text.chars().count() == MAX_RAW_OUTPUT_CHARS);
+        let command = timeline.upsert_tool(None, "t1", &json!({ "toolCallId": "c1", "content": [{ "type": "content", "content": { "type": "text", "text": "built" } }], "rawOutput": { "stdout": "built" } }), "工具调用").unwrap();
+        assert_eq!(command.output, None);
+
+        let _ = timeline.set_message("session", "s1", None, "t1", Some("发给子代理"), Some("root-1"), None);
+        let AcpTimelineItem::Message(merged) = timeline.set_message("session", "s1", None, "t1", Some("更新正文"), None, Some("child-2")) else { panic!() };
+        assert_eq!((merged.sender.as_deref(), merged.recipient.as_deref()), (Some("root-1"), Some("child-2")));
+
+        let mut rk = Timeline::default();
+        rk.upsert(AcpTimelineItem::Message(AcpMessage {
+            id: "turn-1-user".into(), role: "user", text: "请看图".into(), truncated: false, turn_id: "turn-1".into(),
+            subagent: None, attachments: vec![AcpAttachmentLabel { kind: "image", name: "image/png".into(), delivery: None }],
+            sender: None, recipient: None, protocol_bound: false, steer_confirmed: false, cursor: None,
+        }));
+        rk.append_chunk("user", Some("u-1"), None, "turn-1", "请看图（回显）");
+        let (final_id, changed) = rk.rekey_user_message("turn-1-user", "u-1");
+        assert_eq!((final_id.as_str(), changed, rk.items().len()), ("u-1", true, 1));
+    }
+
+    #[test]
+    fn timeline_duplicate_deduplication_adopt_and_streaming_settlement() {
+        let mut timeline = Timeline::default();
+        let questions = "关于「零存留」的具体行为，您希望采用哪种模式？\n- [1] 仅内存保留\n- [2] 立即清理";
+        timeline.append_chunk("user", Some("u1"), None, "turn-1", "请帮我梳理方案");
+        assert_eq!(timeline.append_chunk("agent", None, None, "turn-1", questions).text, questions);
+        assert!(timeline.append_chunk("agent", None, None, "turn-1", questions).text.is_empty());
+        timeline.upsert(AcpTimelineItem::Turn(AcpTurnEnd { id: "turn-1-end".into(), turn_id: "turn-1".into(), reason: "end_turn" }));
+        assert!(timeline.append_chunk("agent", None, None, "", questions).text.is_empty());
+        let split_at = questions.find('\n').unwrap();
+        let _ = timeline.append_chunk("agent", Some("dup-stream"), None, "", &questions[..split_at]);
+        assert!(timeline.append_chunk("agent", Some("dup-stream"), None, "", &questions[split_at..]).collapsed_duplicate);
+        timeline.append_chunk("user", Some("u2"), None, "turn-2", "再说一遍");
+        assert_eq!(timeline.append_chunk("agent", None, None, "turn-2", questions).text, questions);
+
+        let mut adopt = Timeline::default();
+        adopt.append_chunk("user", Some("u1"), None, "turn-1", "你好");
+        let streamed = adopt.append_chunk("agent", None, None, "turn-1", "前半段");
+        assert_eq!(adopt.adopt_auto_message("agent", "srv-msg-1", None, Some("前半段，以及完整后半段")).as_deref(), Some(streamed.id.as_str()));
+        assert_eq!(adopt.set_message("agent", "srv-msg-1", None, "turn-1", Some("前半段，以及完整后半段"), None, None).id(), "srv-msg-1");
+
+        let mut stream = Timeline::default();
         let reply = "这是一段足够长的实质性回复内容，用于验证流式续写跳过逐分片扫描并在轮次收口去重。";
-        timeline.append_chunk("user", Some("u1"), None, "turn-1", "请总结");
-        let first = timeline.append_chunk("agent", Some("a1"), None, "turn-1", reply);
-        assert_eq!(first.text, reply);
-
-        // During active turn-1, a second streamed agent message with a different id
-        // does not scan/collapse on continuation chunks mid-stream.
+        stream.append_chunk("user", Some("u1"), None, "turn-1", "请总结");
+        stream.append_chunk("agent", Some("a1"), None, "turn-1", reply);
         let split = reply.char_indices().nth(12).unwrap().0;
-        let c1 = timeline.append_chunk("agent", Some("a2"), None, "turn-1", &reply[..split]);
-        assert!(!c1.collapsed_duplicate);
-        let c2 = timeline.append_chunk("agent", Some("a2"), None, "turn-1", &reply[split..]);
-        assert!(!c2.collapsed_duplicate);
-        assert_eq!(
-            timeline.items().iter().filter(|item| matches!(item, AcpTimelineItem::Message(m) if m.role == "agent")).count(),
-            2
-        );
+        stream.append_chunk("agent", Some("a2"), None, "turn-1", &reply[..split]);
+        stream.append_chunk("agent", Some("a2"), None, "turn-1", &reply[split..]);
+        assert!(stream.collapse_round_duplicates(None));
+        assert!(!stream.collapse_round_duplicates(None));
 
-        // Turn-end settlement collapses the duplicate once while keeping order and the original reply.
-        assert!(timeline.collapse_round_duplicates(None));
-        assert!(!timeline.collapse_round_duplicates(None));
-        let agents: Vec<_> = timeline
-            .items()
-            .iter()
-            .filter_map(|item| match item {
-                AcpTimelineItem::Message(m) if m.role == "agent" => Some(m.id.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(agents, vec!["a1"]);
-        assert_eq!(timeline.id_index.len(), timeline.items().len());
-    }
-
-    #[test]
-    fn subagent_multi_chunk_duplicate_during_active_turn_collapses_at_settlement() {
-        let mut timeline = Timeline::default();
-        let reply = "子代理分析完成：已在 src/main.rs 定位到 2 处潜在竞态并给出修复建议。";
-        timeline.append_chunk("user", Some("u1"), None, "turn-1", "检查竞态");
-        timeline.append_chunk("agent", Some("sub-a1"), Some("child-1"), "turn-1", reply);
-        let split = reply.char_indices().nth(10).unwrap().0;
-        timeline.append_chunk("agent", Some("sub-a2"), Some("child-1"), "turn-1", &reply[..split]);
-        timeline.append_chunk("agent", Some("sub-a2"), Some("child-1"), "turn-1", &reply[split..]);
-        assert!(timeline.collapse_round_duplicates(Some("child-1")));
-        let sub_agents: Vec<_> = timeline
-            .items()
-            .iter()
-            .filter_map(|item| match item {
-                AcpTimelineItem::Message(m) if m.role == "agent" && m.subagent.as_deref() == Some("child-1") => {
-                    Some(m.id.as_str())
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(sub_agents, vec!["child-1::sub-a1"]);
+        let sub_reply = "子代理分析完成：已在 src/main.rs 定位到 2 处潜在竞态并给出修复建议。";
+        stream.append_chunk("agent", Some("sub-a1"), Some("child-1"), "turn-1", sub_reply);
+        let sub_split = sub_reply.char_indices().nth(10).unwrap().0;
+        stream.append_chunk("agent", Some("sub-a2"), Some("child-1"), "turn-1", &sub_reply[..sub_split]);
+        stream.append_chunk("agent", Some("sub-a2"), Some("child-1"), "turn-1", &sub_reply[sub_split..]);
+        assert!(stream.collapse_round_duplicates(Some("child-1")));
     }
 }

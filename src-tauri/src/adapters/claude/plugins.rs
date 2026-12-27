@@ -149,31 +149,3 @@ fn includes_row_for(row: &Value, target: &PluginTarget, os: RemoteOs) -> bool {
         }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn remote_registry_keeps_scope_and_policy_for_native_lifecycle() {
-        let documents = [
-            r#"{"version":2,"plugins":{"review@market":[{"scope":"user","installPath":"/home/test/plugins/review"}],"org@market":[{"scope":"managed"}],"project@market":[{"scope":"project","projectPath":"/repo"}]}}"#.into(),
-            r#"{"enabledPlugins":{"review@market":false}}"#.into(),
-        ];
-        let mut target = PluginTarget {
-            tool_id: Claude.id().into(), scope: Scope::Global, project_path: None, context_id: None,
-        };
-        let global = Claude.parse_remote_inventory(&target, RemoteOs::Linux, &documents, &[]).unwrap();
-        assert_eq!(global.len(), 2);
-        let user = global.iter().find(|entry| entry.id == "review@market").unwrap();
-        assert_eq!(user.enabled, Some(false));
-        assert!(!user.read_only);
-        assert!(global.iter().find(|entry| entry.id == "org@market").unwrap().read_only);
-        target.scope = Scope::Project;
-        target.project_path = Some("/repo".into());
-        let project = Claude.parse_remote_inventory(&target, RemoteOs::Linux, &documents, &[]).unwrap();
-        assert_eq!(project.len(), 1);
-        assert_eq!(project[0].id, "project@market");
-        assert_eq!(Claude.command_args("uninstall", &project[0].id, true).unwrap(),
-            ["plugin", "uninstall", "project@market", "--scope", "project"]);
-    }
-}

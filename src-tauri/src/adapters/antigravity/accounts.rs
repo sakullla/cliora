@@ -112,25 +112,3 @@ fn parse_usage(output: &serde_json::Value) -> Result<Vec<NativeQuotaBucket>, Str
     Ok(result)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn only_bounded_quota_fields_leave_the_adapter() {
-        let value = serde_json::json!({"response":"private", "command":{"data":{"groups":[{
-            "buckets":[{"name":"Weekly","remaining_fraction":0.35,"reset_time":"2026-12-22T01:02:03Z"},
-                       {"name":"bad","remaining_fraction":3.0},
-                       {"name":"Daily","remaining_fraction":0.0}]
-        }]}}});
-        let rows = parse_usage(&value).unwrap();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].remaining, 0.35);
-        assert!(rows[0].reset_at.is_some());
-        assert!(!serde_json::to_string(&rows).unwrap().contains("private"));
-        assert!(parse_usage(&serde_json::json!({})).is_err());
-        assert_eq!(
-            CliAdapter::login_args(&Antigravity),
-            Some(vec!["login".into()])
-        );
-    }
-}

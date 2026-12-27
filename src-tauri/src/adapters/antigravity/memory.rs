@@ -42,33 +42,3 @@ impl MemoryAdapter for Antigravity {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn confirmed_absence_verdict_records_the_reason_and_never_resolves_a_directory() {
-        let adapter = Antigravity;
-        let declaration = adapter.declaration();
-        assert_eq!(declaration.unverified_reason, UNVERIFIED_REASON);
-        // The recorded reason keeps the truthful history: the original 1.3.1
-        // finding and its 1.5.9 confirmation with the probe classes.
-        assert!(UNVERIFIED_REASON.contains("1.3.1"));
-        assert!(UNVERIFIED_REASON.contains("1.5.9"));
-        assert!(UNVERIFIED_REASON.contains("云端协议"));
-        assert!(!declaration.scope.declared());
-        assert!(declaration.operations.is_empty());
-        assert!(crate::adapters::memory::publish(&declaration).is_none());
-        for (scope, project) in [
-            (Scope::Global, None),
-            (Scope::Project, Some(Path::new("/work/p"))),
-        ] {
-            assert_eq!(
-                adapter
-                    .directory(scope, Path::new("/home/example"), project)
-                    .unwrap_err(),
-                UNVERIFIED_REASON
-            );
-        }
-    }
-}

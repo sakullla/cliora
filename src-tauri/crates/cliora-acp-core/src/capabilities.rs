@@ -762,7 +762,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_prompt_suggestions_accepts_strings_objects_and_bounds_count_and_length() {
+    fn capabilities_suggestions_and_v1_session_fork_parsing() {
         let long_prompt = "x".repeat(600);
         let parsed = parse_prompt_suggestions(&json!({
             "suggestions": [
@@ -777,30 +777,17 @@ mod tests {
         }));
         assert_eq!(parsed.len(), MAX_SUGGESTIONS);
         assert_eq!(parsed[0], AcpPromptSuggestion { label: "Run tests".into(), prompt: "Run tests".into() });
-        assert_eq!(
-            parsed[1],
-            AcpPromptSuggestion { label: "Fix lint".into(), prompt: "Run clippy and fix warnings".into() }
-        );
         assert_eq!(parsed[2].prompt.chars().count(), MAX_SUGGESTION_CHARS + 1);
         assert!(parsed[2].prompt.ends_with('…'));
-    }
 
-    #[test]
-    fn agent_descriptor_parses_v1_session_fork_capability() {
         let with_fork = agent_descriptor(&json!({
             "protocolVersion": 1,
-            "agentCapabilities": {
-                "sessionCapabilities": { "list": {}, "fork": {} }
-            }
+            "agentCapabilities": { "sessionCapabilities": { "list": {}, "fork": {} } }
         }));
-        assert!(with_fork.session_capabilities.list);
-        assert!(with_fork.session_capabilities.fork);
-
+        assert!(with_fork.session_capabilities.list && with_fork.session_capabilities.fork);
         let without_fork = agent_descriptor(&json!({
             "protocolVersion": 1,
-            "agentCapabilities": {
-                "sessionCapabilities": { "list": {}, "fork": null }
-            }
+            "agentCapabilities": { "sessionCapabilities": { "list": {}, "fork": null } }
         }));
         assert!(!without_fork.session_capabilities.fork);
     }

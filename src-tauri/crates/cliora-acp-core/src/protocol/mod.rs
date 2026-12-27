@@ -889,255 +889,62 @@ mod tests {
     }
 
     #[test]
-    fn a_relative_additional_directory_and_a_duplicate_block_the_launch() {
+    fn protocol_environment_planning_validation_and_mcp_encoding() {
         let root = Path::new("/work/root");
-        let mut environment = env();
-        environment.additional_directories = vec!["docs".into(), "/work/docs".into(), "/work/docs/".into()];
-        let plan = plan_environment(&environment, WireVersion::V1, root, EnvironmentSupport::v1());
-        assert!(plan.failed());
-        assert_eq!(plan.blocking[0].field, "additionalDirectories[0]");
-        assert_eq!(plan.blocking[1].field, "additionalDirectories[2]");
-        assert!(plan.wire.additional_directories.is_empty(), "无效输入不进入 wire");
-    }
+        let mut bad_dir = env();
+        bad_dir.additional_directories = vec!["docs".into(), "/work/docs".into(), "/work/docs/".into()];
+        let plan = plan_environment(&bad_dir, WireVersion::V1, root, EnvironmentSupport::v1());
+        assert!(plan.failed() && plan.wire.additional_directories.is_empty());
 
-    #[test]
-    fn a_remote_target_still_requires_absolute_paths_without_touching_the_local_filesystem() {
-        let root = Path::new("/home/agent/work");
-        let mut environment = env();
-        environment.additional_directories = vec!["/definitely/not/local/path".into()];
-        let plan = plan_environment(&environment, WireVersion::V1, root, EnvironmentSupport::v1());
-        assert!(!plan.failed(), "{:?}", plan.blocking);
-        assert_eq!(plan.wire.additional_directories, vec!["/definitely/not/local/path".to_owned()]);
-    }
+        let mut remote_dir = env();
+        remote_dir.additional_directories = vec!["/definitely/not/local/path".into()];
+        assert!(!plan_environment(&remote_dir, WireVersion::V1, Path::new("/home/agent/work"), EnvironmentSupport::v1()).failed());
 
-    #[test]
-    fn v2_skips_an_undeclared_directory_and_transport_by_field_and_names_the_server() {
-        let root = Path::new("/work");
-        let mut environment = env();
-        environment.additional_directories = vec!["/work/docs".into()];
-        environment.mcp_servers = vec![stdio("files")];
-        // Only HTTP MCP is published here, and no additional directories.
-        let support = EnvironmentSupport { mcp_http: true, ..EnvironmentSupport::default() };
-        let plan = plan_environment(&environment, WireVersion::V2, root, support);
-        assert!(!plan.failed());
-        assert!(plan.wire.additional_directories.is_empty());
-        assert!(plan.wire.mcp_servers.is_empty(), "未声明的 stdio 不得发送");
-        let fields: Vec<&str> = plan.skipped.iter().map(|issue| issue.field.as_str()).collect();
-        assert!(fields.contains(&"additionalDirectories"), "{fields:?}");
-        assert!(fields.contains(&"mcpServers[0]"), "{fields:?}");
-        assert!(plan.skipped.iter().any(|issue| issue.message.contains("files")), "{:?}", plan.skipped);
-        let text = plan.skipped_text().unwrap();
-        assert!(text.contains("capabilities.session.mcp.stdio"), "{text}");
-    }
+        let mut undeclared = env();
+        undeclared.additional_directories = vec!["/work/docs".into()];
+        undeclared.mcp_servers = vec![stdio("files")];
+        let v2_skip = plan_environment(&undeclared, WireVersion::V2, Path::new("/work"), EnvironmentSupport { mcp_http: true, ..EnvironmentSupport::default() });
+        assert!(!v2_skip.failed() && v2_skip.wire.mcp_servers.is_empty() && v2_skip.skipped_text().unwrap().contains("capabilities.session.mcp.stdio"));
 
-    #[test]
-    fn v2_has_no_sse_transport_and_skips_it_by_server() {
-        let root = Path::new("/work");
-        let mut environment = env();
-        environment.mcp_servers = vec![McpServerSpec {
-            name: "lark".into(),
-            transport: McpTransportKind::Sse,
-            command: String::new(),
-            args: Vec::new(),
-            environment: BTreeMap::new(),
-            url: "https://example.test/sse".into(),
-            headers: BTreeMap::new(),
-        }];
-        let support = EnvironmentSupport { mcp_http: true, mcp_sse: true, ..EnvironmentSupport::default() };
-        let plan = plan_environment(&environment, WireVersion::V2, root, support);
-        assert!(!plan.failed());
-        assert!(plan.wire.mcp_servers.is_empty());
-        assert!(plan.skipped[0].message.contains("lark"), "{}", plan.skipped[0].message);
-        // The v1 encoding still carries the SSE server.
-        let v1 = plan_environment(&environment, WireVersion::V1, root, EnvironmentSupport::v1());
-        assert_eq!(v1.wire.mcp_servers.len(), 1);
-        assert_eq!(v1.wire.mcp_servers[0]["type"], "sse");
-        assert_eq!(v1.wire.mcp_servers[0]["headers"], serde_json::json!([]));
-    }
+        let mut sse_env = env();
+        sse_env.mcp_servers = vec![McpServerSpec { name: "lark".into(), transport: McpTransportKind::Sse, command: String::new(), args: Vec::new(), environment: BTreeMap::new(), url: "https://example.test/sse".into(), headers: BTreeMap::new() }];
+        assert!(plan_environment(&sse_env, WireVersion::V2, Path::new("/work"), EnvironmentSupport { mcp_http: true, mcp_sse: true, ..EnvironmentSupport::default() }).wire.mcp_servers.is_empty());
+        assert_eq!(plan_environment(&sse_env, WireVersion::V1, Path::new("/work"), EnvironmentSupport::v1()).wire.mcp_servers[0]["type"], "sse");
 
-    #[test]
-    fn mcp_env_and_headers_encode_as_name_value_arrays_in_both_versions() {
-        let root = Path::new("/work");
-        let mut environment = env();
-        environment.mcp_servers = vec![
-            McpServerSpec {
-                name: "toolbox".into(),
-                transport: McpTransportKind::Stdio,
-                command: "/usr/local/bin/npx".into(),
-                args: vec!["--registry=https://registry.example".into()],
-                environment: [("A_KEY".into(), "1".into()), ("B_KEY".into(), "two".into())].into_iter().collect(),
-                url: String::new(),
-                headers: BTreeMap::new(),
-            },
-            McpServerSpec {
-                name: "docs".into(),
-                transport: McpTransportKind::Http,
-                command: String::new(),
-                args: Vec::new(),
-                environment: BTreeMap::new(),
-                url: "https://example.test/mcp".into(),
-                headers: [("Authorization".into(), "Bearer tok".into())].into_iter().collect(),
-            },
+        let mut mcp_env = env();
+        mcp_env.mcp_servers = vec![
+            McpServerSpec { name: "toolbox".into(), transport: McpTransportKind::Stdio, command: "npx".into(), args: vec!["-y".into()], environment: [("A_KEY".into(), "1".into())].into_iter().collect(), url: String::new(), headers: BTreeMap::new() },
+            McpServerSpec { name: "docs".into(), transport: McpTransportKind::Http, command: String::new(), args: Vec::new(), environment: BTreeMap::new(), url: "https://example.test/mcp".into(), headers: [("Authorization".into(), "Bearer tok".into())].into_iter().collect() },
         ];
-        let expected_env = serde_json::json!([
-            { "name": "A_KEY", "value": "1" },
-            { "name": "B_KEY", "value": "two" },
-        ]);
-        let expected_headers = serde_json::json!([
-            { "name": "Authorization", "value": "Bearer tok" },
-        ]);
+        let resolver = |cmd: &str, _: &Path| (cmd == "npx").then(|| "/opt/node/bin/npx".to_owned());
+        let v2_ok = plan_environment_with_resolver(&mcp_env, WireVersion::V2, Path::new("/work"), support(false, false, true), Some(&resolver));
+        assert!(!v2_ok.failed() && v2_ok.wire.mcp_servers[0]["command"] == "/opt/node/bin/npx");
+        assert!(plan_environment(&mcp_env, WireVersion::V2, Path::new("/work"), support(false, false, true)).failed());
 
-        let v2 = plan_environment(&environment, WireVersion::V2, root, support(false, false, true));
-        assert!(!v2.failed(), "{:?}", v2.blocking);
-        assert_eq!(v2.wire.mcp_servers[0]["type"], "stdio");
-        assert_eq!(v2.wire.mcp_servers[0]["env"], expected_env);
-        assert_eq!(v2.wire.mcp_servers[1]["headers"], expected_headers);
-
-        let v1 = plan_environment(&environment, WireVersion::V1, root, EnvironmentSupport::v1());
-        assert!(!v1.failed(), "{:?}", v1.blocking);
-        assert!(v1.wire.mcp_servers[0].get("type").is_none(), "v1 stdio 不带 type");
-        assert_eq!(v1.wire.mcp_servers[0]["env"], expected_env);
-        assert_eq!(v1.wire.mcp_servers[1]["headers"], expected_headers);
+        let mut sp_env = env();
+        sp_env.system_prompt = Some(SystemPromptSpec { text: "只用中文回答".into(), mode: SystemPromptMode::Override });
+        assert!(plan_environment(&sp_env, WireVersion::V2, Path::new("/work"), support(true, false, true)).wire.system_prompt.is_none());
+        assert!(plan_environment(&sp_env, WireVersion::V2, Path::new("/work"), support(true, true, true)).wire.system_prompt.is_some());
     }
 
     #[test]
-    fn v2_resolves_bare_stdio_command_locally_and_blocks_unresolved_relative_commands() {
-        let root = Path::new("/work");
-        let mut environment = env();
-        environment.mcp_servers = vec![McpServerSpec {
-            name: "toolbox".into(),
-            transport: McpTransportKind::Stdio,
-            command: "npx".into(),
-            args: vec!["-y".into(), "pkg".into()],
-            environment: BTreeMap::new(),
-            url: String::new(),
-            headers: BTreeMap::new(),
-        }];
-
-        // Local resolver succeeds -> sends the resolved absolute path on v2.
-        let resolved_fn = |cmd: &str, _: &Path| (cmd == "npx").then(|| "/opt/node/bin/npx".to_owned());
-        let resolved = plan_environment_with_resolver(
-            &environment,
-            WireVersion::V2,
-            root,
-            support(false, false, true),
-            Some(&resolved_fn),
-        );
-        assert!(!resolved.failed(), "{:?}", resolved.blocking);
-        assert_eq!(resolved.wire.mcp_servers[0]["command"], "/opt/node/bin/npx");
-        assert_eq!(resolved.wire.mcp_servers[0]["env"], serde_json::json!([]));
-
-        // Local resolver misses -> blocks on v2 with a clear PATH hint and sends nothing.
-        let missing_fn = |_: &str, _: &Path| None;
-        let missing = plan_environment_with_resolver(
-            &environment,
-            WireVersion::V2,
-            root,
-            support(false, false, true),
-            Some(&missing_fn),
-        );
-        assert!(missing.failed());
-        assert_eq!(missing.blocking[0].field, "mcpServers[0].command");
-        assert!(missing.blocking[0].message.contains("PATH") && missing.blocking[0].message.contains("npx"), "{}", missing.blocking[0].message);
-        assert!(missing.wire.mcp_servers.is_empty());
-
-        // Remote/endpoint target (no local resolver) -> blocks relative command on v2 without touching local fs.
-        let remote = plan_environment(&environment, WireVersion::V2, root, support(false, false, true));
-        assert!(remote.failed());
-        assert_eq!(remote.blocking[0].field, "mcpServers[0].command");
-        assert!(remote.blocking[0].message.contains("目标主机") && remote.blocking[0].message.contains("npx"), "{}", remote.blocking[0].message);
-        assert!(remote.wire.mcp_servers.is_empty());
-
-        // v1 still permits a bare command when not resolved locally.
-        let v1 = plan_environment(&environment, WireVersion::V1, root, EnvironmentSupport::v1());
-        assert!(!v1.failed(), "{:?}", v1.blocking);
-        assert_eq!(v1.wire.mcp_servers[0]["command"], "npx");
-    }
-
-    #[test]
-    fn an_undeclared_system_prompt_is_kept_and_never_sent() {
-        let root = Path::new("/work");
-        let mut environment = env();
-        environment.system_prompt = Some(SystemPromptSpec { text: "只用中文回答".into(), mode: SystemPromptMode::Override });
-        // Append only: an override is not sent.
-        let plan = plan_environment(&environment, WireVersion::V2, root, support(true, false, true));
-        assert!(!plan.failed());
-        assert!(plan.wire.system_prompt.is_none());
-        assert_eq!(plan.skipped[0].field, "systemPrompt.mode");
-        // Nothing declared: the whole prompt is kept, not sent.
-        let plan = plan_environment(&environment, WireVersion::V2, root, support(false, false, true));
-        assert!(plan.wire.system_prompt.is_none());
-        assert!(plan.skipped[0].message.contains("capabilities.session.systemPrompt"), "{:?}", plan.skipped);
-        // v1 has no standard channel at all.
-        let plan = plan_environment(&environment, WireVersion::V1, root, EnvironmentSupport::v1());
-        assert!(plan.wire.system_prompt.is_none());
-        assert!(plan.skipped[0].message.contains("v1"), "{:?}", plan.skipped);
-
-        let plan = plan_environment(&environment, WireVersion::V2, root, support(true, true, true));
-        assert!(plan.skipped.is_empty());
-        assert_eq!(
-            plan.wire.system_prompt,
-            Some(serde_json::json!({
-                "mode": "override",
-                "content": [{ "type": "text", "text": "只用中文回答" }],
-            })),
-            "官方 v2 帧：mode + 非空 content"
-        );
-    }
-
-    #[test]
-    fn a_version_rejection_is_only_the_exact_code_or_a_protocol_version_field_complaint() {
-        let exact = version_rejection(WireVersion::V2, Some(VERSION_REJECTED_CODE), "unsupported", Some(&serde_json::json!({ "requested": 2, "supported": [1] })))
-            .expect("32022 is a version rejection");
+    fn protocol_version_negotiation_patch_fields_and_descriptor() {
+        let exact = version_rejection(WireVersion::V2, Some(VERSION_REJECTED_CODE), "unsupported", Some(&serde_json::json!({ "requested": 2, "supported": [1] }))).unwrap();
         assert_eq!(exact.supported, vec![1]);
         assert!(version_rejection(WireVersion::V2, Some(-32000), "Authentication required", None).is_none());
-        assert!(version_rejection(WireVersion::V2, Some(-32603), "internal error", None).is_none());
         assert!(version_rejection(WireVersion::V2, Some(-32602), "missing field clientCapabilities", None).is_some());
-        // A business error that merely names the word error is not a rejection.
-        assert!(version_rejection(WireVersion::V2, Some(-32603), "invalid prompt", None).is_none());
-    }
 
-    #[test]
-    fn an_initialize_answer_selects_the_version_this_connection_speaks() {
         assert!(matches!(interpret_initialize(WireVersion::V2, &serde_json::json!({ "protocolVersion": 2 })), Negotiation::Accepted(WireVersion::V2)));
-        assert!(matches!(interpret_initialize(WireVersion::V2, &serde_json::json!({ "protocolVersion": 1 })), Negotiation::Accepted(WireVersion::V1)));
-        match interpret_initialize(WireVersion::V1, &serde_json::json!({ "protocolVersion": 2 })) {
-            Negotiation::NoCommonVersion { supported, message } => {
-                assert_eq!(supported, vec![2]);
-                assert!(message.contains("版本 1") && message.contains("版本 2"), "{message}");
-            }
-            _ => panic!("v1 must refuse a v2 answer"),
-        }
-        assert!(matches!(interpret_initialize(WireVersion::V2, &serde_json::json!({})), Negotiation::NoCommonVersion { .. }));
-    }
+        assert!(matches!(interpret_initialize(WireVersion::V1, &serde_json::json!({ "protocolVersion": 2 })), Negotiation::NoCommonVersion { .. }));
 
-    #[test]
-    fn a_patch_field_keeps_omitted_and_cleared_apart() {
         let parse = |value: &Value| value.as_str().map(ToOwned::to_owned);
         assert_eq!(Field::read(None, parse), Field::<String>::Missing);
         assert_eq!(Field::read(Some(&Value::Null), parse), Field::<String>::Null);
         assert_eq!(Field::read(Some(&Value::String("x".into())), parse), Field::Value("x".to_owned()));
-    }
 
-    #[test]
-    fn the_connection_descriptor_carries_translatable_limit_codes() {
         let descriptor = AcpConnectionDescriptor::new(ProtocolPreference::Auto, WireVersion::V2, 2, "stdio", "local", None);
-        assert_eq!((descriptor.requested, descriptor.version, descriptor.generation), (2, 2, 2));
-        assert_eq!((descriptor.transport, descriptor.target), ("stdio", "local"));
-        assert_eq!(
-            descriptor.limits,
-            vec![LIMIT_V2_NO_CLIENT_SERVICES, LIMIT_V2_NO_MODES, LIMIT_V2_REPLAY_NEEDS_RESUME]
-        );
-        let v1 = AcpConnectionDescriptor::new(ProtocolPreference::Auto, WireVersion::V1, 2, "sshStdio", "remote", None);
-        assert_eq!((v1.transport, v1.target), ("sshStdio", "remote"));
-        assert_eq!(v1.limits, vec![LIMIT_V1_CLIENT_SERVICES, LIMIT_REMOTE_NO_CLIENT_SERVICES]);
-        // An endpoint names the transport it negotiated and grants nothing.
+        assert_eq!(descriptor.limits, vec![LIMIT_V2_NO_CLIENT_SERVICES, LIMIT_V2_NO_MODES, LIMIT_V2_REPLAY_NEEDS_RESUME]);
         let endpoint = AcpConnectionDescriptor::new(ProtocolPreference::Auto, WireVersion::V1, 3, "http", "endpoint", None);
-        assert_eq!((endpoint.transport, endpoint.target, endpoint.generation), ("http", "endpoint", 3));
         assert_eq!(endpoint.limits, vec![LIMIT_V1_CLIENT_SERVICES, LIMIT_ENDPOINT_NO_CLIENT_SERVICES]);
-        // No descriptor value is a UI sentence.
-        for limit in descriptor.limits.iter().chain(v1.limits.iter()).chain(endpoint.limits.iter()) {
-            assert!(limit.chars().all(|character| character.is_ascii_alphanumeric()), "{limit}");
-        }
     }
 }

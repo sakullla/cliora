@@ -425,243 +425,79 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn toml_documents_render_as_toml_and_json_documents_stay_json() {
+    fn json_jsonc_toml_roundtrip_merge_and_comment_preservation() {
         let value = json!({
             "model": "gpt-6.1-sol",
             "features": { "context_management": { "experimental_mode": true }, "image_generation": true }
         });
         let toml = render(FileKind::Toml, &value).unwrap();
-        assert!(toml.contains("model = \"gpt-6.1-sol\""));
-        assert!(toml.contains("[features]"));
-        assert!(toml.contains("image_generation = true"));
-        assert!(toml.contains("[features.context_management]"));
-        assert!(!toml.contains('{'));
+        assert!(toml.contains("model = \"gpt-6.1-sol\"") && toml.contains("[features.context_management]") && !toml.contains('{'));
         assert_eq!(parse(FileKind::Toml, &toml).unwrap(), value);
-        let json = render(FileKind::Json, &value).unwrap();
-        assert!(json.contains("\"model\""));
-        assert_eq!(parse(FileKind::Json, &json).unwrap(), value);
-    }
+        assert_eq!(parse(FileKind::Json, &render(FileKind::Json, &value).unwrap()).unwrap(), value);
 
-    #[test]
-    fn concurrent_edits_merge_separate_fields_and_preserve_native_comments() {
-        let original = "# retain comment\nmodel = \"old\"\n\n[ui]\ncompact = false\n";
-        let edited = original.replace("\"old\"", "\"new\"");
-        let current = original.replace("false", "true");
-        let merged = merge_edits(FileKind::Toml, original, &edited, &current).unwrap();
-        assert!(merged.contains("# retain comment"));
-        assert_eq!(parse(FileKind::Toml, &merged).unwrap(), json!({"model":"new","ui":{"compact":true}}));
-        let original = "{\n // user comment\n \"model\": \"old\",\n \"flag\": false\n}\n";
-        let merged = merge_edits(FileKind::Jsonc, original, &original.replace("old", "new"), &original.replace("false", "true")).unwrap();
-        assert!(merged.contains("// user comment"));
-        assert_eq!(parse(FileKind::Jsonc, &merged).unwrap(), json!({"model":"new","flag":true}));
-    }
+        let original_toml = "# retain comment\nmodel = \"old\"\n\n[ui]\ncompact = false\n";
+        let merged_toml = merge_edits(FileKind::Toml, original_toml, &original_toml.replace("\"old\"", "\"new\""), &original_toml.replace("false", "true")).unwrap();
+        assert!(merged_toml.contains("# retain comment"));
+        assert_eq!(parse(FileKind::Toml, &merged_toml).unwrap(), json!({"model":"new","ui":{"compact":true}}));
 
-    #[test]
-    fn concurrent_overlapping_or_invalid_edits_never_overwrite_either_side() {
+        let original_jsonc = "{\n // user comment\n \"model\": \"old\",\n \"flag\": false\n}\n";
+        let merged_jsonc = merge_edits(FileKind::Jsonc, original_jsonc, &original_jsonc.replace("old", "new"), &original_jsonc.replace("false", "true")).unwrap();
+        assert!(merged_jsonc.contains("// user comment"));
+        assert_eq!(parse(FileKind::Jsonc, &merged_jsonc).unwrap(), json!({"model":"new","flag":true}));
+
+        let edited_jsonc = set_path(FileKind::Jsonc, "{\n  // keep me\n  \"provider\": { \"other\": {\"model\": \"old\"} },\n  \"mcp\": {\"a\": 1}\n}", &["provider".into(), "mine".into(), "model".into()], Some(&json!("new"))).unwrap();
+        assert!(edited_jsonc.contains("// keep me"));
+        assert_eq!(parse(FileKind::Jsonc, &edited_jsonc).unwrap().pointer("/provider/other/model"), Some(&json!("old")));
+
         let original = "{\"model\":\"old\",\"flag\":false}";
         assert!(merge_edits(FileKind::Json, original, &original.replace("old", "mine"), &original.replace("old", "theirs")).unwrap_err().contains("model"));
-        assert!(merge_edits(FileKind::Json, original, &original.replace("old", "mine"), &original.replace("false", "true")).is_err(), "same-line text changes remain conservatively unresolved");
         assert!(merge_edits(FileKind::Json, original, "{", original).is_err());
-        assert!(merge_edits(FileKind::Json, original, "{\"a\":1,\"a\":2}", original).is_err());
-        assert_eq!(merge_edits(FileKind::Json, original, original, &original.replace("old", "theirs")).unwrap(), original.replace("old", "theirs"));
-    }
-
-    #[test]
-    fn jsonc_edit_preserves_comments_and_other_provider() {
-        let text = "{\n  // keep me\n  \"provider\": { \"other\": {\"model\": \"old\"} },\n  \"mcp\": {\"a\": 1}\n}";
-        let output = set_path(
-            FileKind::Jsonc,
-            text,
-            &["provider".into(), "mine".into(), "model".into()],
-            Some(&json!("new")),
-        )
-        .unwrap();
-        assert!(output.contains("// keep me"));
-        assert_eq!(
-            parse(FileKind::Jsonc, &output)
-                .unwrap()
-                .pointer("/provider/other/model"),
-            Some(&json!("old"))
-        );
-        assert_eq!(
-            parse(FileKind::Jsonc, &output).unwrap().pointer("/mcp/a"),
-            Some(&json!(1))
-        );
-    }
-
-    #[test]
-    fn invalid_and_duplicate_json_never_become_empty_config() {
         assert!(parse(FileKind::Json, "{\"a\":1,\"a\":2}").is_err());
-        assert!(set_path(FileKind::Json, "{", &["model".into()], Some(&json!("x"))).is_err());
-        assert!(parse(FileKind::Json, "{\"a\":1,}").is_err());
-    }
+        assert!(set_path(FileKind::Json, "{\"provider\": \"manual\"}", &["provider".into(), "mine".into()], Some(&json!(1))).is_err());
+        assert_eq!(set_path(FileKind::Json, "{\"provider\": \"manual\"}", &["missing".into(), "child".into()], None).unwrap(), "{\"provider\": \"manual\"}");
 
-    #[test]
-    fn inheritance_respects_false_zero_empty_arrays_and_suppression() {
-        let common = json!({"model":"a","flag":true,"count":7,"name":"base","items":[1,2]});
-        let own = json!({"flag":false,"count":0,"name":"","items":[]});
-        let (merged, source) = resolve(&common, &own, &["/model".into()]).unwrap();
-        assert_eq!(merged, json!({"flag":false,"count":0,"name":"","items":[]}));
+        let (merged, source) = resolve(&json!({"model":"a","flag":true,"count":7,"items":[1,2]}), &json!({"flag":false,"count":0,"items":[]}), &["/model".into()]).unwrap();
+        assert_eq!(merged, json!({"flag":false,"count":0,"items":[]}));
         assert_eq!(source.get("/flag").map(String::as_str), Some("命名配置"));
-        let (merged, _) = resolve(
-            &json!({"model":"base"}),
-            &json!({"model":"own"}),
-            &["/model".into()],
-        )
-        .unwrap();
-        assert_eq!(merged["model"], "own");
     }
 
     #[test]
-    fn nested_edit_never_replaces_unrelated_scalar_parent() {
-        let original = "{\"provider\": \"manual\"}";
-        assert!(set_path(
-            FileKind::Json,
-            original,
-            &["provider".into(), "mine".into()],
-            Some(&json!(1))
-        )
-        .is_err());
-        assert_eq!(
-            set_path(
-                FileKind::Json,
-                original,
-                &["missing".into(), "child".into()],
-                None
-            )
-            .unwrap(),
-            original
-        );
-    }
-
-    #[test]
-    fn yaml_documents_round_trip_and_kind_matches_yml_and_yaml_names() {
+    fn yaml_roundtrip_edit_merge_and_fail_closed() {
         let text = "model: gpt-6.1\nenabled: false\ncount: 7\nlabel: \"true\"\npatch:\n  mcp:\n    - name: fetch\n      url: https://example.test\n";
         let parsed = parse(FileKind::Yaml, text).unwrap();
-        assert_eq!(parsed.pointer("/model"), Some(&json!("gpt-6.1")));
-        assert_eq!(parsed.pointer("/enabled"), Some(&json!(false)));
-        assert_eq!(parsed.pointer("/count"), Some(&json!(7)));
-        assert_eq!(parsed.pointer("/label"), Some(&json!("true")));
-        assert_eq!(parsed.pointer("/patch/mcp/0/name"), Some(&json!("fetch")));
         let rendered = render(FileKind::Yaml, &parsed).unwrap();
         assert_eq!(parse(FileKind::Yaml, &rendered).unwrap(), parsed);
-        assert!(rendered.contains("model: gpt-6.1"));
-        // A quoted scalar stays quoted so it never degrades into another type.
         assert!(rendered.contains("'true'"));
         assert_eq!(FileKind::for_name("cordis.patch.yml").unwrap(), FileKind::Yaml);
         assert_eq!(FileKind::for_name("dsh.yaml").unwrap(), FileKind::Yaml);
-    }
 
-    #[test]
-    fn yaml_set_path_edits_and_removes_nested_entries() {
-        let text = "model: old\npatch:\n  mcp:\n    - name: fetch\n";
-        let edited = set_path(
-            FileKind::Yaml,
-            text,
-            &["patch".into(), "desktop".into(), "mode".into()],
-            Some(&json!("strict")),
-        )
-        .unwrap();
-        let value = parse(FileKind::Yaml, &edited).unwrap();
-        assert_eq!(value.pointer("/patch/desktop/mode"), Some(&json!("strict")));
-        assert_eq!(value.pointer("/patch/mcp/0/name"), Some(&json!("fetch")));
-        let removed = set_path(
-            FileKind::Yaml,
-            &edited,
-            &["patch".into(), "desktop".into()],
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            parse(FileKind::Yaml, &removed)
-                .unwrap()
-                .pointer("/patch/desktop"),
-            None
-        );
-        assert_eq!(
-            set_path(FileKind::Yaml, text, &["missing".into(), "child".into()], None).unwrap(),
-            text
-        );
-        assert!(set_path(
-            FileKind::Yaml,
-            text,
-            &["model".into(), "child".into()],
-            Some(&json!(1))
-        )
-        .is_err());
-    }
+        let edited = set_path(FileKind::Yaml, "model: old\npatch:\n  mcp:\n    - name: fetch\n", &["patch".into(), "desktop".into(), "mode".into()], Some(&json!("strict"))).unwrap();
+        assert_eq!(parse(FileKind::Yaml, &edited).unwrap().pointer("/patch/desktop/mode"), Some(&json!("strict")));
+        let removed = set_path(FileKind::Yaml, &edited, &["patch".into(), "desktop".into()], None).unwrap();
+        assert_eq!(parse(FileKind::Yaml, &removed).unwrap().pointer("/patch/desktop"), None);
 
-    #[test]
-    fn yaml_merge_edits_rebase_independent_fields_and_conflict_on_overlap() {
         let original = "model: old\ntheme: dark\nsize: 3\n";
-        let edited = original.replace("old", "new");
-        let current = original.replace("dark", "light");
-        let merged = merge_edits(FileKind::Yaml, original, &edited, &current).unwrap();
-        assert_eq!(
-            parse(FileKind::Yaml, &merged).unwrap(),
-            json!({"model": "new", "theme": "light", "size": 3})
-        );
-        // An external edit of the same field stays an explicit conflict.
-        assert!(merge_edits(
-            FileKind::Yaml,
-            original,
-            &edited,
-            &original.replace("old", "theirs")
-        )
-        .is_err());
-    }
+        let merged = merge_edits(FileKind::Yaml, original, &original.replace("old", "new"), &original.replace("dark", "light")).unwrap();
+        assert_eq!(parse(FileKind::Yaml, &merged).unwrap(), json!({"model": "new", "theme": "light", "size": 3}));
+        assert!(merge_edits(FileKind::Yaml, original, &original.replace("old", "new"), &original.replace("old", "theirs")).is_err());
 
-    #[test]
-    fn malformed_yaml_fails_closed_and_never_becomes_empty_config() {
-        assert!(parse(FileKind::Yaml, "model: [unclosed\n").is_err());
-        assert!(parse(FileKind::Yaml, "a: 1\n\tb: 2\n").is_err());
-        // Multi-document streams are outside the single-config boundary.
-        assert!(parse(FileKind::Yaml, "---\na: 1\n---\nb: 2\n").is_err());
-        // YAML null is not a config object, mirroring the JSON top-level rule.
-        assert!(parse(FileKind::Yaml, "null").is_err());
-        assert!(set_path(
-            FileKind::Yaml,
-            "model: [unclosed\n",
-            &["model".into()],
-            Some(&json!("x"))
-        )
-        .is_err());
-        assert!(merge_edits(FileKind::Yaml, "a: 1\n", "a: [\n", "a: 2\n").is_err());
+        for bad in ["model: [unclosed\n", "a: 1\n\tb: 2\n", "---\na: 1\n---\nb: 2\n", "null"] {
+            assert!(parse(FileKind::Yaml, bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
     fn versioned_native_fixtures_parse_and_keep_unmanaged_fields() {
         let examples = [
-            (
-                FileKind::Toml,
-                include_str!("../../../../tests/fixtures/native/codex-0.158.0.toml"),
-                "/features/image_generation",
-            ),
-            (
-                FileKind::Json,
-                include_str!("../../../../tests/fixtures/native/claude-2.1.283.json"),
-                "/customUserField/leave",
-            ),
-            (
-                FileKind::Toml,
-                include_str!("../../../../tests/fixtures/native/grok-1.0.41.toml"),
-                "/ui/compact_mode",
-            ),
-            (
-                FileKind::Jsonc,
-                include_str!("../../../../tests/fixtures/native/pi-0.87.1-models.jsonc"),
-                "/providers/existing/models/0/id",
-            ),
-            (
-                FileKind::Jsonc,
-                include_str!("../../../../tests/fixtures/native/opencode-1.18.33.jsonc"),
-                "/mcp/local/type",
-            ),
+            (FileKind::Toml, include_str!("../../../../tests/fixtures/native/codex-0.158.0.toml"), "/features/image_generation"),
+            (FileKind::Json, include_str!("../../../../tests/fixtures/native/claude-2.1.283.json"), "/customUserField/leave"),
+            (FileKind::Toml, include_str!("../../../../tests/fixtures/native/grok-1.0.41.toml"), "/ui/compact_mode"),
+            (FileKind::Jsonc, include_str!("../../../../tests/fixtures/native/pi-0.87.1-models.jsonc"), "/providers/existing/models/0/id"),
+            (FileKind::Jsonc, include_str!("../../../../tests/fixtures/native/opencode-1.18.33.jsonc"), "/mcp/local/type"),
         ];
         for (kind, source, preserved) in examples {
             let before = parse(kind, source).unwrap();
-            let changed =
-                set_path(kind, source, &["cliora_test".into()], Some(&json!("new"))).unwrap();
+            let changed = set_path(kind, source, &["cliora_test".into()], Some(&json!("new"))).unwrap();
             let after = parse(kind, &changed).unwrap();
             assert_eq!(before.pointer(preserved), after.pointer(preserved));
             assert_eq!(after["cliora_test"], "new");

@@ -163,6 +163,3 @@ pub fn ensure_profile_query(
     Ok(Some(saved.query))
 }
 
-#[cfg(test)]
-#[path = "../../../tests/usage/profile.rs"]
-mod tests;

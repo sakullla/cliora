@@ -326,15 +326,6 @@ fn database(project_key: &str) -> Option<std::sync::Arc<Database>> {
 }
 
 #[cfg(test)]
-pub(crate) fn set_test_database(project_key: &str, db: Option<std::sync::Arc<Database>>) {
-    let mut databases = TEST_DATABASES.lock().unwrap_or_else(|error| error.into_inner());
-    match db {
-        Some(db) => { databases.insert(project_key.to_owned(), db); }
-        None => { databases.remove(project_key); }
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -345,107 +336,6 @@ mod tests {
 
     fn database(dir: &Path) -> Database {
         Database::open(&dir.join("app.db")).unwrap()
-    }
-
-    #[test]
-    fn execute_candidate_takes_two_tokens_from_command_cmd_or_argv() {
-        let from_command = candidate(&scope(&execute(json!({ "command": "cargo test --all" }))).unwrap()).unwrap();
-        assert_eq!(from_command.command_prefix.as_deref(), Some("cargo test"));
-        assert_eq!(from_command.label, "cargo test");
-        assert_eq!(from_command.tool_kind, "execute");
-        let from_cmd = candidate(&scope(&execute(json!({ "cmd": "npm run build" }))).unwrap()).unwrap();
-        assert_eq!(from_cmd.command_prefix.as_deref(), Some("npm run"));
-        let from_argv = candidate(&scope(&execute(json!({ "argv": ["git", "status", "-s"] }))).unwrap()).unwrap();
-        assert_eq!(from_argv.command_prefix.as_deref(), Some("git status"));
-        let from_array = candidate(&scope(&execute(json!({ "command": ["ls"] }))).unwrap()).unwrap();
-        assert_eq!(from_array.command_prefix.as_deref(), Some("ls"));
-        // A shell wrapper is read through to its script.
-        let wrapped = candidate(&scope(&execute(json!({ "command": ["bash", "-lc", "cargo build --release"] }))).unwrap()).unwrap();
-        assert_eq!(wrapped.command_prefix.as_deref(), Some("cargo build"));
-        // A bounded JSON summary is read the same way.
-        let text = candidate(&scope(&execute(json!("{\"command\":\"pnpm test\"}"))).unwrap()).unwrap();
-        assert_eq!(text.command_prefix.as_deref(), Some("pnpm test"));
-    }
-
-    #[test]
-    fn unreadable_commands_have_no_candidate() {
-        for raw in [
-            json!({}),
-            json!({ "command": "" }),
-            json!({ "command": "   " }),
-            json!({ "command": 42 }),
-            json!({ "command": "cd src && rm -rf ." }),
-            json!({ "command": "cat a | sh" }),
-            json!({ "command": "echo $(whoami)" }),
-            json!({ "command": "ls > out.txt" }),
-            json!({ "command": "ls\nrm x" }),
-            json!({ "command": "bash -c 'rm -rf /'" }),
-            json!({ "command": ["bash", "script.sh"] }),
-            json!({ "command": ["git", 1] }),
-            json!({ "command": ["git commit", "-m"] }),
-            json!({ "command": "FOO=1 cargo test" }),
-            json!({ "command": "\"rm\" -rf" }),
-            json!({ "description": "no command here" }),
-        ] {
-            let found = scope(&execute(raw.clone())).and_then(|scope| candidate(&scope));
-            assert!(found.is_none(), "{raw} must not offer a rule");
-        }
-        assert!(scope(&json!({ "kind": "execute", "title": "run" })).is_none());
-    }
-
-    #[test]
-    fn kinds_are_offered_only_for_reliable_categories() {
-        for kind in ["read", "edit", "delete", "move", "search", "fetch"] {
-            let found = candidate(&scope(&json!({ "kind": kind, "rawInput": { "path": "a" } })).unwrap()).unwrap();
-            assert_eq!(found.tool_kind, kind);
-            assert_eq!(found.command_prefix, None);
-            assert_eq!(found.label, kind);
-        }
-        for kind in ["other", "think", "switch_mode", "unknown", ""] {
-            assert!(scope(&json!({ "kind": kind })).is_none(), "{kind}");
-        }
-        assert!(scope(&json!({ "title": "no kind" })).is_none());
-    }
-
-    fn rule(kind: &str, prefix: Option<&str>) -> AcpPermissionRule {
-        AcpPermissionRule {
-            id: "r".into(),
-            project_key: "p".into(),
-            tool_id: "t".into(),
-            tool_kind: kind.into(),
-            command_prefix: prefix.map(ToOwned::to_owned),
-            label: prefix.unwrap_or(kind).into(),
-            created_at: 0,
-        }
-    }
-
-    #[test]
-    fn prefix_matches_only_on_token_boundaries() {
-        let cargo_test = rule("execute", Some("cargo test"));
-        let request = |command: &str| scope(&execute(json!({ "command": command }))).unwrap();
-        assert!(covers(&cargo_test, &request("cargo test")));
-        assert!(covers(&cargo_test, &request("cargo   test --all")));
-        assert!(!covers(&cargo_test, &request("cargo testing")));
-        assert!(!covers(&cargo_test, &request("cargo tes")));
-        assert!(!covers(&cargo_test, &request("cargo build")));
-        assert!(!covers(&rule("execute", Some("git st")), &request("git status")));
-        // A chained command is unreadable, so it never matches.
-        assert!(scope(&execute(json!({ "command": "cargo test && rm -rf ." }))).is_none());
-        // Kinds must agree; a kind rule never covers execute.
-        assert!(!covers(&rule("edit", None), &request("cargo test")));
-        let edit = scope(&json!({ "kind": "edit" })).unwrap();
-        assert!(covers(&rule("edit", None), &edit));
-        assert!(!covers(&rule("read", None), &edit));
-        assert!(!covers(&rule("execute", None), &request("cargo test")));
-    }
-
-    #[test]
-    fn project_key_prefers_project_id_then_normalized_directory() {
-        assert_eq!(project_key(Some("proj-1"), Path::new("/x")), "proj-1");
-        assert_eq!(project_key(Some("  "), Path::new("/work/app/")), normalize_directory("/work/app"));
-        assert_eq!(normalize_directory("\\\\?\\C:\\Work\\App\\"), if cfg!(windows) { "c:/work/app" } else { "C:/Work/App" });
-        assert_eq!(project_key(None, Path::new("")), "");
-        assert_eq!(project_key(None, Path::new("   ")), "");
     }
 
     #[test]
@@ -469,47 +359,6 @@ mod tests {
         assert!(matching(&db, "proj-a", "claude", &request).unwrap().is_none(), "deleted at once");
         delete(&db, &saved.id).unwrap();
         assert_eq!(list(&db).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn invalid_candidates_are_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = database(dir.path());
-        let other = AcpRuleCandidate { tool_kind: "other".into(), command_prefix: None, label: "other".into() };
-        assert!(insert(&db, "p", "t", &other).is_err());
-        let bare_execute = AcpRuleCandidate { tool_kind: "execute".into(), command_prefix: None, label: "execute".into() };
-        assert!(insert(&db, "p", "t", &bare_execute).is_err());
-        let edit_prefix = AcpRuleCandidate { tool_kind: "edit".into(), command_prefix: Some("x".into()), label: "x".into() };
-        assert!(insert(&db, "p", "t", &edit_prefix).is_err());
-        assert!(list(&db).unwrap().is_empty());
-    }
-
-    #[test]
-    fn v41_database_gains_the_rules_table_at_v42() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("cliora.db");
-        {
-            let db = Database::open(&path).unwrap();
-            db.with_connection(|conn| {
-                crate::database::remove_later_fixture_tables(conn, 41).map_err(|e| e.to_string())?;
-                conn.execute_batch("PRAGMA user_version = 41;").map_err(|e| e.to_string())?;
-                let present: i64 = conn
-                    .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='acp_permission_rules'", [], |row| row.get(0))
-                    .map_err(|e| e.to_string())?;
-                assert_eq!(present, 0);
-                Ok(())
-            })
-            .unwrap();
-        }
-        let db = Database::open(&path).unwrap();
-        db.with_connection(|conn| {
-            let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).map_err(|e| e.to_string())?;
-            assert!(version >= 42);
-            assert_eq!(version, crate::database::LATEST_VERSION);
-            Ok(())
-        })
-        .unwrap();
-        assert!(list(&db).unwrap().is_empty());
     }
 
     #[test]

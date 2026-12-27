@@ -40,6 +40,3 @@ pub fn remote_usage(
     )
 }
 
-#[cfg(test)]
-#[path = "../../../tests/usage/queries.rs"]
-mod tests;

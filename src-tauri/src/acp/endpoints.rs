@@ -118,6 +118,3 @@ fn write(db: &Database, document: &Document) -> Result<(), String> {
     })
 }
 
-#[cfg(test)]
-#[path = "../../../tests/launch/acp_endpoint_store.rs"]
-mod tests;

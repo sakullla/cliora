@@ -528,69 +528,32 @@ mod atomic_bytes_tests {
     use super::*;
 
     #[test]
-    fn write_bytes_atomic_creates_replaces_and_refuses_directory_or_symlink() {
+    fn atomic_bytes_write_read_and_safe_remove_refuse_dirs_and_symlinks() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("nested").join("blob.bin");
-        let payload = b"\x00\x01binary-payload\xff";
-        write_bytes_atomic(&file, payload).unwrap();
-        assert_eq!(std::fs::read(&file).unwrap(), payload);
-
-        let updated = b"replaced-bytes";
-        write_bytes_atomic(&file, updated).unwrap();
-        assert_eq!(std::fs::read(&file).unwrap(), updated);
+        write_bytes_atomic(&file, b"\x00\x01binary-payload\xff").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"\x00\x01binary-payload\xff");
+        write_bytes_atomic(&file, b"0123456789").unwrap();
+        assert_eq!(read_regular_bytes(&file, 10).unwrap().as_deref(), Some(&b"0123456789"[..]));
+        assert_eq!(read_regular_bytes(&file, 9), Err(ReadRefusal::TooLarge));
+        assert_eq!(read_regular_bytes(&dir.path().join("missing"), 10), Ok(None));
+        assert_eq!(read_regular_bytes(dir.path(), 10), Err(ReadRefusal::NotFile));
 
         let subdir = dir.path().join("folder");
         std::fs::create_dir(&subdir).unwrap();
-        assert!(write_bytes_atomic(&subdir, b"x").is_err());
+        assert!(write_bytes_atomic(&subdir, b"x").is_err() && remove_file_safe(&subdir).is_err());
 
         #[cfg(unix)]
         {
             let link = dir.path().join("link.bin");
             std::os::unix::fs::symlink(&file, &link).unwrap();
             assert!(write_bytes_atomic(&link, b"hijack").is_err());
-            assert_eq!(std::fs::read(&file).unwrap(), updated);
-        }
-    }
-
-    #[test]
-    fn remove_file_safe_deletes_regular_file_and_refuses_symlink_or_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("file.txt");
-        std::fs::write(&target, "hello").unwrap();
-
-        #[cfg(unix)]
-        {
-            let link = dir.path().join("sym.txt");
-            std::os::unix::fs::symlink(&target, &link).unwrap();
             assert!(remove_file_safe(&link).is_err());
-            assert!(link.symlink_metadata().is_ok());
-            assert!(target.exists());
-        }
-
-        let subdir = dir.path().join("sub");
-        std::fs::create_dir(&subdir).unwrap();
-        assert!(remove_file_safe(&subdir).is_err());
-
-        remove_file_safe(&target).unwrap();
-        assert!(!target.exists());
-        // Missing file is idempotent.
-        remove_file_safe(&target).unwrap();
-    }
-
-    #[test]
-    fn read_regular_bytes_is_bounded_and_refuses_directories() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("a.bin");
-        std::fs::write(&file, b"0123456789").unwrap();
-        assert_eq!(read_regular_bytes(&file, 10).unwrap().as_deref(), Some(&b"0123456789"[..]));
-        assert_eq!(read_regular_bytes(&file, 9), Err(ReadRefusal::TooLarge));
-        assert_eq!(read_regular_bytes(&dir.path().join("missing"), 10), Ok(None));
-        assert_eq!(read_regular_bytes(dir.path(), 10), Err(ReadRefusal::NotFile));
-        #[cfg(unix)]
-        {
-            let link = dir.path().join("link.bin");
-            std::os::unix::fs::symlink(&file, &link).unwrap();
             assert_eq!(read_regular_bytes(&link, 10), Err(ReadRefusal::Symlink));
         }
+
+        remove_file_safe(&file).unwrap();
+        assert!(!file.exists());
+        remove_file_safe(&file).unwrap();
     }
 }

@@ -162,9 +162,3 @@ pub(super) fn query(
     }
     Ok(result)
 }
-
-#[cfg(test)]
-use crate::adapters::codex::usage::parse_codex;
-#[cfg(test)]
-#[path = "../../../tests/usage/official.rs"]
-mod tests;

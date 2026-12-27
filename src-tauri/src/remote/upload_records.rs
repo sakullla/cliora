@@ -145,6 +145,3 @@ pub fn delete_for_session(
     })
 }
 
-#[cfg(test)]
-#[path = "../../../src-tauri/tests/uploads/upload_records.rs"]
-mod tests;

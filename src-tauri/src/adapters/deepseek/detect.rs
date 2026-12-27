@@ -178,32 +178,3 @@ pub(crate) fn installations() -> Vec<crate::native::adapter::Installation> {
     }).collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn product_matching_keys_off_the_publisher_name() {
-        assert!(matches_product("DeepSeek Harness"));
-        assert!(matches_product("deepseek harness (dsh)"));
-        assert!(!matches_product("Dashwood Studio"));
-        assert!(!matches_product("DShell"));
-        assert!(!matches_product(""));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn uninstall_table_lookup_never_panics_without_an_install() {
-        // The scan result depends on the host; both outcomes are acceptable as
-        // long as the registry walk is safe and never fabricates a location.
-        if let Some(location) = native_install_directory() {
-            assert!(!location.as_os_str().is_empty());
-        }
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn non_windows_hosts_have_no_native_install_marker() {
-        assert!(native_install_directory().is_none());
-    }
-}

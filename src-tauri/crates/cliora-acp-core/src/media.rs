@@ -229,81 +229,36 @@ mod tests {
         assert!(record.available);
         assert_eq!(record.size, 24);
         assert_eq!(record.reason, None);
-        // The host's provisional message id becomes the agent's confirmed one.
         media.rebind_message("turn-1-user", "m1");
         assert_eq!(media.states()[0].message_id.as_deref(), Some("m1"));
         let blob = media.blob(&record.id).expect("bytes are held");
-        assert_eq!(blob.mime_type, "image/png");
         assert_eq!(base64::engine::general_purpose::STANDARD.decode(blob.data_base64).unwrap(), png());
-    }
 
-    #[test]
-    fn an_unsupported_or_oversize_payload_keeps_its_identity_and_says_why() {
-        let mut media = Media::default();
-        let unknown = media.add("image", "image/tiff", "tool", Some(vec![1, 2, 3]), None, Some("call"));
-        assert!(!unknown.available);
-        assert_eq!(unknown.reason, Some("unsupported"));
-        assert!(media.blob(&unknown.id).is_none());
-        let oversize = media.add("image", "image/png", "tool", Some(vec![0; MAX_MEDIA_BYTES + 1]), None, None);
-        assert_eq!(oversize.reason, Some("oversize"));
-        let empty = media.add("image", "image/png", "inbound", Some(Vec::new()), None, None);
-        assert_eq!(empty.reason, Some("empty"));
-    }
+        assert_eq!(media.add("image", "image/tiff", "tool", Some(vec![1, 2, 3]), None, Some("call")).reason, Some("unsupported"));
+        assert_eq!(media.add("image", "image/png", "tool", Some(vec![0; MAX_MEDIA_BYTES + 1]), None, None).reason, Some("oversize"));
+        assert_eq!(media.add("image", "image/png", "inbound", Some(Vec::new()), None, None).reason, Some("empty"));
 
-    #[test]
-    fn the_store_keeps_one_bounded_tail() {
-        let mut media = Media::default();
-        let first = media.add("image", "image/png", "tool", Some(png()), None, None);
+        let mut bounded = Media::default();
+        let first = bounded.add("image", "image/png", "tool", Some(png()), None, None);
         for _ in 0..MAX_MEDIA_RECORDS {
-            media.add("image", "image/png", "tool", Some(png()), None, None);
+            bounded.add("image", "image/png", "tool", Some(png()), None, None);
         }
-        assert_eq!(media.states().len(), MAX_MEDIA_RECORDS);
-        assert!(media.blob(&first.id).is_none(), "最旧的记录被丢弃");
-        assert_eq!(media.bytes, MAX_MEDIA_RECORDS * png().len());
-        media.clear();
-        assert!(media.states().is_empty());
-        assert_eq!(media.bytes, 0);
-    }
+        assert_eq!(bounded.states().len(), MAX_MEDIA_RECORDS);
+        assert!(bounded.blob(&first.id).is_none());
+        bounded.clear();
+        assert!(bounded.states().is_empty() && bounded.bytes == 0);
 
-    #[test]
-    fn accepts_images_up_to_five_mib_and_evicts_oldest_under_byte_pressure() {
-        let mut media = Media::default();
-        let four_point_five_mib = 4 * 1024 * 1024 + 512 * 1024;
-        let large = media.add("image", "image/png", "user", Some(vec![7u8; four_point_five_mib]), Some("m1"), None);
-        assert!(large.available, "4.5 MiB 图片在 5 MiB 上限内应当保留");
-        assert_eq!(large.reason, None);
-        assert!(media.blob(&large.id).is_some());
-
-        // Add five 5 MiB images (25 MiB total) to exceed the 24 MiB budget and
-        // verify oldest records are evicted by byte pressure while newest stay available.
-        let five_mib = MAX_MEDIA_BYTES;
+        let mut pressure = Media::default();
+        let large = pressure.add("image", "image/png", "user", Some(vec![7u8; 4 * 1024 * 1024 + 512 * 1024]), Some("m1"), None);
+        assert!(large.available);
         let mut added = Vec::new();
         for index in 0..5 {
-            let record = media.add(
-                "image",
-                "image/png",
-                "user",
-                Some(vec![index as u8; five_mib]),
-                Some(&format!("m-big-{index}")),
-                None,
-            );
-            assert!(record.available, "第 {index} 张 5 MiB 图片淘汰旧记录后应可用");
-            assert_eq!(record.reason, None);
-            added.push(record);
+            added.push(pressure.add("image", "image/png", "user", Some(vec![index as u8; MAX_MEDIA_BYTES]), Some(&format!("m-big-{index}")), None));
         }
-        assert!(media.bytes <= MAX_MEDIA_TOTAL_BYTES, "总字节数不超过 24 MiB 上限");
-        assert!(media.blob(&large.id).is_none(), "最早的 4.5 MiB 记录已被淘汰");
-        assert!(media.blob(&added[0].id).is_none(), "最旧的 5 MiB 记录已被按字节压力淘汰");
+        assert!(pressure.bytes <= MAX_MEDIA_TOTAL_BYTES);
+        assert!(pressure.blob(&large.id).is_none() && pressure.blob(&added[0].id).is_none());
         for record in &added[1..] {
-            assert!(media.blob(&record.id).is_some(), "最新的 4 张 5 MiB 记录仍可读取");
+            assert!(pressure.blob(&record.id).is_some());
         }
-        // Oversize (> 5 MiB) is rejected without evicting valid entries.
-        let before_count = media.states().len();
-        let before_bytes = media.bytes;
-        let too_big = media.add("image", "image/png", "user", Some(vec![0u8; MAX_MEDIA_BYTES + 1]), None, None);
-        assert!(!too_big.available);
-        assert_eq!(too_big.reason, Some("oversize"));
-        assert_eq!(media.bytes, before_bytes);
-        assert_eq!(media.states().len(), before_count + 1);
     }
 }

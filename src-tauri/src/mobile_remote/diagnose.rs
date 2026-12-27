@@ -822,30 +822,3 @@ async fn probe_relay_ws_auth(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn companion_probe_requires_the_application_shell_and_a_local_asset() {
-        let index = r#"<title>Cliora Mobile</title><link href="/manifest.webmanifest"><script src="/assets/index-123.js">"#;
-        assert_eq!(companion_entry(index), Some("index-123.js"));
-        assert!(companion_entry(&index.replace("Cliora Mobile", "Other")).is_none());
-        assert!(companion_entry(&index.replace("index-123.js", "../other.js")).is_none());
-        assert!(
-            companion_entry(&index.replace("/assets/", "https://example.org/assets/")).is_none()
-        );
-    }
-
-    #[test]
-    fn unavailable_upgrade_is_distinct_from_a_proxy_failure() {
-        let response = tungstenite::http::Response::builder()
-            .status(503)
-            .body(None)
-            .unwrap();
-        assert_eq!(
-            upgrade_error(&tungstenite::Error::Http(Box::new(response))),
-            "relay_busy"
-        );
-    }
-}

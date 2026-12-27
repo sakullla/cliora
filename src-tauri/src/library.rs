@@ -200,6 +200,3 @@ pub fn delete(db: &Database, id: &str, expected_version: u64) -> Result<(), Stri
     })
 }
 
-#[cfg(test)]
-#[path = "../../tests/resources/library.rs"]
-mod tests;

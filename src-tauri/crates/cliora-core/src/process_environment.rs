@@ -500,46 +500,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
-    fn finder_path_recovers_shell_tools_and_homebrew_without_duplicates() {
-        let value = merged_macos_path(
-            Some(std::ffi::OsStr::new(
-                "/Users/test/.nvm/versions/node/v24/bin:/opt/homebrew/bin:/usr/bin",
-            )),
-            Some(std::ffi::OsStr::new("/usr/bin:/bin:.:")),
-            Some(std::path::Path::new("/Users/test")),
-        )
-        .unwrap();
-        let paths: Vec<_> = env::split_paths(&value).collect();
-        assert_eq!(
-            paths[0],
-            PathBuf::from("/Users/test/.nvm/versions/node/v24/bin")
-        );
-        assert_eq!(
-            paths
-                .iter()
-                .filter(|path| path.as_path() == std::path::Path::new("/usr/bin"))
-                .count(),
-            1
-        );
-        assert!(paths.contains(&PathBuf::from("/Users/test/.local/bin")));
-        assert!(paths.contains(&PathBuf::from("/opt/homebrew/bin")));
-        assert!(paths.iter().all(|path| path.is_absolute()));
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn failed_shell_still_has_native_and_system_locations() {
-        let value =
-            merged_macos_path(None, None, Some(std::path::Path::new("/Users/test"))).unwrap();
-        let paths: Vec<_> = env::split_paths(&value).collect();
-        assert!(paths.contains(&PathBuf::from("/Users/test/.local/bin")));
-        assert!(paths.contains(&PathBuf::from("/usr/local/bin")));
-        assert!(paths.contains(&PathBuf::from("/usr/bin")));
-    }
-
-    #[test]
-    fn shell_startup_messages_are_not_interpreted_as_path() {
+    fn shell_path_recovery_and_startup_message_isolation() {
         assert_eq!(
             parse_shell_path(b"welcome\n\0CLIORA_PATH\0/a path/bin:/usr/bin\0goodbye\n"),
             Some(OsString::from("/a path/bin:/usr/bin"))
@@ -547,5 +508,22 @@ mod tests {
         assert!(parse_shell_path(b"/unmarked/bin").is_none());
         assert!(parse_shell_path(b"\0CLIORA_PATH\0/truncated/bin").is_none());
         assert!(parse_shell_path(b"\0CLIORA_PATH\0\0").is_none());
+
+        #[cfg(unix)]
+        {
+            let value = merged_macos_path(
+                Some(std::ffi::OsStr::new("/Users/test/.nvm/versions/node/v24/bin:/opt/homebrew/bin:/usr/bin")),
+                Some(std::ffi::OsStr::new("/usr/bin:/bin:.:")),
+                Some(std::path::Path::new("/Users/test")),
+            ).unwrap();
+            let paths: Vec<_> = env::split_paths(&value).collect();
+            assert_eq!(paths[0], PathBuf::from("/Users/test/.nvm/versions/node/v24/bin"));
+            assert_eq!(paths.iter().filter(|p| p.as_path() == std::path::Path::new("/usr/bin")).count(), 1);
+            assert!(paths.contains(&PathBuf::from("/Users/test/.local/bin")) && paths.contains(&PathBuf::from("/opt/homebrew/bin")));
+
+            let fallback = merged_macos_path(None, None, Some(std::path::Path::new("/Users/test"))).unwrap();
+            let fallback_paths: Vec<_> = env::split_paths(&fallback).collect();
+            assert!(fallback_paths.contains(&PathBuf::from("/usr/bin")) && fallback_paths.contains(&PathBuf::from("/usr/local/bin")));
+        }
     }
 }

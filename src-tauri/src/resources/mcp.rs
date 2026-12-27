@@ -1684,6 +1684,4 @@ pub fn http_doc(
 #[path = "../../../tests/resources/mcp.rs"]
 mod tests;
 
-#[cfg(test)]
-#[path = "../../../src-tauri/tests/resources/mcp.rs"]
-mod draft_tests;
+

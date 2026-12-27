@@ -344,28 +344,14 @@ mod tests {
         let decoded_cancel = read_frame(&mut cursor).unwrap().unwrap();
         assert_eq!(decoded_cancel, cancel);
         assert_eq!(read_frame(&mut cursor).unwrap(), None);
-    }
 
-    #[test]
-    fn rejects_invalid_or_truncated_frames() {
         let mut oversized = [0u8; FRAME_HEADER_LEN];
         oversized[0..4].copy_from_slice(&((MAX_FRAME_PAYLOAD as u32) + 1).to_be_bytes());
         oversized[4] = FrameKind::Ping as u8;
-        assert_eq!(
-            read_frame(&mut Cursor::new(oversized)).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-
+        assert_eq!(read_frame(&mut Cursor::new(oversized)).unwrap_err().kind(), io::ErrorKind::InvalidData);
         let mut bad_kind = [0u8; FRAME_HEADER_LEN];
         bad_kind[4] = 99;
-        assert_eq!(
-            read_frame(&mut Cursor::new(bad_kind)).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-
-        assert_eq!(
-            read_frame(&mut Cursor::new(&[0u8, 1, 2])).unwrap_err().kind(),
-            io::ErrorKind::UnexpectedEof
-        );
+        assert_eq!(read_frame(&mut Cursor::new(bad_kind)).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(read_frame(&mut Cursor::new(&[0u8, 1, 2])).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
     }
 }

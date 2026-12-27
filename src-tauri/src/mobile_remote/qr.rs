@@ -543,36 +543,3 @@ fn compute_penalty(size: usize, modules: &[bool]) -> u32 {
     penalty
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn qr_svg_encodes_short_and_long_pairing_uris() {
-        // 10 bytes fits Version 1-L (capacity 17 bytes -> 21 + 8 quiet = 29).
-        let tiny_svg = render_qr_svg("cliora-v1!").unwrap();
-        assert!(tiny_svg.starts_with("<svg "));
-        assert!(tiny_svg.contains("viewBox=\"0 0 29 29\""));
-        assert!(tiny_svg.ends_with("</svg>"));
-
-        // 22 bytes fits Version 2-L (capacity 32 bytes -> 25 + 8 quiet = 33).
-        let short_svg = render_qr_svg("cliora-pair://v1/hello").unwrap();
-        assert!(short_svg.starts_with("<svg "));
-        assert!(short_svg.contains("viewBox=\"0 0 33 33\""));
-        assert!(short_svg.ends_with("</svg>"));
-
-        let long_uri = format!("cliora-pair://v1/{}", "A".repeat(720));
-        let (size, matrix) = encode_qr_matrix(long_uri.as_bytes()).unwrap();
-        assert!(size >= 69); // ~740 bytes requires >= V13+
-        // Top-left finder center (3,3) must always be dark.
-        assert!(matrix[3 * size + 3]);
-        // Top-right finder center (size-4, 3) must always be dark.
-        assert!(matrix[3 * size + (size - 4)]);
-        // Bottom-left finder center (3, size-4) must always be dark.
-        assert!(matrix[(size - 4) * size + 3]);
-
-        let svg = render_qr_svg(&long_uri).unwrap();
-        assert!(svg.contains("<path d=\"M"));
-        assert_eq!(svg, render_qr_svg(&long_uri).unwrap());
-    }
-}

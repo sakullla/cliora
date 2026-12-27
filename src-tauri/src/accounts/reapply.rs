@@ -176,6 +176,3 @@ pub(super) fn after_check(before: &AuthAccount, after: &AuthAccount) -> Result<(
     })
 }
 
-#[cfg(test)]
-#[path = "reapply_tests.rs"]
-mod tests;

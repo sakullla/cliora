@@ -244,178 +244,74 @@ mod tests {
     }
 
     #[test]
-    fn saved_credentials_survive_restart_with_unavailable_keychain() {
+    fn local_credentials_migration_and_lifecycle() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("credentials");
         let first = LocalCredentialStore::new(path.clone());
-        first
-            .put("connection-test", "synthetic-秘密\nvalue")
-            .unwrap();
+        first.put("connection-test", "synthetic-秘密\nvalue").unwrap();
         drop(first);
         let upgraded = LocalCredentialStore::new(path);
-        assert_eq!(
-            upgraded
-                .lookup_or_migrate("connection-test", unavailable)
-                .unwrap()
-                .as_deref(),
-            Some("synthetic-秘密\nvalue")
-        );
+        assert_eq!(upgraded.lookup_or_migrate("connection-test", unavailable).unwrap().as_deref(), Some("synthetic-秘密\nvalue"));
         upgraded.put("connection-test", "replacement").unwrap();
         assert_eq!(upgraded.get("connection-test").unwrap(), "replacement");
         upgraded.delete("connection-test").unwrap();
         upgraded.delete("connection-test").unwrap();
-        assert_eq!(
-            upgraded
-                .lookup_or_migrate("connection-test", unavailable)
-                .unwrap(),
-            None
-        );
-    }
+        assert_eq!(upgraded.lookup_or_migrate("connection-test", unavailable).unwrap(), None);
 
-    #[test]
-    fn migrates_original_integrity_key_once_without_rotating_or_reading_legacy_again() {
-        let root = tempfile::tempdir().unwrap();
-        let store = LocalCredentialStore::new(root.path().join("credentials"));
-        let original = "synthetic-original-integrity-key";
-        let migrated = store
-            .lookup_or_migrate("native-integrity-key-v1", |_| Ok(Some(original.into())))
-            .unwrap();
-        assert_eq!(migrated.as_deref(), Some(original));
-        assert_eq!(
-            store
-                .lookup_or_migrate("native-integrity-key-v1", |_| panic!(
-                    "must not touch Keychain again"
-                ))
-                .unwrap(),
-            migrated
-        );
-    }
+        let migrated = upgraded.lookup_or_migrate("native-integrity-key-v1", |_| Ok(Some("synthetic-original-integrity-key".into()))).unwrap();
+        assert_eq!(migrated.as_deref(), Some("synthetic-original-integrity-key"));
+        assert_eq!(upgraded.lookup_or_migrate("native-integrity-key-v1", |_| panic!("must not touch Keychain again")).unwrap(), migrated);
 
-    #[test]
-    fn failed_migration_is_not_absence_and_can_be_retried() {
-        let root = tempfile::tempdir().unwrap();
-        let store = LocalCredentialStore::new(root.path().join("credentials"));
-        assert_eq!(
-            store.lookup_or_migrate("key", unavailable).unwrap_err(),
-            "legacy authorization denied"
-        );
-        assert!(!store.path("key").unwrap().exists());
-        assert_eq!(store.lookup_or_migrate("key", |_| Ok(None)).unwrap(), None);
-        assert_eq!(
-            store
-                .lookup_or_migrate("key", |_| Ok(Some("recovered".into())))
-                .unwrap()
-                .as_deref(),
-            Some("recovered")
-        );
-    }
+        assert_eq!(upgraded.lookup_or_migrate("retry-key", unavailable).unwrap_err(), "legacy authorization denied");
+        assert!(!upgraded.path("retry-key").unwrap().exists());
+        assert_eq!(upgraded.lookup_or_migrate("retry-key", |_| Ok(None)).unwrap(), None);
+        assert_eq!(upgraded.lookup_or_migrate("retry-key", |_| Ok(Some("recovered".into()))).unwrap().as_deref(), Some("recovered"));
 
-    #[test]
-    fn replacing_and_deleting_locked_legacy_credentials_never_requires_authorization() {
-        let root = tempfile::tempdir().unwrap();
-        let store = LocalCredentialStore::new(root.path().join("credentials"));
-        store.put("locked", "new-value").unwrap();
-        assert_eq!(
-            store
-                .lookup_or_migrate("locked", unavailable)
-                .unwrap()
-                .as_deref(),
-            Some("new-value")
-        );
-        store.delete("legacy-only").unwrap();
-        assert_eq!(
-            store
-                .lookup_or_migrate("legacy-only", |_| panic!(
-                    "deleted legacy value must not resurrect"
-                ))
-                .unwrap(),
-            None
-        );
-    }
+        upgraded.put("locked", "new-value").unwrap();
+        assert_eq!(upgraded.lookup_or_migrate("locked", unavailable).unwrap().as_deref(), Some("new-value"));
+        upgraded.delete("legacy-only").unwrap();
+        assert_eq!(upgraded.lookup_or_migrate("legacy-only", |_| panic!("deleted legacy value must not resurrect")).unwrap(), None);
 
-    #[test]
-    fn concurrent_replacement_or_deletion_wins_over_stale_migration() {
-        let root = tempfile::tempdir().unwrap();
-        let store = LocalCredentialStore::new(root.path().join("credentials"));
-        let replaced = store
-            .lookup_or_migrate("replaced", |_| {
-                store.put("replaced", "new-value")?;
-                Ok(Some("stale-value".into()))
-            })
-            .unwrap();
+        let replaced = upgraded.lookup_or_migrate("replaced", |_| { upgraded.put("replaced", "new-value")?; Ok(Some("stale-value".into())) }).unwrap();
         assert_eq!(replaced.as_deref(), Some("new-value"));
-        let deleted = store
-            .lookup_or_migrate("deleted", |_| {
-                store.delete("deleted")?;
-                Ok(Some("stale-value".into()))
-            })
-            .unwrap();
+        let deleted = upgraded.lookup_or_migrate("deleted", |_| { upgraded.delete("deleted")?; Ok(Some("stale-value".into())) }).unwrap();
         assert_eq!(deleted, None);
     }
 
     #[test]
-    fn corrupt_or_future_files_do_not_fall_back_to_stale_secrets() {
-        let root = tempfile::tempdir().unwrap();
-        let store = LocalCredentialStore::new(root.path().join("credentials"));
-        store.put("key", "original").unwrap();
-        for bytes in [
-            "{broken synthetic-secret",
-            r#"{"version":2,"secret":"future-secret"}"#,
-        ] {
-            fs::write(store.path("key").unwrap(), bytes).unwrap();
-            let error = store
-                .lookup_or_migrate("key", |_| {
-                    panic!("must not fall back after local corruption")
-                })
-                .unwrap_err();
-            assert!(!error.contains("synthetic-secret"));
-            assert!(!error.contains("future-secret"));
-        }
-    }
-
-    #[test]
-    fn failed_write_preserves_old_value_and_does_not_report_successful_migration() {
-        let root = tempfile::tempdir().unwrap();
-        let blocked = root.path().join("not-a-directory");
-        fs::write(&blocked, "original").unwrap();
-        let store = LocalCredentialStore::new(blocked.clone());
-        assert!(store.put("key", "replacement").is_err());
-        assert!(store
-            .lookup_or_migrate("key", |_| Ok(Some("legacy-value".into())))
-            .is_err());
-        assert_eq!(fs::read_to_string(blocked).unwrap(), "original");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn files_and_directories_are_private_and_symlinks_are_rejected() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+    fn local_credentials_corruption_write_failure_and_symlink_isolation() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("credentials");
         let store = LocalCredentialStore::new(directory.clone());
-        store.put("key", "synthetic").unwrap();
-        assert_eq!(
-            fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-        assert_eq!(
-            fs::metadata(store.path("key").unwrap())
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
-        let target = root.path().join("untouched");
-        fs::write(&target, "original").unwrap();
-        symlink(&target, directory.join("link.json")).unwrap();
-        assert!(store.get("link").is_err());
-        assert!(store.put("link", "changed").is_err());
-        assert!(store.delete("link").is_err());
-        assert_eq!(fs::read_to_string(target).unwrap(), "original");
-        symlink(&directory, root.path().join("alias")).unwrap();
-        assert!(LocalCredentialStore::new(root.path().join("alias"))
-            .get("key")
-            .is_err());
+        store.put("key", "original").unwrap();
+        for bytes in ["{broken synthetic-secret", r#"{"version":2,"secret":"future-secret"}"#] {
+            fs::write(store.path("key").unwrap(), bytes).unwrap();
+            let error = store.lookup_or_migrate("key", |_| panic!("must not fall back after local corruption")).unwrap_err();
+            assert!(!error.contains("synthetic-secret") && !error.contains("future-secret"));
+        }
+
+        let blocked = root.path().join("not-a-directory");
+        fs::write(&blocked, "original").unwrap();
+        let blocked_store = LocalCredentialStore::new(blocked.clone());
+        assert!(blocked_store.put("key", "replacement").is_err());
+        assert!(blocked_store.lookup_or_migrate("key", |_| Ok(Some("legacy-value".into()))).is_err());
+        assert_eq!(fs::read_to_string(blocked).unwrap(), "original");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            let priv_dir = root.path().join("priv");
+            let priv_store = LocalCredentialStore::new(priv_dir.clone());
+            priv_store.put("key", "synthetic").unwrap();
+            assert_eq!(fs::metadata(&priv_dir).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(fs::metadata(priv_store.path("key").unwrap()).unwrap().permissions().mode() & 0o777, 0o600);
+            let target = root.path().join("untouched");
+            fs::write(&target, "original").unwrap();
+            symlink(&target, priv_dir.join("link.json")).unwrap();
+            assert!(priv_store.get("link").is_err() && priv_store.put("link", "changed").is_err() && priv_store.delete("link").is_err());
+            assert_eq!(fs::read_to_string(target).unwrap(), "original");
+            symlink(&priv_dir, root.path().join("alias")).unwrap();
+            assert!(LocalCredentialStore::new(root.path().join("alias")).get("key").is_err());
+        }
     }
 }

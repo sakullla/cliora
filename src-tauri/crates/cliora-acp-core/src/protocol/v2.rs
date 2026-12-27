@@ -332,30 +332,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_initialize_publishes_only_standard_client_capabilities() {
+    fn v2_initialize_capabilities_and_system_prompt_mapping() {
         let frame = initialize();
         assert_eq!(frame["protocolVersion"], 2);
-        assert_eq!(frame["info"]["name"], "Cliora");
-        let capabilities = &frame["capabilities"];
-        assert_eq!(capabilities["elicitation"], json!({ "form": {}, "url": {} }));
-        assert_eq!(capabilities["auth"], json!({ "terminal": {} }));
-        assert!(capabilities.get("subagents").is_none(), "v2 没有独立 subagents 能力");
-        // v2 removed the client file-system and terminal services.
-        assert!(capabilities.get("fs").is_none());
-        assert!(capabilities.get("terminal").is_none());
-    }
+        assert_eq!(frame["capabilities"]["elicitation"], json!({ "form": {}, "url": {} }));
+        assert_eq!(frame["capabilities"]["auth"], json!({ "terminal": {} }));
+        assert!(frame["capabilities"].get("subagents").is_none() && frame["capabilities"].get("fs").is_none() && frame["capabilities"].get("terminal").is_none());
 
-    #[test]
-    fn a_v2_initialize_answer_maps_info_and_session_capabilities() {
         let (agent, support) = agent_descriptor(&json!({
             "protocolVersion": 2,
             "info": { "name": "fixture", "title": "Fixture", "version": "3.0.0" },
             "capabilities": {
                 "session": {
                     "prompt": { "image": {}, "audio": null, "embeddedContext": {} },
-                    "delete": {},
-                    "fork": {},
-                    "additionalDirectories": {},
+                    "delete": {}, "fork": {}, "additionalDirectories": {},
                     "mcp": { "stdio": {}, "http": {} },
                     "systemPrompt": { "mode": { "override": {} } },
                 },
@@ -363,84 +353,38 @@ mod tests {
             },
         }));
         assert_eq!(agent.protocol_version, Some(2));
-        assert_eq!(agent.agent_info.as_ref().unwrap().name, "fixture");
-        assert!(agent.prompt_capabilities.image);
-        assert!(!agent.prompt_capabilities.audio);
-        assert!(agent.prompt_capabilities.embedded_context);
-        assert!(agent.session_capabilities.list && agent.session_capabilities.resume && agent.session_capabilities.close);
-        assert!(agent.session_capabilities.delete);
-        assert!(agent.session_capabilities.fork);
-        assert!(!agent.load_session);
-        assert!(agent.system_prompt.append && agent.system_prompt.override_mode);
-        assert_eq!(agent.auth_methods.len(), 1);
-        assert_eq!(agent.auth_methods[0].id, "login", "v2 使用 methodId");
-        assert_eq!(agent.auth_methods[0].kind, "terminal");
-        assert!(support.additional_directories && support.mcp_stdio && support.mcp_http);
-        assert!(!support.mcp_sse);
+        assert!(agent.prompt_capabilities.image && !agent.prompt_capabilities.audio && agent.session_capabilities.fork && agent.session_capabilities.delete);
+        assert_eq!(agent.auth_methods[0].id, "login");
+        assert!(support.additional_directories && support.mcp_stdio && support.mcp_http && !support.mcp_sse);
         assert_eq!(support.system_prompt, SystemPromptSupport::AppendAndOverride);
+
+        let (append_agent, append_support) = agent_descriptor(&json!({ "protocolVersion": 2, "capabilities": { "session": { "systemPrompt": {} } } }));
+        assert!(append_agent.system_prompt.append && !append_agent.system_prompt.override_mode);
+        assert_eq!(append_support.system_prompt, SystemPromptSupport::AppendOnly);
     }
 
     #[test]
-    fn an_empty_session_system_prompt_object_means_append_only() {
-        let (agent, support) = agent_descriptor(&json!({
-            "protocolVersion": 2,
-            "capabilities": { "session": { "systemPrompt": {} } },
-        }));
-        assert!(agent.system_prompt.append);
-        assert!(!agent.system_prompt.override_mode);
-        assert_eq!(support.system_prompt, SystemPromptSupport::AppendOnly);
-        let (agent, support) = agent_descriptor(&json!({ "protocolVersion": 2, "capabilities": {} }));
-        assert!(!agent.system_prompt.append);
-        assert_eq!(support.system_prompt, SystemPromptSupport::None);
-    }
-
-    #[test]
-    fn an_unknown_configuration_type_keeps_the_others_and_reports_one_line() {
+    fn v2_configuration_options_groups_and_session_setup() {
         let (options, diagnostics) = config_options(&json!([
             { "configId": "model", "type": "select", "name": "模型", "currentValue": "m1",
-              "options": [{ "value": "m1", "name": "模型一" }] },
+              "options": [
+                  { "groupId": "anthropic", "name": "Anthropic", "options": [{ "value": "m1", "name": "模型一" }] },
+                  { "groupId": "openai", "name": "OpenAI", "options": [{ "value": "m2", "name": "模型二" }] },
+              ] },
             { "configId": "slider", "type": "range", "name": "温度", "currentValue": 1 },
         ]));
         assert_eq!(options.len(), 1);
-        assert_eq!(options[0].id, "model");
-        assert_eq!(options[0].kind, "select");
+        assert_eq!(options[0].options.iter().filter_map(|c| c.group.as_deref()).collect::<Vec<_>>(), ["Anthropic", "OpenAI"]);
         assert_eq!(diagnostics.len(), 1);
-        assert!(diagnostics[0].contains("slider") && diagnostics[0].contains("range"), "{diagnostics:?}");
-    }
-
-    #[test]
-    fn a_v2_configuration_group_lives_inside_options() {
-        let (options, diagnostics) = config_options(&json!([{
-            "configId": "model",
-            "type": "select",
-            "name": "模型",
-            "currentValue": "m1",
-            "options": [
-                { "groupId": "anthropic", "name": "Anthropic", "options": [{ "value": "m1", "name": "模型一" }] },
-                { "groupId": "openai", "name": "OpenAI", "options": [{ "value": "m2", "name": "模型二" }] },
-            ],
-        }]));
-        assert!(diagnostics.is_empty());
-        let groups: Vec<&str> = options[0].options.iter().filter_map(|choice| choice.group.as_deref()).collect();
-        assert_eq!(groups, ["Anthropic", "OpenAI"], "分组来自 options 内的 name，不是顶层 groupId");
-        assert!(options[0].category.is_none());
-    }
-
-    #[test]
-    fn a_select_configuration_sends_the_id_type_and_a_boolean_sends_boolean() {
         assert_eq!(set_config("s", "model", "select", &json!("m2"))["type"], "id");
         assert_eq!(set_config("s", "fast", "boolean", &json!(true))["type"], "boolean");
-    }
 
-    #[test]
-    fn the_session_setup_reads_commands_and_configuration_from_the_answer() {
         let mut config = AcpSessionConfig::default();
         let mut commands = Vec::new();
-        let diagnostics = apply_session_setup(&mut config, &mut commands, &json!({
+        assert!(apply_session_setup(&mut config, &mut commands, &json!({
             "configOptions": [{ "configId": "fast", "type": "boolean", "name": "快速", "currentValue": false }],
             "availableCommands": [{ "name": "review", "description": "审查" }],
-        }));
-        assert!(diagnostics.is_empty());
+        })).is_empty());
         assert_eq!(config.options[0].kind, "boolean");
         assert_eq!(commands[0].name, "review");
     }

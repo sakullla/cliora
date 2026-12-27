@@ -29,7 +29,6 @@ use serde_json::{json, Map, Value};
 use super::timeline::{cap, AcpElicitation, AcpTimelineItem};
 use super::{guard, AcpUpdate, Scope, Session};
 
-
 /// The largest schema a form may carry, serialized.
 const MAX_SCHEMA_BYTES: usize = 64 * 1024;
 /// The largest number of fields one form may ask for.
@@ -156,12 +155,6 @@ fn open_in_browser(url: &str) -> Result<(), String> {
 /// opened, Some(false) pretends the browser refused it.
 #[cfg(test)]
 static TEST_OPENER: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
-
-#[cfg(test)]
-pub(crate) fn set_test_opener(outcome: Option<bool>) {
-    *guard(&TEST_OPENER) = outcome;
-}
-
 
 /// How the user answered a form.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

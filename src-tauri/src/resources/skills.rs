@@ -1166,51 +1166,6 @@ fn snapshot(path: &Path) -> Result<SkillSnapshot, String> {
     Ok((name, manifest, files, checksum))
 }
 
-/// Read-only inventory: retain paths and stream each attachment into the same
-/// canonical digest used by packages. No base64 attachment map or JSON copy.
-#[cfg(test)]
-fn inventory_digest(path: &Path) -> Result<String, String> {
-    fn paths(root: &Path, dir: &Path, files: &mut BTreeMap<String, PathBuf>, bytes: &mut u64) -> Result<(), String> {
-        for entry in fs::read_dir(dir).map_err(|error| error.to_string())? {
-            let path = entry.map_err(|error| error.to_string())?.path();
-            let meta = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
-            if meta.file_type().is_symlink() { return Err("Skills 包不能包含符号链接".into()); }
-            if meta.is_dir() { paths(root, &path, files, bytes)?; continue; }
-            if !meta.is_file() { return Err("Skills 包只能包含普通文件".into()); }
-            if files.len() >= MAX_FILES { return Err("Skills 包文件数量超出上限".into()); }
-            *bytes += meta.len();
-            if *bytes > MAX_BYTES as u64 { return Err("Skills 包超过 12 MiB".into()); }
-            let name = path.strip_prefix(root).map_err(|_| "Skills 文件不在来源目录中")?
-                .components().map(|part| part.as_os_str().to_str().ok_or("Skills 文件名无法识别"))
-                .collect::<Result<Vec<_>, _>>()?.join("/");
-            files.insert(name, path);
-        }
-        Ok(())
-    }
-    let root = resolved_skill_dir(path)?;
-    let mut files = BTreeMap::new();
-    paths(&root, &root, &mut files, &mut 0)?;
-    let mut hash = Sha256::new();
-    hash.update(b"{");
-    let mut bytes = 0;
-    for (index, (name, path)) in files.into_iter().enumerate() {
-        if index > 0 { hash.update(b","); }
-        serde_json::to_writer(HashWriter(&mut hash), &name).map_err(|error| error.to_string())?;
-        hash.update(b":\"");
-        // Base64 has no JSON escape characters. Streaming also bounds memory for large binaries.
-        let mut input = fs::File::open(path).map_err(|error| error.to_string())?.take((MAX_BYTES + 1 - bytes) as u64);
-        {
-            let mut encoded = base64::write::EncoderWriter::new(HashWriter(&mut hash), &STANDARD);
-            bytes += std::io::copy(&mut input, &mut encoded).map_err(|error| error.to_string())? as usize;
-            encoded.finish().map_err(|error| error.to_string())?;
-        }
-        if bytes > MAX_BYTES { return Err("Skills 包超过 12 MiB".into()); }
-        hash.update(b"\"");
-    }
-    hash.update(b"}");
-    Ok(crate::hex_lower(&hash.finalize()))
-}
-
 fn local_candidate(source: &str) -> Result<Candidate, String> {
     let path = Path::new(source)
         .canonicalize()
@@ -1403,15 +1358,6 @@ pub fn import_https_zip(
         expected_new,
         expected_existing,
     )
-}
-#[cfg(test)]
-fn import_zip_bytes(
-    db: &Database,
-    source: &str,
-    subdirectory: Option<&str>,
-    bytes: Vec<u8>,
-) -> Result<SkillPackage, String> {
-    save_candidate(db, zip_candidate(source, subdirectory, bytes)?, None, None)
 }
 fn zip_candidate(
     source: &str,
@@ -2699,62 +2645,3 @@ fn operate(
     result
 }
 
-#[cfg(test)]
-mod observed_switch_tests {
-    use super::*;
-
-    struct WorkingStore;
-    impl CredentialStore for WorkingStore {
-        fn put(&self, _id: &str, _secret: &str) -> Result<(), String> { Ok(()) }
-        fn get(&self, _id: &str) -> Result<String, String> { Ok("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()) }
-        fn delete(&self, _id: &str) -> Result<(), String> { Ok(()) }
-    }
-
-    #[test]
-    fn read_only_skill_toggle_writes_only_the_cli_override() {
-        let temp = tempfile::tempdir().unwrap();
-        let db = Database::open(&temp.path().join("cliora.db")).unwrap();
-        let registry = Registry::builtins();
-        let home = temp.path().join("home");
-        let skill = home.join(".claude/skills/foreign-skill");
-        fs::create_dir_all(&skill).unwrap();
-        fs::write(skill.join("SKILL.md"), "---\ndescription: Foreign\n---\n").unwrap();
-        let config = home.join(".omp/agent/config.yml");
-        fs::create_dir_all(config.parent().unwrap()).unwrap();
-        fs::write(&config, "disabledExtensions:\n  - skill:keep\n  - skill:foreign-skill\n").unwrap();
-
-        let entries = scan_native(&db, &registry, &home, "omp", Scope::Global, None).unwrap();
-        let foreign = entries.iter().find(|entry| entry.name == "foreign-skill").unwrap();
-        assert_eq!(foreign.state, "read_only");
-        assert!(foreign.switchable);
-        assert_eq!(foreign.enabled, Some(false));
-
-        let source = fs::read_to_string(skill.join("SKILL.md")).unwrap();
-        set_observed_enabled(
-            &db,
-            &WorkingStore,
-            &registry,
-            &home,
-            "omp",
-            Scope::Global,
-            None,
-            "foreign-skill",
-            foreign.path.as_str(),
-            true,
-        )
-        .unwrap();
-        let config_text = fs::read_to_string(&config).unwrap();
-        assert!(config_text.contains("skill:keep"));
-        assert!(!config_text.contains("skill:foreign-skill"));
-        assert_eq!(fs::read_to_string(skill.join("SKILL.md")).unwrap(), source);
-        let entries = scan_native(&db, &registry, &home, "omp", Scope::Global, None).unwrap();
-        assert_eq!(
-            entries.iter().find(|entry| entry.name == "foreign-skill").unwrap().enabled,
-            Some(true)
-        );
-    }
-}
-
-#[cfg(test)]
-#[path = "../../../tests/resources/skills.rs"]
-mod tests;

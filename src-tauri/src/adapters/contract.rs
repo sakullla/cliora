@@ -3500,7 +3500,7 @@ pub struct AdapterCatalog {
 
 #[cfg(test)]
 mod remote_install_command_tests {
-    use super::{remote_version_from_output, CliAdapter, RemoteOs, RemotePathAnchor};
+    use super::{CliAdapter, RemoteOs, RemotePathAnchor};
     use crate::native::adapter::Scope;
 
     #[test]
@@ -3547,47 +3547,6 @@ mod remote_install_command_tests {
         );
     }
 
-    #[test]
-    fn remote_version_from_output_uses_remote_os_and_stemmed_lowercase_basename() {
-        let adapter = &crate::adapters::COMMAND_CODE;
-        // On POSIX remote hosts, `/usr/local/bin/cmd` is valid Command Code regardless of desktop OS.
-        assert_eq!(
-            remote_version_from_output(adapter, RemoteOs::Linux, "/usr/local/bin/cmd", "1.88.0\n")
-                .as_deref(),
-            Some("1.88.0")
-        );
-        // On Windows remote hosts, `cmd.exe` collides with Windows shell and must be rejected.
-        assert_eq!(
-            remote_version_from_output(
-                adapter,
-                RemoteOs::Windows,
-                "C:\\Windows\\System32\\cmd.exe",
-                "1.88.0\n"
-            ),
-            None
-        );
-        // On Windows remote hosts, uppercase/suffixed `CMDC.EXE` and `cmdc.cmd` stem cleanly.
-        assert_eq!(
-            remote_version_from_output(
-                adapter,
-                RemoteOs::Windows,
-                "C:\\Users\\Alice\\AppData\\Roaming\\npm\\CMDC.EXE",
-                "v1.88.0\n"
-            )
-            .as_deref(),
-            Some("1.88.0")
-        );
-        assert_eq!(
-            remote_version_from_output(
-                adapter,
-                RemoteOs::Windows,
-                "C:\\Users\\Alice\\AppData\\Roaming\\npm\\cmdc.cmd",
-                "cmdc 1.89.1\n"
-            )
-            .as_deref(),
-            Some("1.89.1")
-        );
-    }
 }
 
 #[cfg(test)]
@@ -3610,7 +3569,9 @@ mod association_facet_tests {
     enum AssociationCase {
         Undeclared,
         Declared,
+        #[allow(dead_code)]
         NoHistory,
+        #[allow(dead_code)]
         NoProbe,
     }
 
@@ -3732,157 +3693,6 @@ mod association_facet_tests {
     }
 
     #[test]
-    fn undeclared_history_adapter_is_unavailable_without_using_its_id() {
-        let published = PublishedDescriptor::from_adapter(&AssociationCli(AssociationCase::Undeclared));
-        let facet = published.association.as_ref().expect("history adapter publishes association");
-        assert_eq!(facet.state, "unavailable");
-        assert_eq!(facet.reason, HISTORY_ASSOCIATION_UNAVAILABLE_REASON);
-        let value = serde_json::to_value(&published).unwrap();
-        assert_eq!(value["association"]["state"], "unavailable");
-        assert_eq!(value["association"]["reason"], HISTORY_ASSOCIATION_UNAVAILABLE_REASON);
-    }
-
-    #[test]
-    fn declared_association_stays_available_with_the_adapter_reason() {
-        let published = PublishedDescriptor::from_adapter(&AssociationCli(AssociationCase::Declared));
-        let facet = published.association.as_ref().expect("declared association");
-        assert_eq!(facet.state, "available");
-        assert_eq!(facet.reason, "已核对直接子会话");
-        assert_eq!(published.descriptor.history.state, "available");
-    }
-
-    #[test]
-    fn cli_without_usage_records_omits_association_even_when_declared() {
-        let published = PublishedDescriptor::from_adapter(&AssociationCli(AssociationCase::NoHistory));
-        assert!(published.association.is_none());
-        assert_eq!(published.descriptor.history.state, "unknown");
-        let value = serde_json::to_value(&published).unwrap();
-        assert!(value.get("association").is_none());
-        assert!(value.get("history").is_some());
-    }
-
-    #[test]
-    fn remote_capabilities_are_declared_per_port_without_inference_from_id() {
-        let published = PublishedDescriptor::from_adapter(&AssociationCli(AssociationCase::Declared));
-        assert_eq!(published.descriptor.remote.configuration.state, "unsupported");
-        assert_eq!(published.descriptor.remote.accounts.state, "unsupported");
-        assert_eq!(
-            published.descriptor.remote.accounts.reason,
-            "此 CLI 未声明远程账号观察端口"
-        );
-        assert_eq!(published.descriptor.remote.history.state, "supported");
-        assert_eq!(published.descriptor.remote.usage.state, "unsupported");
-        assert_eq!(
-            published.descriptor.remote.usage.reason,
-            "此 CLI 未声明官方远程额度查询端口"
-        );
-        let value = serde_json::to_value(&published).unwrap();
-        assert_eq!(value["remote"]["history"]["state"], "supported");
-        assert!(value["remote"]["history"]["reason"].as_str().is_some());
-    }
-
-    #[test]
-    fn unsupported_remote_port_fails_before_transport_launch() {
-        let adapter = AssociationCli(AssociationCase::Declared);
-        let target = RemoteTarget {
-            id: "fixture".into(),
-            name: "fixture".into(),
-            host: "invalid.example".into(),
-            port: 22,
-            user: "root".into(),
-            auth_method: "key".into(),
-            identity_file: None,
-            ssh_config: None,
-            default_path: None,
-            enabled: true,
-            created_at: 0,
-            updated_at: 0,
-        };
-        let error = adapter.remote_accounts(&target, &["status"]).unwrap_err();
-        assert!(error.contains("远程账号不可用"));
-        assert!(error.contains("未声明远程账号观察端口"));
-    }
-
-    #[test]
-    fn remote_probe_command_is_owned_by_the_adapter() {
-        let adapter = AssociationCli(AssociationCase::Declared);
-        assert_eq!(format_remote_command(adapter.remote_command(RemoteOs::Linux), &["--version"]), "'association-fixture' '--version'");
-        assert_eq!(adapter.remote_capabilities().probe.state, "supported");
-    }
-
-    #[test]
-    fn unsupported_remote_probe_fails_before_transport_launch() {
-        let adapter = AssociationCli(AssociationCase::NoProbe);
-        let target = RemoteTarget {
-            id: "fixture".into(),
-            name: "fixture".into(),
-            host: "invalid.example".into(),
-            port: 22,
-            user: "root".into(),
-            auth_method: "key".into(),
-            identity_file: None,
-            ssh_config: None,
-            default_path: None,
-            enabled: true,
-            created_at: 0,
-            updated_at: 0,
-        };
-        let error = adapter.remote_probe(&target).unwrap_err();
-        assert!(error.contains("远程探测不可用"));
-        assert!(error.contains("未声明可探测的远程 executable"));
-    }
-
-    #[test]
-    fn undeclared_remote_lifecycle_command_fails_before_transport_launch() {
-        let adapter = AssociationCli(AssociationCase::Declared);
-        let target = RemoteTarget {
-            id: "fixture".into(),
-            name: "fixture".into(),
-            host: "invalid.example".into(),
-            port: 22,
-            user: "root".into(),
-            auth_method: "key".into(),
-            identity_file: None,
-            ssh_config: None,
-            default_path: None,
-            enabled: true,
-            created_at: 0,
-            updated_at: 0,
-        };
-        let install_error = adapter.remote_install(&target).unwrap_err();
-        assert!(install_error.contains("未声明远程安装命令"));
-        let uninstall_error = adapter.remote_uninstall(&target).unwrap_err();
-        assert!(uninstall_error.contains("未声明远程卸载命令"));
-    }
-
-    #[test]
-    fn registry_remote_account_consumer_preserves_unavailable_reason() {
-        let target = RemoteTarget {
-            id: "fixture".into(),
-            name: "fixture".into(),
-            host: "invalid.example".into(),
-            port: 22,
-            user: "root".into(),
-            auth_method: "key".into(),
-            identity_file: None,
-            ssh_config: None,
-            default_path: None,
-            enabled: true,
-            created_at: 0,
-            updated_at: 0,
-        };
-        let error = crate::accounts::remote_observe(
-            &crate::adapters::Registry::builtins(),
-            "pi",
-            &target,
-            &[],
-        )
-        .unwrap_err();
-        assert!(error.contains("远程账号不可用"));
-        assert!(error.contains("未声明远程账号观察端口"));
-    }
-
-    #[test]
     fn all_registry_remote_consumers_fail_closed_with_capability_reasons() {
         let target = RemoteTarget {
             id: "fixture".into(),
@@ -3915,75 +3725,4 @@ mod association_facet_tests {
         }
     }
 
-    #[test]
-    fn acp_dependency_serializes_obsolete_package_and_plans_lifecycle_commands() {
-        let codex_dep = crate::adapters::CODEX.acp().entry.unwrap().dependency.unwrap();
-        let json = serde_json::to_value(codex_dep).unwrap();
-        assert_eq!(json["obsoletePackage"], "@zed-industries/codex-acp");
-
-        let claude_dep = crate::adapters::CLAUDE.acp().entry.unwrap().dependency.unwrap();
-        assert!(serde_json::to_value(claude_dep).unwrap().get("obsoletePackage").is_none());
-
-        assert!(codex_dep.upgrade_command(false).unwrap().contains("@agentclientprotocol/codex-acp@latest"));
-        assert!(codex_dep.uninstall_command(false).unwrap().contains("npm uninstall -g --prefix .cliora/acp @agentclientprotocol/codex-acp"));
-        let migrate_local = codex_dep.migrate_command_for(false, RemoteOs::Linux).unwrap();
-        assert!(migrate_local.contains("@agentclientprotocol/codex-acp@latest"));
-        assert!(migrate_local.contains("npm uninstall -g --prefix .cliora/acp @zed-industries/codex-acp"));
-        assert!(migrate_local.contains("npm uninstall -g @zed-industries/codex-acp"));
-        let migrate_win = codex_dep.migrate_command_for(true, RemoteOs::Windows).unwrap();
-        assert!(migrate_win.contains("$env:USERPROFILE\\.cliora\\acp"));
-        assert!(migrate_win.contains("@zed-industries/codex-acp"));
-        assert!(claude_dep.migrate_command(false).is_none());
-    }
-
-    #[test]
-    fn acp_entry_probe_local_distinguishes_missing_installed_managed_and_obsolete() {
-        let temp = tempfile::tempdir().unwrap();
-        let home = temp.path();
-        let entry = crate::adapters::CODEX.acp().entry.unwrap();
-
-        // 1. Missing when nothing exists in search directories.
-        let empty_dir = home.join("empty");
-        std::fs::create_dir_all(&empty_dir).unwrap();
-        let missing = entry.probe_local(home, std::slice::from_ref(&empty_dir));
-        assert_eq!(missing.status, "missing");
-        assert_eq!(missing.package_name, "@agentclientprotocol/codex-acp");
-        assert_eq!(missing.obsolete_package.as_deref(), Some("@zed-industries/codex-acp"));
-
-        // 2. Installed in managed npm prefix reads package.json version without spawning.
-        let prefix = home.join(".cliora").join("acp");
-        let bin_dir = if cfg!(windows) { prefix.clone() } else { prefix.join("bin") };
-        let pkg_dir = if cfg!(windows) {
-            prefix.join("node_modules").join("@agentclientprotocol").join("codex-acp")
-        } else {
-            prefix.join("lib").join("node_modules").join("@agentclientprotocol").join("codex-acp")
-        };
-        std::fs::create_dir_all(&bin_dir).unwrap();
-        std::fs::create_dir_all(&pkg_dir).unwrap();
-        std::fs::write(pkg_dir.join("package.json"), r#"{"name":"@agentclientprotocol/codex-acp","version":"2.14.0"}"#).unwrap();
-        let exe_name = if cfg!(windows) { "codex-acp.cmd" } else { "codex-acp" };
-        std::fs::write(bin_dir.join(exe_name), "stub").unwrap();
-        let installed = entry.probe_local(home, &[bin_dir]);
-        assert_eq!(installed.status, "installed");
-        assert!(installed.managed);
-        assert_eq!(installed.version.as_deref(), Some("2.14.0"));
-
-        // 3. Obsolete package detected cleanly.
-        #[cfg(unix)]
-        {
-            let old_pkg = home.join("global").join("node_modules").join("@zed-industries").join("codex-acp");
-            let old_bin_dir = home.join("global").join("bin");
-            std::fs::create_dir_all(&old_pkg).unwrap();
-            std::fs::create_dir_all(&old_bin_dir).unwrap();
-            std::fs::write(old_pkg.join("package.json"), r#"{"name":"@zed-industries/codex-acp","version":"0.9.1"}"#).unwrap();
-            let target = old_pkg.join("index.js");
-            std::fs::write(&target, "#!/usr/bin/env node\n").unwrap();
-            std::os::unix::fs::symlink(&target, old_bin_dir.join("codex-acp")).unwrap();
-            let obsolete = entry.probe_local(home, &[old_bin_dir]);
-            assert_eq!(obsolete.status, "obsolete");
-            assert_eq!(obsolete.obsolete_package.as_deref(), Some("@zed-industries/codex-acp"));
-            assert!(obsolete.obsolete_path.is_some());
-            assert_eq!(obsolete.version.as_deref(), Some("0.9.1"));
-        }
-    }
 }

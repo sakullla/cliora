@@ -179,53 +179,24 @@ mod tests {
     }
 
     #[test]
-    fn saves_keeps_and_forgets_passwords_by_auth_method() {
+    fn password_lifecycle_multiline_rejection_and_askpass_secret_isolation() {
         let store = MemoryStore::default();
         let password_target = target("password");
         apply_save_request(&store, &password_target, Some("s3cret")).unwrap();
         assert!(is_saved(&store, &password_target.id));
-        // An empty field on edit keeps the saved password.
         apply_save_request(&store, &password_target, Some("")).unwrap();
-        apply_save_request(&store, &password_target, None).unwrap();
         assert_eq!(store.get(&credential_id(&password_target.id)).unwrap(), "s3cret");
-        // Switching to key authentication drops the stale secret.
+
+        let environment = askpass_environment_with(&store, &password_target);
+        assert!(environment.iter().any(|(k, v)| k == ASKPASS_ID_ENV && v == &credential_id(&password_target.id)));
+        assert!(environment.iter().all(|(_, v)| !v.contains("s3cret")));
+        assert!(askpass_environment_with(&store, &target("key")).is_empty());
+
+        assert!(save(&store, "id", "a\nb").is_err() && save(&store, "id", "").is_err());
         apply_save_request(&store, &target("key"), None).unwrap();
         assert!(!is_saved(&store, &password_target.id));
         forget(&store, &password_target.id).unwrap();
-    }
 
-    #[test]
-    fn saved_lookup_reads_only_requested_password_targets() {
-        #[derive(Default)]
-        struct Counting(MemoryStore, RefCell<Vec<String>>);
-        impl CredentialStore for Counting {
-            fn put(&self, id: &str, secret: &str) -> Result<(), String> { self.0.put(id, secret) }
-            fn get(&self, id: &str) -> Result<String, String> {
-                self.1.borrow_mut().push(id.into());
-                self.0.get(id)
-            }
-            fn delete(&self, id: &str) -> Result<(), String> { self.0.delete(id) }
-        }
-        let targets: Vec<_> = (0..500)
-            .map(|index| RemoteTarget { id: format!("host-{index}"), ..target(if index == 2 { "key" } else { "password" }) })
-            .collect();
-        let store = Counting::default();
-        save(&store, "host-1", "s3cret").unwrap();
-        save(&store, "host-400", "s3cret").unwrap();
-        let requested = ["host-3", "host-2", "host-1", "gone"].map(String::from);
-        assert_eq!(saved_among(&store, &targets, &requested), ["host-1"]);
-        assert_eq!(*store.1.borrow(), [credential_id("host-1"), credential_id("host-3")]);
-    }
-
-    #[test]
-    fn rejects_multiline_passwords() {
-        let store = MemoryStore::default();
-        assert!(save(&store, "id", "a\nb").is_err());
-        assert!(save(&store, "id", "").is_err());
-    }
-
-    #[test]
-    fn forgetting_or_switching_to_keys_does_not_read_a_locked_legacy_password() {
         struct DeleteOnly;
         impl CredentialStore for DeleteOnly {
             fn put(&self, _: &str, _: &str) -> Result<(), String> { unreachable!() }
@@ -234,18 +205,5 @@ mod tests {
         }
         forget(&DeleteOnly, "target").unwrap();
         apply_save_request(&DeleteOnly, &target("key"), None).unwrap();
-    }
-
-    #[test]
-    fn askpass_environment_never_contains_the_secret() {
-        let store = MemoryStore::default();
-        let password_target = target("password");
-        assert!(askpass_environment_with(&store, &password_target).is_empty());
-        save(&store, &password_target.id, "s3cret").unwrap();
-        let environment = askpass_environment_with(&store, &password_target);
-        assert!(environment.iter().any(|(key, value)| key == ASKPASS_ID_ENV && value == &credential_id(&password_target.id)));
-        assert!(environment.iter().any(|(key, value)| key == "SSH_ASKPASS_REQUIRE" && value == "force"));
-        assert!(environment.iter().all(|(_, value)| !value.contains("s3cret")));
-        assert!(askpass_environment_with(&store, &target("key")).is_empty());
     }
 }

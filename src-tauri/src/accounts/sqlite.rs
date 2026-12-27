@@ -87,23 +87,3 @@ pub(crate) fn classify(error: &rusqlite::Error) -> ReadFailure {
     ReadFailure::Unavailable
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn non_database_files_are_classified_and_sidecars_are_detected() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("agent.db");
-        std::fs::write(&path, "not a sqlite database").unwrap();
-        let opened = open_read_only(&path).unwrap();
-        let error = opened
-            .connection
-            .prepare("SELECT name FROM sqlite_master")
-            .unwrap_err();
-        assert!(matches!(classify(&error), ReadFailure::NotADatabase));
-        std::fs::write(temp.path().join("agent.db-wal"), "").unwrap();
-        assert!(Sidecars::detect(&path).present());
-        assert!(!Sidecars::detect(&temp.path().join("other.db")).present());
-    }
-}

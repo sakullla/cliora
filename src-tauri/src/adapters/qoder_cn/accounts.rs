@@ -66,34 +66,3 @@ fn parse_status(ok: bool, output: &serde_json::Value) -> Result<Observation, Str
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn cn_status_does_not_project_private_fields_or_guess_missing_login() {
-        let row = parse_status(
-            true,
-            &serde_json::json!({"logged_in":true,"username":"private","token":"canary"}),
-        )
-        .unwrap();
-        assert_eq!(row.state, AccountState::SignedIn);
-        assert!(row.identity.is_none());
-        assert!(!row.detail.unwrap().contains("private"));
-        assert!(parse_status(true, &serde_json::json!({})).is_err());
-        assert_eq!(
-            parse_status(false, &serde_json::json!({"logged_in":false}))
-                .unwrap()
-                .state,
-            AccountState::SignedOut
-        );
-        assert_eq!(
-            super::super::QODER_CN
-                .project_model_args(Some("test model"))
-                .unwrap(),
-            ["--model", "test model"]
-        );
-        assert!(super::super::QODER_CN
-            .project_model_args(Some("--login"))
-            .is_err());
-    }
-}

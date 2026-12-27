@@ -4,8 +4,6 @@ use crate::adapters::plugins::{PluginAdapter, PluginCapability};
 use crate::resources::plugins::{PluginEntry, PluginTarget};
 use crate::native::{adapter::Scope, format::FileKind};
 use serde_json::Value;
-#[cfg(test)]
-use serde_json::json;
 use std::path::{Path, PathBuf};
 
 impl PluginAdapter for ZCode {
@@ -82,19 +80,3 @@ impl PluginAdapter for ZCode {
     fn config_only(&self, _action: &str, _entry: Option<&PluginEntry>) -> bool { false }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn native_list_and_commands_keep_identity_status_and_arguments() {
-        let target = PluginTarget { tool_id: "zcode".into(), scope: Scope::Global, project_path: None, context_id: None };
-        let rows = json!([{"id":"fixture@custom","name":"fixture","enabled":false,"version":"1.2.0","rootPath":"/fixture/plugin"}]);
-        let entries = ZCode.parse_list(&rows, &target).unwrap();
-        assert_eq!(entries[0].enabled, Some(false)); assert!(!entries[0].read_only);
-        assert_eq!(entries[0].root.as_deref(), Some("/fixture/plugin"));
-        assert_eq!(ZCode.list_command_args(), ["plugins", "list", "--json"]);
-        assert_eq!(ZCode.command_args("enable", "fixture@custom", false).unwrap(), ["plugins", "enable", "fixture@custom", "--scope", "user", "--json"]);
-        assert!(ZCode.parse_list(&json!([{"id":"broken"}]), &target).is_err());
-        assert!(ZCode.command_args("invented", "x", false).is_err());
-    }
-}

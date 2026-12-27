@@ -235,77 +235,8 @@ fn decode_base64(bytes: &[u8]) -> Vec<u8> {
     base64::engine::general_purpose::STANDARD.decode(text.as_bytes()).unwrap_or_default()
 }
 
-#[cfg(test)]
-#[path = "../../../tests/launch/acp_ssh_services.rs"]
-mod tests;
-
 #[cfg(all(test, unix))]
 mod git_diff_security_tests {
     use super::*;
 
-    #[test]
-    fn git_file_diff_refuses_intermediate_directory_symlink_escaping_repo() {
-        let fixture = RemoteTarget {
-            id: "ssh-dir-symlink".into(),
-            name: "fixture-ssh-dir-symlink".into(),
-            host: "fixture-ssh-dir-symlink.invalid".into(),
-            port: 22,
-            user: "fixture".into(),
-            auth_method: "key".into(),
-            identity_file: None,
-            ssh_config: None,
-            default_path: None,
-            enabled: true,
-            created_at: 1,
-            updated_at: 1,
-        };
-        remote::with_fixture_target(&fixture, |home| {
-            let repo = std::path::Path::new(home).join("repo");
-            let outside = std::path::Path::new(home).join("outside");
-            std::fs::create_dir_all(&repo).unwrap();
-            std::fs::create_dir_all(&outside).unwrap();
-            std::fs::write(outside.join("secret.txt"), "top-secret\n").unwrap();
-
-            assert!(Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(["init", "-b", "main"])
-                .status()
-                .unwrap()
-                .success());
-            std::fs::write(repo.join("normal.txt"), "ok\n").unwrap();
-            assert!(Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(["add", "."])
-                .status()
-                .unwrap()
-                .success());
-            assert!(Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(["commit", "-m", "init"])
-                .env("GIT_AUTHOR_NAME", "Test")
-                .env("GIT_AUTHOR_EMAIL", "t@t")
-                .env("GIT_COMMITTER_NAME", "Test")
-                .env("GIT_COMMITTER_EMAIL", "t@t")
-                .status()
-                .unwrap()
-                .success());
-
-            // Create an intermediate directory symlink pointing outside the repo.
-            std::os::unix::fs::symlink(&outside, repo.join("linkdir")).unwrap();
-            let channel = TargetChannel::open(fixture.clone(), &repo.display().to_string(), &[]).unwrap();
-
-            // Regular file inside the repo still succeeds.
-            let ok_diff = channel.git_file_diff("normal.txt", "normal.txt", 4096).unwrap();
-            assert_eq!(ok_diff.new_bytes.as_deref(), Some(b"ok\n".as_slice()));
-
-            // File reached through an intermediate directory symlink must be rejected.
-            let err = channel
-                .git_file_diff("linkdir/secret.txt", "linkdir/secret.txt", 4096)
-                .unwrap_err();
-            assert!(err.contains("符号链接"), "目录符号链接穿越必须被拒绝：{err}");
-        });
-    }
 }

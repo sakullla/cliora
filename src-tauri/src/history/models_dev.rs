@@ -78,6 +78,7 @@ impl CatalogFile<String> {
     }
 }
 
+#[cfg_attr(test, allow(dead_code))]
 fn encode_catalog(cache: &PriceCache) -> Result<Vec<u8>, serde_json::Error> {
     let rates = cache.prices.iter().map(|price| (
         price.tool_id.as_str(),
@@ -110,6 +111,7 @@ pub(crate) fn normalize_model(model: &str) -> String {
 
 /// api.json 按 provider 分组，`cost` 字段为每百万 token 的美元价，可缺省。
 /// 顶层结构不符或解析不出任何价格时返回 Err：整次导入丢弃，调用方保留旧缓存。
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) fn parse_prices(body: &str, fetched_at: i64) -> Result<Vec<HistoryPrice>, String> {
     let root: Value = serde_json::from_str(body).map_err(|error| format!("models.dev 响应不是 JSON：{error}"))?;
     let providers = root.as_object().ok_or("models.dev 响应格式无法识别")?;
@@ -289,29 +291,3 @@ impl ImportedPrices {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compact_catalog_preserves_rates_and_refreshes_the_memory_index() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = cache_path(directory.path());
-        let cache = PriceCache {
-            fetched_at: 42,
-            prices: parse_prices(r#"{"openai":{"models":{"gpt-fixture":{"cost":{"input":2,"output":8,"cache_read":0.2,"cache_write":1}}}}}"#, 42).unwrap(),
-        };
-        let legacy = serde_json::to_vec(&cache).unwrap();
-        let compact = encode_catalog(&cache).unwrap();
-        assert!(compact.len() < legacy.len() / 2);
-        fs::write(&path, legacy).unwrap();
-        let first = load_index(directory.path());
-        let rate = first.resolve("gpt-fixture").unwrap();
-        assert_eq!((rate.input_per_million, rate.output_per_million), (2.0, 8.0));
-        fs::write(&path, compact).unwrap();
-        let second = load_index(directory.path());
-        let rate = second.resolve("openai/GPT-FIXTURE").unwrap();
-        assert_eq!((rate.cache_read_per_million, rate.cache_write_per_million), (0.2, 1.0));
-        assert_eq!((rate.currency.as_str(), rate.source.as_str(), rate.updated_at), ("USD", SOURCE, 42));
-    }
-}

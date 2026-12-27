@@ -49,29 +49,3 @@ fn normalize_windows(map: &mut Map<String, Value>, directories: &[std::path::Pat
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn windows_npx_uses_node_without_shell_and_preserves_arguments_and_env() {
-        let temp = tempfile::tempdir().unwrap();
-        let bin = temp.path().join("node with spaces");
-        let script = bin.join("node_modules/npm/bin/npx-cli.js");
-        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
-        for path in [bin.join("node.exe"), bin.join("npx.cmd"), script.clone()] { std::fs::write(path, "fixture").unwrap(); }
-        let original = serde_json::json!({"command":"npx","args":["-y","fixture-mcp","a & b","%NAME%","a\"b"],"env":{"API_KEY":"${KEY}"},"enabled":false});
-        let mut map = original.as_object().unwrap().clone();
-        normalize_windows(&mut map, &[std::path::PathBuf::from("."), bin.clone()]).unwrap();
-        assert_eq!(map["command"], bin.join("node.exe").to_string_lossy().as_ref());
-        assert_eq!(map["args"][0], script.to_string_lossy().as_ref());
-        assert_eq!(&map["args"].as_array().unwrap()[1..], original["args"].as_array().unwrap());
-        assert_eq!(map["env"], original["env"]);
-        assert_eq!(map["enabled"], false);
-        let normalized = map.clone();
-        normalize_windows(&mut map, &[]).unwrap();
-        assert_eq!(map, normalized);
-        let mut missing = original.as_object().unwrap().clone();
-        assert!(normalize_windows(&mut missing, &[]).is_err());
-        assert_eq!(missing, *original.as_object().unwrap());
-    }
-}

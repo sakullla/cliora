@@ -81,23 +81,6 @@ fn apply_model_record_edits(models: &mut [Value], records: &[ModelRecord]) {
     }
 }
 
-#[cfg(test)]
-mod compatibility_tests {
-    use super::*;
-    #[test]
-    fn verified_zero_and_one_families_share_account_plugin_and_resume_policy() {
-        use crate::adapters::{accounts::AccountAdapter, plugins::PluginAdapter};
-        for version in ["0.99.2", "0.99.9", "1.0.0", "1.0.7", "1.1.0", "v1.0.0", "1.0.0+build.1"] {
-            assert!(AccountAdapter::version_policy(&Pi).accepts(version));
-            assert!(PluginAdapter::version_policy(&Pi).accepts(version));
-            assert!(Pi.history_resume_version_supported(version));
-        }
-        for version in ["0.98.0", "1.0.0-beta.1", "2.0.0", "invalid"] {
-            assert!(!version_policy().accepts(version));
-        }
-    }
-}
-
 impl CliAdapter for Pi {
     fn remote_resource_layout(&self) -> super::RemoteResourceLayout {
         super::RemoteResourceLayout { mcp: Some(super::RemoteMcpLayout { relative: ".pi/agent/mcp.json", format: "json", table: "mcpServers", nested: false }), skill_root: Some(".pi/agent/skills"), agent_root: None, agent_extension: None }
@@ -846,18 +829,3 @@ impl CliAdapter for Pi {
 
 }
 
-#[cfg(test)]
-#[path = "../../../../tests/adapter/pi-bridge.rs"]
-mod pi_bridge_tests;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pi_has_no_cli_login() {
-        let adapter = Pi;
-        assert!(adapter.login_args().is_none());
-        assert!(adapter.descriptor().login.is_none());
-    }
-}

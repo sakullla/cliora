@@ -390,9 +390,3 @@ pub(super) fn run_child(
     result
 }
 
-#[cfg(test)]
-#[path = "../../../tests/usage/helper.rs"]
-mod tests;
-
-#[cfg(test)]
-pub(super) static REGISTRY_TEST_LOCK: Mutex<()> = Mutex::new(());

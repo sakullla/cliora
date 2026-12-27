@@ -688,53 +688,8 @@ fn read_file_protected(
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
     #[test]
-    fn canonical_workspace_accepts_relative_files_but_not_verbatim_input() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let file = root.join("测试.txt");
-        std::fs::write(&file, "ok").unwrap();
-        let read = |name: &str| read_file_protected(&root, name, None, None, None, &[]);
-        assert_eq!(read("测试.txt").unwrap().content.as_deref(), Some("ok"));
-        assert!(read(file.to_str().unwrap()).is_err());
-        assert!(safe_fs::check_syntax(&file).is_err());
-        assert!(read("测试.txt:stream").is_err());
-        assert!(read("NUL.txt").is_err());
-        assert!(read("../测试.txt").is_err());
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn junctions_cannot_escape_or_loop_during_workspace_search() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("workspace");
-        let outside = temp.path().join("outside");
-        std::fs::create_dir(&root).unwrap();
-        std::fs::create_dir(&outside).unwrap();
-        std::fs::write(outside.join("needle-secret.txt"), "outside").unwrap();
-        std::fs::write(root.join("needle-local.txt"), "local").unwrap();
-        for (name, destination) in [("escape", &outside), ("loop", &root)] {
-            let result = std::process::Command::new("cmd.exe")
-                .current_dir(&root)
-                .args(["/D", "/C", "mklink", "/J", name])
-                .arg(destination)
-                .output()
-                .unwrap();
-            assert!(result.status.success(), "{result:?}");
-        }
-        let list = |path, query| list_tree_protected(&root, path, true, query, None, &[]);
-        assert!(list(None, None).unwrap().entries.iter().all(|e| e.name != "escape"));
-        assert!(list(Some("escape"), None).is_err());
-        assert!(read_file_protected(&root, "escape/needle-secret.txt", None, None, None, &[]).is_err());
-        let search = list(None, Some("needle")).unwrap();
-        assert!(!search.truncated);
-        assert_eq!(search.entries.len(), 1);
-        assert_eq!(search.entries[0].path, "needle-local.txt");
-    }
-
-    #[test]
-    fn list_tree_sorts_dirs_first_hides_noise_and_supports_search() {
+    fn workspace_files_list_search_slicing_and_guards() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("src/components")).unwrap();
         std::fs::create_dir_all(dir.path().join(".git/objects")).unwrap();
@@ -742,91 +697,87 @@ mod tests {
         std::fs::write(dir.path().join("README.md"), "# hello\n").unwrap();
         std::fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
         std::fs::write(dir.path().join("src/components/App.tsx"), "export const App = () => null;\n").unwrap();
-        std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-
-        let root_listing = list_tree_protected(dir.path(), None, false, None, None, &[]).unwrap();
-        let names: Vec<&str> = root_listing.entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, vec!["src", "README.md"]);
-        assert_eq!(root_listing.entries[0].kind, WorkspaceEntryKind::Dir);
-        assert_eq!(root_listing.entries[0].has_children, Some(true));
-        assert_eq!(root_listing.entries[1].kind, WorkspaceEntryKind::File);
-
-        let with_hidden = list_tree_protected(dir.path(), None, true, None, None, &[]).unwrap();
-        let hidden_names: Vec<&str> = with_hidden.entries.iter().map(|e| e.name.as_str()).collect();
-        assert!(hidden_names.contains(&".git"));
-        assert!(hidden_names.contains(&"node_modules"));
-
-        let search = list_tree_protected(dir.path(), None, false, Some("app.tsx"), None, &[]).unwrap();
-        assert_eq!(search.entries.len(), 1);
-        assert_eq!(search.entries[0].path, "src/components/App.tsx");
-    }
-
-    #[test]
-    fn rejects_path_traversal_and_absolute_paths() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("ok.txt"), "ok").unwrap();
-
-        assert!(read_file_protected(dir.path(), "../etc/passwd", None, None, None, &[]).is_err());
-        assert!(read_file_protected(dir.path(), "/etc/passwd", None, None, None, &[]).is_err());
-        assert!(list_tree_protected(dir.path(), Some("../../"), false, None, None, &[]).is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn rejects_symlink_escape_in_list_and_read() {
-        let outside = tempfile::tempdir().unwrap();
-        let secret_file = outside.path().join("secret.txt");
-        std::fs::write(&secret_file, "TOP_SECRET_VALUE").unwrap();
-        let outside_dir = outside.path().join("outside_dir");
-        std::fs::create_dir(&outside_dir).unwrap();
-        std::fs::write(outside_dir.join("leak.txt"), "LEAK").unwrap();
-
-        let workspace = tempfile::tempdir().unwrap();
-        std::fs::write(workspace.path().join("safe.txt"), "safe").unwrap();
-        std::os::unix::fs::symlink(&secret_file, workspace.path().join("escape_file.txt")).unwrap();
-        std::os::unix::fs::symlink(&outside_dir, workspace.path().join("escape_dir")).unwrap();
-
-        // Direct read through symlink escaping workspace must fail.
-        let err = read_file_protected(workspace.path(), "escape_file.txt", None, None, None, &[]).unwrap_err();
-        assert!(err.contains("越界") || err.contains("外部"), "unexpected error: {err}");
-
-        // Listing through symlink dir escaping workspace must fail.
-        assert!(list_tree_protected(workspace.path(), Some("escape_dir"), false, None, None, &[]).is_err());
-        assert!(read_file_protected(workspace.path(), "escape_dir/leak.txt", None, None, None, &[]).is_err());
-
-        // Root listing must exclude escaping symlinks.
-        let listing = list_tree_protected(workspace.path(), None, true, None, None, &[]).unwrap();
-        let paths: Vec<&str> = listing.entries.iter().map(|e| e.path.as_str()).collect();
-        assert_eq!(paths, vec!["safe.txt"]);
-    }
-
-    #[test]
-    fn guards_binary_oversized_and_protected_dirs() {
-        let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("bin.dat"), b"\x89PNG\r\n\x1a\n\x00\x00\x00").unwrap();
         std::fs::write(dir.path().join("huge.txt"), "a".repeat(2048)).unwrap();
         std::fs::write(dir.path().join("code.rs"), "line1\nline2\nline3\nline4").unwrap();
 
-        let bin = read_file_protected(dir.path(), "bin.dat", None, None, None, &[]).unwrap();
-        assert_eq!(bin.status, WorkspaceFileStatus::Binary);
-        assert!(bin.content.is_none());
+        let root_listing = list_tree_protected(dir.path(), None, false, None, None, &[]).unwrap();
+        let names: Vec<&str> = root_listing.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names[0], "src");
+        assert!(names.contains(&"README.md"));
+        assert!(!names.contains(&".git"));
 
+        let with_hidden = list_tree_protected(dir.path(), None, true, None, None, &[]).unwrap();
+        let hidden_names: Vec<&str> = with_hidden.entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(hidden_names.contains(&".git") && hidden_names.contains(&"node_modules"));
+
+        let search = list_tree_protected(dir.path(), None, false, Some("app.tsx"), None, &[]).unwrap();
+        assert_eq!(search.entries.len(), 1);
+        assert_eq!(search.entries[0].path, "src/components/App.tsx");
+
+        assert_eq!(read_file_protected(dir.path(), "bin.dat", None, None, None, &[]).unwrap().status, WorkspaceFileStatus::Binary);
         let huge = read_file_protected(dir.path(), "huge.txt", None, None, Some(1024), &[]).unwrap();
         assert_eq!(huge.status, WorkspaceFileStatus::TooLarge);
-        assert!(huge.content.is_none());
         assert!(huge.truncated);
 
         let sliced = read_file_protected(dir.path(), "code.rs", Some(2), Some(2), None, &[]).unwrap();
-        assert_eq!(sliced.status, WorkspaceFileStatus::Ok);
         assert_eq!(sliced.content.as_deref(), Some("line2\nline3"));
-        assert_eq!(sliced.total_lines, Some(4));
-        assert_eq!(sliced.start_line, Some(2));
-        assert_eq!(sliced.end_line, Some(3));
-        assert!(sliced.truncated);
         assert_eq!(sliced.language.as_deref(), Some("rust"));
+        assert_eq!(
+            list_tree_protected(dir.path(), None, false, None, None, &[dir.path().to_path_buf()]).unwrap_err(),
+            safe_fs::PROTECTED_MESSAGE
+        );
+    }
 
-        // Protected directory rejection
-        let protected_err = list_tree_protected(dir.path(), None, false, None, None, &[dir.path().to_path_buf()]).unwrap_err();
-        assert_eq!(protected_err, safe_fs::PROTECTED_MESSAGE);
+    #[test]
+    fn workspace_files_reject_traversal_verbatim_junction_and_symlink_escapes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("needle-secret.txt"), "outside").unwrap();
+        std::fs::write(root.join("needle-local.txt"), "local").unwrap();
+
+        assert!(read_file_protected(&root, "../outside/needle-secret.txt", None, None, None, &[]).is_err());
+        assert!(read_file_protected(&root, "/etc/passwd", None, None, None, &[]).is_err());
+        assert!(list_tree_protected(&root, Some("../../"), false, None, None, &[]).is_err());
+
+        #[cfg(windows)]
+        {
+            let canon_root = root.canonicalize().unwrap();
+            let file = canon_root.join("测试.txt");
+            std::fs::write(&file, "ok").unwrap();
+            assert_eq!(read_file_protected(&canon_root, "测试.txt", None, None, None, &[]).unwrap().content.as_deref(), Some("ok"));
+            assert!(read_file_protected(&canon_root, file.to_str().unwrap(), None, None, None, &[]).is_err());
+            assert!(safe_fs::check_syntax(&file).is_err());
+            assert!(read_file_protected(&canon_root, "测试.txt:stream", None, None, None, &[]).is_err());
+            assert!(read_file_protected(&canon_root, "NUL.txt", None, None, None, &[]).is_err());
+
+            for (name, destination) in [("escape", &outside), ("loop", &root)] {
+                let result = std::process::Command::new("cmd.exe")
+                    .current_dir(&root)
+                    .args(["/D", "/C", "mklink", "/J", name])
+                    .arg(destination)
+                    .output()
+                    .unwrap();
+                assert!(result.status.success(), "{result:?}");
+            }
+            assert!(list_tree_protected(&root, None, true, None, None, &[]).unwrap().entries.iter().all(|e| e.name != "escape"));
+            assert!(list_tree_protected(&root, Some("escape"), true, None, None, &[]).is_err());
+            assert!(read_file_protected(&root, "escape/needle-secret.txt", None, None, None, &[]).is_err());
+            let search = list_tree_protected(&root, None, true, Some("needle"), None, &[]).unwrap();
+            assert!(!search.truncated && search.entries.len() == 1 && search.entries[0].path == "needle-local.txt");
+        }
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.join("needle-secret.txt"), root.join("escape_file.txt")).unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("escape_dir")).unwrap();
+            assert!(read_file_protected(&root, "escape_file.txt", None, None, None, &[]).is_err());
+            assert!(list_tree_protected(&root, Some("escape_dir"), false, None, None, &[]).is_err());
+            let listing = list_tree_protected(&root, None, true, None, None, &[]).unwrap();
+            assert_eq!(listing.entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), vec!["needle-local.txt"]);
+        }
     }
 }

@@ -23,36 +23,6 @@ pub(super) fn shell() -> Command {
     command
 }
 
-pub(in crate::remote) fn with_acp_fixture_transport(target: &RemoteTarget, run: impl FnOnce(&str)) {
-    // A cold build must not consume the ACP request timeout.
-    let _ = real_agent_binary();
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().to_str().unwrap().replace('\\', "/");
-    let agent = temp.path().join(".cliora/agent/cliora-remote-agent");
-    std::fs::create_dir_all(agent.parent().unwrap()).unwrap();
-    // --session-child is Unix-only. Verify its argument contract and exec
-    // the actual requested program, without evaluating the arguments as code.
-    std::fs::write(
-        agent,
-        b"#!/bin/sh\nset -eu\n[ \"$1\" = --session-child ]\ncd -- \"$2\"\nshift 2\nexec \"$@\"\n",
-    )
-    .unwrap();
-    struct Registration(String);
-    impl Drop for Registration {
-        fn drop(&mut self) {
-            local_homes().lock().unwrap().remove(&self.0);
-        }
-    }
-    let key = operations::target_identity(target);
-    assert!(local_homes()
-        .lock()
-        .unwrap()
-        .insert(key.clone(), home.clone())
-        .is_none());
-    let _registration = Registration(key);
-    run(&home);
-}
-
 // Use the real Windows agent for session.write_text. A fixture must not
 // fall through to production SSH or write outside its own temporary home.
 pub(in crate::remote) fn write_text(

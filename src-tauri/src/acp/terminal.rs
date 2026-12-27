@@ -143,22 +143,6 @@ impl Tree {
         self.kill();
     }
 
-    #[cfg(test)]
-    fn alive(&self) -> bool {
-        #[cfg(windows)]
-        {
-            guard(&self.job).as_ref().and_then(|job| job.active_processes()).unwrap_or(0) > 0
-        }
-        #[cfg(unix)]
-        {
-            crate::background_process::command("/bin/kill")
-                .args(["-0", "--", &format!("-{}", self.pid)])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        }
-    }
 }
 
 struct Entry {
@@ -1278,67 +1262,5 @@ impl Session {
         }
     }
 
-    /// Whether any process of a terminal's tree is still running. Tests use it
-    /// to prove that ending a terminal or a session leaves nothing behind.
-    #[cfg(test)]
-    fn terminal_tree(&self, id: &str) -> Option<Arc<Tree>> {
-        guard(&self.terminals).get_mut(id).and_then(|entry| entry.tree.clone())
-    }
 }
 
-/// A handle to a terminal's process tree that outlives its release, for tests.
-#[cfg(test)]
-pub(crate) struct TreeProbe(Arc<Tree>);
-
-#[cfg(test)]
-impl TreeProbe {
-    pub fn of(session: &Session, id: &str) -> Option<Self> {
-        session.terminal_tree(id).map(Self)
-    }
-
-    pub fn alive(&self) -> bool {
-        self.0.alive()
-    }
-}
-
-/// Release `count` agent-owned records named `{prefix}{index}` through the
-/// retention bound, then keep only the omitted ids `named` accepts; returns
-/// the omitted list and the next host id.
-#[cfg(test)]
-pub(crate) fn omitted_for_tests(prefix: &str, count: usize, named: impl Fn(&str) -> bool) -> (Vec<String>, String) {
-    let mut terminals = Terminals::default();
-    for index in 0..count {
-        let state = AcpTerminal {
-            terminal_id: format!("{prefix}{index}"),
-            command: String::new(),
-            cwd: String::new(),
-            output: String::new(),
-            truncated: false,
-            exit_status: None,
-            released: true,
-            subagent: None,
-            agent_owned: true,
-
-            cancel: false,
-        };
-        terminals.entries.push_back(Entry { state, limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new(), code_page: None });
-        terminals.prune();
-    }
-    terminals.retain_omitted(named);
-    let next = terminals.next_id();
-    (terminals.omitted_ids(), next)
-}
-
-#[cfg(test)]
-pub(crate) fn bounded_for_tests(output: &mut String, text: &str, limit: usize) -> usize {
-    append_bounded(output, text, limit)
-}
-
-/// Decode `chunks` as one stream with an explicit fallback code page.
-#[cfg(test)]
-pub(crate) fn decode_for_tests(fallback: Option<u32>, chunks: &[&[u8]]) -> String {
-    let mut stream = TextStream::new(fallback);
-    let mut text: String = chunks.iter().map(|chunk| stream.push(chunk)).collect();
-    text.push_str(&stream.finish());
-    text
-}

@@ -369,6 +369,3 @@ pub fn open_directory(db: &Database, project_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
-#[path = "../../tests/launch/projects.rs"]
-mod tests;

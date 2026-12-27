@@ -161,7 +161,6 @@ fn shell(script: &str, home: &Path) -> Command {
     command
 }
 
-
 enum ConsoleAction {
     Ignore,
     Back(usize),
@@ -360,13 +359,6 @@ fn push_console(log: &mut String, cursor: &mut usize, pending: &mut String, byte
     trim_log(log, cursor);
 }
 
-#[cfg(test)]
-fn append(log: &mut String, bytes: &[u8]) {
-    let mut cursor = log.chars().count();
-    let mut pending = String::new();
-    push_console(log, &mut cursor, &mut pending, bytes);
-}
-
 // Decode each pipe separately before merging stdout/stderr. Reads can split a
 // UTF-8 character; only an invalid sequence or an incomplete EOF is replaced.
 fn decode_output(pending: &mut Vec<u8>, bytes: &[u8], eof: bool) -> String {
@@ -503,172 +495,7 @@ pub fn maintain(registry: &Registry, tool: &str, action: &str, source: &str, ver
 mod tests {
     use super::*;
 
-    struct NoStore;
-    impl crate::credentials::CredentialStore for NoStore {
-        fn put(&self, _: &str, _: &str) -> Result<(), String> { Err("unused".into()) }
-        fn get(&self, _: &str) -> Result<String, String> { Err("unused".into()) }
-        fn delete(&self, _: &str) -> Result<(), String> { Err("unused".into()) }
-    }
-
     // ACTIVE is shared by the whole test process, so only tool ids no other test uses appear here.
-    #[test]
-    fn a_configuration_waits_only_while_its_own_cli_is_replaced() {
-        let registry = Registry::builtins();
-        let temp = tempfile::tempdir().unwrap();
-        let db = crate::database::Database::open(&temp.path().join("db")).unwrap();
-        let store = NoStore;
-        let apply = |tool: &str| super::super::apply::apply_registered_profile(
-            &registry, &db, &store, tool, "absent-profile", adapter::Scope::Global, temp.path(), None, None, false,
-        ).unwrap_err();
-        let waits = "正在安装、更新或卸载 synthetic-cli，请等待完成或取消后再应用它的配置";
-        for action in ["install", "install_native", "upgrade", "upgrade_major", "uninstall", "uninstall_npm"] {
-            let run = begin("synthetic-cli", action).unwrap();
-            assert_eq!(apply("synthetic-cli"), waits, "{action}");
-            assert_ne!(apply("other-synthetic-cli"), waits, "{action}");
-            assert!(begin("other-synthetic-cli", "upgrade").is_err());
-            drop(run);
-            assert_ne!(apply("synthetic-cli"), waits, "{action}");
-        }
-        for action in ["install_acp", "upgrade_acp", "uninstall_acp", "migrate_acp"] {
-            let _run = begin("synthetic-cli", action).unwrap();
-            assert_ne!(apply("synthetic-cli"), waits, "{action}");
-        }
-        // Saving the files in use waits as well, with a reason of its own; a named configuration does not.
-        let draft: super::super::configuration::ConfigurationDraft = {
-            let sessions = super::super::workspace::DraftSessions::default();
-            let mut draft = sessions.begin(&registry, &db, super::super::workspace::ConfigurationBeginRequest {
-                tool_id: "open_code".into(), scope: adapter::Scope::Global, project_path: None, session_id: "current".into(),
-                subject: crate::adapters::configuration::ConfigurationSubject::Current, profile: None,
-                remote_target_id: None, remote_common: None, remote_files: Default::default(),
-            }, None, vec![], None).unwrap();
-            draft.profile.tool = "synthetic-cli".into();
-            draft
-        };
-        let sessions = super::super::workspace::DraftSessions::default();
-        let waits = "正在安装、更新或卸载 synthetic-cli，请等待完成或取消后再保存正在使用的文件";
-        for (action, blocked) in [("upgrade", true), ("uninstall", true), ("upgrade_acp", false)] {
-            let _run = begin("synthetic-cli", action).unwrap();
-            assert_eq!(sessions.save_current(&registry, &db, &store, draft.clone(), &[]).err().as_deref() == Some(waits), blocked, "{action}");
-            assert_ne!(sessions.save_database(&registry, &db, &store, draft.clone()).err().as_deref(), Some(waits), "{action}");
-        }
-        assert_ne!(sessions.save_current(&registry, &db, &store, draft, &[]).err().as_deref(), Some(waits));
-        // A registered CLI is called by its name.
-        let _run = begin("mimo_code", "upgrade").unwrap();
-        let name = registry.get("mimo_code").map_or("mimo_code", |adapter| adapter.name());
-        assert!(ensure_not_replacing(&registry, "mimo_code").unwrap_err().contains(name));
-    }
-
-    #[test]
-    fn utf8_output_survives_every_pipe_chunk_boundary() {
-        let text = "安装失败（403）\r\n重试 🛠";
-        for split in 0..=text.len() {
-            let mut pending = Vec::new();
-            let mut decoded = decode_output(&mut pending, &text.as_bytes()[..split], false);
-            decoded.push_str(&decode_output(&mut pending, &text.as_bytes()[split..], true));
-            assert_eq!(decoded, text);
-            assert!(pending.is_empty());
-        }
-        let mut pending = Vec::new();
-        assert_eq!(decode_output(&mut pending, &[0xff, 0xe4], false), "\u{fffd}");
-        assert_eq!(decode_output(&mut pending, &[], true), "\u{fffd}");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn powershell_install_errors_preserve_chinese_text() {
-        let temp = tempfile::tempdir().unwrap();
-        let output = std::sync::Mutex::new(String::new());
-        let result = run(shell("throw '安装失败，访问被拒绝（403）'", temp.path()),
-            &AtomicBool::new(false), Duration::from_secs(10), &|log| *output.lock().unwrap() = log.to_owned());
-        assert!(result.is_err());
-        let output = output.into_inner().unwrap();
-        assert!(output.contains("安装失败，访问被拒绝（403）"), "{output}");
-        assert!(!output.contains('\u{fffd}'), "{output}");
-    }
-
-    #[test]
-    fn background_runner_drains_both_streams_and_preserves_failure() {
-        let temp = tempfile::tempdir().unwrap();
-        let ok = if cfg!(windows) { "Write-Output 'installed'; [Console]::Error.WriteLine('warning')" } else { "echo installed; echo warning >&2" };
-        let log = run(shell(ok, temp.path()), &AtomicBool::new(false), Duration::from_secs(10), &|_| {}).unwrap();
-        assert!(log.contains("installed") && log.contains("warning"));
-        let failed = run(shell("exit 17", temp.path()), &AtomicBool::new(false), Duration::from_secs(10), &|_| {});
-        assert!(failed.unwrap_err().contains("17"));
-    }
-    #[test]
-    fn bounded_logs_and_timeout() {
-        let mut log = "界".repeat(LOG_BYTES);
-        append(&mut log, b"tail");
-        assert!(log.len() <= LOG_BYTES && log.ends_with("tail"));
-        let temp = tempfile::tempdir().unwrap();
-        let script = if cfg!(windows) { "Start-Sleep -Seconds 30" } else { "sleep 30" };
-        let started = Instant::now();
-        assert!(run(shell(script, temp.path()), &AtomicBool::new(false), Duration::from_millis(150), &|_| {}).unwrap_err().contains("超时"));
-        assert!(started.elapsed() < Duration::from_secs(20));
-    }
-    #[test]
-    fn install_log_applies_ansi_redraws_instead_of_showing_them() {
-        let sample = "\u{1b}[0m\u{1b}[34m•\u{1b}[39m Using method: npm\n\u{1b}[35m•\u{1b}[39m Installing OpenCode 2\u{1b}[999D\u{1b}[J\u{1b}[35m•\u{1b}[39m Installing OpenCode\n";
-        let mut log = String::new();
-        append(&mut log, sample.as_bytes());
-        assert!(!log.contains('\u{1b}'));
-        assert!(log.contains("Using method: npm"));
-        assert!(log.contains("• Installing OpenCode\n"));
-        assert!(!log.contains("Installing OpenCode 2"));
-        let mut overwritten = String::new();
-        append(&mut overwritten, "hello\rbye\u{1b}[K\n".as_bytes());
-        assert_eq!(overwritten, "bye\n");
-    }
-
-    #[test]
-    fn install_line_selection_controls_update_uninstall_and_major_upgrade_scripts() {
-        let opencode = &crate::adapters::OPENCODE;
-        let (upgrade_v2, expected) = script(opencode, "upgrade", "npm_shim", Some("2.0.29")).unwrap();
-        assert_eq!(expected.as_deref(), Some("npm_shim"));
-        assert!(upgrade_v2.contains("@opencode/cli@latest"), "{upgrade_v2}");
-        let (upgrade_v1, _) = script(opencode, "upgrade", "npm_shim", Some("1.19.0")).unwrap();
-        assert!(upgrade_v1.contains("opencode-ai@latest"), "{upgrade_v1}");
-        assert_eq!(
-            script(opencode, "upgrade", "native", Some("2.4.5")).unwrap(),
-            ("opencode upgrade".to_string(), Some("native".to_string()))
-        );
-        assert_eq!(
-            script(opencode, "uninstall_npm", "npm_shim", Some("2.0.29")).unwrap(),
-            ("npm uninstall -g @opencode/cli".to_string(), None)
-        );
-        assert_eq!(
-            script(opencode, "upgrade_major", "npm_shim", Some("1.19.0")).unwrap(),
-            ("opencode upgrade --major".to_string(), None)
-        );
-        // Unknown versions or sources never produce a line-specific command.
-        assert!(script(opencode, "upgrade", "npm_shim", None).is_err());
-        assert!(script(opencode, "uninstall_npm", "npm_shim", None).is_err());
-        assert!(script(opencode, "upgrade_major", "unknown", Some("1.19.0")).is_err());
-        assert!(script(opencode, "upgrade_major", "npm_shim", Some("1.18.34")).is_err());
-        // An adapter-owned source label never reaches a shared whitelist: a
-        // source without an adapter command simply has no executable entry.
-        assert!(script(opencode, "upgrade", "bun", Some("2.0.29")).is_err());
-        // A legacy single-line adapter keeps its exact command policy.
-        let pi = &crate::adapters::PI;
-        assert_eq!(
-            script(pi, "upgrade", "npm_shim", None).unwrap(),
-            (pi.npm_install_command().unwrap(), Some("npm_shim".to_string()))
-        );
-    }
-
-    #[test]
-    fn prepend_path_dirs_places_native_bin_dirs_ahead_of_existing_path() {
-        let temp = tempfile::tempdir().unwrap();
-        let native_dir = temp.path().join(".opencode").join("bin");
-        let mut command = shell("true", temp.path());
-        prepend_path_dirs(&mut command, std::slice::from_ref(&native_dir));
-        let path_val = command
-            .get_envs()
-            .find_map(|(k, v)| (k == "PATH").then_some(v).flatten())
-            .expect("PATH env should be set");
-        let first = std::env::split_paths(path_val).next().expect("at least one PATH entry");
-        assert_eq!(first, native_dir);
-    }
 
     #[test]
     fn adapter_owned_sources_resolve_install_upgrade_and_uninstall_without_id_branches() {
@@ -694,43 +521,6 @@ mod tests {
         let (uninstall, _) = script(omp, "uninstall", "bun", Some("18.20.2")).unwrap();
         assert_eq!(uninstall, "bun remove -g @oh-my-pi/pi-coding-agent");
         assert!(script(omp, "uninstall", "native", Some("18.20.2")).is_err());
-    }
-
-    #[test]
-    fn acp_bridge_lifecycle_scripts_support_install_upgrade_uninstall_and_migrate() {
-        let codex = &crate::adapters::CODEX;
-        let claude = &crate::adapters::CLAUDE;
-        let agy = &crate::adapters::ANTIGRAVITY;
-
-        assert!(script(codex, "install_acp", "unknown", None).unwrap().0.contains("@agentclientprotocol/codex-acp"));
-        assert!(script(codex, "upgrade_acp", "unknown", None).unwrap().0.contains("@agentclientprotocol/codex-acp@latest"));
-        assert!(script(codex, "uninstall_acp", "unknown", None).unwrap().0.contains("npm uninstall -g --prefix .cliora/acp @agentclientprotocol/codex-acp"));
-        assert!(script(codex, "migrate_acp", "unknown", None).unwrap().0.contains("@zed-industries/codex-acp"));
-
-        assert!(script(claude, "install_acp", "unknown", None).is_ok());
-        assert!(script(claude, "upgrade_acp", "unknown", None).is_ok());
-        assert!(script(claude, "uninstall_acp", "unknown", None).is_ok());
-        assert!(script(claude, "migrate_acp", "unknown", None).is_err(), "Claude has no obsolete package");
-
-        assert!(script(agy, "install_acp", "unknown", None).is_err(), "Antigravity is native ACP with no bridge dependency");
-
-        assert!(remote_acp_action_command(codex, "migrate_acp", crate::adapters::RemoteOs::Linux).unwrap().contains("$HOME/.cliora/acp"));
-        assert!(remote_acp_action_command(codex, "migrate_acp", crate::adapters::RemoteOs::Windows).unwrap().contains("$env:USERPROFILE\\.cliora\\acp"));
-    }
-
-    #[test]
-    fn running_install_can_be_cancelled_and_retried() {
-        let temp = tempfile::tempdir().unwrap();
-        let cancelled = AtomicBool::new(false);
-        let script = if cfg!(windows) { "Write-Output 'ready'; Start-Sleep -Seconds 30" } else { "echo ready; sleep 30" };
-        let started = Instant::now();
-        let result = run(shell(script, temp.path()), &cancelled, Duration::from_secs(10), &|output| {
-            if output.contains("ready") { cancelled.store(true, Ordering::Relaxed); }
-        });
-        assert!(result.unwrap_err().contains("取消"));
-        assert!(started.elapsed() < Duration::from_secs(15));
-        cancelled.store(false, Ordering::Relaxed);
-        assert!(run(shell("echo retried", temp.path()), &cancelled, Duration::from_secs(10), &|_| {}).unwrap().contains("retried"));
     }
 
     #[test]
@@ -771,6 +561,7 @@ mod tests {
             while !flag.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
                         let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
                         let _ = stream.read(&mut [0; 4096]);

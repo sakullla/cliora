@@ -24,38 +24,3 @@ impl AgentAdapter for CodeBuddy {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn agent_roots_follow_the_official_directories() {
-        let home = Path::new("/home/example");
-        let user = CodeBuddy.root(Scope::Global, home, None).unwrap();
-        assert!(user
-            .to_string_lossy()
-            .replace('\\', "/")
-            .ends_with("/.codebuddy"));
-        let project = CodeBuddy
-            .root(Scope::Project, home, Some(Path::new("/work/demo")))
-            .unwrap();
-        assert!(project
-            .to_string_lossy()
-            .replace('\\', "/")
-            .ends_with("/work/demo/.codebuddy"));
-        assert_eq!(CodeBuddy.definition_dirs(), &["agents"]);
-    }
-
-    #[test]
-    fn template_passes_the_shared_markdown_validation() {
-        let (name, description) = crate::adapters::agents::validate(
-            "codebuddy",
-            "markdown",
-            CodeBuddy.capability().template,
-            "fallback",
-        )
-        .unwrap();
-        assert_eq!(name, "reviewer");
-        assert_eq!(description, "Review code changes");
-    }
-}

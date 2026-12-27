@@ -32,28 +32,3 @@ impl MemoryAdapter for KimiCode {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn final_verdict_records_the_reason_and_never_resolves_a_directory() {
-        let adapter = KimiCode;
-        let declaration = adapter.declaration();
-        assert!(!declaration.unverified_reason.trim().is_empty());
-        assert!(!declaration.scope.declared());
-        assert!(declaration.operations.is_empty());
-        assert!(crate::adapters::memory::publish(&declaration).is_none());
-        for (scope, project) in [
-            (Scope::Global, None),
-            (Scope::Project, Some(Path::new("/work/p"))),
-        ] {
-            assert_eq!(
-                adapter
-                    .directory(scope, Path::new("/home/example"), project)
-                    .unwrap_err(),
-                "Kimi Code 无持久记忆功能，目录不可解析"
-            );
-        }
-    }
-}

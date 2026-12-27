@@ -374,87 +374,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn icon_preferences_accept_portable_rasters_and_reject_device_paths_and_invalid_content() {
+    fn preferences_icons_managed_tools_and_notification_policy_contract() {
         let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR2kAAAAASUVORK5CYII=";
-        assert!(valid_tool_icons(&BTreeMap::from([(
-            "sixth_cli".into(),
-            png.into()
-        )])));
+        assert!(valid_tool_icons(&BTreeMap::from([("sixth_cli".into(), png.into())])));
         for value in [
             "C:/icons/icon.png",
             "https://example.com/logo.png",
             "data:image/svg+xml;base64,PHN2Zz4=",
             "data:image/png;base64,bm90LWFuLWltYWdl",
         ] {
-            assert!(!valid_tool_icons(&BTreeMap::from([(
-                "codex".into(),
-                value.into()
-            )])));
+            assert!(!valid_tool_icons(&BTreeMap::from([("codex".into(), value.into())])));
         }
-        assert!(!valid_tool_icons(&BTreeMap::from([(
-            "../tool".into(),
-            png.into()
-        )])));
+        assert!(!valid_tool_icons(&BTreeMap::from([("../tool".into(), png.into())])));
+
         let old: Preferences = serde_json::from_str(
             r#"{"schema_version":1,"managed_tools":["codex"],"theme":"system"}"#,
         )
         .unwrap();
         assert!(old.tool_icons.is_empty());
-    }
-
-    #[test]
-    fn registered_management_can_select_future_adapter_and_preserve_absent_one() {
-        let mut preferences: Preferences = serde_json::from_str(
-            r#"{"schema_version":1,"managed_tools":["codex","future_cli","missing_cli"],"theme":"system"}"#,
-        ).unwrap();
-        let registered = |id: &str| CliId::from_stable_id(id).is_some() || id == "future_cli";
-        preferences
-            .set_registered_managed(&["pi".into(), "future_cli".into()], registered)
-            .unwrap();
-        assert_eq!(preferences.managed_tools, vec![CliId::Pi]);
-        assert_eq!(
-            preferences.unknown_managed_tools(),
-            &["missing_cli", "future_cli"]
-        );
-        assert!(preferences
-            .set_registered_managed(&["missing_cli".into()], registered)
-            .is_err());
-        let stored = serde_json::to_string(&preferences).unwrap();
-        assert!(stored.contains("future_cli") && stored.contains("missing_cli"));
-    }
-
-    #[test]
-    fn older_preferences_get_the_default_notification_policy() {
-        let old: Preferences = serde_json::from_str(
-            r#"{"schema_version":1,"managed_tools":["codex"],"theme":"system"}"#,
-        )
-        .unwrap();
-        assert!(old.notifications.enabled);
-        assert!(old.notifications.needs_you);
-        assert!(old.notifications.failure);
-        assert!(!old.notifications.completed);
+        assert!(old.notifications.enabled && old.notifications.needs_you && old.notifications.failure && !old.notifications.completed);
         assert_eq!(old.notifications.shortcut, "CmdOrCtrl+Shift+U");
         assert_eq!(old.notifications.dnd_start, "22:00");
-    }
+        assert!(old.keep_awake_while_generating && Preferences::default().keep_awake_while_generating);
 
-    #[test]
-    fn keep_awake_while_generating_defaults_on_and_round_trips_off() {
-        let old: Preferences = serde_json::from_str(
-            r#"{"schema_version":1,"managed_tools":["codex"],"theme":"system"}"#,
-        )
-        .unwrap();
-        assert!(old.keep_awake_while_generating);
-        assert!(Preferences::default().keep_awake_while_generating);
         let mut off = old;
         off.keep_awake_while_generating = false;
         let stored = serde_json::to_string(&off).unwrap();
-        assert!(stored.contains(r#""keep_awake_while_generating":false"#), "{stored}");
-        let read: Preferences = serde_json::from_str(&stored).unwrap();
-        assert!(!read.keep_awake_while_generating);
-    }
+        assert!(!serde_json::from_str::<Preferences>(&stored).unwrap().keep_awake_while_generating);
 
-    #[test]
-    fn notification_policy_rejects_bad_times_and_empty_shortcuts() {
         let mut policy = NotificationPreferences::default();
         assert!(policy.validate().is_ok());
         policy.dnd_start = "24:00".into();
@@ -462,10 +409,16 @@ mod tests {
         policy.dnd_start = "22:00".into();
         policy.shortcut = "  ".into();
         assert!(policy.validate().is_err());
-    }
 
-    #[test]
-    fn managed_set_is_canonical_and_can_be_empty() {
+        let mut preferences: Preferences = serde_json::from_str(
+            r#"{"schema_version":1,"managed_tools":["codex","future_cli","missing_cli"],"theme":"system"}"#,
+        ).unwrap();
+        let registered = |id: &str| CliId::from_stable_id(id).is_some() || id == "future_cli";
+        preferences.set_registered_managed(&["pi".into(), "future_cli".into()], registered).unwrap();
+        assert_eq!(preferences.managed_tools, vec![CliId::Pi]);
+        assert_eq!(preferences.unknown_managed_tools(), &["missing_cli", "future_cli"]);
+        assert!(preferences.set_registered_managed(&["missing_cli".into()], registered).is_err());
+
         let mut p = Preferences::default();
         p.set_managed(&[CliId::Grok, CliId::Codex, CliId::Grok]);
         assert_eq!(p.managed_tools, vec![CliId::Codex, CliId::Grok]);

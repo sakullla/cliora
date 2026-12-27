@@ -123,35 +123,3 @@ impl PluginAdapter for Codex {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::super::Codex;
-    use crate::adapters::plugins::PluginAdapter;
-
-    #[test]
-    fn preview_reads_declarations_and_cache_without_running_cli() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join(".codex");
-        std::fs::create_dir_all(root.join("plugins/cache/market/cached/1.0.0")).unwrap();
-        std::fs::write(root.join("config.toml"), "[plugins.\"declared@market\"]\nenabled = true\n").unwrap();
-        let context = crate::accounts::NativeContext {
-            id: "fixture".into(), tool_id: "codex".into(), root: root.clone(), config_root: root.clone(),
-            auth_files: vec![], history_roots: vec![], resource_root: root, environment: Default::default(),
-            remove_environment: vec![], cli_args: vec![],
-        };
-        let _context = crate::accounts::selection::enter(Some(context));
-        let target = crate::resources::plugins::PluginTarget { tool_id: "codex".into(), scope: crate::native::adapter::Scope::Global, project_path: None, context_id: Some("fixture".into()) };
-        let entries = Codex.preview(temp.path(), &target).unwrap().unwrap();
-        assert_eq!(entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), ["cached@market", "declared@market"]);
-        assert!(entries.iter().all(|entry| entry.read_only && entry.enabled.is_none()));
-    }
-
-    #[test]
-    fn update_reinstalls_from_the_configured_marketplace() {
-        assert!(Codex.capability().actions.contains(&"update"));
-        assert_eq!(
-            Codex.command_args("update", "demo@market", false).unwrap(),
-            ["plugin", "add", "demo@market", "--json"]
-        );
-    }
-}

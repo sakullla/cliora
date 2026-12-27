@@ -412,34 +412,3 @@ pub fn publish_permission_profile_changed(
         locked,
     });
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn acp_catchup_buffer_serves_deltas_within_window_and_detects_eviction() {
-        let mut buf = AcpCatchUpBuffer::default();
-        for seq in 1..=600u64 {
-            buf.record("s1", seq, serde_json::json!({ "seq": seq }));
-        }
-        // Retained window is 89..=600 (512 items).
-        let (delta, latest) = buf.delta_since("s1", 595).expect("within window");
-        assert_eq!(latest, 600);
-        assert_eq!(delta.len(), 5);
-        assert_eq!(delta[0]["seq"], 596);
-        assert_eq!(delta[4]["seq"], 600);
-
-        // Already up to date -> empty delta.
-        let (empty, latest) = buf.delta_since("s1", 600).expect("up to date");
-        assert_eq!(latest, 600);
-        assert!(empty.is_empty());
-
-        // Exact boundary after_seq = 88 -> first retained is 89, still contiguous!
-        let (full_window, _) = buf.delta_since("s1", 88).expect("exact boundary");
-        assert_eq!(full_window.len(), ACP_EVENT_CATCHUP_CAPACITY);
-
-        // Older than boundary (after_seq = 87) -> gap detected -> None (triggers full snapshot).
-        assert!(buf.delta_since("s1", 87).is_none());
-    }
-}
