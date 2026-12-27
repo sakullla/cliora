@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use mobile_protocol::{
-    parse_forward_frame, ProtocolError, RelayErrorCode, RelayFrame, PROTOCOL_NAME,
+    parse_forward_frame, ProtocolError, RelayErrorCode, RelayFrame, RelayRole,
+    MAX_RELAY_CONN_ID_LEN, PROTOCOL_NAME,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -28,13 +29,13 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::config::{RelayConfig, RelayError};
+use crate::config::{emit_log, LogLevel, RelayConfig, RelayError, TrustedProxySet};
 use crate::hub::{
     encode_frame_unchecked, unix_timestamp_secs, CancelSignal, ConnectionPermit, OutboundItem,
-    PeerRegistration, RelayHub, RelayStats, UnauthPermit,
+    PeerRegistration, RelayHub, RelayMetricsSnapshot, RelayStats, UnauthPermit,
 };
 use crate::web::{accepts_gzip, StaticAssetResult, StaticWebDir};
-use crate::webpush::{WebPushForwarder, MAX_WEBPUSH_BODY_BYTES};
+use crate::webpush::{WebPushForwarder, WebPushMetricOutcome, MAX_WEBPUSH_BODY_BYTES};
 
 /// Maximum HTTP request header size accepted before rejecting with `431`.
 const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
@@ -50,6 +51,16 @@ const KEEP_ALIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Maximum number of HTTP requests served on a single keep-alive TCP connection.
 const MAX_KEEP_ALIVE_REQUESTS: usize = 100;
+
+/// Security headers applied to all static Web/PWA companion responses (200 and 304).
+const STATIC_SECURITY_HEADERS: &str = "\
+X-Content-Type-Options: nosniff\r\n\
+Referrer-Policy: no-referrer\r\n\
+X-Frame-Options: DENY\r\n\
+Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: http: https:; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'\r\n";
+
+/// OpenMetrics / Prometheus text exposition content type.
+const OPENMETRICS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
 /// JSON payload returned by `GET /healthz` (contains zero room IDs, client IDs, or payload data).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -97,20 +108,39 @@ impl RelayServer {
             .transpose()?;
         let listener = TcpListener::bind(config.bind_addr).await?;
         let local_addr = listener.local_addr()?;
+        let metrics_listener = match config.metrics_bind_addr {
+            Some(addr) => Some(TcpListener::bind(addr).await?),
+            None => None,
+        };
+        let metrics_addr = metrics_listener
+            .as_ref()
+            .map(TcpListener::local_addr)
+            .transpose()?;
         let hub = Arc::new(RelayHub::new(config));
         let web_push = Arc::new(WebPushForwarder::new());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let loop_hub = Arc::clone(&hub);
+        let loop_shutdown = shutdown_rx.clone();
         let task = tokio::spawn(async move {
-            accept_loop(listener, loop_hub, static_web, web_push, shutdown_rx).await;
+            accept_loop(listener, loop_hub, static_web, web_push, loop_shutdown).await;
+        });
+
+        let metrics_task = metrics_listener.map(|m_listener| {
+            let m_hub = Arc::clone(&hub);
+            let m_shutdown = shutdown_rx.clone();
+            tokio::spawn(async move {
+                metrics_accept_loop(m_listener, m_hub, m_shutdown).await;
+            })
         });
 
         Ok(RelayHandle {
             local_addr,
+            metrics_addr,
             hub,
             shutdown_tx,
             task: Some(task),
+            metrics_task,
         })
     }
 }
@@ -118,15 +148,28 @@ impl RelayServer {
 /// Handle to a running `cliora-mobile-relay` instance.
 pub struct RelayHandle {
     local_addr: SocketAddr,
+    metrics_addr: Option<SocketAddr>,
     hub: Arc<RelayHub>,
     shutdown_tx: watch::Sender<bool>,
     task: Option<JoinHandle<()>>,
+    metrics_task: Option<JoinHandle<()>>,
 }
 
 impl RelayHandle {
     /// Local socket address the relay is listening on.
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// Local socket address the optional OpenMetrics `/metrics` listener is bound to.
+    pub fn metrics_addr(&self) -> Option<SocketAddr> {
+        self.metrics_addr
+    }
+
+    /// Plain HTTP URL (`http://<metrics_addr>/metrics`) when `--metrics-bind` is configured.
+    pub fn metrics_url(&self) -> Option<String> {
+        self.metrics_addr
+            .map(|addr| format!("http://{addr}/metrics"))
     }
 
     /// WebSocket URL (`ws://<addr>/ws`) for connecting desktop hosts and mobile clients.
@@ -144,11 +187,19 @@ impl RelayHandle {
         self.hub.stats()
     }
 
-    /// Signal graceful shutdown and wait for the accept loop to stop.
+    /// Current aggregate operational metrics snapshot (zero PII or secrets).
+    pub fn metrics(&self) -> RelayMetricsSnapshot {
+        self.hub.metrics_snapshot()
+    }
+
+    /// Signal graceful shutdown and wait for the accept loops to stop.
     pub async fn shutdown(mut self) {
         let _ = self.shutdown_tx.send(true);
         if let Some(task) = self.task.take() {
             let _ = task.await;
+        }
+        if let Some(metrics_task) = self.metrics_task.take() {
+            let _ = metrics_task.await;
         }
     }
 }
@@ -158,6 +209,9 @@ impl Drop for RelayHandle {
         let _ = self.shutdown_tx.send(true);
         if let Some(task) = self.task.take() {
             task.abort();
+        }
+        if let Some(metrics_task) = self.metrics_task.take() {
+            metrics_task.abort();
         }
     }
 }
@@ -200,12 +254,149 @@ async fn accept_loop(
                     }
                     Err(err) => {
                         // Brief backoff on transient OS errors (e.g., EMFILE) to avoid tight CPU spin.
-                        eprintln!("cliora-mobile-relay accept error: {err}");
+                        let cfg = hub.config();
+                        emit_log(
+                            cfg.log_format,
+                            cfg.log_level,
+                            LogLevel::Error,
+                            "accept_error",
+                            &[("err", &err.to_string())],
+                        );
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                 }
             }
         }
+    }
+}
+
+async fn metrics_accept_loop(
+    listener: TcpListener,
+    hub: Arc<RelayHub>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            biased;
+
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            accepted = listener.accept() => {
+                match accepted {
+                    Ok((stream, _peer_addr)) => {
+                        let _ = stream.set_nodelay(true);
+                        let conn_hub = Arc::clone(&hub);
+                        let conn_shutdown = shutdown_rx.clone();
+                        tokio::spawn(async move {
+                            handle_metrics_connection(stream, conn_hub, conn_shutdown).await;
+                        });
+                    }
+                    Err(err) => {
+                        let cfg = hub.config();
+                        emit_log(
+                            cfg.log_format,
+                            cfg.log_level,
+                            LogLevel::Error,
+                            "metrics_accept_error",
+                            &[("err", &err.to_string())],
+                        );
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn handle_metrics_connection(
+    mut stream: TcpStream,
+    hub: Arc<RelayHub>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    let mut read_buf = Vec::with_capacity(512);
+    let read_timeout = hub.config().auth_timeout;
+
+    let sep = tokio::select! {
+        _ = shutdown_rx.changed() => {
+            if *shutdown_rx.borrow() {
+                return;
+            }
+            return;
+        }
+        res = tokio::time::timeout(read_timeout, read_http_header_buffered(&mut stream, &mut read_buf)) => {
+            match res {
+                Ok(Ok(HeaderReadResult::Complete(sep))) => sep,
+                Ok(Ok(HeaderReadResult::TooLarge)) => {
+                    let _ = write_http_response(
+                        &mut stream,
+                        "431 Request Header Fields Too Large",
+                        Some("text/plain; charset=utf-8"),
+                        "",
+                        b"header too large\n",
+                        true,
+                        false,
+                    )
+                    .await;
+                    return;
+                }
+                Ok(Ok(HeaderReadResult::Eof)) | Ok(Err(_)) | Err(_) => return,
+            }
+        }
+    };
+
+    let Some(req) = parse_request_head(&read_buf[..sep]) else {
+        let _ = write_http_response(
+            &mut stream,
+            "400 Bad Request",
+            Some("text/plain; charset=utf-8"),
+            "",
+            b"bad request\n",
+            true,
+            false,
+        )
+        .await;
+        return;
+    };
+
+    if req.path == "/metrics" {
+        if req.method == "GET" || req.method == "HEAD" {
+            let body = hub.render_openmetrics();
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                Some(OPENMETRICS_CONTENT_TYPE),
+                "X-Content-Type-Options: nosniff\r\n",
+                body.as_bytes(),
+                req.method == "GET",
+                false,
+            )
+            .await;
+        } else {
+            let _ = write_http_response(
+                &mut stream,
+                "405 Method Not Allowed",
+                Some("text/plain; charset=utf-8"),
+                "Allow: GET, HEAD\r\n",
+                b"method not allowed\n",
+                true,
+                false,
+            )
+            .await;
+        }
+    } else {
+        let _ = write_http_response(
+            &mut stream,
+            "404 Not Found",
+            Some("text/plain; charset=utf-8"),
+            "",
+            b"not found\n",
+            req.method != "HEAD",
+            false,
+        )
+        .await;
     }
 }
 
@@ -288,6 +479,49 @@ fn find_header<'a>(headers: &'a [(String, String)], name_lower: &str) -> Option<
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(name_lower))
         .map(|(_, v)| v.trim())
+}
+
+/// Extract the effective client IP for per-IP rate limiting.
+///
+/// Only when `peer_ip` matches `trusted_proxies` are all `X-Forwarded-For` header lines merged
+/// and traversed right-to-left, skipping trusted proxy hops until the first untrusted IP is found.
+/// Untrusted peers, missing/malformed headers, or all-trusted chains always fall back to the
+/// canonicalized TCP `peer_ip` so forged headers cannot bypass rate limits.
+pub(crate) fn extract_client_ip(
+    peer_ip: IpAddr,
+    headers: &[(String, String)],
+    trusted_proxies: &TrustedProxySet,
+) -> IpAddr {
+    let canonical_peer = TrustedProxySet::canonical_ip(peer_ip);
+    if trusted_proxies.is_empty() || !trusted_proxies.contains(peer_ip) {
+        return canonical_peer;
+    }
+
+    let mut hops: Vec<&str> = Vec::new();
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("x-forwarded-for") {
+            for part in value.split(',') {
+                hops.push(part.trim());
+            }
+        }
+    }
+
+    for hop in hops.into_iter().rev() {
+        let normalized = hop
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(hop);
+        let Ok(parsed_ip) = normalized.parse::<IpAddr>() else {
+            return canonical_peer;
+        };
+        let canonical_hop = TrustedProxySet::canonical_ip(parsed_ip);
+        if trusted_proxies.contains(canonical_hop) {
+            continue;
+        }
+        return canonical_hop;
+    }
+
+    canonical_peer
 }
 
 fn parse_strict_content_length(val: &str) -> Option<usize> {
@@ -535,7 +769,17 @@ async fn handle_tcp_connection(
 
         // Pre-auth per-IP rate limiting applies to `/ws`, `/webpush/deliver`, and HTTP requests
         // (leaving `/healthz` probes exempt so load-balancer health checks never flap).
-        if req.path != "/healthz" && !hub.check_ip_rate_limit(peer_ip) {
+        let client_ip = extract_client_ip(peer_ip, &req.headers, &hub.config().trusted_proxies);
+        if req.path != "/healthz" && !hub.check_ip_rate_limit(client_ip) {
+            hub.record_rate_limited();
+            let cfg = hub.config();
+            emit_log(
+                cfg.log_format,
+                cfg.log_level,
+                LogLevel::Warn,
+                "rate_limited",
+                &[("reason", "ip_bucket")],
+            );
             let _ = write_http_response(
                 &mut stream,
                 "429 Too Many Requests",
@@ -582,6 +826,15 @@ async fn handle_tcp_connection(
             };
 
             let Some(unauth_permit) = hub.try_acquire_unauthenticated() else {
+                hub.record_rate_limited();
+                let cfg = hub.config();
+                emit_log(
+                    cfg.log_format,
+                    cfg.log_level,
+                    LogLevel::Warn,
+                    "rate_limited",
+                    &[("reason", "unauthenticated_limit")],
+                );
                 let _ = write_http_response(
                     &mut stream,
                     "429 Too Many Requests",
@@ -707,10 +960,8 @@ async fn handle_tcp_connection(
                                 content_length,
                                 body,
                             } => {
-                                let mut extra = String::with_capacity(160);
-                                extra.push_str(
-                                    "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n",
-                                );
+                                let mut extra = String::with_capacity(STATIC_SECURITY_HEADERS.len() + 96);
+                                extra.push_str(STATIC_SECURITY_HEADERS);
                                 extra.push_str(&format!("ETag: {etag}\r\n"));
                                 if let Some(enc) = content_encoding {
                                     extra.push_str(&format!("Content-Encoding: {enc}\r\n"));
@@ -736,10 +987,8 @@ async fn handle_tcp_connection(
                                 etag,
                                 vary_accept_encoding,
                             } => {
-                                let mut extra = String::with_capacity(128);
-                                extra.push_str(
-                                    "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n",
-                                );
+                                let mut extra = String::with_capacity(STATIC_SECURITY_HEADERS.len() + 64);
+                                extra.push_str(STATIC_SECURITY_HEADERS);
                                 extra.push_str(&format!("ETag: {etag}\r\n"));
                                 if vary_accept_encoding {
                                     extra.push_str("Vary: Accept-Encoding\r\n");
@@ -897,10 +1146,26 @@ async fn handle_ws_connection(
     {
         Ok(Ok(reg)) => reg,
         Ok(Err((code, msg, close_code, reason))) => {
+            hub.record_auth_failed();
+            emit_log(
+                config.log_format,
+                config.log_level,
+                LogLevel::Warn,
+                "auth_failed",
+                &[("reason", reason)],
+            );
             send_error_and_close(&mut ws, code, msg, close_code, reason).await;
             return;
         }
         Err(_) => {
+            hub.record_auth_failed();
+            emit_log(
+                config.log_format,
+                config.log_level,
+                LogLevel::Warn,
+                "auth_failed",
+                &[("reason", "registration_timeout")],
+            );
             send_error_and_close(
                 &mut ws,
                 RelayErrorCode::Timeout,
@@ -920,8 +1185,30 @@ async fn handle_ws_connection(
     let (cancel_tx, mut cancel_rx) = watch::channel(CancelSignal::None);
 
     let peer = match hub.register(register, outbound_tx.clone(), cancel_tx.clone()) {
-        Ok(peer) => peer,
+        Ok(peer) => {
+            emit_log(
+                config.log_format,
+                config.log_level,
+                LogLevel::Debug,
+                "auth_ok",
+                &[(
+                    "role",
+                    match peer.role {
+                        RelayRole::Host => "host",
+                        RelayRole::Client => "client",
+                    },
+                )],
+            );
+            peer
+        }
         Err((code, msg)) => {
+            emit_log(
+                config.log_format,
+                config.log_level,
+                LogLevel::Warn,
+                "register_rejected",
+                &[("code", relay_error_code_label(code))],
+            );
             let close_code = match code {
                 RelayErrorCode::RoomFull
                 | RelayErrorCode::HostAlreadyConnected
@@ -979,6 +1266,19 @@ async fn handle_ws_connection(
                     .await;
                     break;
                 }
+                OutboundItem::Close { close_code, reason } => {
+                    let _ = tokio::time::timeout(FINAL_FLUSH_TIMEOUT, async {
+                        let _ = ws_sink
+                            .send(Message::Close(Some(CloseFrame {
+                                code: close_code,
+                                reason: reason.into(),
+                            })))
+                            .await;
+                        let _ = ws_sink.flush().await;
+                    })
+                    .await;
+                    break;
+                }
             }
         }
         let _ = tokio::time::timeout(FINAL_FLUSH_TIMEOUT, ws_sink.close()).await;
@@ -1018,6 +1318,11 @@ async fn handle_ws_connection(
                         flush_final = true;
                         break;
                     }
+                    CancelSignal::ClientKickedFlush => {
+                        guard.reason = "disconnected_by_host";
+                        flush_final = true;
+                        break;
+                    }
                 }
             }
             _ = tokio::time::sleep_until(idle_deadline) => {
@@ -1039,9 +1344,17 @@ async fn handle_ws_connection(
                 let ping = encode_frame_unchecked(&RelayFrame::Ping {
                     timestamp: unix_timestamp_secs(),
                 });
-                if outbound_tx.try_send(OutboundItem::Binary(ping)).is_err() {
-                    guard.reason = "heartbeat_send_failed";
-                    break;
+                match outbound_tx.try_send(OutboundItem::Binary(ping)) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        hub.record_slow_consumer_disconnect();
+                        guard.reason = "heartbeat_send_failed";
+                        break;
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        guard.reason = "heartbeat_send_failed";
+                        break;
+                    }
                 }
             }
             next_msg = ws_rx.next() => {
@@ -1138,13 +1451,92 @@ async fn handle_ws_connection(
                         match RelayFrame::decode(&bytes) {
                             Ok(RelayFrame::Ping { timestamp }) => {
                                 let pong = encode_frame_unchecked(&RelayFrame::Pong { timestamp });
-                                if outbound_tx.try_send(OutboundItem::Binary(pong)).is_err() {
-                                    guard.reason = "outbound_queue_full";
-                                    break;
+                                match outbound_tx.try_send(OutboundItem::Binary(pong)) {
+                                    Ok(()) => {}
+                                    Err(mpsc::error::TrySendError::Full(_)) => {
+                                        hub.record_slow_consumer_disconnect();
+                                        guard.reason = "outbound_queue_full";
+                                        break;
+                                    }
+                                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                                        guard.reason = "outbound_queue_full";
+                                        break;
+                                    }
                                 }
                             }
                             Ok(RelayFrame::Pong { .. }) => {
                                 // `last_activity` already refreshed above.
+                            }
+                            Ok(RelayFrame::ClientDisconnected {
+                                room_id, conn_id, ..
+                            }) if peer.role == RelayRole::Host => {
+                                if room_id != peer.room_id
+                                    || conn_id.is_empty()
+                                    || conn_id.len() > MAX_RELAY_CONN_ID_LEN
+                                    || conn_id.chars().any(char::is_control)
+                                {
+                                    guard.reason = "protocol_error";
+                                    let err_frame = encode_frame_unchecked(&RelayFrame::Error {
+                                        code: RelayErrorCode::ProtocolError,
+                                        message: "invalid client_disconnected control frame"
+                                            .to_owned(),
+                                    });
+                                    flush_final = outbound_tx
+                                        .try_send(OutboundItem::CloseWithError {
+                                            frame: err_frame,
+                                            close_code: CloseCode::Protocol,
+                                            reason: "protocol_error",
+                                        })
+                                        .is_ok();
+                                    break;
+                                }
+                                match hub.disconnect_client_by_host(&peer, &conn_id) {
+                                    Ok(disconnected) => {
+                                        emit_log(
+                                            config.log_format,
+                                            config.log_level,
+                                            LogLevel::Debug,
+                                            "host_directed_client_disconnect",
+                                            &[(
+                                                "disconnected",
+                                                if disconnected { "true" } else { "false" },
+                                            )],
+                                        );
+                                    }
+                                    Err((code, message)) => {
+                                        if code == RelayErrorCode::HostReplaced {
+                                            guard.reason = "host_replaced";
+                                            let err_frame =
+                                                encode_frame_unchecked(&RelayFrame::Error {
+                                                    code,
+                                                    message,
+                                                });
+                                            let queued = outbound_tx
+                                                .try_send(OutboundItem::CloseWithError {
+                                                    frame: err_frame,
+                                                    close_code: CloseCode::Policy,
+                                                    reason: "host_replaced",
+                                                })
+                                                .is_ok();
+                                            flush_final = queued
+                                                || *cancel_rx.borrow()
+                                                    == CancelSignal::ReplacedFlush;
+                                            break;
+                                        }
+                                        let encoded =
+                                            encode_frame_unchecked(&RelayFrame::Error {
+                                                code,
+                                                message,
+                                            });
+                                        if outbound_tx
+                                            .try_send(OutboundItem::Binary(encoded))
+                                            .is_err()
+                                        {
+                                            guard.reason = "outbound_queue_full";
+                                            break;
+                                        }
+                                    }
+                                }
                             }
                             Ok(_) => {
                                 guard.reason = "protocol_error";
@@ -1251,12 +1643,58 @@ async fn handle_ws_connection(
     // Unregister immediately so peers learn of `HostOffline` / `ClientDisconnected` without
     // waiting for final TCP close flushing, then deterministically terminate `writer_guard`
     // BEFORE returning and dropping `_permit` (`ConnectionPermit`).
+    let exit_reason = guard.reason;
     drop(guard);
     drop(outbound_tx);
     if flush_final {
         writer_guard.finish_or_abort(FINAL_FLUSH_TIMEOUT).await;
+        // Briefly drain any in-flight peer frames after sending our Close frame + TCP FIN so the
+        // OS TCP stack does not emit a TCP RST (which on Windows discards unread error/goodbye
+        // frames like `HostReplaced` still sitting in the peer's receive buffer).
+        if matches!(exit_reason, "host_replaced" | "disconnected_by_host") {
+            let _ = tokio::time::timeout(Duration::from_millis(250), async {
+                while let Some(item) = ws_rx.next().await {
+                    if matches!(item, Ok(Message::Close(_)) | Err(_)) {
+                        break;
+                    }
+                }
+            })
+            .await;
+        }
     } else {
         writer_guard.abort_and_wait().await;
+    }
+    drop(ws_rx);
+
+    match exit_reason {
+        "slow_consumer_or_write_error" | "outbound_queue_full" | "heartbeat_send_failed" => {
+            emit_log(
+                config.log_format,
+                config.log_level,
+                LogLevel::Warn,
+                "peer_force_closed",
+                &[("reason", exit_reason)],
+            );
+        }
+        "host_replaced" => {
+            emit_log(
+                config.log_format,
+                config.log_level,
+                LogLevel::Warn,
+                "host_preempted",
+                &[("reason", exit_reason)],
+            );
+        }
+        "disconnected_by_host" => {
+            emit_log(
+                config.log_format,
+                config.log_level,
+                LogLevel::Debug,
+                "client_disconnected_by_host",
+                &[("reason", exit_reason)],
+            );
+        }
+        _ => {}
     }
 }
 
@@ -1617,9 +2055,64 @@ async fn handle_web_push_http(
         }
     };
 
-    let (status_code, resp) = forwarder
-        .handle_deliver(hub.config(), headers, &body)
+    let (status_code, resp, outcome) = forwarder
+        .handle_deliver_with_outcome(hub.config(), headers, &body)
         .await;
+    let cfg = hub.config();
+    match outcome {
+        WebPushMetricOutcome::AuthFailed => {
+            hub.record_auth_failed();
+            emit_log(
+                cfg.log_format,
+                cfg.log_level,
+                LogLevel::Warn,
+                "webpush_auth_failed",
+                &[("status", "401")],
+            );
+        }
+        WebPushMetricOutcome::NonceReplayed => {
+            hub.record_nonce_replayed();
+            hub.record_auth_failed();
+            emit_log(
+                cfg.log_format,
+                cfg.log_level,
+                LogLevel::Warn,
+                "webpush_nonce_replayed",
+                &[("status", "401")],
+            );
+        }
+        WebPushMetricOutcome::DeliveredOk => {
+            hub.record_webpush_ok();
+            emit_log(
+                cfg.log_format,
+                cfg.log_level,
+                LogLevel::Debug,
+                "webpush_delivered",
+                &[("outcome", "ok")],
+            );
+        }
+        WebPushMetricOutcome::DeliveredGone => {
+            hub.record_webpush_gone();
+            emit_log(
+                cfg.log_format,
+                cfg.log_level,
+                LogLevel::Debug,
+                "webpush_delivered",
+                &[("outcome", "gone")],
+            );
+        }
+        WebPushMetricOutcome::DeliveredFailed => {
+            hub.record_webpush_failed();
+            emit_log(
+                cfg.log_format,
+                cfg.log_level,
+                LogLevel::Warn,
+                "webpush_delivery_failed",
+                &[("outcome", "failed")],
+            );
+        }
+        WebPushMetricOutcome::Disabled | WebPushMetricOutcome::BadRequest => {}
+    }
     let status_line = match status_code {
         200 => "200 OK",
         400 => "400 Bad Request",
@@ -1638,4 +2131,87 @@ async fn handle_web_push_http(
         keep_alive,
     )
     .await
+}
+
+fn relay_error_code_label(code: RelayErrorCode) -> &'static str {
+    match code {
+        RelayErrorCode::ProtocolVersionMismatch => "protocol_version_mismatch",
+        RelayErrorCode::AuthFailed => "auth_failed",
+        RelayErrorCode::RoomFull => "room_full",
+        RelayErrorCode::HostAlreadyConnected => "host_already_connected",
+        RelayErrorCode::HostReplaced => "host_replaced",
+        RelayErrorCode::HostOffline => "host_offline",
+        RelayErrorCode::ClientNotFound => "client_not_found",
+        RelayErrorCode::FrameTooLarge => "frame_too_large",
+        RelayErrorCode::RateLimited => "rate_limited",
+        RelayErrorCode::ProtocolError => "protocol_error",
+        RelayErrorCode::Timeout => "timeout",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_client_ip_honors_trusted_proxies_right_to_left_and_ignores_spoofing() {
+        let trusted = TrustedProxySet::parse_list("127.0.0.1/32, 10.0.0.0/8, ::1/128, fc00::/7")
+            .expect("parse trusted proxies");
+        let empty = TrustedProxySet::default();
+
+        // Untrusted peer (or empty trusted set) ALWAYS ignores forged XFF headers.
+        let spoofed = vec![("X-Forwarded-For".to_owned(), "203.0.113.9".to_owned())];
+        assert_eq!(
+            extract_client_ip("127.0.0.1".parse().unwrap(), &spoofed, &empty),
+            "127.0.0.1".parse::<IpAddr>().unwrap()
+        );
+        assert_eq!(
+            extract_client_ip("198.51.100.77".parse().unwrap(), &spoofed, &trusted),
+            "198.51.100.77".parse::<IpAddr>().unwrap()
+        );
+
+        // Multi-line X-Forwarded-For is merged in order and walked right-to-left, skipping
+        // trusted proxy hops and ignoring client-spoofed prefix values.
+        let multi = vec![
+            (
+                "X-Forwarded-For".to_owned(),
+                "garbage, 198.51.100.1, 203.0.113.42".to_owned(),
+            ),
+            ("x-forwarded-for".to_owned(), "10.0.0.5, 127.0.0.1".to_owned()),
+        ];
+        assert_eq!(
+            extract_client_ip("127.0.0.1".parse().unwrap(), &multi, &trusted),
+            "203.0.113.42".parse::<IpAddr>().unwrap()
+        );
+
+        // IPv4-mapped IPv6 peer matches IPv4 trusted proxy CIDR and extracts real client IP.
+        assert_eq!(
+            extract_client_ip("::ffff:127.0.0.1".parse().unwrap(), &multi, &trusted),
+            "203.0.113.42".parse::<IpAddr>().unwrap()
+        );
+
+        // IPv6 trusted proxy chain extracts real IPv6 client IP.
+        let ipv6_xff = vec![(
+            "X-Forwarded-For".to_owned(),
+            "2001:db8::99, fd00::10".to_owned(),
+        )];
+        assert_eq!(
+            extract_client_ip("::1".parse().unwrap(), &ipv6_xff, &trusted),
+            "2001:db8::99".parse::<IpAddr>().unwrap()
+        );
+
+        // Malformed rightmost XFF hop falls back safely to peer IP.
+        let malformed = vec![("X-Forwarded-For".to_owned(), "not-an-ip".to_owned())];
+        assert_eq!(
+            extract_client_ip("127.0.0.1".parse().unwrap(), &malformed, &trusted),
+            "127.0.0.1".parse::<IpAddr>().unwrap()
+        );
+
+        // All-trusted XFF chain falls back to canonical peer IP.
+        let all_trusted = vec![("X-Forwarded-For".to_owned(), "10.1.2.3, 127.0.0.1".to_owned())];
+        assert_eq!(
+            extract_client_ip("127.0.0.1".parse().unwrap(), &all_trusted, &trusted),
+            "127.0.0.1".parse::<IpAddr>().unwrap()
+        );
+    }
 }

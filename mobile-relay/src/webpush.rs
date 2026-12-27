@@ -10,10 +10,10 @@
 //! - SSRF protection: enforces HTTPS-only endpoints (outside test-only loopback opt-in), rejects
 //!   private/loopback/link-local literal IPs, disables HTTP redirects, and caps body size at 16 KiB.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use base64::Engine as _;
@@ -31,6 +31,99 @@ const MAX_CIPHERTEXT_BYTES: usize = 8 * 1024;
 const MIN_CIPHERTEXT_BYTES: usize = 22;
 const PUSH_FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REPLAY_NONCES: usize = 2048;
+const PINNED_CLIENT_TTL: Duration = Duration::from_secs(60);
+const MAX_PINNED_CLIENTS: usize = 64;
+
+/// Classification of a `POST /webpush/deliver` outcome for relay metrics without leaking PII.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WebPushMetricOutcome {
+    Disabled,
+    AuthFailed,
+    NonceReplayed,
+    BadRequest,
+    DeliveredOk,
+    DeliveredGone,
+    DeliveredFailed,
+}
+
+#[derive(Clone)]
+struct PinnedClientEntry {
+    client: reqwest::Client,
+    created_at: Instant,
+    last_used: Instant,
+}
+
+/// Bounded TTL LRU cache of DNS-pinned `reqwest::Client` instances keyed by `(domain, verified_addrs)`.
+///
+/// Reuses TLS/HTTP connection pools across repeated Web Push deliveries while keeping per-request
+/// DNS resolution & private-IP SSRF checks intact before any lookup.
+struct PinnedClientPool {
+    entries: HashMap<(String, Vec<SocketAddr>), PinnedClientEntry>,
+    max_entries: usize,
+    ttl: Duration,
+}
+
+impl PinnedClientPool {
+    fn new(max_entries: usize, ttl: Duration) -> Self {
+        Self {
+            entries: HashMap::new(),
+            max_entries: max_entries.max(1),
+            ttl,
+        }
+    }
+
+    fn normalize_key(domain: &str, mut addrs: Vec<SocketAddr>) -> (String, Vec<SocketAddr>) {
+        addrs.sort_unstable();
+        addrs.dedup();
+        (domain.to_ascii_lowercase(), addrs)
+    }
+
+    fn purge_expired(&mut self, now: Instant) {
+        let ttl = self.ttl;
+        self.entries
+            .retain(|_, entry| now.saturating_duration_since(entry.created_at) < ttl);
+    }
+
+    fn get(&mut self, key: &(String, Vec<SocketAddr>), now: Instant) -> Option<reqwest::Client> {
+        self.purge_expired(now);
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.last_used = now;
+            return Some(entry.client.clone());
+        }
+        None
+    }
+
+    fn insert(&mut self, key: (String, Vec<SocketAddr>), client: reqwest::Client, now: Instant) {
+        self.purge_expired(now);
+        if self.entries.len() >= self.max_entries && !self.entries.contains_key(&key) {
+            if let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&oldest_key);
+            }
+        }
+        self.entries.insert(
+            key,
+            PinnedClientEntry {
+                client,
+                created_at: now,
+                last_used: now,
+            },
+        );
+    }
+}
+
+fn build_pinned_client(domain: &str, addrs: &[SocketAddr]) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(PUSH_FORWARD_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(domain, addrs)
+        .build()
+        .map_err(|_| "failed to pin resolved push endpoint address".to_owned())
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct RelayWebPushRequest {
@@ -64,9 +157,10 @@ pub struct RelayWebPushResponse {
 
 type NonceCache = (VecDeque<(String, u64)>, HashSet<String>);
 
-/// Bounded in-memory nonce replay filter for `POST /webpush/deliver`.
+/// Bounded in-memory nonce replay filter and DNS-pinned HTTP client pool for `POST /webpush/deliver`.
 pub struct WebPushForwarder {
     client: reqwest::Client,
+    pinned_pool: Mutex<PinnedClientPool>,
     nonces: Mutex<NonceCache>,
 }
 
@@ -85,8 +179,32 @@ impl WebPushForwarder {
             .expect("build relay reqwest client");
         Self {
             client,
+            pinned_pool: Mutex::new(PinnedClientPool::new(MAX_PINNED_CLIENTS, PINNED_CLIENT_TTL)),
             nonces: Mutex::new((VecDeque::new(), HashSet::new())),
         }
+    }
+
+    fn get_or_build_pinned_client(
+        &self,
+        domain: &str,
+        verified_addrs: Vec<SocketAddr>,
+    ) -> Result<reqwest::Client, String> {
+        let now = Instant::now();
+        let key = PinnedClientPool::normalize_key(domain, verified_addrs);
+        if let Some(cached) = self
+            .pinned_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key, now)
+        {
+            return Ok(cached);
+        }
+        let built = build_pinned_client(&key.0, &key.1)?;
+        self.pinned_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, built.clone(), now);
+        Ok(built)
     }
 
     fn check_and_record_nonce(&self, room_id: &str, nonce: &str, now: u64, skew: u64) -> bool {
@@ -123,6 +241,16 @@ impl WebPushForwarder {
         headers: &[(String, String)],
         body: &[u8],
     ) -> (u16, RelayWebPushResponse) {
+        let (status, resp, _) = self.handle_deliver_with_outcome(config, headers, body).await;
+        (status, resp)
+    }
+
+    pub(crate) async fn handle_deliver_with_outcome(
+        &self,
+        config: &RelayConfig,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> (u16, RelayWebPushResponse, WebPushMetricOutcome) {
         if !config.enable_web_push {
             return (
                 404,
@@ -132,34 +260,43 @@ impl WebPushForwarder {
                     gone: false,
                     error: Some("web_push_relay_disabled".to_owned()),
                 },
+                WebPushMetricOutcome::Disabled,
             );
         }
 
         let Some(room_id) = find_header(headers, "x-cliora-room-id") else {
-            return auth_err("missing X-Cliora-Room-Id");
+            let (s, r) = auth_err("missing X-Cliora-Room-Id");
+            return (s, r, WebPushMetricOutcome::AuthFailed);
         };
         if validate_room_id(room_id).is_err() {
-            return auth_err("invalid room_id");
+            let (s, r) = auth_err("invalid room_id");
+            return (s, r, WebPushMetricOutcome::AuthFailed);
         }
         let Some(ts_raw) = find_header(headers, "x-cliora-timestamp") else {
-            return auth_err("missing X-Cliora-Timestamp");
+            let (s, r) = auth_err("missing X-Cliora-Timestamp");
+            return (s, r, WebPushMetricOutcome::AuthFailed);
         };
         let Ok(timestamp) = ts_raw.parse::<u64>() else {
-            return auth_err("invalid timestamp");
+            let (s, r) = auth_err("invalid timestamp");
+            return (s, r, WebPushMetricOutcome::AuthFailed);
         };
         let Some(nonce) = find_header(headers, "x-cliora-nonce") else {
-            return auth_err("missing X-Cliora-Nonce");
+            let (s, r) = auth_err("missing X-Cliora-Nonce");
+            return (s, r, WebPushMetricOutcome::AuthFailed);
         };
         if nonce.is_empty() || nonce.len() > MAX_RELAY_NONCE_LEN {
-            return auth_err("invalid nonce");
+            let (s, r) = auth_err("invalid nonce");
+            return (s, r, WebPushMetricOutcome::AuthFailed);
         }
         let Some(mac_b64) = find_header(headers, "x-cliora-mac") else {
-            return auth_err("missing X-Cliora-Mac");
+            let (s, r) = auth_err("missing X-Cliora-Mac");
+            return (s, r, WebPushMetricOutcome::AuthFailed);
         };
 
         let now = unix_timestamp_secs();
         if now.abs_diff(timestamp) > config.auth_clock_skew_secs {
-            return auth_err("timestamp outside allowed clock skew");
+            let (s, r) = auth_err("timestamp outside allowed clock skew");
+            return (s, r, WebPushMetricOutcome::AuthFailed);
         }
 
         let register_view = RelayRegister {
@@ -183,37 +320,42 @@ impl WebPushForwarder {
             .is_ok()
         });
         if !mac_valid {
-            return auth_err("invalid HMAC authentication");
+            let (s, r) = auth_err("invalid HMAC authentication");
+            return (s, r, WebPushMetricOutcome::AuthFailed);
         }
         if !self.check_and_record_nonce(room_id, nonce, now, config.auth_clock_skew_secs) {
-            return auth_err("replayed nonce");
+            let (s, r) = auth_err("replayed nonce");
+            return (s, r, WebPushMetricOutcome::NonceReplayed);
         }
 
         let req: RelayWebPushRequest = match serde_json::from_slice(body) {
             Ok(parsed) => parsed,
             Err(_) => {
-                return bad_req("invalid JSON payload");
+                let (s, r) = bad_req("invalid JSON payload");
+                return (s, r, WebPushMetricOutcome::BadRequest);
             }
         };
 
         if let Err(msg) = validate_push_endpoint(&req.endpoint, config.allow_loopback_web_push) {
-            return bad_req(&msg);
+            let (s, r) = bad_req(&msg);
+            return (s, r, WebPushMetricOutcome::BadRequest);
         }
         let pinned_client = if !config.allow_loopback_web_push {
             match resolve_and_verify_push_host(&req.endpoint).await {
                 Ok(Some((domain, verified_addrs))) => {
-                    match reqwest::Client::builder()
-                        .timeout(PUSH_FORWARD_TIMEOUT)
-                        .redirect(reqwest::redirect::Policy::none())
-                        .resolve_to_addrs(&domain, &verified_addrs)
-                        .build()
-                    {
+                    match self.get_or_build_pinned_client(&domain, verified_addrs) {
                         Ok(client) => Some(client),
-                        Err(_) => return bad_req("failed to pin resolved push endpoint address"),
+                        Err(msg) => {
+                            let (s, r) = bad_req(&msg);
+                            return (s, r, WebPushMetricOutcome::BadRequest);
+                        }
                     }
                 }
                 Ok(None) => None,
-                Err(msg) => return bad_req(&msg),
+                Err(msg) => {
+                    let (s, r) = bad_req(&msg);
+                    return (s, r, WebPushMetricOutcome::BadRequest);
+                }
             }
         } else {
             None
@@ -223,17 +365,22 @@ impl WebPushForwarder {
             || auth_trimmed.len() > 2048
             || auth_trimmed.chars().any(char::is_control)
         {
-            return bad_req("invalid VAPID authorization header");
+            let (s, r) = bad_req("invalid VAPID authorization header");
+            return (s, r, WebPushMetricOutcome::BadRequest);
         }
         let urgency = req.urgency.trim().to_ascii_lowercase();
         if !matches!(urgency.as_str(), "very-low" | "low" | "normal" | "high") {
-            return bad_req("invalid urgency value");
+            let (s, r) = bad_req("invalid urgency value");
+            return (s, r, WebPushMetricOutcome::BadRequest);
         }
         let ciphertext = match B64_STD.decode(req.ciphertext_b64.trim()) {
             Ok(bytes) if (MIN_CIPHERTEXT_BYTES..=MAX_CIPHERTEXT_BYTES).contains(&bytes.len()) => {
                 bytes
             }
-            _ => return bad_req("invalid aes128gcm ciphertext length or base64"),
+            _ => {
+                let (s, r) = bad_req("invalid aes128gcm ciphertext length or base64");
+                return (s, r, WebPushMetricOutcome::BadRequest);
+            }
         };
         let ttl = req.ttl_secs.clamp(1, 86_400);
 
@@ -253,6 +400,13 @@ impl WebPushForwarder {
                 let status = resp.status();
                 let code = status.as_u16();
                 let gone = matches!(code, 404 | 410);
+                let outcome = if status.is_success() {
+                    WebPushMetricOutcome::DeliveredOk
+                } else if gone {
+                    WebPushMetricOutcome::DeliveredGone
+                } else {
+                    WebPushMetricOutcome::DeliveredFailed
+                };
                 (
                     200,
                     RelayWebPushResponse {
@@ -265,6 +419,7 @@ impl WebPushForwarder {
                             Some(format!("upstream push service returned HTTP {code}"))
                         },
                     },
+                    outcome,
                 )
             }
             Err(_) => (
@@ -275,6 +430,7 @@ impl WebPushForwarder {
                     gone: false,
                     error: Some("failed to reach upstream push endpoint".to_owned()),
                 },
+                WebPushMetricOutcome::DeliveredFailed,
             ),
         }
     }
@@ -457,5 +613,43 @@ mod tests {
         assert!(validate_push_endpoint("https://fcm.googleapis.com/fcm/send/abc", false).is_ok());
         assert!(validate_push_endpoint("http://[::1]:8080/push", true).is_ok());
         assert!(validate_push_endpoint("http://127.0.0.1:8080/push", true).is_ok());
+    }
+
+    #[test]
+    fn pinned_client_pool_reuses_same_addrs_isolates_changes_and_enforces_ttl_and_lru() {
+        let mut pool = PinnedClientPool::new(2, Duration::from_secs(60));
+        let t0 = Instant::now();
+        let addr_a: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        let addr_b: SocketAddr = "93.184.216.35:443".parse().unwrap();
+        let addr_c: SocketAddr = "198.51.100.10:443".parse().unwrap();
+
+        let key1 = PinnedClientPool::normalize_key("FCM.GoogleAPIs.com", vec![addr_b, addr_a, addr_a]);
+        let key1_reordered = PinnedClientPool::normalize_key("fcm.googleapis.com", vec![addr_a, addr_b]);
+        assert_eq!(key1, key1_reordered);
+
+        let c1 = build_pinned_client(&key1.0, &key1.1).expect("build c1");
+        pool.insert(key1.clone(), c1, t0);
+        assert!(pool.get(&key1_reordered, t0 + Duration::from_secs(10)).is_some());
+
+        // Different resolved IP set for the same domain MUST NOT hit the old pinned entry.
+        let key1_changed = PinnedClientPool::normalize_key("fcm.googleapis.com", vec![addr_c]);
+        assert!(pool.get(&key1_changed, t0 + Duration::from_secs(11)).is_none());
+
+        // Fill capacity (2) and verify LRU eviction removes the least-recently-used entry.
+        let key2 = PinnedClientPool::normalize_key("web.push.apple.com", vec![addr_b]);
+        let c2 = build_pinned_client(&key2.0, &key2.1).expect("build c2");
+        pool.insert(key2.clone(), c2, t0 + Duration::from_secs(12));
+        // Touch key1 so key2 becomes LRU.
+        assert!(pool.get(&key1, t0 + Duration::from_secs(15)).is_some());
+        let key3 = PinnedClientPool::normalize_key("updates.push.services.mozilla.com", vec![addr_c]);
+        let c3 = build_pinned_client(&key3.0, &key3.1).expect("build c3");
+        pool.insert(key3.clone(), c3, t0 + Duration::from_secs(16));
+        assert_eq!(pool.entries.len(), 2);
+        assert!(pool.get(&key1, t0 + Duration::from_secs(17)).is_some());
+        assert!(pool.get(&key2, t0 + Duration::from_secs(17)).is_none());
+        assert!(pool.get(&key3, t0 + Duration::from_secs(17)).is_some());
+
+        // After TTL expires, cached clients are purged so fresh DNS-pinned clients are rebuilt.
+        assert!(pool.get(&key1, t0 + Duration::from_secs(61)).is_none());
     }
 }

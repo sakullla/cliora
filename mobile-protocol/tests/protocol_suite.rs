@@ -1418,6 +1418,7 @@ fn rpc_event_attention_and_secret_notice_roundtrips() {
                     settled: false,
                     already_settled: true,
                     detail: Some("settled on desktop".to_owned()),
+                    batch_results: None,
                 }),
             },
         },

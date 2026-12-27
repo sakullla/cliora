@@ -183,6 +183,25 @@ pub struct BatchPermissionDecision {
     pub cancelled: bool,
 }
 
+/// Per-item execution status inside a batch tool permission acknowledgement (R1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatchPermissionItemStatus {
+    Settled,
+    AlreadySettled,
+    Failed,
+}
+
+/// Per-item outcome returned in `ActionAckPayload::batch_results` for
+/// `RpcRequest::AcpRespondBatchPermission` (R1).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BatchPermissionItemResult {
+    pub request_id: String,
+    pub status: BatchPermissionItemStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Three-way out-of-directory access approval decision matching desktop `acp_respond_access` (R4).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1158,7 +1177,7 @@ pub struct WorkbenchSnapshotPayload {
     pub unattached_remote_sessions: Vec<serde_json::Value>,
 }
 
-/// ACP reconnect catch-up response (R2, ADR-3: 512-event ring buffer or full snapshot fallback).
+/// ACP reconnect catch-up response (R2, R9, ADR-3: 2048-event ring buffer or full snapshot fallback).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum AcpCatchUpPayload {
@@ -1175,7 +1194,7 @@ pub enum AcpCatchUpPayload {
     },
 }
 
-/// Generic acknowledgement payload for mutating RPCs and idempotent approvals (R3, ADR-4).
+/// Generic acknowledgement payload for mutating RPCs and idempotent approvals (R1, R3, ADR-4).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ActionAckPayload {
     pub settled: bool,
@@ -1183,6 +1202,10 @@ pub struct ActionAckPayload {
     pub already_settled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Optional per-item results returned by `RpcRequest::AcpRespondBatchPermission` (R1).
+    /// Omitted on wire for ordinary ACKs so older clients deserialize without changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_results: Option<Vec<BatchPermissionItemResult>>,
 }
 
 /// PTY replay payload with truncation flag and active width ownership (R2, R6, ADR-3).

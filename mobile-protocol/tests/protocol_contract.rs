@@ -1,8 +1,10 @@
 //! Protocol contract tests for incremental `cliora-remote-v1` ACP RPCs (R7, ADR-3).
 
 use mobile_protocol::{
-    authorize, classify_forbidden_raw_method, AuthzPolicy, AuthzTier, DevicePermission, ErrorCode,
+    authorize, classify_forbidden_raw_method, ActionAckPayload, AuthzPolicy, AuthzTier,
+    BatchPermissionItemResult, BatchPermissionItemStatus, DevicePermission, ErrorCode,
     RemoteAcpAttachment, RemoteAcpForkPrompt, RpcRequest, RpcResponse, RpcResult, WireMessage,
+    ACP_EVENT_CATCHUP_CAPACITY,
 };
 use serde_json::json;
 
@@ -307,5 +309,94 @@ fn redlines_and_unknown_variant_classification_are_preserved() {
     assert!(
         err.to_string().contains("unknown variant"),
         "expected serde error containing 'unknown variant', got: {err}"
+    );
+}
+
+#[test]
+fn action_ack_batch_results_is_backward_compatible_and_catchup_capacity_is_2048() {
+    assert_eq!(ACP_EVENT_CATCHUP_CAPACITY, 2048);
+
+    // 1. Ordinary ActionAck without batch_results omits the key on the wire.
+    let ordinary = ActionAckPayload {
+        settled: true,
+        already_settled: false,
+        detail: Some("ok".to_owned()),
+        batch_results: None,
+    };
+    let ordinary_val = serde_json::to_value(&ordinary).expect("serialize ordinary ack");
+    assert!(ordinary_val.get("batch_results").is_none());
+
+    // 2. Legacy server payload omitting batch_results deserializes cleanly.
+    let legacy_json = json!({
+        "settled": false,
+        "already_settled": true,
+        "detail": "settled on desktop"
+    });
+    let parsed_legacy: ActionAckPayload =
+        serde_json::from_value(legacy_json).expect("deserialize legacy ack");
+    assert_eq!(parsed_legacy.batch_results, None);
+    assert!(parsed_legacy.already_settled);
+
+    // 3. Batch ActionAck with per-item results roundtrips and omits None error fields.
+    let batch_ack = WireMessage::Response {
+        id: 101,
+        result: RpcResult::Ok {
+            data: RpcResponse::ActionAck(ActionAckPayload {
+                settled: true,
+                already_settled: false,
+                detail: Some("1 settled, 1 already settled, 1 failed".to_owned()),
+                batch_results: Some(vec![
+                    BatchPermissionItemResult {
+                        request_id: "req-1".to_owned(),
+                        status: BatchPermissionItemStatus::Settled,
+                        error: None,
+                    },
+                    BatchPermissionItemResult {
+                        request_id: "req-2".to_owned(),
+                        status: BatchPermissionItemStatus::AlreadySettled,
+                        error: None,
+                    },
+                    BatchPermissionItemResult {
+                        request_id: "req-3".to_owned(),
+                        status: BatchPermissionItemStatus::Failed,
+                        error: Some("request expired".to_owned()),
+                    },
+                ]),
+            }),
+        },
+    };
+    let encoded = serde_json::to_value(&batch_ack).expect("serialize batch ack");
+    let items = encoded["result"]["data"]["payload"]["batch_results"]
+        .as_array()
+        .expect("batch_results array");
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["request_id"], "req-1");
+    assert_eq!(items[0]["status"], "settled");
+    assert!(items[0].get("error").is_none());
+    assert_eq!(items[1]["status"], "already_settled");
+    assert!(items[1].get("error").is_none());
+    assert_eq!(items[2]["status"], "failed");
+    assert_eq!(items[2]["error"], "request expired");
+
+    let decoded: WireMessage = serde_json::from_value(encoded.clone()).expect("decode batch ack");
+    assert_eq!(decoded, batch_ack);
+
+    // 4. Older client schema without `batch_results` ignores the new field safely.
+    #[derive(serde::Deserialize)]
+    struct LegacyActionAckClientView {
+        settled: bool,
+        #[serde(default)]
+        already_settled: bool,
+        #[serde(default)]
+        detail: Option<String>,
+    }
+    let old_view: LegacyActionAckClientView =
+        serde_json::from_value(encoded["result"]["data"]["payload"].clone())
+            .expect("legacy client must deserialize new batch ActionAckPayload");
+    assert!(old_view.settled);
+    assert!(!old_view.already_settled);
+    assert_eq!(
+        old_view.detail.as_deref(),
+        Some("1 settled, 1 already settled, 1 failed")
     );
 }

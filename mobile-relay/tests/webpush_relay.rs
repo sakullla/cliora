@@ -423,3 +423,119 @@ async fn webpush_relay_rejects_duplicate_content_length_composite_te_and_oversiz
 
     handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn webpush_openmetrics_counts_ok_gone_failed_and_auth_without_leaking_secrets() {
+    let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+
+    let mock_task = tokio::spawn(async move {
+        for status_line in ["201 Created", "410 Gone", "502 Bad Gateway"] {
+            let (mut sock, _) = mock_listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = sock.read(&mut buf).await.unwrap();
+            let resp = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let token = b"webpush-metrics-secret-token".to_vec();
+    let cfg = RelayConfig::with_static_token(loopback_ephemeral(), token.clone())
+        .enable_web_push(true)
+        .allow_loopback_web_push(true)
+        .metrics_bind_addr(loopback_ephemeral());
+    let handle = RelayServer::bind(cfg).await.unwrap();
+    let relay_url = format!("http://{}/webpush/deliver", handle.local_addr());
+    let metrics_url = handle.metrics_url().expect("metrics url");
+    let client = reqwest::Client::new();
+    let room_id = "room-wp-metrics-private";
+
+    // 1. Missing auth -> auth_failed_total += 1
+    let unauth = client
+        .post(&relay_url)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status().as_u16(), 401);
+
+    // 2. Deliver 201 OK, 410 Gone, 502 Failed.
+    let ts = unix_now();
+    for idx in 1..=3 {
+        let nonce = format!("wp-m-nonce-{idx}");
+        let mac = compute_relay_register_mac(
+            &token,
+            room_id,
+            RelayRole::Host,
+            Some("webpush"),
+            0,
+            ts,
+            &nonce,
+        )
+        .unwrap();
+        let resp = client
+            .post(&relay_url)
+            .header("X-Cliora-Room-Id", room_id)
+            .header("X-Cliora-Timestamp", ts.to_string())
+            .header("X-Cliora-Nonce", &nonce)
+            .header("X-Cliora-Mac", &mac)
+            .json(&serde_json::json!({
+                "endpoint": format!("http://{mock_addr}/sub/{idx}"),
+                "authorization": "vapid t=hdr.pay.sig, k=BPubKey",
+                "ciphertext_b64": B64_STD.encode([0x33u8; 64]),
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+    }
+
+    // 3. Replayed nonce -> nonce_replayed_total += 1, auth_failed_total += 1
+    let replay_mac = compute_relay_register_mac(
+        &token,
+        room_id,
+        RelayRole::Host,
+        Some("webpush"),
+        0,
+        ts,
+        "wp-m-nonce-1",
+    )
+    .unwrap();
+    let replay = client
+        .post(&relay_url)
+        .header("X-Cliora-Room-Id", room_id)
+        .header("X-Cliora-Timestamp", ts.to_string())
+        .header("X-Cliora-Nonce", "wp-m-nonce-1")
+        .header("X-Cliora-Mac", &replay_mac)
+        .json(&serde_json::json!({
+            "endpoint": format!("http://{mock_addr}/sub/replay"),
+            "authorization": "vapid t=hdr.pay.sig, k=BPubKey",
+            "ciphertext_b64": B64_STD.encode([0x33u8; 64]),
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay.status().as_u16(), 401);
+
+    mock_task.await.unwrap();
+
+    let metrics_text = client
+        .get(&metrics_url)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(metrics_text.contains("cliora_relay_webpush_ok_total 1\n"), "metrics={metrics_text}");
+    assert!(metrics_text.contains("cliora_relay_webpush_gone_total 1\n"), "metrics={metrics_text}");
+    assert!(metrics_text.contains("cliora_relay_webpush_failed_total 1\n"), "metrics={metrics_text}");
+    assert!(metrics_text.contains("cliora_relay_nonce_replayed_total 1\n"), "metrics={metrics_text}");
+    assert!(metrics_text.contains("cliora_relay_auth_failed_total 2\n"), "metrics={metrics_text}");
+    assert!(!metrics_text.contains(room_id));
+    assert!(!metrics_text.contains("webpush-metrics-secret-token"));
+
+    handle.shutdown().await;
+}

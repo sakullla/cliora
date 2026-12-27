@@ -67,9 +67,11 @@ Both `openssl rand -base64 32` (Option A) and `cliora-mobile-relay derive-token`
 
 | Endpoint | Method | Description |
 |---|---|---|
-| `/healthz` | `GET`, `HEAD` | Returns `200 OK` JSON with `status`, `protocol`, `uptime_secs`, `active_rooms`, `active_connections`, `max_connections`, and `max_frame_bytes`. Contains **no** room IDs, client IDs, or secrets. |
+| `/healthz` | `GET`, `HEAD` | Returns `200 OK` JSON with `status`, `protocol`, `uptime_secs`, `active_rooms`, `active_connections`, `max_connections`, `max_frame_bytes`, and `web_push_relay_enabled`. Contains **no** room IDs, client IDs, or secrets. |
 | `/ws` | `GET` (WebSocket Upgrade) | Binary `cliora-remote-v2` `RelayFrame` endpoint for desktop hosts (`role: "host"`) and mobile clients (`role: "client"`). |
-| `/*` *(optional)* | `GET`, `HEAD` | Serves read-only static Web/PWA companion files with HTTP/1.1 keep-alive, `ETag`/`304`, `gzip` compression, and SPA fallback to `index.html` when `--web-dir` / `CLIORA_RELAY_WEB_DIR` is configured. Unconfigured relays return `404 Not Found`; `/healthz` and `/ws` always take precedence. |
+| `/webpush/deliver` *(optional)* | `POST` | HMAC-authenticated stateless `aes128gcm` Web Push forwarder (enabled only when `--enable-web-push` / `CLIORA_RELAY_ENABLE_WEB_PUSH=true` is set). Reuses a bounded TTL DNS-pinned HTTP client pool while enforcing per-request private/loopback SSRF checks. |
+| `/*` *(optional)* | `GET`, `HEAD` | Serves read-only static Web/PWA companion files with HTTP/1.1 keep-alive, LRU hot-asset caching, `ETag`/`304`, `gzip` compression, `X-Frame-Options: DENY`, PWA-compatible `Content-Security-Policy`, and SPA fallback to `index.html` when `--web-dir` / `CLIORA_RELAY_WEB_DIR` is configured. Unconfigured relays return `404 Not Found`; `/healthz`, `/ws`, and `/webpush/deliver` always take precedence. |
+| `/metrics` *(optional, separate listener)* | `GET`, `HEAD` | Served exclusively on `--metrics-bind <ADDR>` (`CLIORA_RELAY_METRICS_BIND`, disabled by default). Exposes OpenMetrics/Prometheus counters and gauges (active rooms/connections, auth, replay, rate limits, host preemptions, slow-consumer disconnects, forwarded frames/bytes, WebPush outcomes) with **zero** `room_id`, `conn_id`, or secret labels. |
 
 ## CLI Flags & Environment Variables
 
@@ -90,8 +92,13 @@ CLI flags override environment variables.
 | `--timeout-secs <N>` | `CLIORA_RELAY_TIMEOUT_SECS` | `60` | Peer idle timeout before disconnect |
 | `--auth-timeout-secs <N>` | `CLIORA_RELAY_AUTH_TIMEOUT_SECS` | `10` | HTTP upgrade + `Register` timeout |
 | `--clock-skew-secs <N>` | `CLIORA_RELAY_CLOCK_SKEW_SECS` | `300` | Allowed `Register.timestamp` clock skew |
-| `--outbound-queue <N>` | `CLIORA_RELAY_OUTBOUND_QUEUE` | `256` | Bounded outbound frame queue depth per peer |
+| `--outbound-queue <N>` | `CLIORA_RELAY_OUTBOUND_QUEUE` | `512` | Bounded outbound frame queue depth per peer |
 | `--web-dir <DIR>` | `CLIORA_RELAY_WEB_DIR` | *(disabled in bare binary; `/usr/share/cliora-mobile-web` in official Docker images)* | Directory of static Web/PWA companion assets (`mobile-app/dist`) to serve on `GET /*` |
+| `--enable-web-push` | `CLIORA_RELAY_ENABLE_WEB_PUSH` | `false` | Enable stateless VAPID Web Push ciphertext forwarding (`POST /webpush/deliver`) |
+| `--trusted-proxies <CIDR,...>` | `CLIORA_RELAY_TRUSTED_PROXIES` | *(empty — direct peer IP only)* | Comma-separated IPv4/IPv6 CIDR list of trusted reverse proxies; merges `X-Forwarded-For` headers and extracts the real client IP right-to-left for per-IP rate limiting. Forged headers from untrusted peers are ignored. |
+| `--log-format <text\|json>` | `CLIORA_RELAY_LOG_FORMAT` | `text` | Structured desensitized `stderr` log format (`text` or `json`) |
+| `--log-level <LEVEL>` | `CLIORA_RELAY_LOG_LEVEL` | `info` | Minimum log level (`error`, `warn`, `info`, `debug`) |
+| `--metrics-bind <ADDR>` | `CLIORA_RELAY_METRICS_BIND` | *(disabled)* | Optional separate HTTP listener serving OpenMetrics `GET /metrics` (bind to loopback e.g. `127.0.0.1:9090` so metrics stay private) |
 | `--max-unauth-connections <N>` | `CLIORA_RELAY_MAX_UNAUTH_CONNECTIONS` | `128` | Max concurrent pre-auth WebSocket handshakes |
 | `--rate-limit-burst <N>` | `CLIORA_RELAY_RATE_LIMIT_BURST` | `120` | Per-IP pre-auth request burst (`0` disables) |
 | `--rate-limit-per-sec <N>` | `CLIORA_RELAY_RATE_LIMIT_PER_SEC` | `30` | Per-IP pre-auth token refill rate per second (`0` disables) |
@@ -116,7 +123,7 @@ cliora-mobile-relay \
 This enables zero-install mobile browser pairing via `https://<your-relay-domain>/#pair=...`:
 
 - **Zero plaintext & secret isolation**: Pairing tickets are carried in the URL fragment (`#pair=...`), which browsers never transmit in HTTP requests or proxy logs. All E2EE cryptography runs in the mobile browser and `/ws` continues forwarding strictly opaque ciphertext frames.
-- **Strict static security**: Requests containing `..`, `.`, percent-encoded traversal, backslashes, control/NUL bytes, or symlinks escaping `--web-dir` are rejected with `404 Not Found` (never falling back to `index.html`). All static responses include `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`; `index.html` is served with `Cache-Control: no-store` while `/assets/*` uses immutable long-lived caching.
+- **Strict static security & LRU cache**: Requests containing `..`, `.`, percent-encoded traversal, backslashes, control/NUL bytes, or symlinks escaping `--web-dir` are rejected with `404 Not Found` (never falling back to `index.html`). All static responses (200 and 304) include `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and a PWA/Service-Worker/WebSocket-compatible `Content-Security-Policy`; hot assets are cached with bounded LRU eviction (`index.html` uses `Cache-Control: no-store` while `/assets/*` uses immutable long-lived caching).
 - **Reserved endpoints protected**: `/healthz` and `/ws` are always routed first and can never be shadowed by static files.
 
 ## Self-Hosting Deployment Guides
@@ -138,7 +145,11 @@ DynamicUser=yes
 LoadCredential=relay_token:/etc/cliora-relay/token
 ExecStart=/usr/local/bin/cliora-mobile-relay \
   --bind 127.0.0.1:8787 \
-  --token-file %d/relay_token
+  --token-file %d/relay_token \
+  --trusted-proxies 127.0.0.1/32,::1/128 \
+  --enable-web-push \
+  --log-format json \
+  --metrics-bind 127.0.0.1:9090
 Restart=on-failure
 RestartSec=3s
 NoNewPrivileges=yes
@@ -157,17 +168,20 @@ sudo systemctl enable --now cliora-mobile-relay
 curl -fsS http://127.0.0.1:8787/healthz
 ```
 
-### 2. Caddy Reverse Proxy (Automatic HTTPS / WSS)
+### 2. Caddy Reverse Proxy (Automatic HTTPS / WSS + Real Client IP)
 
 ```caddyfile
 relay.example.com {
-    reverse_proxy 127.0.0.1:8787
+    reverse_proxy 127.0.0.1:8787 {
+        # Caddy appends the real remote IP to X-Forwarded-For automatically.
+        header_up X-Real-IP {remote_host}
+    }
 }
 ```
 
-Caddy automatically negotiates HTTPS certificates and forwards WebSocket upgrades for `wss://relay.example.com/ws` as well as `https://relay.example.com/healthz`.
+Caddy automatically negotiates HTTPS certificates, appends the client IP to `X-Forwarded-For`, and forwards WebSocket upgrades for `wss://relay.example.com/ws`, `https://relay.example.com/healthz`, and `https://relay.example.com/webpush/deliver`. Run `cliora-mobile-relay` with `--trusted-proxies 127.0.0.1/32,::1/128` (or your Docker bridge CIDR) so per-IP rate limiting isolates each real client instead of sharing a single `127.0.0.1` bucket.
 
-### 3. Nginx Reverse Proxy
+### 3. Nginx Reverse Proxy (WSS + Real Client IP)
 
 ```nginx
 server {
@@ -187,18 +201,31 @@ server {
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Real-IP $remote_addr;
         proxy_read_timeout 120s;
         proxy_send_timeout 120s;
         proxy_buffering off;
+    }
+
+    location = /webpush/deliver {
+        proxy_pass http://127.0.0.1:8787/webpush/deliver;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Real-IP $remote_addr;
     }
 
     # Optional: include when `--web-dir` / `CLIORA_RELAY_WEB_DIR` is enabled for Web/PWA hosting.
     location / {
         proxy_pass http://127.0.0.1:8787;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Real-IP $remote_addr;
     }
 }
 ```
+
+Pass `--trusted-proxies 127.0.0.1/32,::1/128` (or the reverse proxy's LAN/Docker CIDR) to `cliora-mobile-relay` so Nginx's `X-Forwarded-For` chain is honored right-to-left. Never expose `--metrics-bind` (e.g. `127.0.0.1:9090`) through the public Nginx/Caddy server block.
 
 ### 4. Docker / Docker Compose (GHCR Prebuilt Multi-Arch Image)
 

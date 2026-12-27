@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -43,7 +43,7 @@ pub const DEFAULT_MAX_CLIENTS_PER_ROOM: usize = 16;
 pub const DEFAULT_AUTH_TIMEOUT_SECS: u64 = 10;
 
 /// Default per-connection bounded outbound frame queue depth.
-pub const DEFAULT_OUTBOUND_QUEUE_CAPACITY: usize = 256;
+pub const DEFAULT_OUTBOUND_QUEUE_CAPACITY: usize = 512;
 
 /// Default maximum concurrent pre-auth WebSocket connections awaiting upgrade/registration.
 pub const DEFAULT_MAX_UNAUTH_CONNECTIONS: usize = 128;
@@ -67,6 +67,296 @@ pub enum RelayError {
     },
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// Output format for relay operational logs written to `stderr`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LogFormat {
+    #[default]
+    Text,
+    Json,
+}
+
+impl LogFormat {
+    /// Parse `"text"` or `"json"` (ASCII case-insensitive).
+    pub fn parse(raw: &str) -> Result<Self, RelayError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "text" => Ok(Self::Text),
+            "json" => Ok(Self::Json),
+            other => Err(RelayError::InvalidConfig(format!(
+                "invalid log format '{other}' (expected 'text' or 'json')"
+            ))),
+        }
+    }
+}
+
+/// Verbosity threshold for relay operational logs written to `stderr`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
+pub enum LogLevel {
+    Error = 1,
+    Warn = 2,
+    #[default]
+    Info = 3,
+    Debug = 4,
+}
+
+impl LogLevel {
+    /// Parse `"error"`, `"warn"`, `"info"`, or `"debug"` (ASCII case-insensitive).
+    pub fn parse(raw: &str) -> Result<Self, RelayError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "error" => Ok(Self::Error),
+            "warn" | "warning" => Ok(Self::Warn),
+            "info" => Ok(Self::Info),
+            "debug" => Ok(Self::Debug),
+            other => Err(RelayError::InvalidConfig(format!(
+                "invalid log level '{other}' (expected 'error', 'warn', 'info', or 'debug')"
+            ))),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+        }
+    }
+
+    pub const fn allows(self, event_level: Self) -> bool {
+        (event_level as u8) <= (self as u8)
+    }
+}
+
+fn sanitize_log_value(val: &str) -> String {
+    val.chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect()
+}
+
+/// Format a single desensitized operational log line in `text` or `json` format.
+///
+/// Callers MUST NEVER pass `room_id`, `conn_id`, tokens, secrets, nonces, or ciphertext payloads.
+pub fn format_log_line(
+    format: LogFormat,
+    level: LogLevel,
+    event: &str,
+    fields: &[(&str, &str)],
+) -> String {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let clean_event = sanitize_log_value(event);
+    match format {
+        LogFormat::Text => {
+            let mut out = format!(
+                "{ts} [{}] cliora-mobile-relay {clean_event}",
+                level.as_str().to_ascii_uppercase()
+            );
+            for (k, v) in fields {
+                let clean_v = sanitize_log_value(v);
+                out.push(' ');
+                out.push_str(k);
+                out.push('=');
+                if clean_v.is_empty()
+                    || clean_v
+                        .bytes()
+                        .any(|b| b.is_ascii_whitespace() || b == b'"')
+                {
+                    let escaped = serde_json::to_string(&clean_v).unwrap_or_else(|_| "\"\"".to_owned());
+                    out.push_str(&escaped);
+                } else {
+                    out.push_str(&clean_v);
+                }
+            }
+            out
+        }
+        LogFormat::Json => {
+            let mut map = serde_json::Map::with_capacity(fields.len() + 3);
+            map.insert("ts".to_owned(), serde_json::Value::from(ts));
+            map.insert("level".to_owned(), serde_json::Value::from(level.as_str()));
+            map.insert("event".to_owned(), serde_json::Value::from(clean_event));
+            for (k, v) in fields {
+                map.insert((*k).to_owned(), serde_json::Value::from(sanitize_log_value(v)));
+            }
+            serde_json::Value::Object(map).to_string()
+        }
+    }
+}
+
+/// Emit a desensitized operational log line to `stderr` when `level` is enabled by `max_level`.
+pub fn emit_log(
+    format: LogFormat,
+    max_level: LogLevel,
+    level: LogLevel,
+    event: &str,
+    fields: &[(&str, &str)],
+) {
+    if max_level.allows(level) {
+        eprintln!("{}", format_log_line(format, level, event, fields));
+    }
+}
+
+/// Pure-stdlib IPv4 or IPv6 CIDR block used for trusted reverse-proxy matching.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IpCidr {
+    V4 { network: u32, prefix: u8 },
+    V6 { network: u128, prefix: u8 },
+}
+
+impl IpCidr {
+    /// Parse an IPv4/IPv6 CIDR (`127.0.0.1/32`, `10.0.0.0/8`, `::1/128`, `fc00::/7`)
+    /// or a bare IP address (treated as `/32` for IPv4 or `/128` for IPv6).
+    pub fn parse(raw: &str) -> Result<Self, RelayError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(RelayError::InvalidConfig(
+                "trusted proxy CIDR entry must not be empty".to_owned(),
+            ));
+        }
+        match trimmed.split_once('/') {
+            Some((ip_part, prefix_part)) => {
+                let ip: IpAddr = ip_part.trim().parse().map_err(|err| {
+                    RelayError::InvalidConfig(format!("invalid trusted proxy CIDR '{trimmed}': {err}"))
+                })?;
+                let prefix: u8 = prefix_part.trim().parse().map_err(|err| {
+                    RelayError::InvalidConfig(format!(
+                        "invalid CIDR prefix length in '{trimmed}': {err}"
+                    ))
+                })?;
+                match ip {
+                    IpAddr::V4(v4) => {
+                        if prefix > 32 {
+                            return Err(RelayError::InvalidConfig(format!(
+                                "IPv4 CIDR prefix length {prefix} exceeds 32 in '{trimmed}'"
+                            )));
+                        }
+                        let mask = ipv4_prefix_mask(prefix);
+                        Ok(Self::V4 {
+                            network: u32::from(v4) & mask,
+                            prefix,
+                        })
+                    }
+                    IpAddr::V6(v6) => {
+                        if prefix > 128 {
+                            return Err(RelayError::InvalidConfig(format!(
+                                "IPv6 CIDR prefix length {prefix} exceeds 128 in '{trimmed}'"
+                            )));
+                        }
+                        let mask = ipv6_prefix_mask(prefix);
+                        Ok(Self::V6 {
+                            network: u128::from(v6) & mask,
+                            prefix,
+                        })
+                    }
+                }
+            }
+            None => {
+                let ip: IpAddr = trimmed.parse().map_err(|err| {
+                    RelayError::InvalidConfig(format!("invalid trusted proxy IP '{trimmed}': {err}"))
+                })?;
+                Ok(match ip {
+                    IpAddr::V4(v4) => Self::V4 {
+                        network: u32::from(v4),
+                        prefix: 32,
+                    },
+                    IpAddr::V6(v6) => Self::V6 {
+                        network: u128::from(v6),
+                        prefix: 128,
+                    },
+                })
+            }
+        }
+    }
+
+    /// Return `true` if `ip` (or its unwrapped IPv4-mapped IPv6 address) falls inside this CIDR.
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match (*self, ip) {
+            (Self::V4 { network, prefix }, IpAddr::V4(v4)) => {
+                (u32::from(v4) & ipv4_prefix_mask(prefix)) == network
+            }
+            (Self::V4 { network, prefix }, IpAddr::V6(v6)) => v6
+                .to_ipv4_mapped()
+                .is_some_and(|v4| (u32::from(v4) & ipv4_prefix_mask(prefix)) == network),
+            (Self::V6 { network, prefix }, IpAddr::V6(v6)) => {
+                (u128::from(v6) & ipv6_prefix_mask(prefix)) == network
+            }
+            (Self::V6 { network, prefix }, IpAddr::V4(v4)) => {
+                let mapped = v4.to_ipv6_mapped();
+                (u128::from(mapped) & ipv6_prefix_mask(prefix)) == network
+            }
+        }
+    }
+}
+
+fn ipv4_prefix_mask(prefix: u8) -> u32 {
+    if prefix == 0 {
+        0
+    } else {
+        !0u32 << (32 - prefix)
+    }
+}
+
+fn ipv6_prefix_mask(prefix: u8) -> u128 {
+    if prefix == 0 {
+        0
+    } else {
+        !0u128 << (128 - prefix)
+    }
+}
+
+/// Allowlist of reverse proxies trusted to supply `X-Forwarded-For` headers for per-IP rate limiting.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TrustedProxySet {
+    cidrs: Vec<IpCidr>,
+}
+
+impl TrustedProxySet {
+    /// Parse a comma-separated list of IPv4/IPv6 CIDRs (empty string yields an empty set).
+    pub fn parse_list(raw: &str) -> Result<Self, RelayError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(Self::default());
+        }
+        let mut cidrs = Vec::new();
+        for part in trimmed.split(',') {
+            cidrs.push(IpCidr::parse(part)?);
+        }
+        Ok(Self { cidrs })
+    }
+
+    pub fn from_cidrs(cidrs: Vec<IpCidr>) -> Self {
+        Self { cidrs }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cidrs.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.cidrs.len()
+    }
+
+    pub fn extend(&mut self, other: Self) {
+        self.cidrs.extend(other.cidrs);
+    }
+
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        self.cidrs.iter().any(|cidr| cidr.contains(ip))
+    }
+
+    /// Normalize IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) to plain IPv4 so rate-limit
+    /// buckets and trusted-proxy checks treat dual-stack loopback/LAN peers consistently.
+    pub fn canonical_ip(ip: IpAddr) -> IpAddr {
+        match ip {
+            IpAddr::V4(v4) => IpAddr::V4(v4),
+            IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => IpAddr::V4(v4),
+                None => IpAddr::V6(v6),
+            },
+        }
+    }
 }
 
 /// Room authentication policy enforced on every incoming `RelayFrame::Register`.
@@ -216,6 +506,14 @@ pub struct RelayConfig {
     pub per_ip_rate_limit_burst: usize,
     /// Per-IP pre-auth request token refill rate per second (`0` disables rate limiting).
     pub per_ip_rate_limit_per_sec: u32,
+    /// Reverse proxies trusted to provide `X-Forwarded-For` real client IPs for rate limiting.
+    pub trusted_proxies: TrustedProxySet,
+    /// Structured log format written to `stderr` (`text` | `json`).
+    pub log_format: LogFormat,
+    /// Minimum severity threshold for operational logs written to `stderr`.
+    pub log_level: LogLevel,
+    /// Optional separate HTTP listener address serving OpenMetrics `GET /metrics` (disabled by default).
+    pub metrics_bind_addr: Option<SocketAddr>,
 }
 
 impl RelayConfig {
@@ -261,6 +559,10 @@ impl RelayConfig {
             max_unauthenticated_connections: DEFAULT_MAX_UNAUTH_CONNECTIONS,
             per_ip_rate_limit_burst: DEFAULT_PER_IP_RATE_LIMIT_BURST,
             per_ip_rate_limit_per_sec: DEFAULT_PER_IP_RATE_LIMIT_PER_SEC,
+            trusted_proxies: TrustedProxySet::default(),
+            log_format: LogFormat::default(),
+            log_level: LogLevel::default(),
+            metrics_bind_addr: None,
         }
     }
 
@@ -344,6 +646,30 @@ impl RelayConfig {
         self
     }
 
+    /// Configure trusted reverse-proxy CIDRs whose `X-Forwarded-For` headers are honored for rate limiting.
+    pub fn trusted_proxies(mut self, proxies: TrustedProxySet) -> Self {
+        self.trusted_proxies = proxies;
+        self
+    }
+
+    /// Configure structured log output format (`text` or `json`).
+    pub fn log_format(mut self, format: LogFormat) -> Self {
+        self.log_format = format;
+        self
+    }
+
+    /// Configure minimum operational log severity level.
+    pub fn log_level(mut self, level: LogLevel) -> Self {
+        self.log_level = level;
+        self
+    }
+
+    /// Configure a dedicated HTTP listen address for the OpenMetrics `/metrics` endpoint.
+    pub fn metrics_bind_addr(mut self, addr: SocketAddr) -> Self {
+        self.metrics_bind_addr = Some(addr);
+        self
+    }
+
     /// Validate all bounds and authentication invariants before binding.
     pub fn validate(&self) -> Result<(), RelayError> {
         self.auth.validate()?;
@@ -397,6 +723,14 @@ impl RelayConfig {
         if let Some(ref web_dir) = self.web_dir {
             crate::web::validate_web_dir(web_dir)?;
         }
+        if let Some(metrics_addr) = self.metrics_bind_addr {
+            if metrics_addr.port() != 0 && metrics_addr == self.bind_addr {
+                return Err(RelayError::InvalidConfig(format!(
+                    "metrics_bind_addr ({metrics_addr}) must differ from bind_addr ({})",
+                    self.bind_addr
+                )));
+            }
+        }
         Ok(())
     }
 }
@@ -416,6 +750,7 @@ fn expand_token_candidates(token: &Zeroizing<Vec<u8>>) -> Vec<Zeroizing<Vec<u8>>
 }
 
 /// Parsed CLI command for `cliora-mobile-relay`.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum CliCommand {
     Help,
@@ -530,6 +865,20 @@ where
         "CLIORA_RELAY_RATE_LIMIT_PER_SEC",
         u64::from(DEFAULT_PER_IP_RATE_LIMIT_PER_SEC),
     )?;
+    let env_trusted_proxies = match get_non_empty_env(&get_env, "CLIORA_RELAY_TRUSTED_PROXIES") {
+        Some(raw) => TrustedProxySet::parse_list(&raw)?,
+        None => TrustedProxySet::default(),
+    };
+    let mut cli_trusted_proxies: Option<TrustedProxySet> = None;
+    let mut log_format = match get_non_empty_env(&get_env, "CLIORA_RELAY_LOG_FORMAT") {
+        Some(raw) => LogFormat::parse(&raw)?,
+        None => LogFormat::default(),
+    };
+    let mut log_level = match get_non_empty_env(&get_env, "CLIORA_RELAY_LOG_LEVEL") {
+        Some(raw) => LogLevel::parse(&raw)?,
+        None => LogLevel::default(),
+    };
+    let mut metrics_bind_str = get_non_empty_env(&get_env, "CLIORA_RELAY_METRICS_BIND");
 
     let mut idx = 0usize;
     while idx < args.len() {
@@ -596,6 +945,30 @@ where
             }
             "--rate-limit-per-sec" => {
                 rate_limit_per_sec = parse_u64_flag(args, &mut idx, "--rate-limit-per-sec")?;
+            }
+            "--trusted-proxies" => {
+                let raw = next_arg(args, &mut idx, "--trusted-proxies")?;
+                let parsed = TrustedProxySet::parse_list(&raw)?;
+                match cli_trusted_proxies.as_mut() {
+                    Some(existing) => existing.extend(parsed),
+                    None => cli_trusted_proxies = Some(parsed),
+                }
+            }
+            "--log-format" => {
+                let raw = next_arg(args, &mut idx, "--log-format")?;
+                log_format = LogFormat::parse(&raw)?;
+            }
+            "--log-level" => {
+                let raw = next_arg(args, &mut idx, "--log-level")?;
+                log_level = LogLevel::parse(&raw)?;
+            }
+            "--metrics-bind" => {
+                let raw = next_arg(args, &mut idx, "--metrics-bind")?;
+                if raw.trim().is_empty() {
+                    metrics_bind_str = None;
+                } else {
+                    metrics_bind_str = Some(raw);
+                }
             }
             unknown => {
                 return Err(RelayError::InvalidConfig(format!(
@@ -665,13 +1038,24 @@ where
     if let Some(dir) = web_dir {
         config = config.web_dir(dir);
     }
+    let trusted_proxies = cli_trusted_proxies.unwrap_or(env_trusted_proxies);
     config = config
         .enable_web_push(enable_web_push)
         .max_unauthenticated_connections(max_unauth_connections)
         .rate_limit_per_ip(
             rate_limit_burst,
             u32::try_from(rate_limit_per_sec).unwrap_or(u32::MAX),
-        );
+        )
+        .trusted_proxies(trusted_proxies)
+        .log_format(log_format)
+        .log_level(log_level);
+
+    if let Some(metrics_str) = metrics_bind_str {
+        let metrics_addr: SocketAddr = metrics_str.parse().map_err(|err| {
+            RelayError::InvalidConfig(format!("invalid metrics bind address '{metrics_str}': {err}"))
+        })?;
+        config = config.metrics_bind_addr(metrics_addr);
+    }
 
     config.validate()?;
     Ok(CliCommand::Serve(config))
@@ -809,11 +1193,18 @@ OPTIONS:
   --timeout-secs <SECS>         Peer idle timeout in seconds (default: 60)
   --auth-timeout-secs <SECS>    Upgrade + registration timeout in seconds (default: 10)
   --clock-skew-secs <SECS>      Allowed Register timestamp skew in seconds (default: 300)
-  --outbound-queue <N>          Per-connection bounded outbound frame queue (default: 256)
+  --outbound-queue <N>          Per-connection bounded outbound frame queue (default: 512)
   --web-dir <DIR>               Optional directory of static Web/PWA companion assets to serve
                                 (env: CLIORA_RELAY_WEB_DIR)
   --enable-web-push             Enable stateless VAPID Web Push ciphertext forwarding
                                 (env: CLIORA_RELAY_ENABLE_WEB_PUSH)
+  --trusted-proxies <CIDR,...>  Comma-separated IPv4/IPv6 CIDR list of trusted reverse proxies
+                                whose X-Forwarded-For headers are used for rate limiting
+                                (env: CLIORA_RELAY_TRUSTED_PROXIES, default: empty)
+  --log-format <text|json>      Structured stderr log format (env: CLIORA_RELAY_LOG_FORMAT, default: text)
+  --log-level <LEVEL>           Log level: error|warn|info|debug (env: CLIORA_RELAY_LOG_LEVEL, default: info)
+  --metrics-bind <ADDR>         Optional separate HTTP bind address serving OpenMetrics GET /metrics
+                                (env: CLIORA_RELAY_METRICS_BIND, recommended: 127.0.0.1:9090)
   --max-unauth-connections <N>  Max concurrent pre-auth WS handshakes (default: 128)
   --rate-limit-burst <N>        Per-IP pre-auth burst capacity, 0 disables (default: 120)
   --rate-limit-per-sec <N>      Per-IP pre-auth refill tokens/sec, 0 disables (default: 30)
@@ -825,4 +1216,123 @@ ENDPOINTS:
   GET /ws                       WebSocket endpoint for cliora-remote-v2 relay frames
   POST /webpush/deliver         Optional HMAC-authenticated opaque aes128gcm Web Push forwarder
   GET /*                        Optional static Web/PWA companion assets (when --web-dir is set)
+  GET /metrics                  Optional OpenMetrics endpoint on --metrics-bind listener
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusted_proxy_cidr_parsing_and_matching_covers_v4_v6_and_mapped() {
+        let set = TrustedProxySet::parse_list("127.0.0.1/32, 10.0.0.0/8, ::1/128, fc00::/7, 192.0.2.10")
+            .expect("parse trusted proxies");
+        assert_eq!(set.len(), 5);
+        assert!(set.contains("127.0.0.1".parse().unwrap()));
+        assert!(set.contains("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(set.contains("10.42.0.7".parse().unwrap()));
+        assert!(set.contains("::ffff:10.42.0.7".parse().unwrap()));
+        assert!(set.contains("::1".parse().unwrap()));
+        assert!(set.contains("fd12:3456::1".parse().unwrap()));
+        assert!(set.contains("192.0.2.10".parse().unwrap()));
+
+        assert!(!set.contains("192.0.2.11".parse().unwrap()));
+        assert!(!set.contains("203.0.113.5".parse().unwrap()));
+        assert!(!set.contains("2001:db8::1".parse().unwrap()));
+
+        assert!(TrustedProxySet::parse_list("").unwrap().is_empty());
+        assert!(TrustedProxySet::parse_list("127.0.0.1/33").is_err());
+        assert!(TrustedProxySet::parse_list("::1/129").is_err());
+        assert!(TrustedProxySet::parse_list("not-a-cidr").is_err());
+        assert!(TrustedProxySet::parse_list("127.0.0.1/32,").is_err());
+    }
+
+    #[test]
+    fn structured_log_formatting_supports_text_and_valid_json() {
+        let text = format_log_line(
+            LogFormat::Text,
+            LogLevel::Warn,
+            "rate_limited",
+            &[("reason", "ip_bucket\nforged"), ("code", "429")],
+        );
+        assert!(text.contains("[WARN] cliora-mobile-relay rate_limited"));
+        assert!(!text.contains('\n'));
+        assert!(text.contains("code=429"));
+
+        let json_line = format_log_line(
+            LogFormat::Json,
+            LogLevel::Info,
+            "relay_started",
+            &[("bind", "127.0.0.1:8787"), ("web_push", "true")],
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&json_line).expect("valid json log");
+        assert_eq!(parsed["level"], "info");
+        assert_eq!(parsed["event"], "relay_started");
+        assert_eq!(parsed["bind"], "127.0.0.1:8787");
+        assert_eq!(parsed["web_push"], "true");
+        assert!(parsed["ts"].as_u64().is_some());
+    }
+
+    #[test]
+    fn cli_parses_trusted_proxies_logging_metrics_and_default_512_queue() {
+        let args: Vec<String> = [
+            "--token",
+            "tok-1",
+            "--trusted-proxies",
+            "127.0.0.1/32,::1/128",
+            "--log-format",
+            "json",
+            "--log-level",
+            "debug",
+            "--metrics-bind",
+            "127.0.0.1:9090",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let cmd = parse_cli_args(&args, |_| None).expect("parse cli");
+        let CliCommand::Serve(cfg) = cmd else {
+            panic!("expected Serve");
+        };
+        assert_eq!(cfg.outbound_queue_capacity, 512);
+        assert_eq!(cfg.trusted_proxies.len(), 2);
+        assert_eq!(cfg.log_format, LogFormat::Json);
+        assert_eq!(cfg.log_level, LogLevel::Debug);
+        assert_eq!(cfg.metrics_bind_addr, Some("127.0.0.1:9090".parse().unwrap()));
+
+        // Env defaults work too.
+        let env_cmd = parse_cli_args(&[], |key| match key {
+            "CLIORA_RELAY_TOKEN" => Some("tok-env".to_owned()),
+            "CLIORA_RELAY_TRUSTED_PROXIES" => Some("10.0.0.0/8".to_owned()),
+            "CLIORA_RELAY_LOG_FORMAT" => Some("json".to_owned()),
+            "CLIORA_RELAY_LOG_LEVEL" => Some("warn".to_owned()),
+            "CLIORA_RELAY_METRICS_BIND" => Some("127.0.0.1:9191".to_owned()),
+            _ => None,
+        })
+        .expect("parse env");
+        let CliCommand::Serve(env_cfg) = env_cmd else {
+            panic!("expected Serve");
+        };
+        assert!(env_cfg.trusted_proxies.contains("10.1.2.3".parse().unwrap()));
+        assert_eq!(env_cfg.log_format, LogFormat::Json);
+        assert_eq!(env_cfg.log_level, LogLevel::Warn);
+        assert_eq!(
+            env_cfg.metrics_bind_addr,
+            Some("127.0.0.1:9191".parse().unwrap())
+        );
+
+        // Same bind and metrics_bind fails closed.
+        let conflict_args: Vec<String> = [
+            "--bind",
+            "127.0.0.1:8787",
+            "--metrics-bind",
+            "127.0.0.1:8787",
+            "--token",
+            "tok",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        assert!(parse_cli_args(&conflict_args, |_| None).is_err());
+    }
+}

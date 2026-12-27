@@ -51,6 +51,11 @@ pub(crate) enum OutboundItem {
         close_code: CloseCode,
         reason: &'static str,
     },
+    /// Clean WebSocket Close frame (used after draining preceding outbound frames on host-directed disconnect).
+    Close {
+        close_code: CloseCode,
+        reason: &'static str,
+    },
 }
 
 /// Cancellation reason signaled from hub/writer to a connection's reader loop.
@@ -61,6 +66,8 @@ pub(crate) enum CancelSignal {
     ForceClose,
     /// Evicted by a newer host session; drain queued `HostReplaced` error frame before closing.
     ReplacedFlush,
+    /// Disconnected by room host (`RelayFrame::ClientDisconnected`); drain queued close frames before closing.
+    ClientKickedFlush,
 }
 
 /// Public snapshot of non-sensitive relay health and capacity metrics (returned by `GET /healthz`).
@@ -71,6 +78,41 @@ pub struct RelayStats {
     pub active_connections: usize,
     pub max_connections: usize,
     pub max_frame_bytes: usize,
+}
+
+/// Aggregate operational metrics exposed via OpenMetrics `/metrics` (zero room/client PII or secrets).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RelayMetricsSnapshot {
+    pub uptime_secs: u64,
+    pub active_rooms: usize,
+    pub active_connections: usize,
+    pub unauthenticated_connections: usize,
+    pub auth_ok_total: u64,
+    pub auth_failed_total: u64,
+    pub nonce_replayed_total: u64,
+    pub rate_limited_total: u64,
+    pub host_preemptions_total: u64,
+    pub slow_consumer_disconnects_total: u64,
+    pub forwarded_frames_total: u64,
+    pub forwarded_bytes_total: u64,
+    pub webpush_ok_total: u64,
+    pub webpush_failed_total: u64,
+    pub webpush_gone_total: u64,
+}
+
+#[derive(Default)]
+struct RelayMetrics {
+    auth_ok_total: AtomicU64,
+    auth_failed_total: AtomicU64,
+    nonce_replayed_total: AtomicU64,
+    rate_limited_total: AtomicU64,
+    host_preemptions_total: AtomicU64,
+    slow_consumer_disconnects_total: AtomicU64,
+    forwarded_frames_total: AtomicU64,
+    forwarded_bytes_total: AtomicU64,
+    webpush_ok_total: AtomicU64,
+    webpush_failed_total: AtomicU64,
+    webpush_gone_total: AtomicU64,
 }
 
 /// RAII permit enforcing `RelayConfig::max_connections`.
@@ -114,16 +156,38 @@ struct PeerHandle {
 }
 
 impl PeerHandle {
-    fn send_binary(&self, encoded: Bytes) {
+    /// Enqueue a binary frame; returns `true` if this call newly triggered a slow-consumer disconnect.
+    fn send_binary(&self, encoded: Bytes) -> bool {
         match self.tx.try_send(OutboundItem::Binary(encoded)) {
-            Ok(()) => {}
+            Ok(()) => false,
             Err(mpsc::error::TrySendError::Full(_)) => {
                 // Disconnect hopelessly stalled peers rather than silently dropping a
                 // ciphertext frame (which would desync monotonic AEAD nonces) or blocking
                 // other healthy peers in the room.
+                self.cancel.send_if_modified(|state| {
+                    if *state == CancelSignal::None {
+                        *state = CancelSignal::ForceClose;
+                        true
+                    } else {
+                        false
+                    }
+                })
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        }
+    }
+
+    fn disconnect_by_host(&self) {
+        match self.tx.try_send(OutboundItem::Close {
+            close_code: CloseCode::Policy,
+            reason: "disconnected_by_host",
+        }) {
+            Ok(()) => {
+                let _ = self.cancel.send(CancelSignal::ClientKickedFlush);
+            }
+            Err(_) => {
                 let _ = self.cancel.send(CancelSignal::ForceClose);
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => {}
         }
     }
 
@@ -324,6 +388,7 @@ pub(crate) struct RelayHub {
     rooms: RwLock<HashMap<String, Arc<RwLock<Room>>>>,
     seen_nonces: Mutex<NonceCache>,
     rate_limiter: Mutex<IpRateLimiter>,
+    metrics: RelayMetrics,
 }
 
 impl RelayHub {
@@ -341,6 +406,7 @@ impl RelayHub {
             rooms: RwLock::new(HashMap::new()),
             seen_nonces: Mutex::new(NonceCache::default()),
             rate_limiter: Mutex::new(rate_limiter),
+            metrics: RelayMetrics::default(),
         }
     }
 
@@ -357,6 +423,138 @@ impl RelayHub {
             max_connections: self.config.max_connections,
             max_frame_bytes: self.config.max_frame_bytes,
         }
+    }
+
+    pub(crate) fn metrics_snapshot(&self) -> RelayMetricsSnapshot {
+        let active_rooms = self.rooms.read().map(|r| r.len()).unwrap_or(0);
+        RelayMetricsSnapshot {
+            uptime_secs: self.started_at.elapsed().as_secs(),
+            active_rooms,
+            active_connections: self.active_connections.load(Ordering::Acquire),
+            unauthenticated_connections: self.unauthenticated_connections.load(Ordering::Acquire),
+            auth_ok_total: self.metrics.auth_ok_total.load(Ordering::Relaxed),
+            auth_failed_total: self.metrics.auth_failed_total.load(Ordering::Relaxed),
+            nonce_replayed_total: self.metrics.nonce_replayed_total.load(Ordering::Relaxed),
+            rate_limited_total: self.metrics.rate_limited_total.load(Ordering::Relaxed),
+            host_preemptions_total: self.metrics.host_preemptions_total.load(Ordering::Relaxed),
+            slow_consumer_disconnects_total: self
+                .metrics
+                .slow_consumer_disconnects_total
+                .load(Ordering::Relaxed),
+            forwarded_frames_total: self.metrics.forwarded_frames_total.load(Ordering::Relaxed),
+            forwarded_bytes_total: self.metrics.forwarded_bytes_total.load(Ordering::Relaxed),
+            webpush_ok_total: self.metrics.webpush_ok_total.load(Ordering::Relaxed),
+            webpush_failed_total: self.metrics.webpush_failed_total.load(Ordering::Relaxed),
+            webpush_gone_total: self.metrics.webpush_gone_total.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Render aggregate metrics in OpenMetrics/Prometheus text exposition format (`0.0.4`).
+    /// Never includes `room_id`, `conn_id`, client IPs, or secrets.
+    pub(crate) fn render_openmetrics(&self) -> String {
+        let m = self.metrics_snapshot();
+        format!(
+            "# HELP cliora_relay_uptime_seconds Relay process uptime in seconds.\n\
+             # TYPE cliora_relay_uptime_seconds gauge\n\
+             cliora_relay_uptime_seconds {}\n\
+             # HELP cliora_relay_active_rooms Current number of active volatile relay rooms.\n\
+             # TYPE cliora_relay_active_rooms gauge\n\
+             cliora_relay_active_rooms {}\n\
+             # HELP cliora_relay_active_connections Current number of active WebSocket connections.\n\
+             # TYPE cliora_relay_active_connections gauge\n\
+             cliora_relay_active_connections {}\n\
+             # HELP cliora_relay_unauthenticated_connections Current number of pre-auth WebSocket connections.\n\
+             # TYPE cliora_relay_unauthenticated_connections gauge\n\
+             cliora_relay_unauthenticated_connections {}\n\
+             # HELP cliora_relay_auth_ok_total Total successful room registrations.\n\
+             # TYPE cliora_relay_auth_ok_total counter\n\
+             cliora_relay_auth_ok_total {}\n\
+             # HELP cliora_relay_auth_failed_total Total failed authentication attempts.\n\
+             # TYPE cliora_relay_auth_failed_total counter\n\
+             cliora_relay_auth_failed_total {}\n\
+             # HELP cliora_relay_nonce_replayed_total Total rejected replayed authentication nonces.\n\
+             # TYPE cliora_relay_nonce_replayed_total counter\n\
+             cliora_relay_nonce_replayed_total {}\n\
+             # HELP cliora_relay_rate_limited_total Total requests rejected by rate or pre-auth limits.\n\
+             # TYPE cliora_relay_rate_limited_total counter\n\
+             cliora_relay_rate_limited_total {}\n\
+             # HELP cliora_relay_host_preemptions_total Total atomic stale-host preemptions.\n\
+             # TYPE cliora_relay_host_preemptions_total counter\n\
+             cliora_relay_host_preemptions_total {}\n\
+             # HELP cliora_relay_slow_consumer_disconnects_total Total peers disconnected due to full outbound queues.\n\
+             # TYPE cliora_relay_slow_consumer_disconnects_total counter\n\
+             cliora_relay_slow_consumer_disconnects_total {}\n\
+             # HELP cliora_relay_forwarded_frames_total Total opaque E2EE forward frames routed.\n\
+             # TYPE cliora_relay_forwarded_frames_total counter\n\
+             cliora_relay_forwarded_frames_total {}\n\
+             # HELP cliora_relay_forwarded_bytes_total Total opaque E2EE forward payload bytes routed.\n\
+             # TYPE cliora_relay_forwarded_bytes_total counter\n\
+             cliora_relay_forwarded_bytes_total {}\n\
+             # HELP cliora_relay_webpush_ok_total Total successful upstream Web Push deliveries.\n\
+             # TYPE cliora_relay_webpush_ok_total counter\n\
+             cliora_relay_webpush_ok_total {}\n\
+             # HELP cliora_relay_webpush_failed_total Total failed upstream Web Push deliveries.\n\
+             # TYPE cliora_relay_webpush_failed_total counter\n\
+             cliora_relay_webpush_failed_total {}\n\
+             # HELP cliora_relay_webpush_gone_total Total upstream Web Push deliveries returning 404/410 Gone.\n\
+             # TYPE cliora_relay_webpush_gone_total counter\n\
+             cliora_relay_webpush_gone_total {}\n",
+            m.uptime_secs,
+            m.active_rooms,
+            m.active_connections,
+            m.unauthenticated_connections,
+            m.auth_ok_total,
+            m.auth_failed_total,
+            m.nonce_replayed_total,
+            m.rate_limited_total,
+            m.host_preemptions_total,
+            m.slow_consumer_disconnects_total,
+            m.forwarded_frames_total,
+            m.forwarded_bytes_total,
+            m.webpush_ok_total,
+            m.webpush_failed_total,
+            m.webpush_gone_total,
+        )
+    }
+
+    pub(crate) fn record_auth_failed(&self) {
+        self.metrics.auth_failed_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_nonce_replayed(&self) {
+        self.metrics
+            .nonce_replayed_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_rate_limited(&self) {
+        self.metrics
+            .rate_limited_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_slow_consumer_disconnect(&self) {
+        self.metrics
+            .slow_consumer_disconnects_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_webpush_ok(&self) {
+        self.metrics
+            .webpush_ok_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_webpush_failed(&self) {
+        self.metrics
+            .webpush_failed_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_webpush_gone(&self) {
+        self.metrics
+            .webpush_gone_total
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     /// Check per-IP pre-auth rate limit token bucket.
@@ -428,13 +626,16 @@ impl RelayHub {
         tx: mpsc::Sender<OutboundItem>,
         cancel: watch::Sender<CancelSignal>,
     ) -> Result<PeerRegistration, (RelayErrorCode, String)> {
-        validate_room_id(&register.room_id)
-            .map_err(|msg| (RelayErrorCode::AuthFailed, msg.to_owned()))?;
+        if let Err(msg) = validate_room_id(&register.room_id) {
+            self.record_auth_failed();
+            return Err((RelayErrorCode::AuthFailed, msg.to_owned()));
+        }
 
         if register.nonce_b64.is_empty()
             || register.nonce_b64.len() > MAX_RELAY_NONCE_LEN
             || register.nonce_b64.chars().any(char::is_control)
         {
+            self.record_auth_failed();
             return Err((
                 RelayErrorCode::AuthFailed,
                 "invalid registration nonce".to_owned(),
@@ -455,6 +656,7 @@ impl RelayHub {
 
         let candidate_tokens = self.config.auth.resolve_room_tokens(&register.room_id);
         if candidate_tokens.is_empty() {
+            self.record_auth_failed();
             return Err((
                 RelayErrorCode::AuthFailed,
                 "room authentication failed".to_owned(),
@@ -475,6 +677,7 @@ impl RelayHub {
                     break;
                 }
                 Err(ProtocolError::ProtocolVersionMismatch { expected, actual }) => {
+                    self.record_auth_failed();
                     return Err((
                         RelayErrorCode::ProtocolVersionMismatch,
                         format!(
@@ -486,6 +689,7 @@ impl RelayHub {
             }
         }
         if !verified {
+            self.record_auth_failed();
             return Err((
                 RelayErrorCode::AuthFailed,
                 "room authentication failed".to_owned(),
@@ -502,6 +706,8 @@ impl RelayHub {
             .expect("nonce cache mutex poisoned")
             .check_and_insert(&register.room_id, &register.nonce_b64, now, expires_at);
         if !fresh_nonce {
+            self.record_nonce_replayed();
+            self.record_auth_failed();
             return Err((
                 RelayErrorCode::AuthFailed,
                 "replayed registration nonce".to_owned(),
@@ -638,7 +844,11 @@ impl RelayHub {
         }
 
         // Evict stale host and send cross-peer notifications strictly outside all room locks.
+        self.metrics.auth_ok_total.fetch_add(1, Ordering::Relaxed);
         if let Some(old_host) = evicted_host {
+            self.metrics
+                .host_preemptions_total
+                .fetch_add(1, Ordering::Relaxed);
             old_host.evict_replaced();
         }
 
@@ -647,7 +857,9 @@ impl RelayHub {
                 room_id: room_id.clone(),
             });
             for client in notify_clients_host_online {
-                client.send_binary(host_online_bytes.clone());
+                if client.send_binary(host_online_bytes.clone()) {
+                    self.record_slow_consumer_disconnect();
+                }
             }
         }
 
@@ -656,7 +868,9 @@ impl RelayHub {
                 room_id: room_id.clone(),
                 conn_id: conn_id.clone(),
             });
-            host.send_binary(connected_bytes);
+            if host.send_binary(connected_bytes) {
+                self.record_slow_consumer_disconnect();
+            }
         }
 
         Ok(PeerRegistration {
@@ -665,6 +879,50 @@ impl RelayHub {
             conn_id,
             generation,
         })
+    }
+
+    /// Host-directed disconnect of a single mobile client inside the host's own room.
+    ///
+    /// Leaves the host connection and all other mobile clients untouched. Returns `Ok(true)` if
+    /// the target client was active and signaled to close, `Ok(false)` if it was already gone,
+    /// or `Err(HostReplaced)` if the calling host has been preempted.
+    pub(crate) fn disconnect_client_by_host(
+        &self,
+        host: &PeerRegistration,
+        target_conn_id: &str,
+    ) -> Result<bool, (RelayErrorCode, String)> {
+        let room_arc = {
+            let rooms = self.rooms.read().expect("rooms rwlock poisoned");
+            rooms.get(&host.room_id).cloned()
+        };
+        let Some(room_arc) = room_arc else {
+            return Err((
+                RelayErrorCode::HostReplaced,
+                "host connection replaced by a newer host session".to_owned(),
+            ));
+        };
+
+        let kicked_client = {
+            let mut room = room_arc.write().expect("room rwlock poisoned");
+            if !room
+                .host
+                .as_ref()
+                .is_some_and(|slot| slot.handle.generation == host.generation)
+            {
+                return Err((
+                    RelayErrorCode::HostReplaced,
+                    "host connection replaced by a newer host session".to_owned(),
+                ));
+            }
+            room.clients.remove(target_conn_id)
+        };
+
+        if let Some(client_handle) = kicked_client {
+            client_handle.disconnect_by_host();
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     /// Route an already-validated opaque `Forward` binary WebSocket frame between host and client.
@@ -716,12 +974,30 @@ impl RelayHub {
 
                 let host = {
                     let room = room_arc.read().expect("room rwlock poisoned");
+                    if !room
+                        .clients
+                        .get(&sender.conn_id)
+                        .is_some_and(|c| c.generation == sender.generation)
+                    {
+                        return Err((
+                            RelayErrorCode::ClientNotFound,
+                            "client connection is no longer active in this room".to_owned(),
+                        ));
+                    }
                     room.host.as_ref().map(|slot| slot.handle.clone())
                 };
 
                 match host {
                     Some(host_handle) => {
-                        host_handle.send_binary(encoded);
+                        self.metrics
+                            .forwarded_frames_total
+                            .fetch_add(1, Ordering::Relaxed);
+                        self.metrics
+                            .forwarded_bytes_total
+                            .fetch_add(payload.len() as u64, Ordering::Relaxed);
+                        if host_handle.send_binary(encoded) {
+                            self.record_slow_consumer_disconnect();
+                        }
                         Ok(())
                     }
                     None => Err((RelayErrorCode::HostOffline, "host is offline".to_owned())),
@@ -756,7 +1032,15 @@ impl RelayHub {
 
                 match client {
                     Some(client_handle) => {
-                        client_handle.send_binary(raw_frame);
+                        self.metrics
+                            .forwarded_frames_total
+                            .fetch_add(1, Ordering::Relaxed);
+                        self.metrics
+                            .forwarded_bytes_total
+                            .fetch_add(payload.len() as u64, Ordering::Relaxed);
+                        if client_handle.send_binary(raw_frame) {
+                            self.record_slow_consumer_disconnect();
+                        }
                         Ok(())
                     }
                     None => Err((
@@ -818,7 +1102,9 @@ impl RelayHub {
                 reason: reason.to_owned(),
             });
             for client in notify_clients_host_offline {
-                client.send_binary(offline_bytes.clone());
+                if client.send_binary(offline_bytes.clone()) {
+                    self.record_slow_consumer_disconnect();
+                }
             }
         }
 
@@ -828,7 +1114,9 @@ impl RelayHub {
                 conn_id: peer.conn_id.clone(),
                 reason: reason.to_owned(),
             });
-            host.send_binary(disconnected_bytes);
+            if host.send_binary(disconnected_bytes) {
+                self.record_slow_consumer_disconnect();
+            }
         }
     }
 

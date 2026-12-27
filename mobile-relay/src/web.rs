@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
@@ -74,38 +75,90 @@ impl CachedAsset {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Debug)]
+struct CacheEntry {
+    asset: CachedAsset,
+    last_used: AtomicU64,
+}
+
+#[derive(Debug)]
 struct AssetCache {
-    entries: HashMap<PathBuf, CachedAsset>,
+    entries: HashMap<PathBuf, CacheEntry>,
     total_bytes: usize,
+    access_clock: AtomicU64,
+    max_entries: usize,
+    max_total_bytes: usize,
+}
+
+impl Default for AssetCache {
+    fn default() -> Self {
+        Self::with_limits(MAX_CACHE_ENTRIES, MAX_CACHE_TOTAL_BYTES)
+    }
 }
 
 impl AssetCache {
+    fn with_limits(max_entries: usize, max_total_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            total_bytes: 0,
+            access_clock: AtomicU64::new(0),
+            max_entries: max_entries.max(1),
+            max_total_bytes: max_total_bytes.max(1),
+        }
+    }
+
+    fn next_tick(&self) -> u64 {
+        self.access_clock.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     fn get_fresh(&self, path: &Path, len: u64, modified: Option<SystemTime>) -> Option<CachedAsset> {
         let entry = self.entries.get(path)?;
-        if entry.len == len && entry.modified == modified {
-            Some(entry.clone())
+        if entry.asset.len == len && entry.asset.modified == modified {
+            entry.last_used.store(self.next_tick(), Ordering::Relaxed);
+            Some(entry.asset.clone())
         } else {
             None
         }
     }
 
+    fn evict_one_lru(&mut self) -> bool {
+        let Some(lru_key) = self
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.last_used.load(Ordering::Relaxed))
+            .map(|(k, _)| k.clone())
+        else {
+            return false;
+        };
+        if let Some(removed) = self.entries.remove(&lru_key) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.asset.mem_bytes());
+            true
+        } else {
+            false
+        }
+    }
+
     fn insert(&mut self, path: PathBuf, asset: CachedAsset) {
         let bytes = asset.mem_bytes();
-        if bytes > MAX_CACHE_TOTAL_BYTES / 2 {
+        if bytes > self.max_total_bytes / 2 {
             return;
         }
         if let Some(prev) = self.entries.remove(&path) {
-            self.total_bytes = self.total_bytes.saturating_sub(prev.mem_bytes());
+            self.total_bytes = self.total_bytes.saturating_sub(prev.asset.mem_bytes());
         }
-        if self.entries.len() >= MAX_CACHE_ENTRIES
-            || self.total_bytes.saturating_add(bytes) > MAX_CACHE_TOTAL_BYTES
-        {
-            self.entries.clear();
-            self.total_bytes = 0;
-        }
+        while (self.entries.len() >= self.max_entries
+            || self.total_bytes.saturating_add(bytes) > self.max_total_bytes)
+            && self.evict_one_lru()
+        {}
+        let tick = self.next_tick();
         self.total_bytes = self.total_bytes.saturating_add(bytes);
-        self.entries.insert(path, asset);
+        self.entries.insert(
+            path,
+            CacheEntry {
+                asset,
+                last_used: AtomicU64::new(tick),
+            },
+        );
     }
 }
 
@@ -757,5 +810,47 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn make_cached_asset(size: usize, etag: &str) -> CachedAsset {
+        CachedAsset {
+            len: size as u64,
+            modified: None,
+            etag: etag.to_owned(),
+            raw: Arc::from(vec![b'x'; size]),
+            gzip: None,
+            compressible: false,
+        }
+    }
+
+    #[test]
+    fn asset_cache_evicts_least_recently_used_entry_instead_of_clearing_all() {
+        let mut cache = AssetCache::with_limits(3, 1024);
+        cache.insert(PathBuf::from("/a.js"), make_cached_asset(100, "\"a\""));
+        cache.insert(PathBuf::from("/b.js"), make_cached_asset(100, "\"b\""));
+        cache.insert(PathBuf::from("/c.js"), make_cached_asset(100, "\"c\""));
+
+        // Touch `/a.js` so `/b.js` becomes the least-recently-used entry.
+        assert!(cache.get_fresh(Path::new("/a.js"), 100, None).is_some());
+
+        // Inserting `/d.js` evicts ONLY `/b.js`, preserving `/a.js` and `/c.js`.
+        cache.insert(PathBuf::from("/d.js"), make_cached_asset(100, "\"d\""));
+        assert_eq!(cache.entries.len(), 3);
+        assert!(cache.get_fresh(Path::new("/a.js"), 100, None).is_some());
+        assert!(cache.get_fresh(Path::new("/b.js"), 100, None).is_none());
+        assert!(cache.get_fresh(Path::new("/c.js"), 100, None).is_some());
+        assert!(cache.get_fresh(Path::new("/d.js"), 100, None).is_some());
+
+        // Byte-budget LRU eviction: capacity 400 bytes, max single entry 200 bytes.
+        let mut byte_cache = AssetCache::with_limits(16, 400);
+        byte_cache.insert(PathBuf::from("/1.js"), make_cached_asset(150, "\"1\""));
+        byte_cache.insert(PathBuf::from("/2.js"), make_cached_asset(150, "\"2\""));
+        // Touch `/1.js` so `/2.js` is evicted when `/3.js` (150 bytes) arrives.
+        assert!(byte_cache.get_fresh(Path::new("/1.js"), 150, None).is_some());
+        byte_cache.insert(PathBuf::from("/3.js"), make_cached_asset(150, "\"3\""));
+        assert_eq!(byte_cache.total_bytes, 300);
+        assert!(byte_cache.get_fresh(Path::new("/1.js"), 150, None).is_some());
+        assert!(byte_cache.get_fresh(Path::new("/2.js"), 150, None).is_none());
+        assert!(byte_cache.get_fresh(Path::new("/3.js"), 150, None).is_some());
     }
 }

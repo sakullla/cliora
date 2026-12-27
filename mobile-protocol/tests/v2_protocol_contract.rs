@@ -7,11 +7,13 @@ use flate2::write::DeflateEncoder;
 use flate2::Compression;
 use mobile_protocol::{
     authorize, classify_forbidden_raw_method, encode_forward_frame, parse_forward_frame,
-    verify_relay_register_mac, AcpSessionSummary, AuthzPolicy, AuthzTier, ClientHandshake,
+    verify_relay_register_mac, AcpSessionSummary, ActionAckPayload, AuthzPolicy, AuthzTier,
+    BatchPermissionItemResult, BatchPermissionItemStatus, ClientHandshake,
     DesensitizedNotification, DevicePermission, ErrorCode, IdentityKeyPair, NotifyEventType,
     PairingTicket, ProtocolError, PushEventKind, RelayErrorCode, RelayFrame, RemoteEvent,
     RemotePermissionProfile, RpcErrorPayload, RpcRequest, RpcResponse, RpcResult, ServerHandshake,
-    WireMessage, WorkbenchSummaryPayload, COMPRESS_MIN_BYTES, ENCRYPTED_FRAME_OVERHEAD, ENCRYPTED_FRAME_VERSION, MAX_DECOMPRESSED_BYTES, PAIRING_URI_PREFIX,
+    WireMessage, WorkbenchSummaryPayload, ACP_EVENT_CATCHUP_CAPACITY, COMPRESS_MIN_BYTES,
+    ENCRYPTED_FRAME_OVERHEAD, ENCRYPTED_FRAME_VERSION, MAX_DECOMPRESSED_BYTES, PAIRING_URI_PREFIX,
     PAYLOAD_CODEC_DEFLATE_RAW, PAYLOAD_CODEC_RAW, PROTOCOL_NAME, PROTOCOL_VERSION,
 };
 use serde_json::json;
@@ -22,6 +24,7 @@ fn protocol_v2_constants_and_explicit_version_mismatch_errors() {
     assert_eq!(PROTOCOL_VERSION, 2);
     assert_eq!(PAIRING_URI_PREFIX, "cliora-pair://v2/");
     assert_eq!(ENCRYPTED_FRAME_VERSION, 0x02);
+    assert_eq!(ACP_EVENT_CATCHUP_CAPACITY, 2048);
 
     // Explicit error codes serialize to canonical snake_case.
     assert_eq!(
@@ -357,6 +360,28 @@ fn v2_rpcs_events_authz_and_desensitized_push_fields_roundtrip() {
             diff: json!({ "path": "src/lib.rs", "change": "modify" }),
             review_diff: Some(json!({ "scope": "worktree", "hunks": [] })),
         },
+        RpcResponse::ActionAck(ActionAckPayload {
+            settled: true,
+            already_settled: false,
+            detail: Some("partial batch".to_owned()),
+            batch_results: Some(vec![
+                BatchPermissionItemResult {
+                    request_id: "perm-1".to_owned(),
+                    status: BatchPermissionItemStatus::Settled,
+                    error: None,
+                },
+                BatchPermissionItemResult {
+                    request_id: "perm-2".to_owned(),
+                    status: BatchPermissionItemStatus::AlreadySettled,
+                    error: None,
+                },
+                BatchPermissionItemResult {
+                    request_id: "perm-3".to_owned(),
+                    status: BatchPermissionItemStatus::Failed,
+                    error: Some("option not allowed".to_owned()),
+                },
+            ]),
+        }),
     ];
     for (idx, resp) in responses.into_iter().enumerate() {
         let msg = WireMessage::Response {

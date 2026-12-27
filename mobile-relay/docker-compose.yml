@@ -4,12 +4,24 @@ services:
     restart: unless-stopped
     ports:
       - "${CLIORA_RELAY_LISTEN:-127.0.0.1:8787}:8787"
+      # Optional: expose OpenMetrics /metrics ONLY on host loopback when CLIORA_RELAY_METRICS_BIND is enabled.
+      # - "127.0.0.1:9090:9090"
     environment:
       CLIORA_RELAY_BIND: "0.0.0.0:8787"
       CLIORA_RELAY_TOKEN_FILE: "/run/secrets/relay_token"
       # Bundled Web/PWA companion assets are enabled out of the box at /usr/share/cliora-mobile-web.
       # Override to "" to disable static Web hosting (app-only relay), or mount a custom bundle below.
       CLIORA_RELAY_WEB_DIR: "${CLIORA_RELAY_WEB_DIR:-/usr/share/cliora-mobile-web}"
+      # Set to "true" to enable stateless VAPID Web Push ciphertext forwarding (POST /webpush/deliver).
+      CLIORA_RELAY_ENABLE_WEB_PUSH: "${CLIORA_RELAY_ENABLE_WEB_PUSH:-false}"
+      # Comma-separated IPv4/IPv6 CIDR list of trusted reverse proxies (e.g. "127.0.0.1/32,::1/128,172.16.0.0/12").
+      # Leave empty when exposed directly without a trusted reverse proxy.
+      CLIORA_RELAY_TRUSTED_PROXIES: "${CLIORA_RELAY_TRUSTED_PROXIES:-}"
+      # Structured stderr logging: format ("text" | "json") and level ("error" | "warn" | "info" | "debug").
+      CLIORA_RELAY_LOG_FORMAT: "${CLIORA_RELAY_LOG_FORMAT:-text}"
+      CLIORA_RELAY_LOG_LEVEL: "${CLIORA_RELAY_LOG_LEVEL:-info}"
+      # Optional dedicated OpenMetrics /metrics listener (pair with host loopback port mapping above; never expose publicly).
+      # CLIORA_RELAY_METRICS_BIND: "0.0.0.0:9090"
     # volumes:
     #   - ../mobile-app/dist:/usr/share/cliora-mobile-web:ro
     secrets:

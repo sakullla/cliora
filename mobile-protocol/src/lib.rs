@@ -39,7 +39,7 @@ pub const DEFAULT_RELAY_HEARTBEAT_SECS: u64 = 20;
 pub const DEFAULT_RELAY_TIMEOUT_SECS: u64 = 60;
 
 /// Bounded per-session ACP event ring buffer capacity for reconnect catch-up.
-pub const ACP_EVENT_CATCHUP_CAPACITY: usize = 512;
+pub const ACP_EVENT_CATCHUP_CAPACITY: usize = 2048;
 
 pub use authz::{
     authorize, AuditEventKind, AuditOutcome, AuthzPolicy, AuthzTier, DevicePermission,
@@ -82,7 +82,8 @@ pub use relay::{
 pub use rpc::{
     classify_forbidden_raw_method, sort_attention_items, AccessDecision, AcpCatchUpPayload,
     AcpHunkRevertOutcomePayload, AcpRevertOutcomePayload, AcpSessionSummary, AcpUndoOutcomePayload,
-    ActionAckPayload, AttentionItem, AttentionKind, BatchPermissionDecision, ConnectionState,
+    ActionAckPayload, AttentionItem, AttentionKind, BatchPermissionDecision,
+    BatchPermissionItemResult, BatchPermissionItemStatus, ConnectionState,
     ElicitationAction, HostStatusPayload, HunkRange, LaunchCatalogPayload, OfflineOverviewCache,
     OverviewSnapshotPayload, PtyGridState, PtyReplayPayload, PtyWidthOwner, RemoteAcpAttachment,
     RemoteAcpForkPrompt, RemoteEvent, RemoteGitMergeMode, RemoteLaunchInteraction,

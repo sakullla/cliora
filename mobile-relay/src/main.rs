@@ -2,6 +2,7 @@
 
 use std::process::ExitCode;
 
+use cliora_mobile_relay::config::{emit_log, LogLevel};
 use cliora_mobile_relay::{
     derive_room_token_b64, parse_cli_args, CliCommand, RelayServer, CLI_USAGE,
 };
@@ -43,43 +44,72 @@ fn main() -> ExitCode {
             }
         },
         CliCommand::Serve(config) => {
+            let log_format = config.log_format;
+            let log_level = config.log_level;
             let runtime = match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
             {
                 Ok(rt) => rt,
                 Err(err) => {
-                    eprintln!("cliora-mobile-relay: failed to initialize async runtime: {err}");
+                    emit_log(
+                        log_format,
+                        log_level,
+                        LogLevel::Error,
+                        "runtime_init_failed",
+                        &[("err", &err.to_string())],
+                    );
                     return ExitCode::FAILURE;
                 }
             };
 
             runtime.block_on(async move {
                 let web_dir_enabled = config.web_dir.is_some();
+                let web_push_enabled = config.enable_web_push;
+                let trusted_proxies_count = config.trusted_proxies.len().to_string();
                 let handle = match RelayServer::bind(config).await {
                     Ok(h) => h,
                     Err(err) => {
-                        eprintln!("cliora-mobile-relay: failed to bind relay server: {err}");
+                        emit_log(
+                            log_format,
+                            log_level,
+                            LogLevel::Error,
+                            "bind_failed",
+                            &[("err", &err.to_string())],
+                        );
                         return ExitCode::FAILURE;
                     }
                 };
 
-                if web_dir_enabled {
-                    eprintln!(
-                        "cliora-mobile-relay {} ({PROTOCOL_NAME}) listening on {} (/ws, /healthz, /* static web)",
-                        env!("CARGO_PKG_VERSION"),
-                        handle.local_addr()
-                    );
-                } else {
-                    eprintln!(
-                        "cliora-mobile-relay {} ({PROTOCOL_NAME}) listening on {} (/ws, /healthz)",
-                        env!("CARGO_PKG_VERSION"),
-                        handle.local_addr()
-                    );
-                }
+                let bind_str = handle.local_addr().to_string();
+                let metrics_str = handle
+                    .metrics_addr()
+                    .map(|addr| addr.to_string())
+                    .unwrap_or_else(|| "disabled".to_owned());
+                emit_log(
+                    log_format,
+                    log_level,
+                    LogLevel::Info,
+                    "relay_listening",
+                    &[
+                        ("version", env!("CARGO_PKG_VERSION")),
+                        ("protocol", PROTOCOL_NAME),
+                        ("bind", &bind_str),
+                        ("metrics_bind", &metrics_str),
+                        ("static_web", if web_dir_enabled { "true" } else { "false" }),
+                        ("web_push", if web_push_enabled { "true" } else { "false" }),
+                        ("trusted_proxies", &trusted_proxies_count),
+                    ],
+                );
 
                 wait_for_shutdown_signal().await;
-                eprintln!("cliora-mobile-relay: shutting down");
+                emit_log(
+                    log_format,
+                    log_level,
+                    LogLevel::Info,
+                    "relay_shutting_down",
+                    &[],
+                );
                 handle.shutdown().await;
                 ExitCode::SUCCESS
             })

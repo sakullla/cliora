@@ -17,9 +17,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use cliora_mobile_relay::config::{LogFormat, LogLevel, TrustedProxySet};
 use cliora_mobile_relay::{
     derive_room_token_b64, parse_cli_args, CliCommand, HealthzPayload, RelayAuth, RelayConfig,
-    RelayHandle, RelayServer,
+    RelayHandle, RelayServer, DEFAULT_OUTBOUND_QUEUE_CAPACITY,
 };
 use futures_util::{SinkExt, StreamExt};
 use mobile_protocol::{
@@ -1613,6 +1614,11 @@ async fn slow_consumer_disconnect_aborts_writer_and_reclaims_connection_slot() {
         }
     }
     assert!(saw_disconnected, "stalled client must be evicted promptly");
+    assert_eq!(
+        handle.metrics().slow_consumer_disconnects_total,
+        1,
+        "slow consumer disconnect metric must increment once for the evicted stalled client"
+    );
     let _host_sink = match host_sink_opt {
         Some(sink) => sink,
         None => tokio::time::timeout(Duration::from_secs(3), flood_task)
@@ -2699,4 +2705,503 @@ async fn http_keep_alive_closes_connections_with_unconsumed_body_on_non_webpush_
     assert!(combined_str.contains("Connection: keep-alive\r\n"));
 
     web_handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn trusted_proxies_rate_limit_isolates_real_clients_and_ignores_untrusted_xff() {
+    let token = b"xff-rate-limit-token".to_vec();
+
+    // 1. With trusted proxies configured (127.0.0.1/32, 10.0.0.0/8), requests arriving via
+    //    127.0.0.1 are rate-limited per real client IP extracted right-to-left from merged XFF headers.
+    let trusted = TrustedProxySet::parse_list("127.0.0.1/32, 10.0.0.0/8").unwrap();
+    let cfg = RelayConfig::with_static_token(loopback_addr(), token.clone())
+        .trusted_proxies(trusted)
+        .rate_limit_per_ip(2, 1);
+    let handle = RelayServer::bind(cfg).await.expect("bind trusted-proxy relay");
+    let addr = handle.local_addr();
+
+    // Client A exhausts its 2-request burst using multi-line X-Forwarded-For through trusted hop 10.0.0.5.
+    let client_a_req = "GET /missing HTTP/1.1\r\n\
+        Host: localhost\r\n\
+        X-Forwarded-For: 203.0.113.10\r\n\
+        X-Forwarded-For: 10.0.0.5\r\n\
+        Connection: close\r\n\r\n";
+    for _ in 0..2 {
+        let resp = raw_http_request(addr, client_a_req).await;
+        assert!(resp.starts_with("HTTP/1.1 404 Not Found\r\n"), "resp={resp}");
+    }
+    let a_limited = raw_http_request(addr, client_a_req).await;
+    assert!(
+        a_limited.starts_with("HTTP/1.1 429 Too Many Requests\r\n"),
+        "client A must hit 429: {a_limited}"
+    );
+
+    // Client A cannot bypass rate limit by prepending a spoofed leftmost IP.
+    let a_spoof_prefix = "GET /missing HTTP/1.1\r\n\
+        Host: localhost\r\n\
+        X-Forwarded-For: 192.0.2.99, 203.0.113.10, 10.0.0.5\r\n\
+        Connection: close\r\n\r\n";
+    let a_still_limited = raw_http_request(addr, a_spoof_prefix).await;
+    assert!(
+        a_still_limited.starts_with("HTTP/1.1 429 Too Many Requests\r\n"),
+        "spoofed leftmost XFF must not bypass rate limit: {a_still_limited}"
+    );
+
+    // Client B behind the same 127.0.0.1 reverse proxy has its own independent bucket!
+    let client_b_req = "GET /missing HTTP/1.1\r\n\
+        Host: localhost\r\n\
+        X-Forwarded-For: 198.51.100.20\r\n\
+        Connection: close\r\n\r\n";
+    let b_ok = raw_http_request(addr, client_b_req).await;
+    assert!(
+        b_ok.starts_with("HTTP/1.1 404 Not Found\r\n"),
+        "client B must NOT be rate limited by client A: {b_ok}"
+    );
+    assert!(handle.metrics().rate_limited_total >= 2);
+    handle.shutdown().await;
+
+    // 2. Without --trusted-proxies (default empty), forged X-Forwarded-For headers are ignored
+    //    and all requests from 127.0.0.1 share the peer_addr bucket.
+    let untrusted_cfg = RelayConfig::with_static_token(loopback_addr(), token)
+        .rate_limit_per_ip(2, 1);
+    let untrusted_handle = RelayServer::bind(untrusted_cfg).await.expect("bind untrusted relay");
+    let untrusted_addr = untrusted_handle.local_addr();
+
+    for ip in ["203.0.113.1", "203.0.113.2"] {
+        let req = format!(
+            "GET /missing HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: {ip}\r\nConnection: close\r\n\r\n"
+        );
+        let resp = raw_http_request(untrusted_addr, &req).await;
+        assert!(resp.starts_with("HTTP/1.1 404 Not Found\r\n"), "resp={resp}");
+    }
+    let forged_third = raw_http_request(
+        untrusted_addr,
+        "GET /missing HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 203.0.113.3\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(
+        forged_third.starts_with("HTTP/1.1 429 Too Many Requests\r\n"),
+        "untrusted peer spoofing XFF must still be limited by peer_addr: {forged_third}"
+    );
+    untrusted_handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn openmetrics_endpoint_reports_all_counters_without_leaking_room_or_secret() {
+    assert_eq!(DEFAULT_OUTBOUND_QUEUE_CAPACITY, 512);
+
+    let secret = b"super-secret-metrics-key-do-not-leak".to_vec();
+    let room_id = "room-sensitive-metrics-identifier";
+    let token = derive_room_token(&secret, room_id);
+
+    let cfg = RelayConfig::with_server_secret(loopback_addr(), secret.clone())
+        .metrics_bind_addr(loopback_addr())
+        .log_format(LogFormat::Json)
+        .log_level(LogLevel::Error)
+        .rate_limit_per_ip(8, 1);
+    let handle = RelayServer::bind(cfg).await.expect("bind metrics relay");
+    let metrics_addr = handle.metrics_addr().expect("metrics listener bound");
+    assert!(handle.metrics_url().unwrap().ends_with("/metrics"));
+
+    // 1. Trigger auth failure (wrong token).
+    let (_bad_ws, bad_reply) = register_peer(
+        &handle,
+        b"wrong-room-token-bytes-0000000000",
+        room_id,
+        RelayRole::Client,
+        Some("bad-client"),
+        "nonce-bad-auth",
+    )
+    .await;
+    assert!(matches!(
+        bad_reply,
+        RelayFrame::Error {
+            code: RelayErrorCode::AuthFailed,
+            ..
+        }
+    ));
+
+    // 2. Valid host + valid client registrations.
+    let ts = now_secs();
+    let (mut host1_ws, h1_reg) = register_peer_with_epoch(
+        &handle,
+        token.as_slice(),
+        room_id,
+        RelayRole::Host,
+        Some("host-m1"),
+        1,
+        ts,
+        "nonce-m-h1",
+    )
+    .await;
+    assert!(matches!(h1_reg, RelayFrame::Registered(_)));
+
+    let (mut client_ws, c1_reg) = register_peer_with_epoch(
+        &handle,
+        token.as_slice(),
+        room_id,
+        RelayRole::Client,
+        Some("client-m1"),
+        0,
+        ts,
+        "nonce-m-c1",
+    )
+    .await;
+    assert!(matches!(c1_reg, RelayFrame::Registered(_)));
+    let _ = recv_frame(&mut host1_ws).await; // ClientConnected
+
+    // 3. Replayed nonce triggers both nonce_replayed_total and auth_failed_total.
+    let (_replay_ws, replay_reply) = register_peer_with_epoch(
+        &handle,
+        token.as_slice(),
+        room_id,
+        RelayRole::Client,
+        Some("client-replay"),
+        0,
+        ts,
+        "nonce-m-c1",
+    )
+    .await;
+    assert!(matches!(
+        replay_reply,
+        RelayFrame::Error {
+            code: RelayErrorCode::AuthFailed,
+            ..
+        }
+    ));
+
+    // 4. Host preemption increments host_preemptions_total.
+    let (mut host2_ws, h2_reg) = register_peer_with_epoch(
+        &handle,
+        token.as_slice(),
+        room_id,
+        RelayRole::Host,
+        Some("host-m2"),
+        2,
+        ts,
+        "nonce-m-h2",
+    )
+    .await;
+    assert!(matches!(h2_reg, RelayFrame::Registered(_)));
+    let _ = recv_frame(&mut host2_ws).await; // ClientConnected
+    let _ = recv_frame(&mut client_ws).await; // HostOnline
+    let _ = recv_frame(&mut host1_ws).await; // HostReplaced
+    drop(host1_ws);
+
+    // 5. Forward one frame and verify frame & byte counters.
+    let opaque_payload = b"opaque-ciphertext-32-bytes-len!!";
+    send_frame(
+        &mut client_ws,
+        &RelayFrame::Forward {
+            conn_id: "client-m1".to_owned(),
+            payload: opaque_payload.to_vec(),
+        },
+    )
+    .await;
+    assert_eq!(
+        recv_frame(&mut host2_ws).await,
+        RelayFrame::Forward {
+            conn_id: "client-m1".to_owned(),
+            payload: opaque_payload.to_vec(),
+        }
+    );
+
+    // 6. Exhaust burst to trigger rate_limited_total >= 1.
+    let mut saw_429 = false;
+    for _ in 0..12 {
+        let resp = raw_http_request(
+            handle.local_addr(),
+            "GET /missing HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        if resp.starts_with("HTTP/1.1 429 ") {
+            saw_429 = true;
+            break;
+        }
+    }
+    assert!(saw_429, "expected 429 rate limit to trigger");
+
+    // 7. Scrape GET /metrics on dedicated metrics listener.
+    let metrics_resp = raw_http_request(
+        metrics_addr,
+        "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(
+        metrics_resp.starts_with("HTTP/1.1 200 OK\r\n"),
+        "metrics_resp={metrics_resp}"
+    );
+    assert!(
+        metrics_resp.contains("Content-Type: text/plain; version=0.0.4; charset=utf-8\r\n"),
+        "metrics_resp={metrics_resp}"
+    );
+    let (_, body) = metrics_resp.split_once("\r\n\r\n").unwrap();
+    assert!(body.contains("cliora_relay_active_rooms 1\n"), "body={body}");
+    assert!(body.contains("cliora_relay_auth_ok_total 3\n"), "body={body}");
+    assert!(body.contains("cliora_relay_auth_failed_total 2\n"), "body={body}");
+    assert!(body.contains("cliora_relay_nonce_replayed_total 1\n"), "body={body}");
+    assert!(body.contains("cliora_relay_host_preemptions_total 1\n"), "body={body}");
+    assert!(body.contains("cliora_relay_forwarded_frames_total 1\n"), "body={body}");
+    assert!(
+        body.contains(&format!(
+            "cliora_relay_forwarded_bytes_total {}\n",
+            opaque_payload.len()
+        )),
+        "body={body}"
+    );
+    assert!(body.contains("cliora_relay_rate_limited_total 1\n"), "body={body}");
+    assert!(body.contains("cliora_relay_slow_consumer_disconnects_total 0\n"), "body={body}");
+    assert!(body.contains("cliora_relay_webpush_ok_total 0\n"), "body={body}");
+    assert!(body.contains("cliora_relay_webpush_failed_total 0\n"), "body={body}");
+    assert!(body.contains("cliora_relay_webpush_gone_total 0\n"), "body={body}");
+
+    // Strict zero-leakage invariant: no room_id, conn_id, or secret ever appears in /metrics!
+    assert!(!body.contains(room_id));
+    assert!(!body.contains("client-m1"));
+    assert!(!body.contains("host-m2"));
+    assert!(!body.contains("super-secret-metrics-key"));
+
+    // HEAD /metrics -> 200 empty body; POST /metrics -> 405; GET /other -> 404.
+    let head_resp = raw_http_request(
+        metrics_addr,
+        "HEAD /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(head_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(head_resp.split_once("\r\n\r\n").unwrap().1.is_empty());
+
+    let post_resp = raw_http_request(
+        metrics_addr,
+        "POST /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(post_resp.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"));
+
+    let not_found_resp = raw_http_request(
+        metrics_addr,
+        "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(not_found_resp.starts_with("HTTP/1.1 404 Not Found\r\n"));
+
+    drop(client_ws);
+    drop(host2_ws);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn static_web_sends_x_frame_options_and_pwa_csp_on_200_and_304() {
+    let sandbox = TempDirGuard::new("security-headers-csp");
+    std::fs::write(sandbox.path().join("index.html"), b"<!doctype html><html>ok</html>").unwrap();
+
+    let cfg = RelayConfig::with_static_token(loopback_addr(), b"csp-tok".to_vec())
+        .web_dir(sandbox.path().to_path_buf());
+    let handle = RelayServer::bind(cfg).await.expect("bind static web relay");
+    let addr = handle.local_addr();
+
+    let resp_200 = raw_http_request(
+        addr,
+        "GET /index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(resp_200.starts_with("HTTP/1.1 200 OK\r\n"), "resp_200={resp_200}");
+    assert!(resp_200.contains("X-Frame-Options: DENY\r\n"), "resp_200={resp_200}");
+    assert!(resp_200.contains("X-Content-Type-Options: nosniff\r\n"));
+    assert!(resp_200.contains("Referrer-Policy: no-referrer\r\n"));
+    let csp_line = resp_200
+        .lines()
+        .find(|line| line.starts_with("Content-Security-Policy: "))
+        .expect("missing Content-Security-Policy on 200");
+    for directive in [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "font-src 'self' data:",
+        "connect-src 'self' ws: wss: http: https:",
+        "worker-src 'self'",
+        "frame-ancestors 'none'",
+        "base-uri 'self'",
+    ] {
+        assert!(
+            csp_line.contains(directive),
+            "CSP missing '{directive}': {csp_line}"
+        );
+    }
+
+    let etag = resp_200
+        .lines()
+        .find_map(|line| line.strip_prefix("ETag: "))
+        .expect("missing ETag")
+        .trim()
+        .to_owned();
+
+    let resp_304 = raw_http_request(
+        addr,
+        &format!(
+            "GET /index.html HTTP/1.1\r\nHost: localhost\r\nIf-None-Match: {etag}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(
+        resp_304.starts_with("HTTP/1.1 304 Not Modified\r\n"),
+        "resp_304={resp_304}"
+    );
+    assert!(resp_304.contains("X-Frame-Options: DENY\r\n"), "resp_304={resp_304}");
+    assert!(
+        resp_304.contains("Content-Security-Policy: "),
+        "304 must also include CSP: {resp_304}"
+    );
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn host_directed_client_disconnected_closes_only_target_client() {
+    let token = b"directed-kick-token".to_vec();
+    let cfg = RelayConfig::with_static_token(loopback_addr(), token.clone());
+    let handle = RelayServer::bind(cfg).await.expect("bind relay");
+    let room_id = "room-directed-kick";
+
+    let (mut host_ws, h_reg) = register_peer(
+        &handle,
+        &token,
+        room_id,
+        RelayRole::Host,
+        Some("desktop-host"),
+        "nonce-dk-h",
+    )
+    .await;
+    assert!(matches!(h_reg, RelayFrame::Registered(_)));
+
+    let (mut client_a_ws, ca_reg) = register_peer(
+        &handle,
+        &token,
+        room_id,
+        RelayRole::Client,
+        Some("phone-a"),
+        "nonce-dk-ca",
+    )
+    .await;
+    assert!(matches!(ca_reg, RelayFrame::Registered(_)));
+    assert_eq!(
+        recv_frame(&mut host_ws).await,
+        RelayFrame::ClientConnected {
+            room_id: room_id.to_owned(),
+            conn_id: "phone-a".to_owned(),
+        }
+    );
+
+    let (mut client_b_ws, cb_reg) = register_peer(
+        &handle,
+        &token,
+        room_id,
+        RelayRole::Client,
+        Some("phone-b"),
+        "nonce-dk-cb",
+    )
+    .await;
+    assert!(matches!(cb_reg, RelayFrame::Registered(_)));
+    assert_eq!(
+        recv_frame(&mut host_ws).await,
+        RelayFrame::ClientConnected {
+            room_id: room_id.to_owned(),
+            conn_id: "phone-b".to_owned(),
+        }
+    );
+
+    // Host sends a final encrypted goodbye frame to phone-a, then directs relay to close ONLY phone-a.
+    send_frame(
+        &mut host_ws,
+        &RelayFrame::Forward {
+            conn_id: "phone-a".to_owned(),
+            payload: b"encrypted-goodbye".to_vec(),
+        },
+    )
+    .await;
+    send_frame(
+        &mut host_ws,
+        &RelayFrame::ClientDisconnected {
+            room_id: room_id.to_owned(),
+            conn_id: "phone-a".to_owned(),
+            reason: "slow_consumer".to_owned(),
+        },
+    )
+    .await;
+
+    // phone-a receives the drained goodbye frame followed by WebSocket Close.
+    assert_eq!(
+        recv_frame(&mut client_a_ws).await,
+        RelayFrame::Forward {
+            conn_id: "phone-a".to_owned(),
+            payload: b"encrypted-goodbye".to_vec(),
+        }
+    );
+    let a_closed = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(item) = client_a_ws.next().await {
+            if matches!(item, Ok(Message::Close(_)) | Err(_)) {
+                return true;
+            }
+        }
+        true
+    })
+    .await
+    .expect("phone-a must close promptly after host-directed disconnect");
+    assert!(a_closed);
+
+    // Host AND phone-b remain completely healthy and keep exchanging opaque frames.
+    send_frame(
+        &mut host_ws,
+        &RelayFrame::Forward {
+            conn_id: "phone-b".to_owned(),
+            payload: b"still-alive-for-b".to_vec(),
+        },
+    )
+    .await;
+    assert_eq!(
+        recv_frame(&mut client_b_ws).await,
+        RelayFrame::Forward {
+            conn_id: "phone-b".to_owned(),
+            payload: b"still-alive-for-b".to_vec(),
+        }
+    );
+
+    // phone-a can immediately reconnect with the same conn_id without conflict.
+    let (_client_a_reconnected, ca_re_reg) = register_peer(
+        &handle,
+        &token,
+        room_id,
+        RelayRole::Client,
+        Some("phone-a"),
+        "nonce-dk-ca-2",
+    )
+    .await;
+    assert!(matches!(ca_re_reg, RelayFrame::Registered(_)));
+    assert_eq!(
+        recv_frame(&mut host_ws).await,
+        RelayFrame::ClientConnected {
+            room_id: room_id.to_owned(),
+            conn_id: "phone-a".to_owned(),
+        }
+    );
+
+    // A mobile client MUST NOT be allowed to send ClientDisconnected (rejected with ProtocolError).
+    send_frame(
+        &mut client_b_ws,
+        &RelayFrame::ClientDisconnected {
+            room_id: room_id.to_owned(),
+            conn_id: "phone-a".to_owned(),
+            reason: "malicious_kick".to_owned(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        recv_frame(&mut client_b_ws).await,
+        RelayFrame::Error {
+            code: RelayErrorCode::ProtocolError,
+            ..
+        }
+    ));
+
+    handle.shutdown().await;
 }
