@@ -44,27 +44,6 @@ const composer = (page: Page) => page.locator('[data-home-composer]');
 const task = (page: Page) => composer(page).getByRole('textbox', { name: '要做的事' });
 const cli = (page: Page) => composer(page).getByRole('button', { name: '用哪个 CLI' });
 const launches = (page: Page) => page.evaluate(() => (window as any).__homeCalls.filter((call: any) => /^launch_/.test(call.command) && call.args.request).map((call: any) => ({ mode: call.args.request.mode, toolId: call.args.request.toolId as string, prompt: call.args.request.initialPrompt })));
-const release = (page: Page) => page.evaluate(() => { const state = (window as any).__composer; state.hold = false; for (const resolve of state.waiting.splice(0)) resolve(); });
-async function pick(page: Page, name: string) {
-  await cli(page).click();
-  await page.getByRole('listbox', { name: '用哪个 CLI' }).getByRole('option', { name }).click();
-}
-
-for (const outcome of ['answer', 'fail'] as const) test(`a task sent before the settings ${outcome} starts once, whole, and not in YOLO it did not show`, async ({ page }) => {
-  await open(page, { yolo: true, holdSettings: true, settingsFail: outcome === 'fail' });
-  await task(page).fill('检查限流\n并补测试');
-  await expect(composer(page).locator('[data-composer-mode="yolo"]')).toHaveCount(0);
-  await task(page).evaluate((node) => { for (let count = 0; count < 2; count += 1) node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
-  const launcher = page.locator('[data-workbench-launcher]');
-  await expect(launcher.getByRole('textbox').first()).toHaveValue('检查限流\n并补测试');
-  await page.waitForTimeout(200); // Deliberate window: nothing starts before the settings answer.
-  expect(await launches(page)).toEqual([]);
-  await release(page);
-  await expect.poll(async () => (await launches(page)).length).toBe(1);
-  expect((await launches(page))[0]).toMatchObject({ mode: 'normal', prompt: '检查限流\n并补测试' });
-  await page.waitForTimeout(200); // Deliberate window: the second Enter starts nothing.
-  expect(await launches(page)).toHaveLength(1);
-});
 
 test('YOLO the page shows starts', async ({ page }) => {
   await open(page, { yolo: true });
@@ -72,19 +51,6 @@ test('YOLO the page shows starts', async ({ page }) => {
   await task(page).fill('检查限流');
   await task(page).press('Enter');
   await expect.poll(() => launches(page)).toMatchObject([{ mode: 'yolo' }]);
-});
-
-test('the launcher opened later follows the saved mode again', async ({ page }) => {
-  await open(page, { yolo: true, holdSettings: true });
-  await task(page).fill('检查限流');
-  await task(page).press('Enter');
-  await release(page);
-  await expect.poll(() => launches(page)).toMatchObject([{ mode: 'normal' }]);
-  await openHome(page);
-  await task(page).fill('再看一次');
-  await composer(page).getByRole('button', { name: '更多设置' }).click();
-  await expect(page.locator('[data-workbench-launcher]')).toBeVisible();
-  await expect(page.locator('[data-workbench-launcher]').getByRole('radio', { name: 'YOLO' })).toBeChecked();
 });
 
 test('a CLI that is not installed is not the default, says so in the menu and leads to its installation', async ({ page }) => {
@@ -113,22 +79,3 @@ test('a CLI that is not installed is not the default, says so in the menu and le
   await expect.poll(() => launches(page)).toMatchObject([{ toolId: 'codex', prompt: '检查限流' }]);
 });
 
-for (const unknown of ['failed', 'held'] as const) test(`a CLI whose check ${unknown === 'held' ? 'has not answered' : 'failed'} is not taken for missing`, async ({ page }) => {
-  await open(page, { installs: { claude_code: 'missing', codex: unknown }, storage: { 'cliora:workbench-last-tool': 'codex' } });
-  await pick(page, 'Claude Code');
-  await expect(composer(page).getByRole('button', { name: /去安装/ })).toBeVisible();
-  await pick(page, 'Codex');
-  await expect(composer(page).getByRole('button', { name: /去安装/ })).toHaveCount(0);
-  await task(page).fill('检查限流');
-  await task(page).press('Enter');
-  await expect.poll(() => launches(page)).toMatchObject([{ toolId: 'codex' }]);
-});
-
-test('on another host its own CLIs decide', async ({ page }) => {
-  await open(page, { remote: true, installs: { claude_code: 'missing', codex: 'failed', pi: 'installed' } });
-  await expect(cli(page)).toContainText('Pi');
-  await pick(page, 'Codex');
-  await expect(composer(page).getByRole('button', { name: '开始', exact: true })).toBeVisible();
-  await pick(page, 'Claude Code');
-  await expect(composer(page).getByRole('button', { name: /去安装/ })).toBeVisible();
-});

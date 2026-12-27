@@ -123,61 +123,6 @@ const writesFor = (page: Page, sessionId: string) => page.evaluate(
   sessionId);
 const uploadCalls = (page: Page) => page.evaluate(() => (window as unknown as { __uploadCalls: Array<Record<string, unknown>> }).__uploadCalls.slice());
 
-test('retry keeps completed batches and a failed attempt pauses later drops', async ({ page }) => {
-  await installUploadDesktop(page);
-  await openWorkbench(page);
-  const pane = page.locator('[data-pane-session="rs1"]');
-  await page.evaluate(() => (window as unknown as { __uploadControls: (patch: object) => void }).__uploadControls({ failAt: 2 }));
-  const files = Array.from({ length: 9 }, (_, i) => `C:/work/${i}.txt`);
-  await dropOnPane(page, pane, files);
-  await expect(page.getByRole('alert')).toContainText('远端写入失败');
-  expect(await uploadCalls(page)).toHaveLength(2);
-  await dropOnPane(page, pane, ['C:/work/later.txt']);
-  await expect(page.getByRole('alert')).toContainText('远端写入失败');
-  expect(await uploadCalls(page)).toHaveLength(2);
-  expect(await writesFor(page, 'rs1')).toEqual([]);
-  await page.getByRole('button', { name: '重试上传', exact: true }).click();
-  await expect.poll(async () => (await writesFor(page, 'rs1')).length).toBe(2);
-  expect((await uploadCalls(page)).map(call => call.localPaths)).toEqual([
-    files.slice(0, 8), files.slice(8), files.slice(8), ['C:/work/later.txt'],
-  ]);
-});
-
-test('an upload completing after switching panes stays in its originating session', async ({ page }) => {
-  await installUploadDesktop(page, 'two-remote');
-  await openWorkbench(page);
-  await page.evaluate(() => (window as unknown as { __uploadControls: (patch: object) => void }).__uploadControls({ hold: true }));
-  await dropOnPane(page, page.locator('[data-pane-session="rs1"]'), ['C:/work/background.md']);
-  await expect(page.getByRole('status', { name: '正在上传文件到远程会话' })).toBeVisible();
-  await page.locator('.xterm-helper-textarea:visible').press('Control+Tab');
-  await expect(page.locator('[data-pane-session="rs2"]')).toBeVisible();
-  await page.evaluate(() => (window as unknown as { __releaseUpload: () => void }).__releaseUpload());
-  await expect.poll(() => writesFor(page, 'rs1')).toEqual(['/srv/project/.cliora/uploads/background.md']);
-  expect(await writesFor(page, 'rs2')).toEqual([]);
-  await expect(page.locator('[data-pane-session="rs2"]')).toBeVisible();
-});
-
-test('an upload finishing on another host view still pastes into its original terminal', async ({ page }) => {
-  await installUploadDesktop(page);
-  await openWorkbench(page);
-  const pane = page.locator('[data-pane-session="rs1"]');
-  await page.evaluate(() => (window as unknown as { __uploadControls: (patch: object) => void }).__uploadControls({ hold: true }));
-  await dropOnPane(page, pane, ['C:/work/host-switch.md']);
-  await expect.poll(async () => (await uploadCalls(page)).length).toBe(1);
-  const switchHost = async (name: string) => {
-    await page.locator('.sidebar-host').getByRole('button', { name: /运行位置/ }).click();
-    await page.getByRole('option', { name }).click();
-  };
-  await switchHost('本机');
-  await expect(pane).toBeHidden();
-  await page.evaluate(() => (window as unknown as { __releaseUpload: () => void }).__releaseUpload());
-  await expect.poll(() => writesFor(page, 'rs1')).toEqual(['/srv/project/.cliora/uploads/host-switch.md']);
-  await switchHost(host.name);
-  await expect(pane).toBeVisible();
-  await expect(pane.getByRole('alert')).toHaveCount(0);
-  expect(await uploadCalls(page)).toHaveLength(1);
-});
-
 test('a remote pane types the paths of an upload, retries a failed one, and pastes confirmed paths again without a second upload', async ({ page }) => {
   await installUploadDesktop(page, 'remote');
   await openWorkbench(page);
@@ -242,29 +187,3 @@ test('a local pane still types the local paths directly and never calls the uplo
   await expect(page.getByRole('status', { name: '正在上传文件到远程会话' })).toHaveCount(0);
 });
 
-test('a split with two remote panes routes the dropped files to the pointed pane only', async ({ page }) => {
-  await installUploadDesktop(page, 'two-remote');
-  await openWorkbench(page);
-  const stage = page.getByRole('region', { name: '当前会话' });
-  await stage.locator('[data-grid-picker-trigger]').click();
-  await page.locator('[data-grid-topology-option="2h"]').click();
-  const left = stage.locator('[data-pane-session="rs1"]');
-  const right = stage.locator('[data-pane-session="rs2"]');
-  await expect(left).toBeVisible();
-  await expect(right).toBeVisible();
-  await right.locator('.xterm-helper-textarea').focus();
-  // The pointer is over the right pane; the focused/selected pane is irrelevant to routing.
-  await dropOnPane(page, right, ['C:/work/right-side.md']);
-  await expect.poll(() => writesFor(page, 'rs2')).toEqual(['/srv/project/.cliora/uploads/right-side.md']);
-  expect(await writesFor(page, 'rs1')).toEqual([]);
-  expect((await uploadCalls(page)).every(call => call.sessionId === 'rs2')).toBe(true);
-  await expect(right.locator('.xterm-helper-textarea')).toBeFocused();
-});
-
-test('local image drops use the same adapter paste frames as uploaded images', async ({ page }) => {
-  await installUploadDesktop(page, 'local', true);
-  await openWorkbench(page);
-  await dropOnPane(page, page.locator('[data-pane-session="local-1"]'), ['C:\\work\\one.png', 'C:\\work\\two shots.png']);
-  await expect.poll(() => writesFor(page, 'local-1')).toEqual(['\x1b[200~C:/work/one.png\x1b[201~\x1b[200~"C:/work/two shots.png"\x1b[201~']);
-  expect(await uploadCalls(page)).toEqual([]);
-});

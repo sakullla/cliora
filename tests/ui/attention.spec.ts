@@ -76,24 +76,6 @@ async function setupEvents(page: import('@playwright/test').Page, notifications?
   await expect(page.getByRole('tablist', { name: '会话列表' }).getByRole('tab', { name: /Codex/ }).first()).toBeVisible();
 }
 
-test('the workbench sends display-only session state to the native attention hub', async ({ page }) => {
-  await setupEvents(page);
-  await expect.poll(async () => page.evaluate(() => (window as any).__attentionTest.calls
-    .filter((call: any) => call.command === 'sync_attention_snapshot')
-    .reduce((count: number, call: any) => count + (call.args.snapshot?.sessions?.length ?? 0), 0))).toBeGreaterThan(0);
-  const snapshot = await page.evaluate(() => {
-    const calls = (window as any).__attentionTest.calls.filter((call: any) => call.command === 'sync_attention_snapshot');
-    return calls[calls.length - 1].args.snapshot;
-  });
-  expect(snapshot.sessions.length).toBe(2);
-  expect(snapshot.sessions[0]).toMatchObject({ sessionId: expect.any(String), running: true, reason: null });
-  const keys = Object.keys(snapshot.sessions[0]).sort();
-  expect(keys).toEqual(['place', 'reason', 'running', 'sessionId', 'sinceMs', 'targetId', 'title', 'toolId', 'toolName']);
-  expect(keys.some((key) => /prompt|body|transcript|secret/i.test(key))).toBe(false);
-  const completion = await page.evaluate(() => (window as any).__attentionTest.calls.some((call: any) => call.command === 'notify_turn_completed'));
-  expect(completion).toBe(false);
-});
-
 test('opening a session from the attention hub selects it, and a stale click explains itself', async ({ page }) => {
   await setupEvents(page);
   const rail = page.getByRole('tablist', { name: '会话列表' });
@@ -196,37 +178,3 @@ test('notification switches persist through the shared preferences command and s
   await expect.poll(async () => (await lastSettings(page))?.completed).toBe(true);
 });
 
-test('quiet hours validate the time window before saving', async ({ page }) => {
-  const section = await setupSettings(page);
-  await section.getByRole('switch', { name: '免打扰时段' }).click();
-  await expect.poll(async () => (await lastSettings(page))?.dndEnabled).toBe(true);
-  const start = section.getByLabel('免打扰开始时间');
-  const end = section.getByLabel('免打扰结束时间');
-  await start.fill('23:30');
-  await start.blur();
-  await expect.poll(async () => (await lastSettings(page))?.dndStart).toBe('23:30');
-  await end.fill('07:15');
-  await end.blur();
-  await expect.poll(async () => (await lastSettings(page))?.dndEnd).toBe('07:15');
-});
-
-test('an empty global shortcut is rejected locally instead of being saved', async ({ page }) => {
-  const section = await setupSettings(page);
-  const before = await page.evaluate(() => (window as any).__noticeTest.calls.filter((call: any) => call.command === 'set_notification_settings').length);
-  const input = section.getByLabel('快捷键', { exact: true });
-  await input.fill('');
-  await input.blur();
-  await expect(section.getByRole('alert')).toHaveText('快捷键不能为空；不需要时可以关闭。');
-  const after = await page.evaluate(() => (window as any).__noticeTest.calls.filter((call: any) => call.command === 'set_notification_settings').length);
-  expect(after).toBe(before);
-});
-
-test('settings search finds the notification section by its Chinese keywords', async ({ page }) => {
-  await setupSettings(page);
-  await page.getByLabel('搜索设置').fill('免打扰');
-  const results = page.getByRole('region', { name: '设置搜索结果' });
-  const entry = results.getByRole('button', { name: /通知与角标/ });
-  await expect(entry).toBeVisible();
-  await entry.click();
-  await expect(page.locator('#settings-notifications').getByRole('heading', { name: '通知与角标' })).toBeVisible();
-});

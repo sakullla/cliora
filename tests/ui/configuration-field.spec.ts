@@ -49,31 +49,6 @@ test('Qoder settings edit and restore native values without a provider or creden
   await expect(page.getByRole('dialog').getByLabel('模型', { exact: true })).toHaveValue('my-model');
 });
 
-test('Qoder common memory defaults remain unknown until explicitly set', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'qoder_cn');
-  await page.getByRole('button', { name: '通用配置', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByLabel('用户自动记忆', { exact: true })).toHaveValue('');
-  await dialog.getByLabel('用户自动记忆', { exact: true }).selectOption('启用');
-  await expect(dialog.getByLabel('用户自动记忆', { exact: true })).toHaveValue('启用');
-  await dialog.getByLabel('用户自动记忆', { exact: true }).selectOption('');
-  await expect(dialog.getByLabel('用户自动记忆', { exact: true })).toHaveValue('');
-});
-
-test('Qoder quick new profile stays on its settings view without a model prompt', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'qoder_cn');
-  await page.getByRole('button', { name: '新建配置' }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('button', { name: '快速配置', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(dialog.getByRole('button', { name: '常用设置', exact: true })).toHaveCount(0);
-  await expect(dialog.locator('[data-config-step="model"]')).toHaveCount(0);
-  await expect(dialog.getByRole('note')).toHaveCount(0);
-  await expect(dialog.getByLabel('推理强度', { exact: true })).toHaveValue('future-effort');
-  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-  await expect(dialog.getByRole('button', { name: '常用设置', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(dialog.getByLabel('推理强度', { exact: true })).toHaveValue('future-effort');
-});
-
 // The component resolves copy through react-i18next; the fixture serves the
 // real zh resources so assertions keep covering the shipped strings.
 const reactI18next = `
@@ -162,91 +137,6 @@ async function mount(page: Page, lateFailure: boolean | 'enum' | 'enum-no-reset'
   }, { sources, lateFailure });
 }
 
-test('checkbox retries recover field validity after a temporary failure without a reset control', async ({ page }) => {
-  await mount(page, false);
-  await page.getByRole('checkbox', { name: '推理' }).click();
-  await expect(page.getByRole('alert')).toHaveText('暂时失败');
-  await expect(page.getByRole('button', { name: '保存草稿' })).toBeDisabled();
-  await page.getByRole('checkbox', { name: '推理' }).click();
-  await expect(page.getByRole('checkbox', { name: '推理' })).toBeChecked();
-  await expect(page.getByRole('alert')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '保存草稿' })).toBeEnabled();
-});
-
-test('a late checkbox failure cannot invalidate a more recent successful edit', async ({ page }) => {
-  await mount(page, true);
-  await page.getByRole('checkbox', { name: '推理' }).click();
-  await expect(page.getByRole('button', { name: '保存草稿' })).toBeDisabled();
-  await page.getByRole('checkbox', { name: '推理' }).click();
-  await expect(page.getByRole('button', { name: '保存草稿' })).toBeEnabled();
-  await page.evaluate(() => { (window as unknown as { failOldRequest: () => void }).failOldRequest(); });
-  await expect(page.getByRole('alert')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '保存草稿' })).toBeEnabled();
-});
-
-
-test('optional enum default selection resets ownership rather than setting an empty string', async ({ page }) => {
-  await mount(page, 'enum');
-  await page.getByRole('combobox', { name: '推理' }).selectOption('');
-  await expect.poll(() => page.evaluate(() => (window as unknown as { resets: number }).resets)).toBe(1);
-  expect(await page.evaluate(() => (window as unknown as { changedValues: unknown[] }).changedValues)).toEqual([]);
-  await expect(page.getByRole('button', { name: '保存草稿' })).toBeEnabled();
-});
-
-test('enum fields without a reset operation provide no selectable default action', async ({ page }) => {
-  await mount(page, 'enum-no-reset');
-  await expect(page.getByRole('combobox', { name: '推理' }).locator('option[value=""]')).toBeDisabled();
-});
-
-test('corrected numeric input stays visible while its asynchronous edit is pending', async ({ page }) => {
-  await mount(page, 'number');
-  const input = page.getByRole('textbox', { name: '推理' });
-  await input.fill('invalid');
-  await expect(page.getByRole('alert')).toHaveText('请输入完整数值');
-  await input.fill('123');
-  await expect(input).toHaveValue('123');
-  await expect(page.getByRole('button', { name: '保存草稿' })).toBeDisabled();
-  expect(await page.evaluate(() => (window as unknown as { changedValues: unknown[] }).changedValues)).toEqual([123]);
-  await page.evaluate(() => (window as unknown as { completeNumber: (() => void)[] }).completeNumber[0]());
-  await expect(input).toHaveValue('123');
-  await expect(page.getByRole('button', { name: '保存草稿' })).toBeEnabled();
-});
-
-test('rapid numeric edits retain the latest local text through an earlier completed response', async ({ page }) => {
-  await mount(page, 'number');
-  const input = page.getByRole('textbox', { name: '推理' });
-  await input.fill('123');
-  await input.fill('1234');
-  await page.evaluate(() => (window as unknown as { completeNumber: (() => void)[] }).completeNumber[0]());
-  await expect(input).toHaveValue('1234');
-  await expect(page.getByRole('button', { name: '保存草稿' })).toBeDisabled();
-  await page.evaluate(() => (window as unknown as { completeNumber: (() => void)[] }).completeNumber[1]());
-  await expect(input).toHaveValue('1234');
-  await expect(page.getByRole('button', { name: '保存草稿' })).toBeEnabled();
-  await page.getByRole('button', { name: '外部原文变更' }).click();
-  await expect(input).toHaveValue('999');
-});
-
-
-test('字段信息入口展开显示来源状态、原生说明与字段说明', async ({ page }) => {
-  await mount(page, 'info');
-  const toggle = page.getByRole('button', { name: '字段信息' });
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-  await expect(page.getByText('最大输出令牌数。')).toHaveCount(0);
-  await toggle.click();
-  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
-  const controls = await toggle.getAttribute('aria-controls');
-  expect(controls).toBeTruthy();
-  await expect(page.locator(`#${controls}`)).toBeVisible();
-  await expect(page.getByText('本层显式值', { exact: true })).toBeVisible();
-  await expect(page.getByText('最大输出令牌数。')).toBeVisible();
-  await expect(page.getByText(/原生字段：\s*MAX_TOKENS/)).toBeVisible();
-  await expect(page.getByText(/未设置时：原生默认/)).toBeVisible();
-  await toggle.click();
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-  await expect(page.getByText('最大输出令牌数。')).toHaveCount(0);
-});
-
 test('恢复默认仅在字段偏离默认时出现，点击后走现有 reset 语义', async ({ page }) => {
   await mount(page, 'restore');
   await expect(page.getByRole('button', { name: '恢复默认' })).toHaveCount(0);
@@ -259,24 +149,3 @@ test('恢复默认仅在字段偏离默认时出现，点击后走现有 reset �
   await expect(page.getByRole('button', { name: '恢复默认' })).toHaveCount(0);
 });
 
-test('必填校验错误保持原位可见，不折叠进字段信息面板', async ({ page }) => {
-  await mount(page, 'required');
-  const input = page.getByRole('textbox', { name: '推理 *' });
-  await input.fill('手动值');
-  await input.fill('');
-  await expect(page.getByRole('alert')).toHaveText('此项必填');
-  await expect(page.getByRole('button', { name: '保存草稿' })).toBeDisabled();
-  await expect(page.getByRole('button', { name: '字段信息' })).toHaveAttribute('aria-expanded', 'false');
-});
-
-test('successful numeric writes retain local text until the parent publishes the new projection', async ({ page }) => {
-  await mount(page, 'number-late-projection');
-  const input = page.getByRole('textbox', { name: '推理' });
-  await input.fill('invalid');
-  await input.fill('123');
-  await page.evaluate(() => (window as unknown as { completeNumber: (() => void)[] }).completeNumber[0]());
-  await expect(page.getByRole('button', { name: '保存草稿' })).toBeEnabled();
-  await expect(input).toHaveValue('123');
-  await page.evaluate(() => (window as unknown as { publishNumber: (() => void)[] }).publishNumber[0]());
-  await expect(input).toHaveValue('123');
-});

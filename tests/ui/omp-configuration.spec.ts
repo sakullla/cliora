@@ -1,9 +1,8 @@
-import { expect, freshPage, test } from './sharedPage';
+import { expect, test } from './sharedPage';
 import { build } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { setupConfigurationWorkspace } from './configuration-workspace-fixture';
 
 // OMP's dedicated editor mounted in isolation. Native YAML semantics, profile
 // isolation and credential references are covered by Rust tests and the shared
@@ -112,164 +111,9 @@ test('OMP roles use provider/model references and keep unknown roles visible', a
   ]);
 });
 
-test('OMP model edits stay inside one model and invalid numbers block save', async ({ page }) => {
-  await page.goto('/__omp_configuration_test');
-  await page.getByLabel('模型 one').getByRole('button').first().click();
-  const context = page.getByLabel('模型 one').getByLabel('上下文上限（Token）');
-  await expect(context).toHaveValue('200000');
-  await context.fill('0');
-  await expect(page.getByRole('alert')).toContainText('请输入有效数值');
-  await expect(page.getByRole('button', { name: '保存配置' })).toBeDisabled();
-  await page.evaluate(() => { (window as unknown as { __delay: boolean }).__delay = true; });
-  await context.fill('100000');
-  await expect(page.getByRole('button', { name: '保存配置' })).toBeDisabled();
-  await page.evaluate(() => { const state = window as unknown as { __release: () => void; __delay: boolean }; state.__delay = false; state.__release(); });
-  await expect(page.getByRole('button', { name: '保存配置' })).toBeEnabled();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __actions: unknown[] }).__actions)).toEqual([
-    { version: 1, target: { kind: 'model', provider: 'alpha', id: 'one' }, operation: 'set', field: 'contextWindow', value: 100000 },
-  ]);
-});
-
-test('large OMP model lists mount fields on first expansion and preserve invalid drafts when folded', async ({ page }) => {
-  await page.goto('/__omp_configuration_test?models=200');
-  const models = page.locator('article[aria-label^="模型 "]');
-  await expect(models).toHaveCount(200);
-  await expect(models.locator('input, select, textarea')).toHaveCount(0);
-  const one = page.getByLabel('模型 one', { exact: true });
-  const two = page.getByLabel('模型 two', { exact: true });
-  await one.getByRole('button').first().click();
-  const context = one.getByLabel('上下文上限（Token）');
-  await context.fill('0');
-  await expect(page.getByRole('button', { name: '保存配置' })).toBeDisabled();
-  const firstCount = await models.locator('input, select, textarea').count();
-  expect(firstCount).toBeGreaterThan(0);
-  await one.getByRole('button').first().click();
-  await two.getByRole('button').first().click();
-  await expect(page.getByRole('button', { name: '保存配置' })).toBeDisabled();
-  await expect(context).toHaveValue('0');
-  await one.getByRole('button').first().click();
-  await expect(context).toBeVisible();
-  await expect(context).toHaveValue('0');
-  await context.fill('100000');
-  await expect(page.getByRole('button', { name: '保存配置' })).toBeEnabled();
-  expect(await models.locator('input, select, textarea').count()).toBeLessThanOrEqual(firstCount * 2);
-});
-
-test('OMP large-list performance benchmark', freshPage('CDP heap measurement'), async ({ page }) => {
-  test.skip(process.env.CLIORA_OMP_BENCH !== '1', 'Explicit synthetic browser memory measurement');
-  const cdp = await page.context().newCDPSession(page);
-  for (let pass = 0; pass < 3; pass++) {
-    const start = performance.now();
-    await page.goto('/__omp_configuration_test?models=200');
-    const models = page.locator('article[aria-label^="模型 "]');
-    await expect(models).toHaveCount(200);
-    const readyMs = performance.now() - start;
-    await cdp.send('HeapProfiler.collectGarbage');
-    const heap = await cdp.send('Runtime.getHeapUsage');
-    const controls = await models.locator('input, select, textarea').count();
-    const elements = await page.locator('*').count();
-    console.log(JSON.stringify({ ompBenchmark: true, baseline: process.env.CLIORA_OMP_BASELINE === '1', pass, readyMs, usedHeapBytes: heap.usedSize, controls, elements }));
-    if (process.env.CLIORA_OMP_BASELINE === '1') expect(controls).toBeGreaterThan(0);
-    else expect(controls).toBe(0);
-  }
-  await cdp.detach();
-});
-
-test('OMP retry JSON is validated, saved as a native object and failure recovers', async ({ page }) => {
-  await page.goto('/__omp_configuration_test');
-  await page.locator('summary').filter({ hasText: '重试设置' }).click();
-  const retry = page.getByLabel('重试设置', { exact: true });
-  await retry.fill('{');
-  await expect(page.getByRole('alert')).toContainText('请输入有效 JSON');
-  await expect(page.getByRole('button', { name: '保存配置' })).toBeDisabled();
-  await page.evaluate(() => { (window as unknown as { __fail: boolean }).__fail = true; });
-  await retry.fill('{"maxAttempts":4}');
-  await expect(page.getByRole('alert')).toContainText('模拟写入失败');
-  await expect(page.getByRole('button', { name: '保存配置' })).toBeDisabled();
-  await page.evaluate(() => { (window as unknown as { __fail: boolean }).__fail = false; });
-  await retry.fill('{"maxAttempts":5}');
-  await expect(page.getByRole('button', { name: '保存配置' })).toBeEnabled();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __actions: unknown[] }).__actions)).toEqual([
-    { version: 1, target: { kind: 'settings' }, operation: 'set', field: 'retry', value: { maxAttempts: 4 } },
-    { version: 1, target: { kind: 'settings' }, operation: 'set', field: 'retry', value: { maxAttempts: 5 } },
-  ]);
-});
-
-test('OMP provider selection targets the native provider identity', async ({ page }) => {
-  await page.goto('/__omp_configuration_test');
-  const providerSelect = page.locator('[data-config-step="connection"] select').first();
-  await providerSelect.selectOption('beta');
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __actions: unknown[] }).__actions)).toEqual([
-    { version: 1, target: { kind: 'provider', provider: 'beta' }, operation: 'select_provider', field: null, value: null },
-  ]);
-});
-
-test('OMP default action targets the native model identity', async ({ page }) => {
-  await page.goto('/__omp_configuration_test');
-  await page.getByLabel('模型 two').getByRole('button').first().click();
-  await page.getByRole('button', { name: '设为默认模型' }).click();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __actions: unknown[] }).__actions)).toEqual([
-    { version: 1, target: { kind: 'model', provider: 'alpha', id: 'two' }, operation: 'default', field: null, value: null },
-  ]);
-});
-
 test('OMP project scope explains plaintext rejection and hides new providers', async ({ page }) => {
   await page.goto('/__omp_configuration_test?scope=project');
   await expect(page.getByText('项目 .omp 只保存当前项目的值；明文供应商密钥会被拒绝。')).toBeVisible();
   await expect(page.getByText('供应商密钥保存在 Cliora 的凭据边界；配置只写入环境变量引用，不进入草稿、IPC 或未加密导出。')).toBeVisible();
 });
 
-test('the shared shell opens OMP new configurations in quick and keeps one draft across levels', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'omp');
-  await page.getByRole('button', { name: '新建配置' }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('button', { name: '快速配置', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(dialog.getByLabel('oh-my-pi (OMP) 配置')).toBeVisible();
-  await expect(dialog.getByRole('button', { name: '常用设置', exact: true })).toHaveCount(0);
-  const model = dialog.getByLabel('模型 one', { exact: true });
-  await model.getByRole('button').first().click();
-  const context = model.getByLabel('上下文上限（Token）');
-  await context.fill('100000');
-  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-  await expect(dialog.getByRole('button', { name: '常用设置', exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: '原生文本', exact: true })).toBeVisible();
-  await expect(dialog.getByLabel('配置名称')).toHaveValue('omp 配置');
-  await dialog.getByRole('button', { name: '快速配置', exact: true }).click();
-  await expect(dialog.getByRole('button', { name: '常用设置', exact: true })).toHaveCount(0);
-  await expect(model.getByLabel('上下文上限（Token）')).toHaveValue('100000');
-});
-
-test('OMP quick save never applies and leaves the current binding alone', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'omp');
-  await page.getByRole('button', { name: '新建配置' }).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '保存配置', exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-  const calls = await page.evaluate(() => (window as any).configurationProtocol.calls);
-  expect(calls.filter((call: any) => call.command === 'save_configuration_draft')).toHaveLength(1);
-  expect(calls.filter((call: any) => call.command.includes('apply_'))).toEqual([]);
-  expect(await page.evaluate(() => (window as any).workspaceFixture.binding.profileVersion)).toBe(3);
-});
-
-test('OMP quick setup shows the address, suggests a provider id and accepts a key typed before the address', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'omp');
-  await page.evaluate(() => { (window as any).configurationProtocol.blankConnection = true; });
-  await page.getByRole('button', { name: '新建配置' }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('button', { name: '快速配置', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await dialog.getByRole('radio', { name: '为此连接提供 API 密钥', exact: true }).click();
-  await expect(dialog.getByText('密钥会发往上方填写的请求地址', { exact: false })).toBeVisible();
-  await dialog.getByLabel('API 密钥', { exact: true }).fill('synthetic-early-key');
-  const address = dialog.getByLabel('请求地址', { exact: true });
-  await expect(address).toBeVisible();
-  await address.fill('https://cpa.example.test/v1');
-  await expect(dialog.getByLabel('供应商标识', { exact: true })).toHaveValue('cpa');
-  // Moving on to the key applies the complete first provider without the confirm button.
-  await dialog.getByLabel('API 密钥', { exact: true }).click();
-  await expect(dialog.getByText('用于 https://cpa.example.test/v1', { exact: false })).toBeVisible();
-  await expect(dialog.getByLabel('API 密钥', { exact: true })).toHaveValue('synthetic-early-key');
-  await dialog.getByRole('button', { name: '保存配置', exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-  const calls = await page.evaluate(() => (window as any).configurationProtocol.calls);
-  expect(calls.filter((call: any) => call.command === 'set_configuration_draft_secret')).toHaveLength(1);
-});

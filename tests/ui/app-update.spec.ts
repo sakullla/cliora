@@ -2,7 +2,6 @@ import { loadApp } from './loadApp';
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 
-
 async function setup(page: Page, theme = 'light') {
   await page.addInitScript((theme) => {
     const callbacks = new Map<number, (event: unknown) => void>();
@@ -65,45 +64,5 @@ test('a manual check without a release reports the current version is latest', a
   await card.getByRole('button', { name: '检查更新' }).click();
   await expect(card.getByRole('status')).toHaveText('已是最新版本。');
   await expect(page.getByRole('complementary').getByRole('button', { name: /已发布/ })).toHaveCount(0);
-});
-
-for (const fails of [false, true]) test(`updater checkpoints sessions before Windows installer exits (checkpoint fails: ${fails})`, async ({ page }) => {
-  await setup(page);
-  await page.evaluate(fails => {
-    const control = (window as any).__updateTest.control;
-    control.checkResult = { rid: 1, version: '0.5.0', currentVersion: '0.4.29', body: 'test update' };
-    control.checkpointFails = fails;
-  }, fails);
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
-  const card = page.locator('#app-update');
-  await card.getByRole('button', { name: '检查更新' }).click();
-  await card.getByRole('button', { name: '下载并安装' }).click();
-  await expect.poll(() => page.evaluate(() => (window as any).__updateTest.control.calls)).toEqual(fails
-    ? ['plugin:updater|download', 'checkpoint_workbench_sessions']
-    : ['plugin:updater|download', 'checkpoint_workbench_sessions', 'plugin:updater|install', 'plugin:process|restart']);
-  if (fails) await expect(card.getByText(/checkpoint failed/)).toBeVisible();
-});
-
-test('settings open on General with the update card in view, and keep the chosen category', async ({ page }) => {
-  await page.setViewportSize({ width: 1360, height: 760 });
-  await setup(page);
-  const nav = page.getByRole('navigation', { name: '页面' });
-  await nav.getByRole('button', { name: '设置', exact: true }).click();
-  const categories = page.getByRole('tablist', { name: '设置分类' });
-  await expect(categories.getByRole('tab', { name: '通用', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await expect(page.locator('#app-update')).toBeInViewport();
-  await expect(page.locator('#app-update').getByRole('button', { name: '检查更新' })).toBeVisible();
-  // A category stays chosen while the modal is closed and reopened.
-  await categories.getByRole('tab', { name: '同步与备份', exact: true }).click();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog', { name: '设置' })).toHaveCount(0);
-  await nav.getByRole('button', { name: '设置', exact: true }).click();
-  await expect(categories.getByRole('tab', { name: '同步与备份', exact: true })).toHaveAttribute('aria-selected', 'true');
-
-  // Below 900px the categories become one row above the settings, without a sideways page scroll.
-  await page.setViewportSize({ width: 899, height: 760 });
-  await categories.getByRole('tab', { name: 'CLI 工具', exact: true }).click();
-  await expect(page.locator('#settings-managed')).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 

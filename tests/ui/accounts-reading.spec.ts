@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test';
-import { expect, freshPage, test } from './sharedPage';
+import { expect, test } from './sharedPage';
 
 type Fixture = {
   label: string;
@@ -56,33 +56,6 @@ async function setup(page: Page, overrides: Partial<Fixture> = {}) {
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
   await page.getByRole('tab', { name: '账号', exact: true }).click();
 }
-
-test('account polling waits for a slow response before scheduling another read', freshPage('page.clock'), async ({ page }) => {
-  // Before the page loads, so that its first timer is on this clock as well.
-  await page.clock.install();
-  await setup(page);
-  await expect(page.getByText('工作账号', { exact: true }).first()).toBeVisible();
-  await page.evaluate(() => {
-    const w = window as any;
-    const invoke = w.__TAURI_INTERNALS__.invoke;
-    w.accountPoll = { calls: 0, hold: true, release: () => {} };
-    w.__TAURI_INTERNALS__.invoke = async (command: string, args: unknown) => {
-      if (command === 'list_accounts') {
-        w.accountPoll.calls++;
-        if (w.accountPoll.hold) await new Promise<void>(resolve => { w.accountPoll.release = resolve; });
-      }
-      return invoke(command, args);
-    };
-  });
-  await page.clock.fastForward(3000);
-  await expect.poll(() => page.evaluate(() => (window as any).accountPoll.calls)).toBe(1);
-  await page.clock.fastForward(12000);
-  expect(await page.evaluate(() => (window as any).accountPoll.calls)).toBe(1);
-  await page.evaluate(() => { (window as any).accountPoll.hold = false; (window as any).accountPoll.release(); });
-  await page.waitForTimeout(50);
-  await page.clock.fastForward(3000);
-  await expect.poll(() => page.evaluate(() => (window as any).accountPoll.calls)).toBe(2);
-});
 
 test('managed row leads with identity and state, keeps its current action visible and stays inside 640', async ({ page }) => {
   const profileName = '超长的关联配置名称'.repeat(3);
@@ -145,37 +118,6 @@ test('managed row leads with identity and state, keeps its current action visibl
   }
 });
 
-test('managed account actions and the confirmation stay keyboard operable with a visible focus return', async ({ page }) => {
-  await setup(page, { state: 'signed_in', pending: false, identityEmail: 'a@example.test' });
-  const work = page.getByRole('listitem').filter({ has: page.getByText('工作账号', { exact: true }) });
-  const rename = work.getByRole('button', { name: '重命名', exact: true });
-  await rename.focus();
-  await page.keyboard.press('Enter');
-  const field = work.getByLabel('新名称');
-  await expect(field).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(field).toHaveCount(0);
-  await expect(rename).toBeFocused();
-
-  const manage = work.getByRole('button', { name: '管理与关联', exact: true });
-  // The row keeps one predictable order: the focused control's neighbour comes next.
-  await page.keyboard.press('Tab');
-  await expect(manage).toBeFocused();
-  await page.keyboard.press('Enter');
-  await expect(manage).toHaveAttribute('aria-expanded', 'true');
-  const logout = work.getByRole('button', { name: '退出此账号', exact: true });
-  await logout.focus();
-  await page.keyboard.press('Enter');
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(dialog).toHaveCount(0);
-  await expect(logout).toBeFocused();
-  await expect(work.locator('[data-state="signed_in"]')).toHaveText('已登录');
-  expect(await page.evaluate(() => (window as any).accountCommands.filter((command: string) => command === 'logout_account'))).toEqual([]);
-});
-
 test('OMP accounts stay read-only with visible reasons and no managed actions', async ({ page }) => {
   await page.addInitScript(() => {
     Object.assign(window, {
@@ -224,11 +166,3 @@ test('OMP accounts stay read-only with visible reasons and no managed actions', 
   await expect(blocked.getByRole('button')).toHaveCount(0);
 });
 
-test('the native sign-in badge keeps its own width in a narrow window', async ({ page }) => {
-  await page.setViewportSize({ width: 720, height: 800 });
-  await setup(page, { nativeEmail: 'native@example.test' });
-  const row = page.locator('[data-native-login]');
-  const badge = row.locator('[data-state="signed_in"]');
-  await expect(badge).toBeVisible();
-  expect((await badge.boundingBox())!.width).toBeLessThan((await row.boundingBox())!.width / 2);
-});

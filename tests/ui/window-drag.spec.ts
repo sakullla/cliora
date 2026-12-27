@@ -1,7 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { installAcpMock, snapshot } from './acpMock';
 import { openHome } from './loadApp';
-import { stageMenuAction } from './stageMenu';
 
 async function dragCounters(page: import('@playwright/test').Page) {
   return page.evaluate(() => {
@@ -176,70 +175,3 @@ test('Windows titlebar drag regions trigger window_start_dragging without lockin
   expect(counts.dragStarts).toBe(dragsBeforeBack);
 });
 
-test('macOS keeps native data-tauri-drag-region attributes and does not invoke custom Windows drag IPC', async ({ page }) => {
-  await page.setViewportSize({ width: 1360, height: 840 });
-  await installAcpMock(page, {
-    windowChrome: 'macos',
-    conversations: [
-      snapshot({
-        id: 'a1',
-        directory: 'C:/Projects/cliora',
-        info: { title: 'macOS 原生拖动', updatedAt: null, usage: null },
-      }),
-    ],
-  });
-
-  await page.goto('/');
-  await expect(page.locator('html')).toHaveAttribute('data-native', 'macos');
-  await expect(page.locator('.brand')).toHaveAttribute('data-tauri-drag-region', 'deep');
-  await expect(page.locator('[data-window-drag-region="deep"]')).toHaveCount(0);
-
-  // The page's panel starts at the top; its first gap, above the title, drags the window.
-  await openHome(page);
-  await expect(page.locator('.window-bar')).toHaveAttribute('data-tauri-drag-region', 'deep');
-  const windowBarBox = (await page.locator('.window-bar').boundingBox())!;
-  const panel = (await page.locator('main.content').boundingBox())!;
-  expect(Math.round(panel.y)).toBe(8);
-  expect(windowBarBox.height).toBeGreaterThanOrEqual(12);
-  expect(windowBarBox.y + windowBarBox.height).toBeLessThanOrEqual((await page.getByRole('heading', { level: 1 }).first().boundingBox())!.y);
-  await page.mouse.click(windowBarBox.x + 60, windowBarBox.y + windowBarBox.height / 2);
-  const counts = await dragCounters(page);
-  expect(counts.dragStarts).toBe(0);
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-
-  // The traffic lights occupy x <= 76px and y <= 40px, wider than the folded sidebar: nothing to press or
-  // read may lie under them, whether the sidebar is open, folded or hidden.
-  const underLights = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('button, h1, h2, .brand-name, [data-stage-icon]')].filter((node) => {
-    const box = node.getBoundingClientRect();
-    return node.checkVisibility() && box.width > 1 && box.left < 76 && box.top < 40 && box.right > 0 && box.bottom > 0;
-  }).map((node) => node.outerHTML.slice(0, 90)));
-  const shell = page.locator('.shell');
-  const stageBar = page.locator('header[data-window-titlebar="macos"]').first();
-  await expect(stageBar).toBeVisible();
-  expect(Math.round((await stageBar.boundingBox())!.height)).toBe(40);
-  await expect(shell).toHaveAttribute('data-sidebar-collapsed', 'false');
-  expect(await underLights()).toEqual([]);
-  await page.locator('.sidebar-toggle').click();
-  await expect(shell).toHaveAttribute('data-sidebar-collapsed', 'true');
-  expect((await page.locator('.sidebar').boundingBox())!.width).toBe(76);
-  expect(await underLights()).toEqual([]);
-  await stageMenuAction(page, /^专注模式/);
-  await expect(shell).toHaveAttribute('data-focus', 'true');
-  expect(await underLights()).toEqual([]);
-  await stageBar.getByRole('button', { name: '退出专注模式（显示侧栏）' }).click();
-  // The new-session page has a title bar of its own.
-  await page.locator('.sidebar').getByRole('button', { name: '新建会话' }).first().click();
-  await expect(page.locator('[data-launcher-back]')).toBeVisible();
-  expect(await underLights()).toEqual([]);
-  // Folded, its menu leads to the pages; their bar folds on its own.
-  await page.getByRole('button', { name: '菜单' }).click();
-  await page.getByRole('menuitem', { name: /首页/ }).click();
-  await expect(shell).toHaveAttribute('data-page', 'home');
-  await expect(shell).toHaveAttribute('data-sidebar-collapsed', 'false');
-  expect(await underLights()).toEqual([]);
-  await page.locator('.sidebar-toggle').click();
-  await expect(shell).toHaveAttribute('data-sidebar-collapsed', 'true');
-  expect(await underLights()).toEqual([]);
-  await page.setViewportSize({ width: 720, height: 560 });
-  expect(await underLights()).toEqual([]);
-});

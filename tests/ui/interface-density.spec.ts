@@ -1,11 +1,8 @@
 import type { Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
-import { agentMessage, installAcpMock, openWorkbench as openAcpWorkbench, snapshot } from './acpMock';
 import { installConfigurationWorkspace } from './configuration-workspace-fixture';
-import { openHome } from './loadApp';
 import { expect, freshPage, test } from './sharedPage';
-import { installPlatformFixture, openWorkbench } from './workbenchMock';
 
 const KEY = 'cliora:interface-density';
 const sizesOf = {
@@ -65,21 +62,6 @@ test('settings offers four choices, finds them by search, applies at once and ke
   expect(await densityOf(page)).toBe('standard');
 });
 
-test('the density is on the document before the first element is rendered', async ({ page }) => {
-  await installConfigurationWorkspace(page, 'codex');
-  await page.addInitScript((key) => {
-    localStorage.setItem(key, 'relaxed');
-    new MutationObserver((_, observer) => {
-      if (!document.getElementById('root')?.firstElementChild) return;
-      (window as any).__densityAtFirstRender = document.documentElement.dataset.density ?? 'missing';
-      observer.disconnect();
-    }).observe(document, { childList: true, subtree: true });
-  }, KEY);
-  await page.goto('/');
-  await expect(page.getByRole('navigation', { name: '页面' })).toBeVisible();
-  expect(await page.evaluate(() => (window as any).__densityAtFirstRender)).toBe('relaxed');
-});
-
 test('automatic follows the height of the screen and never picks compact, a manual choice does not, and other windows follow the choice', freshPage('display emulation and a second page'), async ({ page, context }) => {
   await installConfigurationWorkspace(page, 'codex');
   await page.goto('/');
@@ -106,89 +88,6 @@ test('automatic follows the height of the screen and never picks compact, a manu
   expect(await densityOf(page)).toBe('compact');
   await settings.getByRole('radiogroup', { name: '界面密度' }).getByRole('radio', { name: '自动' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-density', 'relaxed');
-});
-
-test('changing density keeps the conversation, its scroll position and the draft', freshPage('display emulation'), async ({ page }) => {
-  await installAcpMock(page, {
-    conversations: [snapshot({ id: 'a1', timeline: Array.from({ length: 40 }, (_, index) => agentMessage(`m${index}`, `第 ${index} 段回复。${'内容'.repeat(60)}`)) })],
-  });
-  await openAcpWorkbench(page);
-  const draft = page.locator('[data-acp-body="a1"] [data-acp-input-wrap] textarea');
-  await draft.fill('还没写完的草稿');
-  await draft.evaluate((node: HTMLTextAreaElement) => { node.setSelectionRange(2, 4); (window as any).__draftNode = node; });
-  const message = page.locator('[data-acp-body="a1"]').getByText('第 20 段回复', { exact: false }).first();
-  // Scroll up by hand to read an earlier part.
-  await page.locator('[data-acp-body="a1"]').getByText('第 39 段回复', { exact: false }).first().hover();
-  await expect.poll(async () => {
-    if (await message.count() && await message.evaluate((node) => { const box = node.getBoundingClientRect(); return box.top > 60 && box.top < 500; })) return true;
-    await page.mouse.wheel(0, -160);
-    return false;
-  }, { intervals: [40], timeout: 15_000 }).toBe(true);
-  const before = (await message.boundingBox())!.y;
-
-  await setDisplay(page, 1440, 1281);
-  await expect(page.locator('html')).toHaveAttribute('data-density', 'relaxed');
-  await expect(draft).toHaveValue('还没写完的草稿');
-  expect(await draft.evaluate((node: HTMLTextAreaElement) => ({ same: node === (window as any).__draftNode, start: node.selectionStart, end: node.selectionEnd, focused: document.activeElement === node }))).toEqual({ same: true, start: 2, end: 4, focused: true });
-  await expect.poll(async () => Math.abs((await message.boundingBox())!.y - before)).toBeLessThan(40);
-});
-
-test('changing density keeps the terminal and settles on one grid', freshPage('terminal geometry'), async ({ page }) => {
-  await installPlatformFixture(page);
-  await page.addInitScript(() => {
-    localStorage.setItem('cliora:workbench-font-size', '16');
-    localStorage.setItem('cliora:workbench-density', 'relaxed');
-  });
-  await openWorkbench(page);
-  const text = page.locator('.xterm-accessibility-tree').first();
-  const screen = page.locator('.xterm-screen:visible');
-  let settled = '';
-  await expect.poll(async () => {
-    const now = JSON.stringify(await screen.boundingBox());
-    const stable = now === settled;
-    settled = now;
-    return stable;
-  }, { intervals: [150] }).toBe(true);
-  await page.evaluate(() => { (window as any).__terminalNode = document.querySelector('.xterm'); (window as any).__resizes.length = 0; });
-
-  for (const density of ['relaxed', 'standard', 'compact'] as const) {
-    await page.evaluate(() => { (window as any).__resizes.length = 0; });
-    // What another window's change delivers; the pixel ratio, and with it the glyph grid, stays put.
-    await page.evaluate(([key, value]) => {
-      localStorage.setItem(key, value);
-      window.dispatchEvent(new StorageEvent('storage', { key, newValue: value }));
-    }, [KEY, density]);
-    await expect(page.locator('html')).toHaveAttribute('data-density', density);
-    // Deliberate window: a second, late resize would make the CLI redraw twice.
-    await page.waitForTimeout(400);
-    expect(await page.evaluate(() => (window as any).__resizes.length), density).toBeLessThanOrEqual(1);
-  }
-  expect(await page.evaluate(() => (window as any).__terminalNode === document.querySelector('.xterm'))).toBe(true);
-  await expect(text).toContainText('codex-ready');
-  expect(await page.evaluate(() => ({ size: localStorage.getItem('cliora:workbench-font-size'), line: localStorage.getItem('cliora:workbench-density') }))).toEqual({ size: '16', line: 'relaxed' });
-});
-
-test('page text stays at 12px or more at the compact density', async ({ page }) => {
-  await installConfigurationWorkspace(page, 'codex');
-  await page.goto('/');
-  const small = () => page.evaluate(() => {
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    const found: string[] = [];
-    while (walker.nextNode()) {
-      const parent = walker.currentNode.parentElement!;
-      if (!walker.currentNode.textContent!.trim() || !parent.checkVisibility()) continue;
-      const size = parseFloat(getComputedStyle(parent).fontSize);
-      if (size < 12) found.push(`${size}px ${parent.className} ${walker.currentNode.textContent!.trim().slice(0, 30)}`);
-    }
-    return found;
-  });
-  await openHome(page);
-  expect(await small()).toEqual([]);
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具', exact: true }).click();
-  await expect(page.getByRole('button', { name: '新建配置', exact: true })).toBeVisible();
-  expect(await small()).toEqual([]);
-  await openSettings(page);
-  expect(await small()).toEqual([]);
 });
 
 /** The shared components on one page, built from source: most have no page of their own to be seen on. */

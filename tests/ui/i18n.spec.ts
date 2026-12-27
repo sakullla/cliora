@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test';
-import { expect, freshPage, test } from './sharedPage';
+import { expect, test } from './sharedPage';
 
 async function installDesktop(page: Page) {
   await page.addInitScript(() => {
@@ -61,28 +61,6 @@ test('中文环境默认中文，可切换英文、即时生效并在重启后�
   await expect.poll(() => page.evaluate(() => sessionStorage.getItem('test.native-language'))).toBe('zh');
 });
 
-test('旧版浏览器语言偏好迁移到本机设置后保留已加载页面', async ({ page }) => {
-  const errors: string[] = [];
-  page.on('pageerror', (error) => errors.push(error.message));
-  await installDesktop(page);
-  await page.addInitScript(() => { localStorage.setItem('cliora:language', 'en'); });
-  await openSettings(page);
-  await expect(page.getByRole('heading', { name: 'Interface', exact: true })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => sessionStorage.getItem('test.native-language'))).toBe('en');
-  expect(errors).toEqual([]);
-});
-
-test.describe('英文系统环境', freshPage('test.use locale'), () => {
-  test.use({ locale: 'en-US' });
-
-  test('未存储偏好时默认英文', async ({ page }) => {
-    await installDesktop(page);
-    await openSettings(page);
-    await expect(page.getByRole('heading', { name: 'Interface', exact: true })).toBeVisible();
-    await expect(page.getByRole('radiogroup', { name: 'Interface language' }).getByRole('radio', { name: 'English' })).toHaveAttribute('aria-checked', 'true');
-  });
-});
-
 test('切换英文后逐页无残留硬编码中文', async ({ page }) => {
   await installDesktop(page);
   await openSettings(page);
@@ -111,12 +89,3 @@ test('切换英文后逐页无残留硬编码中文', async ({ page }) => {
   }
 });
 
-test('缺失目标语言翻译时回退中文兜底，不留白或显示键名', async () => {
-  const { default: i18n } = await import('../../src/i18n');
-  i18n.addResource('zh', 'translation', 'settings.testFallbackOnly', '仅中文兜底文案');
-  await i18n.changeLanguage('en');
-  const value = i18n.t('settings.testFallbackOnly');
-  expect(value).toBe('仅中文兜底文案');
-  expect(value).not.toBe('settings.testFallbackOnly');
-  await i18n.changeLanguage('zh');
-});

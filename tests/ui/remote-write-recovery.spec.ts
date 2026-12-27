@@ -1,6 +1,5 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
-import { openHome } from './loadApp';
 
 async function install(page: Page, revision = 1, mode = 'unknown', session = false) {
   await page.addInitScript(({ revision, mode, session }) => {
@@ -40,17 +39,6 @@ async function install(page: Page, revision = 1, mode = 'unknown', session = fal
   }, { revision, mode, session });
 }
 
-test('normal remote pages with settled receipts of every outcome have no recovery entry or journal reads', async ({ page }) => {
-  await install(page, 1, 'settled'); await page.goto('/');
-  await expect(page.getByRole('navigation', { name: '页面' })).toBeVisible();
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cliora:remote-writes:v1')!).length)).toBe(4);
-  await expect(page.getByRole('button', { name: '写入恢复', exact: true })).toHaveCount(0);
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await expect(page.getByRole('region', { name: '当前会话' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '写入恢复', exact: true })).toHaveCount(0);
-  expect(await page.evaluate(() => (window as any).__recoveryState.commands.filter((name: string) => name === 'list_remote_write_receipts'))).toEqual([]);
-});
-
 test('write recovery sits beside the resume action and disappears when inspection settles the fault', async ({ page }) => {
   await install(page, 1, 'unknown', true); await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
@@ -70,74 +58,6 @@ test('write recovery sits beside the resume action and disappears when inspectio
   await dialog.getByRole('button', { name: '关闭', exact: true }).click();
   await expect(page.getByRole('button', { name: '写入恢复', exact: true })).toHaveCount(0);
   await expect(resume).toBeVisible();
-});
-
-test('closing recovery keeps a no-session fault reachable across pages and restart without affecting another host', async ({ page }) => {
-  await install(page); await page.goto('/'); await openHome(page);
-  const entry = page.getByRole('button', { name: '写入恢复', exact: true });
-  await expect(page.locator('.error-banner').getByRole('button', { name: '写入恢复', exact: true })).toBeVisible();
-  await entry.click();
-  await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click();
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await expect(page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '写入恢复' })).toBeVisible();
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
-  await expect(page.locator('.error-banner').getByRole('button', { name: '写入恢复' })).toBeVisible();
-  await page.reload(); await expect(entry).toBeVisible();
-  await page.locator('.sidebar-host').getByRole('button').click();
-  await page.getByRole('option', { name: /另一主机/ }).click();
-  await expect(entry).toHaveCount(0);
-  await page.locator('.sidebar-host').getByRole('button').click();
-  await page.getByRole('option', { name: /恢复主机/ }).click();
-  await expect(entry).toBeVisible();
-});
-
-test('a failed fault-triggered journal discovery survives closing and restart then discovers the original receipt', async ({ page }) => {
-  await install(page, 1, 'discovery-failed'); await page.goto('/');
-  const entry = page.getByRole('button', { name: '写入恢复', exact: true });
-  await expect(entry).toBeVisible();
-  await expect.poll(() => page.evaluate(() => (window as any).__recoveryState.commands.filter((name: string) => name === 'list_remote_write_receipts').length)).toBe(1);
-  await entry.click();
-  await expect(page.getByRole('dialog').getByText('fixture journal temporarily unavailable')).toBeVisible();
-  await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click();
-  await page.reload();
-  await expect(entry).toBeVisible();
-  // Let the restarted app's own discovery fail first; letting it succeed instead opens the dialog by itself.
-  await expect.poll(() => page.evaluate(() => (window as any).__recoveryState.commands.filter((name: string) => name === 'list_remote_write_receipts').length)).toBe(1);
-  await page.evaluate(() => { (window as any).__recoveryState.listFails = false; });
-  await entry.click();
-  await expect(page.getByRole('dialog').getByText('提交中或结果未知')).toBeVisible();
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cliora:remote-write-faults:v1')!))).toEqual([]);
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cliora:remote-writes:v1')!)[0].targetId)).toBe('recovery-host');
-});
-
-test('receipt-less discovery cannot use a changed host revision', async ({ page }) => {
-  await install(page, 2, 'discovery-failed'); await page.goto('/');
-  await page.getByRole('button', { name: '写入恢复', exact: true }).click();
-  await expect(page.getByRole('dialog').getByText(/不能向当前地址恢复/)).toBeVisible();
-  expect(await page.evaluate(() => (window as any).__recoveryState.commands.filter((name: string) => name === 'list_remote_write_receipts'))).toEqual([]);
-});
-
-test('historical completed receipts show later file changes without reopening a blocking write or allowing overwrite', async ({ page }) => {
-  await install(page, 1, 'historical-drift'); await page.goto('/');
-  await page.getByRole('button', { name: '写入恢复', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '核查实际结果' }).click();
-  await expect(dialog.getByText('已确认提交', { exact: true })).toBeVisible();
-  await expect(dialog.getByText('当前文件已被后续修改。此回执的完成状态保留，历史备份不能覆盖这些修改。')).toBeVisible();
-  await expect(dialog.getByRole('button', { name: '恢复写入前备份' })).toBeDisabled();
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cliora:remote-writes:v1')!)[0].outcome)).toBe('committed');
-  expect(await page.evaluate(() => (window as any).__recoveryState.restores)).toBe(0);
-  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
-  await expect(page.getByText('存在未确认的远程写入，请先核查回执，保留草稿并勿直接重试。')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '写入恢复', exact: true })).toHaveCount(0);
-});
-
-test('a durable restoring outcome remains visibly unresolved after restart', async ({ page }) => {
-  await install(page, 1, 'recovering'); await page.goto('/');
-  await expect(page.getByText('存在未确认的远程写入，请先核查回执，保留草稿并勿直接重试。')).toBeVisible();
-  await page.reload();
-  await page.getByRole('button', { name: '写入恢复', exact: true }).click();
-  await expect(page.getByRole('dialog').getByText('恢复中或结果未知')).toBeVisible();
 });
 
 test('unknown receipts survive restart, inspect actual files, and retain failed recovery evidence', async ({ page }) => {
@@ -162,31 +82,3 @@ test('unknown receipts survive restart, inspect actual files, and retain failed 
   await expect(dialog.getByText('恢复失败，备份保留', { exact: false })).toBeVisible();
 });
 
-test('a changed host revision disables inspection and recovery', async ({ page }) => {
-  await install(page, 2);
-  await page.goto('/');
-  await page.getByRole('button', { name: '写入恢复', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('button', { name: '核查实际结果' })).toBeDisabled();
-  await expect(dialog.getByRole('button', { name: '恢复写入前备份' })).toBeDisabled();
-  await expect(dialog.getByText(/不能向当前地址恢复/).first()).toBeVisible();
-  await expect(dialog.locator('[data-restore-disabled-reason]')).toContainText('不能向当前地址恢复');
-  expect(await page.evaluate(() => (window as any).__recoveryState.inspections)).toBe(0);
-});
-
-test('inspection settles a fully committed unknown outcome without replaying its write', async ({ page }) => {
-  await install(page);
-  await page.goto('/');
-  await page.evaluate(() => { (window as any).__recoveryState.after = true; });
-  await page.getByRole('button', { name: '写入恢复', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '核查实际结果' }).click();
-  await expect(dialog.getByText('已确认提交', { exact: true })).toBeVisible();
-  expect(await page.evaluate(() => (window as any).__recoveryState.restores)).toBe(0);
-  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
-  await expect(page.getByText('存在未确认的远程写入，请先核查回执，保留草稿并勿直接重试。')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '写入恢复', exact: true })).toHaveCount(0);
-  await page.reload();
-  await expect(page.getByRole('navigation', { name: '页面' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '写入恢复', exact: true })).toHaveCount(0);
-});

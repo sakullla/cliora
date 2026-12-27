@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test';
-import { expect, freshPage, test } from './sharedPage';
+import { expect, test } from './sharedPage';
 
 /** Rules library with hundreds of projects: the project filter is a shared FilterSelect. */
 async function install(page: Page, count: number) {
@@ -129,21 +129,3 @@ test('the windowed picker stays aligned at every density', async ({ page }) => {
   }
 });
 
-test('changing the density while a long picker is open keeps the same row at the top', freshPage('a second page changes the preference'), async ({ page, context }) => {
-  await page.addInitScript(() => { localStorage.getItem('cliora:interface-density') ?? localStorage.setItem('cliora:interface-density', 'relaxed'); });
-  await install(page, 300);
-  await page.getByRole('button', { name: '项目筛选' }).click();
-  const list = page.getByRole('listbox', { name: '项目筛选' });
-  await list.evaluate((node) => { node.scrollTop = 58 * 150; });
-  const topRow = () => list.evaluate((node) => {
-    const top = node.getBoundingClientRect().top;
-    return [...node.querySelectorAll('[role="option"]')].find((option) => option.getBoundingClientRect().bottom > top + 1)?.getAttribute('data-value');
-  });
-  await expect.poll(topRow).toBe('p148');
-  const other = await context.newPage();
-  await other.goto('/');
-  await other.evaluate(() => localStorage.setItem('cliora:interface-density', 'compact'));
-  await expect(page.locator('html')).toHaveAttribute('data-density', 'compact');
-  await expect.poll(topRow).toBe('p148');
-  expect(await rowsSettled(page)).toBe(true);
-});

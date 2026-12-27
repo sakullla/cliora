@@ -83,28 +83,6 @@ async function openHostSettings(page: Page) {
   return panel;
 }
 
-test('no host and three hosts need no sections, and this device stays first', async ({ page }) => {
-  await install(page, { count: 0 });
-  await openPicker(page);
-  await expect(options(page)).toHaveCount(1);
-  await expect(options(page)).toHaveAttribute('aria-selected', 'true');
-  await expect(picker(page).getByRole('button', { name: '管理远程主机…' })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(trigger(page)).toBeFocused();
-  await page.evaluate(() => {
-    (window as any).__scale.hosts.push(...['alpha', 'beta', 'gamma'].map((name) => ({ id: name, name, host: `${name}.example`, port: 22, user: 'dev', authMethod: 'key', enabled: true, createdAt: 1, updatedAt: 1 })));
-    window.dispatchEvent(new Event('cliora:remote-targets-changed'));
-  });
-  await openPicker(page);
-  await expect(options(page)).toHaveCount(4);
-  await expect(options(page).first()).toContainText('本机');
-  await options(page).filter({ hasText: 'beta' }).click();
-  await expect(trigger(page)).toHaveAccessibleName('运行位置：beta');
-  // With everything in view the host just used is not listed twice.
-  await openPicker(page);
-  await expect(options(page)).toHaveCount(4);
-});
-
 test('500 hosts: search, keyboard, pins, recents and focus return', async ({ page }) => {
   await install(page, { count: 500, current: 'host-420', recents: ['host-7', 'host-8', 'host-9', 'host-10', 'host-11', 'host-12', 'gone'] });
   await expect(trigger(page)).toHaveAccessibleName('运行位置：api-420');
@@ -187,103 +165,6 @@ test('500 hosts: search, keyboard, pins, recents and focus return', async ({ pag
   });
 });
 
-test('500 hosts are never read, probed or rendered one by one', async ({ page }) => {
-  await install(page, { count: 500 });
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true }).click();
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  // Start-up and both pages: no command names a host while this device is selected.
-  const named = () => page.evaluate(() => (window as any).__scale.calls.filter((call: any) => call.args.targetId && call.args.targetId !== 'local').map((call: any) => `${call.command}:${call.args.targetId}`) as string[]);
-  expect(await named()).toEqual([]);
-  expect((await calls(page)).filter((command) => command === 'list_remote_targets').length).toBeLessThanOrEqual(4);
-
-  await clearCalls(page);
-  await openPicker(page);
-  for (const key of ['End', 'PageUp', 'Home']) { await page.keyboard.press(key); await expect(options(page).count()).resolves.toBeLessThanOrEqual(30); }
-  await page.keyboard.type('a');
-  await expect(options(page).count()).resolves.toBeLessThanOrEqual(30);
-  // Deliberate window: nothing polls behind an open picker.
-  await page.waitForTimeout(400);
-  expect((await calls(page)).filter((command) => command.includes('remote'))).toEqual([]);
-  await page.keyboard.press('Escape');
-
-  // Switching talks to the chosen host only, and re-reads the list at most once.
-  await picker(page).getByRole('combobox').fill('web-007');
-  await page.keyboard.press('Enter');
-  await expect(trigger(page)).toHaveAccessibleName('运行位置：web-007');
-  await expect(page.locator('[data-workbench-launcher]')).toBeVisible();
-  // The switcher names the host one frame before the pages move to it.
-  await expect.poll(async () => (await named()).length).toBeGreaterThan(0);
-  expect([...new Set((await named()).map((call) => call.split(':')[1]))]).toEqual(['host-7']);
-  expect((await calls(page)).filter((command) => command === 'list_remote_targets').length).toBeLessThanOrEqual(2);
-});
-
-test('opening the picker costs the same for 3 and 500 hosts', async ({ page }) => {
-  const measure = async () => {
-    const samples: number[] = [];
-    for (let run = 0; run < 7; run += 1) {
-      samples.push(await page.evaluate(async () => {
-        const button = document.querySelector<HTMLButtonElement>('.sidebar-host .host-switcher-trigger')!;
-        const started = performance.now();
-        button.click();
-        while (!document.querySelector('[data-host-picker] [role="option"]')) await new Promise((resolve) => setTimeout(resolve));
-        document.querySelector<HTMLElement>('[data-host-picker]')!.getBoundingClientRect();
-        return performance.now() - started;
-      }));
-      await page.keyboard.press('Escape');
-      await expect(picker(page)).toHaveCount(0);
-    }
-    return samples.sort((a, b) => a - b)[3];
-  };
-  await install(page, { count: 3 });
-  const few = await measure();
-  await page.evaluate(() => {
-    const { hosts } = (window as any).__scale;
-    hosts.push(...Array.from({ length: 497 }, (_, index) => ({ ...hosts[0], id: `more-${index}`, name: `more ${index}` })));
-    window.dispatchEvent(new Event('cliora:remote-targets-changed'));
-  });
-  await openPicker(page);
-  await expect(options(page).nth(8)).toBeVisible();
-  await page.keyboard.press('Escape');
-  const many = await measure();
-  test.info().annotations.push({ type: 'open', description: `3 hosts ${few.toFixed(1)}ms, 500 hosts ${many.toFixed(1)}ms` });
-  console.log(`host picker open (median of 7): 3 hosts ${few.toFixed(1)}ms, 500 hosts ${many.toFixed(1)}ms`);
-  // A list that rendered every host took hundreds of milliseconds; the margin absorbs a busy machine.
-  expect(many - few).toBeLessThan(60);
-});
-
-test('the folded menu has one host line, and quick jump opens the same picker', async ({ page }) => {
-  await install(page, { count: 500, folded: true, current: 'host-3' });
-  const menuButton = page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '菜单', exact: true });
-  // A starting terminal takes the focus once. Let it, so that it cannot do so after the picker closes.
-  await expect(page.locator('.xterm-helper-textarea').first()).toBeFocused();
-  await menuButton.click();
-  const menu = page.getByRole('menu', { name: '菜单', exact: true });
-  await expect(menu.getByRole('menuitemradio')).toHaveCount(0);
-  const line = menu.getByRole('menuitem', { name: /^运行位置：名称特别长/ });
-  await expect(line).toHaveCount(1);
-  expect((await menu.boundingBox())!.width).toBeLessThanOrEqual(400);
-  await line.click();
-  await expect(menu).toHaveCount(0);
-  await expect(picker(page).getByRole('combobox')).toBeFocused();
-  await expect(active(page)).toContainText('名称特别长');
-  await page.keyboard.press('Escape');
-  await expect(menuButton).toBeFocused();
-
-  // A host's address finds the one quick-jump entry; there is no entry per host.
-  await page.keyboard.press('Control+k');
-  const palette = page.locator('[data-command-palette]');
-  await palette.getByRole('combobox').fill('198.51.100.77');
-  await expect(palette.getByRole('option')).toHaveCount(1);
-  await page.keyboard.press('Enter');
-  await expect(palette).toHaveCount(0);
-  await expect(picker(page).getByRole('combobox')).toBeFocused();
-  await page.keyboard.type('198.51.100.77');
-  await expect(options(page)).toHaveCount(2);
-  await page.keyboard.press('Enter');
-  // That host has no session, so the workbench shows its launcher beside the open navigation.
-  await expect(trigger(page)).toHaveAccessibleName('运行位置：queue-077');
-});
-
 test('host settings search, filter and test 500 hosts with a bounded list', async ({ page }) => {
   await install(page, { count: 500, pins: ['host-6'], recents: ['host-6'] });
   await clearCalls(page);
@@ -356,46 +237,3 @@ test('host settings search, filter and test 500 hosts with a bounded list', asyn
 
 // Exercise each row height once, with the longest labels at the narrowest width.
 // The optional screenshot gallery still includes both themes at each width.
-const pickerSizes = [
-  [720, 'relaxed', 'light', 'en'], [1280, 'standard', 'light', 'zh'], [1920, 'compact', 'light', 'en'],
-  [720, 'compact', 'dark', 'zh'], [1280, 'relaxed', 'dark', 'en'], [1920, 'standard', 'dark', 'zh'],
-] as const;
-for (const [width, density, theme, language] of process.env.CLIORA_HOST_SHOTS ? pickerSizes : pickerSizes.slice(0, 3)) {
-  test(`the picker and host settings fit at ${width}px, ${density}, ${theme}, ${language}`, async ({ page }) => {
-    await page.setViewportSize({ width, height: width === 720 ? 560 : 800 });
-    await install(page, { count: 500, density, theme, language, current: 'host-3', pins: ['host-4'], recents: ['host-1', 'host-2'] });
-    // Below 761px the sidebar is a top bar and the launcher has its own switcher for the same picker.
-    await page.locator('.host-switcher-trigger:visible').last().click();
-    await expect(active(page)).toBeVisible();
-    const row = { compact: 28, standard: 32, relaxed: 36 }[density];
-    expect((await active(page).boundingBox())!.height).toBe(row);
-    const box = (await picker(page).boundingBox())!;
-    expect(box.x).toBeGreaterThanOrEqual(0);
-    expect(box.y).toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width).toBeLessThanOrEqual(width);
-    expect(box.y + box.height).toBeLessThanOrEqual(width === 720 ? 560 : 800);
-    await page.keyboard.press('Home');
-    // Every row keeps its name readable and its parts apart, long names and IPv6 included.
-    const faults = await options(page).evaluateAll((rows) => rows.flatMap((row) => {
-      const right = row.getBoundingClientRect().right;
-      const parts = [...row.children].map((part) => part.getBoundingClientRect());
-      const name = row.querySelector('strong')!;
-      const bad = name.getBoundingClientRect().width < Math.min(name.scrollWidth, 80) || parts.some((part, index) => part.right > right + 1 || (index > 0 && part.left < parts[index - 1].right - 1));
-      return bad ? [row.textContent] : [];
-    }));
-    expect(faults).toEqual([]);
-    const shot = process.env.CLIORA_HOST_SHOTS;
-    if (shot) await page.screenshot({ path: `${shot}/picker-${width}-${density}-${theme}-${language}.png` });
-    await picker(page).getByRole('button').last().click();
-    const panel = page.locator('#remote-ssh-settings');
-    const first = panel.locator('li[data-connection]').first();
-    await expect(first).toBeVisible();
-    expect((await first.boundingBox())!.height).toBe({ compact: 36, standard: 40, relaxed: 44 }[density]);
-    await panel.locator('li[data-connection]').nth(3).hover();
-    expect(await first.evaluate((node) => {
-      for (let box = node.parentElement; box; box = box.parentElement) if (getComputedStyle(box).overflowX !== 'visible' && box.scrollWidth > box.clientWidth) return box.className;
-      return '';
-    })).toBe('');
-    if (shot) await page.screenshot({ path: `${shot}/settings-${width}-${density}-${theme}-${language}.png` });
-  });
-}

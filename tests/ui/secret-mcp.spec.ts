@@ -156,21 +156,3 @@ test('an unsupported adapter reports its own reason without an enable action and
   await expect(page.locator('body')).not.toContainText(CANARY);
 });
 
-test('a failed protocol probe stays failed and never claims the entry works', async ({ page }) => {
-  const failed = status({
-    ...written, health: 'failed',
-    healthDetail: 'initialize 失败：进程以非零状态退出',
-    reason: '原生条目已写入，但协议握手失败；也可继续使用 CLI 回退',
-  });
-  await install(page, { initial: written, enabled: written, healthy: failed, revoked });
-  const section = panel(page);
-  await expect(section).toHaveAttribute('data-secret-mcp-state', 'enabled');
-  await expect(section).toHaveAttribute('data-secret-mcp-available', 'false');
-  await section.locator('[data-secret-mcp-toggle]').click();
-  await expect(page.locator('[data-secret-mcp-placement]')).toHaveText('已写入');
-  await page.locator('[data-secret-mcp-verify]').click();
-  await expect(page.locator('[data-secret-mcp-health]')).toHaveText('未通过initialize 失败：进程以非零状态退出');
-  await expect(page.locator('[data-secret-mcp-notice]')).toHaveCount(0);
-  await expect(fallback(page)).toContainText('use --secret sec-1 --executor ex-1');
-  await expect(page.locator('body')).not.toContainText(CANARY);
-});

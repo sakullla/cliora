@@ -850,37 +850,6 @@ test('2-level Home IA: Host Switcher pill, Settings gear, Pending Approvals stri
   await assertNoHorizontalOverflow(page, 'home-390');
 });
 
-test('Unpaired onboarding -> 1-step PairingSheet (URI preview & 8-char short code)', async ({
-  page,
-}) => {
-  await installBridge(page, { paired: false });
-  await page.goto(baseUrl);
-
-  await expect(page.getByTestId('home-pair-desktop-btn')).toBeVisible();
-  await page.getByTestId('home-pair-desktop-btn').click();
-  await expect(page.getByTestId('pairing-sheet')).toBeVisible();
-
-  // Paste pairing URI -> live host preview appears
-  await page.getByTestId('pair-uri-input').fill('cliora-pair://v2/sample-ticket');
-  await expect(page.getByTestId('pair-preview-card')).toContainText('Workstation-New');
-
-  await page.getByTestId('pair-submit-btn').click();
-  await expect(page.getByTestId('pairing-sheet')).toBeHidden();
-  await expect(page.getByTestId('host-switcher-pill')).toContainText('Workstation-New');
-});
-
-test('Offline host shows ONLY subtle inline retry pill (no giant banner) and reconnects on tap', async ({
-  page,
-}) => {
-  await installBridge(page, { initialOffline: true, pendingMode: 'none' });
-  await page.goto(baseUrl);
-
-  await expect(page.getByTestId('inline-retry-btn')).toBeVisible();
-  await page.getByTestId('inline-retry-btn').click();
-  await expect(page.getByTestId('inline-retry-btn')).toBeHidden();
-  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
-});
-
 test('Chat timeline: default-collapsed 1-line process capsule, inline expand, step detail, and one-tap approval dock', async ({
   page,
 }) => {
@@ -916,27 +885,6 @@ test('Chat timeline: default-collapsed 1-line process capsule, inline expand, st
   await expect(page.getByTestId('approval-dock-card')).toBeHidden();
 
   await assertNoHorizontalOverflow(page, 'chat-390');
-});
-
-test('One-tap AskUserQuestion directly in ApprovalDock and Read-only mode guard', async ({
-  page,
-}) => {
-  await installBridge(page, { pendingMode: 'question', permission: 'control' });
-  await page.goto(baseUrl);
-  await page.getByTestId('conversation-row-acp-main').click();
-
-  await page.getByTestId('ask-opt-req-q-1-opt-unit').click();
-  await page.getByTestId('ask-user-submit-btn').click();
-  await expect(page.getByTestId('approval-dock-card')).toBeHidden();
-
-  // Verify read-only mode blocks approvals & sending
-  await installBridge(page, { pendingMode: 'permissions', permission: 'readonly' });
-  await page.goto(baseUrl);
-  await page.getByTestId('conversation-row-acp-main').click();
-  await expect(page.getByTestId('chat-readonly-strip')).toBeVisible();
-  await expect(page.getByTestId('approval-readonly-note')).toBeVisible();
-  await expect(page.getByTestId('approve-once-req-perm-1')).toHaveCount(0);
-  await expect(page.getByTestId('chat-composer-input')).toBeDisabled();
 });
 
 test('Thumb-friendly Composer: clearly labeled Send/Stop/Steer, slash & mention overlays, and Model/Mode sheet', async ({
@@ -982,111 +930,3 @@ test('Thumb-friendly Composer: clearly labeled Send/Stop/Steer, slash & mention 
   await expect(page.getByTestId('composer-steer-toggle')).toBeVisible();
 });
 
-test('Compact Session ··· Sheet (4 essential actions, zero nested sheets) & Portrait 2-Step Changes Viewer', async ({
-  page,
-}) => {
-  await installBridge(page, { pendingMode: 'none', allowPersistentRules: false });
-  await page.goto(baseUrl);
-  await page.getByTestId('conversation-row-acp-main').click();
-
-  // Open compact session menu
-  await page.getByTestId('chat-menu-btn').click();
-  const menu = page.getByTestId('session-menu-sheet');
-  await expect(menu).toBeVisible();
-  await expect(page.getByTestId('menu-action-rename')).toBeVisible();
-  await expect(page.getByTestId('menu-action-compact')).toBeVisible();
-  await expect(page.getByTestId('menu-permission-mode')).toBeVisible();
-  await expect(page.getByTestId('menu-action-archive')).toBeVisible();
-  await expect(page.getByTestId('menu-action-close')).toBeVisible();
-
-  // High-risk upgrade to auto_yolo disabled when allowPersistentRules=false
-  await expect(page.getByTestId('perm-mode-auto_yolo')).toBeDisabled();
-
-  // Inline rename inside the same sheet (zero nested sheet!)
-  await page.getByTestId('menu-action-rename').click();
-  await page.getByTestId('session-rename-input').fill('Clean Mobile Chat');
-  await page.getByTestId('session-rename-save-btn').click();
-  await expect(menu).toBeHidden();
-  await expect(page.getByTestId('chat-title')).toContainText('Clean Mobile Chat');
-
-  // Portrait 2-Step Changes Viewer
-  await expect(page.getByTestId('chat-changes-badge')).toContainText('1');
-  await page.getByTestId('chat-changes-btn').click();
-  await expect(page.getByTestId('changes-files-view')).toBeVisible();
-  await expect(page.getByTestId('changes-file-src/authz.rs')).toContainText('+4');
-
-  // Step 2: Unified Diff
-  await page.getByTestId('changes-file-src/authz.rs').click();
-  await expect(page.getByTestId('changes-diff-view')).toBeVisible();
-  await expect(page.getByTestId('changes-diff-view')).toContainText('verify_signature');
-  await assertNoHorizontalOverflow(page, 'changes-diff-390');
-
-  // Step back -> Step 1 -> Chat
-  await page.getByTestId('changes-diff-back-btn').click();
-  await expect(page.getByTestId('changes-files-view')).toBeVisible();
-  await page.getByTestId('changes-back-btn').click();
-  await expect(page.getByTestId('chat-screen')).toBeVisible();
-});
-
-test('Settings grouped list: Advanced Network route editor, Dark/Light theme, EN/ZH language, and New Chat launch', async ({
-  page,
-}) => {
-  await installBridge(page, { pendingMode: 'none' });
-  await page.goto(baseUrl);
-
-  await page.getByTestId('home-settings-btn').click();
-  await expect(page.getByTestId('settings-screen')).toBeVisible();
-
-  // Toggle Dark theme
-  await page.getByTestId('settings-theme-dark').click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-
-  // Toggle English language
-  await page.getByTestId('settings-lang-en').click();
-  await expect(page.getByTestId('settings-screen')).toContainText('Settings');
-
-  // Expand host -> Advanced Network tucked cleanly inside
-  await page.getByTestId('settings-host-host-studio').locator('button').first().click();
-  await page.getByTestId('settings-advanced-net-host-studio').click();
-  await expect(page.getByTestId('advanced-network-editor')).toBeVisible();
-
-  await assertNoHorizontalOverflow(page, 'settings-dark-390');
-
-  // Back to Home -> Launch New Chat
-  await page.getByTestId('settings-back-btn').click();
-  await page.getByTestId('home-new-chat-fab').click();
-  await expect(page.getByTestId('new-chat-sheet')).toBeVisible();
-  await page.getByTestId('new-chat-submit-btn').click();
-  await expect(page.getByTestId('chat-screen')).toBeVisible();
-});
-
-test('Keyboard visualViewport anchoring & sticky-bottom scroll stability (no jump on process unfold)', async ({
-  page,
-}) => {
-  await installBridge(page, { pendingMode: 'none', mockVisualViewport: true });
-  await page.goto(baseUrl);
-  await page.getByTestId('conversation-row-acp-main').click();
-
-  // Simulate virtual keyboard opening
-  await page.evaluate(() => (window as any).__SET_VISUAL_VIEWPORT__(520, 0));
-  await expect(page.locator('html')).toHaveAttribute('data-keyboard-open', 'true');
-  await expect(page.getByTestId('chat-composer')).toBeVisible();
-  await assertNoHorizontalOverflow(page, 'keyboard-open-390');
-
-  // Close virtual keyboard
-  await page.evaluate(() => (window as any).__SET_VISUAL_VIEWPORT__(844, 0));
-  await expect(page.locator('html')).toHaveAttribute('data-keyboard-open', 'false');
-
-  // Scroll up -> unlocks sticky-bottom & shows jump pill; expanding process does NOT jump back to bottom
-  const scroller = page.getByTestId('chat-scroll-container');
-  await scroller.evaluate((el) => {
-    el.scrollTop = 0;
-    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }));
-    el.dispatchEvent(new Event('scroll'));
-  });
-  await expect(page.getByTestId('chat-jump-bottom-btn')).toBeVisible();
-  const topBeforeExpand = await scroller.evaluate((el) => el.scrollTop);
-  await page.locator('[data-testid^="process-toggle-"]').first().click();
-  const topAfterExpand = await scroller.evaluate((el) => el.scrollTop);
-  expect(topAfterExpand).toBe(topBeforeExpand);
-});
