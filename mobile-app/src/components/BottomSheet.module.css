@@ -108,6 +108,29 @@
   padding: var(--space-3_5) var(--space-4) var(--space-2);
 }
 
+@media (min-width: 900px) {
+  .backdrop {
+    align-items: center;
+    padding: var(--space-6);
+  }
+
+  .sheet {
+    max-width: 560px;
+    max-height: min(84vh, 720px);
+    border-radius: var(--acp-sheet-radius);
+    border: 1px solid var(--line);
+    padding-bottom: var(--space-3);
+  }
+
+  .handleBar {
+    display: none;
+  }
+
+  .header {
+    padding-top: var(--space-3_5);
+  }
+}
+
 @keyframes fadeIn {
   from { opacity: 0; }
   to { opacity: 1; }

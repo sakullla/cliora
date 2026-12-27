@@ -104,6 +104,19 @@
   color: var(--text);
 }
 
+.iconBtnCurrent {
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+
+.headerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0_5);
+  flex-shrink: 0;
+}
+
 .scrollBody {
   flex: 1;
   min-height: 0;
@@ -375,6 +388,14 @@
 
 .convRow:active {
   background: var(--row-hover);
+}
+
+.convRowCurrent {
+  background: var(--surface-2);
+}
+
+.convRowCurrent .convTitle {
+  font-weight: var(--fw-semibold);
 }
 
 .remoteRow {

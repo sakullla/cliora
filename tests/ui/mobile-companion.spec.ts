@@ -81,10 +81,46 @@ type HarnessOptions = {
   initialReason?: string | null;
   includeSecretNotice?: boolean;
   sessionState?: 'ready' | 'running' | 'waiting_permission' | 'closed';
-  pendingMode?: 'permissions' | 'question' | 'access' | 'elicitation' | 'none';
+  pendingMode?: 'permissions' | 'three_permissions' | 'question' | 'access' | 'elicitation' | 'none';
+  batchPartialFailure?: boolean;
+  sendPromptTimeout?: 'none' | 'timeout_delivered' | 'timeout_absent';
+  longTimelineCount?: number;
+  includeRichMediaAndSubagent?: boolean;
+  initialQueue?: Array<{ id: string; text: string }>;
+  includeRemoteAndWorktree?: boolean;
   worktreeDiffError?: boolean;
   emptyWorktreeDiff?: boolean;
   mockVisualViewport?: boolean;
+  lanDiscovery?: boolean;
+  storageStatus?: { persistent: boolean; backend: string; hostCount: number };
+  diagnostics?: {
+    activeTransport?: 'lan' | 'tailscale' | 'tunnel' | 'relay' | null;
+    lastResponseAt?: number | null;
+    retryAt?: number | null;
+    routeAttempts?: Array<{ kind: string; url: string; outcome: string; detail?: string | null }>;
+  };
+  webPushStatus?: {
+    enabled: boolean;
+    supported: boolean;
+    vapid_public_key?: string | null;
+    subscribed: boolean;
+    subscription_count: number;
+    relay_push_available: boolean;
+  };
+  notifyChannels?: {
+    always_external: boolean;
+    channels: Array<{
+      id: string;
+      name: string;
+      kind: 'webhook' | 'ntfy' | 'bark';
+      enabled: boolean;
+      redacted_target: string;
+      last_sent_at?: number | null;
+      last_status?: string | null;
+      last_error?: string | null;
+    }>;
+  };
+  overviewCachedHosts?: string[];
 };
 
 async function installBridge(page: Page, options: HarnessOptions = {}) {
@@ -156,7 +192,12 @@ function createHarness(opts: HarnessOptions) {
       hostId: hostA.hostId,
       hostName: hostA.hostName,
       state: startsOffline ? 'host_offline' : 'connected',
-      activeTransport: startsOffline ? null : 'lan',
+      activeTransport:
+        opts.diagnostics?.activeTransport !== undefined
+          ? opts.diagnostics.activeTransport
+          : startsOffline
+            ? null
+            : 'lan',
       activeEndpoint: startsOffline ? null : 'ws://192.168.1.20:37219/ws',
       permission: hostA.permission,
       allowPersistentRules: hostA.allowPersistentRules,
@@ -164,20 +205,24 @@ function createHarness(opts: HarnessOptions) {
       reason: opts.initialReason ?? (startsOffline ? 'desktop_sleeping' : null),
       attemptCount: 0,
       lastConnectedAt: 1765600000,
-      routeAttempts: [],
+      lastResponseAt: opts.diagnostics?.lastResponseAt ?? 1765600123,
+      retryAt: opts.diagnostics?.retryAt ?? null,
+      routeAttempts: opts.diagnostics?.routeAttempts ?? [],
     };
     const statusB: any = {
       hostId: hostB.hostId,
       hostName: hostB.hostName,
-      state: 'connected',
-      activeTransport: 'tailscale',
-      activeEndpoint: hostB.endpoints[0].url,
+      state: startsOffline ? 'host_offline' : 'connected',
+      activeTransport: startsOffline ? null : 'tailscale',
+      activeEndpoint: startsOffline ? null : hostB.endpoints[0].url,
       permission: hostB.permission,
       allowPersistentRules: false,
       sessionBindingId: 'bind-2',
-      reason: null,
+      reason: startsOffline ? 'desktop_sleeping' : null,
       attemptCount: 0,
       lastConnectedAt: 1765599000,
+      lastResponseAt: 1765599123,
+      retryAt: null,
       routeAttempts: [],
     };
 
@@ -247,9 +292,96 @@ function createHarness(opts: HarnessOptions) {
       },
     ];
 
+    if (opts.includeRichMediaAndSubagent) {
+      timeline.push(
+        {
+          kind: 'tool',
+          id: 'tool-rich-1',
+          callId: 'call-rich-1',
+          title: 'Patch authz.rs',
+          toolKind: 'edit',
+          status: 'completed',
+          content: [
+            {
+              type: 'diff',
+              path: 'src/authz.rs',
+              oldPath: 'src/authz.rs',
+              change: 'modify',
+              oldText: 'fn old() { false }',
+              newText: 'fn old() { true }',
+              isBinary: false,
+              truncated: false,
+            },
+            {
+              type: 'terminal',
+              terminalId: 'term-sub-1',
+            },
+          ],
+          locations: [{ path: 'src/authz.rs', line: 12 }],
+          rawInput: '{}',
+          output: { text: 'Patched', error: false, truncated: false },
+          capabilities: [],
+          turnId: 'turn-1',
+          subagent: null,
+          permission: null,
+        },
+        {
+          kind: 'subagent',
+          id: 'sub-1',
+          sessionId: 'child-sub-1',
+          parent: null,
+          referenceSessionId: 'child-sub-1',
+          title: 'Security Reviewer Subagent',
+          description: 'Auditing token checks',
+          summary: 'Checked 3 handlers',
+          state: 'completed',
+          stopReason: 'end_turn',
+          cwd: '/srv/project/cliora',
+          additionalDirectories: null,
+          capabilities: [],
+          plan: [],
+          config: [],
+          usage: null,
+          role: 'reviewer',
+          agentType: 'claude',
+          model: 'sonnet',
+          workspace: '/srv/project/cliora',
+          turnId: 'turn-1',
+          subagent: null,
+        },
+        {
+          kind: 'message',
+          id: 'm-media-1',
+          role: 'agent',
+          text: 'Here is the diagnostic screenshot:',
+          truncated: false,
+          turnId: 'turn-1',
+          subagent: null,
+        },
+      );
+    }
+
+    if (opts.longTimelineCount && opts.longTimelineCount > 0) {
+      for (let i = 0; i < opts.longTimelineCount; i += 1) {
+        timeline.push({
+          kind: 'message',
+          id: `m-long-${i}`,
+          role: i % 2 === 0 ? 'user' : 'agent',
+          text:
+            i === 12
+              ? 'Needle keyword ALPHA_MARKER_42 inside an early turn.'
+              : `Long conversation entry #${i} discussing architecture and reliability.`,
+          truncated: false,
+          turnId: `turn-long-${Math.floor(i / 2)}`,
+          subagent: null,
+        });
+      }
+    }
+
     const pendingIds: string[] = [];
-    if (pendingMode === 'permissions') {
+    if (pendingMode === 'permissions' || pendingMode === 'three_permissions') {
       pendingIds.push('req-perm-1', 'req-perm-2');
+      if (pendingMode === 'three_permissions') pendingIds.push('req-perm-3');
       timeline.push(
         {
           kind: 'tool',
@@ -270,6 +402,7 @@ function createHarness(opts: HarnessOptions) {
             turnId: 'turn-1',
             description: 'Execute Rust unit tests',
             subject: 'cargo test --lib',
+            ruleCandidate: { label: 'Allow cargo test', kind: 'command' },
             options: [
               { optionId: 'allow-once-1', name: '允许一次', kind: 'allow_once' },
               { optionId: 'allow-always-1', name: '始终允许', kind: 'allow_always' },
@@ -302,6 +435,32 @@ function createHarness(opts: HarnessOptions) {
           },
         },
       );
+      if (pendingMode === 'three_permissions') {
+        timeline.push({
+          kind: 'tool',
+          id: 'tool-perm-3',
+          callId: 'call-perm-3',
+          title: 'Write audit log',
+          toolKind: 'edit',
+          status: 'pending',
+          content: [],
+          locations: [],
+          rawInput: '{"path":"audit.log"}',
+          output: null,
+          capabilities: [],
+          turnId: 'turn-1',
+          subagent: null,
+          permission: {
+            requestId: 'req-perm-3',
+            turnId: 'turn-1',
+            description: 'Append audit entry',
+            options: [
+              { optionId: 'allow-once-3', name: '允许一次', kind: 'allow_once' },
+              { optionId: 'reject-once-3', name: '拒绝', kind: 'reject_once' },
+            ],
+          },
+        });
+      }
     } else if (pendingMode === 'question') {
       pendingIds.push('req-q-1');
       timeline.push({
@@ -386,9 +545,11 @@ function createHarness(opts: HarnessOptions) {
       plans: [],
       pending: pendingIds,
       grants: [],
-      terminals: [],
+      terminals: opts.includeRichMediaAndSubagent
+        ? [{ terminalId: 'term-sub-1', command: 'cargo test --lib', output: 'test result: ok. 12 passed', exitStatus: { exitCode: 0, signal: null } }]
+        : [],
       omittedTerminalIds: [],
-      queue: { items: [], paused: false, error: '' },
+      queue: { items: opts.initialQueue ? opts.initialQueue.map((q) => ({ ...q })) : [], paused: false, error: '' },
       suggestions: [],
       autoApprove: false,
       autoApproveToggle: true,
@@ -441,7 +602,18 @@ function createHarness(opts: HarnessOptions) {
         insertion: { state: 'none', messageId: null, idempotencyKey: null },
       },
       background: { known: false, items: [] },
-      media: [],
+      media: opts.includeRichMediaAndSubagent
+        ? [
+            {
+              id: 'img-diag-1',
+              messageId: 'm-media-1',
+              kind: 'image',
+              mimeType: 'image/png',
+              available: true,
+              reason: null,
+            },
+          ]
+        : [],
       diagnostics: [],
       lastTurnReason: '',
       endReason: sessionState === 'closed' ? 'closed' : '',
@@ -553,8 +725,201 @@ function createHarness(opts: HarnessOptions) {
               nativeNotifications: false,
               cameraQrScanner: Boolean(opts.nativeScannerUnavailable),
               photoPicker: true,
-              lanDiscovery: false,
+              lanDiscovery: Boolean(opts.lanDiscovery),
             };
+          case 'mobile_storage_status':
+            return (
+              opts.storageStatus ?? {
+                persistent: true,
+                backend: 'local_storage',
+                hostCount: hosts.length,
+              }
+            );
+          case 'mobile_discover_lan_hosts':
+            return [
+              {
+                hostId: hostA.hostId,
+                hostName: hostA.hostName,
+                ip: '192.168.1.88',
+                port: 37219,
+                wsUrl: 'ws://192.168.1.88:37219/ws',
+                matchedHostId: hostA.hostId,
+                isPaired: true,
+                ipChanged: true,
+              },
+            ];
+          case 'mobile_apply_discovered_host_route': {
+            const h = hosts.find((x) => x.hostId === args.hostId);
+            if (h) {
+              h.endpoints = [
+                { kind: 'lan', url: args.wsUrl, priority: 0 },
+                ...h.endpoints.filter((e: any) => e.kind !== 'lan'),
+              ];
+            }
+            return h;
+          }
+          case 'mobile_get_overview': {
+            const hid = args.hostId ?? activeHostId ?? hostA.hostId;
+            const hostObj = hosts.find((h) => h.hostId === hid) ?? hostA;
+            const isOnline = (hid === hostB.hostId ? statusB : statusA).state === 'connected';
+            const cachedSet = new Set(opts.overviewCachedHosts ?? [hostA.hostId]);
+            if (!isOnline) {
+              if (!cachedSet.has(hid)) {
+                throw { code: 'host_offline', message: 'Host offline and no cache', retryable: true };
+              }
+              return {
+                hostId: hid,
+                hostName: hostObj.hostName,
+                fromCache: true,
+                cachedAt: 1765600100,
+                snapshot: {
+                  host_id: hid,
+                  host_name: hostObj.hostName,
+                  synced_at: 1765600100,
+                  adapter_catalog: {},
+                  quota_items: [
+                    {
+                      name: 'Claude Code',
+                      toolId: 'claude',
+                      supported: true,
+                      status: 'ok',
+                      cache: {
+                        provider: 'claude',
+                        metrics: [{ label: 'Session', used: 25, total: 100, remaining: 75, unit: { kind: 'percent' } }],
+                      },
+                    },
+                  ],
+                  usage_report: {
+                    currency: 'USD',
+                    totals: { total: 120000, input: 80000, output: 40000, requests: 14, sessions: 4, cost: 1.42 },
+                    byTool: [
+                      {
+                        key: 'claude',
+                        label: 'Claude Code',
+                        totals: { total: 120000, input: 80000, output: 40000, requests: 14, sessions: 4, cost: 1.42 },
+                      },
+                    ],
+                    byModel: [],
+                  },
+                  recent_history: [
+                    {
+                      id: 'hist-1',
+                      toolId: 'claude',
+                      nativeId: 'nat-hist-1',
+                      title: 'Cached Release Audit',
+                      cwd: '/srv/project/cliora',
+                      updatedAt: 1765600050,
+                      messageCount: 6,
+                    },
+                  ],
+                  failures: [],
+                },
+              };
+            }
+            return {
+              hostId: hid,
+              hostName: hostObj.hostName,
+              fromCache: false,
+              cachedAt: 1765600200,
+              snapshot: {
+                host_id: hid,
+                host_name: hostObj.hostName,
+                synced_at: 1765600200,
+                adapter_catalog: {},
+                quota_items: [
+                  {
+                    name: 'Claude Code',
+                    toolId: 'claude',
+                    supported: true,
+                    status: 'ok',
+                    cache: {
+                      provider: 'claude',
+                      metrics: [{ label: 'Session', used: 30, total: 100, remaining: 70, unit: { kind: 'percent' } }],
+                    },
+                  },
+                  {
+                    name: 'Codex CLI',
+                    toolId: 'codex',
+                    supported: false,
+                    status: 'unsupported',
+                    reason: 'Provider does not expose quota',
+                  },
+                  {
+                    name: 'Gemini CLI',
+                    toolId: 'gemini',
+                    supported: true,
+                    status: 'error',
+                    reason: 'Upstream timeout',
+                  },
+                ],
+                usage_report: {
+                  currency: 'USD',
+                  totals: { total: 480000, input: 320000, output: 160000, requests: 42, sessions: 9, cost: 4.85 },
+                  byTool: [
+                    {
+                      key: 'claude',
+                      label: 'Claude Code',
+                      totals: { total: 480000, input: 320000, output: 160000, requests: 42, sessions: 9, cost: 4.85 },
+                    },
+                  ],
+                  byModel: [],
+                },
+                recent_history: [
+                  {
+                    id: 'hist-1',
+                    toolId: 'claude',
+                    nativeId: 'nat-hist-1',
+                    title: 'Authz Migration Session',
+                    cwd: '/srv/project/cliora',
+                    updatedAt: 1765600150,
+                    messageCount: 8,
+                  },
+                ],
+                failures: [],
+              },
+            };
+          }
+          case 'mobile_get_cached_overview': {
+            const hid = args.hostId ?? activeHostId ?? hostA.hostId;
+            const cachedSet = new Set(opts.overviewCachedHosts ?? [hostA.hostId]);
+            if (!cachedSet.has(hid)) return null;
+            return {
+              host_id: hid,
+              host_name: hostA.hostName,
+              cached_at: 1765600100,
+              snapshot: {
+                host_id: hid,
+                host_name: hostA.hostName,
+                synced_at: 1765600100,
+                adapter_catalog: {},
+                quota_items: [
+                  {
+                    name: 'Claude Code',
+                    toolId: 'claude',
+                    supported: true,
+                    status: 'ok',
+                    cache: {
+                      provider: 'claude',
+                      metrics: [{ label: 'Session', used: 25, total: 100, remaining: 75, unit: { kind: 'percent' } }],
+                    },
+                  },
+                ],
+                usage_report: null,
+                recent_history: [
+                  {
+                    id: 'hist-1',
+                    toolId: 'claude',
+                    nativeId: 'nat-hist-1',
+                    title: 'Cached Release Audit',
+                    cwd: '/srv/project/cliora',
+                    updatedAt: 1765600050,
+                    messageCount: 6,
+                  },
+                ],
+                failures: [],
+              },
+            };
+          }
           case 'mobile_list_hosts':
             return { activeHostId, hosts: [...hosts] };
           case 'mobile_get_connection_status': {
@@ -691,12 +1056,47 @@ function createHarness(opts: HarnessOptions) {
                 return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
               }
               case 'acp_respond_batch_permission': {
-                const ids = new Set((params.decisions ?? []).map((d: any) => d.request_id));
+                const decisions = params.decisions ?? [];
+                if (opts.batchPartialFailure && decisions.length >= 3) {
+                  acpMain.pending = acpMain.pending.filter(
+                    (id: string) => id !== decisions[0].request_id && id !== decisions[1].request_id,
+                  );
+                  acpMain.seq += 1;
+                  return {
+                    kind: 'action_ack',
+                    payload: {
+                      settled: false,
+                      already_settled: false,
+                      batch_results: [
+                        { request_id: decisions[0].request_id, status: 'settled' },
+                        { request_id: decisions[1].request_id, status: 'already_settled' },
+                        {
+                          request_id: decisions[2].request_id,
+                          status: 'failed',
+                          error: 'temporary backend timeout',
+                        },
+                      ],
+                    },
+                  };
+                }
+                const ids = new Set(decisions.map((d: any) => d.request_id));
                 acpMain.pending = acpMain.pending.filter((id: string) => !ids.has(id));
                 acpMain.seq += 1;
                 if (acpMain.pending.length === 0) acpMain.state = 'ready';
-                return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+                return {
+                  kind: 'action_ack',
+                  payload: {
+                    settled: true,
+                    already_settled: false,
+                    batch_results: decisions.map((d: any) => ({
+                      request_id: d.request_id,
+                      status: 'settled',
+                    })),
+                  },
+                };
               }
+              case 'acp_add_permission_rule':
+                return { kind: 'acp_permission_rule', payload: { rule: { id: 'rule-1' } } };
               case 'acp_respond_access':
               case 'acp_respond_elicitation': {
                 acpMain.pending = acpMain.pending.filter((id: string) => id !== params.request_id);
@@ -705,6 +1105,28 @@ function createHarness(opts: HarnessOptions) {
                 return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
               }
               case 'acp_send_prompt': {
+                if (
+                  opts.sendPromptTimeout &&
+                  opts.sendPromptTimeout !== 'none' &&
+                  !win.__MOBILE_TEST__.promptTimeoutConsumed
+                ) {
+                  win.__MOBILE_TEST__.promptTimeoutConsumed = true;
+                  if (opts.sendPromptTimeout === 'timeout_delivered') {
+                    acpMain.seq += 1;
+                    acpMain.timeline.push({
+                      kind: 'message',
+                      id: `u-lost-${acpMain.seq}`,
+                      role: 'user',
+                      text: params.text,
+                      truncated: false,
+                      turnId: 'turn-2',
+                      subagent: null,
+                    });
+                  } else {
+                    acpMain.seq += 1;
+                  }
+                  throw { code: 'timeout', message: 'Request timed out', retryable: true };
+                }
                 acpMain.seq += 1;
                 acpMain.timeline.push({
                   kind: 'message',
@@ -717,9 +1139,67 @@ function createHarness(opts: HarnessOptions) {
                 });
                 return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
               }
+              case 'acp_get_media':
+                return {
+                  kind: 'acp_media',
+                  payload: {
+                    mime_type: 'image/png',
+                    data_base64:
+                      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+                  },
+                };
+              case 'acp_subagent_history':
+                return {
+                  kind: 'acp_subagent_history',
+                  payload: {
+                    sessionId: params.session_id,
+                    childSessionId: params.child_session_id,
+                    items: [
+                      {
+                        kind: 'message',
+                        id: 'sub-msg-1',
+                        role: 'agent',
+                        text: 'Verified JWT audience check in src/authz.rs',
+                        truncated: false,
+                      },
+                    ],
+                    totalItems: 1,
+                    nextOffset: null,
+                    truncated: false,
+                  },
+                };
               case 'acp_queue_add': {
                 acpMain.seq += 1;
                 acpMain.queue.items.push({ id: `q-${acpMain.seq}`, text: params.text });
+                return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+              }
+              case 'acp_queue_update': {
+                acpMain.seq += 1;
+                acpMain.queue.items = acpMain.queue.items.map((it: any) =>
+                  it.id === params.item_id ? { ...it, text: params.text } : it,
+                );
+                return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+              }
+              case 'acp_queue_reorder': {
+                acpMain.seq += 1;
+                const list = [...acpMain.queue.items];
+                const idx = list.findIndex((it: any) => it.id === params.item_id);
+                const nextIdx = idx + Number(params.delta || 0);
+                if (idx >= 0 && nextIdx >= 0 && nextIdx < list.length) {
+                  const [moved] = list.splice(idx, 1);
+                  list.splice(nextIdx, 0, moved);
+                  acpMain.queue.items = list;
+                }
+                return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+              }
+              case 'acp_queue_remove': {
+                acpMain.seq += 1;
+                acpMain.queue.items = acpMain.queue.items.filter((it: any) => it.id !== params.item_id);
+                return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+              }
+              case 'acp_queue_send_now': {
+                acpMain.seq += 1;
+                acpMain.queue.items = acpMain.queue.items.filter((it: any) => it.id !== params.item_id);
                 return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
               }
               case 'acp_stop_turn':
@@ -769,9 +1249,337 @@ function createHarness(opts: HarnessOptions) {
                       isBinary: false,
                       truncated: false,
                     },
-                    review_diff: null,
+                    review_diff: {
+                      available: true,
+                      reason: null,
+                      scope: params.review_scope ?? 'all',
+                      path: params.path,
+                      oldText: 'fn check() -> bool {\n  false\n}\n',
+                      newText: 'fn check() -> bool {\n  verify_signature()\n  true\n}\n',
+                      isBinary: false,
+                      truncated: false,
+                    },
                   },
                 };
+              case 'acp_review_file_diff':
+                return {
+                  kind: 'acp_review_file_diff',
+                  payload: {
+                    diff: {
+                      available: true,
+                      reason: null,
+                      scope: params.scope ?? 'turn',
+                      path: params.path,
+                      oldText: 'fn check() -> bool {\n  false\n}\n',
+                      newText: 'fn check() -> bool {\n  verify_signature()\n  true\n}\n',
+                      isBinary: false,
+                      truncated: false,
+                    },
+                  },
+                };
+              case 'acp_list_checkpoints':
+                return {
+                  kind: 'acp_checkpoints',
+                  payload: {
+                    checkpoints: {
+                      available: true,
+                      reason: null,
+                      items: [
+                        {
+                          turnId: 'turn-1',
+                          label: 'Turn 1: Refactor authz',
+                          createdAt: '2026-12-23T00:05:00Z',
+                          files: ['src/authz.rs'],
+                        },
+                      ],
+                    },
+                  },
+                };
+              case 'acp_preview_rewind':
+                return {
+                  kind: 'acp_rewind_preview',
+                  payload: {
+                    preview: {
+                      turnId: 'turn-1',
+                      files: [{ path: 'src/authz.rs', action: 'restore', conflict: false }],
+                      conflicts: [],
+                    },
+                  },
+                };
+              case 'acp_rewind_checkpoint':
+                if (params.target?.kind === 'hunk') {
+                  return {
+                    kind: 'acp_hunk_revert_result',
+                    payload: { status: 'reverted', path: params.target.path, undo_id: 'undo-hunk-1' },
+                  };
+                }
+                return {
+                  kind: 'acp_revert_result',
+                  payload: {
+                    turn_id: params.target?.turnId ?? 'turn-1',
+                    restored: ['src/authz.rs'],
+                    deleted: [],
+                    undo_id: 'undo-turn-1',
+                  },
+                };
+              case 'acp_undo_rewind':
+                return {
+                  kind: 'acp_undo_result',
+                  payload: { status: 'restored', paths: ['src/authz.rs'] },
+                };
+              case 'git_delivery_status': {
+                const st = win.__MOBILE_TEST__.gitState ?? {
+                  available: true,
+                  repoRoot: '/srv/project/cliora',
+                  branch: 'feat/authz',
+                  detachedHead: false,
+                  headOid: 'abc1234',
+                  upstream: 'origin/feat/authz',
+                  remoteName: 'origin',
+                  remoteUrl: 'https://github.com/org/cliora.git',
+                  ahead: 0,
+                  behind: 0,
+                  inProgressOp: null,
+                  isLinkedWorktree: false,
+                  mainCheckout: null,
+                  defaultBaseBranch: 'main',
+                  indexRevision: 'rev-1',
+                  worktreeRevision: 'wt-1',
+                  stagedFiles: [],
+                  unstagedFiles: [{ path: 'src/authz.rs', code: 'M', origPath: null }],
+                  untrackedFiles: [],
+                  conflictedFiles: [],
+                  recentCommits: [],
+                  prCli: 'gh',
+                  webPrUrl: 'https://github.com/org/cliora/pull/new/feat/authz',
+                };
+                win.__MOBILE_TEST__.gitState = st;
+                return { kind: 'git_delivery_status', payload: { status: structuredClone(st) } };
+              }
+              case 'git_stage': {
+                const st = win.__MOBILE_TEST__.gitState;
+                if (params.unstage) {
+                  st.unstagedFiles = [...st.unstagedFiles, ...st.stagedFiles];
+                  st.stagedFiles = [];
+                } else {
+                  st.stagedFiles = [...st.stagedFiles, ...st.unstagedFiles];
+                  st.unstagedFiles = [];
+                }
+                return { kind: 'git_delivery_status', payload: { status: structuredClone(st) } };
+              }
+              case 'git_commit': {
+                const st = win.__MOBILE_TEST__.gitState;
+                st.stagedFiles = [];
+                st.unstagedFiles = [];
+                st.ahead += 1;
+                return {
+                  kind: 'git_commit_result',
+                  payload: {
+                    result: { oid: 'deadbeef', shortOid: 'deadbee', title: params.title, status: structuredClone(st) },
+                  },
+                };
+              }
+              case 'git_push': {
+                const st = win.__MOBILE_TEST__.gitState;
+                st.ahead = 0;
+                return {
+                  kind: 'git_push_result',
+                  payload: {
+                    result: {
+                      remote: 'origin',
+                      branch: st.branch,
+                      upstream: 'origin/feat/authz',
+                      remoteUrl: st.remoteUrl,
+                      webPrUrl: st.webPrUrl,
+                      output: 'Everything up-to-date',
+                      status: structuredClone(st),
+                    },
+                  },
+                };
+              }
+              case 'git_create_pr':
+                return {
+                  kind: 'git_create_pr_result',
+                  payload: {
+                    result: {
+                      created: true,
+                      cliUsed: 'gh',
+                      prUrl: 'https://github.com/org/cliora/pull/42',
+                      fallbackWebUrl: null,
+                      branch: 'feat/authz',
+                      message: 'Created PR #42',
+                    },
+                  },
+                };
+              case 'prompts_list':
+                return {
+                  kind: 'prompts_list',
+                  payload: {
+                    items: [
+                      {
+                        id: 'tpl-sec',
+                        title: 'Deploy with Secret Placeholder',
+                        preview: 'Deploy using {{cliora-secret:uuid-prod-1}}',
+                        tags: ['deploy'],
+                        favorite: true,
+                        updated_at: 1765600000,
+                        has_secret_refs: true,
+                      },
+                    ],
+                    total: 1,
+                  },
+                };
+              case 'prompts_get':
+                return {
+                  kind: 'prompts_get',
+                  payload: {
+                    id: params.id,
+                    title: 'Deploy with Secret Placeholder',
+                    body: 'Run deploy with token {{cliora-secret:uuid-prod-1}} safely.',
+                    tags: ['deploy'],
+                    updated_at: 1765600000,
+                    has_secret_refs: true,
+                  },
+                };
+              case 'worktree_base_preview':
+                return {
+                  kind: 'worktree_base_preview',
+                  payload: {
+                    preview: {
+                      available: true,
+                      resolvedRef: 'main',
+                      resolvedCommit: '08cb34a',
+                      proposedBranch: 'feat/mobile-wt-1',
+                      reason: null,
+                    },
+                  },
+                };
+              case 'overview_usage_report': {
+                const is30 = params.days === 30;
+                const totals = is30
+                  ? { total: 1250000, input: 800000, output: 450000, requests: 120, sessions: 25, cost: 12.3 }
+                  : { total: 480000, input: 320000, output: 160000, requests: 42, sessions: 9, cost: 4.85 };
+                return {
+                  kind: 'overview_usage_report',
+                  payload: {
+                    synced_at: 1765600250,
+                    report: {
+                      currency: 'USD',
+                      totals,
+                      byTool: [{ key: 'claude', label: 'Claude Code', totals }],
+                      byModel: [],
+                    },
+                  },
+                };
+              }
+              case 'overview_refresh_quota':
+                return {
+                  kind: 'overview_quota',
+                  payload: {
+                    synced_at: 1765600260,
+                    items: [
+                      {
+                        name: 'Claude Code',
+                        toolId: 'claude',
+                        supported: true,
+                        status: 'ok',
+                        cache: {
+                          provider: 'claude',
+                          metrics: [{ label: 'Session', used: 20, total: 100, remaining: 80, unit: { kind: 'percent' } }],
+                        },
+                      },
+                      {
+                        name: 'Codex CLI',
+                        toolId: 'codex',
+                        supported: false,
+                        status: 'unsupported',
+                        reason: 'Provider does not expose quota',
+                      },
+                      {
+                        name: 'Gemini CLI',
+                        toolId: 'gemini',
+                        supported: true,
+                        status: 'ok',
+                        cache: {
+                          provider: 'gemini',
+                          metrics: [{ label: 'Daily', used: 5, total: 50, remaining: 45, unit: { kind: 'percent' } }],
+                        },
+                      },
+                    ],
+                  },
+                };
+              case 'overview_history_list':
+                return {
+                  kind: 'overview_history_list',
+                  payload: {
+                    items: [
+                      {
+                        id: 'hist-1',
+                        toolId: 'claude',
+                        nativeId: 'nat-hist-1',
+                        title: 'Authz Migration Session',
+                        cwd: '/srv/project/cliora',
+                        updatedAt: 1765600150,
+                        messageCount: 8,
+                      },
+                    ],
+                    total: 1,
+                    failures: [],
+                  },
+                };
+              case 'overview_history_detail':
+                return {
+                  kind: 'overview_history_detail',
+                  payload: {
+                    detail: {
+                      id: params.session_id,
+                      toolId: 'claude',
+                      title: 'Authz Migration Session',
+                      messages: [
+                        { id: 'hm-1', role: 'user', text: 'Audit authz routes' },
+                        { id: 'hm-2', role: 'assistant', text: 'Completed audit cleanly.' },
+                      ],
+                    },
+                  },
+                };
+              case 'web_push_status':
+                return {
+                  kind: 'web_push_status',
+                  payload: opts.webPushStatus ?? {
+                    enabled: true,
+                    supported: true,
+                    vapid_public_key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U',
+                    subscribed: false,
+                    subscription_count: 0,
+                    relay_push_available: true,
+                  },
+                };
+              case 'notify_channels_status':
+                return {
+                  kind: 'notify_channels_status',
+                  payload: opts.notifyChannels ?? {
+                    always_external: false,
+                    channels: [],
+                  },
+                };
+              case 'notify_channel_test':
+                return {
+                  kind: 'notify_channel_test',
+                  payload: { ok: true, status_code: 200, error: null },
+                };
+              case 'pty_set_width_mode':
+              case 'pty_resize':
+                return {
+                  kind: 'pty_grid',
+                  payload: {
+                    session_id: params.session_id,
+                    cols: params.cols ?? 48,
+                    rows: params.rows ?? 24,
+                    owner: params.take_control === false ? { kind: 'desktop' } : { kind: 'this_mobile' },
+                  },
+                };
+              case 'pty_close':
+                return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
               case 'acp_rename_session':
                 acpMain.customTitle = params.title;
                 acpMain.seq += 1;
@@ -807,12 +1615,34 @@ function createHarness(opts: HarnessOptions) {
                         selectedProfiles: {},
                         appliedProfiles: {},
                         reapplyProfiles: {},
+                        worktrees: opts.includeRemoteAndWorktree
+                          ? [{ path: '/srv/project/cliora', branch: 'main', isMain: true }]
+                          : undefined,
                       },
                     ],
                     workspaces: [],
-                    presets: [],
+                    presets: opts.includeRemoteAndWorktree
+                      ? [{ id: 'preset-fast', name: 'Fast Review', toolId: 'claude', initialSettings: [] }]
+                      : [],
                     adapters: win.__MOBILE_TEST__.launchTools,
-                    remote_targets: [],
+                    remote_targets: opts.includeRemoteAndWorktree
+                      ? [
+                          {
+                            id: 'ssh-prod-box',
+                            name: 'Prod Build SSH',
+                            host: '10.0.0.5',
+                            enabled: true,
+                            projects: [
+                              {
+                                id: 'rproj-1',
+                                name: 'Remote API',
+                                path: '/opt/remote-api',
+                                remoteProjectKey: 'ssh-prod-box:/opt/remote-api',
+                              },
+                            ],
+                          },
+                        ]
+                      : [],
                     home_directory: '/srv/project',
                   },
                 };
@@ -1470,11 +2300,13 @@ test('Chat timeline: default-collapsed 1-line process capsule, inline expand, st
   await expect(chatSecret).toBeVisible();
   await expect(chatSecret.locator('button')).toHaveCount(0);
 
-  // One-tap batch & single approval directly in bottom dock
+  // One-tap batch preview & confirm + single approval directly in bottom dock (R1)
   await expect(page.getByTestId('approval-dock-card')).toBeVisible();
   await expect(page.getByTestId('approve-once-req-perm-1')).toBeVisible();
   await expect(page.getByTestId('approve-all-batch-btn')).toBeVisible();
   await page.getByTestId('approve-all-batch-btn').click();
+  await expect(page.getByTestId('batch-preview-panel')).toBeVisible();
+  await page.getByTestId('batch-preview-confirm-btn').click();
   await expect(page.getByTestId('approval-dock-card')).toBeHidden();
 
   await assertNoHorizontalOverflow(page, 'chat-390');
@@ -1521,5 +2353,626 @@ test('Thumb-friendly Composer: clearly labeled Send/Stop/Steer, slash & mention 
   await page.getByTestId('chat-composer-input').fill('Also check dark theme');
   await expect(page.getByTestId('composer-queue-btn')).toBeVisible();
   await expect(page.getByTestId('composer-steer-toggle')).toBeVisible();
+});
+
+test('R1: lost send receipt persists across reload, reconciles without silent resend, and unlocks draft', async ({
+  page,
+}) => {
+  await installBridge(page, {
+    pendingMode: 'none',
+    sessionState: 'ready',
+    sendPromptTimeout: 'timeout_absent',
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('conversation-row-acp-main').click();
+
+  const input = page.getByTestId('chat-composer-input');
+  await input.fill('Verify lost receipt flow');
+  await page.getByTestId('composer-send-btn').click();
+
+  // Unverified send bar appears and locks composer without silent resend
+  await expect(page.getByTestId('send-pending-bar')).toBeVisible();
+  await expect(page.getByTestId('composer-send-btn')).toBeDisabled();
+
+  // Persists across full page reload
+  await page.reload();
+  await page.getByTestId('conversation-row-acp-main').click();
+  await expect(page.getByTestId('send-pending-bar')).toBeVisible();
+
+  // Check delivery status -> reports absent (not auto-resent)
+  await page.getByTestId('send-pending-check-btn').click();
+  await expect(page.getByTestId('send-pending-status')).toContainText('未发现');
+
+  // Verify no duplicate acp_send_prompt occurred on reload/check
+  const sendCallsBefore = await page.evaluate(
+    () => (window as any).__MOBILE_TEST__.getRpcLog().filter((c: any) => c.method === 'acp_send_prompt').length,
+  );
+  expect(sendCallsBefore).toBe(0);
+
+  // Explicitly unlock draft -> composer editable with original text preserved
+  await page.getByTestId('send-pending-unlock-btn').click();
+  await expect(page.getByTestId('send-pending-bar')).toHaveCount(0);
+  await expect(input).toHaveValue('Verify lost receipt flow');
+  await expect(page.getByTestId('composer-send-btn')).toBeEnabled();
+});
+
+test('R1: batch approval preview excludes Prompt Secrets, shows partial failure breakdown, retries failed only, and gates persistent rule', async ({
+  page,
+}) => {
+  await installBridge(page, {
+    pendingMode: 'three_permissions',
+    includeSecretNotice: true,
+    batchPartialFailure: true,
+    allowPersistentRules: true,
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('pending-item-attn-1').click();
+
+  // Prompt Secrets stays strictly read-only with zero action buttons
+  const secretCard = page.getByTestId('chat-secret-readonly-notice');
+  await expect(secretCard).toBeVisible();
+  await expect(secretCard.locator('button')).toHaveCount(0);
+
+  // Persistent rule button is available when high-risk rules are allowed
+  await expect(page.getByTestId('add-permission-rule-req-perm-1')).toBeVisible();
+
+  // Open batch preview -> contains 3 standard permissions, zero Prompt Secrets
+  await page.getByTestId('approve-all-batch-btn').click();
+  const preview = page.getByTestId('batch-preview-panel');
+  await expect(preview).toBeVisible();
+  await expect(preview.locator('[data-testid^="batch-preview-item-"]')).toHaveCount(3);
+  await expect(preview).not.toContainText('PROD_API_KEY');
+
+  // Confirm batch -> partial result panel shows 1 settled, 1 already_settled, 1 failed
+  await page.getByTestId('batch-preview-confirm-btn').click();
+  await expect(page.getByTestId('batch-result-panel')).toBeVisible();
+  await expect(page.getByTestId('batch-result-settled')).toBeVisible();
+  await expect(page.getByTestId('batch-result-already-settled')).toBeVisible();
+  await expect(page.getByTestId('batch-result-failed')).toBeVisible();
+
+  // Retry failed opens preview for ONLY the 1 remaining failed item
+  await page.getByTestId('batch-retry-failed-btn').click();
+  await expect(preview).toBeVisible();
+  await expect(preview.locator('[data-testid^="batch-preview-item-"]')).toHaveCount(1);
+  await expect(page.getByTestId('batch-preview-item-req-perm-3')).toBeVisible();
+  await page.getByTestId('batch-preview-confirm-btn').click();
+
+  // Last batch call contained only req-perm-3
+  const batchCalls = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST__
+      .getRpcLog()
+      .filter((c: any) => c.method === 'acp_respond_batch_permission'),
+  );
+  expect(batchCalls).toHaveLength(2);
+  expect(batchCalls[1].params.decisions).toHaveLength(1);
+  expect(batchCalls[1].params.decisions[0].request_id).toBe('req-perm-3');
+});
+
+test('R2: media lazy load & lightbox, structured tool content, subagent history, 420-item virtualization, search, quote, and capsule memory', async ({
+  page,
+}) => {
+  await installBridge(page, {
+    pendingMode: 'none',
+    sessionState: 'ready',
+    includeRichMediaAndSubagent: true,
+    longTimelineCount: 420,
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('conversation-row-acp-main').click();
+  await expect(page.getByTestId('chat-timeline')).toBeVisible();
+
+  // Virtualized DOM count stays bounded well below 420 messages
+  const renderedRows = await page.locator('[data-testid="chat-timeline"] [data-index]').count();
+  expect(renderedRows).toBeGreaterThan(0);
+  expect(renderedRows).toBeLessThan(80);
+
+  // Search finds early turn marker ALPHA_MARKER_42 and scrolls to it
+  await page.getByTestId('chat-search-btn').click();
+  await page.getByTestId('chat-search-input').fill('ALPHA_MARKER_42');
+  await expect(page.getByTestId('chat-search-count')).toContainText('1 / 1');
+  await expect(page.getByText('Needle keyword ALPHA_MARKER_42')).toBeVisible();
+
+  // Quote to draft appends without overwriting existing user text
+  const composer = page.getByTestId('chat-composer-input');
+  await composer.fill('Existing note');
+  await page.getByTestId('msg-quote-m-long-12').click();
+  await expect(composer).toHaveValue(/Existing note[\s\S]*ALPHA_MARKER_42/);
+  await page.getByTestId('chat-search-close').click();
+
+  // Search for rich media & subagent items in early turn
+  await page.getByTestId('chat-search-btn').click();
+  await page.getByTestId('chat-search-input').fill('diagnostic screenshot');
+  await expect(page.getByTestId('chat-search-count')).toContainText('1 / 1');
+  const mediaImg = page.locator('[data-testid="chat-timeline"] img').first();
+  await expect(mediaImg).toBeVisible();
+  await mediaImg.click();
+  await expect(page.getByTestId('media-lightbox')).toBeVisible();
+  await page.getByTestId('media-lightbox-close').click();
+  await page.getByTestId('chat-search-close').click();
+
+  // Scroll to top of timeline so turn-1 process capsule is mounted stably in virtualizer
+  await page.getByTestId('chat-scroll-container').evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  // Expand process capsule -> inspect structured tool diff & terminal, then subagent lazy history
+  const toggle = page.getByTestId('process-toggle-process:m-thought-1');
+  await expect(toggle).toBeVisible();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+  // Round-trip to ChangesScreen preserves capsule expanded state
+  await page.getByTestId('chat-changes-btn').click();
+  await expect(page.getByTestId('changes-files-view')).toBeVisible();
+  await page.getByTestId('changes-back-btn').click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+  // Tool detail renders structured diff & terminal blocks
+  await page.getByTestId('process-step-tool-rich-1').click();
+  await expect(page.getByTestId('tool-detail-diff')).toBeVisible();
+  await expect(page.getByTestId('tool-detail-terminal')).toContainText('12 passed');
+  await page.getByTestId('step-detail-sheet-close').click();
+
+  // Subagent detail lazily fetches acp_subagent_history
+  await page.locator('[data-testid^="process-subagent-"]').first().click();
+  await expect(page.getByTestId('subagent-history-list')).toContainText('Verified JWT audience check');
+  await page.getByTestId('step-detail-sheet-close').click();
+});
+
+test('R3: terminal dual width mode, latched Ctrl+C, font size controls, and 2-step close', async ({
+  page,
+}) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await page.goto(baseUrl);
+  await page.getByTestId('terminal-row-pty-hidden').click();
+  await expect(page.getByTestId('terminal-screen')).toBeVisible();
+
+  // Default desktop width mode does not spam pty_resize on open
+  const initialResizes = await page.evaluate(
+    () => (window as any).__MOBILE_TEST__.getRpcLog().filter((c: any) => c.method === 'pty_resize').length,
+  );
+  expect(initialResizes).toBe(0);
+
+  // Switch to mobile width mode -> triggers pty_set_width_mode(take_control: true)
+  await page.getByTestId('terminal-width-toggle').click();
+  await expect
+    .poll(async () =>
+      page.evaluate(() =>
+        (window as any).__MOBILE_TEST__
+          .getRpcLog()
+          .some((c: any) => c.method === 'pty_set_width_mode' && c.params.take_control === true),
+      ),
+    )
+    .toBe(true);
+
+  // Font size larger / smaller updates readout
+  const fontReadout = page.getByTestId('terminal-font-size');
+  const beforeFont = await fontReadout.textContent();
+  await page.getByTestId('terminal-font-larger').click();
+  await expect(fontReadout).not.toHaveText(beforeFont ?? '');
+
+  // Latched Ctrl + c sends \x03 immediately and auto-releases latch
+  await page.getByTestId('terminal-key-ctrl').click();
+  await expect(page.getByTestId('terminal-key-ctrl')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('terminal-input').fill('c');
+  await expect(page.getByTestId('terminal-key-ctrl')).toHaveAttribute('aria-pressed', 'false');
+  await expect
+    .poll(async () =>
+      page.evaluate(() =>
+        (window as any).__MOBILE_TEST__
+          .getRpcLog()
+          .some((c: any) => c.method === 'pty_write_input' && c.params.data_base64 === btoa('\x03')),
+      ),
+    )
+    .toBe(true);
+
+  // 2-step terminal close confirmation -> calls pty_close and returns home
+  await page.getByTestId('terminal-close-btn').click();
+  await expect(page.getByTestId('terminal-close-confirm-btn')).toBeVisible();
+  await page.getByTestId('terminal-close-confirm-btn').click();
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  const closed = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST__.getRpcLog().some((c: any) => c.method === 'pty_close'),
+  );
+  expect(closed).toBe(true);
+});
+
+test('R4: changes review scopes, line comments added to draft without auto-send, rewind + undo, and Git delivery high-risk gating', async ({
+  page,
+}) => {
+  // First verify Git write gate blocks when allowPersistentRules is false
+  await installBridge(page, { pendingMode: 'none', allowPersistentRules: false });
+  await page.goto(baseUrl);
+  await page.getByTestId('conversation-row-acp-main').click();
+  await page.getByTestId('chat-changes-btn').click();
+  await page.getByTestId('changes-tab-git').click();
+  await expect(page.getByTestId('changes-git-permission-banner')).toBeVisible();
+  await expect(page.getByTestId('changes-git-stage-all')).toBeDisabled();
+
+  // Now enable control + high-risk write authorization
+  await installBridge(page, { pendingMode: 'none', allowPersistentRules: true });
+  await page.goto(baseUrl);
+  await page.getByTestId('conversation-row-acp-main').click();
+  await page.getByTestId('chat-composer-input').fill('Draft prefix');
+  await page.getByTestId('chat-changes-btn').click();
+
+  // Switch review scope to turn, open file diff, add line comment
+  await page.getByTestId('changes-scope-turn').click();
+  await page.getByTestId('changes-file-src/authz.rs').click();
+  await expect(page.getByTestId('changes-diff-view')).toBeVisible();
+  await page.locator('[data-testid^="changes-line-comment-btn-"]').first().click();
+  await page.getByTestId('changes-comment-input').fill('Please double-check signature expiry');
+  await page.getByTestId('changes-comment-save-btn').click();
+
+  // Add comment to draft -> returns to chat with comment appended and ZERO acp_send_prompt calls
+  await page.getByTestId('changes-diff-add-draft-btn').click();
+  await expect(page.getByTestId('chat-composer-input')).toHaveValue(
+    /Draft prefix[\s\S]*Please double-check signature expiry/,
+  );
+  const autoSent = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST__.getRpcLog().some((c: any) => c.method === 'acp_send_prompt'),
+  );
+  expect(autoSent).toBe(false);
+
+  // Checkpoint rewind preview -> confirm -> undo
+  await page.getByTestId('chat-changes-btn').click();
+  await page.getByTestId('changes-checkpoint-preview-turn-1').click();
+  await expect(page.getByTestId('changes-rewind-preview-files')).toContainText('src/authz.rs');
+  await page.getByTestId('changes-rewind-confirm-btn').click();
+  await expect(page.getByTestId('changes-undo-banner')).toBeVisible();
+  await page.getByTestId('changes-undo-rewind-btn').click();
+  await page.getByTestId('changes-rewind-confirm-btn').click();
+  await expect
+    .poll(async () =>
+      page.evaluate(() =>
+        (window as any).__MOBILE_TEST__.getRpcLog().some((c: any) => c.method === 'acp_undo_rewind'),
+      ),
+    )
+    .toBe(true);
+
+  // Git delivery: Stage -> Commit -> Push -> Create PR
+  await page.getByTestId('changes-tab-git').click();
+  await page.getByTestId('changes-git-stage-all').click();
+  await page.getByTestId('changes-git-commit-title').fill('feat: harden authz');
+  await page.getByTestId('changes-git-commit-btn').click();
+  await page.getByTestId('changes-git-push-btn').click();
+  await page.getByTestId('changes-git-pr-title').fill('Harden authz middleware');
+  await page.getByTestId('changes-git-pr-btn').click();
+  await expect(page.getByTestId('changes-git-pr-result')).toContainText('Created PR #42');
+  await expect(page.getByTestId('changes-git-pr-link')).toHaveAttribute('href', /pull\/42/);
+});
+
+test('R5: NewChat worktree & SSH target, prompt templates preserving secret placeholders, queue edit/reorder, and voice dictation', async ({
+  page,
+}) => {
+  await installBridge(page, {
+    pendingMode: 'none',
+    sessionState: 'running',
+    includeRemoteAndWorktree: true,
+    initialQueue: [
+      { id: 'q-1', text: 'First queued step' },
+      { id: 'q-2', text: 'Second queued step' },
+    ],
+  });
+  await page.addInitScript(() => {
+    class MockSpeechRecognition {
+      lang = '';
+      continuous = false;
+      interimResults = false;
+      onresult: ((e: any) => void) | null = null;
+      onerror: ((e: any) => void) | null = null;
+      onend: (() => void) | null = null;
+      start() {
+        setTimeout(() => {
+          this.onresult?.({
+            resultIndex: 0,
+            results: [{ isFinal: true, 0: { transcript: 'dictated from mic' }, length: 1 }],
+          });
+        }, 20);
+      }
+      stop() {
+        this.onend?.();
+      }
+      abort() {
+        this.onend?.();
+      }
+    }
+    (window as any).SpeechRecognition = MockSpeechRecognition;
+    (window as any).webkitSpeechRecognition = MockSpeechRecognition;
+  });
+  await page.goto(baseUrl);
+
+  // 1. NewChatSheet: Worktree create preview + Prompt template with {{cliora-secret:...}} + SSH target
+  await page.getByTestId('home-new-chat-fab').click();
+  await page.getByTestId('new-chat-more-options-btn').click();
+  await expect(page.getByTestId('new-chat-advanced-panel')).toBeVisible();
+  await page.getByTestId('new-chat-worktree-create').click();
+  await expect(page.getByTestId('new-chat-worktree-preview')).toContainText('feat/mobile-wt-1');
+
+  // Insert prompt template preserving {{cliora-secret:uuid-prod-1}} verbatim
+  await page.getByTestId('new-chat-prompt-picker-btn').click();
+  await page.getByTestId('new-chat-prompt-tpl-tpl-sec').click();
+  await expect(page.getByTestId('new-chat-prompt-input')).toHaveValue(/\{\{cliora-secret:uuid-prod-1\}\}/);
+
+  // Switch to SSH remote target and verify launch request carries target_id
+  await page.getByTestId('new-chat-target-ssh-prod-box').click();
+  await page.getByTestId('new-chat-submit-btn').click();
+  await expect(page.getByTestId('new-chat-sheet')).toBeHidden();
+  const launchCall = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST__.getRpcLog().find((c: any) => c.method === 'launch_session'),
+  );
+  expect(launchCall.params.request.target_id).toBe('ssh-prod-box');
+
+  // 2. ChatComposer voice dictation -> populates draft only, NEVER auto-sends
+  await page.getByTestId('composer-voice-btn').click();
+  await expect(page.getByTestId('chat-composer-input')).toHaveValue(/dictated from mic/);
+  await page.getByTestId('voice-stop-btn').click();
+  const autoSends = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST__.getRpcLog().filter((c: any) => c.method === 'acp_send_prompt'),
+  );
+  expect(autoSends).toHaveLength(0);
+
+  // 3. Queue drawer: inline edit + reorder
+  await page.getByTestId('composer-queue-strip').click();
+  await page.getByTestId('queue-edit-q-1').click();
+  await page.getByTestId('queue-edit-input-q-1').fill('Updated first step');
+  await page.getByTestId('queue-save-q-1').click();
+  await page.getByTestId('queue-down-q-1').click();
+
+  const queueMethods = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST__
+      .getRpcLog()
+      .filter((c: any) => c.method === 'acp_queue_update' || c.method === 'acp_queue_reorder')
+      .map((c: any) => c.method),
+  );
+  expect(queueMethods).toEqual(['acp_queue_update', 'acp_queue_reorder']);
+});
+
+test('R6: Overview panel online quota/usage/history + 1-tap restore, and host-isolated offline cache', async ({
+  page,
+}) => {
+  // Online flow
+  await installBridge(page, { pendingMode: 'none' });
+  await page.goto(baseUrl);
+  await page.getByTestId('home-overview-btn').click();
+  await expect(page.getByTestId('overview-screen')).toBeVisible();
+
+  // Quota tab distinguishes ok / unsupported / error+retry
+  await expect(page.getByTestId('overview-quota-card-claude')).toBeVisible();
+  await expect(page.getByTestId('overview-quota-card-codex')).toContainText(/不支持/);
+  await expect(page.getByTestId('overview-quota-retry-gemini')).toBeVisible();
+  await page.getByTestId('overview-quota-retry-gemini').click();
+
+  // Usage tab switches 7d -> 30d
+  await page.getByTestId('overview-tab-usage').click();
+  await expect(page.getByTestId('overview-usage-kpis')).toContainText('42');
+  await page.getByTestId('overview-usage-30d').click();
+  await expect(page.getByTestId('overview-usage-kpis')).toContainText('120');
+
+  // History tab search -> detail -> 1-tap restore opens NewChatSheet with resume banner
+  await page.getByTestId('overview-tab-history').click();
+  await page.getByTestId('overview-history-search').fill('Authz');
+  await page.getByTestId('overview-history-item-hist-1').click();
+  await expect(page.getByTestId('overview-history-messages')).toContainText('Completed audit cleanly');
+  await page.getByTestId('overview-history-restore-btn').click();
+  await expect(page.getByTestId('new-chat-sheet')).toBeVisible();
+  await expect(page.getByTestId('new-chat-resume-banner')).toContainText('Authz Migration Session');
+
+  // Offline flow: hostA has cache, hostB has NO cache (strict host isolation)
+  await installBridge(page, {
+    pendingMode: 'none',
+    initialOffline: true,
+    overviewCachedHosts: ['host-studio'],
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('home-overview-btn').click();
+  await expect(page.getByTestId('overview-offline-banner')).toBeVisible();
+  await expect(page.getByTestId('overview-quota-card-claude')).toBeVisible();
+
+  // Switch to host-macmini (uncached) -> shows offline empty state, zero data leaked from host-studio
+  await page.getByTestId('overview-back-btn').click();
+  await page.getByTestId('host-switcher-pill').click();
+  await page.getByTestId('host-switch-host-macmini').click();
+  await page.getByTestId('home-overview-btn').click();
+  await expect(page.getByTestId('overview-offline-empty')).toBeVisible();
+  await expect(page.getByTestId('overview-quota-card-claude')).toHaveCount(0);
+});
+
+test('R7: adaptive layout across 360/390/768/1024/1280 viewports with live resize draft preservation', async ({
+  page,
+}) => {
+  await installBridge(page, { pendingMode: 'none', sessionState: 'ready' });
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('app-shell')).toHaveAttribute('data-layout-mode', 'narrow');
+  await expect(page.getByTestId('wide-left-rail')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page, 'home-360');
+
+  // Open conversation on narrow screen and type draft
+  await page.getByTestId('conversation-row-acp-main').click();
+  await page.getByTestId('chat-composer-input').fill('Preserve across resize');
+  await assertNoHorizontalOverflow(page, 'chat-360');
+
+  // Resize to 768x1024 (portrait tablet, still <900 single-column)
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await expect(page.getByTestId('app-shell')).toHaveAttribute('data-layout-mode', 'narrow');
+  await expect(page.getByTestId('chat-composer-input')).toHaveValue('Preserve across resize');
+  await assertNoHorizontalOverflow(page, 'chat-768');
+
+  // Resize to 1024x768 (>=900 wide rail + main canvas) -> chat & draft preserved without unmount
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await expect(page.getByTestId('app-shell')).toHaveAttribute('data-layout-mode', 'wide');
+  await expect(page.getByTestId('wide-left-rail')).toBeVisible();
+  await expect(page.getByTestId('chat-composer-input')).toHaveValue('Preserve across resize');
+  await assertNoHorizontalOverflow(page, 'chat-1024');
+
+  // Collapse & expand rail
+  await page.getByTestId('wide-rail-collapse-btn').click();
+  await expect(page.getByTestId('wide-rail-expand-btn')).toBeVisible();
+  await page.getByTestId('wide-rail-expand-btn').click();
+  await expect(page.getByTestId('wide-left-rail')).toBeVisible();
+
+  // Resize to 1280x800 (>=1200 wide split) -> open Changes side-by-side with Chat
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(page.getByTestId('app-shell')).toHaveAttribute('data-layout-mode', 'wide-split');
+  await page.getByTestId('chat-changes-btn').click();
+  await expect(page.getByTestId('chat-split-shell')).toBeVisible();
+  await expect(page.getByTestId('chat-changes-pane')).toBeVisible();
+  await expect(page.getByTestId('chat-composer-input')).toHaveValue('Preserve across resize');
+  await assertNoHorizontalOverflow(page, 'chat-split-1280');
+
+  // Resize back to 390x844 -> draft still preserved, zero overflow
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByTestId('app-shell')).toHaveAttribute('data-layout-mode', 'narrow');
+  await expect(page.getByTestId('chat-composer-input')).toHaveValue('Preserve across resize');
+  await assertNoHorizontalOverflow(page, 'chat-390-after-resize');
+});
+
+test('R8: Settings WebPush reasons, external notify test, route diagnostics, LAN discovery, locale sync & app badge', async ({
+  page,
+}) => {
+  await installBridge(page, {
+    pendingMode: 'permissions',
+    lanDiscovery: true,
+    storageStatus: { persistent: false, backend: 'local_storage', hostCount: 2 },
+    diagnostics: {
+      activeTransport: 'relay',
+      lastResponseAt: 1765600123,
+      retryAt: 1765600180,
+      routeAttempts: [
+        { kind: 'lan', url: 'ws://192.168.1.20:37219/ws', outcome: 'failed', detail: 'connection refused' },
+        { kind: 'relay', url: 'wss://relay.local/ws', outcome: 'connected', detail: 'ok' },
+      ],
+    },
+    webPushStatus: {
+      enabled: true,
+      supported: true,
+      vapid_public_key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U',
+      subscribed: false,
+      subscription_count: 0,
+      relay_push_available: false,
+    },
+    notifyChannels: {
+      always_external: false,
+      channels: [
+        {
+          id: 'ch-ntfy',
+          name: 'Ops Ntfy',
+          kind: 'ntfy',
+          enabled: true,
+          redacted_target: 'https://ntfy.sh/cliora-***',
+          last_status: 'ok',
+        },
+      ],
+    },
+  });
+  await page.addInitScript(() => {
+    const win = window as any;
+    win.__BADGE_LOG__ = [];
+    win.Notification = { permission: 'default', requestPermission: () => Promise.resolve('granted') };
+    (navigator as any).setAppBadge = (n: number) => {
+      win.__BADGE_LOG__.push(n);
+      return Promise.resolve();
+    };
+    (navigator as any).clearAppBadge = () => {
+      win.__BADGE_LOG__.push(0);
+      return Promise.resolve();
+    };
+  });
+  await page.goto(baseUrl);
+
+  // App badge updated for pending approvals and locale synced to LocalNotificationContext
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__BADGE_LOG__.at(-1)))
+    .toBeGreaterThan(0);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__MOBILE_TEST__.notificationContext?.locale))
+    .toBe('zh');
+
+  await page.getByTestId('home-settings-btn').click();
+  await expect(page.getByTestId('settings-screen')).toBeVisible();
+
+  // Switch language -> locale syncs to 'en'
+  await page.getByTestId('settings-lang-en').click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__MOBILE_TEST__.notificationContext?.locale))
+    .toBe('en');
+  await page.getByTestId('settings-lang-zh').click();
+
+  // Expand host -> Diagnostics panel shows routeAttempts, lastResponseAt, retryAt
+  await page.getByTestId('settings-host-host-studio').locator('button').first().click();
+  await page.getByTestId('settings-diag-btn-host-studio').click();
+  await expect(page.getByTestId('host-diagnostics-panel')).toBeVisible();
+  await expect(page.getByTestId('diag-attempt-lan')).toContainText('connection refused');
+  await expect(page.getByTestId('diag-attempt-relay')).toContainText('wss://relay.local/ws');
+
+  // Web Push relay disabled explanation visible BEFORE applying LAN route (not silently hidden)
+  await expect(page.getByTestId('settings-webpush-section')).toBeVisible();
+  await expect(page.getByTestId('webpush-reason-relay-disabled')).toContainText('--enable-web-push');
+
+  // Native LAN mDNS scan & 1-tap route update
+  await page.getByTestId('settings-scan-lan-btn').click();
+  await expect(page.getByTestId('lan-discovered-list')).toContainText('192.168.1.88');
+  await page.getByTestId('apply-lan-route-host-studio').click();
+  await expect(page.getByTestId('mobile-toast')).toContainText('局域网地址');
+
+  // External notify channel status & test trigger
+  await expect(page.getByTestId('notify-channel-ch-ntfy')).toContainText('Ops Ntfy');
+  await page.getByTestId('notify-channel-test-ch-ntfy').click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as any).__MOBILE_TEST__
+          .getRpcLog()
+          .some((c: any) => c.method === 'notify_channel_test' && c.params.channel_id === 'ch-ntfy'),
+      ),
+    )
+    .toBe(true);
+
+  // Non-persistent storage hint visible
+  await expect(page.getByTestId('storage-non-persistent-hint')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'settings-390');
+});
+
+test('R8: Settings shows iOS non-standalone Web Push guidance explicitly', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) AppleWebKit/605.1.15 Mobile Safari' });
+    Object.defineProperty(navigator, 'standalone', { value: false, configurable: true });
+    delete (window as any).PushManager;
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('home-settings-btn').click();
+  await expect(page.getByTestId('webpush-reason-ios')).toContainText('添加到主屏幕');
+});
+
+test('R8: real PBKDF2+ChaCha20 encrypted profile backup exports, rejects wrong passphrase, and restores after storage wipe', async ({
+  page,
+}) => {
+  await openPairedPwa(page);
+  await page.getByTestId('home-settings-btn').click();
+
+  // Export encrypted profile backup with passphrase
+  await page.getByTestId('backup-passphrase-input').fill('StrongPass#2026');
+  await page.getByTestId('backup-export-btn').click();
+  const exported = await page.getByTestId('backup-export-output').inputValue();
+  expect(exported).toContain('cliora-mobile-backup-v1');
+  expect(exported).not.toContain('Studio-Linux'); // ciphertext only, zero plaintext host info
+
+  // Wipe localStorage and reload (device is now unpaired)
+  await page.evaluate(() => window.localStorage.clear());
+  await page.reload();
+  await expect(page.getByTestId('home-pair-desktop-btn')).toBeVisible();
+
+  // Open settings -> try wrong passphrase -> rejected cleanly
+  await page.getByTestId('home-settings-btn').click();
+  await page.getByTestId('backup-import-input').fill(exported);
+  await page.getByTestId('backup-passphrase-input').fill('WrongPass#9999');
+  await page.getByTestId('backup-import-btn').click();
+  await expect(page.getByTestId('backup-error')).toBeVisible();
+
+  // Enter correct passphrase -> restores paired host Studio-Linux
+  await page.getByTestId('backup-passphrase-input').fill('StrongPass#2026');
+  await page.getByTestId('backup-import-btn').click();
+  await expect(page.getByTestId('settings-screen')).toContainText('Studio-Linux');
 });
 

@@ -53,12 +53,14 @@ import type {
   ConnectionStatus,
   DeviceIdentitySummary,
   EndpointCandidate,
+  HistorySession,
   HostProfileSummary,
   LaunchCatalogPayload,
   LaunchResult,
   LocalNotificationRoute,
   NativeCapabilities,
   PairOutcome,
+  ProfileBackupImportResult,
   RemoteSessionIndexEntry,
   SecretApprovalReadonlyNotice,
   SessionEndedInfo,
@@ -68,9 +70,16 @@ import type {
 import { ChatScreen } from './components/ChatScreen';
 import { HomeScreen, type CrossHostAttention } from './components/HomeScreen';
 import { HostSwitcherSheet } from './components/HostSwitcherSheet';
-import { IconChevronLeft } from './components/Icons';
+import {
+  IconBrandLeaf,
+  IconChart,
+  IconChevronLeft,
+  IconPanelRight,
+  IconPlus,
+} from './components/Icons';
 import { MobileThemeProvider } from './components/MobileThemeProvider';
-import { NewChatSheet } from './components/NewChatSheet';
+import { NewChatSheet, type InitialResumeTarget } from './components/NewChatSheet';
+import { OverviewScreen } from './components/OverviewScreen';
 import { PairingSheet } from './components/PairingSheet';
 import { SettingsScreen } from './components/SettingsScreen';
 import styles from './App.module.css';
@@ -96,6 +105,7 @@ const DEFAULT_CONNECTION_STATUS: ConnectionStatus = {
 
 type ScreenRoute =
   | { screen: 'home' }
+  | { screen: 'overview' }
   | { screen: 'settings' }
   | { screen: 'pty'; sessionId: string }
   | { screen: 'chat'; sessionId: string };
@@ -129,7 +139,58 @@ function CompanionAppInner() {
   useMobileViewport();
   useBackHistoryBridge();
   const swipeState = useEdgeSwipeBack();
-  const { t } = useMobileI18n();
+  const { t, locale } = useMobileI18n();
+
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 390,
+  );
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [browserStoragePersisted, setBrowserStoragePersisted] = useState<boolean | null>(null);
+  const [initialResumeTarget, setInitialResumeTarget] = useState<InitialResumeTarget | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncWidth = () => {
+      const next = window.innerWidth;
+      setViewportWidth(next);
+      if (next < 900) setRailCollapsed(false);
+    };
+    window.addEventListener('resize', syncWidth);
+    window.visualViewport?.addEventListener('resize', syncWidth);
+    return () => {
+      window.removeEventListener('resize', syncWidth);
+      window.visualViewport?.removeEventListener('resize', syncWidth);
+    };
+  }, []);
+
+  // Request persistent storage silently on startup (R8)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.storage) return;
+    let alive = true;
+    const ensurePersist = async () => {
+      try {
+        if (typeof navigator.storage.persisted === 'function') {
+          const already = await navigator.storage.persisted();
+          if (already) {
+            if (alive) setBrowserStoragePersisted(true);
+            return;
+          }
+        }
+        if (typeof navigator.storage.persist === 'function') {
+          const granted = await navigator.storage.persist();
+          if (alive) setBrowserStoragePersisted(Boolean(granted));
+          return;
+        }
+        if (alive) setBrowserStoragePersisted(false);
+      } catch {
+        if (alive) setBrowserStoragePersisted(null);
+      }
+    };
+    void ensurePersist();
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const [route, setRoute] = useState<ScreenRoute>({ screen: 'home' });
   const pwaInstall = usePwaInstall();
@@ -192,6 +253,8 @@ function CompanionAppInner() {
   identityRef.current = identity;
   const tRef = useRef(t);
   tRef.current = t;
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
 
   const workbenchReqRef = useRef(0);
   const loadingWorkbenchRef = useRef<number | null>(null);
@@ -676,6 +739,7 @@ function CompanionAppInner() {
       ])),
       focusedHostId: focused ? activeHostIdRef.current : null,
       focusedSessionId: focused ? current.sessionId : null,
+      locale: localeRef.current,
     });
   }, []);
 
@@ -1142,7 +1206,7 @@ function CompanionAppInner() {
       window.removeEventListener('blur', refresh);
       window.removeEventListener('storage', refresh);
     };
-  }, [activeHostId, bootstrapping, hosts, route, syncNotificationContext]);
+  }, [activeHostId, bootstrapping, hosts, locale, route, syncNotificationContext]);
 
   // Focus session reporting for stream filtering
   useEffect(() => {
@@ -1257,6 +1321,17 @@ function CompanionAppInner() {
   useEffect(() => {
     if (typeof document !== 'undefined') {
       document.title = formatUnreadDocumentTitle(totalPending, DEFAULT_DOCUMENT_TITLE);
+    }
+    if (typeof navigator !== 'undefined') {
+      const nav = navigator as Navigator & {
+        setAppBadge?: (count?: number) => Promise<void>;
+        clearAppBadge?: () => Promise<void>;
+      };
+      if (totalPending > 0 && typeof nav.setAppBadge === 'function') {
+        void Promise.resolve(nav.setAppBadge(totalPending)).catch(() => {});
+      } else if (totalPending === 0 && typeof nav.clearAppBadge === 'function') {
+        void Promise.resolve(nav.clearAppBadge()).catch(() => {});
+      }
     }
   }, [totalPending]);
 
@@ -1419,6 +1494,65 @@ function CompanionAppInner() {
     }
   };
 
+  const handleHostUpdated = useCallback(
+    async (updated: HostProfileSummary) => {
+      setHosts((prev) => {
+        const next = prev.map((h) => (h.hostId === updated.hostId ? updated : h));
+        hostsRef.current = next;
+        return next;
+      });
+      const st = await mobileApi.connect(updated.hostId).catch(() =>
+        mobileApi.getConnectionStatus(updated.hostId).catch(() => null),
+      );
+      if (st) {
+        updateHostConnectionStatus(st);
+        if (st.state === 'connected' && activeHostIdRef.current === updated.hostId) {
+          void loadWorkbench();
+        }
+      }
+    },
+    [loadWorkbench, updateHostConnectionStatus],
+  );
+
+  const handleBackupImported = useCallback(
+    async (result: ProfileBackupImportResult) => {
+      setIdentity(result.identity);
+      identityRef.current = result.identity;
+      const nextHosts = result.hosts.hosts ?? [];
+      setHosts(nextHosts);
+      hostsRef.current = nextHosts;
+      const nextActive = result.hosts.activeHostId ?? nextHosts[0]?.hostId ?? null;
+      setActiveHostId(nextActive);
+      activeHostIdRef.current = nextActive;
+      switchHostScopedState(nextActive);
+      await syncNotificationContext().catch(() => {});
+      if (nextActive) {
+        const st = await mobileApi.connect(nextActive).catch(() =>
+          mobileApi.getConnectionStatus(nextActive).catch(() => DEFAULT_CONNECTION_STATUS),
+        );
+        updateHostConnectionStatus(st);
+        if (st.state === 'connected') {
+          void loadWorkbench();
+        }
+      } else {
+        updateHostConnectionStatus(DEFAULT_CONNECTION_STATUS);
+      }
+    },
+    [loadWorkbench, switchHostScopedState, syncNotificationContext, updateHostConnectionStatus],
+  );
+
+  const handleResumeFromOverview = useCallback((item: HistorySession) => {
+    if (!item.nativeId) return;
+    setInitialResumeTarget({
+      toolId: item.toolId,
+      nativeSessionId: item.nativeId,
+      directory: item.cwd ?? null,
+      title: item.title ?? null,
+      projectId: item.projectId ?? null,
+    });
+    setNewChatOpen(true);
+  }, []);
+
   const handleSessionClosed = useCallback(
     (sessionId: string) => {
       const hid = activeHostIdRef.current;
@@ -1429,116 +1563,241 @@ function CompanionAppInner() {
     [loadWorkbench],
   );
 
+  const handleTerminalClosed = useCallback(
+    (sessionId: string) => {
+      const hid = activeHostIdRef.current;
+      if (hid) mobileSessionStore.markPtyExited(hid, sessionId, null);
+      setRoute({ screen: 'home' });
+      void loadWorkbench({ silent: true });
+    },
+    [loadWorkbench],
+  );
+
+  const isWide = viewportWidth >= 900;
+  const isWideSplit = viewportWidth >= 1200;
+  const showWideRail = isWide && hosts.length > 0 && !bootstrapping;
+  const activeSessionId =
+    route.screen === 'chat' || route.screen === 'pty' ? route.sessionId : null;
+
+  const renderHomeScreen = (railMode: boolean) => (
+    <HomeScreen
+      onRefreshConversations={refreshConversations}
+      pwaInstall={
+        bootstrapping ||
+        autoPairing ||
+        pairSheetOpen ||
+        (railMode && route.screen === 'settings')
+          ? null
+          : pwaInstall
+      }
+      bootstrapping={bootstrapping}
+      autoPairing={autoPairing}
+      hosts={hosts}
+      activeHost={activeHost}
+      connectionStatus={connectionStatus}
+      syncState={syncState}
+      attention={attention}
+      secretNotices={secretNotices}
+      otherHostsAttention={otherHostsAttention}
+      sessions={acpSessions}
+      terminals={terminals}
+      onOpenTerminal={(sessionId) => setRoute({ screen: 'pty', sessionId })}
+      unattachedRemote={unattachedRemote}
+      attachingId={attachingId}
+      adapterCatalog={launchCatalog?.adapters ?? null}
+      capabilities={capabilities}
+      handoffUnavailable={handoffUnavailable}
+      onOpenHostSwitcher={() => {
+        if (hosts.length === 0) setPairSheetOpen(true);
+        else setHostSwitcherOpen(true);
+      }}
+      onOpenOverview={() => setRoute({ screen: 'overview' })}
+      onOpenSettings={() => setRoute({ screen: 'settings' })}
+      onOpenPair={() => {
+        setPairInitialUri(null);
+        setPairInitialError(null);
+        setPairSheetOpen(true);
+      }}
+      onRetryConnect={() => void handleConnectHost(activeHostId)}
+      onEnableActiveHost={() => {
+        if (activeHostId) void handleToggleHostEnabled(activeHostId, true);
+      }}
+      onOpenSession={(sid) => void handleOpenSession(sid)}
+      onOpenCrossHostAttention={(entry) => void handleOpenCrossHostAttention(entry)}
+      onAttachRemote={(entry) => void handleAttachRemote(entry)}
+      onOpenNewChat={() => {
+        setInitialResumeTarget(null);
+        setNewChatOpen(true);
+      }}
+      railMode={railMode}
+      activeScreen={route.screen}
+      activeSessionId={activeSessionId}
+      onToggleCollapseRail={railMode ? () => setRailCollapsed(true) : undefined}
+    />
+  );
+
   return (
     <div className={styles.viewport}>
-      <div className={styles.shell}>
-        {route.screen === 'home' && (
-          <HomeScreen
-            onRefreshConversations={refreshConversations}
-            pwaInstall={bootstrapping || autoPairing || pairSheetOpen ? null : pwaInstall}
-            bootstrapping={bootstrapping}
-            autoPairing={autoPairing}
-            hosts={hosts}
-            activeHost={activeHost}
-            connectionStatus={connectionStatus}
-            syncState={syncState}
-            attention={attention}
-            secretNotices={secretNotices}
-            otherHostsAttention={otherHostsAttention}
-            sessions={acpSessions}
-            terminals={terminals}
-            onOpenTerminal={(sessionId) => setRoute({ screen: 'pty', sessionId })}
-            unattachedRemote={unattachedRemote}
-            attachingId={attachingId}
-            adapterCatalog={launchCatalog?.adapters ?? null}
-            capabilities={capabilities}
-            handoffUnavailable={handoffUnavailable}
-            onOpenHostSwitcher={() => {
-              if (hosts.length === 0) setPairSheetOpen(true);
-              else setHostSwitcherOpen(true);
-            }}
-            onOpenSettings={() => setRoute({ screen: 'settings' })}
-            onOpenPair={() => {
-              setPairInitialUri(null);
-              setPairInitialError(null);
-              setPairSheetOpen(true);
-            }}
-            onRetryConnect={() => void handleConnectHost(activeHostId)}
-            onEnableActiveHost={() => {
-              if (activeHostId) void handleToggleHostEnabled(activeHostId, true);
-            }}
-            onOpenSession={(sid) => void handleOpenSession(sid)}
-            onOpenCrossHostAttention={(entry) => void handleOpenCrossHostAttention(entry)}
-            onAttachRemote={(entry) => void handleAttachRemote(entry)}
-            onOpenNewChat={() => setNewChatOpen(true)}
-          />
-        )}
+      <div
+        className={`${styles.shell} ${showWideRail ? styles.shellWide : ''}`}
+        data-layout-mode={showWideRail ? (isWideSplit ? 'wide-split' : 'wide') : 'narrow'}
+        data-testid="app-shell"
+      >
+        <div className={styles.workspace}>
+          {showWideRail && (
+            <aside
+              key="wide-rail"
+              className={`${styles.rail} ${railCollapsed ? styles.railCollapsed : ''}`}
+              data-testid="wide-left-rail"
+            >
+              {renderHomeScreen(true)}
+            </aside>
+          )}
 
-        {route.screen === 'settings' && (
-          <SettingsScreen
-            onNotificationChange={syncNotificationContext}
-            pwaInstall={pwaInstall}
-            identity={identity}
-            hosts={hosts}
-            activeHostId={activeHostId}
-            connectionStatus={connectionStatus}
-            connectionStatusByHost={connectionStatusByHost}
-            onBack={() => setRoute({ screen: 'home' })}
-            onSelectHost={(hid) => void handleSelectHost(hid)}
-            onConnectHost={handleConnectHost}
-            onDisconnectHost={handleDisconnectHost}
-            onToggleHostEnabled={handleToggleHostEnabled}
-            onUpdateHostEndpoints={handleUpdateHostEndpoints}
-            onRemoveHost={handleRemoveHost}
-            onOpenPair={() => {
-              setPairInitialUri(null);
-              setPairInitialError(null);
-              setPairSheetOpen(true);
-            }}
-            onUpdateDeviceName={async (name) => {
-              const updated = await mobileApi.updateDeviceName(name);
-              setIdentity(updated);
-              identityRef.current = updated;
-            }}
-            onToast={showToast}
-          />
-        )}
+          <div key="main-canvas" className={styles.mainCanvas} data-testid="main-canvas">
+            {showWideRail && railCollapsed && (
+              <button
+                type="button"
+                className={styles.railExpandBtn}
+                onClick={() => setRailCollapsed(false)}
+                aria-label={t('wb.toggleRail')}
+                data-testid="wide-rail-expand-btn"
+              >
+                <IconPanelRight size={16} />
+                <span>{t('wb.taskCenter')}</span>
+              </button>
+            )}
 
-        {route.screen === 'pty' && activeHostId && (
-          <Suspense fallback={<div className={styles.loadingScreen}>{t('common.loading')}</div>}>
-            <TerminalScreen key={JSON.stringify([activeHostId, route.sessionId])}
-              hostId={activeHostId} sessionId={route.sessionId}
-              session={terminals.find((s) => s.id === route.sessionId)}
-              capabilities={capabilities} refresh={ptyRefresh}
-              onBack={() => setRoute({ screen: 'home' })} />
-          </Suspense>
-        )}
-        {route.screen === 'chat' && (
-          <ConnectedChat
-            hostId={activeHostId}
-            sessionId={route.sessionId}
-            loadingLabel={t('common.loading')}
-            connectionStatus={connectionStatus}
-            secretNotices={secretNotices}
-            capabilities={capabilities}
-            adapterCatalog={launchCatalog?.adapters ?? null}
-            diffBadgeCount={worktreeDiffCounts[route.sessionId] ?? 0}
-            worktreeRefreshToken={worktreeRefreshTokens[route.sessionId] ?? 0}
-            readingPositions={readingPositionsRef.current}
-            readingAnchors={readingAnchorsRef.current}
-            onLoadEarlierHistory={loadEarlierHistory}
-            onRefreshSnapshot={refreshAcpSnapshot}
-            onApplySnapshot={(updated) => {
-              if (activeHostIdRef.current) {
-                mobileSessionStore.setAcpSnapshot(activeHostIdRef.current, updated);
-              }
-            }}
-            onSessionClosed={handleSessionClosed}
-            onRetryConnect={() => void handleConnectHost(activeHostId)}
-            onBack={() => setRoute({ screen: 'home' })}
-            onToast={showToast}
-          />
-        )}
+            {route.screen === 'home' && !showWideRail && renderHomeScreen(false)}
+
+            {route.screen === 'home' && showWideRail && (
+              <div className={styles.wideEmpty} data-testid="wide-empty-canvas">
+                <div className={styles.wideEmptyMark}>
+                  <IconBrandLeaf size={36} />
+                </div>
+                <div className={styles.wideEmptyTitle}>
+                  {activeHost?.hostName ?? 'Cliora'}
+                </div>
+                <p className={styles.wideEmptyDesc}>{t('home.noConversationsHint')}</p>
+                <div className={styles.wideEmptyActions}>
+                  <button
+                    type="button"
+                    className={styles.widePrimaryBtn}
+                    disabled={!capabilities.canLaunchNormal}
+                    onClick={() => {
+                      setInitialResumeTarget(null);
+                      setNewChatOpen(true);
+                    }}
+                    data-testid="wide-empty-new-chat-btn"
+                  >
+                    <IconPlus size={18} />
+                    <span>{t('home.newChat')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.wideSecondaryBtn}
+                    onClick={() => setRoute({ screen: 'overview' })}
+                    data-testid="wide-empty-overview-btn"
+                  >
+                    <IconChart size={18} />
+                    <span>{t('overview.entry')}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {route.screen === 'overview' && (
+              <OverviewScreen
+                hostId={activeHostId}
+                hostName={activeHost?.hostName ?? ''}
+                capabilities={capabilities}
+                connectionStatus={connectionStatus}
+                adapterCatalog={null}
+                onBack={() => setRoute({ screen: 'home' })}
+                onResumeHistory={handleResumeFromOverview}
+                onToast={showToast}
+              />
+            )}
+
+            {route.screen === 'settings' && (
+              <SettingsScreen
+                onNotificationChange={syncNotificationContext}
+                pwaInstall={pwaInstall}
+                identity={identity}
+                nativeCaps={nativeCaps}
+                browserStoragePersisted={browserStoragePersisted}
+                hosts={hosts}
+                activeHostId={activeHostId}
+                connectionStatus={connectionStatus}
+                connectionStatusByHost={connectionStatusByHost}
+                onBack={() => setRoute({ screen: 'home' })}
+                onSelectHost={(hid) => void handleSelectHost(hid)}
+                onConnectHost={handleConnectHost}
+                onDisconnectHost={handleDisconnectHost}
+                onToggleHostEnabled={handleToggleHostEnabled}
+                onUpdateHostEndpoints={handleUpdateHostEndpoints}
+                onHostUpdated={handleHostUpdated}
+                onRemoveHost={handleRemoveHost}
+                onOpenPair={() => {
+                  setPairInitialUri(null);
+                  setPairInitialError(null);
+                  setPairSheetOpen(true);
+                }}
+                onUpdateDeviceName={async (name) => {
+                  const updated = await mobileApi.updateDeviceName(name);
+                  setIdentity(updated);
+                  identityRef.current = updated;
+                }}
+                onBackupImported={handleBackupImported}
+                onToast={showToast}
+              />
+            )}
+
+            {route.screen === 'pty' && activeHostId && (
+              <Suspense fallback={<div className={styles.loadingScreen}>{t('common.loading')}</div>}>
+                <TerminalScreen
+                  key={JSON.stringify([activeHostId, route.sessionId])}
+                  hostId={activeHostId}
+                  sessionId={route.sessionId}
+                  session={terminals.find((s) => s.id === route.sessionId)}
+                  capabilities={capabilities}
+                  refresh={ptyRefresh}
+                  onClosed={handleTerminalClosed}
+                  onToast={showToast}
+                  onBack={() => setRoute({ screen: 'home' })}
+                />
+              </Suspense>
+            )}
+
+            {route.screen === 'chat' && (
+              <ConnectedChat
+                hostId={activeHostId}
+                sessionId={route.sessionId}
+                loadingLabel={t('common.loading')}
+                connectionStatus={connectionStatus}
+                secretNotices={secretNotices}
+                capabilities={capabilities}
+                adapterCatalog={launchCatalog?.adapters ?? null}
+                diffBadgeCount={worktreeDiffCounts[route.sessionId] ?? 0}
+                worktreeRefreshToken={worktreeRefreshTokens[route.sessionId] ?? 0}
+                readingPositions={readingPositionsRef.current}
+                readingAnchors={readingAnchorsRef.current}
+                wideSplit={isWideSplit}
+                onLoadEarlierHistory={loadEarlierHistory}
+                onRefreshSnapshot={refreshAcpSnapshot}
+                onApplySnapshot={(updated) => {
+                  if (activeHostIdRef.current) {
+                    mobileSessionStore.setAcpSnapshot(activeHostIdRef.current, updated);
+                  }
+                }}
+                onSessionClosed={handleSessionClosed}
+                onRetryConnect={() => void handleConnectHost(activeHostId)}
+                onBack={() => setRoute({ screen: 'home' })}
+                onToast={showToast}
+              />
+            )}
+          </div>
+        </div>
 
         {/* Non-nested top-level sheets */}
         <HostSwitcherSheet
@@ -1574,9 +1833,16 @@ function CompanionAppInner() {
           hostId={activeHostId}
           catalog={launchCatalog}
           capabilities={capabilities}
+          initialResume={initialResumeTarget}
           onRefreshCatalog={refreshLaunchCatalog}
-          onLaunched={(res) => void handleLaunched(res)}
-          onClose={() => setNewChatOpen(false)}
+          onLaunched={(res) => {
+            setInitialResumeTarget(null);
+            void handleLaunched(res);
+          }}
+          onClose={() => {
+            setInitialResumeTarget(null);
+            setNewChatOpen(false);
+          }}
         />
 
         {/* Left-edge swipe-back tactile indicator */}

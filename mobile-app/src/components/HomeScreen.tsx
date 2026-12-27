@@ -24,9 +24,11 @@ import type {
 import {
   IconAlertTriangle,
   IconBrandLeaf,
+  IconChart,
   IconChevronDown,
   IconChevronRight,
   IconLock,
+  IconPanelRight,
   IconPlus,
   IconRefresh,
   IconSettings,
@@ -63,6 +65,7 @@ type HomeScreenProps = {
   capabilities: CapabilitySet;
   handoffUnavailable: boolean;
   onOpenHostSwitcher: () => void;
+  onOpenOverview: () => void;
   onOpenSettings: () => void;
   onOpenPair: () => void;
   onRetryConnect: () => void;
@@ -72,6 +75,10 @@ type HomeScreenProps = {
   onOpenCrossHostAttention: (entry: CrossHostAttention) => void;
   onAttachRemote: (entry: RemoteSessionIndexEntry) => void;
   onOpenNewChat: () => void;
+  railMode?: boolean;
+  activeScreen?: 'home' | 'overview' | 'settings' | 'chat' | 'pty';
+  activeSessionId?: string | null;
+  onToggleCollapseRail?: () => void;
 };
 
 type FilterMode = 'all' | 'active' | 'archived';
@@ -96,6 +103,7 @@ export function HomeScreen({
   capabilities,
   handoffUnavailable,
   onOpenHostSwitcher,
+  onOpenOverview,
   onOpenSettings,
   onOpenPair,
   onRetryConnect,
@@ -105,6 +113,10 @@ export function HomeScreen({
   onOpenCrossHostAttention,
   onAttachRemote,
   onOpenNewChat,
+  railMode = false,
+  activeScreen = 'home',
+  activeSessionId = null,
+  onToggleCollapseRail,
 }: HomeScreenProps) {
   const { t } = useMobileI18n();
   const [filters, setFilters] = useState<Record<string, FilterMode>>({});
@@ -222,27 +234,53 @@ export function HomeScreen({
           <IconChevronDown size={14} className={styles.hostChevron} />
         </button>
 
-        {connState === 'connected' && syncState !== 'failed' && (
+        <div className={styles.headerActions}>
           <button
             type="button"
-            className={styles.iconBtn}
-            disabled={syncState === 'pending'}
-            aria-label={t('home.refreshConversations')}
-            onClick={onRefreshConversations}
-            data-testid="home-refresh-sessions"
+            className={`${styles.iconBtn} ${railMode && activeScreen === 'overview' ? styles.iconBtnCurrent : ''}`}
+            onClick={onOpenOverview}
+            aria-label={t('overview.entry')}
+            aria-current={railMode && activeScreen === 'overview' ? 'page' : undefined}
+            title={t('overview.entry')}
+            data-testid="home-overview-btn"
           >
-            <IconRefresh size={18} />
+            <IconChart size={18} />
           </button>
-        )}
-        <button
-          type="button"
-          className={styles.iconBtn}
-          onClick={onOpenSettings}
-          aria-label={t('home.settings')}
-          data-testid="home-settings-btn"
-        >
-          <IconSettings size={20} />
-        </button>
+          {connState === 'connected' && syncState !== 'failed' && (
+            <button
+              type="button"
+              className={styles.iconBtn}
+              disabled={syncState === 'pending'}
+              aria-label={t('home.refreshConversations')}
+              onClick={onRefreshConversations}
+              data-testid="home-refresh-sessions"
+            >
+              <IconRefresh size={18} />
+            </button>
+          )}
+          <button
+            type="button"
+            className={`${styles.iconBtn} ${railMode && activeScreen === 'settings' ? styles.iconBtnCurrent : ''}`}
+            onClick={onOpenSettings}
+            aria-label={t('home.settings')}
+            aria-current={railMode && activeScreen === 'settings' ? 'page' : undefined}
+            data-testid="home-settings-btn"
+          >
+            <IconSettings size={20} />
+          </button>
+          {railMode && onToggleCollapseRail && (
+            <button
+              type="button"
+              className={styles.iconBtn}
+              onClick={onToggleCollapseRail}
+              aria-label={t('wb.toggleRail')}
+              title={t('wb.toggleRail')}
+              data-testid="wide-rail-collapse-btn"
+            >
+              <IconPanelRight size={18} />
+            </button>
+          )}
+        </div>
       </header>
 
       <main className={styles.scrollBody}>
@@ -499,11 +537,13 @@ export function HomeScreen({
                 const running = session.state === 'running' || session.state === 'starting';
                 const stateKey = `wb.state.${session.state}` as Parameters<typeof t>[0];
 
+                const isCurrent = railMode && activeScreen === 'chat' && activeSessionId === session.id;
                 return (
                   <button
                     key={session.id}
                     type="button"
-                    className={styles.convRow}
+                    className={`${styles.convRow} ${isCurrent ? styles.convRowCurrent : ''}`}
+                    aria-current={isCurrent ? 'page' : undefined}
                     onClick={() => onOpenSession(session.id)}
                     data-testid={`conversation-row-${session.id}`}
                   >
@@ -544,25 +584,34 @@ export function HomeScreen({
               <span className={styles.sectionTitle}>{t('newChat.terminal')} · {terminals.length}</span>
             </div>
             <div className={styles.convList}>
-              {terminals.map((session) => (
-                <button key={session.id} type="button" className={styles.convRow}
-                  data-testid={`terminal-row-${session.id}`} onClick={() => onOpenTerminal(session.id)}>
-                  <div className={styles.convMain}>
-                    <div className={styles.convTop}>
-                      <span className={styles.convTitle}>
-                        {formatToolDisplayName(session.toolId, adapterCatalog) || session.toolId}
-                        {' · '}{extractDirectoryBasename(session.directory, formatShortSessionId(session.id))}
-                      </span>
-                      {session.running && <span className={styles.convLiveDot} aria-label={t('wb.state.running')} />}
+              {terminals.map((session) => {
+                const isCurrent = railMode && activeScreen === 'pty' && activeSessionId === session.id;
+                return (
+                  <button
+                    key={session.id}
+                    type="button"
+                    className={`${styles.convRow} ${isCurrent ? styles.convRowCurrent : ''}`}
+                    aria-current={isCurrent ? 'page' : undefined}
+                    data-testid={`terminal-row-${session.id}`}
+                    onClick={() => onOpenTerminal(session.id)}
+                  >
+                    <div className={styles.convMain}>
+                      <div className={styles.convTop}>
+                        <span className={styles.convTitle}>
+                          {formatToolDisplayName(session.toolId, adapterCatalog) || session.toolId}
+                          {' · '}{extractDirectoryBasename(session.directory, formatShortSessionId(session.id))}
+                        </span>
+                        {session.running && <span className={styles.convLiveDot} aria-label={t('wb.state.running')} />}
+                      </div>
+                      <div className={styles.convMeta}>
+                        <span className={styles.convDir}>{session.directory}</span>
+                        {!session.running && <span>{t('wb.state.closed')}</span>}
+                      </div>
                     </div>
-                    <div className={styles.convMeta}>
-                      <span className={styles.convDir}>{session.directory}</span>
-                      {!session.running && <span>{t('wb.state.closed')}</span>}
-                    </div>
-                  </div>
-                  <IconChevronRight size={16} className={styles.chevron} />
-                </button>
-              ))}
+                    <IconChevronRight size={16} className={styles.chevron} />
+                  </button>
+                );
+              })}
             </div>
           </section>
         )}

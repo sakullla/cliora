@@ -50,6 +50,9 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
 }
 
 .group {
@@ -428,4 +431,275 @@
   font-family: var(--font-mono);
   font-size: var(--fs-caption);
   color: var(--text-3);
+}
+
+.diagBox {
+  padding: var(--space-3);
+  border-radius: var(--radius-xl);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.diagGrid {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
+}
+
+.diagLine {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--fs-caption);
+}
+
+.diagKey {
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.diagVal {
+  color: var(--text);
+  font-family: var(--font-mono);
+  text-align: right;
+  word-break: break-all;
+}
+
+.attemptList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
+  margin-top: var(--space-1);
+}
+
+.attemptRow {
+  padding: var(--space-2) var(--space-2_5);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--line-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+}
+
+.attemptHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.attemptKind {
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+  text-transform: uppercase;
+}
+
+.attemptBadge {
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  padding: var(--space-0_5) var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.attemptBadgeOk {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.attemptBadgeFail {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.attemptUrl {
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+  word-break: break-all;
+}
+
+.attemptDetail {
+  font-size: var(--fs-micro);
+  color: var(--text-2);
+}
+
+.lanBar {
+  padding: var(--space-2_5) var(--space-3_5);
+  border-top: 1px solid var(--line-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.lanList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.lanRow {
+  padding: var(--space-2_5) var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.lanInfo {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+}
+
+.lanName {
+  font-size: var(--fs-control);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+
+.lanMeta {
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+  word-break: break-all;
+}
+
+.webPushBlock {
+  padding: var(--space-3) var(--space-3_5);
+  border-top: 1px solid var(--line-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.webPushTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.hintText {
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+  line-height: 1.5;
+}
+
+.warningBanner {
+  padding: var(--space-2_5) var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-line);
+  color: var(--warning);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+}
+
+.infoBanner {
+  padding: var(--space-2_5) var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+}
+
+.channelSection {
+  padding: var(--space-3) var(--space-3_5);
+  border-top: 1px solid var(--line-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.channelHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.channelRow {
+  padding: var(--space-2_5) var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.channelMeta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+}
+
+.channelName {
+  font-size: var(--fs-control);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+
+.channelTarget {
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+  word-break: break-all;
+}
+
+.backupCard {
+  padding: var(--space-3_5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.backupActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.backupTextarea {
+  width: 100%;
+  min-height: 84px;
+  padding: var(--space-2_5);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--control-line);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  resize: vertical;
+}
+
+.backupError {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-line);
+  color: var(--danger);
+  font-size: var(--fs-caption);
+}
+
+.fileInputHidden {
+  display: none;
 }
