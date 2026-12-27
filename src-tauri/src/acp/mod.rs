@@ -1167,6 +1167,12 @@ enum Scope {
     Foreign,
 }
 
+/// Bounded streamed content buffer kept for suppressed adapter-projected tools
+/// so chunked receipts (e.g. async subagent `conversationId`) can still be
+/// parsed without resurrecting raw tool cards.
+const MAX_PROJECTED_STREAM_CHARS: usize = 16_384;
+const MAX_PROJECTED_STREAM_SESSIONS: usize = 16;
+
 /// Remembers a suppressed adapter-projected tool call so sparse follow-up
 /// `tool_call_update` frames preserve tool identity and never resurrect raw cards.
 #[derive(Clone, Debug)]
@@ -1179,6 +1185,12 @@ struct ProjectedToolState {
     /// keep-alive patch), so trailing sparse `completed` updates never coerce
     /// the subagent to `idle` or trigger terminal settlement.
     preserve_active_on_completion: bool,
+    /// Bounded accumulated text from `tool_call_content_chunk` frames on a
+    /// suppressed projected tool.
+    streamed_text: String,
+    /// Bounded session references seen inside `tool_call_content_chunk`
+    /// `{ "type": "session", "sessionId": ... }` blocks.
+    streamed_session_ids: Vec<String>,
 }
 
 type ProjectedToolKey = (Option<String>, String);
@@ -3304,7 +3316,12 @@ impl Session {
         let mut merged = update.clone();
         if let (Some(dst), Some(src)) = (merged.as_object_mut(), identity.as_object()) {
             for key in ["name", "toolName", "title", "_meta"] {
-                if !dst.contains_key(key) {
+                let missing_or_empty = match dst.get(key) {
+                    None | Some(Value::Null) => true,
+                    Some(Value::String(s)) => s.trim().is_empty(),
+                    _ => false,
+                };
+                if missing_or_empty {
                     if let Some(value) = src.get(key) {
                         dst.insert(key.to_owned(), value.clone());
                     }
@@ -3334,9 +3351,104 @@ impl Session {
         merged
     }
 
-    /// Merge remembered tool identity onto a sparse follow-up `tool_call_update`
-    /// so adapter normalizers can still identify the tool when the agent omits
-    /// `name`/`title`/`_meta` on completion.
+    fn collect_chunk_content_parts(value: &Value, text_out: &mut String, sessions_out: &mut Vec<String>) {
+        match value {
+            Value::String(text) => {
+                if !text.is_empty() {
+                    text_out.push_str(text);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    Self::collect_chunk_content_parts(item, text_out, sessions_out);
+                }
+            }
+            Value::Object(map) => {
+                if map.get("type").and_then(Value::as_str) == Some("content") {
+                    if let Some(inner) = map.get("content") {
+                        Self::collect_chunk_content_parts(inner, text_out, sessions_out);
+                        return;
+                    }
+                }
+                if map.get("type").and_then(Value::as_str) == Some("session") {
+                    if let Some(sid) = ["sessionId", "session_id", "conversationId", "conversation_id"]
+                        .iter()
+                        .find_map(|k| map.get(*k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+                    {
+                        if !sessions_out.iter().any(|existing| existing == sid) {
+                            sessions_out.push(sid.to_owned());
+                        }
+                    }
+                    return;
+                }
+                if let Some(text) = timeline::block_text(value) {
+                    if !text.is_empty() {
+                        text_out.push_str(&text);
+                    }
+                } else if let Some(text) = map.get("text").and_then(Value::as_str) {
+                    if !text.is_empty() {
+                        text_out.push_str(text);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn append_projected_chunk_content(state: &mut ProjectedToolState, update: &Value) -> bool {
+        let mut chunk_text = String::new();
+        let mut chunk_sessions = Vec::new();
+        if let Some(content) = update.get("content").filter(|v| !v.is_null()) {
+            Self::collect_chunk_content_parts(content, &mut chunk_text, &mut chunk_sessions);
+        } else {
+            for key in ["rawOutput", "output", "text"] {
+                if let Some(field) = update.get(key).filter(|v| !v.is_null()) {
+                    Self::collect_chunk_content_parts(field, &mut chunk_text, &mut chunk_sessions);
+                    if !chunk_text.is_empty() || !chunk_sessions.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut changed = false;
+        if !chunk_text.is_empty() {
+            let current_chars = state.streamed_text.chars().count();
+            if current_chars < MAX_PROJECTED_STREAM_CHARS {
+                let remaining = MAX_PROJECTED_STREAM_CHARS - current_chars;
+                let (slice, _) = timeline::cap(&chunk_text, remaining);
+                if !slice.is_empty() {
+                    state.streamed_text.push_str(&slice);
+                    changed = true;
+                }
+            }
+        }
+        for sid in chunk_sessions {
+            if state.streamed_session_ids.len() >= MAX_PROJECTED_STREAM_SESSIONS {
+                break;
+            }
+            if !state.streamed_session_ids.iter().any(|existing| existing == &sid) {
+                state.streamed_session_ids.push(sid);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn projected_stream_content_blocks(state: &ProjectedToolState) -> Vec<Value> {
+        let mut blocks = Vec::new();
+        if !state.streamed_text.is_empty() {
+            blocks.push(json!({ "type": "text", "text": state.streamed_text }));
+        }
+        for sid in &state.streamed_session_ids {
+            blocks.push(json!({ "type": "session", "sessionId": sid }));
+        }
+        blocks
+    }
+
+    /// Merge remembered tool identity (and any accumulated streamed chunks) onto
+    /// a sparse follow-up `tool_call_update` so adapter normalizers can still
+    /// identify the tool and inspect streamed receipts when the agent omits
+    /// `name`/`title`/`_meta`/`rawOutput` on completion.
     fn enrich_projected_tool_update(&self, subagent: Option<&str>, call_id: Option<&str>, update: &Value) -> Value {
         let Some(call_id) = call_id else {
             return update.clone();
@@ -3346,7 +3458,19 @@ impl Session {
         let Some(state) = remembered else {
             return update.clone();
         };
-        Self::merge_tool_identity(update, &state.tool_identity)
+        let mut merged = Self::merge_tool_identity(update, &state.tool_identity);
+        let has_payload = ["rawOutput", "output", "content"]
+            .iter()
+            .any(|k| merged.get(*k).is_some_and(|v| !v.is_null()));
+        if !has_payload {
+            let blocks = Self::projected_stream_content_blocks(&state);
+            if !blocks.is_empty() {
+                if let Some(obj) = merged.as_object_mut() {
+                    obj.insert("content".to_owned(), Value::Array(blocks));
+                }
+            }
+        }
+        merged
     }
 
     fn extract_tool_identity(update: &Value) -> Value {
@@ -3405,7 +3529,7 @@ impl Session {
                     }
                 }
             }
-            for key in ["run_in_background", "runInBackground", "async", "isAsync"] {
+            for key in ["run_in_background", "runInBackground", "async", "Async", "isAsync", "background", "Background"] {
                 if let Some(value) = raw_input.get(key).filter(|v| v.is_boolean()) {
                     input_id.insert(key.to_owned(), value.clone());
                 }
@@ -3439,11 +3563,12 @@ impl Session {
                 identity.entry(k.clone()).or_insert_with(|| v.clone());
             }
         }
-        let prev_subagent = map.get(&key).and_then(|existing| existing.subagent_session_id.clone());
-        let prev_suppressed = map.get(&key).is_some_and(|existing| existing.suppressed);
-        let prev_preserve = map
-            .get(&key)
-            .is_some_and(|existing| existing.preserve_active_on_completion);
+        let prev = map.get(&key);
+        let prev_subagent = prev.and_then(|existing| existing.subagent_session_id.clone());
+        let prev_suppressed = prev.is_some_and(|existing| existing.suppressed);
+        let prev_preserve = prev.is_some_and(|existing| existing.preserve_active_on_completion);
+        let prev_streamed_text = prev.map(|existing| existing.streamed_text.clone()).unwrap_or_default();
+        let prev_streamed_sessions = prev.map(|existing| existing.streamed_session_ids.clone()).unwrap_or_default();
         map.insert(
             key,
             ProjectedToolState {
@@ -3451,6 +3576,8 @@ impl Session {
                 subagent_session_id: subagent_session_id.or(prev_subagent),
                 suppressed: suppressed || prev_suppressed,
                 preserve_active_on_completion: preserve_active_on_completion || prev_preserve,
+                streamed_text: prev_streamed_text,
+                streamed_session_ids: prev_streamed_sessions,
             },
         );
     }
@@ -3524,23 +3651,40 @@ impl Session {
         let Some(adapter) = crate::adapters::Registry::builtins().get(&self.tool_id) else {
             return;
         };
-        let mut projection = adapter.acp_normalize_notification(kind, update);
-        if projection.is_none() && matches!(kind, "user_message_chunk" | "session_message_chunk") {
+        let mut projection = None;
+        if matches!(kind, "user_message_chunk" | "session_message_chunk") {
             let role = if kind == "user_message_chunk" { "user" } else { "session" };
             let turn_id = self.current_turn_id();
+            let msg_id = update.get("messageId").and_then(Value::as_str).filter(|id| !id.is_empty());
             let assembled = {
                 let timeline = guard(&self.timeline);
-                timeline.items().iter().rev().find_map(|item| match item {
-                    AcpTimelineItem::Message(msg)
-                        if msg.role == role
-                            && msg.subagent.as_deref() == subagent
-                            && msg.turn_id == turn_id
-                            && !msg.text.is_empty() =>
-                    {
-                        Some(msg.text.clone())
-                    }
-                    _ => None,
-                })
+                msg_id
+                    .and_then(|mid| {
+                        timeline.items().iter().rev().find_map(|item| match item {
+                            AcpTimelineItem::Message(msg)
+                                if msg.role == role
+                                    && msg.subagent.as_deref() == subagent
+                                    && (msg.id == mid || msg.id.ends_with(&format!("::{mid}")))
+                                    && !msg.text.is_empty() =>
+                            {
+                                Some(msg.text.clone())
+                            }
+                            _ => None,
+                        })
+                    })
+                    .or_else(|| {
+                        timeline.items().iter().rev().find_map(|item| match item {
+                            AcpTimelineItem::Message(msg)
+                                if msg.role == role
+                                    && msg.subagent.as_deref() == subagent
+                                    && msg.turn_id == turn_id
+                                    && !msg.text.is_empty() =>
+                            {
+                                Some(msg.text.clone())
+                            }
+                            _ => None,
+                        })
+                    })
             };
             if let Some(text) = assembled {
                 let synthesized = json!({
@@ -3549,6 +3693,9 @@ impl Session {
                 });
                 projection = adapter.acp_normalize_notification(kind, &synthesized);
             }
+        }
+        if projection.is_none() {
+            projection = adapter.acp_normalize_notification(kind, update);
         }
         if let Some(projection) = projection {
             self.apply_adapter_projection(projection, subagent, None);
@@ -3564,10 +3711,7 @@ impl Session {
         call_id: Option<&str>,
     ) -> bool {
         use crate::adapters::AcpAdapterProjection;
-        let is_notification_patch = matches!(
-            projection,
-            AcpAdapterProjection::SubagentPatch { suppress_tool: false, .. }
-        ) && call_id.is_none();
+        let is_subagent_patch = matches!(projection, AcpAdapterProjection::SubagentPatch { .. });
         let turn_id = self.current_turn_id();
         match projection {
             AcpAdapterProjection::Batch(items) => {
@@ -3680,7 +3824,7 @@ impl Session {
                     .filter(|s| !s.is_empty());
                 let proj_id = proj.session_id.trim();
                 let is_provisional_proj = explicit_ref.is_none() && call_id.is_some_and(|cid| proj_id == cid);
-                let target_session_id = if let Some(ref_id) = explicit_ref {
+                let mut target_session_id = if let Some(ref_id) = explicit_ref {
                     ref_id.to_owned()
                 } else if !proj_id.is_empty() && !is_provisional_proj {
                     proj_id.to_owned()
@@ -3698,13 +3842,36 @@ impl Session {
                 if native.as_deref() == Some(target_session_id.as_str()) {
                     return suppress_tool;
                 }
-                if is_notification_patch {
-                    let known = guard(&self.timeline)
-                        .get(&timeline::subagent_item_id(&target_session_id))
-                        .is_some()
-                        || guard(&self.children).contains_key(&target_session_id);
-                    if !known {
-                        return false;
+                // `SubagentPatch` (whether from a tool like `send_message`/
+                // `manage_subagents` or a system notification) may ONLY update
+                // an existing subagent; never fabricate a nameless ghost card
+                // for an unknown or trimmed session id while preserving
+                // `suppress_tool` semantics.
+                if is_subagent_patch {
+                    let resolved_in_timeline = {
+                        let timeline = guard(&self.timeline);
+                        if timeline.get(&timeline::subagent_item_id(&target_session_id)).is_some() {
+                            Some(target_session_id.clone())
+                        } else {
+                            timeline.items().iter().find_map(|item| match item {
+                                AcpTimelineItem::Subagent(s)
+                                    if s.reference_session_id.as_deref() == Some(target_session_id.as_str()) =>
+                                {
+                                    Some(s.session_id.clone())
+                                }
+                                _ => None,
+                            })
+                        }
+                    };
+                    if let Some(existing_id) = resolved_in_timeline {
+                        target_session_id = existing_id;
+                    } else {
+                        if guard(&self.children).contains_key(&target_session_id)
+                            && proj.state.as_deref().is_some_and(is_terminal_background_state)
+                        {
+                            self.settle_subagent_terminal(&target_session_id, proj.state.as_deref());
+                        }
+                        return suppress_tool;
                     }
                 }
                 let mut patch = serde_json::Map::new();
@@ -3760,14 +3927,22 @@ impl Session {
                 let (entry, migrated_provisional) = {
                     let mut timeline = guard(&self.timeline);
                     let mut migrated = false;
-                    let existing_subagent = match timeline.get(&timeline::subagent_item_id(&target_session_id)) {
+                    let mut existing_subagent = match timeline.get(&timeline::subagent_item_id(&target_session_id)) {
                         Some(AcpTimelineItem::Subagent(existing)) => Some(existing.clone()),
                         _ => None,
                     };
                     // Carry forward earlier metadata if migrating from provisional call_id.
+                    // When the canonical target does not yet exist, rekey the provisional
+                    // item in place so its timeline position and metadata stay intact.
                     if let Some(prev) = prev_id.as_deref().filter(|p| *p != target_session_id.as_str()) {
                         let prev_item_id = timeline::subagent_item_id(prev);
-                        if let Some(AcpTimelineItem::Subagent(old)) = timeline.get(&prev_item_id).cloned() {
+                        if existing_subagent.is_none() && timeline.rekey_subagent(prev, &target_session_id) {
+                            migrated = true;
+                            existing_subagent = match timeline.get(&timeline::subagent_item_id(&target_session_id)) {
+                                Some(AcpTimelineItem::Subagent(rekeyed)) => Some(rekeyed.clone()),
+                                _ => None,
+                            };
+                        } else if let Some(AcpTimelineItem::Subagent(old)) = timeline.get(&prev_item_id).cloned() {
                             merge_subagent_fallback_metadata(&mut patch, &old);
                             if !patch.contains_key("state")
                                 && existing_subagent.as_ref().and_then(|e| e.state.as_deref()).is_none()
@@ -3778,6 +3953,19 @@ impl Session {
                             }
                             migrated = timeline.remove(&prev_item_id);
                         }
+                    }
+                    // Guard against a fast-return race: if this is a trailing update of the
+                    // same launcher tool call (`prev_id == target_session_id`) and the
+                    // subagent already reached a terminal state, never regress it to `running`.
+                    if !is_subagent_patch
+                        && prev_id.as_deref() == Some(target_session_id.as_str())
+                        && existing_subagent
+                            .as_ref()
+                            .and_then(|e| e.state.as_deref())
+                            .is_some_and(is_terminal_background_state)
+                        && patch.get("state").and_then(Value::as_str) == Some("running")
+                    {
+                        patch.remove("state");
                     }
                     let existing_load_state = existing_subagent.and_then(|e| e.load_state);
                     if existing_load_state.is_none() && patch.contains_key("referenceSessionId") {
@@ -3929,16 +4117,35 @@ impl Session {
                                 _ => None,
                             };
                             if let Some(mapped) = mapped_state {
-                                let owner = guard(&self.children).get(sub_id).cloned().flatten();
-                                let entry = guard(&self.timeline).patch_subagent(
-                                    sub_id,
-                                    owner.as_deref(),
-                                    &turn_id,
-                                    &json!({ "state": mapped }),
-                                );
-                                self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
-                                if is_terminal_background_state(mapped) {
-                                    self.settle_subagent_terminal(sub_id, Some(mapped));
+                                let entry = {
+                                    let mut timeline = guard(&self.timeline);
+                                    let existing_state = match timeline.get(&timeline::subagent_item_id(sub_id)) {
+                                        Some(AcpTimelineItem::Subagent(existing)) => Some(existing.state.clone()),
+                                        _ => None,
+                                    };
+                                    match existing_state {
+                                        None => None,
+                                        Some(Some(cur))
+                                            if mapped == "idle" && is_terminal_background_state(&cur) =>
+                                        {
+                                            None
+                                        }
+                                        Some(_) => {
+                                            let owner = guard(&self.children).get(sub_id).cloned().flatten();
+                                            Some(timeline.patch_subagent(
+                                                sub_id,
+                                                owner.as_deref(),
+                                                &turn_id,
+                                                &json!({ "state": mapped }),
+                                            ))
+                                        }
+                                    }
+                                };
+                                if let Some(entry) = entry {
+                                    self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
+                                    if is_terminal_background_state(mapped) {
+                                        self.settle_subagent_terminal(sub_id, Some(mapped));
+                                    }
                                 }
                             }
                         }
@@ -4036,7 +4243,43 @@ impl Session {
         let call_id = update.get("toolCallId").and_then(Value::as_str);
         if let Some(cid) = call_id {
             let key = Self::projected_tool_key(subagent, cid);
-            if guard(&self.projected_tools).get(&key).is_some_and(|state| state.suppressed) {
+            let suppressed_state = {
+                let mut map = guard(&self.projected_tools);
+                if let Some(state) = map.get_mut(&key) {
+                    if state.suppressed {
+                        Self::append_projected_chunk_content(state, update);
+                        Some(state.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(state) = suppressed_state {
+                // Feed the accumulated chunked output + remembered tool identity
+                // back to the adapter so streamed receipts (such as an async
+                // subagent `conversationId`) migrate the projected card in place
+                // without ever resurrecting a raw tool card.
+                let mut synthesized = Self::merge_tool_identity(update, &state.tool_identity);
+                let blocks = Self::projected_stream_content_blocks(&state);
+                if !blocks.is_empty() {
+                    if let Some(obj) = synthesized.as_object_mut() {
+                        obj.insert("content".to_owned(), Value::Array(blocks));
+                    }
+                }
+                let projection = crate::adapters::Registry::builtins()
+                    .get(&self.tool_id)
+                    .and_then(|adapter| adapter.acp_normalize_tool_call(&synthesized));
+                if let Some(proj) = projection {
+                    if !matches!(proj, crate::adapters::AcpAdapterProjection::ToolSummary { .. }) {
+                        let preserve_active = Self::projection_preserves_active_on_completion(&proj, true);
+                        let _ = self.apply_adapter_projection(proj, subagent, Some(cid));
+                        if preserve_active {
+                            self.record_projected_tool(subagent, Some(cid), &Value::Null, None, true, true);
+                        }
+                    }
+                }
                 return;
             }
         }
@@ -4486,7 +4729,51 @@ impl Session {
         *guard(&self.resume) = "resumed";
         *guard(&self.foreground) = AcpForeground::default();
         self.settle_all_running_compactions("completed");
+        self.settle_replayed_running_subagents("completed");
         self.settle_state();
+    }
+
+    /// Settle any subagents still left in an active state at the end of a
+    /// historical replay (`session/load` or v2 `replay_complete`) so archived
+    /// background subagents without a trailing return frame never stay stuck
+    /// at "running". Already-settled subagents (completed/failed/cancelled)
+    /// are left untouched.
+    fn settle_replayed_running_subagents(&self, state: &'static str) {
+        let _order = self.order();
+        let active_targets: Vec<(String, Option<String>)> = {
+            let timeline = guard(&self.timeline);
+            timeline
+                .items()
+                .iter()
+                .filter_map(|item| match item {
+                    AcpTimelineItem::Subagent(sub) if subagent_is_active_state(sub.state.as_deref()) => {
+                        Some((sub.session_id.clone(), sub.parent.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        if active_targets.is_empty() {
+            return;
+        }
+        let turn_id = self.current_turn_id();
+        let settled: Vec<AcpSubagent> = {
+            let mut timeline = guard(&self.timeline);
+            active_targets
+                .iter()
+                .map(|(sid, owner)| {
+                    timeline.patch_subagent(sid, owner.as_deref(), &turn_id, &json!({ "state": state }))
+                })
+                .collect()
+        };
+        for entry in settled {
+            let sid = entry.session_id.clone();
+            self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
+            if is_terminal_background_state(state) {
+                self.settle_subagent_terminal(&sid, Some(state));
+            }
+        }
+        self.trim_timeline();
     }
 
     /// Plans and compactions, keyed by their own id inside their session.
@@ -8596,6 +8883,7 @@ impl Session {
                         self.replaying.store(true, Ordering::SeqCst);
                     } else if method == "session/load" {
                         self.settle_all_running_compactions("completed");
+                        self.settle_replayed_running_subagents("completed");
                     }
                 }
                 Err(error) => {
@@ -8671,8 +8959,10 @@ impl Session {
                         self.replaying.store(true, Ordering::SeqCst);
                     } else if method == "session/load" {
                         // v1 `session/load` replayed synchronously before returning:
-                        // settle any compaction left running in the historical stream.
+                        // settle any compaction or background subagent left running
+                        // in the historical stream.
                         self.settle_all_running_compactions("completed");
+                        self.settle_replayed_running_subagents("completed");
                     }
                     return Ok(true);
                 }
@@ -9201,6 +9491,8 @@ impl Session {
                                 subagent_session_id: None,
                                 suppressed: true,
                                 preserve_active_on_completion: false,
+                                streamed_text: String::new(),
+                                streamed_session_ids: Vec::new(),
                             },
                         );
                     }
@@ -12281,6 +12573,10 @@ mod refinement_tests {
         assert_eq!(sub.model.as_deref(), Some("gemini-2.5-pro"));
         assert_eq!(sub.workspace.as_deref(), Some("/workspace/demo"));
         assert_eq!(sub.load_state.as_deref(), Some("idle"));
+        assert_eq!(
+            sub.summary, "Audit settled cleanly",
+            "send_message rawInput.Message must never overwrite the subagent summary"
+        );
 
         // Replay the incremental AcpEvent stream (matching live frontend consumption)
         // to verify provisional subagent migration emits a Snapshot and leaves
@@ -13920,6 +14216,11 @@ mod refinement_tests {
         let sub100 = subs_after_launch.iter().find(|s| s.session_id == "agy-async-conv-100").expect("sub 100");
         assert_eq!(sub99.state.as_deref(), Some("running"), "async launch + send_message must stay running");
         assert!(!sub99.summary.contains("Created the following subagent"), "receipt must not pollute summary");
+        assert!(
+            sub99.summary.is_empty(),
+            "send_message rawInput.Message must not pollute running subagent summary: {:?}",
+            sub99.summary
+        );
         assert_eq!(sub100.state.as_deref(), Some("running"), "structural async receipt must stay running");
         assert!(sub100.summary.is_empty(), "structural async receipt must have empty summary");
 
@@ -13977,6 +14278,309 @@ mod refinement_tests {
             })
             .expect("sub 99 final");
         assert_eq!(sub99_final.state.as_deref(), Some("completed"));
+
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn antigravity_parallel_subagents_prevent_ghost_cards_migrate_nested_and_streamed_ids_and_settle() {
+        let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/acp/antigravity-v1.json")).unwrap();
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let fx = fixture.clone();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(&agent, &init, fx["initializeResult"].clone());
+            let created = agent.next_line();
+            reply(&agent, &created, json!({ "sessionId": "agy-par-root" }));
+
+            // Turn 1: launch 3 parallel async subagents via nested rawOutput, streamed
+            // tool_call_content_chunk, and content array; send messages to known & unknown targets.
+            let p1 = agent.next_line();
+            assert_eq!(p1["method"], "session/prompt");
+            // 1) Start all 3 provisional cards in arrival order.
+            update(&agent, "agy-par-root", fx["invokeSubagentNestedStart"].clone());
+            update(&agent, "agy-par-root", fx["invokeSubagentStreamedStart"].clone());
+            update(
+                &agent,
+                "agy-par-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "agy-content-call-3",
+                    "title": "Run invoke_subagent",
+                    "kind": "other",
+                    "status": "in_progress",
+                    "rawInput": {
+                        "Role": "Content Auditor",
+                        "TypeName": "worker",
+                        "Prompt": "Verify content-block conversationId migration",
+                        "Model": "gemini-2.5-pro",
+                        "Workspace": "/workspace/demo"
+                    }
+                }),
+            );
+            // 2) Complete them out of order to verify in-place rekey preserves arrival order.
+            update(
+                &agent,
+                "agy-par-root",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-content-call-3",
+                    "status": "completed",
+                    "content": [{
+                        "type": "text",
+                        "text": "{\"conversationId\":\"agy-content-conv-3\",\"logAbsoluteUri\":\"file:///tmp/agy-content-conv-3.log\"}"
+                    }]
+                }),
+            );
+            update(&agent, "agy-par-root", fx["invokeSubagentStreamedChunk1"].clone());
+            update(&agent, "agy-par-root", fx["invokeSubagentStreamedChunk2"].clone());
+            update(&agent, "agy-par-root", fx["invokeSubagentStreamedDone"].clone());
+            update(&agent, "agy-par-root", fx["invokeSubagentNestedDone"].clone());
+
+            // 3) send_message to known subagent 1 (must NOT pollute summary or flip to idle).
+            update(&agent, "agy-par-root", fx["sendMessageCorrectionKnown"].clone());
+            // 4) send_message & manage_subagents to unknown target (must NOT create ghost card, must stay suppressed).
+            update(&agent, "agy-par-root", fx["sendMessageUnknownTarget"].clone());
+            update(
+                &agent,
+                "agy-par-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "agy-manage-unknown-1",
+                    "title": "Run manage_subagents",
+                    "kind": "other",
+                    "status": "completed",
+                    "rawInput": {
+                        "Action": "status",
+                        "conversationId": "agy-unknown-ghost-999"
+                    },
+                    "rawOutput": { "state": "running" }
+                }),
+            );
+            reply(&agent, &p1, json!({ "stopReason": "end_turn" }));
+
+            // Turn 2: settle sub 1 via whole user_message, sub 2 via multi-chunk user_message_chunk,
+            // sub 3 via force-cancel notice; also verify fast-return race on sub 4.
+            let p2 = agent.next_line();
+            assert_eq!(p2["method"], "session/prompt");
+            update(
+                &agent,
+                "agy-par-root",
+                json!({
+                    "sessionUpdate": "user_message",
+                    "messageId": "agy-ret-nested-1",
+                    "content": [{
+                        "type": "text",
+                        "text": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-27T03:20:00Z sender=agy-nested-conv-1 priority=MESSAGE_PRIORITY_HIGH content={\"status\":\"completed\",\"summary\":\"Audited src/acp cleanly\"}\n</SYSTEM_MESSAGE>"
+                    }]
+                }),
+            );
+            update(&agent, "agy-par-root", fx["streamedReturnChunk1"].clone());
+            update(&agent, "agy-par-root", fx["streamedReturnChunk2"].clone());
+            update(&agent, "agy-par-root", fx["forceCancelNotice"].clone());
+
+            // Fast-return race: sub 4 migrates on chunk, settles via return message BEFORE
+            // trailing tool_call_update { status: "completed" } arrives.
+            update(
+                &agent,
+                "agy-par-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "agy-fast-call-4",
+                    "title": "Run invoke_subagent",
+                    "kind": "other",
+                    "status": "in_progress",
+                    "rawInput": { "Role": "Fast Worker", "Prompt": "Quick check" }
+                }),
+            );
+            update(
+                &agent,
+                "agy-par-root",
+                json!({
+                    "sessionUpdate": "tool_call_content_chunk",
+                    "toolCallId": "agy-fast-call-4",
+                    "content": {
+                        "type": "text",
+                        "text": "Created the following subagent:\n{\"conversationId\":\"agy-fast-conv-4\"}\nIt will send you a message when it finishes."
+                    }
+                }),
+            );
+            update(
+                &agent,
+                "agy-par-root",
+                json!({
+                    "sessionUpdate": "user_message",
+                    "messageId": "agy-ret-fast-4",
+                    "content": [{
+                        "type": "text",
+                        "text": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-27T03:21:00Z sender=agy-fast-conv-4 priority=MESSAGE_PRIORITY_HIGH content=Fast check passed\n</SYSTEM_MESSAGE>"
+                    }]
+                }),
+            );
+            update(
+                &agent,
+                "agy-par-root",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-fast-call-4",
+                    "status": "completed"
+                }),
+            );
+            reply(&agent, &p2, json!({ "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let mut start = spec(directory.path());
+        start.tool_id = "antigravity".into();
+        let snap = open(start, io).unwrap();
+
+        prompt(&snap.id, "Run 3 parallel subagents").unwrap();
+        wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+        let after_launch = snapshot_of(&snap.id);
+
+        // Zero raw tool cards leaked for suppressed invoke_subagent / send_message / manage_subagents.
+        let leaked_tools: Vec<&str> = after_launch
+            .timeline
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Tool(t) => Some(t.call_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(leaked_tools.is_empty(), "suppressed subagent tools must not leak raw cards: {leaked_tools:?}");
+
+        let subs_after_launch: Vec<&AcpSubagent> = after_launch
+            .timeline
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Subagent(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        let launch_ids: Vec<&str> = subs_after_launch.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(
+            launch_ids,
+            vec!["agy-nested-conv-1", "agy-stream-conv-2", "agy-content-conv-3"],
+            "must migrate all 3 in-place preserving arrival order with zero ghost cards"
+        );
+        for (sub, expected_role) in subs_after_launch
+            .iter()
+            .zip(["Nested Auditor", "Stream Auditor", "Content Auditor"])
+        {
+            assert_eq!(sub.role.as_deref(), Some(expected_role));
+            assert_eq!(sub.state.as_deref(), Some("running"));
+            assert_eq!(sub.reference_session_id.as_deref(), Some(sub.session_id.as_str()));
+            assert!(
+                sub.summary.is_empty(),
+                "running async subagent {} must have empty summary (not polluted by receipt or send_message): {:?}",
+                sub.session_id,
+                sub.summary
+            );
+        }
+
+        prompt(&snap.id, "Settle parallel subagents").unwrap();
+        wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+        let after_settle = snapshot_of(&snap.id);
+        let subs_after_settle: Vec<&AcpSubagent> = after_settle
+            .timeline
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Subagent(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(subs_after_settle.len(), 4);
+
+        let sub1 = subs_after_settle.iter().find(|s| s.session_id == "agy-nested-conv-1").unwrap();
+        assert_eq!(sub1.state.as_deref(), Some("completed"));
+        assert_eq!(sub1.summary, "Audited src/acp cleanly");
+
+        let sub2 = subs_after_settle.iter().find(|s| s.session_id == "agy-stream-conv-2").unwrap();
+        assert_eq!(sub2.state.as_deref(), Some("completed"));
+        assert_eq!(sub2.summary, "Streamed subagent finished cleanly");
+
+        let sub3 = subs_after_settle.iter().find(|s| s.session_id == "agy-content-conv-3").unwrap();
+        assert_eq!(sub3.state.as_deref(), Some("cancelled"));
+
+        let sub4 = subs_after_settle.iter().find(|s| s.session_id == "agy-fast-conv-4").unwrap();
+        assert_eq!(
+            sub4.state.as_deref(),
+            Some("completed"),
+            "trailing completed tool_call_update must not regress already-completed subagent back to running"
+        );
+        assert_eq!(sub4.summary, "Fast check passed");
+
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn antigravity_session_load_replay_settles_dangling_subagents_and_preserves_settled_states() {
+        let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/acp/antigravity-v1.json")).unwrap();
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let fx = fixture.clone();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(&agent, &init, fx["initializeResult"].clone());
+            let load = agent.next_line();
+            assert_eq!(load["method"], "session/load");
+            assert_eq!(load["params"]["sessionId"], "agy-replay-root");
+
+            // Replayed historical subagent A: launched async, then failed via SYSTEM_MESSAGE.
+            update(&agent, "agy-replay-root", fx["invokeSubagentNestedStart"].clone());
+            update(&agent, "agy-replay-root", fx["invokeSubagentNestedDone"].clone());
+            update(
+                &agent,
+                "agy-replay-root",
+                json!({
+                    "sessionUpdate": "user_message",
+                    "messageId": "replay-ret-a",
+                    "content": [{
+                        "type": "text",
+                        "text": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-27T01:00:00Z sender=agy-nested-conv-1 priority=MESSAGE_PRIORITY_HIGH content={\"status\":\"failed\",\"summary\":\"Historical lint failed\"}\n</SYSTEM_MESSAGE>"
+                    }]
+                }),
+            );
+            // Replayed historical subagent B: launched async via chunks, no trailing return message in log.
+            update(&agent, "agy-replay-root", fx["invokeSubagentStreamedStart"].clone());
+            update(&agent, "agy-replay-root", fx["invokeSubagentStreamedChunk1"].clone());
+            update(&agent, "agy-replay-root", fx["invokeSubagentStreamedChunk2"].clone());
+            update(&agent, "agy-replay-root", fx["invokeSubagentStreamedDone"].clone());
+            // Replayed send_message targeting unknown/trimmed session id must create no ghost card.
+            update(&agent, "agy-replay-root", fx["sendMessageUnknownTarget"].clone());
+
+            reply(&agent, &load, json!({}));
+            agent.stay_connected();
+        });
+
+        let mut start = spec(directory.path());
+        start.tool_id = "antigravity".into();
+        start.resume_native_id = Some("agy-replay-root".into());
+        let snap = open(start, io).unwrap();
+
+        let subs: Vec<&AcpSubagent> = snap
+            .timeline
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Subagent(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(subs.len(), 2, "unknown send_message during replay must not create a ghost subagent");
+        let sub_a = subs.iter().find(|s| s.session_id == "agy-nested-conv-1").expect("sub A");
+        assert_eq!(sub_a.state.as_deref(), Some("failed"));
+        assert_eq!(sub_a.summary, "Historical lint failed");
+
+        let sub_b = subs.iter().find(|s| s.session_id == "agy-stream-conv-2").expect("sub B");
+        assert_eq!(
+            sub_b.state.as_deref(),
+            Some("completed"),
+            "v1 session/load replay must settle dangling historical running subagents"
+        );
+        assert_eq!(sub_b.role.as_deref(), Some("Stream Auditor"));
 
         close(&snap.id).unwrap();
         worker.join().unwrap();

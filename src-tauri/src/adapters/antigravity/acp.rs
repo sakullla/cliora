@@ -42,6 +42,43 @@ const CONVERSATION_ID_ARRAY_KEYS: &[&str] = &[
     "subagentIds",
 ];
 
+const OUTPUT_WRAPPER_KEYS: &[&str] = &[
+    "output",
+    "text",
+    "result",
+    "response",
+    "content",
+    "value",
+    "message",
+    "data",
+];
+
+const MAX_OUTPUT_NESTING_DEPTH: usize = 6;
+
+fn has_id_array(obj: &Value) -> bool {
+    CONVERSATION_ID_ARRAY_KEYS
+        .iter()
+        .any(|key| obj.get(*key).and_then(Value::as_array).is_some_and(|a| !a.is_empty()))
+}
+
+fn has_launch_receipt_fields(obj: &Value) -> bool {
+    obj.get("logAbsoluteUri").is_some()
+        || obj.get("log_absolute_uri").is_some()
+        || obj.get("workspaceUris").is_some()
+        || obj.get("workspace_uris").is_some()
+        || obj.get("logUri").is_some()
+        || obj.get("isAsync").and_then(Value::as_bool) == Some(true)
+        || obj.get("async").and_then(Value::as_bool) == Some(true)
+        || obj.get("background").and_then(Value::as_bool) == Some(true)
+        || str_any(obj, &["status"]).is_some_and(|s| s.eq_ignore_ascii_case("async_launched"))
+}
+
+fn has_conv_or_receipt(obj: &Value) -> bool {
+    str_any(obj, CONVERSATION_ID_KEYS).is_some()
+        || has_id_array(obj)
+        || has_launch_receipt_fields(obj)
+}
+
 /// Extract a JSON object from raw text, even when wrapped in descriptive prose
 /// (e.g. `"Created the following subagent:\n{ \"conversationId\": \"...\" }\n..."`).
 fn parse_embedded_json_object(text: &str) -> Option<Value> {
@@ -55,14 +92,11 @@ fn parse_embedded_json_object(text: &str) -> Option<Value> {
         }
     }
     let mut fallback: Option<Value> = None;
-    for (start, _) in text.match_indices('{').take(32) {
+    for (start, _) in text.match_indices('{').take(64) {
         let mut iter = serde_json::Deserializer::from_str(&text[start..]).into_iter::<Value>();
         if let Some(Ok(val)) = iter.next() {
             if val.is_object() {
-                let has_conv = str_any(&val, CONVERSATION_ID_KEYS).is_some()
-                    || val.get("logAbsoluteUri").is_some()
-                    || val.get("workspaceUris").is_some();
-                if has_conv {
+                if has_conv_or_receipt(&val) {
                     return Some(val);
                 }
                 if fallback.is_none() {
@@ -74,35 +108,58 @@ fn parse_embedded_json_object(text: &str) -> Option<Value> {
     fallback
 }
 
-/// Extract concatenated raw output text from `rawOutput`, `output`, or `content` blocks.
-fn raw_output_text(update: &Value) -> Option<String> {
-    for key in ["rawOutput", "output"] {
-        match update.get(key) {
-            Some(Value::String(text)) if !text.trim().is_empty() => return Some(text.clone()),
-            Some(obj @ Value::Object(_)) => {
-                if let Some(text) = str_any(obj, &["text", "output", "message", "content"]) {
-                    if !text.trim().is_empty() {
-                        return Some(text.to_owned());
-                    }
+fn collect_value_texts(value: &Value, depth: usize, out: &mut Vec<String>) {
+    if depth > MAX_OUTPUT_NESTING_DEPTH {
+        return;
+    }
+    match value {
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                out.push(text.clone());
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_value_texts(item, depth + 1, out);
+            }
+        }
+        Value::Object(map) => {
+            for key in OUTPUT_WRAPPER_KEYS {
+                if let Some(nested) = map.get(*key) {
+                    collect_value_texts(nested, depth + 1, out);
                 }
             }
-            _ => {}
+            if let Some(resource_text) = map
+                .get("resource")
+                .and_then(|r| r.get("text"))
+                .and_then(Value::as_str)
+            {
+                if !resource_text.trim().is_empty() {
+                    out.push(resource_text.to_owned());
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Extract concatenated raw output text from `rawOutput`, `output`, or `content` blocks
+/// (including nested wrapper keys such as `output`/`text`/`result`/`response`/`content`/`value`).
+fn raw_output_text(update: &Value) -> Option<String> {
+    let mut parts = Vec::new();
+    for key in ["rawOutput", "output"] {
+        if let Some(field) = update.get(key).filter(|v| !v.is_null()) {
+            collect_value_texts(field, 0, &mut parts);
+            if !parts.is_empty() {
+                return Some(parts.join("\n"));
+            }
         }
     }
-    if let Some(items) = update.get("content").and_then(Value::as_array) {
-        let joined: Vec<&str> = items
-            .iter()
-            .filter_map(|item| {
-                item.get("content")
-                    .and_then(|c| c.get("text"))
-                    .or_else(|| item.get("text"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-            })
-            .collect();
-        if !joined.is_empty() {
-            return Some(joined.join("\n"));
+    if let Some(content) = update.get("content").filter(|v| !v.is_null()) {
+        collect_value_texts(content, 0, &mut parts);
+        if !parts.is_empty() {
+            return Some(parts.join("\n"));
         }
     }
     None
@@ -122,40 +179,76 @@ fn raw_input_object(update: &Value) -> Option<Value> {
     }
 }
 
-fn raw_output_object(update: &Value) -> Option<Value> {
-    let raw = update
-        .get("rawOutput")
-        .filter(|field| !field.is_null())
-        .or_else(|| update.get("output").filter(|field| !field.is_null()));
-    if let Some(raw) = raw {
-        match raw {
-            Value::Object(_) => {
-                if str_any(raw, CONVERSATION_ID_KEYS).is_none() {
-                    if let Some(embedded) = str_any(raw, &["text", "output", "message", "content"])
-                        .and_then(parse_embedded_json_object)
-                        .filter(|obj| str_any(obj, CONVERSATION_ID_KEYS).is_some())
-                    {
-                        return Some(embedded);
-                    }
-                }
-                return Some(raw.clone());
+fn inherit_parent_output_flags(parent: &Value, child: &mut Value) {
+    let (Some(parent_map), Some(child_map)) = (parent.as_object(), child.as_object_mut()) else {
+        return;
+    };
+    for key in ["state", "status", "isAsync", "async", "background"] {
+        if !child_map.contains_key(key) {
+            if let Some(val) = parent_map.get(key) {
+                child_map.insert(key.to_owned(), val.clone());
             }
-            Value::String(text) => {
-                if let Some(obj) = parse_embedded_json_object(text) {
-                    return Some(obj);
-                }
-            }
-            _ => {}
         }
     }
-    if let Some(items) = update.get("content").and_then(Value::as_array) {
-        for item in items {
-            let text = item
-                .get("content")
-                .and_then(|c| c.get("text"))
-                .or_else(|| item.get("text"))
-                .and_then(Value::as_str);
-            if let Some(obj) = text.and_then(parse_embedded_json_object) {
+}
+
+fn find_nested_output_object(value: &Value, depth: usize) -> Option<Value> {
+    if depth > MAX_OUTPUT_NESTING_DEPTH {
+        return None;
+    }
+    match value {
+        Value::String(text) => {
+            let parsed = parse_embedded_json_object(text)?;
+            if has_conv_or_receipt(&parsed) {
+                return Some(parsed);
+            }
+            find_nested_output_object(&parsed, depth + 1).or(Some(parsed))
+        }
+        Value::Array(items) => {
+            let mut fallback = None;
+            for item in items {
+                if let Some(found) = find_nested_output_object(item, depth + 1) {
+                    if has_conv_or_receipt(&found) {
+                        return Some(found);
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(found);
+                    }
+                }
+            }
+            fallback
+        }
+        Value::Object(map) => {
+            if has_conv_or_receipt(value) {
+                return Some(value.clone());
+            }
+            for key in OUTPUT_WRAPPER_KEYS {
+                if let Some(nested) = map.get(*key) {
+                    if let Some(mut found) = find_nested_output_object(nested, depth + 1) {
+                        if has_conv_or_receipt(&found) {
+                            inherit_parent_output_flags(value, &mut found);
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+            (depth == 0).then(|| value.clone())
+        }
+        _ => None,
+    }
+}
+
+fn raw_output_object(update: &Value) -> Option<Value> {
+    for key in ["rawOutput", "output"] {
+        if let Some(raw) = update.get(key).filter(|field| !field.is_null()) {
+            if let Some(obj) = find_nested_output_object(raw, 0) {
+                return Some(obj);
+            }
+        }
+    }
+    if let Some(content) = update.get("content").filter(|field| !field.is_null()) {
+        if let Some(obj) = find_nested_output_object(content, 0) {
+            if has_conv_or_receipt(&obj) {
                 return Some(obj);
             }
         }
@@ -190,6 +283,35 @@ fn tool_status_to_subagent_state(status: Option<&str>) -> Option<String> {
     }
 }
 
+fn extract_conversation_id_from_content(value: &Value, depth: usize) -> Option<String> {
+    if depth > MAX_OUTPUT_NESTING_DEPTH {
+        return None;
+    }
+    match value {
+        Value::String(text) => parse_embedded_json_object(text)
+            .and_then(|obj| str_any(&obj, CONVERSATION_ID_KEYS).map(ToOwned::to_owned)),
+        Value::Array(items) => items
+            .iter()
+            .find_map(|item| extract_conversation_id_from_content(item, depth + 1)),
+        Value::Object(map) => {
+            if map.get("type").and_then(Value::as_str) == Some("session") {
+                if let Some(id) = str_any(value, CONVERSATION_ID_KEYS) {
+                    return Some(id.to_owned());
+                }
+            }
+            for key in ["content", "text", "output", "result", "response", "value"] {
+                if let Some(nested) = map.get(key) {
+                    if let Some(id) = extract_conversation_id_from_content(nested, depth + 1) {
+                        return Some(id);
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 fn extract_conversation_id(update: &Value, input: Option<&Value>, output: Option<&Value>) -> Option<String> {
     if let Some(id) = output.and_then(|o| str_any(o, CONVERSATION_ID_KEYS)) {
         return Some(id.to_owned());
@@ -204,26 +326,11 @@ fn extract_conversation_id(update: &Value, input: Option<&Value>, output: Option
     if let Some(id) = input.and_then(|i| str_any(i, CONVERSATION_ID_KEYS)) {
         return Some(id.to_owned());
     }
-    // Also inspect `content` array for `{ "type": "session", "sessionId": ... }`
+    // Also inspect `content` (array, single block, or text) for `{ "type": "session", "sessionId": ... }`
     // or embedded JSON inside text blocks.
-    if let Some(items) = update.get("content").and_then(Value::as_array) {
-        for item in items {
-            if item.get("type").and_then(Value::as_str) == Some("session") {
-                if let Some(id) = str_any(item, CONVERSATION_ID_KEYS) {
-                    return Some(id.to_owned());
-                }
-            }
-            let text = item
-                .get("content")
-                .and_then(|c| c.get("text"))
-                .or_else(|| item.get("text"))
-                .and_then(Value::as_str);
-            if let Some(id) = text
-                .and_then(parse_embedded_json_object)
-                .and_then(|obj| str_any(&obj, CONVERSATION_ID_KEYS).map(ToOwned::to_owned))
-            {
-                return Some(id);
-            }
+    if let Some(content) = update.get("content").filter(|v| !v.is_null()) {
+        if let Some(id) = extract_conversation_id_from_content(content, 0) {
+            return Some(id);
         }
     }
     None
@@ -279,10 +386,29 @@ fn has_real_summary(output: Option<&Value>) -> bool {
     output
         .and_then(|o| str_any(o, &["summary", "result", "response"]))
         .map(str::trim)
-        .is_some_and(|text| !text.is_empty() && !is_async_creation_receipt_text(text))
+        .is_some_and(|text| {
+            !text.is_empty()
+                && !text.starts_with('{')
+                && !is_async_creation_receipt_text(text)
+                && !parse_embedded_json_object(text).is_some_and(|obj| has_conv_or_receipt(&obj))
+        })
 }
 
-fn is_async_creation_receipt(update: &Value, output: Option<&Value>, conv_id: Option<&str>) -> bool {
+fn input_requests_async(input: Option<&Value>) -> bool {
+    let Some(inp) = input else {
+        return false;
+    };
+    ["async", "Async", "isAsync", "background", "Background", "runInBackground", "run_in_background"]
+        .iter()
+        .any(|key| inp.get(*key).and_then(Value::as_bool) == Some(true))
+}
+
+fn is_async_creation_receipt(
+    update: &Value,
+    input: Option<&Value>,
+    output: Option<&Value>,
+    conv_id: Option<&str>,
+) -> bool {
     if explicit_output_state(output)
         .is_some_and(|s| matches!(s.as_str(), "idle" | "completed" | "failed" | "cancelled"))
     {
@@ -290,6 +416,9 @@ fn is_async_creation_receipt(update: &Value, output: Option<&Value>, conv_id: Op
     }
     if has_real_summary(output) {
         return false;
+    }
+    if input_requests_async(input) {
+        return true;
     }
     if let Some(raw_text) = raw_output_text(update) {
         if is_async_creation_receipt_text(&raw_text) {
@@ -304,41 +433,44 @@ fn is_async_creation_receipt(update: &Value, output: Option<&Value>, conv_id: Op
         if has_async_flag {
             return true;
         }
-        let has_launch_receipt_fields = o.get("logAbsoluteUri").is_some()
+        let has_receipt_fields = o.get("logAbsoluteUri").is_some()
             || o.get("log_absolute_uri").is_some()
             || o.get("workspaceUris").is_some()
             || o.get("workspace_uris").is_some()
             || o.get("logUri").is_some();
-        if conv_id.is_some() && has_launch_receipt_fields {
+        if conv_id.is_some() && has_receipt_fields {
             return true;
         }
     }
     false
 }
 
+fn is_usable_summary_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    !trimmed.is_empty()
+        && !trimmed.starts_with('{')
+        && !is_async_creation_receipt_text(trimmed)
+        && !parse_embedded_json_object(trimmed).is_some_and(|obj| has_conv_or_receipt(&obj))
+}
+
 fn extract_output_summary(update: &Value, output: Option<&Value>) -> Option<String> {
     if let Some(text) = output.and_then(|o| str_any(o, &["summary", "result", "response", "message", "text"])) {
-        if !is_async_creation_receipt_text(text) {
+        if is_usable_summary_text(text) {
             return Some(cap(text, 400).0);
         }
     }
     if let Some(Value::String(raw)) = update.get("rawOutput") {
         let trimmed = raw.trim();
-        if !trimmed.is_empty() && !trimmed.starts_with('{') && !is_async_creation_receipt_text(trimmed) {
+        if is_usable_summary_text(trimmed) {
             return Some(cap(trimmed, 400).0);
         }
     }
-    if let Some(items) = update.get("content").and_then(Value::as_array) {
-        for item in items {
-            if let Some(text) = item
-                .get("content")
-                .and_then(|c| c.get("text"))
-                .or_else(|| item.get("text"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|t| !t.is_empty() && !is_async_creation_receipt_text(t))
-            {
-                return Some(cap(text, 400).0);
+    if let Some(content) = update.get("content").filter(|v| !v.is_null()) {
+        let mut texts = Vec::new();
+        collect_value_texts(content, 0, &mut texts);
+        for text in texts {
+            if is_usable_summary_text(&text) {
+                return Some(cap(text.trim(), 400).0);
             }
         }
     }
@@ -507,7 +639,7 @@ fn normalize_invoke_subagent(update: &Value, input: Option<&Value>, output: Opti
         .map(ToOwned::to_owned)
         .or_else(|| role.clone())
         .or_else(|| agent_type.clone());
-    let async_receipt = is_async_creation_receipt(update, output, conv_id.as_deref());
+    let async_receipt = is_async_creation_receipt(update, input, output, conv_id.as_deref());
     // Schema drift guard: if there is neither conversationId nor any subagent
     // metadata on a brand-new call, degrade to a readable raw tool card.
     if conv_id.is_none()
@@ -519,6 +651,7 @@ fn normalize_invoke_subagent(update: &Value, input: Option<&Value>, output: Opti
     {
         return None;
     }
+    let is_content_chunk = update.get("sessionUpdate").and_then(Value::as_str) == Some("tool_call_content_chunk");
     let tool_state = tool_status_to_subagent_state(update.get("status").and_then(Value::as_str));
     let state = if matches!(tool_state.as_deref(), Some("failed" | "cancelled")) {
         tool_state
@@ -531,6 +664,11 @@ fn normalize_invoke_subagent(update: &Value, input: Option<&Value>, output: Opti
     };
     let summary = if async_receipt {
         None
+    } else if is_content_chunk {
+        output
+            .and_then(|o| str_any(o, &["summary"]))
+            .filter(|t| is_usable_summary_text(t))
+            .map(|t| cap(t, 400).0)
     } else {
         extract_output_summary(update, output)
     };
@@ -601,15 +739,13 @@ fn normalize_manage_or_send(
             _ => explicit_output_state(output),
         }
     };
-    let summary = extract_output_summary(update, output).or_else(|| {
-        if kind == "send_message" {
-            input
-                .and_then(|i| str_any(i, &["Message", "message", "Content", "content", "Text", "text"]))
-                .map(|m| cap(m, 400).0)
-        } else {
-            None
-        }
-    });
+    // Never copy the parent's outgoing `send_message` payload (`rawInput.Message`,
+    // `Content`, `Text`) or delivery receipts into the target subagent's summary.
+    let summary = if kind == "send_message" {
+        None
+    } else {
+        extract_output_summary(update, output)
+    };
     let mut patches: Vec<AcpAdapterProjection> = ids
         .into_iter()
         .map(|conv_id| AcpAdapterProjection::SubagentPatch {
@@ -773,6 +909,18 @@ fn is_force_cancel_text(text: &str) -> bool {
         || lower.contains("all your subagents and background tasks have been canceled")
 }
 
+fn strip_code_fence(text: &str) -> &str {
+    let trimmed = text.trim();
+    let Some(after_open) = trimmed.strip_prefix("```") else {
+        return trimmed;
+    };
+    let body = after_open
+        .split_once('\n')
+        .map(|(_, rest)| rest)
+        .unwrap_or(after_open);
+    body.trim_end().strip_suffix("```").unwrap_or(body).trim()
+}
+
 fn parse_return_message_content(raw: &str) -> (&'static str, Option<String>) {
     let cleaned = raw
         .split("</SYSTEM_MESSAGE>")
@@ -782,7 +930,8 @@ fn parse_return_message_content(raw: &str) -> (&'static str, Option<String>) {
     if cleaned.is_empty() {
         return ("completed", None);
     }
-    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(cleaned) {
+    let candidate = strip_code_fence(cleaned);
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(candidate) {
         let obj = Value::Object(map);
         let state = match str_any(&obj, &["status", "state"])
             .map(str::to_ascii_lowercase)
@@ -798,7 +947,7 @@ fn parse_return_message_content(raw: &str) -> (&'static str, Option<String>) {
             .map(|t| cap(t, 400).0);
         return (state, summary);
     }
-    if cleaned.starts_with('{') {
+    if candidate.starts_with('{') {
         return ("completed", None);
     }
     ("completed", Some(cap(cleaned, 400).0))
@@ -1111,5 +1260,192 @@ mod tests {
                 suppress_tool: false,
             })
         );
+    }
+
+    #[test]
+    fn send_message_never_copies_input_message_or_delivery_ack_into_summary() {
+        for (input_field, raw_output) in [
+            ("Message", Value::Null),
+            ("Content", json!("Message sent to agy-bg-1")),
+            ("Text", json!({ "status": "completed", "message": "Message delivered" })),
+        ] {
+            let mut raw_input = Map::new();
+            raw_input.insert("Recipient".into(), json!("agy-bg-1"));
+            raw_input.insert(input_field.into(), json!("Please retry with stricter scope"));
+            let mut update = json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "agy-send-clean",
+                "title": "Run send_message",
+                "status": "completed",
+                "rawInput": Value::Object(raw_input),
+            });
+            if !raw_output.is_null() {
+                update["rawOutput"] = raw_output;
+            }
+            match normalize_tool_call(&update) {
+                Some(AcpAdapterProjection::SubagentPatch { subagent, suppress_tool }) => {
+                    assert!(suppress_tool);
+                    assert_eq!(subagent.session_id, "agy-bg-1");
+                    assert_eq!(subagent.state, None, "send_message must preserve existing state");
+                    assert_eq!(
+                        subagent.summary, None,
+                        "send_message must never pollute subagent summary from {input_field} or delivery ack"
+                    );
+                }
+                other => panic!("expected SubagentPatch for {input_field}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn invoke_subagent_extracts_conversation_id_from_nested_output_keys_and_content_blocks() {
+        let cases: &[(&str, Value, &str)] = &[
+            (
+                "rawOutput.output string",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-n1",
+                    "title": "Run invoke_subagent",
+                    "status": "completed",
+                    "rawOutput": {
+                        "output": "Created the following subagent:\n{\"conversationId\":\"agy-k1\"}\nIt will send you a message when it finishes."
+                    }
+                }),
+                "agy-k1",
+            ),
+            (
+                "rawOutput.text json",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-n2",
+                    "title": "Run invoke_subagent",
+                    "status": "completed",
+                    "rawOutput": {
+                        "text": "{\"conversationId\":\"agy-k2\",\"logAbsoluteUri\":\"file:///tmp/k2.log\"}"
+                    }
+                }),
+                "agy-k2",
+            ),
+            (
+                "rawOutput.result nested object",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-n3",
+                    "title": "Run invoke_subagent",
+                    "status": "completed",
+                    "rawOutput": {
+                        "result": { "conversationId": "agy-k3", "workspaceUris": ["file:///ws"] }
+                    }
+                }),
+                "agy-k3",
+            ),
+            (
+                "rawOutput.response.value nested string",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-n4",
+                    "title": "Run invoke_subagent",
+                    "status": "completed",
+                    "rawOutput": {
+                        "response": {
+                            "value": "Created the following subagent:\n{\"conversationId\":\"agy-k4\"}\nIt will send you a message when it finishes."
+                        }
+                    }
+                }),
+                "agy-k4",
+            ),
+            (
+                "rawOutput.content array",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-n5",
+                    "title": "Run invoke_subagent",
+                    "status": "completed",
+                    "rawOutput": {
+                        "content": [{
+                            "type": "text",
+                            "text": "Created the following subagent:\n{\"conversationId\":\"agy-k5\"}"
+                        }]
+                    }
+                }),
+                "agy-k5",
+            ),
+            (
+                "content array wrapped block",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-n6",
+                    "title": "Run invoke_subagent",
+                    "status": "completed",
+                    "content": [{
+                        "type": "content",
+                        "content": {
+                            "type": "text",
+                            "text": "{\"conversationId\":\"agy-k6\",\"logAbsoluteUri\":\"file:///tmp/k6.log\"}"
+                        }
+                    }]
+                }),
+                "agy-k6",
+            ),
+            (
+                "single content session object on chunk",
+                json!({
+                    "sessionUpdate": "tool_call_content_chunk",
+                    "toolCallId": "agy-n7",
+                    "title": "Run invoke_subagent",
+                    "rawInput": { "Role": "Worker", "async": true },
+                    "content": { "type": "session", "sessionId": "agy-k7" }
+                }),
+                "agy-k7",
+            ),
+        ];
+
+        for (label, update, expected_id) in cases {
+            match normalize_tool_call(update) {
+                Some(AcpAdapterProjection::SubagentRef { subagent, suppress_tool }) => {
+                    assert!(suppress_tool, "{label}");
+                    assert_eq!(subagent.session_id, *expected_id, "{label}");
+                    assert_eq!(subagent.reference_session_id.as_deref(), Some(*expected_id), "{label}");
+                    assert_eq!(subagent.state.as_deref(), Some("running"), "{label}");
+                    assert_eq!(subagent.summary, None, "{label}: receipt/JSON must not leak into summary");
+                }
+                other => panic!("{label}: expected running SubagentRef, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn parse_return_message_handles_fenced_json_and_multi_sender_blocks() {
+        let multi = json!({
+            "sessionUpdate": "user_message",
+            "content": [{
+                "type": "text",
+                "text": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-27T03:00:00Z sender=agy-a priority=MESSAGE_PRIORITY_HIGH content=```json\n{\"status\":\"failed\",\"summary\":\"Build failed in acp\"}\n```\n[Message] timestamp=2026-12-27T03:00:01Z sender=agy-b priority=MESSAGE_PRIORITY_HIGH content={\"status\":\"completed\",\"summary\":\"Tests green\"}\n</SYSTEM_MESSAGE>"
+            }]
+        });
+        match normalize_notification("user_message", &multi) {
+            Some(AcpAdapterProjection::Batch(items)) => {
+                assert_eq!(items.len(), 2);
+                match &items[0] {
+                    AcpAdapterProjection::SubagentPatch { subagent, suppress_tool } => {
+                        assert!(!suppress_tool);
+                        assert_eq!(subagent.session_id, "agy-a");
+                        assert_eq!(subagent.state.as_deref(), Some("failed"));
+                        assert_eq!(subagent.summary.as_deref(), Some("Build failed in acp"));
+                    }
+                    other => panic!("unexpected item 0: {other:?}"),
+                }
+                match &items[1] {
+                    AcpAdapterProjection::SubagentPatch { subagent, suppress_tool } => {
+                        assert!(!suppress_tool);
+                        assert_eq!(subagent.session_id, "agy-b");
+                        assert_eq!(subagent.state.as_deref(), Some("completed"));
+                        assert_eq!(subagent.summary.as_deref(), Some("Tests green"));
+                    }
+                    other => panic!("unexpected item 1: {other:?}"),
+                }
+            }
+            other => panic!("expected Batch of return patches, got {other:?}"),
+        }
     }
 }

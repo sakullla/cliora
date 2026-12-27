@@ -2220,6 +2220,33 @@ impl Timeline {
         updated
     }
 
+    /// Rename a provisional subagent item in place from `from_session_id` to
+    /// `to_session_id`, preserving its timeline position and metadata. Returns
+    /// `false` if `to_session_id` already exists or `from_session_id` is absent.
+    pub fn rekey_subagent(&mut self, from_session_id: &str, to_session_id: &str) -> bool {
+        if from_session_id == to_session_id {
+            return false;
+        }
+        let from_id = subagent_item_id(from_session_id);
+        let to_id = subagent_item_id(to_session_id);
+        if self.position(&to_id).is_some() {
+            return false;
+        }
+        let Some(index) = self.position(&from_id) else {
+            return false;
+        };
+        match &mut self.items[index] {
+            AcpTimelineItem::Subagent(sub) => {
+                sub.id = to_id.clone();
+                sub.session_id = to_session_id.to_owned();
+            }
+            _ => return false,
+        }
+        self.id_index.remove(&from_id);
+        self.id_index.insert(to_id, index);
+        true
+    }
+
     /// Register or patch a child session. The first announcement fixes its
     /// owner; a later update patches only the fields it names, and never moves
     /// the child or makes it its own parent.

@@ -236,5 +236,110 @@
     "sessionUpdate": "notice",
     "level": "warning",
     "text": "All your subagents and background tasks have been stopped."
+  },
+  "invokeSubagentNestedStart": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "agy-nested-call-1",
+    "title": "Run invoke_subagent",
+    "kind": "other",
+    "status": "in_progress",
+    "rawInput": {
+      "Role": "Nested Auditor",
+      "TypeName": "worker",
+      "Prompt": "Verify nested rawOutput migration",
+      "Model": "gemini-2.5-pro",
+      "Workspace": "/workspace/demo"
+    }
+  },
+  "invokeSubagentNestedDone": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "agy-nested-call-1",
+    "status": "completed",
+    "rawOutput": {
+      "result": {
+        "output": "Created the following subagent:\n{\"conversationId\":\"agy-nested-conv-1\",\"logAbsoluteUri\":\"file:///tmp/agy-nested-conv-1.log\"}\nIt will send you a message when it finishes."
+      }
+    }
+  },
+  "invokeSubagentStreamedStart": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "agy-stream-call-2",
+    "title": "Run invoke_subagent",
+    "kind": "other",
+    "status": "in_progress",
+    "rawInput": {
+      "Role": "Stream Auditor",
+      "TypeName": "worker",
+      "Prompt": "Verify chunked conversationId migration",
+      "Model": "gemini-2.5-pro",
+      "Workspace": "/workspace/demo"
+    }
+  },
+  "invokeSubagentStreamedChunk1": {
+    "sessionUpdate": "tool_call_content_chunk",
+    "toolCallId": "agy-stream-call-2",
+    "content": {
+      "type": "content",
+      "content": {
+        "type": "text",
+        "text": "Created the following subagent:\n{\"conversationId\":\"agy-stream-"
+      }
+    }
+  },
+  "invokeSubagentStreamedChunk2": {
+    "sessionUpdate": "tool_call_content_chunk",
+    "toolCallId": "agy-stream-call-2",
+    "content": {
+      "type": "content",
+      "content": {
+        "type": "text",
+        "text": "conv-2\",\"logAbsoluteUri\":\"file:///tmp/agy-stream-conv-2.log\"}\nIt will send you a message when it finishes."
+      }
+    }
+  },
+  "invokeSubagentStreamedDone": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "agy-stream-call-2",
+    "status": "completed"
+  },
+  "sendMessageCorrectionKnown": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "agy-send-known-1",
+    "title": "Run send_message",
+    "kind": "other",
+    "status": "completed",
+    "rawInput": {
+      "Recipient": "agy-nested-conv-1",
+      "Message": "Please narrow scope to src/acp only"
+    },
+    "rawOutput": "Message sent to agy-nested-conv-1"
+  },
+  "sendMessageUnknownTarget": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "agy-send-unknown-1",
+    "title": "Run send_message",
+    "kind": "other",
+    "status": "completed",
+    "rawInput": {
+      "Recipient": "agy-unknown-ghost-999",
+      "Message": "Retry with narrower scope"
+    },
+    "rawOutput": "Message sent to agy-unknown-ghost-999"
+  },
+  "streamedReturnChunk1": {
+    "sessionUpdate": "user_message_chunk",
+    "messageId": "agy-sys-ret-stream-2",
+    "content": {
+      "type": "text",
+      "text": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-27T03:20:00Z sender=agy-stream-conv-2 priority=MESSAGE_PRIORITY_HIGH content={\"status\":\"completed\","
+    }
+  },
+  "streamedReturnChunk2": {
+    "sessionUpdate": "user_message_chunk",
+    "messageId": "agy-sys-ret-stream-2",
+    "content": {
+      "type": "text",
+      "text": "\"summary\":\"Streamed subagent finished cleanly\"}\n</SYSTEM_MESSAGE>"
+    }
   }
 }

@@ -145,6 +145,53 @@ test('a summary keeps its original when the readable text leaves part of it out'
   for (const text of ['全部 **通过**\n第二行', '... 再串行重试一次', '{ not json', '']) assert.equal(subagentSummaryParts(text).raw, '', text);
 });
 
+test('parallel migrated subagents keep role+task titles, clean summaries and settle cleanly to done', () => {
+  const members = [
+    sub('subagent:conv-1', {
+      sessionId: 'conv-1',
+      referenceSessionId: 'conv-1',
+      role: 'sakullla-worker',
+      description: 'T1 移除 IDE 打开入口。',
+      state: 'completed',
+      summary: '已完成 T1 实现并通过验证',
+    }),
+    sub('subagent:conv-2', {
+      sessionId: 'conv-2',
+      referenceSessionId: 'conv-2',
+      role: 'sakullla-worker',
+      description: 'T2 精简工具页核心区。',
+      state: 'running',
+      summary: '',
+    }),
+    sub('subagent:conv-3', {
+      sessionId: 'conv-3',
+      referenceSessionId: 'conv-3',
+      role: 'sakullla-worker',
+      description: 'T3 精简资料库与设置页。',
+      state: 'completed',
+      summary: '{"status":"completed","summary":"已完成 T3 全部精简"}',
+    }),
+  ];
+  const runningList = buildSubagentList(members, options);
+  assert.deepEqual(ids(runningList.active), ['subagent:conv-2']);
+  assert.deepEqual(ids(runningList.done), ['subagent:conv-1', 'subagent:conv-3']);
+  assert.deepEqual(runningList.counts, { action: 0, failed: 0, running: 1, cancelled: 0, stopped: 0, done: 2 });
+  assert.equal(runningList.active[0].title, 'sakullla-worker · T2 精简工具页核心区');
+  assert.equal(action(runningList.active[0].segment, { title: runningList.active[0].title }), '');
+  assert.equal(action(runningList.done[0].segment, { title: runningList.done[0].title }), '已完成 T1 实现并通过验证');
+  assert.equal(action(runningList.done[1].segment, { title: runningList.done[1].title }), '已完成 T3 全部精简');
+
+  const allSettled = buildSubagentList(
+    members.map((entry) => (entry.id === 'subagent:conv-2'
+      ? sub('subagent:conv-2', { ...entry.item, state: 'completed', summary: '已完成 T2 工具页精简' })
+      : entry)),
+    { turnOpen: false, pending: new Set() },
+  );
+  assert.equal(allSettled.active.length, 0);
+  assert.equal(allSettled.done.length, 3);
+  assert.deepEqual(allSettled.counts, { action: 0, failed: 0, running: 0, cancelled: 0, stopped: 0, done: 3 });
+});
+
 test('the model is shared: no React, no styles, no copy', () => {
   const source = readFileSync(new URL('../../src/features/sessions/acp/subagentGroupModel.ts', import.meta.url), 'utf8');
   assert.deepEqual([...source.matchAll(/from '([^']+)'/g)].map((match) => match[1]).sort(), ['../../../types/acp', './acpView.ts', './timelineModel.ts']);
