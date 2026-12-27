@@ -2192,13 +2192,4 @@ mod tests {
         assert!(recorded_worktrees(&db).unwrap().is_empty());
     }
 
-    #[cfg(unix)]
-    fn fake_git(dir: &Path) -> PathBuf {
-        let path = dir.join("git");
-        std::fs::write(&path, "#!/bin/sh\necho refusing on purpose >&2\nexit 1\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
-
 }

@@ -234,9 +234,3 @@ fn decode_base64(bytes: &[u8]) -> Vec<u8> {
     let text: String = String::from_utf8_lossy(bytes).chars().filter(|character| !character.is_whitespace()).collect();
     base64::engine::general_purpose::STANDARD.decode(text.as_bytes()).unwrap_or_default()
 }
-
-#[cfg(all(test, unix))]
-mod git_diff_security_tests {
-    use super::*;
-
-}

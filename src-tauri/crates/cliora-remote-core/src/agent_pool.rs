@@ -1183,22 +1183,6 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn scripted_pool(dir: &Path, script: &str) -> Arc<AgentPool> {
-        let ssh = dir.join("fake-ssh.sh");
-        write_executable(&ssh, script);
-        Arc::new(AgentPool::new(
-            AgentStoreConfig {
-                cache_root: dir.join("cache"),
-                allow_download: false,
-                dev_binary_override: real_agent_binary(),
-                ..AgentStoreConfig::default()
-            },
-            DEFAULT_IDLE_TIMEOUT,
-            Some(ssh.to_string_lossy().into_owned()),
-        ))
-    }
-
-    #[cfg(unix)]
     #[test]
     fn single_channel_reuse_concurrency_cancel_disconnect_fast_path_and_idle_eviction() {
         let Some(agent_bin) = real_agent_binary() else {

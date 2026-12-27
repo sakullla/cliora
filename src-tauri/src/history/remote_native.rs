@@ -671,8 +671,6 @@ fn totals_of(usage: &[super::UsageEvent]) -> UsageTotals {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    use crate::adapters::RemoteHistoryOrder;
 
     #[cfg(unix)]
     fn export_via_agent(

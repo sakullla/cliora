@@ -3999,6 +3999,7 @@ pub(crate) mod tests {
         Some(command)
     }
 
+    #[cfg(not(unix))]
     fn posix_output(script: &str) -> std::process::Output {
         #[cfg(windows)]
         let mut command = windows_fixture::shell();
@@ -4058,16 +4059,6 @@ pub(crate) mod tests {
                 shell_quote(&home)
             ))
         })
-    }
-
-    #[cfg(unix)]
-    pub(super) fn set_fixture_terminal_home(key: &str, home: Option<&str>) {
-        let mut homes = local_homes().lock().unwrap();
-        if let Some(home) = home {
-            homes.insert(key.into(), home.into());
-        } else {
-            homes.remove(key);
-        }
     }
 
     pub(super) fn local_pool(target: &RemoteTarget) -> Option<Arc<agent_pool::AgentPool>> {

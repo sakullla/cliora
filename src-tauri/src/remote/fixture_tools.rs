@@ -80,29 +80,6 @@ except (OSError,ValueError) as error:
     sys.exit(1)
 "#;
 
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::*;
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    use std::process::{Command, Stdio};
-    fn run(home: &std::path::Path, script: &str) -> std::process::Output {
-        Command::new("sh")
-            .args(["-c", script])
-            .env("HOME", home)
-            .output()
-            .unwrap()
-    }
-    fn setup(home: &std::path::Path) {
-        let output = run(home, &bootstrap());
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-}
-
 /// Windows runs the POSIX fixtures through WSL's default distribution. The
 /// transaction and upload fixtures need the GNU/Linux contract (GNU tools at
 /// /usr/bin, `flock`) and the Windows drives mounted under /mnt; Docker Desktop's

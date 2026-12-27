@@ -1417,14 +1417,4 @@ mod tests {
         assert_eq!(same.len(), 64);
     }
 
-    /// 造一个假 helper 脚本：把收到的 argv 与 stdin 记到文件里，便于断言调用形态。
-    #[cfg(unix)]
-    fn fake_helper(dir: &Path, script: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let path = dir.join("peer-helper.sh");
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
-
 }

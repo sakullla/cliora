@@ -1851,26 +1851,6 @@ mod remote_state_tests {
         assert_eq!(parser.push(b"\x1b]777;cliora;cliora-test;ended\x07").1, [REMOTE_ENDED]);
     }
 
-    /// A CLI that ignores the hangup, and a helper of it that does as well.
-    #[cfg(unix)]
-    fn stubborn_terminal(owner: &str, directory: &std::path::Path) -> (CompanionTerminalSnapshot, i32) {
-        let script = "trap '' HUP TERM; (trap '' HUP TERM; while :; do sleep 1; done) & echo READY_$((40+2)); while :; do sleep 1; done";
-        let terminal = open_companion_with_command(owner, directory, "/bin/sh".into(), vec!["-c".into(), script.into()], "stubborn".into()).unwrap();
-        wait_for_replay(&terminal.id, "READY_42").unwrap();
-        let group = lookup(&terminal.id).unwrap().live_group().unwrap();
-        (terminal, group)
-    }
-
-    #[cfg(unix)]
-    fn group_left_within(group: i32, limit: Duration) -> bool {
-        let deadline = std::time::Instant::now() + limit;
-        while std::time::Instant::now() < deadline {
-            if unsafe { libc::kill(-group, 0) } != 0 { return true; }
-            thread::sleep(Duration::from_millis(50));
-        }
-        false
-    }
-
     #[test]
     fn companion_terminals_are_isolated_from_sidebar_mobile_and_cascade_closed() {
         let _guard = lock_for_tests();
