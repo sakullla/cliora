@@ -1603,6 +1603,54 @@ test('the native files entry lives in the toolbar and narrow menu, without redun
   await expect(page.getByRole('dialog', { name: '修改正在使用的文件' })).toBeVisible();
 });
 
+test('wrapped maintenance progress keeps header controls right-aligned above the CLI list', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 780 });
+  await setup(page);
+  await expect(page.locator('[data-tools-page][data-list]')).toBeVisible();
+  await page.locator('[data-workspace-chrome]').getByRole('button', { name: '更新到 2.1.314' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '更新', exact: true }).click();
+  const progress = page.locator('[data-workspace-chrome] [data-maintenance-inline]');
+  await expect(progress).toBeVisible();
+
+  const headerLayout = () => page.evaluate(() => {
+    const head = document.querySelector('[data-tools-chrome-head]')!.getBoundingClientRect();
+    const title = document.querySelector('[data-tools-chrome-head] h1')!.getBoundingClientRect();
+    const entry = document.querySelector('[data-tools-chrome-head] [data-update-entry]')!.getBoundingClientRect();
+    const manage = document.querySelector('[data-tools-chrome-head] [class*="manage"]')?.getBoundingClientRect() ?? null;
+    const bar = document.querySelector('[data-tools-chrome-head] [data-maintenance-inline]')!.getBoundingClientRect();
+    const rightEdge = manage ? manage.right : entry.right;
+    return {
+      headRight: Math.round(head.right),
+      rightEdge: Math.round(rightEdge),
+      gapFromTitle: Math.round(entry.left - title.right),
+      barBelowTitle: bar.top >= title.bottom - 1,
+      entryOnFirstLine: Math.abs(entry.top - title.top) <= 8,
+    };
+  });
+
+  // Narrow container wraps running progress to the second line; header controls stay right-aligned.
+  for (const width of [900, 720]) {
+    await resize(page, width, 780);
+    const metrics = await headerLayout();
+    expect(metrics.barBelowTitle, `running ${width}px`).toBe(true);
+    expect(metrics.entryOnFirstLine, `running ${width}px`).toBe(true);
+    expect(Math.abs(metrics.headRight - metrics.rightEdge), `running ${width}px`).toBeLessThanOrEqual(2);
+    expect(metrics.gapFromTitle, `running ${width}px`).toBeGreaterThan(80);
+  }
+
+  // Error phase wraps progress even on wide containers; header controls still stay right-aligned.
+  await page.evaluate(() => (window as any).densityHarness.fail());
+  await expect(progress).toHaveAttribute('data-phase', 'error');
+  for (const width of [1360, 720]) {
+    await resize(page, width, 780);
+    const metrics = await headerLayout();
+    expect(metrics.barBelowTitle, `error ${width}px`).toBe(true);
+    expect(metrics.entryOnFirstLine, `error ${width}px`).toBe(true);
+    expect(Math.abs(metrics.headRight - metrics.rightEdge), `error ${width}px`).toBeLessThanOrEqual(2);
+    expect(metrics.gapFromTitle, `error ${width}px`).toBeGreaterThan(80);
+  }
+});
+
 for (const locale of ['zh', 'en'] as const) test(`refreshing quota controls never overlap outdated or reset notes (${locale})`, async ({ page }) => {
   await page.setViewportSize({ width: 1160, height: 780 });
   await setup(page, { locale, ageMinutes: 600 });

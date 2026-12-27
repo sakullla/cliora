@@ -46,9 +46,13 @@
 /* A failure keeps its whole reason; it takes a line of its own. */
 .workspace[data-list] .installProgress:has([data-phase="error"]),
 .installProgress:has([data-phase="error"]) { flex: 1 0 100%; order: 5; margin-left: 0; padding: var(--space-1) 0; }
+.installProgress:has([data-phase="error"]) + .updateEntry,
+.installProgress:has([data-phase="error"]) + .manage { margin-left: auto; }
 @container tools-main (max-width: 719px) {
   .workspace[data-list] .installProgress,
   .installProgress { flex: 1 0 100%; order: 5; margin-left: 0; padding-top: var(--space-1); }
+  .installProgress + .updateEntry,
+  .installProgress + .manage { margin-left: auto; }
 }
 
 /* ---------- Tabs, and on the same line the scope and the actions of the open one ---------- */

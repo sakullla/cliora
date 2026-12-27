@@ -79,6 +79,18 @@ async function installPresentation(page, theme, names, rawTemplate) {
   }, { theme, names, rawTemplate });
 }
 
+async function clickToolbarAction(page, label, t) {
+  // A tight bar folds secondary actions into its menu; wait for the toolbar actions before branching.
+  await page.locator('[data-tools-actions]').waitFor();
+  const more = page.getByRole('button', { name: t('更多配置操作'), exact: true });
+  if (await more.isVisible()) {
+    await more.click();
+    await page.getByRole('menuitem', { name: t(label), exact: true }).click();
+  } else {
+    await page.getByRole('button', { name: t(label), exact: true }).click();
+  }
+}
+
 async function driveConfigurationScene(page, scene, t) {
   await openCli(page, toolNames[scene.tool], t);
   const action = scene.action;
@@ -94,17 +106,16 @@ async function driveConfigurationScene(page, scene, t) {
     }
     return;
   }
-  if (action === 'common-results') {
-    // A tight bar folds this action into its menu.
-    const more = page.getByRole('button', { name: t('更多配置操作'), exact: true });
-    if (await more.isVisible()) {
-      await more.click();
-      await page.getByRole('menuitem', { name: t('通用配置'), exact: true }).click();
-    } else await page.getByRole('button', { name: t('通用配置'), exact: true }).click();
-  }
+  if (action === 'common-results') await clickToolbarAction(page, '通用配置', t);
   else if (action === 'quick') await page.getByRole('button', { name: t('新建配置'), exact: true }).click();
-  else if (action === 'comparison') await page.getByRole('button', { name: t('正在使用的文件'), exact: true }).click();
-  else await page.locator('[data-profile-id="existing"]').getByRole('button', { name: t('修改'), exact: true }).click();
+  else if (action === 'comparison') await clickToolbarAction(page, '正在使用的文件', t);
+  else {
+    const row = page.locator('[data-profile-id="existing"]');
+    await row.waitFor();
+    const edit = row.getByRole('button', { name: t('修改'), exact: true });
+    if (await edit.isVisible()) await edit.click();
+    else await row.locator('[data-tools-row-head] button:not([role="radio"])').first().click();
+  }
   await dialog.waitFor();
   // The editor opens on a skeleton while the draft loads; capture the form, not the placeholder.
   await dialog.locator('[role="status"]').filter({ has: page.locator('.skeleton-block') }).waitFor({ state: 'detached' });
