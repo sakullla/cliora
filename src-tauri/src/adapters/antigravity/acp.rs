@@ -180,13 +180,44 @@ fn raw_input_object(update: &Value) -> Option<Value> {
 }
 
 fn inherit_parent_output_flags(parent: &Value, child: &mut Value) {
+    let child_is_receipt = has_conv_or_receipt(child);
     let (Some(parent_map), Some(child_map)) = (parent.as_object(), child.as_object_mut()) else {
         return;
     };
-    for key in ["state", "status", "isAsync", "async", "background"] {
+    for key in ["isAsync", "async", "background"] {
         if !child_map.contains_key(key) {
             if let Some(val) = parent_map.get(key) {
                 child_map.insert(key.to_owned(), val.clone());
+            }
+        }
+    }
+    for key in ["state", "status"] {
+        if !child_map.contains_key(key) {
+            if let Some(val) = parent_map.get(key) {
+                let copy = if child_is_receipt {
+                    // Never copy benign tool-wrapper completion statuses
+                    // (`completed`/`done`/`idle`) onto a launch receipt; only
+                    // inherit explicit async markers or abnormal/active states.
+                    val.as_str().is_some_and(|raw| {
+                        matches!(
+                            raw.trim().to_ascii_lowercase().as_str(),
+                            "async_launched"
+                                | "failed"
+                                | "error"
+                                | "cancelled"
+                                | "canceled"
+                                | "running"
+                                | "in_progress"
+                                | "pending"
+                                | "requires_action"
+                        )
+                    })
+                } else {
+                    true
+                };
+                if copy {
+                    child_map.insert(key.to_owned(), val.clone());
+                }
             }
         }
     }
@@ -219,7 +250,7 @@ fn find_nested_output_object(value: &Value, depth: usize) -> Option<Value> {
             fallback
         }
         Value::Object(map) => {
-            if has_conv_or_receipt(value) {
+            if str_any(value, CONVERSATION_ID_KEYS).is_some() || has_id_array(value) {
                 return Some(value.clone());
             }
             for key in OUTPUT_WRAPPER_KEYS {
@@ -232,28 +263,40 @@ fn find_nested_output_object(value: &Value, depth: usize) -> Option<Value> {
                     }
                 }
             }
-            (depth == 0).then(|| value.clone())
+            if has_launch_receipt_fields(value) || depth == 0 {
+                return Some(value.clone());
+            }
+            None
         }
         _ => None,
     }
 }
 
 fn raw_output_object(update: &Value) -> Option<Value> {
+    let mut fallback: Option<Value> = None;
     for key in ["rawOutput", "output"] {
         if let Some(raw) = update.get(key).filter(|field| !field.is_null()) {
             if let Some(obj) = find_nested_output_object(raw, 0) {
-                return Some(obj);
+                if has_conv_or_receipt(&obj) {
+                    return Some(obj);
+                }
+                if fallback.is_none() {
+                    fallback = Some(obj);
+                }
             }
         }
     }
     if let Some(content) = update.get("content").filter(|field| !field.is_null()) {
-        if let Some(obj) = find_nested_output_object(content, 0) {
+        if let Some(mut obj) = find_nested_output_object(content, 0) {
             if has_conv_or_receipt(&obj) {
+                if let Some(parent) = fallback.as_ref() {
+                    inherit_parent_output_flags(parent, &mut obj);
+                }
                 return Some(obj);
             }
         }
     }
-    None
+    fallback
 }
 
 fn tool_name(update: &Value) -> Option<String> {
@@ -403,6 +446,16 @@ fn input_requests_async(input: Option<&Value>) -> bool {
         .any(|key| inp.get(*key).and_then(Value::as_bool) == Some(true))
 }
 
+fn output_is_benign_completion_wrapper_around_receipt(update: &Value, output: Option<&Value>) -> bool {
+    let Some(o) = output else {
+        return false;
+    };
+    !has_conv_or_receipt(o)
+        && explicit_output_state(Some(o)).as_deref() == Some("idle")
+        && !has_real_summary(Some(o))
+        && raw_output_text(update).is_some_and(|text| is_async_creation_receipt_text(&text))
+}
+
 fn is_async_creation_receipt(
     update: &Value,
     input: Option<&Value>,
@@ -411,6 +464,7 @@ fn is_async_creation_receipt(
 ) -> bool {
     if explicit_output_state(output)
         .is_some_and(|s| matches!(s.as_str(), "idle" | "completed" | "failed" | "cancelled"))
+        && !output_is_benign_completion_wrapper_around_receipt(update, output)
     {
         return false;
     }
@@ -640,28 +694,7 @@ fn normalize_invoke_subagent(update: &Value, input: Option<&Value>, output: Opti
         .or_else(|| role.clone())
         .or_else(|| agent_type.clone());
     let async_receipt = is_async_creation_receipt(update, input, output, conv_id.as_deref());
-    // Schema drift guard: if there is neither conversationId nor any subagent
-    // metadata on a brand-new call, degrade to a readable raw tool card.
-    if conv_id.is_none()
-        && role.is_none()
-        && agent_type.is_none()
-        && prompt_text.is_none()
-        && output.is_none()
-        && !async_receipt
-    {
-        return None;
-    }
     let is_content_chunk = update.get("sessionUpdate").and_then(Value::as_str) == Some("tool_call_content_chunk");
-    let tool_state = tool_status_to_subagent_state(update.get("status").and_then(Value::as_str));
-    let state = if matches!(tool_state.as_deref(), Some("failed" | "cancelled")) {
-        tool_state
-    } else if let Some(out_state) = explicit_output_state(output) {
-        Some(out_state)
-    } else if async_receipt && matches!(tool_state.as_deref(), Some("idle" | "running") | None) {
-        Some("running".to_owned())
-    } else {
-        tool_state
-    };
     let summary = if async_receipt {
         None
     } else if is_content_chunk {
@@ -671,6 +704,30 @@ fn normalize_invoke_subagent(update: &Value, input: Option<&Value>, output: Opti
             .map(|t| cap(t, 400).0)
     } else {
         extract_output_summary(update, output)
+    };
+    // Schema drift guard: if there is neither conversationId nor any subagent
+    // metadata on a brand-new call, degrade to a readable raw tool card.
+    if conv_id.is_none()
+        && role.is_none()
+        && agent_type.is_none()
+        && prompt_text.is_none()
+        && output.is_none()
+        && summary.is_none()
+        && !async_receipt
+    {
+        return None;
+    }
+    let tool_state = tool_status_to_subagent_state(update.get("status").and_then(Value::as_str));
+    let out_state = explicit_output_state(output)
+        .filter(|_| !output_is_benign_completion_wrapper_around_receipt(update, output));
+    let state = if matches!(tool_state.as_deref(), Some("failed" | "cancelled")) {
+        tool_state
+    } else if let Some(out_state) = out_state {
+        Some(out_state)
+    } else if async_receipt && matches!(tool_state.as_deref(), Some("idle" | "running") | None) {
+        Some("running".to_owned())
+    } else {
+        tool_state
     };
     Some(AcpAdapterProjection::SubagentRef {
         subagent: AcpSubagentProjection {
@@ -1446,6 +1503,189 @@ mod tests {
                 }
             }
             other => panic!("expected Batch of return patches, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn invoke_subagent_nested_completed_wrapper_and_empty_raw_output_with_content_receipt_keep_running() {
+        let running_cases: &[(&str, Value, &str)] = &[
+            (
+                "completed wrapper around prose+json output",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-wrap-1",
+                    "title": "Run invoke_subagent",
+                    "status": "completed",
+                    "rawOutput": {
+                        "status": "completed",
+                        "output": "Created the following subagent:\n{\"conversationId\":\"agy-w1\",\"logAbsoluteUri\":\"file:///tmp/w1.log\"}\nIt will send you a message when it finishes."
+                    }
+                }),
+                "agy-w1",
+            ),
+            (
+                "completed wrapper around result receipt object",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-wrap-2",
+                    "title": "Run invoke_subagent",
+                    "status": "completed",
+                    "rawOutput": {
+                        "status": "completed",
+                        "result": {
+                            "conversationId": "agy-w2",
+                            "logAbsoluteUri": "file:///tmp/w2.log"
+                        }
+                    }
+                }),
+                "agy-w2",
+            ),
+            (
+                "done/idle wrapper around nested response receipt",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-wrap-3",
+                    "title": "Run invoke_subagent",
+                    "status": "completed",
+                    "rawOutput": {
+                        "state": "idle",
+                        "response": {
+                            "status": "done",
+                            "result": {
+                                "conversationId": "agy-w3",
+                                "workspaceUris": ["file:///ws"]
+                            }
+                        }
+                    }
+                }),
+                "agy-w3",
+            ),
+            (
+                "completed wrapper around plain-text async receipt without json",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-wrap-plain",
+                    "title": "Run invoke_subagent",
+                    "status": "completed",
+                    "rawOutput": {
+                        "status": "completed",
+                        "output": "Created the following subagent. It will send you a message when it finishes."
+                    }
+                }),
+                "agy-wrap-plain",
+            ),
+            (
+                "async_launched wrapper inherited onto conversationId object",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-wrap-async",
+                    "title": "Run invoke_subagent",
+                    "status": "completed",
+                    "rawOutput": {
+                        "status": "async_launched",
+                        "result": {
+                            "conversationId": "agy-w4"
+                        }
+                    }
+                }),
+                "agy-w4",
+            ),
+            (
+                "empty rawOutput {} alongside json receipt in content",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-empty-obj-1",
+                    "title": "Run invoke_subagent",
+                    "status": "completed",
+                    "rawOutput": {},
+                    "content": [{
+                        "type": "text",
+                        "text": "{\"conversationId\":\"agy-c1\",\"logAbsoluteUri\":\"file:///tmp/c1.log\"}"
+                    }]
+                }),
+                "agy-c1",
+            ),
+            (
+                "metadata-only rawOutput with status=completed alongside json receipt in content",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-meta-obj-1",
+                    "title": "Run invoke_subagent",
+                    "status": "completed",
+                    "rawOutput": { "status": "completed", "durationMs": 14 },
+                    "content": [{
+                        "type": "content",
+                        "content": {
+                            "type": "text",
+                            "text": "{\"conversationId\":\"agy-c2\",\"workspaceUris\":[\"file:///ws\"]}"
+                        }
+                    }]
+                }),
+                "agy-c2",
+            ),
+        ];
+
+        for (label, update, expected_id) in running_cases {
+            match normalize_tool_call(update) {
+                Some(AcpAdapterProjection::SubagentRef { subagent, suppress_tool }) => {
+                    assert!(suppress_tool, "{label}");
+                    assert_eq!(subagent.session_id, *expected_id, "{label}");
+                    assert_eq!(
+                        subagent.state.as_deref(),
+                        Some("running"),
+                        "{label}: async receipt must stay running and never map to idle"
+                    );
+                    assert_eq!(subagent.summary, None, "{label}: receipt must not leak into summary");
+                }
+                other => panic!("{label}: expected running SubagentRef, got {other:?}"),
+            }
+        }
+
+        // Abnormal wrapper statuses (`failed` / `cancelled`) still propagate onto the receipt.
+        for (wrapper_status, expected_state) in [("failed", "failed"), ("cancelled", "cancelled")] {
+            let failed_wrap = json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "agy-wrap-err",
+                "title": "Run invoke_subagent",
+                "status": "completed",
+                "rawOutput": {
+                    "status": wrapper_status,
+                    "result": {
+                        "conversationId": "agy-w-err",
+                        "logAbsoluteUri": "file:///tmp/err.log"
+                    }
+                }
+            });
+            match normalize_tool_call(&failed_wrap) {
+                Some(AcpAdapterProjection::SubagentRef { subagent, .. }) => {
+                    assert_eq!(subagent.session_id, "agy-w-err");
+                    assert_eq!(subagent.state.as_deref(), Some(expected_state));
+                }
+                other => panic!("expected {expected_state} SubagentRef, got {other:?}"),
+            }
+        }
+
+        // Synchronous wrapped result with a real summary still settles to idle.
+        let sync_wrap = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "agy-wrap-sync",
+            "title": "Run invoke_subagent",
+            "status": "completed",
+            "rawOutput": {
+                "status": "completed",
+                "result": {
+                    "conversationId": "agy-sync-1",
+                    "summary": "Completed synchronous audit"
+                }
+            }
+        });
+        match normalize_tool_call(&sync_wrap) {
+            Some(AcpAdapterProjection::SubagentRef { subagent, .. }) => {
+                assert_eq!(subagent.session_id, "agy-sync-1");
+                assert_eq!(subagent.state.as_deref(), Some("idle"));
+                assert_eq!(subagent.summary.as_deref(), Some("Completed synchronous audit"));
+            }
+            other => panic!("expected idle SubagentRef for sync result, got {other:?}"),
         }
     }
 }

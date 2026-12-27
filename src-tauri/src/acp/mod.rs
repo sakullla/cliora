@@ -3445,6 +3445,16 @@ impl Session {
         blocks
     }
 
+    fn value_has_payload(value: &Value) -> bool {
+        match value {
+            Value::Null => false,
+            Value::String(text) => !text.trim().is_empty(),
+            Value::Array(items) => !items.is_empty(),
+            Value::Object(map) => !map.is_empty(),
+            _ => true,
+        }
+    }
+
     /// Merge remembered tool identity (and any accumulated streamed chunks) onto
     /// a sparse follow-up `tool_call_update` so adapter normalizers can still
     /// identify the tool and inspect streamed receipts when the agent omits
@@ -3461,7 +3471,7 @@ impl Session {
         let mut merged = Self::merge_tool_identity(update, &state.tool_identity);
         let has_payload = ["rawOutput", "output", "content"]
             .iter()
-            .any(|k| merged.get(*k).is_some_and(|v| !v.is_null()));
+            .any(|k| merged.get(*k).is_some_and(Self::value_has_payload));
         if !has_payload {
             let blocks = Self::projected_stream_content_blocks(&state);
             if !blocks.is_empty() {
@@ -3811,12 +3821,16 @@ impl Session {
                 // `call_id` (or native `subagent_update` already reconciled it
                 // to a canonical session id), preserve or migrate the card in
                 // place so there are zero duplicates.
-                let prev_id = call_id.and_then(|cid| {
+                let prev_state = call_id.and_then(|cid| {
                     let key = Self::projected_tool_key(subagent, cid);
-                    guard(&self.projected_tools)
-                        .get(&key)
-                        .and_then(|state| state.subagent_session_id.clone())
+                    guard(&self.projected_tools).get(&key).cloned()
                 });
+                let prev_id = prev_state
+                    .as_ref()
+                    .and_then(|state| state.subagent_session_id.clone());
+                let prev_preserve_active = prev_state
+                    .as_ref()
+                    .is_some_and(|state| state.preserve_active_on_completion);
                 let explicit_ref = proj
                     .reference_session_id
                     .as_deref()
@@ -3956,14 +3970,28 @@ impl Session {
                     }
                     // Guard against a fast-return race: if this is a trailing update of the
                     // same launcher tool call (`prev_id == target_session_id`) and the
-                    // subagent already reached a terminal state, never regress it to `running`.
+                    // subagent already reached a terminal state, never regress it to `running`
+                    // or overwrite its terminal state with a tool-level `idle`.
                     if !is_subagent_patch
                         && prev_id.as_deref() == Some(target_session_id.as_str())
                         && existing_subagent
                             .as_ref()
                             .and_then(|e| e.state.as_deref())
                             .is_some_and(is_terminal_background_state)
-                        && patch.get("state").and_then(Value::as_str) == Some("running")
+                        && matches!(patch.get("state").and_then(Value::as_str), Some("running" | "idle"))
+                    {
+                        patch.remove("state");
+                    }
+                    // Guard against trailing sparse/empty-payload completion updates on an
+                    // already-identified async launcher: a tool-level `idle` without an
+                    // explicit outcome summary must not downgrade an active subagent to `idle`.
+                    if !is_subagent_patch
+                        && prev_preserve_active
+                        && existing_subagent
+                            .as_ref()
+                            .is_some_and(|e| subagent_is_active_state(e.state.as_deref()))
+                        && patch.get("state").and_then(Value::as_str) == Some("idle")
+                        && !patch.contains_key("summary")
                     {
                         patch.remove("state");
                     }
@@ -4037,6 +4065,12 @@ impl Session {
         }
     }
 
+    fn is_explicit_active_state(state: Option<&str>) -> bool {
+        state.map(str::trim).is_some_and(|s| {
+            s.eq_ignore_ascii_case("running") || s.eq_ignore_ascii_case("requires_action")
+        })
+    }
+
     fn projection_preserves_active_on_completion(
         projection: &crate::adapters::AcpAdapterProjection,
         tool_update_completed: bool,
@@ -4060,6 +4094,76 @@ impl Session {
         }
     }
 
+    /// For streamed `tool_call_content_chunk` updates, only mark
+    /// `preserve_active_on_completion` when a `SubagentRef` explicitly carries
+    /// an active state (`running`/`requires_action`) or the chunk yields a
+    /// non-terminal `SubagentPatch`. Mid-stream chunks with `state: None` from
+    /// synchronous subagents must not set this flag.
+    fn chunk_projection_preserves_active(projection: &crate::adapters::AcpAdapterProjection) -> bool {
+        use crate::adapters::AcpAdapterProjection;
+        match projection {
+            AcpAdapterProjection::SubagentRef { subagent, .. } => {
+                Self::is_explicit_active_state(subagent.state.as_deref())
+            }
+            AcpAdapterProjection::SubagentPatch { subagent, .. } => !subagent
+                .state
+                .as_deref()
+                .is_some_and(is_terminal_background_state),
+            AcpAdapterProjection::Batch(items) => items.iter().any(Self::chunk_projection_preserves_active),
+            _ => false,
+        }
+    }
+
+    /// Probe whether an in-progress subagent projection carries an async launch
+    /// signal (such as `run_in_background`, `isAsync`, or an async creation
+    /// receipt) that should keep the subagent active when a sparse `completed`
+    /// `tool_call_update` later closes the launcher tool call.
+    fn in_progress_update_preserves_active_on_completion(
+        adapter: &dyn crate::adapters::CliAdapter,
+        enriched: &Value,
+    ) -> bool {
+        let is_transient_running = |raw: &str| {
+            matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "running" | "in_progress" | "pending" | "active"
+            )
+        };
+        let has_transient_output_state = ["rawOutput", "output"]
+            .iter()
+            .filter_map(|k| enriched.get(*k).and_then(Value::as_object))
+            .any(|obj| {
+                ["state", "status"]
+                    .iter()
+                    .filter_map(|k| obj.get(*k).and_then(Value::as_str))
+                    .any(is_transient_running)
+            });
+        let has_transient_meta_state = enriched
+            .get("_meta")
+            .and_then(Value::as_object)
+            .is_some_and(|meta| {
+                meta.values()
+                    .filter_map(|v| v.get("subagent").and_then(Value::as_object))
+                    .any(|sub| {
+                        ["state", "status"]
+                            .iter()
+                            .filter_map(|k| sub.get(*k).and_then(Value::as_str))
+                            .any(is_transient_running)
+                    })
+            });
+        if has_transient_output_state || has_transient_meta_state {
+            return false;
+        }
+        let mut probe = enriched.clone();
+        if let Some(obj) = probe.as_object_mut() {
+            obj.insert("status".to_owned(), Value::String("completed".to_owned()));
+        } else {
+            return false;
+        }
+        adapter
+            .acp_normalize_tool_call(&probe)
+            .is_some_and(|proj| Self::projection_preserves_active_on_completion(&proj, true))
+    }
+
     fn upsert_tool(&self, update: &Value, subagent: Option<&str>) {
         let turn_id = self.current_turn_id();
         let call_id = update.get("toolCallId").and_then(Value::as_str);
@@ -4069,17 +4173,34 @@ impl Session {
             .and_then(Value::as_str)
             .map(|s| s.trim().to_ascii_lowercase());
         let tool_update_completed = matches!(raw_tool_status.as_deref(), Some("completed" | "done"));
-        let projection = crate::adapters::Registry::builtins()
-            .get(&self.tool_id)
-            .and_then(|adapter| adapter.acp_normalize_tool_call(&enriched));
+        let adapter = crate::adapters::Registry::builtins().get(&self.tool_id);
+        let projection = adapter.and_then(|a| a.acp_normalize_tool_call(&enriched));
         let mut tool_patch: Option<crate::adapters::AcpToolPatch> = None;
         match projection {
             Some(crate::adapters::AcpAdapterProjection::ToolSummary { patch }) => {
                 tool_patch = Some(patch);
             }
             Some(other) => {
-                let preserve_active =
+                let mut preserve_active =
                     Self::projection_preserves_active_on_completion(&other, tool_update_completed);
+                if !preserve_active
+                    && !tool_update_completed
+                    && !matches!(
+                        raw_tool_status.as_deref(),
+                        Some("failed" | "error" | "cancelled" | "canceled")
+                    )
+                    && matches!(
+                        other,
+                        crate::adapters::AcpAdapterProjection::SubagentRef { .. }
+                            | crate::adapters::AcpAdapterProjection::SubagentPatch { .. }
+                            | crate::adapters::AcpAdapterProjection::Batch(_)
+                    )
+                {
+                    if let Some(a) = adapter {
+                        preserve_active =
+                            Self::in_progress_update_preserves_active_on_completion(a, &enriched);
+                    }
+                }
                 let suppress = self.apply_adapter_projection(other, subagent, call_id);
                 if suppress {
                     self.record_projected_tool(
@@ -4273,7 +4394,7 @@ impl Session {
                     .and_then(|adapter| adapter.acp_normalize_tool_call(&synthesized));
                 if let Some(proj) = projection {
                     if !matches!(proj, crate::adapters::AcpAdapterProjection::ToolSummary { .. }) {
-                        let preserve_active = Self::projection_preserves_active_on_completion(&proj, true);
+                        let preserve_active = Self::chunk_projection_preserves_active(&proj);
                         let _ = self.apply_adapter_projection(proj, subagent, Some(cid));
                         if preserve_active {
                             self.record_projected_tool(subagent, Some(cid), &Value::Null, None, true, true);
@@ -14581,6 +14702,411 @@ mod refinement_tests {
             "v1 session/load replay must settle dangling historical running subagents"
         );
         assert_eq!(sub_b.role.as_deref(), Some("Stream Auditor"));
+
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn antigravity_empty_payload_completions_in_progress_receipts_and_non_async_chunks() {
+        let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/acp/antigravity-v1.json")).unwrap();
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let fx = fixture.clone();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(&agent, &init, fx["initializeResult"].clone());
+            let created = agent.next_line();
+            reply(&agent, &created, json!({ "sessionId": "agy-edge-root" }));
+
+            let p1 = agent.next_line();
+            assert_eq!(p1["method"], "session/prompt");
+
+            // 1) Streamed async receipt followed by trailing `tool_call_update { status: "completed", content: [] }`.
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "agy-ec-1",
+                    "title": "Run invoke_subagent",
+                    "kind": "other",
+                    "status": "in_progress",
+                    "rawInput": { "Role": "Empty Content Auditor", "Prompt": "Check empty array completion" }
+                }),
+            );
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call_content_chunk",
+                    "toolCallId": "agy-ec-1",
+                    "content": {
+                        "type": "text",
+                        "text": "Created the following subagent:\n{\"conversationId\":\"agy-edge-conv-1\",\"logAbsoluteUri\":\"file:///tmp/e1.log\"}\nIt will send you a message when it finishes."
+                    }
+                }),
+            );
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-ec-1",
+                    "status": "completed",
+                    "content": []
+                }),
+            );
+
+            // 2) Streamed async receipt followed by `tool_call_update { status: "completed", rawOutput: "" }`
+            //    and a second trailing `rawOutput: {}` frame.
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "agy-ec-2",
+                    "title": "Run invoke_subagent",
+                    "kind": "other",
+                    "status": "in_progress",
+                    "rawInput": { "Role": "Empty Output Auditor", "Prompt": "Check empty string/object completion" }
+                }),
+            );
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call_content_chunk",
+                    "toolCallId": "agy-ec-2",
+                    "content": {
+                        "type": "text",
+                        "text": "{\"conversationId\":\"agy-edge-conv-2\",\"logAbsoluteUri\":\"file:///tmp/e2.log\"}"
+                    }
+                }),
+            );
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-ec-2",
+                    "status": "completed",
+                    "rawOutput": ""
+                }),
+            );
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-ec-2",
+                    "status": "completed",
+                    "rawOutput": {}
+                }),
+            );
+
+            // 3) Earlier `in_progress` `tool_call_update` carrying async receipt followed by
+            //    sparse `tool_call_update { status: "completed" }`.
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "agy-ec-3",
+                    "title": "Run invoke_subagent",
+                    "kind": "other",
+                    "status": "in_progress",
+                    "rawInput": { "Role": "InProgress Receipt Auditor", "Prompt": "Check sparse completion after in_progress receipt" }
+                }),
+            );
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-ec-3",
+                    "status": "in_progress",
+                    "rawOutput": "Created the following subagent:\n{\"conversationId\":\"agy-edge-conv-3\",\"logAbsoluteUri\":\"file:///tmp/e3.log\"}\nIt will send you a message when it finishes."
+                }),
+            );
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-ec-3",
+                    "status": "completed"
+                }),
+            );
+
+            // 4) Earlier `in_progress` async receipt followed by non-empty trailing update with
+            //    only `{ conversationId }` (which normalizes to tool-level `idle`, no summary).
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "agy-ec-4",
+                    "title": "Run invoke_subagent",
+                    "kind": "other",
+                    "status": "in_progress",
+                    "rawInput": { "Role": "Trailing Ref Auditor", "Prompt": "Check trailing id-only completion" }
+                }),
+            );
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-ec-4",
+                    "status": "in_progress",
+                    "rawOutput": {
+                        "conversationId": "agy-edge-conv-4",
+                        "logAbsoluteUri": "file:///tmp/e4.log"
+                    }
+                }),
+            );
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-ec-4",
+                    "status": "completed",
+                    "rawOutput": { "conversationId": "agy-edge-conv-4" }
+                }),
+            );
+
+            // 5) Nested wrapper `rawOutput: { status: "completed", result: { conversationId, logAbsoluteUri } }`
+            //    and empty `rawOutput: {}` alongside JSON receipt in `content`.
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "agy-ec-5",
+                    "title": "Run invoke_subagent",
+                    "kind": "other",
+                    "status": "in_progress",
+                    "rawInput": { "Role": "Wrapper Auditor", "Prompt": "Check wrapped status=completed receipt" }
+                }),
+            );
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-ec-5",
+                    "status": "completed",
+                    "rawOutput": {
+                        "status": "completed",
+                        "result": {
+                            "conversationId": "agy-edge-conv-5",
+                            "logAbsoluteUri": "file:///tmp/e5.log"
+                        }
+                    }
+                }),
+            );
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "agy-ec-6",
+                    "title": "Run invoke_subagent",
+                    "kind": "other",
+                    "status": "in_progress",
+                    "rawInput": { "Role": "Content Fallback Auditor", "Prompt": "Check empty rawOutput with content receipt" }
+                }),
+            );
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-ec-6",
+                    "status": "completed",
+                    "rawOutput": {},
+                    "content": [{
+                        "type": "text",
+                        "text": "{\"conversationId\":\"agy-edge-conv-6\",\"logAbsoluteUri\":\"file:///tmp/e6.log\"}"
+                    }]
+                }),
+            );
+
+            // 6) Non-async subagent streaming mid-stream `tool_call_content_chunk` (no `status`, no async receipt)
+            //    followed by `tool_call_update { status: "completed", content: [] }` must settle to `idle`.
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "agy-sync-chunk-1",
+                    "title": "Run invoke_subagent",
+                    "kind": "other",
+                    "status": "in_progress",
+                    "rawInput": { "Role": "Sync Stream Worker", "Prompt": "Summarize README synchronously" }
+                }),
+            );
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call_content_chunk",
+                    "toolCallId": "agy-sync-chunk-1",
+                    "content": { "type": "text", "text": "Summarized README cleanly" }
+                }),
+            );
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-sync-chunk-1",
+                    "status": "completed",
+                    "content": []
+                }),
+            );
+
+            // 7) Non-async subagent emitting a mid-stream `session` content chunk
+            //    (`SubagentRef { state: None }`) followed by `tool_call_update { status: "completed", content: [] }`
+            //    must NOT set `preserve_active_on_completion` and must settle to `idle`.
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "agy-sync-chunk-2",
+                    "title": "Run invoke_subagent",
+                    "kind": "other",
+                    "status": "in_progress",
+                    "rawInput": { "Role": "Sync Session Worker", "Prompt": "Check status synchronously" }
+                }),
+            );
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call_content_chunk",
+                    "toolCallId": "agy-sync-chunk-2",
+                    "content": { "type": "session", "sessionId": "agy-sync-conv-2" }
+                }),
+            );
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "agy-sync-chunk-2",
+                    "status": "completed",
+                    "content": []
+                }),
+            );
+
+            reply(&agent, &p1, json!({ "stopReason": "end_turn" }));
+
+            // Turn 2: return messages settle async subagents cleanly.
+            let p2 = agent.next_line();
+            assert_eq!(p2["method"], "session/prompt");
+            update(
+                &agent,
+                "agy-edge-root",
+                json!({
+                    "sessionUpdate": "user_message",
+                    "messageId": "agy-edge-ret-all",
+                    "content": [{
+                        "type": "text",
+                        "text": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-27T04:00:00Z sender=agy-edge-conv-1 priority=MESSAGE_PRIORITY_HIGH content=Done 1\n[Message] timestamp=2026-12-27T04:00:01Z sender=agy-edge-conv-2 priority=MESSAGE_PRIORITY_HIGH content=Done 2\n[Message] timestamp=2026-12-27T04:00:02Z sender=agy-edge-conv-3 priority=MESSAGE_PRIORITY_HIGH content=Done 3\n[Message] timestamp=2026-12-27T04:00:03Z sender=agy-edge-conv-4 priority=MESSAGE_PRIORITY_HIGH content=Done 4\n[Message] timestamp=2026-12-27T04:00:04Z sender=agy-edge-conv-5 priority=MESSAGE_PRIORITY_HIGH content=Done 5\n[Message] timestamp=2026-12-27T04:00:05Z sender=agy-edge-conv-6 priority=MESSAGE_PRIORITY_HIGH content=Done 6\n</SYSTEM_MESSAGE>"
+                    }]
+                }),
+            );
+            reply(&agent, &p2, json!({ "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let mut start = spec(directory.path());
+        start.tool_id = "antigravity".into();
+        let snap = open(start, io).unwrap();
+
+        prompt(&snap.id, "Exercise async and sync edge cases").unwrap();
+        wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+        let after_launch = snapshot_of(&snap.id);
+        let subs: Vec<&AcpSubagent> = after_launch
+            .timeline
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Subagent(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(subs.len(), 8, "6 async + 2 sync subagents with zero duplicates/ghosts");
+
+        for sid in [
+            "agy-edge-conv-1",
+            "agy-edge-conv-2",
+            "agy-edge-conv-3",
+            "agy-edge-conv-4",
+            "agy-edge-conv-5",
+            "agy-edge-conv-6",
+        ] {
+            let sub = subs
+                .iter()
+                .find(|s| s.session_id == sid)
+                .unwrap_or_else(|| panic!("missing migrated async subagent {sid}"));
+            assert_eq!(
+                sub.state.as_deref(),
+                Some("running"),
+                "{sid} must stay running across empty/sparse/wrapped completion updates"
+            );
+            assert!(sub.summary.is_empty(), "{sid} must not leak creation receipt into summary");
+        }
+
+        let sync_sub = subs
+            .iter()
+            .find(|s| s.session_id == "agy-sync-chunk-1")
+            .expect("missing non-async chunked subagent");
+        assert_eq!(
+            sync_sub.state.as_deref(),
+            Some("idle"),
+            "non-async chunked subagent must settle to idle on completion"
+        );
+        assert_eq!(sync_sub.summary, "Summarized README cleanly");
+
+        let sync_session_sub = subs
+            .iter()
+            .find(|s| s.session_id == "agy-sync-conv-2")
+            .expect("missing non-async session-chunk subagent");
+        assert_eq!(
+            sync_session_sub.state.as_deref(),
+            Some("idle"),
+            "non-async subagent emitting a state=None session chunk must settle to idle on completion"
+        );
+
+        prompt(&snap.id, "Receive return messages").unwrap();
+        wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+        let after_return = snapshot_of(&snap.id);
+        for (idx, sid) in [
+            "agy-edge-conv-1",
+            "agy-edge-conv-2",
+            "agy-edge-conv-3",
+            "agy-edge-conv-4",
+            "agy-edge-conv-5",
+            "agy-edge-conv-6",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let sub = after_return
+                .timeline
+                .iter()
+                .find_map(|item| match item {
+                    AcpTimelineItem::Subagent(s) if s.session_id == *sid => Some(s),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing settled async subagent {sid}"));
+            assert_eq!(sub.state.as_deref(), Some("completed"), "{sid} should settle to completed");
+            assert_eq!(sub.summary, format!("Done {}", idx + 1));
+        }
 
         close(&snap.id).unwrap();
         worker.join().unwrap();
