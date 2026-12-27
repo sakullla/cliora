@@ -172,6 +172,14 @@ export type BatchPermissionDecision = {
   cancelled: boolean;
 };
 
+export type BatchPermissionItemStatus = 'settled' | 'already_settled' | 'failed';
+
+export type BatchPermissionItemResult = {
+  request_id: string;
+  status: BatchPermissionItemStatus;
+  error?: string | null;
+};
+
 export type AccessDecision = 'once' | 'session' | 'deny';
 
 export type ElicitationAction = 'accept' | 'decline' | 'cancel';
@@ -301,6 +309,7 @@ export type MobileRemoteConfig = {
   companionEntryUrl?: string;
   webPushEnabled?: boolean;
   mdnsEnabled?: boolean;
+  vapidSubject?: string;
   updatedAt: number;
 };
 
@@ -318,6 +327,7 @@ export type MobileRemoteConfigUpdate = {
   companionEntryUrl?: string;
   webPushEnabled?: boolean;
   mdnsEnabled?: boolean;
+  vapidSubject?: string;
 };
 
 export type TailscaleInfo = {

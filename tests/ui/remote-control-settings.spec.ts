@@ -1,6 +1,12 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { agentMessage, installAcpMock, openWorkbench, snapshot } from './acpMock';
+import {
+  buildRelayDockerCommand,
+  DEFAULT_VAPID_SUBJECT,
+  shouldAutoCloseHandoff,
+  validateVapidSubject,
+} from '../../src/features/remote/mobileRemoteHelpers';
 
 async function openStageMoreSubmenu(page: Page) {
   await page.locator('[data-tool="more"]').click();
@@ -91,6 +97,8 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
       relayRoomId: '',
       hasRelayToken: false,
       notifyAlwaysExternal: false,
+      webPushEnabled: false,
+      vapidSubject: 'https://github.com/sakullla/cliora',
       updatedAt: 1765600000,
     };
 
@@ -331,6 +339,14 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
         if (typeof u.relayRoomId === 'string') config.relayRoomId = u.relayRoomId;
         if (typeof u.relayToken === 'string') config.hasRelayToken = u.relayToken.length > 0;
         if (typeof u.notifyAlwaysExternal === 'boolean') config.notifyAlwaysExternal = u.notifyAlwaysExternal;
+        if (typeof u.webPushEnabled === 'boolean') config.webPushEnabled = u.webPushEnabled;
+        if (typeof u.vapidSubject === 'string') {
+          const trimmed = u.vapidSubject.trim();
+          if (trimmed.toLowerCase().includes('@localhost') || trimmed.toLowerCase().startsWith('http://')) {
+            throw { code: 'invalid_request', message: 'VAPID 联系标识禁止使用 localhost 或非 HTTPS 地址' };
+          }
+          config.vapidSubject = trimmed || 'https://github.com/sakullla/cliora';
+        }
         // Mirror Rust `config_update_requires_restart`: only restart when enabled or bindPort actually changes.
         const requiresRestart = prevEnabled !== config.enabled || prevPort !== config.bindPort;
         if (requiresRestart) {
@@ -1101,6 +1117,85 @@ test('R6 regression: disabling mobile remote auto-closes handoff dialog, resets 
   if (await page.locator('[data-workbench-menu="root"]').count()) {
     await page.keyboard.press('Escape');
   }
+  expect(pageErrors).toEqual([]);
+});
+
+test('R8/R9 desktop settings: VAPID subject validation & save, relay Docker command flags, and handoff off-state helper', async ({ page }) => {
+  // Pure helper contracts for T2 outcomes
+  expect(DEFAULT_VAPID_SUBJECT).toBe('https://github.com/sakullla/cliora');
+  expect(validateVapidSubject('')).toBe('ok');
+  expect(validateVapidSubject('https://github.com/sakullla/cliora')).toBe('ok');
+  expect(validateVapidSubject('mailto:ops@example.com')).toBe('ok');
+  expect(validateVapidSubject('mailto:cliora@localhost')).toBe('localhost_forbidden');
+  expect(validateVapidSubject('https://localhost/contact')).toBe('localhost_forbidden');
+  expect(validateVapidSubject('http://example.com')).toBe('invalid_scheme');
+
+  expect(shouldAutoCloseHandoff(false, false)).toBe(false);
+  expect(shouldAutoCloseHandoff(false, true)).toBe(false);
+  expect(shouldAutoCloseHandoff(true, true)).toBe(false);
+  expect(shouldAutoCloseHandoff(true, false)).toBe(true);
+
+  const turnkeyCmd = buildRelayDockerCommand(true);
+  expect(turnkeyCmd).toContain('<YOUR_ROOM_TOKEN>');
+  expect(turnkeyCmd).toContain('--enable-web-push');
+  expect(turnkeyCmd).toContain('--trusted-proxies');
+  const relayOnlyCmd = buildRelayDockerCommand(false);
+  expect(relayOnlyCmd).toContain('CLIORA_RELAY_WEB_DIR=""');
+  expect(relayOnlyCmd).toContain('--trusted-proxies');
+
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await installAcpMock(page);
+  await installMobileRemoteHarness(page, { enabled: true });
+  await page.goto('/');
+
+  const panel = (await openMobileRemoteSettings(page)).locator('[data-mobile-remote-settings]');
+
+  // Primary collapsed surface still hides VAPID jargon.
+  await expect(panel).not.toContainText('VAPID');
+
+  // 1. Network disclosure shows Docker command + deployment hint with --enable-web-push and --trusted-proxies.
+  await panel.locator('[data-collapsible="network"] button').first().click();
+  const networkCard = panel.locator('[data-collapsible="network"]');
+  await expect(networkCard).toContainText('--enable-web-push');
+  await expect(networkCard).toContainText('--trusted-proxies');
+
+  // 2. Notification disclosure exposes VAPID subject configuration with client validation & save.
+  await panel.locator('[data-collapsible="notify"] button').first().click();
+  const vapidForm = panel.locator('[data-vapid-subject-form]');
+  await expect(vapidForm).toBeVisible();
+  const vapidInput = vapidForm.locator('input');
+  await expect(vapidInput).toHaveValue(DEFAULT_VAPID_SUBJECT);
+
+  // Rejects @localhost inline without calling backend.
+  await vapidInput.fill('mailto:cliora@localhost');
+  await vapidForm.getByRole('button', { name: '保存推送标识' }).click();
+  await expect(vapidForm.locator('[data-vapid-subject-error]')).toBeVisible();
+  expect((await getCalls(page)).configUpdates).toHaveLength(0);
+
+  // Rejects non-HTTPS http:// inline.
+  await vapidInput.fill('http://example.com');
+  await vapidForm.getByRole('button', { name: '保存推送标识' }).click();
+  await expect(vapidForm.locator('[data-vapid-subject-error]')).toBeVisible();
+  expect((await getCalls(page)).configUpdates).toHaveLength(0);
+
+  // Accepts valid mailto: and persists via updateConfig.
+  await vapidInput.fill('mailto:alerts@example.com');
+  await vapidForm.getByRole('button', { name: '保存推送标识' }).click();
+  await expect(vapidForm.locator('[data-vapid-subject-error]')).toHaveCount(0);
+  await expect(vapidInput).toHaveValue('mailto:alerts@example.com');
+
+  // Reset default button restores compliant default and saves cleanly.
+  await vapidForm.getByRole('button', { name: '恢复默认' }).click();
+  await expect(vapidInput).toHaveValue(DEFAULT_VAPID_SUBJECT);
+  await vapidForm.getByRole('button', { name: '保存推送标识' }).click();
+
+  const calls = await getCalls(page);
+  expect(calls.configUpdates).toEqual([
+    { vapidSubject: 'mailto:alerts@example.com' },
+    { vapidSubject: DEFAULT_VAPID_SUBJECT },
+  ]);
   expect(pageErrors).toEqual([]);
 });
 

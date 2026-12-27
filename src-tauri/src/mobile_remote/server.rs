@@ -31,7 +31,7 @@ use crate::mobile_remote::web_assets::{
     cached_gzip_body, compute_etag, is_compressible_content_type, resolve_http_asset,
 };
 
-const PEER_QUEUE_CAPACITY: usize = 256;
+const PEER_QUEUE_CAPACITY: usize = 512;
 const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
 const MAX_API_BODY_BYTES: usize = 2 * 1024;
 const HTTP_HEADER_TIMEOUT: Duration = Duration::from_secs(10);

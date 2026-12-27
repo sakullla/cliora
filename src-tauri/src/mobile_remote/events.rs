@@ -21,7 +21,7 @@ use crate::acp::{AcpEvent, AcpUpdate};
 use crate::mobile_remote::storage::unix_now_secs;
 use crate::session_host::SessionSnapshot;
 
-const BROADCAST_CAPACITY: usize = 1024;
+const BROADCAST_CAPACITY: usize = 2048;
 
 /// Desktop Tauri event emitted whenever mobile remote control state, pairing, connection,
 /// relay bridge, or quick tunnel status changes (R1, R3, R4, ADR-3).
@@ -85,7 +85,7 @@ pub enum InternalSignal {
     },
 }
 
-/// Bounded per-session ACP event ring buffer (512 events per session, ADR-3)
+/// Bounded per-session ACP event ring buffer (2048 events per session, ADR-3)
 /// plus last-observed ACP state for edge-triggered turn-completion detection.
 #[derive(Default)]
 pub struct AcpCatchUpBuffer {
@@ -261,7 +261,7 @@ pub fn publish_acp_event(event: &AcpEvent) {
 }
 
 /// Compute an `AcpCatchUpPayload` for `session_id` after `after_seq`:
-/// returns incremental `Delta` when covered by the 512-event ring buffer, or falls back to
+/// returns incremental `Delta` when covered by the 2048-event ring buffer, or falls back to
 /// `FullSnapshot { truncated }` when evicted or absent.
 ///
 /// LOCK ORDER INVARIANT: `BUS.catchup` is strictly released BEFORE calling into `crate::acp::*`
@@ -411,4 +411,52 @@ pub fn publish_permission_profile_changed(
         profile,
         locked,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn catchup_buffer_retains_2048_events_and_evicts_beyond_capacity() {
+        assert_eq!(ACP_EVENT_CATCHUP_CAPACITY, 2048);
+        assert_eq!(BROADCAST_CAPACITY, 2048);
+
+        let mut buf = AcpCatchUpBuffer::default();
+        // Record 1500 events (strictly above the legacy 512 cap, well within 2048).
+        for seq in 1..=1500u64 {
+            buf.record("sess-1", seq, json!({ "seq": seq }));
+        }
+        let (delta, latest) = buf
+            .delta_since("sess-1", 0)
+            .expect("1500 events must fit in 2048 ring buffer");
+        assert_eq!(delta.len(), 1500);
+        assert_eq!(latest, 1500);
+
+        let (tail_delta, tail_latest) = buf
+            .delta_since("sess-1", 900)
+            .expect("delta after seq 900 must succeed");
+        assert_eq!(tail_delta.len(), 600);
+        assert_eq!(tail_latest, 1500);
+
+        // Push up to 2048 events — seq 1 is still retained.
+        for seq in 1501..=2048u64 {
+            buf.record("sess-1", seq, json!({ "seq": seq }));
+        }
+        let (full_ring, latest) = buf
+            .delta_since("sess-1", 0)
+            .expect("exactly 2048 events must fit without eviction");
+        assert_eq!(full_ring.len(), 2048);
+        assert_eq!(latest, 2048);
+
+        // One more event evicts seq 1 -> requesting after_seq=0 must fall back to full snapshot (None).
+        buf.record("sess-1", 2049, json!({ "seq": 2049 }));
+        assert!(buf.delta_since("sess-1", 0).is_none());
+        let (after_one, latest) = buf
+            .delta_since("sess-1", 1)
+            .expect("after_seq=1 starts at seq 2 which is still retained");
+        assert_eq!(after_one.len(), 2048);
+        assert_eq!(latest, 2049);
+    }
 }

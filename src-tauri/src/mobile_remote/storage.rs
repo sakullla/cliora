@@ -80,6 +80,9 @@ pub struct MobileRemoteConfig {
     /// Enable LAN mDNS/Bonjour service advertisement (`_cliora-remote._tcp.local.`) (R8).
     #[serde(default = "default_true")]
     pub mdns_enabled: bool,
+    /// RFC 8292 VAPID contact URI (`https://...` or non-localhost `mailto:...`) (R8).
+    #[serde(default = "default_vapid_subject")]
+    pub vapid_subject: String,
     pub updated_at: u64,
 }
 
@@ -101,6 +104,7 @@ impl Default for MobileRemoteConfig {
             companion_entry_url: String::new(),
             web_push_enabled: false,
             mdns_enabled: true,
+            vapid_subject: default_vapid_subject(),
             updated_at: 0,
         }
     }
@@ -124,6 +128,7 @@ pub struct MobileRemoteConfigUpdate {
     pub companion_entry_url: Option<String>,
     pub web_push_enabled: Option<bool>,
     pub mdns_enabled: Option<bool>,
+    pub vapid_subject: Option<String>,
 }
 
 /// Local-only extended remote settings stored in `app_settings` (`remote_mobile_ext_config_v1`).
@@ -136,6 +141,8 @@ struct ExtendedRemoteConfig {
     web_push_enabled: bool,
     #[serde(default = "default_true")]
     mdns_enabled: bool,
+    #[serde(default = "default_vapid_subject")]
+    vapid_subject: String,
 }
 
 impl Default for ExtendedRemoteConfig {
@@ -144,6 +151,7 @@ impl Default for ExtendedRemoteConfig {
             companion_entry_url: String::new(),
             web_push_enabled: false,
             mdns_enabled: true,
+            vapid_subject: default_vapid_subject(),
         }
     }
 }
@@ -216,6 +224,10 @@ pub struct NotifyChannelDraft {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_vapid_subject() -> String {
+    crate::mobile_remote::webpush::DEFAULT_VAPID_SUBJECT.to_owned()
 }
 
 fn notify_credential_id(channel_id: &str) -> String {
@@ -404,6 +416,9 @@ pub fn load_config(db: &Database) -> Result<MobileRemoteConfig, String> {
             .flatten()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
+        let resolved_vapid_subject =
+            crate::mobile_remote::webpush::normalize_and_validate_vapid_subject(&ext.vapid_subject)
+                .unwrap_or_else(|_| default_vapid_subject());
 
         let row = conn
             .query_row(
@@ -436,6 +451,7 @@ pub fn load_config(db: &Database) -> Result<MobileRemoteConfig, String> {
                         companion_entry_url: ext.companion_entry_url.clone(),
                         web_push_enabled: ext.web_push_enabled,
                         mdns_enabled: ext.mdns_enabled,
+                        vapid_subject: resolved_vapid_subject.clone(),
                         updated_at: u64::try_from(row.get::<_, i64>(12)?).unwrap_or(0),
                     })
                 },
@@ -446,6 +462,7 @@ pub fn load_config(db: &Database) -> Result<MobileRemoteConfig, String> {
             companion_entry_url: ext.companion_entry_url,
             web_push_enabled: ext.web_push_enabled,
             mdns_enabled: ext.mdns_enabled,
+            vapid_subject: resolved_vapid_subject,
             ..Default::default()
         }))
     })
@@ -516,6 +533,10 @@ pub fn save_config(
     }
     if let Some(mdns) = update.mdns_enabled {
         cfg.mdns_enabled = mdns;
+    }
+    if let Some(subject) = update.vapid_subject {
+        cfg.vapid_subject =
+            crate::mobile_remote::webpush::normalize_and_validate_vapid_subject(&subject)?;
     }
 
     let mut relay_cred_id = if cfg.has_relay_token {
@@ -588,6 +609,7 @@ fn persist_config_row(
             companion_entry_url: cfg.companion_entry_url.clone(),
             web_push_enabled: cfg.web_push_enabled,
             mdns_enabled: cfg.mdns_enabled,
+            vapid_subject: cfg.vapid_subject.clone(),
         };
         if let Ok(ext_json) = serde_json::to_string(&ext) {
             conn.execute(

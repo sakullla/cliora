@@ -26,10 +26,10 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use zeroize::Zeroizing;
 
 use crate::mobile_remote::events::{emit_desktop_changed, MobileRemoteChangedEvent};
-use crate::mobile_remote::session::{run_peer_session, HostShared};
+use crate::mobile_remote::session::{run_peer_session_with_kick, HostShared};
 use crate::mobile_remote::storage::unix_now_secs;
 
-const PEER_QUEUE_CAPACITY: usize = 256;
+const PEER_QUEUE_CAPACITY: usize = 512;
 const CTRL_QUEUE_CAPACITY: usize = 64;
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -63,11 +63,28 @@ pub(crate) fn next_session_epoch() -> u64 {
 }
 
 /// Connect a WebSocket honoring Cliora's detected system proxy (`crate::remote::proxy`) with
-/// automatic direct fallback when the proxy is bypassed or unreachable (R5).
+/// automatic direct fallback when the proxy is bypassed, unreachable, or fails TLS/WS handshake (R5, R9).
 pub(crate) async fn connect_ws_with_system_proxy(
     ws_url: &str,
     ws_config: WebSocketConfig,
     io_timeout: Duration,
+) -> Result<WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>, &'static str> {
+    connect_ws_with_proxy_settings(
+        ws_url,
+        ws_config,
+        io_timeout,
+        crate::remote::proxy::detect(),
+        false,
+    )
+    .await
+}
+
+pub(crate) async fn connect_ws_with_proxy_settings(
+    ws_url: &str,
+    ws_config: WebSocketConfig,
+    io_timeout: Duration,
+    proxy_settings: Option<crate::remote::proxy::Settings>,
+    allow_proxy_for_loopback: bool,
 ) -> Result<WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>, &'static str> {
     let parsed = url::Url::parse(ws_url).map_err(|_| "relay_ws_failed")?;
     let host = parsed.host_str().unwrap_or_default().to_owned();
@@ -78,45 +95,92 @@ pub(crate) async fn connect_ws_with_system_proxy(
     };
     let port = parsed.port().unwrap_or(default_port);
 
-    if let Some(proxy_settings) = crate::remote::proxy::detect() {
-        if !host.is_empty() && !proxy_settings.bypassed(&host) {
-            let endpoint = proxy_settings.endpoint.clone();
-            let host_clone = host.clone();
-            let tcp_res = timeout(
-                io_timeout,
-                tokio::task::spawn_blocking(move || {
-                    crate::remote::proxy::connect_client_first(&endpoint, &host_clone, port)
-                }),
-            )
-            .await
-            .map_err(|_| "relay_timeout")?
-            .map_err(|_| "relay_disconnected")?;
+    let proxy_endpoint = proxy_settings.and_then(|settings| {
+        if host.is_empty() {
+            return None;
+        }
+        if !allow_proxy_for_loopback && settings.bypassed(&host) {
+            return None;
+        }
+        Some(settings.endpoint)
+    });
 
-            let std_stream = tcp_res.map_err(|_| "relay_disconnected")?;
-            let _ = std_stream.set_nodelay(true);
-            std_stream
-                .set_nonblocking(true)
+    if let Some(endpoint) = proxy_endpoint {
+        let host_clone = host.clone();
+        connect_ws_via_proxy_with_fallback(
+            ws_url,
+            ws_config,
+            io_timeout,
+            Some(move || async move {
+                let std_stream = tokio::task::spawn_blocking(move || {
+                    crate::remote::proxy::connect_client_first(&endpoint, &host_clone, port)
+                })
+                .await
+                .map_err(|_| "relay_disconnected")?
                 .map_err(|_| "relay_disconnected")?;
-            let tokio_stream =
-                tokio::net::TcpStream::from_std(std_stream).map_err(|_| "relay_disconnected")?;
-            let (ws_stream, _) = timeout(
-                io_timeout,
-                tokio_tungstenite::client_async_tls_with_config(
-                    ws_url,
-                    tokio_stream,
-                    Some(ws_config),
-                    None,
-                ),
+                let _ = std_stream.set_nodelay(true);
+                std_stream
+                    .set_nonblocking(true)
+                    .map_err(|_| "relay_disconnected")?;
+                tokio::net::TcpStream::from_std(std_stream).map_err(|_| "relay_disconnected")
+            }),
+        )
+        .await
+    } else {
+        connect_ws_via_proxy_with_fallback::<
+            fn() -> std::future::Ready<Result<tokio::net::TcpStream, &'static str>>,
+            _,
+        >(ws_url, ws_config, io_timeout, None)
+        .await
+    }
+}
+
+async fn connect_ws_via_proxy_with_fallback<F, Fut>(
+    ws_url: &str,
+    ws_config: WebSocketConfig,
+    io_timeout: Duration,
+    proxy_connect: Option<F>,
+) -> Result<WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>, &'static str>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<tokio::net::TcpStream, &'static str>>,
+{
+    let deadline = Instant::now() + io_timeout;
+
+    if let Some(connect_fn) = proxy_connect {
+        // Reserve at least half the timeout budget for direct fallback if the proxy hangs or fails.
+        let proxy_budget = (io_timeout / 2)
+            .max(Duration::from_millis(250))
+            .min(io_timeout);
+        let proxy_ws_config = ws_config;
+        let proxy_attempt = timeout(proxy_budget, async move {
+            let tokio_stream = connect_fn().await?;
+            let (ws_stream, _) = tokio_tungstenite::client_async_tls_with_config(
+                ws_url,
+                tokio_stream,
+                Some(proxy_ws_config),
+                None,
             )
             .await
-            .map_err(|_| "relay_timeout")?
             .map_err(|err| super::diagnose::upgrade_error(&err))?;
+            Ok::<_, &'static str>(ws_stream)
+        })
+        .await;
+
+        if let Ok(Ok(ws_stream)) = proxy_attempt {
             return Ok(ws_stream);
         }
+        // Proxy connect, TLS handshake, WS upgrade, or proxy timeout failed ->
+        // automatically fall back to direct connection within the remaining timeout budget.
+    }
+
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err("relay_timeout");
     }
 
     let (ws_stream, _) = timeout(
-        io_timeout,
+        remaining,
         tokio_tungstenite::connect_async_with_config(ws_url, Some(ws_config), true),
     )
     .await
@@ -498,8 +562,8 @@ async fn run_relay_connection(
         }
     });
 
-    // Multiplexed per-client E2EE session channels: `conn_id -> inbound_tx`.
-    let mut clients: HashMap<String, mpsc::Sender<Vec<u8>>> = HashMap::new();
+    // Multiplexed per-client E2EE session channels: `conn_id -> RelayedPeerHandle`.
+    let mut clients: HashMap<String, RelayedPeerHandle> = HashMap::new();
     let registered_at = Instant::now();
     let mut last_response = registered_at;
     let mut wake_deadline: Option<Instant> = None;
@@ -560,17 +624,24 @@ async fn run_relay_connection(
                         };
                         match frame {
                             RelayFrame::Forward { conn_id, payload } => {
-                                let tx = clients.entry(conn_id.clone()).or_insert_with(|| {
-                                    spawn_relayed_peer(shared.clone(), conn_id.clone(), data_out_tx.clone())
-                                }).clone();
-                                if tx.try_send(payload).is_err() {
-                                    // Never block other devices on a stalled peer.
-                                    clients.remove(&conn_id);
-                                }
+                                forward_to_relayed_peer(
+                                    &mut clients,
+                                    shared,
+                                    room_id,
+                                    conn_id,
+                                    payload,
+                                    &data_out_tx,
+                                    PEER_QUEUE_CAPACITY,
+                                );
                             }
                             RelayFrame::ClientConnected { conn_id, .. } => {
                                 clients.entry(conn_id.clone()).or_insert_with(|| {
-                                    spawn_relayed_peer(shared.clone(), conn_id, data_out_tx.clone())
+                                    spawn_relayed_peer(
+                                        shared.clone(),
+                                        room_id.to_owned(),
+                                        conn_id,
+                                        data_out_tx.clone(),
+                                    )
                                 });
                             }
                             RelayFrame::ClientDisconnected { conn_id, .. } => {
@@ -618,13 +689,82 @@ async fn run_relay_connection(
     result
 }
 
+struct RelayedPeerHandle {
+    inbound_tx: mpsc::Sender<Vec<u8>>,
+    kick_tx: Option<oneshot::Sender<String>>,
+    kicked_reason: Arc<Mutex<Option<String>>>,
+}
+
+impl RelayedPeerHandle {
+    fn kick(mut self, reason: &str) {
+        if let Ok(mut guard) = self.kicked_reason.lock() {
+            *guard = Some(reason.to_owned());
+        }
+        if let Some(tx) = self.kick_tx.take() {
+            let _ = tx.send(reason.to_owned());
+        }
+    }
+}
+
+fn forward_to_relayed_peer(
+    clients: &mut HashMap<String, RelayedPeerHandle>,
+    shared: &HostShared,
+    room_id: &str,
+    conn_id: String,
+    payload: Vec<u8>,
+    data_out_tx: &mpsc::Sender<RelayFrame>,
+    queue_capacity: usize,
+) {
+    let tx = clients
+        .entry(conn_id.clone())
+        .or_insert_with(|| {
+            spawn_relayed_peer_with_capacity(
+                shared.clone(),
+                room_id.to_owned(),
+                conn_id.clone(),
+                data_out_tx.clone(),
+                queue_capacity,
+            )
+        })
+        .inbound_tx
+        .clone();
+    match tx.try_send(payload) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            // Never block other devices on a stalled peer; flush an encrypted
+            // HostShuttingDown signal + targeted relay ClientDisconnected notice
+            // instead of silently dropping.
+            if let Some(peer) = clients.remove(&conn_id) {
+                peer.kick("inbound_queue_full");
+            }
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            clients.remove(&conn_id);
+        }
+    }
+}
+
 fn spawn_relayed_peer(
     shared: HostShared,
+    room_id: String,
     conn_id: String,
     relay_out_tx: mpsc::Sender<RelayFrame>,
-) -> mpsc::Sender<Vec<u8>> {
-    let (inbound_tx, inbound_rx) = mpsc::channel::<Vec<u8>>(PEER_QUEUE_CAPACITY);
-    let (peer_out_tx, mut peer_out_rx) = mpsc::channel::<Vec<u8>>(PEER_QUEUE_CAPACITY);
+) -> RelayedPeerHandle {
+    spawn_relayed_peer_with_capacity(shared, room_id, conn_id, relay_out_tx, PEER_QUEUE_CAPACITY)
+}
+
+fn spawn_relayed_peer_with_capacity(
+    shared: HostShared,
+    room_id: String,
+    conn_id: String,
+    relay_out_tx: mpsc::Sender<RelayFrame>,
+    queue_capacity: usize,
+) -> RelayedPeerHandle {
+    let (inbound_tx, inbound_rx) = mpsc::channel::<Vec<u8>>(queue_capacity);
+    let (peer_out_tx, mut peer_out_rx) = mpsc::channel::<Vec<u8>>(queue_capacity);
+    let (kick_tx, kick_rx) = oneshot::channel::<String>();
+    let kicked_reason = Arc::new(Mutex::new(None));
+    let forwarder_kick_reason = Arc::clone(&kicked_reason);
 
     tokio::spawn(async move {
         while let Some(payload) = peer_out_rx.recv().await {
@@ -636,18 +776,429 @@ fn spawn_relayed_peer(
                 .await
                 .is_err()
             {
-                break;
+                return;
             }
+        }
+        // Only emit targeted `ClientDisconnected` when the host initiated the kick (e.g.
+        // inbound queue overflow); relay-initiated disconnects leave `kicked_reason` as `None`.
+        let reason = forwarder_kick_reason
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        if let Some(reason) = reason {
+            let _ = relay_out_tx
+                .send(RelayFrame::ClientDisconnected {
+                    room_id,
+                    conn_id,
+                    reason,
+                })
+                .await;
         }
     });
 
-    tokio::spawn(run_peer_session(
+    tokio::spawn(run_peer_session_with_kick(
         shared,
         TransportKind::Relay,
         inbound_rx,
         peer_out_tx,
+        Some(kick_rx),
     ));
 
-    inbound_tx
+    RelayedPeerHandle {
+        inbound_tx,
+        kick_tx: Some(kick_tx),
+        kicked_reason,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use futures_util::{SinkExt, StreamExt};
+    use mobile_protocol::{
+        ClientHandshake, DevicePermission, DevicePlatform, HandshakeMessage, IdentityKeyPair,
+        PairingTicketStore, RelayFrame, RemoteEvent, TransportKind, WireMessage,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::mpsc;
+    use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+    use tokio_tungstenite::tungstenite::Message;
+
+    use super::*;
+    use crate::credentials::CredentialStore;
+    use crate::database::Database;
+    use crate::mobile_remote::authz::AuthzCache;
+    use crate::mobile_remote::session::{ActiveConnections, ShortCodeStore};
+    use crate::mobile_remote::storage::{
+        ensure_host_identity, save_config, upsert_paired_device, MobileRemoteConfigUpdate,
+        PairedDeviceRecord,
+    };
+
+    #[derive(Default)]
+    struct TestCreds(Mutex<HashMap<String, String>>);
+
+    impl CredentialStore for TestCreds {
+        fn put(&self, id: &str, secret: &str) -> Result<(), String> {
+            self.0.lock().unwrap().insert(id.to_owned(), secret.to_owned());
+            Ok(())
+        }
+        fn get(&self, id: &str) -> Result<String, String> {
+            self.0
+                .lock()
+                .unwrap()
+                .get(id)
+                .cloned()
+                .ok_or_else(|| "missing".to_owned())
+        }
+        fn delete(&self, id: &str) -> Result<(), String> {
+            self.0.lock().unwrap().remove(id);
+            Ok(())
+        }
+    }
+
+    async fn spawn_echo_ws_server() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .expect("bind ws server");
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                if let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await {
+                    if let Some(Ok(msg)) = ws.next().await {
+                        let _ = ws.send(msg).await;
+                    }
+                }
+            }
+        });
+        (format!("ws://{addr}/ws"), task)
+    }
+
+    #[test]
+    fn peer_queue_capacity_aligned_to_512() {
+        assert_eq!(PEER_QUEUE_CAPACITY, 512);
+    }
+
+    #[tokio::test]
+    async fn proxy_connect_failure_and_timeout_fall_back_to_direct_within_timeout() {
+        // 1. Injected proxy connect failure falls back to direct WS server.
+        let (ws_url, server_task) = spawn_echo_ws_server().await;
+        let proxy_attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_ref = Arc::clone(&proxy_attempts);
+        let start = Instant::now();
+        let mut ws = connect_ws_via_proxy_with_fallback(
+            &ws_url,
+            WebSocketConfig::default(),
+            Duration::from_secs(3),
+            Some(move || {
+                let attempts = Arc::clone(&attempts_ref);
+                async move {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    Err("relay_disconnected")
+                }
+            }),
+        )
+        .await
+        .expect("must fall back to direct WS when proxy fails");
+        assert_eq!(proxy_attempts.load(Ordering::SeqCst), 1);
+        assert!(start.elapsed() < Duration::from_secs(2));
+        ws.send(Message::Binary(vec![1, 2, 3].into())).await.unwrap();
+        let echoed = ws.next().await.unwrap().unwrap();
+        assert_eq!(echoed, Message::Binary(vec![1, 2, 3].into()));
+        let _ = server_task.await;
+
+        // 2. Proxy handshake/TLS/WS failure (HTTP CONNECT 200 followed by garbage bytes) falls back to direct.
+        let (ws_url2, server_task2) = spawn_echo_ws_server().await;
+        let bad_proxy = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .expect("bind bad proxy");
+        let proxy_addr = bad_proxy.local_addr().unwrap();
+        let proxy_hit = Arc::new(AtomicUsize::new(0));
+        let proxy_hit_clone = Arc::clone(&proxy_hit);
+        let proxy_task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = bad_proxy.accept().await {
+                proxy_hit_clone.fetch_add(1, Ordering::SeqCst);
+                let mut req_buf = [0u8; 512];
+                let _ = stream.read(&mut req_buf).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\nNOT_A_WS_OR_TLS_REPLY")
+                    .await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        let settings = crate::remote::proxy::Settings {
+            endpoint: crate::remote::proxy::Endpoint {
+                kind: crate::remote::proxy::Kind::Http,
+                host: proxy_addr.ip().to_string(),
+                port: proxy_addr.port(),
+            },
+            bypass: vec![],
+            bypass_simple: false,
+        };
+        let mut ws2 = connect_ws_with_proxy_settings(
+            &ws_url2,
+            WebSocketConfig::default(),
+            Duration::from_secs(3),
+            Some(settings),
+            true,
+        )
+        .await
+        .expect("must fall back to direct when proxy returns invalid WS/TLS response");
+        assert_eq!(proxy_hit.load(Ordering::SeqCst), 1);
+        ws2.send(Message::Binary(vec![9, 8].into())).await.unwrap();
+        assert_eq!(ws2.next().await.unwrap().unwrap(), Message::Binary(vec![9, 8].into()));
+        let _ = proxy_task.await;
+        let _ = server_task2.await;
+
+        // 3. Stalled proxy exceeds half-budget and still falls back to direct within io_timeout.
+        let (ws_url3, server_task3) = spawn_echo_ws_server().await;
+        let start3 = Instant::now();
+        let mut ws3 = connect_ws_via_proxy_with_fallback(
+            &ws_url3,
+            WebSocketConfig::default(),
+            Duration::from_millis(800),
+            Some(|| async {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Err("relay_timeout")
+            }),
+        )
+        .await
+        .expect("stalled proxy must fall back to direct within io_timeout");
+        assert!(start3.elapsed() < Duration::from_secs(2));
+        ws3.send(Message::Binary(vec![4, 5].into())).await.unwrap();
+        assert_eq!(ws3.next().await.unwrap().unwrap(), Message::Binary(vec![4, 5].into()));
+        let _ = server_task3.await;
+
+        // 4. Proxy port refusing TCP connection falls back to direct WS server within timeout.
+        let (ws_url4, server_task4) = spawn_echo_ws_server().await;
+        let closed_listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .expect("bind ephemeral port");
+        let closed_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+        let refused_settings = crate::remote::proxy::Settings {
+            endpoint: crate::remote::proxy::Endpoint {
+                kind: crate::remote::proxy::Kind::Http,
+                host: "127.0.0.1".to_owned(),
+                port: closed_port,
+            },
+            bypass: vec![],
+            bypass_simple: false,
+        };
+        let mut ws4 = connect_ws_with_proxy_settings(
+            &ws_url4,
+            WebSocketConfig::default(),
+            Duration::from_secs(3),
+            Some(refused_settings),
+            true,
+        )
+        .await
+        .expect("refused proxy port must fall back to direct WS");
+        ws4.send(Message::Binary(vec![7, 7].into())).await.unwrap();
+        assert_eq!(ws4.next().await.unwrap().unwrap(), Message::Binary(vec![7, 7].into()));
+        let _ = server_task4.await;
+    }
+
+    #[tokio::test]
+    async fn relayed_peer_kick_flushes_encrypted_shutdown_then_targeted_client_disconnected() {
+        let db = Arc::new(Database::open(Path::new(":memory:")).expect("in-memory db"));
+        let creds = TestCreds::default();
+        let (host_identity, _) = ensure_host_identity(&db, &creds).expect("host identity");
+        save_config(
+            &db,
+            &creds,
+            MobileRemoteConfigUpdate {
+                enabled: Some(true),
+                host_name: Some("RelayKickHost".to_owned()),
+                ..Default::default()
+            },
+        )
+        .expect("enable");
+
+        let device_key = IdentityKeyPair::generate().unwrap();
+        let device_pub = device_key.public_identity();
+        upsert_paired_device(
+            &db,
+            &PairedDeviceRecord {
+                device_id: device_pub.device_id(),
+                name: "KickedPhone".to_owned(),
+                platform: DevicePlatform::Ios,
+                pubkey_b64: device_pub.to_b64(),
+                permission: DevicePermission::Control,
+                created_at: 100,
+                last_seen_at: 100,
+                last_transport: Some(TransportKind::Relay),
+                revoked_at: None,
+            },
+        )
+        .expect("insert paired device");
+
+        let shared = HostShared {
+            db: Arc::clone(&db),
+            app: None,
+            host_identity: Arc::new(host_identity.clone()),
+            tickets: Arc::new(Mutex::new(PairingTicketStore::new())),
+            short_codes: Arc::new(Mutex::new(ShortCodeStore::new())),
+            connections: Arc::new(ActiveConnections::default()),
+            authz_cache: Arc::new(AuthzCache::default()),
+            bound_port: Arc::new(Mutex::new(None)),
+            quick_tunnel_url: Arc::new(Mutex::new(None)),
+            web_root_override: None,
+        };
+
+        let (relay_out_tx, mut relay_out_rx) = mpsc::channel::<RelayFrame>(32);
+        let peer = spawn_relayed_peer_with_capacity(
+            shared,
+            "room-alpha".to_owned(),
+            "conn-mobile-1".to_owned(),
+            relay_out_tx,
+            2,
+        );
+
+        // Complete mutual X25519+Ed25519 handshake over the relayed peer channel.
+        let (client_hs, client_hello) = ClientHandshake::initiate(
+            device_key,
+            host_identity.public_identity(),
+            unix_now_secs(),
+        )
+        .unwrap();
+        peer.inbound_tx
+            .send(serde_json::to_vec(&HandshakeMessage::ClientHello(client_hello)).unwrap())
+            .await
+            .unwrap();
+
+        let RelayFrame::Forward {
+            conn_id: sh_conn,
+            payload: sh_bytes,
+        } = tokio::time::timeout(Duration::from_secs(2), relay_out_rx.recv())
+            .await
+            .expect("server hello timeout")
+            .expect("server hello frame")
+        else {
+            panic!("expected Forward(ServerHello)");
+        };
+        assert_eq!(sh_conn, "conn-mobile-1");
+        let HandshakeMessage::ServerHello(server_hello) =
+            serde_json::from_slice(&sh_bytes).unwrap()
+        else {
+            panic!("expected ServerHello");
+        };
+        let (finish, mut cipher, _) = client_hs.process_server_hello(&server_hello).unwrap();
+        peer.inbound_tx
+            .send(serde_json::to_vec(&HandshakeMessage::ClientFinish(finish)).unwrap())
+            .await
+            .unwrap();
+
+        // Confirm session is active via an encrypted Ping/Pong.
+        let ping_frame = cipher.encrypt_json(&WireMessage::Ping { timestamp: 42 }).unwrap();
+        peer.inbound_tx.send(ping_frame).await.unwrap();
+        let RelayFrame::Forward { payload: pong_bytes, .. } =
+            tokio::time::timeout(Duration::from_secs(2), relay_out_rx.recv())
+                .await
+                .expect("pong timeout")
+                .expect("pong frame")
+        else {
+            panic!("expected Forward(Pong)");
+        };
+        let pong: WireMessage = cipher.decrypt_json(&pong_bytes).unwrap();
+        assert_eq!(pong, WireMessage::Pong { timestamp: 42 });
+
+        // Trigger host-side kick (matching inbound queue overflow path).
+        peer.kick("inbound_queue_full");
+
+        // 1st frame MUST be encrypted HostShuttingDown forwarded to this conn_id.
+        let first = tokio::time::timeout(Duration::from_secs(2), relay_out_rx.recv())
+            .await
+            .expect("shutdown forward timeout")
+            .expect("shutdown forward frame");
+        match first {
+            RelayFrame::Forward { conn_id, payload } => {
+                assert_eq!(conn_id, "conn-mobile-1");
+                let wire: WireMessage = cipher.decrypt_json(&payload).unwrap();
+                match wire {
+                    WireMessage::Event {
+                        event: RemoteEvent::HostShuttingDown { reason },
+                        ..
+                    } => assert_eq!(reason, "inbound_queue_full"),
+                    other => panic!("expected HostShuttingDown event, got {other:?}"),
+                }
+            }
+            other => panic!("expected Forward(HostShuttingDown) before ClientDisconnected, got {other:?}"),
+        }
+
+        // 2nd frame MUST be targeted RelayFrame::ClientDisconnected for the exact room_id + conn_id.
+        let second = tokio::time::timeout(Duration::from_secs(2), relay_out_rx.recv())
+            .await
+            .expect("client disconnected timeout")
+            .expect("client disconnected frame");
+        assert_eq!(
+            second,
+            RelayFrame::ClientDisconnected {
+                room_id: "room-alpha".to_owned(),
+                conn_id: "conn-mobile-1".to_owned(),
+                reason: "inbound_queue_full".to_owned(),
+            }
+        );
+
+        // Verify `forward_to_relayed_peer` removes only the overflowing conn_id and emits
+        // targeted ClientDisconnected on real TrySendError::Full without disturbing other peers.
+        let mut clients: HashMap<String, RelayedPeerHandle> = HashMap::new();
+        let (other_in_tx, _other_in_rx) = mpsc::channel::<Vec<u8>>(4);
+        let (other_kick_tx, _other_kick_rx) = oneshot::channel::<String>();
+        clients.insert(
+            "conn-mobile-other".to_owned(),
+            RelayedPeerHandle {
+                inbound_tx: other_in_tx,
+                kick_tx: Some(other_kick_tx),
+                kicked_reason: Arc::new(Mutex::new(None)),
+            },
+        );
+        let (full_in_tx, _full_in_rx) = mpsc::channel::<Vec<u8>>(1);
+        full_in_tx.try_send(vec![1]).unwrap();
+        let (full_kick_tx, full_kick_rx) = oneshot::channel::<String>();
+        let full_reason = Arc::new(Mutex::new(None));
+        clients.insert(
+            "conn-mobile-full".to_owned(),
+            RelayedPeerHandle {
+                inbound_tx: full_in_tx,
+                kick_tx: Some(full_kick_tx),
+                kicked_reason: Arc::clone(&full_reason),
+            },
+        );
+        let (dummy_out_tx, _dummy_out_rx) = mpsc::channel::<RelayFrame>(4);
+        let shared_for_overflow = HostShared {
+            db: Arc::clone(&db),
+            app: None,
+            host_identity: Arc::new(host_identity),
+            tickets: Arc::new(Mutex::new(PairingTicketStore::new())),
+            short_codes: Arc::new(Mutex::new(ShortCodeStore::new())),
+            connections: Arc::new(ActiveConnections::default()),
+            authz_cache: Arc::new(AuthzCache::default()),
+            bound_port: Arc::new(Mutex::new(None)),
+            quick_tunnel_url: Arc::new(Mutex::new(None)),
+            web_root_override: None,
+        };
+        forward_to_relayed_peer(
+            &mut clients,
+            &shared_for_overflow,
+            "room-alpha",
+            "conn-mobile-full".to_owned(),
+            vec![2],
+            &dummy_out_tx,
+            1,
+        );
+        assert!(!clients.contains_key("conn-mobile-full"));
+        assert!(clients.contains_key("conn-mobile-other"));
+        assert_eq!(full_kick_rx.await.unwrap(), "inbound_queue_full");
+        assert_eq!(
+            full_reason.lock().unwrap().as_deref(),
+            Some("inbound_queue_full")
+        );
+    }
 }
 

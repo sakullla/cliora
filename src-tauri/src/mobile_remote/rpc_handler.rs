@@ -4,14 +4,15 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use mobile_protocol::{
-    AcpHunkRevertOutcomePayload, AcpRevertOutcomePayload, AcpSessionSummary, AcpUndoOutcomePayload,
-    ActionAckPayload, AuditEventKind, AuditOutcome, DevicePermission, ElicitationAction, ErrorCode,
-    HostStatusPayload, LaunchCatalogPayload, OverviewSnapshotPayload, PtyWidthOwner,
-    RemoteAcpAttachment, RemoteAcpForkPrompt, RemoteGitMergeMode, RemoteLaunchInteraction,
-    RemoteLaunchMode, RemoteLaunchRequest, RemoteNotifyChannelStatus, RemotePermissionProfile,
-    RemotePromptDocument, RemotePromptSummary, RewindTarget, RpcErrorPayload, RpcRequest,
-    RpcResponse, RpcResult, SubscribeResult, TransportKind, WorkbenchSnapshotPayload,
-    WorkbenchSummaryPayload, PROTOCOL_NAME,
+    sanitize_notification_text, AcpHunkRevertOutcomePayload, AcpRevertOutcomePayload,
+    AcpSessionSummary, AcpUndoOutcomePayload, ActionAckPayload, AuditEventKind, AuditOutcome,
+    BatchPermissionDecision, BatchPermissionItemResult, BatchPermissionItemStatus,
+    DevicePermission, ElicitationAction, ErrorCode, HostStatusPayload, LaunchCatalogPayload,
+    OverviewSnapshotPayload, PtyWidthOwner, RemoteAcpAttachment, RemoteAcpForkPrompt,
+    RemoteGitMergeMode, RemoteLaunchInteraction, RemoteLaunchMode, RemoteLaunchRequest,
+    RemoteNotifyChannelStatus, RemotePermissionProfile, RemotePromptDocument, RemotePromptSummary,
+    RewindTarget, RpcErrorPayload, RpcRequest, RpcResponse, RpcResult, SubscribeResult,
+    TransportKind, WorkbenchSnapshotPayload, WorkbenchSummaryPayload, PROTOCOL_NAME,
 };
 use serde_json::{json, Value};
 use tauri::AppHandle;
@@ -86,11 +87,11 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
             focused_session_id.as_deref(),
             summary_only,
         ),
-        RpcRequest::SetFocusSession { session_id } => Ok(RpcResponse::ActionAck(ActionAckPayload {
-            settled: true,
-            already_settled: false,
-            detail: session_id,
-        })),
+        RpcRequest::SetFocusSession { session_id } => Ok(RpcResponse::ActionAck(simple_ack(
+            true,
+            false,
+            session_id,
+        ))),
         RpcRequest::WorkbenchSnapshot => handle_workbench_snapshot(ctx),
         RpcRequest::WorkbenchSummary => handle_workbench_summary(ctx),
         RpcRequest::AttentionList => {
@@ -254,38 +255,22 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
             let mapped = map_attachments(&attachments);
             crate::acp::prompt_with(&session_id, &text, &mapped, None)
                 .map_err(map_session_error)?;
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: None,
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
         RpcRequest::AcpStopTurn { session_id } => {
             crate::acp::cancel(&session_id).map_err(map_session_error)?;
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: None,
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
         RpcRequest::AcpForceStop { session_id, turn_id } => {
             crate::acp::force_stop(&session_id, turn_id.as_deref()).map_err(map_session_error)?;
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: None,
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
         RpcRequest::AcpSetMode {
             session_id,
             mode_id,
         } => {
             crate::acp::set_mode(&session_id, &mode_id).map_err(map_session_error)?;
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: None,
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
         RpcRequest::AcpSetConfig {
             session_id,
@@ -293,11 +278,7 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
             value,
         } => {
             crate::acp::set_config(&session_id, &config_id, &value).map_err(map_session_error)?;
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: None,
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
         RpcRequest::AcpCancelWorkItem {
             session_id,
@@ -307,22 +288,14 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
         } => {
             crate::acp::cancel_work_item(&session_id, &kind, &target, subagent.as_deref())
                 .map_err(map_session_error)?;
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: None,
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
         RpcRequest::AcpKillTerminal {
             session_id,
             terminal_id,
         } => {
             crate::acp::kill_terminal(&session_id, &terminal_id).map_err(map_session_error)?;
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: None,
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
         RpcRequest::AcpReconnect { session_id } => {
             let snap = crate::acp::reconnect(&session_id).map_err(map_session_error)?;
@@ -348,11 +321,7 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
         RpcRequest::AcpClose { session_id } => {
             crate::workbench_restore::close_conversation(&ctx.db, &session_id)
                 .map_err(map_session_error)?;
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: None,
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
         RpcRequest::AcpForkSession {
             session_id,
@@ -397,8 +366,9 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
             session_id,
             decisions,
         } => {
-            // Atomic pre-check: validate ALL non-cancelled decisions BEFORE settling ANY decision,
-            // so a tampered batch containing a persistent option cannot partially settle.
+            // Defense-in-depth read-only & atomic high-risk pre-check BEFORE settling ANY item,
+            // so a read-only device or tampered persistent option can never partially settle.
+            ensure_control_permission(ctx, &session_id, "acp_respond_batch_permission")?;
             for decision in &decisions {
                 if !decision.cancelled {
                     if let Some(opt_id) = decision.option_id.as_deref() {
@@ -412,36 +382,41 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
                     }
                 }
             }
-            let mut settled_count = 0usize;
-            let mut already_count = 0usize;
-            for decision in decisions {
-                let opt = if decision.cancelled {
-                    None
-                } else {
-                    decision.option_id.as_deref()
-                };
-                let ack = settle_idempotently(&session_id, &decision.request_id, || {
-                    crate::acp::respond_permission(&session_id, &decision.request_id, opt)
-                })?;
-                if ack.settled {
-                    settled_count += 1;
-                } else if ack.already_settled {
-                    already_count += 1;
-                }
-            }
-            audit_allowed(
-                ctx,
-                AuditEventKind::ApprovalSubmitted,
-                "acp_respond_batch_permission",
-                Some(&session_id),
+            let ack = execute_batch_permission_decisions(
+                decisions,
+                || crate::acp::snapshot(&session_id).is_ok(),
+                |request_id, opt| crate::acp::respond_permission(&session_id, request_id, opt),
             );
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: settled_count > 0,
-                already_settled: settled_count == 0 && already_count > 0,
-                detail: Some(format!(
-                    "settled={settled_count}, already_settled={already_count}"
-                )),
-            }))
+            let all_failed = ack
+                .batch_results
+                .as_ref()
+                .is_some_and(|items| {
+                    !items.is_empty()
+                        && items
+                            .iter()
+                            .all(|r| r.status == BatchPermissionItemStatus::Failed)
+                });
+            if all_failed {
+                let _ = record_audit(
+                    &ctx.db,
+                    AuditEventKind::ApprovalSubmitted,
+                    AuditOutcome::Failed,
+                    Some(&ctx.device_id),
+                    Some(&ctx.device_name),
+                    Some(ctx.transport),
+                    Some("acp_respond_batch_permission"),
+                    Some(&session_id),
+                    None,
+                );
+            } else {
+                audit_allowed(
+                    ctx,
+                    AuditEventKind::ApprovalSubmitted,
+                    "acp_respond_batch_permission",
+                    Some(&session_id),
+                );
+            }
+            Ok(RpcResponse::ActionAck(ack))
         }
         RpcRequest::AcpRespondAccess {
             session_id,
@@ -509,11 +484,7 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
                 None => QueueOp::Add { text, attachments: mapped, labels, immediate: false },
             };
             crate::acp::queue(&session_id, op).map_err(map_session_error)?;
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: None,
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
         RpcRequest::AcpQueueUpdate {
             session_id,
@@ -522,11 +493,7 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
         } => {
             crate::acp::queue(&session_id, QueueOp::Update { id: item_id, text })
                 .map_err(map_session_error)?;
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: None,
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
         RpcRequest::AcpQueueRemove {
             session_id,
@@ -534,20 +501,12 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
         } => {
             crate::acp::queue(&session_id, QueueOp::Remove { id: item_id })
                 .map_err(map_session_error)?;
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: None,
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
         RpcRequest::AcpQueueSetPaused { session_id, paused } => {
             let op = if paused { QueueOp::Pause } else { QueueOp::Resume };
             crate::acp::queue(&session_id, op).map_err(map_session_error)?;
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: None,
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
         RpcRequest::AcpQueueSendNow {
             session_id,
@@ -563,11 +522,7 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
                 None => QueueOp::SendNow { id: item_id },
             };
             crate::acp::queue(&session_id, op).map_err(map_session_error)?;
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: None,
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
         RpcRequest::AcpQueueReorder {
             session_id,
@@ -576,11 +531,7 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
         } => {
             crate::acp::queue(&session_id, QueueOp::Move { id: item_id, delta })
                 .map_err(map_session_error)?;
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: None,
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
         RpcRequest::AcpRewindCheckpoint {
             session_id,
@@ -722,11 +673,11 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
                 "acp_set_auto_approve",
                 Some(&session_id),
             );
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: Some(format!("auto_approve={enabled}")),
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(
+                true,
+                false,
+                Some(format!("auto_approve={enabled}")),
+            )))
         }
 
         // --- PTY Terminal ---
@@ -751,11 +702,7 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
             data_base64,
         } => {
             crate::session_host::write(&session_id, &data_base64).map_err(map_pty_error)?;
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: None,
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
         RpcRequest::PtySetWidthMode {
             session_id,
@@ -798,11 +745,7 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
         }
         RpcRequest::PtyClose { session_id } => {
             crate::session_host::close(&session_id).map_err(map_pty_error)?;
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: None,
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
 
         // --- Quick Launch, Resume & SSH Attach (R7) ---
@@ -3068,11 +3011,11 @@ fn handle_acp_compact(ctx: &RpcContext, session_id: &str) -> Result<RpcResponse,
     match crate::acp::compact(session_id) {
         Ok(()) => {
             audit_allowed(ctx, AuditEventKind::ApprovalSubmitted, "acp_compact", Some(session_id));
-            Ok(RpcResponse::ActionAck(ActionAckPayload {
-                settled: true,
-                already_settled: false,
-                detail: Some("native".to_owned()),
-            }))
+            Ok(RpcResponse::ActionAck(simple_ack(
+                true,
+                false,
+                Some("native".to_owned()),
+            )))
         }
         Err(native_err) => {
             let has_slash_compact = snap.commands.iter().any(|cmd| {
@@ -3082,11 +3025,11 @@ fn handle_acp_compact(ctx: &RpcContext, session_id: &str) -> Result<RpcResponse,
             if has_slash_compact {
                 crate::acp::prompt(session_id, "/compact").map_err(map_session_error)?;
                 audit_allowed(ctx, AuditEventKind::ApprovalSubmitted, "acp_compact", Some(session_id));
-                Ok(RpcResponse::ActionAck(ActionAckPayload {
-                    settled: true,
-                    already_settled: false,
-                    detail: Some("slash_command".to_owned()),
-                }))
+                Ok(RpcResponse::ActionAck(simple_ack(
+                    true,
+                    false,
+                    Some("slash_command".to_owned()),
+                )))
             } else {
                 Err(RpcErrorPayload::new(
                     ErrorCode::UnsupportedCapability,
@@ -3112,11 +3055,11 @@ fn handle_acp_rename_session(
         "acp_rename_session",
         Some(session_id),
     );
-    Ok(RpcResponse::ActionAck(ActionAckPayload {
-        settled: true,
-        already_settled: false,
-        detail: meta.custom_title,
-    }))
+    Ok(RpcResponse::ActionAck(simple_ack(
+        true,
+        false,
+        meta.custom_title,
+    )))
 }
 
 fn handle_acp_set_archived(
@@ -3134,11 +3077,11 @@ fn handle_acp_set_archived(
         "acp_set_archived",
         Some(session_id),
     );
-    Ok(RpcResponse::ActionAck(ActionAckPayload {
-        settled: true,
-        already_settled: false,
-        detail: Some(format!("archived={archived}")),
-    }))
+    Ok(RpcResponse::ActionAck(simple_ack(
+        true,
+        false,
+        Some(format!("archived={archived}")),
+    )))
 }
 
 fn handle_acp_history_delete(
@@ -3167,11 +3110,11 @@ fn handle_acp_history_delete(
         "acp_history_delete",
         Some(session_id),
     );
-    Ok(RpcResponse::ActionAck(ActionAckPayload {
-        settled: true,
-        already_settled: false,
-        detail: Some(trimmed.to_owned()),
-    }))
+    Ok(RpcResponse::ActionAck(simple_ack(
+        true,
+        false,
+        Some(trimmed.to_owned()),
+    )))
 }
 
 fn handle_acp_set_permission_profile(
@@ -3246,6 +3189,19 @@ fn default_history_filter(
     }
 }
 
+fn simple_ack(
+    settled: bool,
+    already_settled: bool,
+    detail: Option<String>,
+) -> ActionAckPayload {
+    ActionAckPayload {
+        settled,
+        already_settled,
+        detail,
+        batch_results: None,
+    }
+}
+
 /// Idempotently settle a Layer-1 pending approval / access / elicitation item (R3, ADR-4).
 ///
 /// If two clients (desktop + mobile, or two mobile devices) race to answer the same pending card,
@@ -3256,32 +3212,137 @@ fn settle_idempotently(
     request_id: &str,
     action: impl FnOnce() -> Result<(), String>,
 ) -> Result<ActionAckPayload, RpcErrorPayload> {
+    settle_idempotently_with(request_id, || crate::acp::snapshot(session_id).is_ok(), action)
+}
+
+fn settle_idempotently_with(
+    request_id: &str,
+    session_exists: impl FnOnce() -> bool,
+    action: impl FnOnce() -> Result<(), String>,
+) -> Result<ActionAckPayload, RpcErrorPayload> {
     match action() {
-        Ok(()) => Ok(ActionAckPayload {
-            settled: true,
-            already_settled: false,
-            detail: None,
-        }),
+        Ok(()) => Ok(simple_ack(true, false, None)),
         Err(err) => {
-            let session_exists = crate::acp::snapshot(session_id).is_ok();
             let looks_settled = err.contains("已结束")
                 || err.contains("已处理")
                 || err.contains("不存在")
                 || err.contains("已失效")
                 || err.contains("expired");
-            if session_exists && looks_settled {
-                Ok(ActionAckPayload {
-                    settled: false,
-                    already_settled: true,
-                    detail: Some(format!(
+            if looks_settled && session_exists() {
+                Ok(simple_ack(
+                    false,
+                    true,
+                    Some(format!(
                         "Pending request '{request_id}' was already settled by another client"
                     )),
-                })
+                ))
             } else {
                 Err(map_session_error(err))
             }
         }
     }
+}
+
+fn sanitize_batch_item_error(raw: &str) -> String {
+    let cleaned = sanitize_notification_text(raw, 160);
+    if cleaned.is_empty() {
+        "Permission decision failed".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+/// Execute a pre-validated batch of permission decisions with per-item fault isolation (R1).
+/// A single failing decision records `BatchPermissionItemStatus::Failed` with a sanitized error
+/// message and never aborts remaining valid decisions in the batch.
+fn execute_batch_permission_decisions(
+    decisions: Vec<BatchPermissionDecision>,
+    session_exists: impl Fn() -> bool,
+    mut respond: impl FnMut(&str, Option<&str>) -> Result<(), String>,
+) -> ActionAckPayload {
+    let mut settled_count = 0usize;
+    let mut already_count = 0usize;
+    let mut failed_count = 0usize;
+    let mut batch_results = Vec::with_capacity(decisions.len());
+
+    for decision in decisions {
+        let opt = if decision.cancelled {
+            None
+        } else {
+            decision.option_id.as_deref()
+        };
+        match settle_idempotently_with(&decision.request_id, &session_exists, || {
+            respond(&decision.request_id, opt)
+        }) {
+            Ok(ack) if ack.settled => {
+                settled_count += 1;
+                batch_results.push(BatchPermissionItemResult {
+                    request_id: decision.request_id,
+                    status: BatchPermissionItemStatus::Settled,
+                    error: None,
+                });
+            }
+            Ok(ack) if ack.already_settled => {
+                already_count += 1;
+                batch_results.push(BatchPermissionItemResult {
+                    request_id: decision.request_id,
+                    status: BatchPermissionItemStatus::AlreadySettled,
+                    error: None,
+                });
+            }
+            Ok(_) => {
+                failed_count += 1;
+                batch_results.push(BatchPermissionItemResult {
+                    request_id: decision.request_id,
+                    status: BatchPermissionItemStatus::Failed,
+                    error: Some("Permission decision was not settled".to_owned()),
+                });
+            }
+            Err(err) => {
+                failed_count += 1;
+                batch_results.push(BatchPermissionItemResult {
+                    request_id: decision.request_id,
+                    status: BatchPermissionItemStatus::Failed,
+                    error: Some(sanitize_batch_item_error(&err.message)),
+                });
+            }
+        }
+    }
+
+    ActionAckPayload {
+        settled: settled_count > 0,
+        already_settled: settled_count == 0 && failed_count == 0 && already_count > 0,
+        detail: Some(format!(
+            "settled={settled_count}, already_settled={already_count}, failed={failed_count}"
+        )),
+        batch_results: Some(batch_results),
+    }
+}
+
+fn ensure_control_permission(
+    ctx: &RpcContext,
+    session_id: &str,
+    action: &str,
+) -> Result<(), RpcErrorPayload> {
+    let permission = get_device(&ctx.db, &ctx.device_id)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?
+        .map(|d| d.permission)
+        .unwrap_or(DevicePermission::Readonly);
+    if permission != DevicePermission::Control {
+        let _ = record_audit(
+            &ctx.db,
+            AuditEventKind::ForbiddenRejected,
+            AuditOutcome::Denied,
+            Some(&ctx.device_id),
+            Some(&ctx.device_name),
+            Some(ctx.transport),
+            Some(action),
+            Some(session_id),
+            Some(ErrorCode::ForbiddenReadOnly),
+        );
+        return Err(RpcErrorPayload::forbidden_readonly(action));
+    }
+    Ok(())
 }
 
 fn map_attachments(items: &[RemoteAcpAttachment]) -> Vec<AcpAttachment> {
@@ -3380,11 +3441,20 @@ fn ensure_permission_option_allowed(
     option_id: &str,
     action: &str,
 ) -> Result<(), RpcErrorPayload> {
-    let Some(kind) = crate::acp::pending_permission_option_kind(session_id, request_id, option_id)
-    else {
+    let kind = crate::acp::pending_permission_option_kind(session_id, request_id, option_id);
+    ensure_permission_option_kind_allowed(ctx, session_id, kind.as_deref(), action)
+}
+
+fn ensure_permission_option_kind_allowed(
+    ctx: &RpcContext,
+    session_id: &str,
+    kind: Option<&str>,
+    action: &str,
+) -> Result<(), RpcErrorPayload> {
+    let Some(kind) = kind else {
         return Ok(());
     };
-    if !is_persistent_permission_kind(&kind) {
+    if !is_persistent_permission_kind(kind) {
         return Ok(());
     }
     let cfg = load_config(&ctx.db)
@@ -3929,6 +3999,154 @@ mod tests {
             RpcResult::Err { error } => assert_eq!(error.code, ErrorCode::InvalidRequest),
             other => panic!("expected InvalidRequest, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn batch_permission_isolates_failures_and_returns_sanitized_per_item_results() {
+        use mobile_protocol::{BatchPermissionDecision, BatchPermissionItemStatus};
+
+        let decisions = vec![
+            BatchPermissionDecision {
+                request_id: "req-fail".to_owned(),
+                option_id: Some("allow_once".to_owned()),
+                cancelled: false,
+            },
+            BatchPermissionDecision {
+                request_id: "req-ok".to_owned(),
+                option_id: Some("allow_once".to_owned()),
+                cancelled: false,
+            },
+            BatchPermissionDecision {
+                request_id: "req-already".to_owned(),
+                option_id: Some("allow_once".to_owned()),
+                cancelled: false,
+            },
+            BatchPermissionDecision {
+                request_id: "req-cancel-ok".to_owned(),
+                option_id: None,
+                cancelled: true,
+            },
+        ];
+
+        let mut seen = Vec::new();
+        let ack = super::execute_batch_permission_decisions(
+            decisions,
+            || true,
+            |req_id, opt| {
+                seen.push((req_id.to_owned(), opt.map(str::to_owned)));
+                match req_id {
+                    "req-fail" => Err(
+                        "权限选项非法\n含敏感占位符 {{cliora-secret:11111111-2222-3333-4444-555555555555}}".to_owned(),
+                    ),
+                    "req-ok" => Ok(()),
+                    "req-already" => Err("该权限请求已处理".to_owned()),
+                    "req-cancel-ok" => {
+                        assert!(opt.is_none());
+                        Ok(())
+                    }
+                    other => panic!("unexpected request_id {other}"),
+                }
+            },
+        );
+
+        // Single failure at index 0 must not interrupt remaining valid items.
+        assert_eq!(seen.len(), 4);
+        assert!(ack.settled);
+        assert!(!ack.already_settled);
+        let results = ack.batch_results.expect("batch_results present");
+        assert_eq!(results.len(), 4);
+
+        assert_eq!(results[0].request_id, "req-fail");
+        assert_eq!(results[0].status, BatchPermissionItemStatus::Failed);
+        let err = results[0].error.as_deref().expect("sanitized error");
+        assert!(!err.contains("{{cliora-secret:"));
+        assert!(!err.contains('\n'));
+        assert!(err.contains("[redacted]"));
+
+        assert_eq!(results[1].request_id, "req-ok");
+        assert_eq!(results[1].status, BatchPermissionItemStatus::Settled);
+        assert!(results[1].error.is_none());
+
+        assert_eq!(results[2].request_id, "req-already");
+        assert_eq!(results[2].status, BatchPermissionItemStatus::AlreadySettled);
+        assert!(results[2].error.is_none());
+
+        assert_eq!(results[3].request_id, "req-cancel-ok");
+        assert_eq!(results[3].status, BatchPermissionItemStatus::Settled);
+        assert!(results[3].error.is_none());
+    }
+
+    #[tokio::test]
+    async fn batch_permission_rejects_readonly_device_before_settling() {
+        use mobile_protocol::BatchPermissionDecision;
+
+        let db = setup_db_with_devices();
+        let ro_ctx = RpcContext {
+            db: Arc::clone(&db),
+            app: None,
+            device_id: "dev-ro".to_owned(),
+            device_name: "ReadonlyPhone".to_owned(),
+            transport: TransportKind::Lan,
+        };
+
+        let result = dispatch_rpc(
+            ro_ctx,
+            RpcRequest::AcpRespondBatchPermission {
+                session_id: "sess-1".to_owned(),
+                decisions: vec![BatchPermissionDecision {
+                    request_id: "req-1".to_owned(),
+                    option_id: Some("allow_once".to_owned()),
+                    cancelled: false,
+                }],
+            },
+        )
+        .await;
+
+        match result {
+            RpcResult::Err { error } => {
+                assert_eq!(error.code, ErrorCode::ForbiddenReadOnly);
+            }
+            other => panic!("expected ForbiddenReadOnly, got {other:?}"),
+        }
+
+        let audits = list_audit(&db, 10).unwrap();
+        assert!(audits.iter().any(|entry| {
+            entry.event_kind == AuditEventKind::ForbiddenRejected
+                && entry.outcome == AuditOutcome::Denied
+                && entry.reason_code == Some(ErrorCode::ForbiddenReadOnly)
+        }));
+    }
+
+    #[test]
+    fn batch_permission_precheck_blocks_persistent_option_when_high_risk_locked() {
+        let db = setup_db_with_devices();
+        let ctx = make_ctx(Arc::clone(&db));
+
+        // Ordinary allow_once passes pre-check while persistent rules are locked.
+        assert!(super::ensure_permission_option_kind_allowed(
+            &ctx,
+            "sess-1",
+            Some("allow_once"),
+            "acp_respond_batch_permission",
+        )
+        .is_ok());
+
+        // Persistent allow_always is rejected with ForbiddenHighRiskLocked and audited.
+        let err = super::ensure_permission_option_kind_allowed(
+            &ctx,
+            "sess-1",
+            Some("allow_always"),
+            "acp_respond_batch_permission",
+        )
+        .expect_err("persistent option must be rejected when allow_persistent_rules=false");
+        assert_eq!(err.code, ErrorCode::ForbiddenHighRiskLocked);
+
+        let audits = list_audit(&db, 10).unwrap();
+        assert!(audits.iter().any(|entry| {
+            entry.event_kind == AuditEventKind::ForbiddenRejected
+                && entry.outcome == AuditOutcome::Denied
+                && entry.reason_code == Some(ErrorCode::ForbiddenHighRiskLocked)
+        }));
     }
 
 }

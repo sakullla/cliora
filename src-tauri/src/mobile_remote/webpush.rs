@@ -44,7 +44,7 @@ const MAX_SUBSCRIPTIONS: usize = 32;
 const DEFAULT_PUSH_TTL_SECS: u32 = 300;
 const RECORD_SIZE: u32 = 4096;
 const VAPID_JWT_LIFETIME_SECS: u64 = 12 * 60 * 60;
-const VAPID_SUBJECT: &str = "mailto:cliora@localhost";
+pub const DEFAULT_VAPID_SUBJECT: &str = "https://github.com/sakullla/cliora";
 const MAX_PUSH_RETRIES: usize = 2;
 const RELAY_PUSH_CAP_TTL: Duration = Duration::from_secs(60);
 const RELAY_PUSH_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -258,19 +258,32 @@ impl VapidKeyPair {
         &self.public_key_b64u
     }
 
-    /// Sign an RFC 8292 `Authorization: vapid t=<jwt>, k=<pub>` header for `endpoint_url`.
+    /// Sign an RFC 8292 `Authorization: vapid t=<jwt>, k=<pub>` header for `endpoint_url`
+    /// using the default compliant `DEFAULT_VAPID_SUBJECT`.
     pub fn build_authorization_header(
         &self,
         endpoint_url: &str,
         now_secs: u64,
     ) -> Result<String, String> {
+        self.build_authorization_header_with_subject(endpoint_url, DEFAULT_VAPID_SUBJECT, now_secs)
+    }
+
+    /// Sign an RFC 8292 `Authorization: vapid t=<jwt>, k=<pub>` header for `endpoint_url`
+    /// with a validated RFC 8292 `sub` URI (`https://...` or non-localhost `mailto:...`).
+    pub fn build_authorization_header_with_subject(
+        &self,
+        endpoint_url: &str,
+        subject: &str,
+        now_secs: u64,
+    ) -> Result<String, String> {
         let audience = extract_origin(endpoint_url)?;
+        let validated_sub = normalize_and_validate_vapid_subject(subject)?;
         let header_json = r#"{"typ":"JWT","alg":"ES256"}"#;
         let exp = now_secs.saturating_add(VAPID_JWT_LIFETIME_SECS);
         let claims = serde_json::json!({
             "aud": audience,
             "exp": exp,
-            "sub": VAPID_SUBJECT,
+            "sub": validated_sub,
         });
         let claims_json = serde_json::to_string(&claims)
             .map_err(|err| format!("序列化 VAPID JWT 失败：{err}"))?;
@@ -288,6 +301,88 @@ impl VapidKeyPair {
         let jwt = format!("{signing_input}.{sig_b64}");
         Ok(format!("vapid t={jwt}, k={}", self.public_key_b64u))
     }
+}
+
+/// Validate and normalize a user-configured RFC 8292 VAPID `sub` contact URI (R8).
+///
+/// - Empty / whitespace-only input normalizes to [`DEFAULT_VAPID_SUBJECT`].
+/// - Accepts public `https://` URLs and non-localhost `mailto:user@domain.tld` addresses.
+/// - Rejects `http://`, `localhost`, `.localhost`, `.local`, `.internal`, and loopback/private IPs
+///   so strict push services (including Apple Web Push) never reject VAPID JWTs.
+pub fn normalize_and_validate_vapid_subject(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(DEFAULT_VAPID_SUBJECT.to_owned());
+    }
+    if trimmed.len() > 256 || trimmed.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return Err("VAPID 联系标识格式无效（不得包含空白或控制字符）".to_owned());
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("mailto:") {
+        let addr = &trimmed[7..];
+        let mut parts = addr.split('@');
+        let Some(local) = parts.next() else {
+            return Err("VAPID mailto 联系标识格式无效".to_owned());
+        };
+        let Some(domain) = parts.next() else {
+            return Err("VAPID mailto 联系标识缺少域名".to_owned());
+        };
+        if parts.next().is_some() || local.is_empty() || domain.is_empty() {
+            return Err("VAPID mailto 联系标识格式无效".to_owned());
+        }
+        let domain_lower = domain.to_ascii_lowercase();
+        if domain_lower == "localhost"
+            || domain_lower.ends_with(".localhost")
+            || domain_lower.ends_with(".local")
+            || domain_lower.ends_with(".internal")
+            || domain_lower.starts_with('[')
+            || domain_lower.ends_with(']')
+            || domain_lower.starts_with('.')
+            || domain_lower.ends_with('.')
+            || domain_lower.contains("..")
+            || !domain_lower.contains('.')
+        {
+            return Err("VAPID 联系标识禁止使用 localhost 或本地域名，请填写公开域名邮箱或 https:// 网址".to_owned());
+        }
+        if domain_lower.parse::<std::net::IpAddr>().is_ok() {
+            return Err("VAPID mailto 联系标识必须使用公开域名".to_owned());
+        }
+        return Ok(format!("mailto:{local}@{domain}"));
+    }
+
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| "VAPID 联系标识必须为公开 https:// 网址或非 localhost 的 mailto: 邮箱".to_owned())?;
+    if parsed.scheme() != "https" {
+        return Err("VAPID 联系标识仅支持 https:// 网址或 mailto: 邮箱".to_owned());
+    }
+    let host = parsed
+        .host()
+        .ok_or_else(|| "VAPID 联系标识缺少主机名".to_owned())?;
+    match host {
+        url::Host::Domain(domain) => {
+            let domain_lower = domain.to_ascii_lowercase();
+            if domain_lower == "localhost"
+                || domain_lower.ends_with(".localhost")
+                || domain_lower.ends_with(".local")
+                || domain_lower.ends_with(".internal")
+                || !domain_lower.contains('.')
+            {
+                return Err("VAPID 联系标识禁止使用 localhost 或本地域名".to_owned());
+            }
+        }
+        url::Host::Ipv4(v4) => {
+            if is_forbidden_push_ip(std::net::IpAddr::V4(v4)) {
+                return Err("VAPID 联系标识禁止使用回环或私网 IPv4 地址".to_owned());
+            }
+        }
+        url::Host::Ipv6(v6) => {
+            if is_forbidden_push_ip(std::net::IpAddr::V6(v6)) {
+                return Err("VAPID 联系标识禁止使用回环或私网 IPv6 地址".to_owned());
+            }
+        }
+    }
+    Ok(trimmed.to_owned())
 }
 
 fn extract_origin(endpoint_url: &str) -> Result<String, String> {
@@ -898,7 +993,11 @@ pub async fn deliver_web_push_to_all(
                 continue;
             }
         };
-        let auth_header = match vapid.build_authorization_header(&secret.endpoint, now) {
+        let auth_header = match vapid.build_authorization_header_with_subject(
+            &secret.endpoint,
+            &cfg.vapid_subject,
+            now,
+        ) {
             Ok(h) => h,
             Err(err) => {
                 prepared.push(PreparedDelivery::PrepFailed {
@@ -1207,6 +1306,162 @@ async fn send_encrypted_via_relay(
                 .unwrap_or("中继转发 Web Push 失败")
                 .to_owned(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::mobile_remote::storage::{save_config, MobileRemoteConfigUpdate};
+
+    #[derive(Default)]
+    struct MemoryCreds(Mutex<HashMap<String, String>>);
+
+    impl CredentialStore for MemoryCreds {
+        fn put(&self, id: &str, secret: &str) -> Result<(), String> {
+            self.0.lock().unwrap().insert(id.to_owned(), secret.to_owned());
+            Ok(())
+        }
+        fn get(&self, id: &str) -> Result<String, String> {
+            self.0
+                .lock()
+                .unwrap()
+                .get(id)
+                .cloned()
+                .ok_or_else(|| "missing".to_owned())
+        }
+        fn delete(&self, id: &str) -> Result<(), String> {
+            self.0.lock().unwrap().remove(id);
+            Ok(())
+        }
+    }
+
+    fn decode_jwt_claims(auth_header: &str) -> serde_json::Value {
+        let token = auth_header
+            .strip_prefix("vapid t=")
+            .and_then(|rest| rest.split(',').next())
+            .expect("vapid header token");
+        let claims_b64 = token.split('.').nth(1).expect("jwt claims segment");
+        let bytes = B64_URL.decode(claims_b64).expect("decode jwt claims");
+        serde_json::from_slice(&bytes).expect("parse jwt claims json")
+    }
+
+    #[test]
+    fn vapid_subject_defaults_non_localhost_and_validates_inputs() {
+        assert_eq!(DEFAULT_VAPID_SUBJECT, "https://github.com/sakullla/cliora");
+        assert!(!DEFAULT_VAPID_SUBJECT.contains("@localhost"));
+
+        assert_eq!(
+            normalize_and_validate_vapid_subject("").unwrap(),
+            DEFAULT_VAPID_SUBJECT
+        );
+        assert_eq!(
+            normalize_and_validate_vapid_subject("   ").unwrap(),
+            DEFAULT_VAPID_SUBJECT
+        );
+        assert_eq!(
+            normalize_and_validate_vapid_subject("https://ops.example.com/contact").unwrap(),
+            "https://ops.example.com/contact"
+        );
+        assert_eq!(
+            normalize_and_validate_vapid_subject("MAILTO:ops@example.com").unwrap(),
+            "mailto:ops@example.com"
+        );
+
+        for rejected in [
+            "mailto:cliora@localhost",
+            "mailto:ops@sub.localhost",
+            "mailto:ops@printer.local",
+            "mailto:ops@internal",
+            "mailto:invalid-email",
+            "http://example.com",
+            "https://localhost/contact",
+            "https://sub.localhost/contact",
+            "https://127.0.0.1/contact",
+            "https://192.168.1.1/contact",
+            "ftp://example.com",
+        ] {
+            assert!(
+                normalize_and_validate_vapid_subject(rejected).is_err(),
+                "expected '{rejected}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn vapid_jwt_uses_compliant_default_and_custom_subject_and_persists_in_ext_config() {
+        let creds = MemoryCreds::default();
+        let kp = VapidKeyPair::ensure(&creds).expect("ensure vapid keypair");
+
+        let default_header = kp
+            .build_authorization_header("https://web.push.apple.com/QHS...", 1_765_600_000)
+            .expect("sign default vapid jwt");
+        let default_claims = decode_jwt_claims(&default_header);
+        assert_eq!(
+            default_claims["sub"].as_str(),
+            Some("https://github.com/sakullla/cliora")
+        );
+        assert!(!default_claims["sub"].as_str().unwrap().contains("@localhost"));
+
+        let custom_header = kp
+            .build_authorization_header_with_subject(
+                "https://web.push.apple.com/QHS...",
+                "mailto:push@example.org",
+                1_765_600_000,
+            )
+            .expect("sign custom vapid jwt");
+        let custom_claims = decode_jwt_claims(&custom_header);
+        assert_eq!(custom_claims["sub"].as_str(), Some("mailto:push@example.org"));
+
+        assert!(kp
+            .build_authorization_header_with_subject(
+                "https://web.push.apple.com/QHS...",
+                "mailto:cliora@localhost",
+                1_765_600_000,
+            )
+            .is_err());
+
+        // Persist via SQLite ExtendedRemoteConfig and verify rejection of @localhost.
+        let db = Database::open(Path::new(":memory:")).expect("in-memory db");
+        assert_eq!(load_config(&db).unwrap().vapid_subject, DEFAULT_VAPID_SUBJECT);
+
+        assert!(save_config(
+            &db,
+            &creds,
+            MobileRemoteConfigUpdate {
+                vapid_subject: Some("mailto:cliora@localhost".to_owned()),
+                ..Default::default()
+            }
+        )
+        .is_err());
+
+        let saved = save_config(
+            &db,
+            &creds,
+            MobileRemoteConfigUpdate {
+                vapid_subject: Some("mailto:alerts@example.com".to_owned()),
+                ..Default::default()
+            },
+        )
+        .expect("save custom vapid subject");
+        assert_eq!(saved.vapid_subject, "mailto:alerts@example.com");
+        assert_eq!(load_config(&db).unwrap().vapid_subject, "mailto:alerts@example.com");
+
+        // Clearing resets to compliant default.
+        let reset = save_config(
+            &db,
+            &creds,
+            MobileRemoteConfigUpdate {
+                vapid_subject: Some("   ".to_owned()),
+                ..Default::default()
+            },
+        )
+        .expect("reset vapid subject");
+        assert_eq!(reset.vapid_subject, DEFAULT_VAPID_SUBJECT);
     }
 }
 

@@ -33,6 +33,7 @@ import {
   buildNotifyPreset,
   buildRelayDockerCommand,
   copyTextSafe,
+  DEFAULT_VAPID_SUBJECT,
   diagnosticStatusTone,
   formatUnixSeconds,
   generateRelayCredentials,
@@ -41,6 +42,7 @@ import {
   readMobileRemoteError,
   relayBadgeTone,
   resolveDiagnosticCodeKey,
+  validateVapidSubject,
 } from '../remote/mobileRemoteHelpers';
 import { SettingsSubView } from './SettingsLayout';
 import styles from './RemoteControlSettings.module.css';
@@ -118,6 +120,7 @@ export function RemoteControlSettings({
   const relayRoomId = useId();
   const relayTokenId = useId();
   const companionEntryUrlId = useId();
+  const vapidSubjectId = useId();
 
   const [status, setStatus] = useState<MobileRemoteStatus | null>(null);
   const [devices, setDevices] = useState<PairedDeviceRecord[]>([]);
@@ -170,6 +173,8 @@ export function RemoteControlSettings({
   const relayTokenInput = useRef<HTMLInputElement>(null);
   const [tokenCopy, setTokenCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [companionEntryUrlDraft, setCompanionEntryUrlDraft] = useState('');
+  const [vapidSubjectDraft, setVapidSubjectDraft] = useState(DEFAULT_VAPID_SUBJECT);
+  const [vapidSubjectError, setVapidSubjectError] = useState('');
   const [dockerCopied, setDockerCopied] = useState(false);
   const [quickTunnelUrlCopied, setQuickTunnelUrlCopied] = useState(false);
 
@@ -219,6 +224,8 @@ export function RemoteControlSettings({
     setRelayTokenDraft('');
     setTokenCopy('idle');
     setCompanionEntryUrlDraft(next.config.companionEntryUrl ?? '');
+    setVapidSubjectDraft(next.config.vapidSubject?.trim() || DEFAULT_VAPID_SUBJECT);
+    setVapidSubjectError('');
   }, []);
 
   const applyFreshStatus = useCallback((next: MobileRemoteStatus, syncDrafts: boolean) => {
@@ -492,8 +499,33 @@ export function RemoteControlSettings({
     if (relayTokenInput.current?.value.trim() === token) setTokenCopy(ok ? 'copied' : 'failed');
   };
 
+  const handleSaveVapidSubject = (event: FormEvent) => {
+    event.preventDefault();
+    const trimmed = vapidSubjectDraft.trim();
+    const validation = validateVapidSubject(trimmed);
+    if (validation !== 'ok') {
+      const errorKey = validation === 'localhost_forbidden'
+        ? 'settings.mobileRemote.vapidSubjectErrorLocalhost'
+        : validation === 'invalid_scheme'
+          ? 'settings.mobileRemote.vapidSubjectErrorScheme'
+          : 'settings.mobileRemote.vapidSubjectErrorFormat';
+      setVapidSubjectError(t(errorKey));
+      return;
+    }
+    setVapidSubjectError('');
+    const effectiveSubject = trimmed || DEFAULT_VAPID_SUBJECT;
+    setVapidSubjectDraft(effectiveSubject);
+    void applyConfigUpdate(
+      'vapidSubject',
+      { vapidSubject: effectiveSubject },
+      t('settings.mobileRemote.vapidSubjectSaved'),
+    );
+  };
+
   const handleCopyDockerCommand = async () => {
-    const ok = await copyTextSafe(buildRelayDockerCommand(withWeb));
+    const ok = await copyTextSafe(
+      buildRelayDockerCommand(withWeb, { enableWebPush: withWeb || Boolean(status?.config.webPushEnabled) }),
+    );
     if (mountedRef.current && ok) setDockerCopied(true);
   };
 
@@ -1129,7 +1161,9 @@ export function RemoteControlSettings({
     || quickTunnel.state === 'running'
     || quickTunnel.state === 'starting',
   );
-  const dockerCommand = buildRelayDockerCommand(withWeb);
+  const dockerCommand = buildRelayDockerCommand(withWeb, {
+    enableWebPush: withWeb || Boolean(config.webPushEnabled),
+  });
   const elevateRedline = status.pendingSecretApprovals > 0;
   const hasAnyReachability = Boolean(
     lanEndpoints.length > 0
@@ -2019,6 +2053,51 @@ export function RemoteControlSettings({
                     )}
                     <Button type="submit" variant="secondary" size="sm" disabled={savingKey !== null}>
                       {t('settings.mobileRemote.companionEntryUrlSaveButton')}
+                    </Button>
+                  </div>
+                </form>
+
+                <form
+                  className={styles.formCard}
+                  data-vapid-subject-form=""
+                  onSubmit={handleSaveVapidSubject}
+                >
+                  <label className={`${styles.field} ${styles.fieldFull}`} htmlFor={vapidSubjectId}>
+                    <span className={styles.fieldLabel}>{t('settings.mobileRemote.vapidSubjectLabel')}</span>
+                    <input
+                      id={vapidSubjectId}
+                      type="text"
+                      value={vapidSubjectDraft}
+                      placeholder={t('settings.mobileRemote.vapidSubjectPlaceholder')}
+                      onChange={(e) => {
+                        setVapidSubjectDraft(e.currentTarget.value);
+                        if (vapidSubjectError) setVapidSubjectError('');
+                      }}
+                    />
+                    <span className={styles.fieldHint}>{t('settings.mobileRemote.vapidSubjectHint')}</span>
+                    {vapidSubjectError && (
+                      <span className={styles.fieldError} role="alert" data-vapid-subject-error="">
+                        {vapidSubjectError}
+                      </span>
+                    )}
+                  </label>
+                  <div className={styles.formActions}>
+                    {vapidSubjectDraft.trim() !== DEFAULT_VAPID_SUBJECT && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={savingKey !== null}
+                        onClick={() => {
+                          setVapidSubjectDraft(DEFAULT_VAPID_SUBJECT);
+                          setVapidSubjectError('');
+                        }}
+                      >
+                        {t('settings.mobileRemote.vapidSubjectResetButton')}
+                      </Button>
+                    )}
+                    <Button type="submit" variant="secondary" size="sm" disabled={savingKey !== null}>
+                      {t('settings.mobileRemote.vapidSubjectSaveButton')}
                     </Button>
                   </div>
                 </form>

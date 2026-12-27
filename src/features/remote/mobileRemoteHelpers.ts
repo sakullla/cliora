@@ -13,6 +13,96 @@ import { CONFIGURABLE_NOTIFY_EVENTS } from '../../types/mobileRemote';
 import type { Tone } from '../../lib/statusTone';
 
 export const CLIORA_RELEASES_URL = 'https://github.com/sakullla/cliora/releases';
+export const DEFAULT_VAPID_SUBJECT = 'https://github.com/sakullla/cliora';
+
+export type VapidSubjectValidationResult =
+  | 'ok'
+  | 'invalid_scheme'
+  | 'localhost_forbidden'
+  | 'invalid_format';
+
+export type RelayDockerCommandOptions = {
+  enableWebPush?: boolean;
+  trustedProxies?: string;
+};
+
+function isPrivateOrLoopbackIp(host: string): boolean {
+  const bare = host.replace(/^\[|\]$/g, '').toLowerCase();
+  if (bare === '::1' || bare === '::' || bare.startsWith('fe80:') || bare.startsWith('fc') || bare.startsWith('fd')) {
+    return true;
+  }
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(bare);
+  if (!v4) return false;
+  const [a, b] = [Number(v4[1]), Number(v4[2])];
+  return (
+    a === 0
+    || a === 10
+    || a === 127
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || a >= 224
+  );
+}
+
+/** Validate an RFC 8292 VAPID `sub` contact URI (`https://...` or non-localhost `mailto:...`). */
+export function validateVapidSubject(raw: string): VapidSubjectValidationResult {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'ok';
+  if (trimmed.length > 256 || /[\s\u0000-\u001f\u007f]/.test(trimmed)) {
+    return 'invalid_format';
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('mailto:')) {
+    const addr = trimmed.slice(7);
+    const parts = addr.split('@');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      return 'invalid_format';
+    }
+    const domain = parts[1].toLowerCase();
+    if (
+      domain === 'localhost'
+      || domain.endsWith('.localhost')
+      || domain.endsWith('.local')
+      || domain.endsWith('.internal')
+      || domain.startsWith('[')
+      || domain.endsWith(']')
+      || domain.startsWith('.')
+      || domain.endsWith('.')
+      || domain.includes('..')
+      || !domain.includes('.')
+      || isPrivateOrLoopbackIp(domain)
+    ) {
+      return 'localhost_forbidden';
+    }
+    return 'ok';
+  }
+  if (!lower.startsWith('https://')) {
+    return lower.startsWith('http://') ? 'invalid_scheme' : 'invalid_scheme';
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return 'invalid_format';
+  }
+  if (parsed.protocol !== 'https:' || !parsed.hostname) {
+    return 'invalid_scheme';
+  }
+  const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  if (
+    host === 'localhost'
+    || host.endsWith('.localhost')
+    || host.endsWith('.local')
+    || host.endsWith('.internal')
+    || isPrivateOrLoopbackIp(host)
+    || !host.includes('.')
+  ) {
+    return 'localhost_forbidden';
+  }
+  return 'ok';
+}
 
 export type MobileRemoteCapsuleState = 'off' | 'ready' | 'online' | 'error';
 
@@ -165,17 +255,33 @@ export function generateRelayCredentials(): { roomId: string; token: string } {
 }
 
 /** Never interpolate secrets into clipboard templates or visible deployment instructions. */
-export function buildRelayDockerCommand(withWeb: boolean): string {
+export function buildRelayDockerCommand(
+  withWeb: boolean,
+  options: RelayDockerCommandOptions = {},
+): string {
   const token = '<YOUR_ROOM_TOKEN>';
-  return [
+  const enableWebPush = options.enableWebPush ?? withWeb;
+  const trustedProxies = (options.trustedProxies ?? '127.0.0.1/32,::1/128').trim();
+  const trailingArgs: string[] = [];
+  if (enableWebPush) {
+    trailingArgs.push('--enable-web-push');
+  }
+  if (trustedProxies) {
+    trailingArgs.push(`--trusted-proxies "${trustedProxies}"`);
+  }
+  const lines = [
     'docker run -d --name cliora-mobile-relay --restart unless-stopped \\',
     '  -p 127.0.0.1:8787:8787 \\',
     `  -e CLIORA_RELAY_TOKEN="${token}" \\`,
-    ...(!withWeb ? [
-      '  -e CLIORA_RELAY_WEB_DIR="" \\',
-    ] : []),
-    '  ghcr.io/sakullla/cliora-mobile-relay:latest',
-  ].join('\n');
+    ...(!withWeb ? ['  -e CLIORA_RELAY_WEB_DIR="" \\'] : []),
+  ];
+  if (trailingArgs.length > 0) {
+    lines.push('  ghcr.io/sakullla/cliora-mobile-relay:latest \\');
+    lines.push(`  ${trailingArgs.join(' ')}`);
+  } else {
+    lines.push('  ghcr.io/sakullla/cliora-mobile-relay:latest');
+  }
+  return lines.join('\n');
 }
 
 export function buildNotifyPreset(
@@ -297,6 +403,15 @@ export function mobileNetworkRoutes(status: MobileRemoteStatus | null, endpoints
     hasCustomTunnel: tunnels.some((ep) => parseHttpOrigin(ep.url) !== quickOrigin),
     hasRelayConnected: status?.relay.state === 'connected' && routes.some((ep) => ep.kind === 'relay'),
   };
+}
+
+/**
+ * Auto-close the handoff dialog ONLY when remote control transitions from enabled -> disabled
+ * externally while the dialog is open. When opened while disabled, keep the dialog open so the
+ * one-click enable & pair guidance card (`data-mobile-handoff-off`) stays visible (R8).
+ */
+export function shouldAutoCloseHandoff(wasEnabledWhileOpen: boolean, nextEnabled: boolean): boolean {
+  return wasEnabledWhileOpen && !nextEnabled;
 }
 
 export async function copyTextSafe(text: string): Promise<boolean> {

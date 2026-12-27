@@ -19,7 +19,7 @@ use mobile_protocol::{
 };
 use rand::Rng;
 use tauri::AppHandle;
-use tokio::sync::{broadcast, mpsc, Semaphore};
+use tokio::sync::{broadcast, mpsc, oneshot, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::database::Database;
@@ -323,13 +323,53 @@ pub(crate) fn should_deliver_live_event(
 pub async fn run_peer_session(
     shared: HostShared,
     transport: TransportKind,
+    inbound_rx: mpsc::Receiver<Vec<u8>>,
+    outbound_tx: mpsc::Sender<Vec<u8>>,
+) {
+    run_peer_session_with_kick(shared, transport, inbound_rx, outbound_tx, None).await;
+}
+
+/// Drive a single logical peer channel with an optional host-side graceful kick signal (`kick_rx`).
+/// When `kick_rx` resolves during an authenticated E2EE session (for example when a single relayed
+/// mobile's inbound queue overflows), the host attempts to flush an encrypted
+/// `RemoteEvent::HostShuttingDown { reason }` frame before tearing down the session.
+pub async fn run_peer_session_with_kick(
+    shared: HostShared,
+    transport: TransportKind,
     mut inbound_rx: mpsc::Receiver<Vec<u8>>,
     outbound_tx: mpsc::Sender<Vec<u8>>,
+    mut kick_rx: Option<oneshot::Receiver<String>>,
 ) {
     // Stage 1: Handshake / Pairing negotiation (strictly before encrypted session begins).
     let mut skipped_stale_encrypted = 0usize;
     let (cipher, device_id, device_name, device_platform) = loop {
-        let Some(raw) = inbound_rx.recv().await else {
+        let maybe_raw = tokio::select! {
+            biased;
+            Ok(reason) = async {
+                match kick_rx.as_mut() {
+                    Some(rx) => rx.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(250),
+                    send_handshake(
+                        &outbound_tx,
+                        &HandshakeMessage::Reject {
+                            error: RpcErrorPayload::new(
+                                ErrorCode::InternalError,
+                                format!("Connection closed by host: {reason}"),
+                            )
+                            .with_retryable(true),
+                        },
+                    ),
+                )
+                .await;
+                return;
+            }
+            raw = inbound_rx.recv() => raw,
+        };
+        let Some(raw) = maybe_raw else {
             return;
         };
         let msg: HandshakeMessage = match serde_json::from_slice(&raw) {
@@ -521,9 +561,56 @@ pub async fn run_peer_session(
     };
 
     loop {
+        if let Some(rx) = kick_rx.as_mut() {
+            if let Ok(reason) = rx.try_recv() {
+                event_seq = event_seq.saturating_add(1);
+                let wire = WireMessage::Event {
+                    seq: event_seq,
+                    event: RemoteEvent::HostShuttingDown { reason },
+                };
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(250),
+                    send_encrypted(&mut send_cipher, &outbound_tx, &wire),
+                )
+                .await;
+                break;
+            }
+        }
         tokio::select! {
+            Ok(reason) = async {
+                match kick_rx.as_mut() {
+                    Some(rx) => rx.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                event_seq = event_seq.saturating_add(1);
+                let wire = WireMessage::Event {
+                    seq: event_seq,
+                    event: RemoteEvent::HostShuttingDown { reason },
+                };
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(250),
+                    send_encrypted(&mut send_cipher, &outbound_tx, &wire),
+                )
+                .await;
+                break;
+            }
             maybe_frame = inbound_rx.recv() => {
                 let Some(frame) = maybe_frame else {
+                    if let Some(rx) = kick_rx.as_mut() {
+                        if let Ok(reason) = rx.try_recv() {
+                            event_seq = event_seq.saturating_add(1);
+                            let wire = WireMessage::Event {
+                                seq: event_seq,
+                                event: RemoteEvent::HostShuttingDown { reason },
+                            };
+                            let _ = tokio::time::timeout(
+                                Duration::from_millis(250),
+                                send_encrypted(&mut send_cipher, &outbound_tx, &wire),
+                            )
+                            .await;
+                        }
+                    }
                     break;
                 };
                 let plaintext = match recv_cipher.decrypt(&frame) {
@@ -576,6 +663,7 @@ pub async fn run_peer_session(
                                             settled: true,
                                             already_settled: false,
                                             detail: focused_session_id.clone(),
+                                            batch_results: None,
                                         }),
                                     },
                                 };

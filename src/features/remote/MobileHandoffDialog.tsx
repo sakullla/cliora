@@ -8,8 +8,10 @@ import { Badge, Button } from '../../components/ui';
 import { mobileRemote, nativeAvailable, onMobileRemoteChanged } from '../../lib/native';
 import type { IssuedPairingTicket, MobileRemoteStatus, TransportKind } from '../../types/mobileRemote';
 import { MobilePairingPanel, type PairedEventSummary } from './MobilePairingPanel';
-import { mobileNetworkRoutes, readMobileRemoteError, type MobileHandoffTarget } from './mobileRemoteHelpers';
+import { mobileNetworkRoutes, readMobileRemoteError, shouldAutoCloseHandoff, type MobileHandoffTarget } from './mobileRemoteHelpers';
 import styles from './MobileHandoffDialog.module.css';
+
+export { shouldAutoCloseHandoff };
 
 export function MobileHandoffDialog(props: Parameters<typeof HandoffSession>[0]) {
   // Discard outstanding status/ticket responses as soon as a different session is selected.
@@ -48,6 +50,7 @@ function HandoffSession({
   const mountedRef = useRef(true);
   const issueRequest = useRef(0);
   const restartingRef = useRef(false);
+  const wasEnabledRef = useRef(Boolean(initialStatus?.config.enabled));
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useEffect(() => {
@@ -56,7 +59,12 @@ function HandoffSession({
   }, []);
 
   useEffect(() => {
-    if (initialStatus) setStatus(initialStatus);
+    if (initialStatus) {
+      setStatus(initialStatus);
+      if (initialStatus.config.enabled) {
+        wasEnabledRef.current = true;
+      }
+    }
   }, [initialStatus]);
 
   const issueForTarget = useCallback(async (nextTarget: MobileHandoffTarget | null) => {
@@ -95,8 +103,12 @@ function HandoffSession({
       if (!mountedRef.current) return;
       setStatus(fresh);
       onStatusChange?.(fresh);
-      if (!fresh.config.enabled) {
-        onCloseRef.current();
+      if (fresh.config.enabled) {
+        wasEnabledRef.current = true;
+      } else {
+        if (shouldAutoCloseHandoff(wasEnabledRef.current, fresh.config.enabled)) {
+          onCloseRef.current();
+        }
         return;
       }
       if (shouldIssue && fresh.running && !fresh.listenError) {
@@ -138,7 +150,9 @@ function HandoffSession({
         if (!active || !mountedRef.current || restartingRef.current) return;
         setStatus(fresh);
         onStatusChange?.(fresh);
-        if (!fresh.config.enabled) {
+        if (fresh.config.enabled) {
+          wasEnabledRef.current = true;
+        } else if (shouldAutoCloseHandoff(wasEnabledRef.current, fresh.config.enabled)) {
           onCloseRef.current();
         }
       }).catch(() => {});
@@ -160,6 +174,9 @@ function HandoffSession({
     try {
       const next = await mobileRemote.updateConfig({ enabled: true });
       if (!mountedRef.current) return;
+      if (next.config.enabled) {
+        wasEnabledRef.current = true;
+      }
       setStatus(next);
       onStatusChange?.(next);
       if (next.running && !next.listenError) {
@@ -188,6 +205,9 @@ function HandoffSession({
       }
       const next = await mobileRemote.updateConfig({ enabled: true });
       if (!mountedRef.current) return;
+      if (next.config.enabled) {
+        wasEnabledRef.current = true;
+      }
       setStatus(next);
       onStatusChange?.(next);
       if (next.running && !next.listenError) {
