@@ -49,12 +49,10 @@ details[open] > summary > .disclosure,
 .action:disabled { cursor: not-allowed; opacity: .45; }
 .action[data-variant='primary'] {
   border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: var(--fw-semibold);
-  box-shadow: var(--shadow-accent);
 }
 .action[data-variant='primary']:hover:not(:disabled) {
   border-color: var(--accent-hover);
   background: var(--accent-hover);
-  box-shadow: var(--shadow-sm);
 }
 .action[data-variant='secondary'] { border-color: var(--line-strong); background: var(--acp-surface); color: var(--text); }
 .action[data-variant='secondary']:hover:not(:disabled) { border-color: color-mix(in srgb, var(--text) 24%, var(--line-strong)); background: var(--row-hover); }
@@ -976,7 +974,6 @@ details[open] > summary > .disclosure,
 }
 .processFilesFilterBox:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
   color: var(--accent);
 }
 .processFilesFilter,
@@ -1112,8 +1109,8 @@ details[open] > summary > .disclosure,
 }
 .tool:hover { background: color-mix(in srgb, var(--row-hover) 52%, transparent); }
 .tool[data-open] {
-  border-color: var(--line);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 52%, var(--acp-canvas));
+  border-color: transparent;
+  background: color-mix(in srgb, var(--acp-surface-subtle) 72%, var(--acp-canvas));
 }
 .tool[data-dock-waiting] {
   border-color: color-mix(in srgb, var(--acp-waiting) 20%, transparent);
@@ -1121,13 +1118,11 @@ details[open] > summary > .disclosure,
 }
 .tool[data-status='failed'] {
   border-color: transparent;
-  background: color-mix(in srgb, var(--acp-failed) 4%, var(--acp-canvas));
-  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--acp-failed) 68%, transparent);
+  background: color-mix(in srgb, var(--acp-failed) 5%, var(--acp-canvas));
 }
 .tool[data-status='in_progress'] {
   border-color: transparent;
-  background: color-mix(in srgb, var(--acp-running) 4%, var(--acp-canvas));
-  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--acp-running) 68%, transparent);
+  background: color-mix(in srgb, var(--acp-running) 5%, var(--acp-canvas));
 }
 /* A call that waits for an approval is the approval card itself: card radius, waiting line. */
 .tool[data-waiting] {
@@ -2217,8 +2212,8 @@ button.autoApproveRow:hover .autoApproveSubject,
 .diffDrawerPiece { display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0; }
 .diffDrawerFallback {
   display: flex; flex-direction: column; gap: var(--space-2); min-width: 0;
-  padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 32%, var(--acp-canvas));
+  padding: var(--space-3); border-radius: var(--radius);
+  background: color-mix(in srgb, var(--acp-surface-subtle) 52%, var(--acp-canvas));
 }
 .diffDrawerSummaryList { margin: 0; padding-left: var(--space-4); color: var(--text-2); font-size: var(--fs-caption); line-height: 1.55; }
 
@@ -2238,7 +2233,6 @@ button.autoApproveRow:hover .autoApproveSubject,
   padding: 0 var(--space-1) 0 var(--space-2_5);
   border: 1px solid var(--warning-line); border-radius: var(--radius-pill);
   background: var(--warning-soft); color: var(--warning); font-size: var(--fs-micro);
-  box-shadow: var(--shadow-xs);
 }
 .pendingBar > svg { flex: none; }
 .pendingText { flex: 0 1 auto; min-width: 0; color: var(--warning); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }

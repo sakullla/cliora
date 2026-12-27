@@ -117,7 +117,6 @@ main.content:focus, main.content:focus-visible { outline: none; }
   height: 22px;
   object-fit: contain;
   border-radius: var(--radius-logo);
-  box-shadow: var(--shadow-brandmark);
 }
 .brand-name {
   overflow: hidden;
@@ -169,8 +168,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
   background: var(--surface);
   color: var(--text);
   text-align: left;
-  box-shadow: var(--shadow-xs);
-  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
 }
 .host-switcher-trigger:hover:not(:disabled),
 .host-switcher-trigger[data-open] {
@@ -395,7 +393,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
 .nav .sidebar-update:hover:not(:disabled) .nav-glyph,
 .sidebar-update .nav-hint { color: var(--warning); }
 .sidebar-update .nav-hint { font-weight: var(--fw-semibold); }
-.sidebar-remote[data-state="ready"] .sidebar-remote-dot { background: var(--text-3); }
+.sidebar-remote[data-state="ready"] .sidebar-remote-dot { display: none; }
 .sidebar-remote[data-state="online"] .sidebar-remote-dot { background: var(--live); }
 .sidebar-remote[data-state="error"] .sidebar-remote-dot { background: var(--danger); }
 .nav .sidebar-remote[data-state="error"] :is(.nav-glyph, .nav-hint) { color: var(--danger); }
@@ -502,13 +500,13 @@ main.content:focus, main.content:focus-visible { outline: none; }
 
   .content {
     margin: var(--space-2) var(--space-2) var(--space-2) 0;
+    border: 1px solid var(--line);
     border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-canvas);
   }
   html:is([data-native="windows"], [data-native="linux"]) .shell[data-window-band] .content { margin-top: var(--window-bar-h); }
-  html:is([data-native="windows"], [data-native="linux"]) .content-workbench { margin-top: 0; margin-right: 0; border-radius: var(--radius-lg) 0 0 var(--radius-lg); }
+  html:is([data-native="windows"], [data-native="linux"]) .content-workbench { margin-top: 0; margin-right: 0; border-right: 0; border-radius: var(--radius-lg) 0 0 var(--radius-lg); }
   /* Focus mode: the session owns the whole window. */
-  .shell[data-focus="true"] .content { margin: 0; border-radius: 0; box-shadow: none; }
+  .shell[data-focus="true"] .content { margin: 0; border: 0; border-radius: 0; box-shadow: none; }
   .shell[data-focus="true"] .sidebar { visibility: hidden; }
 
   /* Folded icon-only rail (56px; 76px on macOS so traffic lights x<76, y<40 stay clear). */

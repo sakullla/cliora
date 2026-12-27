@@ -191,21 +191,24 @@
 }
 
 .sectionDot {
+  display: none;
   width: 7px;
   height: 7px;
   border-radius: var(--radius-pill);
-  background: var(--text-3);
 }
 
 .sectionDot[data-section='blocking'] {
-  background: var(--warning);
+  display: block;
+  background: var(--wait);
 }
 
 .sectionDot[data-section='failed'] {
+  display: block;
   background: var(--danger);
 }
 
 .sectionDot[data-section='review'] {
+  display: block;
   background: var(--info);
 }
 

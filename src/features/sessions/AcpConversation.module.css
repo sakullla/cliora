@@ -114,7 +114,6 @@
   margin: 0;
   min-width: 0;
   padding: var(--space-1_5) var(--space-2_5) var(--space-1_5) var(--space-3);
-  border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--acp-surface-subtle);
   color: var(--text-2);
@@ -124,7 +123,7 @@
 }
 .acpResume[data-faded] { opacity: 0; }
 .acpResume[data-resume='failed'] {
-  border-color: var(--danger-line);
+  border: 1px solid var(--danger-line);
   background: var(--danger-soft);
   color: var(--danger);
 }
@@ -247,7 +246,6 @@
   width: 48px;
   height: 48px;
   margin-bottom: var(--space-1);
-  border: 1px solid var(--accent-line);
   border-radius: var(--radius-xl);
   background: var(--accent-soft);
   color: var(--accent-ink);

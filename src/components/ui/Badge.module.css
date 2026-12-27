@@ -19,7 +19,7 @@
 /* Semantic tinted pills — every ink/fill pair verified >= 4.5:1 WCAG AA in both themes. */
 .badge[data-tone="neutral"] { color: var(--text-2); background: var(--surface-3); }
 .badge[data-tone="accent"] { color: var(--accent-ink); background: var(--accent-soft); }
-.badge[data-tone="accent"] > .dot { background: var(--live); }
+.badge[data-tone="accent"] > .dot { background: var(--accent); }
 .badge[data-tone="success"] { color: var(--success); background: var(--success-soft); }
 .badge[data-tone="info"] { color: var(--info); background: var(--info-soft); }
 .badge[data-tone="warning"] { color: var(--warning); background: var(--warning-soft); }

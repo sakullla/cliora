@@ -12,7 +12,6 @@
   border-left-width: 0;
   border-radius: 0 var(--radius) var(--radius) 0;
   background: var(--surface);
-  box-shadow: var(--shadow-xs);
   color: var(--text-2);
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
@@ -27,6 +26,5 @@
   border-left: 1px solid color-mix(in srgb, var(--on-accent) 24%, transparent);
   background: var(--accent);
   color: var(--on-accent);
-  box-shadow: var(--shadow-accent);
 }
 .split[data-split-variant="primary"] > :last-child > button:hover:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); color: var(--on-accent); }

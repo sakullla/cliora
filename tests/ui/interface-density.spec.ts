@@ -214,7 +214,7 @@ async function buildGallery() {
           <Button variant="primary" icon={<Icon name="plus" size={13} />}>主操作</Button><Button>次要</Button><Button variant="ghost">弱化</Button><Button size="sm">小</Button>
         </div>
         <div data-part="fields" style={{ display: 'flex', alignItems: 'center', gap: 8 }}><SearchField label="搜索" value="" onChange={() => {}} /><Segmented label="视图" value="a" onChange={() => {}} options={[{ value: 'a', label: '列表' }, { value: 'b', label: '网格' }]} /><Segmented size="sm" label="排序" value="a" onChange={() => {}} options={[{ value: 'a', label: '最近' }, { value: 'b', label: '名称' }]} /></div>
-        <div data-part="tags" style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Badge>标签</Badge><StatusBadge domain="session" state="error" /><StatusBadge domain="session" state="idle" /><StatusBadge domain="session" state="working" /><FilterChip>筛选</FilterChip><FilterChip active count={3}>已选</FilterChip></div>
+        <div data-part="tags" style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Badge>标签</Badge><Badge tone="accent" dot data-accent-dot-sample="">重点</Badge><StatusBadge domain="session" state="error" /><StatusBadge domain="session" state="idle" /><StatusBadge domain="session" state="working" /><FilterChip>筛选</FilterChip><FilterChip active count={3}>已选</FilterChip></div>
         <div data-part="cards" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}><Card><strong>卡片</strong><span>说明文字</span></Card><Card selected><strong>已选卡片</strong><span>说明文字</span></Card></div>
         <div data-part="fold"><p>一段很长的回复。</p><FoldButton expanded={!folded} onClick={() => setFolded(!folded)}>{folded ? '展开内容' : '收起内容'}</FoldButton></div>
         <StatusBanner tone="success" onDismiss={() => {}}>已保存</StatusBanner><StatusBanner tone="warning">需要处理</StatusBanner><StatusBanner tone="error" action={<Button size="sm">重试</Button>}>没有保存</StatusBanner>
@@ -324,6 +324,41 @@ test('shared components keep one shape per density in both themes, with reachabl
     });
     expect(selection.states).toHaveLength(3);
     for (const state of selection.states) expect(state, theme).toEqual({ fill: selection.fill, shadow: 'none', bar: 'none' });
+
+    // Non-overlay primitives stay flat (no drop shadow), accent dots use --accent (not green --live),
+    // and focused text inputs darken their border instead of drawing a 3px halo ring.
+    await page.locator('[data-part="fields"] .search-field input').focus();
+    const chrome = await page.evaluate(() => {
+      const colorOf = (token: string) => {
+        const probe = document.createElement('i');
+        probe.style.background = `var(${token})`;
+        document.body.append(probe);
+        const value = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return value;
+      };
+      const shadows = [...document.querySelectorAll('[data-part="buttons"] button, [data-card], [data-part="tags"] button, [data-part="fields"] .search-field')]
+        .map((node) => getComputedStyle(node).boxShadow);
+      const searchFrame = document.querySelector('[data-part="fields"] .search-field')!;
+      const searchStyle = getComputedStyle(searchFrame);
+      const accentDot = document.querySelector('[data-accent-dot-sample] > span')!;
+      return {
+        shadows,
+        searchBorder: searchStyle.borderTopColor,
+        searchShadow: searchStyle.boxShadow,
+        searchOutline: searchStyle.outlineStyle,
+        accentDotColor: getComputedStyle(accentDot).backgroundColor,
+        accentColor: colorOf('--accent'),
+        liveColor: colorOf('--live'),
+      };
+    });
+    for (const shadow of chrome.shadows) expect(shadow, theme).toBe('none');
+    expect(chrome.searchShadow, theme).toBe('none');
+    expect(chrome.searchOutline, theme).toBe('none');
+    expect(chrome.searchBorder, theme).toBe(chrome.accentColor);
+    expect(chrome.accentDotColor, theme).toBe(chrome.accentColor);
+    expect(chrome.accentDotColor, theme).not.toBe(chrome.liveColor);
+    await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
   }
   await expect(page.locator('[data-list-row][data-selected]').getByText('已选中')).toHaveCSS('font-weight', '600');
 

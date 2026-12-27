@@ -56,14 +56,14 @@
 .tabs button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1_5); min-height: var(--segmented-h); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-medium); white-space: nowrap; transition: color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
 .tabs button::after { display: none; }
 .tabs button:hover { background: var(--row-hover); color: var(--text); }
-.tabs button.active { background: var(--segment-raised); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-pill-active); }
+.tabs button.active { background: var(--segment-raised); color: var(--text); font-weight: var(--fw-semibold); }
 .tabs button:focus-visible, .theme-choice button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 
 /* Unified state panel (loading, empty, no-results, error, stale, offline). */
 .empty-state { --state-ink: var(--text-2); --state-bg: var(--surface-2); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-1_5); min-height: 200px; padding: var(--space-8) var(--space-6); color: var(--text-2); text-align: center; animation: reveal var(--medium) var(--ease); }
 .empty-state[data-state="error"] { --state-ink: var(--danger); --state-bg: var(--danger-soft); }
 .empty-state:is([data-state="stale"], [data-state="offline"]) { --state-ink: var(--warning); --state-bg: var(--warning-soft); }
-.empty-symbol { display: grid; place-items: center; flex: none; width: 44px; height: 44px; margin-bottom: var(--space-1_5); border: 1px solid var(--line); border-radius: var(--radius-lg); color: var(--state-ink, var(--text-2)); background: var(--state-bg, var(--surface-2)); box-shadow: var(--shadow-xs); }
+.empty-symbol { display: grid; place-items: center; flex: none; width: 44px; height: 44px; margin-bottom: var(--space-1_5); border-radius: var(--radius-lg); color: var(--state-ink, var(--text-2)); background: var(--state-bg, var(--surface-2)); }
 .empty-state h2 { font-size: var(--fs-heading); color: var(--text); font-weight: var(--fw-semibold); letter-spacing: -.015em; }
 .empty-state p { font-size: var(--fs-body); max-width: 420px; line-height: 1.6; color: var(--text-3); overflow-wrap: anywhere; }
 .empty-state-action { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); margin-top: var(--space-2_5); }
@@ -89,9 +89,9 @@
 .theme-choice { display: inline-grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-0_5); flex: 0 1 312px; padding: var(--space-0_5); border: 1px solid var(--line-subtle); border-radius: var(--radius); background: var(--surface-3); }
 .theme-choice button { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1_5); min-height: var(--segmented-h); padding: 0 var(--space-2_5); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-medium); white-space: nowrap; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
 .theme-choice button:hover:not(:disabled) { color: var(--text); }
-.theme-choice button[aria-checked="true"] { background: var(--segment-raised); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-pill-active); }
+.theme-choice button[aria-checked="true"] { background: var(--segment-raised); color: var(--text); font-weight: var(--fw-semibold); }
 
-.tool-logo { display: inline-flex; flex: none; align-items: center; justify-content: center; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-logo); background: var(--surface); color: var(--text-2); box-shadow: var(--shadow-logo); }
+.tool-logo { display: inline-flex; flex: none; align-items: center; justify-content: center; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-logo); background: var(--surface); color: var(--text-2); }
 .tool-logo img { width: 100%; height: 100%; object-fit: contain; }
 .tool-logo-dark { display: none; }
 .tool-logo-pale { background: var(--tool-logo-pale); }
@@ -173,7 +173,7 @@ dialog[open] ~ .confirmation-dialog::backdrop {
 .command-badge[data-tone="warning"] { background: var(--warning-soft); color: var(--warning); }
 .command-badge[data-tone="danger"] { background: var(--danger-soft); color: var(--danger); }
 .command-shortcut { flex: none; min-width: auto; padding: 0 var(--space-1_5); border: 1px solid var(--line-strong); border-radius: var(--radius-xs); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-micro); line-height: 18px; }
-.command-secondary, .command-secondary:hover:not(:disabled) { flex: none; min-height: var(--control-h-xs); padding: 0 var(--space-2); border: 1px solid var(--control-line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); box-shadow: var(--shadow-xs); transition: border-color var(--fast) var(--ease), color var(--fast) var(--ease); }
+.command-secondary, .command-secondary:hover:not(:disabled) { flex: none; min-height: var(--control-h-xs); padding: 0 var(--space-2); border: 1px solid var(--control-line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); transition: border-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .command-secondary:hover:not(:disabled) { border-color: var(--control-line-hover); color: var(--text); background: var(--surface); }
 @media (hover: hover) {
   .command-item-wrap > .command-secondary { position: absolute; right: var(--space-2); opacity: 0; }
@@ -238,7 +238,6 @@ dialog[open] ~ .confirmation-dialog::backdrop {
   font-size: var(--fs-control);
   font-weight: var(--fw-medium);
   white-space: nowrap;
-  box-shadow: var(--shadow-xs);
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
 .dialog-footer > button:not([data-variant]):hover:not(:disabled) { background: var(--surface-hover); border-color: var(--control-line-hover); }
@@ -297,7 +296,7 @@ button[data-copied="true"], button[data-copied="true"]:hover:not(:disabled) { ba
 .toast:hover .toast-text, .toast:focus-within .toast-text { -webkit-line-clamp: unset; }
 .toast-count { flex: none; margin-top: 1px; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--surface-3); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-semibold); line-height: 18px; font-variant-numeric: tabular-nums; }
 .toast-count::before { content: "×" attr(data-count); }
-.toast > .toast-action { display: inline-flex; align-items: center; justify-content: center; flex: none; min-height: var(--control-h-xs); padding: 0 var(--space-2); border: 1px solid var(--control-line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-semibold); box-shadow: var(--shadow-xs); transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease); }
+.toast > .toast-action { display: inline-flex; align-items: center; justify-content: center; flex: none; min-height: var(--control-h-xs); padding: 0 var(--space-2); border: 1px solid var(--control-line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-semibold); transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease); }
 .toast > .toast-action:hover:not(:disabled) { border-color: var(--control-line-hover); background: var(--row-hover); }
 .toast > .toast-close { display: inline-flex; align-items: center; justify-content: center; flex: none; width: var(--control-h-xs); min-height: var(--control-h-xs); margin-left: var(--space-0_5); padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-3); box-shadow: none; opacity: .75; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), opacity var(--fast) var(--ease); }
 .toast:hover > .toast-close, .toast > .toast-close:focus-visible { opacity: 1; }

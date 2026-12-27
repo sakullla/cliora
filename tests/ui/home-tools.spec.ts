@@ -1861,3 +1861,32 @@ test('a path without room for all of it keeps its folder, and same-named folders
   await expect.poll(async () => (await read()).every((line) => line.seen === line.text)).toBe(true);
   await expectReadable(page.locator('main.content'));
 });
+
+test('installed managed tools without a version omit an idle green dot', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string) => {
+          if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'light' }, tools: [{ id: 'codex', name: 'Codex' }] };
+          if (command === 'list_cli_adapters') return { registered: [{ id: 'codex', name: 'Codex', interfaceFormats: [] }], managedIds: ['codex'], preservedUnknown: [] };
+          if (command === 'get_registered_tool_workspace') return {
+            probe: { selectedPath: 'C:/codex.cmd', installations: [{ path: 'C:/codex.cmd', version: null, status: 'available' }], nativeFiles: [], nativeWrites: { state: 'supported', reason: '' }, interfaceFormats: [], providerPresets: [], dependencies: [], installUrl: '', upgradeHint: '' },
+            profiles: [], binding: null, snapshots: [], recoveryNeeded: [], common: null, customPath: null,
+          };
+          if (command === 'get_launch_settings') return { selected: 'auto', terminals: [{ id: 'auto', label: '系统默认', available: true }], cliMode: 'normal', projectMode: 'normal' };
+          if (command === 'get_tray_status') return { available: false, error: null };
+          if (command === 'plugin:event|listen' || command === 'plugin:event|unlisten') return 1;
+          if (command.startsWith('list_')) return [];
+          return null;
+        },
+      },
+    });
+  });
+  await page.goto('/');
+  await openHome(page);
+  const badge = page.getByLabel('受管理工具').locator('[data-tool-row] [data-status="managedTool.ok"]').first();
+  await expect(badge).toBeVisible();
+  // An idle installed CLI renders its label only, with no status dot child before the label.
+  await expect(badge.locator('> span')).toHaveCount(1);
+});

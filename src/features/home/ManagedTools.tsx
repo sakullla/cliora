@@ -572,7 +572,7 @@ export function ManagedTools({ tools, launchPreferences, visible = true, remoteT
       const version = statusState !== 'ok' ? null : isRemote ? remote?.version || null : workspace?.probe.installations.find((item) => item.path === workspace.probe.selectedPath)?.version ?? null;
       const status = version
         ? <span className={styles.version} data-status="managedTool.ok" title={t('home.tools.versionTitle', { version })}>{version}</span>
-        : <StatusBadge dot={statusState !== 'missing'} domain="managedTool" state={statusState} />;
+        : <StatusBadge dot={statusState !== 'missing' && statusState !== 'ok'} domain="managedTool" state={statusState} />;
       // Install guidance and the edit entry after a failure are recovery paths, so they stay on the row;
       // for a healthy tool the edit entry sits in the row menu.
       const recovery = (workspace && !installed) || !!loaded?.error || line?.tone === 'error';

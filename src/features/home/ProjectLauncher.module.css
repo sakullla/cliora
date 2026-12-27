@@ -30,7 +30,7 @@
 .contextProfile::before { content: '· '; }
 .modeBadge { flex: none; }
 /* Quiet filter chip matches the repository toolbar chips. */
-.listTools > button[aria-pressed]:not([aria-pressed="true"]) { border-color: var(--line-subtle); background: var(--surface-2); }
+.listTools > button[aria-pressed]:not([aria-pressed="true"]) { border-color: transparent; background: var(--surface-2); }
 /* A host lists folders without a last use, so the folder has that room too. */
 .remotePlace { grid-column: 3 / 5; }
 .toolSelect { flex: 0 1 auto; width: auto; max-width: 150px; margin-right: var(--space-1); }
@@ -74,7 +74,7 @@
 .infoList { display: grid; gap: var(--space-2_5); margin: 0; }
 .infoRow { display: grid; gap: var(--space-1); min-width: 0; }
 .infoRow > dt { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
-.infoRow > dd { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2_5); min-width: 0; margin: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+.infoRow > dd { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2_5); min-width: 0; margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius); background: var(--surface-2); }
 .infoValue, .infoValueMono { flex: 1 1 220px; min-width: 0; color: var(--text); font-size: var(--fs-body); overflow-wrap: anywhere; user-select: text; }
 .infoValueMono { font-family: var(--font-mono); font-size: var(--fs-control); }
 .infoActions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); }
@@ -114,7 +114,7 @@
 .editRow > span:first-child { flex: 1 1 220px; min-width: 0; color: var(--text-2); font-size: var(--fs-body); line-height: 1.5; }
 .editRow[data-tone="warning"] > span:first-child { color: var(--warning); font-weight: var(--fw-medium); }
 .editRowActions { display: inline-flex; flex-wrap: wrap; gap: var(--space-1_5); }
-.projectPath { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-2_5); min-width: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); color: var(--text-3); }
+.projectPath { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-2_5); min-width: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius); background: var(--surface-2); color: var(--text-3); }
 .projectPath > svg { flex: none; }
 .projectPath small { flex: 1 1 200px; min-width: 0; color: var(--text); font-family: var(--font-mono); font-size: var(--fs-control); overflow-wrap: anywhere; }
 .pathActions { display: inline-flex; flex: none; gap: var(--space-1); }
@@ -131,4 +131,4 @@
 .errorTitle { font-weight: var(--fw-semibold); }
 .errorAction, .errorAction:hover:not(:disabled) { flex: none; border-color: var(--danger-line); color: var(--danger); }
 .errorHint { flex: 1 1 auto; min-width: 0; color: var(--text-2); font-size: var(--fs-micro); }
-.feedback { border-color: var(--line); background: var(--surface-2); color: var(--text); }
+.feedback { background: var(--surface-2); color: var(--text); }

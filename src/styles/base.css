@@ -56,7 +56,6 @@ kbd {
   text-align: center;
   color: var(--text-2);
   background: var(--surface-2);
-  box-shadow: var(--shadow-xs);
 }
 
 :focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
@@ -83,19 +82,22 @@ kbd {
   color: var(--text);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
-  box-shadow: var(--shadow-xs);
-  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease), background-color var(--fast) var(--ease);
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
 }
 :where(textarea) { padding: var(--space-2) var(--space-2_5); line-height: 1.55; resize: vertical; }
 :where(input, textarea) { caret-color: var(--accent); }
 :where(input, select, textarea)::placeholder { color: var(--text-3); }
 :where(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea):hover:not(:disabled):not(:focus) { border-color: var(--control-line-hover); }
-/* One crisp accent border + subtle halo ring. Zero specificity so modules override cleanly. */
-:where(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea):focus {
-  outline: var(--focus-ring);
-  outline-offset: -1px;
+/* Text inputs darken their border on focus instead of adding a halo ring; zero specificity lets modules override cleanly. */
+:where(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), textarea):focus,
+:where(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), textarea):focus-visible {
+  outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-ring);
+  box-shadow: none;
+}
+:where(select):focus {
+  border-color: var(--accent);
+  box-shadow: none;
 }
 /* A composite field (tags, search with buttons) draws the one focus ring on its frame through
    :focus-within; the control inside stays flat instead of drawing a second ring. */

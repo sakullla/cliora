@@ -1449,15 +1449,15 @@
 }
 
 .subagentDot {
+  display: none;
   flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--text-3);
 }
-.subagentDot[data-state='running'] { background: var(--live); }
-.subagentDot[data-state='action'] { background: var(--wait); }
-.subagentDot[data-state='failed'] { background: var(--danger); }
+.subagentDot[data-state='running'] { display: block; background: var(--live); }
+.subagentDot[data-state='action'] { display: block; background: var(--wait); }
+.subagentDot[data-state='failed'] { display: block; background: var(--danger); }
 
 .subagentBreadcrumb {
   display: flex;

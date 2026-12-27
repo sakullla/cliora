@@ -15,7 +15,6 @@
   line-height: 1.25;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: var(--shadow-xs);
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .chip[data-size="sm"] {

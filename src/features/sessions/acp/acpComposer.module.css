@@ -1416,9 +1416,9 @@
 }
 .askNoteTextarea:focus {
   outline: none;
-  border-color: color-mix(in srgb, var(--accent) 72%, var(--line-strong));
+  border-color: var(--accent);
   background: var(--acp-canvas);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: none;
 }
 .askNoteTextarea[aria-invalid='true'] {
   border-color: color-mix(in srgb, var(--danger) 70%, var(--line-strong));
@@ -1436,13 +1436,13 @@
   position: relative; z-index: 4; display: flex; flex: none; align-items: center; gap: var(--space-1_5);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
   padding: var(--space-1_5) var(--space-2_5);
-  border: 1px solid var(--line); border-radius: var(--radius);
+  border-radius: var(--radius);
   background: var(--acp-surface-subtle); color: var(--text-2); font-size: var(--fs-micro);
 }
 .askExpiredBanner > span { flex: 1 1 auto; min-width: 0; }
 .askExpiredInline {
   display: flex; align-items: center; gap: var(--space-1_5); margin: var(--space-2) var(--space-3) 0;
-  padding: var(--space-1) var(--space-2); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: var(--space-1) var(--space-2); border-radius: var(--radius);
   background: var(--acp-surface-subtle); color: var(--text-2); font-size: var(--fs-micro);
 }
 .askExpiredInline > span { flex: 1 1 auto; min-width: 0; }
@@ -1450,7 +1450,7 @@
 .askBackgroundNote {
   display: inline-flex; align-items: center; gap: var(--space-1_5); margin: 0;
   padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--line); border-radius: var(--radius);
+  border-radius: var(--radius);
   background: var(--acp-surface-subtle); color: var(--text-2);
   font-size: var(--fs-micro); line-height: 1.45;
 }
@@ -1467,7 +1467,7 @@
   background: color-mix(in srgb, var(--acp-canvas) 82%, var(--acp-surface-subtle)); color: var(--text); font: inherit; font-size: var(--fs-caption); box-shadow: none;
   transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
-.fieldInput:focus { border-color: color-mix(in srgb, var(--accent) 72%, var(--line-strong)); background: var(--acp-canvas); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
+.fieldInput:focus { border-color: var(--accent); background: var(--acp-canvas); box-shadow: none; }
 .fieldInput[aria-invalid='true'] { border-color: color-mix(in srgb, var(--danger) 70%, var(--line-strong)); }
 /* The app's text-input rule (base.css) outranks a single class and would give text
    fields the body size and app colour: then a text field (32em of a larger font) is
@@ -1624,7 +1624,7 @@ button.historyMain:focus-visible::before { outline: var(--focus-ring); outline-o
 .diagnostics { display: flex; flex-direction: column; gap: var(--space-2_5); min-width: 0; }
 .diagnosticsHead {
   display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-2) var(--space-3); min-width: 0;
-  padding: var(--space-2_5) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2);
+  padding: var(--space-2_5) var(--space-3); border-radius: var(--radius); background: var(--surface-2);
 }
 .diagnosticsMeta { display: flex; flex: 1 1 20em; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .diagnosticsActions { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); margin-left: auto; }
@@ -1634,7 +1634,7 @@ button.historyMain:focus-visible::before { outline: var(--focus-ring); outline-o
 .diagnosticsAgent[data-acp-transport-error] { color: var(--danger); }
 .diagnosticsText {
   max-height: min(420px, 55vh); margin: 0; padding: var(--space-2_5) var(--space-3); overflow: auto;
-  border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2);
+  border-radius: var(--radius-sm); background: var(--surface-2);
   color: var(--text); font-family: var(--font-mono); font-size: var(--fs-micro); line-height: 1.55;
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
@@ -1649,7 +1649,7 @@ button.historyMain:focus-visible::before { outline: var(--focus-ring); outline-o
 .historyFallback {
   display: flex; flex-direction: column; gap: var(--space-2); min-width: 0;
   padding: var(--space-2_5) var(--space-3);
-  border: 1px solid var(--line); border-radius: var(--radius);
+  border-radius: var(--radius);
   background: var(--surface-2);
 }
 .historyFallbackHead {
@@ -1679,7 +1679,7 @@ button.historyMain:focus-visible::before { outline: var(--focus-ring); outline-o
   resize: vertical;
 }
 .historySummaryEditor:focus {
-  outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring);
+  outline: none; border-color: var(--accent); box-shadow: none;
 }
 .historySummaryFoot {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2);
@@ -1697,7 +1697,7 @@ button.historyMain:focus-visible::before { outline: var(--focus-ring); outline-o
 .exportNotice {
   display: flex; align-items: flex-start; gap: var(--space-1_5); margin: 0;
   padding: var(--space-2) var(--space-2_5);
-  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  border-radius: var(--radius-sm);
   background: var(--surface-2); color: var(--text-2); font-size: var(--fs-micro); line-height: 1.45;
 }
 .exportNotice > svg { flex: none; margin-top: 1px; color: var(--text-3); }
@@ -1708,7 +1708,7 @@ button.historyMain:focus-visible::before { outline: var(--focus-ring); outline-o
 .exportSize { color: var(--text-3); font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .exportPreview {
   max-height: min(360px, 48vh); margin: 0; padding: var(--space-2_5) var(--space-3); overflow: auto;
-  border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2);
+  border-radius: var(--radius-sm); background: var(--surface-2);
   color: var(--text); font-family: var(--font-mono); font-size: var(--fs-micro); line-height: 1.5;
   white-space: pre-wrap; overflow-wrap: anywhere;
 }

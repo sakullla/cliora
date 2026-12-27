@@ -13,8 +13,7 @@
   font-weight: var(--fw-medium);
   line-height: 1.2;
   white-space: nowrap;
-  box-shadow: var(--shadow-xs);
-  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .button[data-size="sm"] { min-height: var(--control-h-sm); padding: 0 var(--control-pad-x-sm); }
 .button:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--control-line-hover); }
@@ -29,7 +28,6 @@
   background: var(--accent);
   color: var(--on-accent);
   font-weight: var(--fw-semibold);
-  box-shadow: var(--shadow-accent);
 }
 .button[data-variant="primary"]:hover:not(:disabled) {
   border-color: var(--accent-hover);
