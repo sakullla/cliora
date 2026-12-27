@@ -49,6 +49,7 @@ export function WorkbenchMenu({
   const submenuRef = useRef<HTMLDivElement>(null);
   const hoverTimerRef = useRef<number>(0);
   const focusSubmenuOnOpenRef = useRef(false);
+  const openedByHoverIdRef = useRef<string | null>(null);
   const restoredOnCloseRef = useRef(false);
   const triggerRef = useRef<HTMLElement | null>(trigger);
   triggerRef.current = trigger;
@@ -92,6 +93,7 @@ export function WorkbenchMenu({
 
   const closeAndRestoreFocus = useCallback(() => {
     clearHoverTimer();
+    openedByHoverIdRef.current = null;
     onClose();
     restoreTriggerFocus();
   }, [clearHoverTimer, onClose, restoreTriggerFocus]);
@@ -100,6 +102,7 @@ export function WorkbenchMenu({
     clearHoverTimer();
     const targetId = submenuId ?? openSubmenuId;
     focusSubmenuOnOpenRef.current = false;
+    openedByHoverIdRef.current = null;
     if (targetId) {
       const parent = rootRef.current?.querySelector<HTMLButtonElement>(`[data-submenu-id="${CSS.escape(targetId)}"]`);
       parent?.focus({ preventScroll: true });
@@ -130,6 +133,7 @@ export function WorkbenchMenu({
       lastMenuKeyRef.current = menuKey;
       clearHoverTimer();
       focusSubmenuOnOpenRef.current = false;
+      openedByHoverIdRef.current = null;
       restoredOnCloseRef.current = false;
       setOpenSubmenuId(null);
       setSubmenuBox(null);
@@ -199,6 +203,7 @@ export function WorkbenchMenu({
     const onMouseDown = (event: Event) => {
       if (insideMenus(event.target)) return;
       clearHoverTimer();
+      openedByHoverIdRef.current = null;
       onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -213,6 +218,7 @@ export function WorkbenchMenu({
     };
     const closeImmediate = () => {
       clearHoverTimer();
+      openedByHoverIdRef.current = null;
       onClose();
     };
     const onScroll = (event: Event) => {
@@ -247,6 +253,7 @@ export function WorkbenchMenu({
 
   const openSubmenuKeyboard = useCallback((id: string) => {
     clearHoverTimer();
+    openedByHoverIdRef.current = null;
     if (openSubmenuId === id && submenuRef.current) {
       enabledMenuItems(submenuRef.current)[0]?.focus({ preventScroll: true });
       return;
@@ -285,6 +292,7 @@ export function WorkbenchMenu({
     const target = items[next];
     if (openSubmenuId && target?.dataset.submenuId !== openSubmenuId) {
       clearHoverTimer();
+      openedByHoverIdRef.current = null;
       setOpenSubmenuId(null);
       setSubmenuBox(null);
     }
@@ -329,6 +337,7 @@ export function WorkbenchMenu({
     hoverTimerRef.current = window.setTimeout(() => {
       hoverTimerRef.current = 0;
       focusSubmenuOnOpenRef.current = false;
+      openedByHoverIdRef.current = id;
       setOpenSubmenuId(id);
     }, openSubmenuId ? SUBMENU_HOVER_CLOSE_MS : SUBMENU_HOVER_OPEN_MS);
   }, [clearHoverTimer, openSubmenuId]);
@@ -338,6 +347,7 @@ export function WorkbenchMenu({
     if (!openSubmenuId) return;
     hoverTimerRef.current = window.setTimeout(() => {
       hoverTimerRef.current = 0;
+      openedByHoverIdRef.current = null;
       setOpenSubmenuId(null);
       setSubmenuBox(null);
     }, SUBMENU_HOVER_CLOSE_MS);
@@ -358,6 +368,7 @@ export function WorkbenchMenu({
       onClick={(event) => {
         event.stopPropagation();
         clearHoverTimer();
+        openedByHoverIdRef.current = null;
         node.onSelect?.();
         if (!node.keepOpen) onClose();
       }}
@@ -404,7 +415,14 @@ export function WorkbenchMenu({
             event.stopPropagation();
             clearHoverTimer();
             focusSubmenuOnOpenRef.current = false;
-            setOpenSubmenuId((current) => (current === node.id ? null : node.id));
+            const wasOpenedByHover = openedByHoverIdRef.current === node.id;
+            openedByHoverIdRef.current = null;
+            setOpenSubmenuId((current) => {
+              if (current === node.id) {
+                return wasOpenedByHover ? node.id : null;
+              }
+              return node.id;
+            });
           }}
         >
           <Icon name={node.icon} size={14} />

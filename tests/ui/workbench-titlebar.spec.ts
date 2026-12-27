@@ -193,12 +193,17 @@ test('the redesigned More menu stays <= 8 level-1 entries across three groups wi
   const createIcons = await createSub.evaluate((root) =>
     [...root.querySelectorAll('[role="menuitem"]')].map((child) => child.querySelector('svg[data-icon]')?.getAttribute('data-icon') ?? ''),
   );
-  await menu.locator('[data-workbench-menu-more]').click();
+  // Hovering until the submenu opens and then clicking keeps it open; a second click toggles it closed.
+  await menu.locator('[data-workbench-menu-more]').hover();
   const viewSub = page.locator('[data-workbench-menu="submenu"][data-submenu-for="stage-more-submenu"]');
+  await expect(viewSub).toBeVisible();
+  await menu.locator('[data-workbench-menu-more]').click();
   await expect(viewSub).toBeVisible();
   const viewIcons = await viewSub.evaluate((root) =>
     [...root.querySelectorAll('[role="menuitem"]')].map((child) => child.querySelector('svg[data-icon]')?.getAttribute('data-icon') ?? ''),
   );
+  await menu.locator('[data-workbench-menu-more]').click();
+  await expect(viewSub).toHaveCount(0);
   const allActionIcons = [...topIcons.filter((icon) => icon !== 'more' && icon !== 'splitPlus'), ...createIcons, ...viewIcons];
   expect(new Set(allActionIcons).size).toBe(allActionIcons.length);
 });
