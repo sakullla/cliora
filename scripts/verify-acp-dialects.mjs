@@ -114,14 +114,19 @@ function runOfflineChecks() {
     });
   }
 
-  // 2. Zero concrete CLI ID dispatch in shared src-tauri/src/acp/.
-  const sharedDir = join(ROOT, 'src-tauri/src/acp');
+  // 2. Zero concrete CLI ID dispatch in shared src-tauri/src/acp/ and src-tauri/crates/cliora-acp-core/src/.
+  const sharedDirs = [
+    join(ROOT, 'src-tauri/src/acp'),
+    join(ROOT, 'src-tauri/crates/cliora-acp-core/src'),
+  ];
   const violations = [];
-  for (const file of collectRsFiles(sharedDir)) {
-    const prodCode = stripCfgTests(readFileSync(file, 'utf8'));
-    for (const pattern of FORBIDDEN_SHARED_CLI_DISPATCH) {
-      if (pattern.test(prodCode)) {
-        violations.push(`${file.slice(ROOT.length + 1)} matched ${pattern}`);
+  for (const sharedDir of sharedDirs) {
+    for (const file of collectRsFiles(sharedDir)) {
+      const prodCode = stripCfgTests(readFileSync(file, 'utf8'));
+      for (const pattern of FORBIDDEN_SHARED_CLI_DISPATCH) {
+        if (pattern.test(prodCode)) {
+          violations.push(`${file.slice(ROOT.length + 1)} matched ${pattern}`);
+        }
       }
     }
   }
@@ -129,7 +134,7 @@ function runOfflineChecks() {
     name: 'zero-shared-cli-dispatch',
     ok: violations.length === 0,
     detail: violations.length === 0
-      ? 'src-tauri/src/acp/ has zero concrete CLI ID branches'
+      ? 'src-tauri/src/acp/ and src-tauri/crates/cliora-acp-core/src/ have zero concrete CLI ID branches'
       : violations.join('; '),
   });
 

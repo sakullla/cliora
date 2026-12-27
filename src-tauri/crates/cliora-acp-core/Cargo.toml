@@ -1,8 +1,8 @@
 [package]
 name = "cliora-acp-core"
-version = "0.4.296"
-edition = "2021"
-rust-version = "1.100"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 
 [lints]
 workspace = true

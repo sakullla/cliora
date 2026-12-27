@@ -8,6 +8,11 @@ members = [
 ]
 resolver = "2"
 
+[workspace.package]
+version = "0.4.296"
+edition = "2021"
+rust-version = "1.100"
+
 [workspace.lints.rust]
 # rustc excludes linker_messages from the warnings lint group.
 linker_messages = "deny"

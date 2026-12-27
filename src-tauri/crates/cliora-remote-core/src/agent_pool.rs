@@ -1167,8 +1167,8 @@ mod tests {
             "cliora-remote-agent"
         };
         let candidates = [
-            manifest_dir.join("../remote-agent/target/debug").join(bin_name),
-            manifest_dir.join("../remote-agent/target/release").join(bin_name),
+            manifest_dir.join("../../../remote-agent/target/debug").join(bin_name),
+            manifest_dir.join("../../../remote-agent/target/release").join(bin_name),
         ];
         candidates.into_iter().find(|path| path.is_file())
     }

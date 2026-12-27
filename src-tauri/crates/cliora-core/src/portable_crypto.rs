@@ -604,7 +604,7 @@ mod kdf_memory_tests {
         const CHILD: &str = "CLIORA_KDF_FOOTPRINT_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "portable::crypto::kdf_memory_tests::unlocking_returns_its_working_memory", "--test-threads=1"])
+                .args(["--exact", "portable_crypto::kdf_memory_tests::unlocking_returns_its_working_memory", "--test-threads=1"])
                 .env(CHILD, "1")
                 .status()
                 .unwrap();

@@ -444,7 +444,36 @@ test('release.yml, ci.yml, tauri.conf.json, Cargo.toml, and .gitignore enforce r
 
   const version = readDefaultVersion(REPO_ROOT);
   assert.equal(readCargoPackageVersion(path.join(REPO_ROOT, 'remote-agent', 'Cargo.toml')), version);
-  assert.equal(readCargoPackageVersion(path.join(REPO_ROOT, 'src-tauri', 'Cargo.toml')), version);
+  const tauriCargoPath = path.join(REPO_ROOT, 'src-tauri', 'Cargo.toml');
+  assert.equal(readCargoPackageVersion(tauriCargoPath), version);
+  const tauriCargoToml = fs.readFileSync(tauriCargoPath, 'utf8');
+  const workspacePackageMatch = tauriCargoToml.match(
+    /\[workspace\.package\][\s\S]*?(?=\r?\n\[|$)/,
+  );
+  assert.ok(workspacePackageMatch, 'src-tauri/Cargo.toml must define [workspace.package]');
+  assert.match(
+    workspacePackageMatch[0],
+    new RegExp(`^version\\s*=\\s*"${version.replaceAll('.', '\\.')}"\\s*$`, 'm'),
+    'src-tauri/Cargo.toml [workspace.package] version must match tauri.conf.json',
+  );
+  const cratesDir = path.join(REPO_ROOT, 'src-tauri', 'crates');
+  const crateDirs = fs
+    .readdirSync(cratesDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  assert.ok(crateDirs.length > 0, 'src-tauri/crates must contain workspace member crates');
+  for (const crateDir of crateDirs) {
+    const memberTomlPath = path.join(cratesDir, crateDir, 'Cargo.toml');
+    const memberToml = fs.readFileSync(memberTomlPath, 'utf8');
+    const memberPackageMatch = memberToml.match(/\[package\][\s\S]*?(?=\r?\n\[|$)/);
+    assert.ok(memberPackageMatch, `${memberTomlPath} must define [package]`);
+    assert.match(
+      memberPackageMatch[0],
+      /^version(?:\.workspace\s*=\s*true|\s*=\s*\{\s*workspace\s*=\s*true\s*\})\s*$/m,
+      `${memberTomlPath} must inherit workspace version via version.workspace = true`,
+    );
+  }
 
   const releaseYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
   assert.match(releaseYml, /^\s{2}build-remote-agents:/m);

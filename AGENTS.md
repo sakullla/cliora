@@ -30,7 +30,7 @@ The app registers the `cliora://` scheme through the deep-link plugin; `cliora:/
 - `npm run verify`: run Node tests, Playwright tests, and the frontend build.
 - `npm run test:unit:all`: run Rust workspace library tests (`--workspace --lib`), then Node tests.
 - `cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib`: run all Rust workspace library tests.
-- `cargo test --manifest-path src-tauri/Cargo.toml -p cliora-core --lib` (or `-p cliora-storage`, `-p cliora-acp-core`, `-p cliora-remote-core`): fast incremental compile & test for non-Tauri core crates (`[profile.dev]` and `[profile.test]` use `debug = "line-tables-only"` while preserving `opt-level = 3` on `argon2`/`blake2`; same-machine Windows incremental compile+test: `cliora-core` ~2.4s, `cliora-storage` ~2.4s, `cliora-acp-core` ~2.4s, `cliora-remote-core` ~8.5s, warm `--workspace --all-targets` clippy ~1.2s vs 44.3s pre-split).
+- `cargo test --manifest-path src-tauri/Cargo.toml -p cliora-core --lib` (or `-p cliora-storage`, `-p cliora-acp-core`, `-p cliora-remote-core`): fast incremental compile & test for non-Tauri core crates (`[profile.dev]` and `[profile.test]` use `debug = "line-tables-only"` while preserving `opt-level = 3` on `argon2`/`blake2`; same-machine Windows incremental compile+test: `cliora-core` ~2.4s, `cliora-storage` ~2.4s, `cliora-acp-core` ~2.4s, `cliora-remote-core` ~8.5s; warm no-op `--workspace --all-targets` clippy ~1.2s vs 44.3s pre-split full clippy; full post-split `cargo test --workspace --lib` timing is recorded after workspace test pruning).
 - `cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets`: run the Rust workspace lint check used in CI.
 - `npm run tauri build -- --no-bundle`: build a desktop executable.
 

@@ -183,7 +183,7 @@ async function requireSuccess(command, args, options) {
 async function fingerprint() {
   const listing = await requireSuccess('git', [
     'ls-files', '-co', '--exclude-standard', '-z', '--',
-    'src-tauri/src', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock',
+    'src-tauri/src', 'src-tauri/crates', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock',
     'src/adapters', 'src/assets/tools', 'tests/fixtures/omp',
     'scripts/verify-omp-native.mjs',
   ]);

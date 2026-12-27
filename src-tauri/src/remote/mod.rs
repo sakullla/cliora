@@ -16,8 +16,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
-#[cfg(not(windows))]
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::adapters::{CliAdapter, RemoteOs, RemotePathAnchor};
@@ -56,7 +54,7 @@ pub use cliora_remote_core::{
 };
 #[cfg(unix)]
 pub(crate) use cliora_remote_core::kill_owned_process_group;
-#[cfg(not(windows))]
+#[cfg(all(test, not(windows)))]
 use cliora_remote_core::control_socket_path;
 
 use read_cache::CacheDomain;
