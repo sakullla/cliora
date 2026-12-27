@@ -23,7 +23,6 @@ const LABELS = {
   restartSession: '重新启动',
   restartHint: '重启提示',
   acpFallbackTerminal: '改用终端启动',
-  openInIde: '在 IDE 打开',
   companionTerminal: '伴随终端',
   companionTerminalShortcut: 'Ctrl+`',
   moreSubmenuLabel: '查看与设置',
@@ -71,7 +70,6 @@ const FULL_ACP = {
   canHandoff: true,
   detailView: false,
   findOpen: false,
-  canOpenInIde: true,
   canCompanionTerminal: true,
   companionOpen: false,
   canContinueOnMobile: true,
@@ -108,7 +106,7 @@ test('the redesigned stage More menu has 3 clean groups, concise submenus, and r
 
   assert.deepEqual(groupsOf(nodes), [
     ['find-session', 'acp-history', 'stage-create-submenu'],
-    ['stage-open-ide', 'companion-terminal', 'stage-more-submenu'],
+    ['companion-terminal', 'stage-more-submenu'],
     ['close-session'],
   ]);
   const dividers = nodes.filter((node) => node.kind === 'divider').map((node) => node.id);
@@ -126,6 +124,7 @@ test('the redesigned stage More menu has 3 clean groups, concise submenus, and r
   const actions = flattenMenuActions(nodes);
   const actionIds = new Set(actions.map((action) => action.id));
   for (const removed of [
+    'stage-open-ide',
     'stage-split',
     'global-inbox',
     'acp-outline',
@@ -160,7 +159,6 @@ test('the stage More menu gives each entry its own unique icon across level 1 an
   assert.equal(icon.get('acp-fork'), 'branch');
   assert.equal(icon.get('task-handoff'), 'arrowRight');
   assert.equal(icon.get('acp-fallback-terminal'), 'terminal');
-  assert.equal(icon.get('stage-open-ide'), 'arrowUpRight');
   assert.equal(icon.get('companion-terminal'), 'tool');
   assert.equal(icon.get('acp-export'), 'download');
   assert.equal(icon.get('acp-diagnostics'), 'info');
@@ -193,7 +191,7 @@ test('terminal and remote variants promote single-item submenus and keep unique 
   // Running terminal has only terminal-clone in createItems -> promoted to level 1 cleanly.
   assert.deepEqual(groupsOf(terminal), [
     ['find-session', 'terminal-clone'],
-    ['stage-open-ide', 'companion-terminal', 'stage-more-submenu'],
+    ['companion-terminal', 'stage-more-submenu'],
     ['close-session'],
   ]);
   const termMore = terminal.find((node) => node.kind === 'submenu' && node.id === 'stage-more-submenu');
@@ -217,7 +215,7 @@ test('terminal and remote variants promote single-item submenus and keep unique 
   assertUniqueIcons(endedTerminal, 'ended terminal');
   assert.deepEqual(groupsOf(endedTerminal), [
     ['find-session', 'stage-create-submenu'],
-    ['stage-open-ide', 'companion-terminal', 'stage-more-submenu'],
+    ['companion-terminal', 'stage-more-submenu'],
     ['close-session'],
   ]);
 
@@ -226,7 +224,6 @@ test('terminal and remote variants promote single-item submenus and keep unique 
     declaredFork: false,
     grantsCount: 0,
     isRemote: true,
-    canOpenInIde: false,
     canCompanionTerminal: false,
   });
   assert.ok(countTopLevelEntries(remote) <= 8);

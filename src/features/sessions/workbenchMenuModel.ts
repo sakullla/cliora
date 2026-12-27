@@ -100,7 +100,6 @@ export type StageMoreMenuLabels = {
   acpDetailViewHint?: string;
   findLabel?: string;
   findShortcut?: string;
-  openInIde?: string;
   companionTerminal?: string;
   companionTerminalShortcut?: string;
   continueOnMobile?: string;
@@ -129,7 +128,6 @@ export type StageMoreMenuCallbacks = {
   onShortcuts?: () => void;
   onToggleDetailView?: () => void;
   onFind?: () => void;
-  onOpenInIde?: () => void;
   onToggleCompanionTerminal?: () => void;
   onContinueOnMobile?: () => void;
   onClose?: () => void;
@@ -155,7 +153,6 @@ export type StageMoreMenuContext = {
   detailView?: boolean;
   /** Stage header tools integrated into the More menu (R13). */
   findOpen?: boolean;
-  canOpenInIde?: boolean;
   canCompanionTerminal?: boolean;
   companionOpen?: boolean;
   canContinueOnMobile?: boolean;
@@ -431,17 +428,6 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
 
   // Group 2: Tools & inspection.
   group('tools');
-  if (ctx.canOpenInIde && labels.openInIde) {
-    nodes.push({
-      kind: 'action',
-      id: 'stage-open-ide',
-      label: labels.openInIde,
-      icon: 'arrowUpRight',
-      ellipsis: true,
-      dataAttrs: { 'data-stage-menu-ide': '' },
-      onSelect: callbacks?.onOpenInIde,
-    });
-  }
   if (ctx.canCompanionTerminal && labels.companionTerminal) {
     nodes.push({
       kind: 'action',

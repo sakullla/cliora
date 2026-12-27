@@ -5516,35 +5516,6 @@ pub async fn close_companion_terminal(terminal_id: String) -> Result<(), ApiErro
     blocking(move || crate::session_host::close_companion(&terminal_id).map_err(native_error)).await
 }
 
-/// Detect available local external IDEs, system terminal, and file manager.
-#[tauri::command]
-pub async fn detect_external_ides() -> Result<Vec<crate::ide::ExternalIde>, ApiError> {
-    blocking(move || Ok(crate::ide::detect_external_ides())).await
-}
-
-/// Open a local session directory (or validated worktree directory when no
-/// session id is given) in an external IDE or system tool without shell interpolation.
-#[tauri::command]
-pub async fn open_session_in_ide(
-    session_id: String,
-    ide_id: String,
-    directory: Option<String>,
-) -> Result<(), ApiError> {
-    blocking(move || {
-        let dir = if !session_id.trim().is_empty() {
-            workbench_local_directory(&session_id)
-                .map_err(native_error)?
-                .ok_or_else(|| native_error("远端或端点会话不支持在本地 IDE 打开".into()))?
-        } else if let Some(raw) = directory.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            PathBuf::from(raw)
-        } else {
-            return Err(native_error("缺少会话或目录信息，无法在外部 IDE 打开".into()));
-        };
-        crate::ide::open_directory_in_ide(&dir, &ide_id).map_err(native_error)
-    })
-    .await
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LiveRemoteKind {
     Terminal,

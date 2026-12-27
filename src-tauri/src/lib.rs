@@ -95,7 +95,6 @@ pub mod database;
 pub mod domain;
 mod external;
 pub mod history;
-pub(crate) mod ide;
 pub mod launch;
 pub mod library;
 pub mod git_context;
@@ -581,8 +580,6 @@ pub fn run() {
             commands::open_companion_terminal,
             commands::list_companion_terminals,
             commands::close_companion_terminal,
-            commands::detect_external_ides,
-            commands::open_session_in_ide,
             commands::worktree_base_preview,
             commands::worktree_base_update,
             commands::worktree_status,

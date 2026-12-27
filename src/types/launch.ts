@@ -212,14 +212,6 @@ export type CompanionTerminalSnapshot = {
   exitCode: number | null;
   startedAt: number;
 };
-/** Detected local external IDE, system terminal, or file manager. */
-export type ExternalIde = {
-  id: string;
-  label: string;
-  kind: 'ide' | 'terminal' | 'file_manager' | string;
-  path: string;
-  available: boolean;
-};
 /** One checkout of the repository a local session sits in (main or linked worktree). */
 export type WorkbenchWorktree = { name: string; branch: string | null; path: string; current: boolean };
 /** `missing`: the directory is gone (usually removed by another tool); removing only forgets it. */

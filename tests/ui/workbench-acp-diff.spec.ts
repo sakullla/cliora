@@ -838,7 +838,7 @@ test('a long worktree branch name truncates with an ellipsis inside the drawer c
   expect(nameBox!.x + nameBox!.width).toBeLessThanOrEqual(chipBox!.x + chipBox!.width + 0.5);
 });
 
-test('AcpDiffDrawer promotes Twiglane to a primary toolbar action even in narrow widths and exposes Companion Terminal / Open in IDE fallbacks on failure', async ({ page }) => {
+test('AcpDiffDrawer promotes Twiglane to a primary toolbar action even in narrow widths and exposes Companion Terminal fallback without Open in IDE on failure', async ({ page }) => {
   await installAcpMock(page, {
     conversations: [diffSnapshot()],
     failTwiglane: 'Twiglane 未安装或未响应',
@@ -859,21 +859,18 @@ test('AcpDiffDrawer promotes Twiglane to a primary toolbar action even in narrow
   await expect(twiglaneBtn).toBeVisible();
   await twiglaneBtn.click();
 
-  // Failure surfaces inline error plus Companion Terminal & Open in IDE fallback buttons.
+  // Failure surfaces inline error plus Companion Terminal fallback (no Open in IDE button).
   const errorBanner = drawer.locator('[data-acp-diff-drawer-error][data-error-kind="twiglane"]');
   await expect(errorBanner).toBeVisible();
   const termFallback = drawer.locator('[data-acp-diff-twiglane-fallback-terminal]');
-  const ideFallback = drawer.locator('[data-acp-diff-twiglane-fallback-ide]');
   await expect(termFallback).toBeVisible();
-  await expect(ideFallback).toBeVisible();
+  await expect(drawer.locator('[data-acp-diff-twiglane-fallback-ide]')).toHaveCount(0);
 
   await termFallback.click();
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.companionTerminalOpens)).toEqual(['a1']);
-  await ideFallback.click();
-  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.ideOpens)).toEqual([['a1', 'vscode', 'C:/work']]);
 });
 
-test('remote SSH and HTTP endpoint sessions never expose local Companion Terminal or Open in IDE fallbacks when Twiglane fails', async ({ page }) => {
+test('remote SSH and HTTP endpoint sessions never expose local Companion Terminal fallback when Twiglane fails', async ({ page }) => {
   await installAcpMock(page, {
     conversations: [
       diffSnapshot({

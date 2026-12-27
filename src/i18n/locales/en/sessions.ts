@@ -1974,7 +1974,6 @@ export default {
   acpSecretStatusUnknown: 'Unknown',
   acpSecretStatusUnreadable: 'Unreadable',
   acpDiffFallbackTerminal: 'Open companion terminal',
-  acpDiffFallbackIde: 'Open in IDE',
   // T6: End-to-end desktop work-thread lifecycle & UI/UX upgrade
   // R1: Launcher authoring, inline Worktree config, ignored-file copy & streaming logs
   launcherAttachFile: 'Attach file or image',
@@ -2053,7 +2052,7 @@ export default {
   inboxMarkAllRead: 'Mark all read',
   inboxHostLocal: 'Local',
   inboxJumpHint: 'Jump directly to host and session',
-  // R4: Companion Terminal Drawer & Open in IDE
+  // R4: Companion Terminal Drawer
   companionTitle: 'Companion terminal',
   companionToggleLabel: 'Toggle companion terminal',
   companionShortcutLabel: 'Toggle companion terminal',
@@ -2070,16 +2069,6 @@ export default {
   companionEmpty: 'Open an isolated local shell in this directory without cluttering the sidebar.',
   companionOpenAction: 'Open companion terminal',
   companionResizeLabel: 'Resize companion terminal height',
-  openInIdeLabel: 'Open in IDE',
-  openInIdeDetecting: 'Detecting local tools…',
-  openInIdeNone: 'No supported external editor detected',
-  openInIdeUnavailable: 'Not installed',
-  openInIdeFailed: 'Could not open in {{ide}}: {{reason}}',
-  openInIdeFallbackFolder: 'Open folder',
-  openInIdeFallbackTerminal: 'Open companion terminal',
-  openInIdeRefresh: 'Re-detect',
-  openInIdeGroupIde: 'Editors',
-  openInIdeGroupSystem: 'System tools',
   // R3: Conditional icon-only header Changes button & Outline
   stageChangesBtn: 'Changes',
   stageChangesCount: 'Changes ({{count}})',
@@ -2109,13 +2098,11 @@ export default {
   worktreeCloseActionCloseOnly: 'Close thread only (keep Worktree)',
   worktreeCloseActionTwiglane: 'Review / Commit in Twiglane',
   worktreeCloseActionTerminal: 'Open companion terminal',
-  worktreeCloseActionIde: 'Open in IDE',
   worktreeCloseActionForce: 'Force discard & remove Worktree',
   worktreeCloseForceConfirmLabel: 'I confirm discarding all uncommitted changes and unmerged commits and deleting this Worktree directory',
   worktreeCloseJumpSession: 'Switch to running session',
   worktreeSetupEndAndClean: 'End related sessions & clean safely',
   worktreeSetupOpenTwiglane: 'Open in Twiglane',
-  worktreeSetupOpenIde: 'Open in IDE',
   // M1 R1: Native Git delivery loop
   gitDeliveryTitle: 'Git delivery',
   gitDeliveryLoading: 'Loading Git delivery status…',
@@ -2226,7 +2213,6 @@ export default {
   wbPaletteActionNewThread: 'New thread / Open launcher',
   wbPaletteActionCompare: 'Multi-Agent parallel compare',
   wbPaletteActionCompact: 'Compact conversation context',
-  wbPaletteActionOpenIde: 'Open workspace in IDE',
   wbPaletteActionToggleInspector: 'Toggle Inspector drawer',
   wbPaletteActionToggleFollow: 'Toggle Inspector Follow Mode',
   wbPaletteActionOpenInbox: 'Open global inbox',

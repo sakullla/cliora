@@ -138,8 +138,6 @@ type Config = {
   failPromptSecrets?: string | null;
   /** `twiglane_start_review` rejects with this reason while set. */
   failTwiglane?: string | null;
-  /** Optional external IDEs returned by `detect_external_ides`. */
-  externalIdes?: Array<{ id: string; name: string; kind: 'ide' | 'terminal' | 'file_manager'; available: boolean; path?: string | null }>;
 };
 
 /** The host's own snapshot shape: the mock never invents a field the host lacks. */
@@ -202,8 +200,6 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       failTwiglane: config.failTwiglane ?? null as string | null,
       /** open_companion_terminal calls (ownerSessionId). */
       companionTerminalOpens: [] as string[],
-      /** open_session_in_ide calls ([sessionId, ideId, directory]). */
-      ideOpens: [] as Array<[string, string, string | null]>,
       /** acp_outgoing_requests: the requests still waiting for the agent. */
       outgoing: (config.outgoing ?? []) as Array<{ id: number; method: string }>,
       /** preview_launch requests, so a test sees what the confirmation was built from. */
@@ -903,15 +899,6 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               ?? config.worktreeDiffs?.[args.path];
             if (!found) throw { message: '目标文件在两个候选工作区中均不存在' };
             return found;
-          }
-          if (command === 'detect_external_ides') {
-            return config.externalIdes ?? [
-              { id: 'vscode', label: 'VS Code', kind: 'ide', available: true, path: '/usr/local/bin/code' },
-            ];
-          }
-          if (command === 'open_session_in_ide') {
-            state.ideOpens.push([String(args.sessionId ?? ''), String(args.ideId ?? ''), args.directory ? String(args.directory) : null]);
-            return null;
           }
           if (command === 'acp_outgoing_requests') return state.outgoing;
           if (command === 'preview_launch') {

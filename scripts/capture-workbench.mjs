@@ -468,10 +468,9 @@ export async function installWorkbenchFixture(page, { theme, empty = false, acpM
             }
             return null;
           }
-          if (['write_workbench_session', 'close_workbench_session', 'close_companion_terminal', 'open_session_in_ide'].includes(command)) return null;
+          if (['write_workbench_session', 'close_workbench_session', 'close_companion_terminal'].includes(command)) return null;
           if (command === 'save_worktree_copy_files') return { mainCheckout: String(args.directory ?? ''), paths: Array.isArray(args.paths) ? args.paths : [] };
           if (command === 'resolve_git_roots') return {};
-          if (command === 'detect_external_ides') return [{ id: 'vscode', label: 'VS Code', kind: 'ide', path: '/usr/local/bin/code', available: true }];
           if (command === 'list_companion_terminals') return [];
           if (command === 'worktree_copy_files') return [];
           if (command === 'workspace_list_files') return { files: acpFiles, truncated: false, source: 'git' };

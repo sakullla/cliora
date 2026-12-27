@@ -397,7 +397,7 @@ test('R3: Global Inbox aggregates local + SSH remote attention/done items, jumps
   })).toEqual(['acp-remote-1']);
 });
 
-test('R4 & R5: Companion Terminal drawer is isolated from rail and fills ACP draft without auto-sending; OpenInIdeMenu falls back on error; Changes (N) & Outline stay separated at 1360px and 720px', async ({ page }) => {
+test('R4 & R5: Companion Terminal drawer is isolated from rail and fills ACP draft without auto-sending; Open in IDE is removed; Changes (N) & Outline stay separated at 1360px and 720px', async ({ page }) => {
   const snap = snapshot({
     id: 'acp-1',
     directory: 'C:/repos/demo',
@@ -429,9 +429,6 @@ test('R4 & R5: Companion Terminal drawer is isolated from rail and fills ACP dra
     (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke = async (cmd, args) => {
       if (cmd === 'replay_workbench_session') {
         return btoa('\x1b]133;C\x07npm test\r\nFAIL src/app.test.ts: expected 2 to equal 1\r\n\x1b]133;D;1\x07');
-      }
-      if (cmd === 'open_session_in_ide' && (window as unknown as { __failIde?: boolean }).__failIde) {
-        throw new Error('VS Code binary not found');
       }
       return origInvoke(cmd, args);
     };
@@ -491,25 +488,22 @@ test('R4 & R5: Companion Terminal drawer is isolated from rail and fills ACP dra
   await drawer.locator('[data-companion-close]').click();
   await expect(drawer).toHaveCount(0);
 
-  // R13: Stage More level 1 -> Open in IDE opens the portaled IDE picker popover;
-  // launching VS Code works and failure shows folder/terminal fallback buttons.
-  const ideMenu1 = await openStageMoreMenu(page);
-  await ideMenu1.locator('[data-stage-menu-ide]').click();
-  const idePopover = page.locator('[data-open-ide-popover]');
-  await expect(idePopover).toBeVisible();
-  await idePopover.locator('[data-ide-id="vscode"]').click();
-  await expect.poll(async () => page.evaluate(() => (window as unknown as { __acpTest: { ideOpens: unknown[] } }).__acpTest.ideOpens.length)).toBe(1);
+  // R1: Open in IDE is completely removed from Stage More menu and Command Palette while Companion Terminal remains.
+  const stageMenu = await openStageMoreMenu(page);
+  await expect(stageMenu.locator('[data-stage-menu-ide]')).toHaveCount(0);
+  await expect(stageMenu.getByRole('menuitem', { name: /在 IDE 打开|Open in IDE/i })).toHaveCount(0);
+  await expect(stageMenu.locator('[data-stage-menu-companion]')).toBeVisible();
+  await page.keyboard.press('Escape');
 
-  await page.evaluate(() => { (window as unknown as { __failIde?: boolean }).__failIde = true; });
-  const ideMenu2 = await openStageMoreMenu(page);
-  await ideMenu2.locator('[data-stage-menu-ide]').click();
-  await expect(idePopover).toBeVisible();
-  await idePopover.locator('[data-ide-id="vscode"]').click();
-  const ideError = page.locator('[data-open-ide-error]');
-  await expect(ideError).toBeVisible();
-  await expect(ideError).toContainText('VS Code binary not found');
-  await ideError.locator('[data-open-ide-fallback="terminal"]').click();
-  await expect(page.locator('[data-companion-drawer]')).toBeVisible();
+  await page.keyboard.press('Control+k');
+  const palette = page.locator('[data-command-palette]');
+  await expect(palette).toBeVisible();
+  await palette.getByRole('combobox').fill('IDE');
+  await expect(palette.locator('[data-command-id="action:open-ide"]')).toHaveCount(0);
+  await palette.getByRole('combobox').fill('伴随终端');
+  await expect(palette.locator('[data-command-id="action:companion-terminal"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-open-ide-popover]')).toHaveCount(0);
 });
 
 test('R6 & R7: Twiglane verified delivery banner triggers clean Worktree close, and dirty/occupied Worktree enforces 4-way safe teardown without silent discard', async ({ page }) => {
@@ -628,10 +622,10 @@ test('R6 & R7: Twiglane verified delivery banner triggers clean Worktree close, 
   await expect(closeDialog).toHaveAttribute('data-state', 'dirty');
   await expect(closeDialog.locator('[data-worktree-dirty-list]')).toContainText('src/dirty.ts');
   await expect(closeDialog.locator('[data-worktree-unmerged-list]')).toContainText('abc1234 WIP refactor');
-  // All 4 safe routes exist, and force discard is disabled until explicit checkbox confirmation!
+  // Non-IDE safe routes exist, Open in IDE is removed, and force discard is disabled until explicit checkbox confirmation!
   await expect(closeDialog.locator('[data-worktree-route="twiglane"]')).toBeVisible();
   await expect(closeDialog.locator('[data-worktree-route="terminal"]')).toBeVisible();
-  await expect(closeDialog.locator('[data-worktree-route="ide"]')).toBeVisible();
+  await expect(closeDialog.locator('[data-worktree-route="ide"]')).toHaveCount(0);
   await expect(closeDialog.locator('[data-worktree-close-only]')).toBeVisible();
   const forceBtn = closeDialog.locator('[data-worktree-force-clean]');
   await expect(forceBtn).toBeDisabled();
@@ -784,7 +778,7 @@ test('Regression: Cross-host Global Inbox jump selects exact session on multi-se
   await expect(page.locator('[data-global-inbox]')).toHaveCount(1);
 });
 
-test('Regression: Stage Twiglane launch failure shows inline Companion Terminal / Open in IDE fallback with zero pageerror', async ({ page }) => {
+test('Regression: Stage Twiglane launch failure shows inline Companion Terminal fallback without Open in IDE and zero pageerror', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
@@ -817,7 +811,7 @@ test('Regression: Stage Twiglane launch failure shows inline Companion Terminal 
   const fallback = page.locator('[data-stage-twiglane-fallback]');
   await expect(fallback).toBeVisible();
   await expect(fallback.locator('[data-stage-twiglane-fallback-terminal]')).toBeVisible();
-  await expect(fallback.locator('[data-stage-twiglane-fallback-ide]')).toBeVisible();
+  await expect(fallback.locator('[data-stage-twiglane-fallback-ide]')).toHaveCount(0);
   expect(pageErrors).toEqual([]);
 
   // Clicking Companion Terminal fallback opens the drawer cleanly.
@@ -826,7 +820,7 @@ test('Regression: Stage Twiglane launch failure shows inline Companion Terminal 
   expect(pageErrors).toEqual([]);
 });
 
-test('Regression: Idle WorktreeCloseDialog Open-in-IDE targets worktree directory, needsConfirmation transitions to dirty 4-way flow, and clearEndedSessions inspects managed worktrees', async ({ page }) => {
+test('Regression: Idle WorktreeCloseDialog removes Open-in-IDE while needsConfirmation transitions to dirty safe teardown and clearEndedSessions inspects managed worktrees', async ({ page }) => {
   await page.addInitScript(() => {
     Object.assign(window, {
       __ledger: [
@@ -867,20 +861,11 @@ test('Regression: Idle WorktreeCloseDialog Open-in-IDE targets worktree director
 
   await installWorkbenchMock(page);
   await page.addInitScript(() => {
-    const ideCalls: Array<{ sessionId: string; ideId: string; directory?: string | null }> = [];
-    Object.assign(window, { __ideCalls: ideCalls, __cleanupCalls: 0 });
+    Object.assign(window, { __cleanupCalls: 0 });
     const origInvoke = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke;
     (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke = async (cmd, args) => {
       if (cmd === 'cleanup_worktree' && args?.path === 'C:/repos/.worktrees/app-idle' && !args?.confirm) {
         return { removed: false, needsConfirmation: true, detail: 'Dirty files appeared before removal' };
-      }
-      if (cmd === 'open_session_in_ide') {
-        ideCalls.push({ sessionId: String(args?.sessionId ?? ''), ideId: String(args?.ideId ?? ''), directory: (args?.directory as string | null | undefined) ?? null });
-        if ((window as unknown as { __failIdeOnce?: boolean }).__failIdeOnce) {
-          (window as unknown as { __failIdeOnce?: boolean }).__failIdeOnce = false;
-          throw new Error('IDE binary missing');
-        }
-        return null;
       }
       return origInvoke(cmd, args);
     };
@@ -898,6 +883,7 @@ test('Regression: Idle WorktreeCloseDialog Open-in-IDE targets worktree director
   await expect(wtPalette).toBeVisible();
   await wtPalette.getByRole('combobox').fill('管理工作树');
   await wtPalette.locator('[data-command-id="action:worktree-setup"]').click();
+  await expect(page.getByRole('button', { name: /在 IDE 打开|Open in IDE/i })).toHaveCount(0);
   await page.getByRole('radio', { name: /全部项目/ }).click();
   await page.getByRole('button', { name: /清理 feat\/idle/i }).click();
 
@@ -906,18 +892,12 @@ test('Regression: Idle WorktreeCloseDialog Open-in-IDE targets worktree director
   await expect(closeDialog).toHaveAttribute('data-state', 'dirty');
   await expect(closeDialog).toContainText('Dirty files appeared before removal');
   await expect(closeDialog.locator('[data-worktree-force-clean]')).toBeVisible();
+  await expect(closeDialog.locator('[data-worktree-route="ide"]')).toHaveCount(0);
 
-  // First IDE open fails -> dialog stays open and surfaces the error.
-  await page.evaluate(() => { (window as unknown as { __failIdeOnce?: boolean }).__failIdeOnce = true; });
-  await closeDialog.locator('[data-worktree-route="ide"]').click();
-  await expect(closeDialog).toBeVisible();
-  await expect(closeDialog).toContainText('IDE binary missing');
-
-  // Second IDE open succeeds -> passes sessionId='' and exact worktree directory (NOT selectedId 's1'!).
-  await closeDialog.locator('[data-worktree-route="ide"]').click();
+  // Dismiss cleanup dialog and Worktree Setup modal before clearing ended sessions.
+  await closeDialog.getByRole('button', { name: '取消' }).click();
   await expect(closeDialog).toHaveCount(0);
-  const ideCalls = await page.evaluate(() => (window as unknown as { __ideCalls?: Array<{ sessionId: string; directory: string | null }> }).__ideCalls ?? []);
-  expect(ideCalls.at(-1)).toMatchObject({ sessionId: '', directory: 'C:/repos/.worktrees/app-idle' });
+  await page.keyboard.press('Escape');
 
   // 2. Clear ended sessions must inspect s-ended's managed worktree instead of silently closing it!
   await page.getByRole('button', { name: '清理已结束' }).click();
@@ -962,7 +942,7 @@ test('Regression: CompanionTerminalDrawer keeps previous owner companion PTY iso
   await expect(page.locator(`[data-session-id="${compAId}"]`)).toHaveCount(0);
 });
 
-test('Regression: Split-view secondary pane context menu Open in IDE keeps popover open and targets that pane', async ({ page }) => {
+test('Regression: Split-view secondary pane context menu omits Open in IDE and opens Companion Terminal for that pane', async ({ page }) => {
   const snapA = snapshot({
     id: 'acp-split-a',
     directory: 'C:/repos/alpha',
@@ -985,21 +965,18 @@ test('Regression: Split-view secondary pane context menu Open in IDE keeps popov
   await expect(secondaryPane).toBeVisible();
   await expect(page.locator('[data-session-id="acp-split-a"]')).toHaveAttribute('aria-selected', 'true');
 
-  // Right-click the secondary pane -> Session actions... -> Open in IDE (level 1, R13).
+  // Right-click the secondary pane -> Session actions... -> no Open in IDE, Companion Terminal targets Beta.
   await secondaryPane.getByText('Beta reply.').click({ button: 'right' });
   const convMenu = page.locator('[data-workbench-menu="root"]');
   await expect(convMenu).toBeVisible();
   await convMenu.getByRole('menuitem', { name: '会话操作…' }).click();
-  await page.locator('[data-workbench-menu="root"] [data-stage-menu-ide]').click();
+  await expect(page.locator('[data-workbench-menu="root"] [data-stage-menu-ide]')).toHaveCount(0);
+  await page.locator('[data-workbench-menu="root"] [data-stage-menu-companion]').click();
 
-  // Popover must stay open (not immediately closed by selectedId change) and launch Beta's directory.
-  const idePopover = page.locator('[data-open-ide-popover]');
-  await expect(idePopover).toBeVisible();
   await expect(page.locator('[data-session-id="acp-split-b"]')).toHaveAttribute('aria-selected', 'true');
-  await idePopover.locator('[data-ide-id="vscode"]').click();
-  await expect.poll(async () => page.evaluate(() => (window as unknown as { __acpTest: { ideOpens: Array<[string, string, string]> } }).__acpTest.ideOpens)).toEqual([
-    ['acp-split-b', 'vscode', 'C:/repos/beta'],
-  ]);
+  const drawer = page.locator('[data-companion-drawer]');
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toHaveAttribute('data-owner-session', 'acp-split-b');
 });
 
 test('R7: Global Inbox hides trigger at 0 items across rail/collapsed/focus/launcher, stays reachable via Mod+Shift+I & Stage More submenu, and dynamically shows/hides cleanly even while open', async ({ page }) => {

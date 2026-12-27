@@ -119,9 +119,8 @@ export type AcpDiffDrawerProps = {
   onOpenPath?: (target: string) => Promise<void>;
   /** Launches Twiglane review for this session's worktree (local or remote SSH). */
   onOpenTwiglane?: () => Promise<void>;
-  /** Fallback actions surfaced inline when launching Twiglane fails. */
+  /** Fallback action surfaced inline when launching Twiglane fails. */
   onOpenCompanionTerminal?: () => void | Promise<void>;
-  onOpenInIde?: () => void | Promise<void>;
   /** Optional single-file checkpoint revert preview trigger (R5). */
   onRevertFile?: (path: string) => void;
   revertBusy?: boolean;
@@ -162,7 +161,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   onOpenPath,
   onOpenTwiglane,
   onOpenCompanionTerminal,
-  onOpenInIde,
   onRevertFile,
   revertBusy = false,
   review = null,
@@ -1151,9 +1149,9 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         <Icon name="alert" size={13} />
         <span>{openError}</span>
       </span>
-      {openErrorKind === 'twiglane' && (onOpenCompanionTerminal || onOpenInIde) && (
+      {openErrorKind === 'twiglane' && onOpenCompanionTerminal && (
         <span className={styles.diffDrawerErrorActions} data-acp-diff-twiglane-fallbacks="">
-          {onOpenCompanionTerminal && <button
+          <button
             type="button"
             className={styles.diffDrawerActionBtn}
             data-acp-diff-twiglane-fallback-terminal=""
@@ -1161,16 +1159,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           >
             <Icon name="terminal" size={12} />
             <span>{t('sessions.acpDiffFallbackTerminal')}</span>
-          </button>}
-          {onOpenInIde && <button
-            type="button"
-            className={styles.diffDrawerActionBtn}
-            data-acp-diff-twiglane-fallback-ide=""
-            onClick={() => handleFallback(onOpenInIde)}
-          >
-            <Icon name="arrowUpRight" size={12} />
-            <span>{t('sessions.acpDiffFallbackIde')}</span>
-          </button>}
+          </button>
         </span>
       )}
     </div>}

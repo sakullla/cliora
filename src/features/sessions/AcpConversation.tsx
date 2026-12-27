@@ -276,7 +276,6 @@ export type AcpConversationBridge = {
   compact?: (sessionId: string) => Promise<void>;
   loadSubagentHistory?: (sessionId: string, childSessionId: string, offset: number | null, limit: number | null) => Promise<AcpSubagentHistory>;
   openCompanionTerminal?: (sessionId: string) => void | Promise<void>;
-  openInIde?: (sessionId: string) => void | Promise<void>;
   openLibrary?: () => void;
 };
 
@@ -531,28 +530,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       }
     };
   }, [hasCompanionTerminalFallback, bridge, sessionId]);
-  const hasOpenInIdeFallback = isLocalSession && (Boolean(bridge.current.openInIde) || nativeAvailable || Boolean(onOpenPath));
-  const onOpenInIde = useMemo(() => {
-    if (!hasOpenInIdeFallback) return undefined;
-    return async () => {
-      if (bridge.current.openInIde) {
-        await bridge.current.openInIde(sessionId);
-        return;
-      }
-      if (nativeAvailable) {
-        const ides = await native.detectExternalIdes();
-        const preferred = ides.find((entry) => entry.available && entry.kind === 'ide')
-          ?? ides.find((entry) => entry.available);
-        if (preferred) {
-          await native.openSessionInIde(sessionId, preferred.id, snapshotRef.current.directory);
-          return;
-        }
-      }
-      if (onOpenPath) {
-        await onOpenPath(snapshotRef.current.directory);
-      }
-    };
-  }, [hasOpenInIdeFallback, bridge, sessionId, onOpenPath]);
   const onLoadSubagentHistory = useCallback(
     (childSessionId: string, offset: number | null, limit: number | null) => (
       bridge.current.loadSubagentHistory
@@ -2302,7 +2279,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         onOpenPath={onOpenPath}
         onOpenTwiglane={onOpenTwiglane}
         onOpenCompanionTerminal={onOpenCompanionTerminal}
-        onOpenInIde={onOpenInIde}
         onDockedWidthChange={setInspectorDockedWidth}
         worktreeChanges={worktreeChanges}
         worktreeLoading={worktreeLoading}

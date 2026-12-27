@@ -114,7 +114,6 @@ export type AcpInspectorProps = {
   onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
   onOpenTwiglane?: () => Promise<void>;
   onOpenCompanionTerminal?: () => void | Promise<void>;
-  onOpenInIde?: () => void | Promise<void>;
   onDockedWidthChange?: (width: number) => void;
   worktreeChanges?: AcpWorktreeChanges | null;
   worktreeLoading?: boolean;
@@ -169,7 +168,6 @@ export const AcpInspector = memo(function AcpInspector({
   onOpenPath,
   onOpenTwiglane,
   onOpenCompanionTerminal,
-  onOpenInIde,
   onDockedWidthChange,
   worktreeChanges = null,
   worktreeLoading = false,
@@ -710,7 +708,6 @@ export const AcpInspector = memo(function AcpInspector({
               onOpenPath={onOpenPath}
               onOpenTwiglane={onOpenTwiglane}
               onOpenCompanionTerminal={onOpenCompanionTerminal}
-              onOpenInIde={onOpenInIde}
               onRevertFile={
                 canRevert && diffState.scope !== 'worktree' && (diffState.scope === 'turn' ? latestCheckpointTurnId : earliestCheckpointTurnId)
                   ? (path) => openRevertPreview((diffState.scope === 'turn' ? latestCheckpointTurnId : earliestCheckpointTurnId)!, path)
@@ -867,30 +864,17 @@ export const AcpInspector = memo(function AcpInspector({
                   <div className={styles.errorBanner} role="alert" data-acp-inspector-error="">
                     <Icon name="alert" size={12} />
                     <span>{actionError}</span>
-                    {actionErrorKind === 'twiglane' && (onOpenCompanionTerminal || onOpenInIde) && (
+                    {actionErrorKind === 'twiglane' && onOpenCompanionTerminal && (
                       <span className={styles.errorFallbacks} data-acp-inspector-twiglane-fallbacks="">
-                        {onOpenCompanionTerminal && (
-                          <button
-                            type="button"
-                            className={styles.twiglaneBtn}
-                            data-acp-inspector-twiglane-fallback-terminal=""
-                            onClick={() => { void Promise.resolve(onOpenCompanionTerminal()).catch((value) => setActionError(String((value as { message?: string })?.message ?? value ?? ''))); }}
-                          >
-                            <Icon name="terminal" size={11} />
-                            <span>{t('sessions.acpDiffFallbackTerminal')}</span>
-                          </button>
-                        )}
-                        {onOpenInIde && (
-                          <button
-                            type="button"
-                            className={styles.twiglaneBtn}
-                            data-acp-inspector-twiglane-fallback-ide=""
-                            onClick={() => { void Promise.resolve(onOpenInIde()).catch((value) => setActionError(String((value as { message?: string })?.message ?? value ?? ''))); }}
-                          >
-                            <Icon name="arrowUpRight" size={11} />
-                            <span>{t('sessions.acpDiffFallbackIde')}</span>
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          className={styles.twiglaneBtn}
+                          data-acp-inspector-twiglane-fallback-terminal=""
+                          onClick={() => { void Promise.resolve(onOpenCompanionTerminal()).catch((value) => setActionError(String((value as { message?: string })?.message ?? value ?? ''))); }}
+                        >
+                          <Icon name="terminal" size={11} />
+                          <span>{t('sessions.acpDiffFallbackTerminal')}</span>
+                        </button>
                       </span>
                     )}
                   </div>

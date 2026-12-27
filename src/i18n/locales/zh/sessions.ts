@@ -1974,7 +1974,6 @@ export default {
   acpSecretStatusUnknown: '未知',
   acpSecretStatusUnreadable: '不可读',
   acpDiffFallbackTerminal: '打开伴随终端',
-  acpDiffFallbackIde: '在 IDE 中打开',
   // T6: 工作线程全流程与 UI/UX 升级
   // R1: 启动台创作能力、内联 Worktree 配置、忽略文件复制与流式日志
   launcherAttachFile: '附加文件或图片',
@@ -2053,7 +2052,7 @@ export default {
   inboxMarkAllRead: '全部标为已读',
   inboxHostLocal: '本机',
   inboxJumpHint: '点击跳转至目标主机与会话',
-  // R4: 伴随底栏终端与 Open in IDE
+  // R4: 伴随底栏终端
   companionTitle: '伴随终端',
   companionToggleLabel: '切换伴随终端',
   companionShortcutLabel: '切换伴随终端',
@@ -2070,16 +2069,6 @@ export default {
   companionEmpty: '在此目录打开独立 Shell，不污染侧栏线程列表。',
   companionOpenAction: '打开伴随终端',
   companionResizeLabel: '调整伴随终端高度',
-  openInIdeLabel: '在 IDE 打开',
-  openInIdeDetecting: '正在探测本机工具…',
-  openInIdeNone: '未探测到可用的外部编辑器',
-  openInIdeUnavailable: '未安装',
-  openInIdeFailed: '无法在 {{ide}} 中打开：{{reason}}',
-  openInIdeFallbackFolder: '打开所在文件夹',
-  openInIdeFallbackTerminal: '打开伴随终端',
-  openInIdeRefresh: '重新探测',
-  openInIdeGroupIde: '代码编辑器',
-  openInIdeGroupSystem: '系统工具',
   // R3: 顶栏条件变更纯图标入口与大纲
   stageChangesBtn: '变更',
   stageChangesCount: '变更 ({{count}})',
@@ -2109,13 +2098,11 @@ export default {
   worktreeCloseActionCloseOnly: '仅关闭线程（保留 Worktree）',
   worktreeCloseActionTwiglane: '去 Twiglane 审查 / 提交',
   worktreeCloseActionTerminal: '打开伴随终端',
-  worktreeCloseActionIde: '在 IDE 中打开',
   worktreeCloseActionForce: '强制丢弃改动并清理',
   worktreeCloseForceConfirmLabel: '我确认丢弃上述未提交改动与未合并提交，永久删除此 Worktree 目录',
   worktreeCloseJumpSession: '切换到占用会话',
   worktreeSetupEndAndClean: '结束关联会话并安全清理',
   worktreeSetupOpenTwiglane: '去 Twiglane',
-  worktreeSetupOpenIde: '在 IDE 打开',
   // M1 R1: 原生 Git 交付闭环
   gitDeliveryTitle: 'Git 交付',
   gitDeliveryLoading: '正在读取 Git 交付状态…',
@@ -2226,7 +2213,6 @@ export default {
   wbPaletteActionNewThread: '新建对话 / 打开启动台',
   wbPaletteActionCompare: '多 Agent 并行对比',
   wbPaletteActionCompact: '压缩当前会话上下文',
-  wbPaletteActionOpenIde: '在 IDE 中打开当前工作区',
   wbPaletteActionToggleInspector: '切换右侧检视栏',
   wbPaletteActionToggleFollow: '切换检视栏实时跟随 (Follow Mode)',
   wbPaletteActionOpenInbox: '打开全局待办收件箱',

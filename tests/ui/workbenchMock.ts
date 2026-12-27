@@ -321,20 +321,6 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
               detail: null,
             };
           }
-          if (command === 'detect_external_ides') {
-            return (window as unknown as { __externalIdes?: unknown[] }).__externalIdes ?? [
-              { id: 'vscode', label: 'VS Code', kind: 'ide', path: '/usr/local/bin/code', available: true },
-              { id: 'cursor', label: 'Cursor', kind: 'ide', path: '/usr/local/bin/cursor', available: true },
-              { id: 'system_terminal', label: 'Terminal', kind: 'terminal', path: '/bin/zsh', available: true },
-              { id: 'file_manager', label: 'Finder', kind: 'file_manager', path: '/usr/bin/open', available: true },
-            ];
-          }
-          if (command === 'open_session_in_ide') {
-            const harness = window as unknown as { __ideOpens?: unknown[]; __failIdeOpen?: string };
-            harness.__ideOpens = [...(harness.__ideOpens ?? []), { sessionId: args.sessionId, ideId: args.ideId, directory: args.directory ?? null }];
-            if (harness.__failIdeOpen) throw new Error(harness.__failIdeOpen);
-            return null;
-          }
           if (command === 'list_companion_terminals') {
             const harness = window as unknown as { __companionTerminals?: Array<Record<string, any>> };
             return (harness.__companionTerminals ?? []).filter((item) => item.ownerSessionId === args.ownerSessionId);

@@ -28,7 +28,6 @@ type Props = {
   onCloseAndClean: (force: boolean) => void;
   onOpenTwiglane?: () => void;
   onOpenTerminal?: () => void;
-  onOpenIde?: () => void;
   onJumpSession?: (sessionId: string) => void;
   /** Re-inspects worktree cleanliness after an inline commit/merge/push in the dialog (R1). */
   onRefreshInspection?: () => void;
@@ -51,7 +50,6 @@ export function WorktreeCloseDialog({
   onCloseAndClean,
   onOpenTwiglane,
   onOpenTerminal,
-  onOpenIde,
   onJumpSession,
 }: Props) {
   const { t } = useTranslation();
@@ -251,20 +249,6 @@ export function WorktreeCloseDialog({
                       }}
                     >
                       {t('sessions.worktreeCloseActionTerminal')}
-                    </Button>
-                  )}
-                  {onOpenIde && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      data-worktree-route="ide"
-                      disabled={busy}
-                      icon={<Icon name="arrowUpRight" size={13} />}
-                      onClick={() => {
-                        onOpenIde();
-                      }}
-                    >
-                      {t('sessions.worktreeCloseActionIde')}
                     </Button>
                   )}
                   {!cleanupOnly && onCloseOnly && (

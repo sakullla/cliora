@@ -974,6 +974,13 @@ test('long task titles, metadata, and toolbar actions keep their own space at ev
     }
     await expect(stage.locator('footer')).toHaveCount(0);
   }
+  await toolbar.getByRole('button', { name: '更多终端操作', exact: true }).click();
+  const moreMenu = page.locator('[data-workbench-menu="root"]');
+  await expect(moreMenu).toBeVisible();
+  await expect(moreMenu.locator('[data-stage-menu-ide]')).toHaveCount(0);
+  await expect(moreMenu.getByRole('menuitem', { name: /在 IDE 打开|Open in IDE/i })).toHaveCount(0);
+  await expect(moreMenu.locator('[data-stage-menu-companion]')).toBeVisible();
+  await page.keyboard.press('Escape');
   expect(await heading.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
 });
 

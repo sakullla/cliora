@@ -53,7 +53,6 @@ import { commandHint, type TerminalCommandState } from './terminalCommandState';
 import { archiveRemoteKey, disambiguateDirectoryLabels, isSessionArchived, lookupGitRoot, migrateCollapsedProjectKeys, normalizeRailDirectoryKey, placeParts, projectForSessionDirectory, promptName, railPlace, railTaskTitle, recordTitleFor, remapArchivedIds, reorderSubsetInPlace, resolveLocalRepoGroup, sessionNames } from './railTitle';
 import { GlobalInboxPanel, GlobalInboxTrigger, type GlobalInboxItem } from './GlobalInboxPopover';
 import { CompanionTerminalDrawer } from './CompanionTerminalDrawer';
-import { OpenInIdeMenu, openSessionWithPreferredIde } from './OpenInIdeMenu';
 import { TwiglaneDeliveryBanner } from './TwiglaneDeliveryBanner';
 import type { CommandItem } from '../../components/CommandPalette';
 import type { LaunchStage, Theme } from '../../types/domain';
@@ -1109,8 +1108,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const gitReadPending = useRef<Promise<unknown> | null>(null);
   const codeReadPending = useRef<Promise<unknown> | null>(null);
   const [worktreeMenuOpen, setWorktreeMenuOpen] = useState(false);
-  const [idePickerSessionId, setIdePickerSessionId] = useState<string | null>(null);
-  const stageToolsAnchorRef = useRef<HTMLSpanElement>(null);
   const [worktreeQuery, setWorktreeQuery] = useState('');
   const statusRequested = useRef(new Set<string>());
   const [gitReadSeq, setGitReadSeq] = useState(0);
@@ -2964,15 +2961,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (!row || row.projectId?.startsWith('remote:') || snap?.transport?.target === 'endpoint') return;
       selectSession(id, false);
       setCompanionOpen(true);
-    },
-    openInIde: async (id) => {
-      const row = acpSessionRow(id);
-      const snap = acpStore.get(id)?.snapshot;
-      if (!row || !row.directory || row.projectId?.startsWith('remote:') || snap?.transport?.target === 'endpoint') return;
-      const result = await openSessionWithPreferredIde(id, row.directory);
-      if (!result.ok) {
-        setActionError(t('sessions.openInIdeFailed', { ide: result.ide?.label ?? 'IDE', reason: result.error }));
-      }
     },
     openLibrary: onOpenLibrary,
   };
@@ -5587,7 +5575,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
   }
 
-  /** Stage-level Twiglane launch wrapper: never rejects unhandled; surfaces visible Companion Terminal / Open in IDE recovery actions. */
+  /** Stage-level Twiglane launch wrapper: never rejects unhandled; surfaces visible Companion Terminal recovery action. */
   async function startStageReview(session: WorkbenchSession) {
     setStageReviewFallback(null);
     try {
@@ -5950,7 +5938,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setAppearanceOpen(false);
     setShortcutsOpen(false);
     setWorktreeMenuOpen(false);
-    setIdePickerSessionId(null);
     // Worktree setup opens in its own dialog; the ledger is read so its entry stays current.
     refreshLedger();
     setMenu({ kind: 'session', sessionId: session.id, x, y, trigger, besideId: previous && previous !== session.id ? previous : null });
@@ -5978,7 +5965,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setAppearanceOpen(false);
     setShortcutsOpen(false);
     setWorktreeMenuOpen(false);
-    setIdePickerSessionId(null);
     refreshLedger();
     if (!surface) {
       setMenu({ kind: 'stage', sessionId: session.id, x, y, trigger });
@@ -6023,12 +6009,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   useEffect(() => {
     if (!active || launcherOpen) setWorktreeMenuOpen(false);
-    if (!active || launcherOpen) setIdePickerSessionId(null);
   }, [active, launcherOpen]);
 
   useEffect(() => {
     setWorktreeMenuOpen(false);
-    setIdePickerSessionId((cur) => (cur && cur === selectedId ? cur : null));
   }, [selectedId]);
 
   // Position the portaled Git/Worktree popover below the top-bar chip without clipping.
@@ -6367,9 +6351,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   <>
                     <Button size="sm" variant="ghost" icon={<Icon name="gitCompare" size={13} />} onClick={() => { setWorktreeSetup(null); selectSession(user.id, false); void startStageReview(user); }}>
                       {t('sessions.worktreeSetupOpenTwiglane')}
-                    </Button>
-                    <Button size="sm" variant="ghost" icon={<Icon name="arrowUpRight" size={13} />} onClick={() => { void openSessionWithPreferredIde(user.id, row.worktreePath).then((res) => { if (!res.ok) setCleanupError(res.error || t('sessions.openInIdeNone')); }); }}>
-                      {t('sessions.worktreeSetupOpenIde')}
                     </Button>
                     <Button size="sm" variant="ghost" data-worktree-end-clean={row.worktreePath} disabled={!!cleanupBusy} icon={<Icon name="trash" size={13} />} onClick={() => { setWorktreeSetup(null); void openWorktreeCloseFlow({ session: user, worktreePath: row.worktreePath, branch: row.branch, cleanupOnly: false }); }}>
                       {t('sessions.worktreeSetupEndAndClean')}
@@ -6776,16 +6757,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       }
     }
     if (currentRow && !currentRow.projectId?.startsWith('remote:')) {
-      items.push({
-        id: 'action:open-ide',
-        group: actionGroup,
-        category: 'actions',
-        label: t('sessions.wbPaletteActionOpenIde'),
-        keywords: 'ide vscode cursor editor 打开',
-        icon: 'arrowUpRight',
-        contextBoost: 8,
-        run: () => { void openSessionWithPreferredIde(currentRow.id, currentRow.directory); },
-      });
       items.push({
         id: 'action:companion-terminal',
         group: actionGroup,
@@ -8833,7 +8804,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     <Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.composerTrigger}`} data-has-draft={hasComposerDraft || undefined} aria-label={t('sessions.composerShort')} aria-pressed={composerOpen} title={(hasComposerDraft ? `${t('sessions.composerShort')} · ${t('sessions.composerDraftReady')}` : t('sessions.composerShort')) + ` (${modLabel}+Shift+M)`} onClick={() => toggleComposer()} icon={<Icon name="pencil" size={14} />}><span className={styles.toolLabel}>{t('sessions.composerShort')}</span>{hasComposerDraft && <span className={styles.composerDraftDot} aria-hidden="true" />}</Button>
                   </span>}
                   {current.running && writeRecoveryNeeded && <span className={styles.actionGroup}><Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.reattachBtn}`} aria-label={t('common.remoteWrite.open')} title={t('common.remoteWrite.unknown')} disabled={!!busy} onClick={() => requestWriteRecovery(remoteTargetId)} icon={<Icon name="alert" size={14} />}><span className={styles.toolLabel}>{t('common.remoteWrite.open')}</span></Button></span>}
-                  <span ref={stageToolsAnchorRef} className={styles.actionGroup}>
+                  <span className={styles.actionGroup}>
                     {globalInboxItems.length > 0 && ((!railDocked && !narrowRailOpen) || (railDocked && railSlim) || focusMode) && (
                       <GlobalInboxTrigger
                         open={inboxOpen}
@@ -8879,20 +8850,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     />
                     {focusMode && <IconButton size="sm" className={`${styles.toolButton} ${styles.focusBtn}`} aria-pressed={focusMode} aria-label={t('sessions.exitFocusMode')} title={t('sessions.exitFocusMode')} onClick={() => setFocusMode((value) => !value)} icon={<Icon name="minimize" size={15} />} />}
                     <IconButton size="sm" className={styles.toolButton} data-tool="more" aria-label={t('sessions.moreActions')} title={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={16} />} />
-                    {currentIsLocal && current.directory && (
-                      <OpenInIdeMenu
-                        headless
-                        open={idePickerSessionId === current.id}
-                        onOpenChange={(next) => setIdePickerSessionId(next ? current.id : null)}
-                        anchorRef={stageToolsAnchorRef}
-                        sessionId={current.id}
-                        directory={current.directory}
-                        onFallbackFolder={() => {
-                          if (current.directory) void native.openWorkbenchPath(current.id, current.directory).catch(() => {});
-                        }}
-                        onFallbackTerminal={() => setCompanionOpen(true)}
-                      />
-                    )}
                   </span>
                 </div>
               </div>
@@ -8945,22 +8902,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                         }}
                       >
                         {t('sessions.acpDiffFallbackTerminal')}
-                      </Button>
-                    )}
-                    {currentIsLocal && current.directory && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        data-stage-twiglane-fallback-ide=""
-                        icon={<Icon name="arrowUpRight" size={13} />}
-                        onClick={() => {
-                          void openSessionWithPreferredIde(current.id, current.directory).then((res) => {
-                            if (res.ok) setStageReviewFallback(null);
-                            else setActionError(res.error || t('sessions.openInIdeNone'));
-                          });
-                        }}
-                      >
-                        {t('sessions.acpDiffFallbackIde')}
                       </Button>
                     )}
                     <IconButton
@@ -9758,7 +9699,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           canHandoff: canHandoffSession,
           detailView: conversation ? readAcpDetail(session.id) : undefined,
           findOpen: findOpen && selectedId === session.id,
-          canOpenInIde: isLocalSession && !!session.directory,
           canCompanionTerminal: isLocalSession,
           companionOpen,
           canContinueOnMobile: nativeAvailable && !!onOpenMobileHandoff,
@@ -9793,7 +9733,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             menuShortcuts: t('sessions.menuShortcuts'),
             findLabel: t(conversation ? 'sessions.acpFindConversation' : 'sessions.findOutput'),
             findShortcut: `${modLabel}+Shift+F`,
-            openInIde: t('sessions.openInIdeLabel'),
             companionTerminal: t('sessions.companionToggleLabel'),
             companionTerminalShortcut: 'Ctrl+`',
             continueOnMobile: t('sessions.continueOnMobile'),
@@ -9837,7 +9776,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               selectSession(session.id, false);
               openFind();
             },
-            onOpenInIde: () => { selectSession(session.id, false); setIdePickerSessionId(session.id); },
             onToggleCompanionTerminal: () => { selectSession(session.id, false); setCompanionOpen((v) => !v); },
             onContinueOnMobile: () => {
               onOpenMobileHandoff?.({
@@ -10041,19 +9979,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       onOpenTerminal={worktreeCloseState?.session ? () => {
         selectSession(worktreeCloseState.session!.id, false);
         setCompanionOpen(true);
-      } : undefined}
-      onOpenIde={worktreeCloseState ? () => {
-        const currentClose = worktreeCloseState;
-        const targetSessionId = currentClose.session?.id ?? '';
-        setWorktreeCloseState((prev) => (prev ? { ...prev, busy: true, error: '' } : prev));
-        void openSessionWithPreferredIde(targetSessionId, currentClose.worktreePath).then((res) => {
-          if (res.ok) {
-            setWorktreeCloseState(null);
-            setWorktreeSetup(null);
-          } else {
-            setWorktreeCloseState((prev) => (prev ? { ...prev, busy: false, error: res.error || t('sessions.openInIdeNone') } : prev));
-          }
-        });
       } : undefined}
       onJumpSession={(sessionId) => {
         selectSession(sessionId, false);

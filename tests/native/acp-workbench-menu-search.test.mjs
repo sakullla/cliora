@@ -113,7 +113,6 @@ const STAGE_LABELS = {
   restartSession: '重新启动',
   restartHint: '重启提示',
   acpFallbackTerminal: '改用终端启动',
-  openInIde: '在 IDE 打开',
   companionTerminal: '伴随终端',
   companionTerminalShortcut: 'Ctrl+`',
   moreSubmenuLabel: '查看与设置',
@@ -200,7 +199,6 @@ function toolItem(id, title, outputText, turnId = 't1') {
 
 test('buildStageMoreMenu separates conversation/derive, tools/view-settings, and danger cleanly while removing all duplicates (R13)', () => {
   let revoked = 0;
-  let openedIde = 0;
   let toggledCompanion = 0;
   let openedMobile = 0;
   let openedFind = 0;
@@ -218,7 +216,6 @@ test('buildStageMoreMenu separates conversation/derive, tools/view-settings, and
     canHandoff: true,
     detailView: true,
     findOpen: true,
-    canOpenInIde: true,
     canCompanionTerminal: true,
     companionOpen: true,
     canContinueOnMobile: true,
@@ -226,7 +223,6 @@ test('buildStageMoreMenu separates conversation/derive, tools/view-settings, and
     callbacks: {
       onRevokeGrants: () => { revoked += 1; },
       onFind: () => { openedFind += 1; },
-      onOpenInIde: () => { openedIde += 1; },
       onToggleCompanionTerminal: () => { toggledCompanion += 1; },
       onContinueOnMobile: () => { openedMobile += 1; },
       onHandoff: () => { openedHandoff += 1; },
@@ -247,9 +243,8 @@ test('buildStageMoreMenu separates conversation/derive, tools/view-settings, and
   byId.get('find-session')?.onSelect?.();
   assert.equal(openedFind, 1);
 
-  assert.equal(byId.get('stage-open-ide')?.dataAttrs?.['data-stage-menu-ide'], '');
-  byId.get('stage-open-ide')?.onSelect?.();
-  assert.equal(openedIde, 1);
+  assert.equal(byId.has('stage-open-ide'), false);
+  assert.equal(allActions.some((item) => item.dataAttrs && 'data-stage-menu-ide' in item.dataAttrs), false);
 
   assert.equal(byId.get('companion-terminal')?.dataAttrs?.['data-stage-menu-companion'], '');
   assert.equal(byId.get('companion-terminal')?.checked, true);
@@ -282,7 +277,7 @@ test('buildStageMoreMenu separates conversation/derive, tools/view-settings, and
 
   // Obsolete & duplicate actions (owned by top bar, inspector, rail menu, or composer) must not appear.
   for (const removed of [
-    'stage-split', 'global-inbox', 'acp-outline', 'task-changes', 'worktree-setup',
+    'stage-open-ide', 'stage-split', 'global-inbox', 'acp-outline', 'task-changes', 'worktree-setup',
     'copy-path', 'open-folder', 'pin-session', 'rename-session', 'archive-session',
     'clone-beside', 'review-mark', 'collapse-session', 'acp-auto-approve', 'acp-delete-history', 'acp-end-turn', 'task-usage',
   ]) {
