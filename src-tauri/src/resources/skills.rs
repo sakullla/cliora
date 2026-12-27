@@ -2645,3 +2645,7 @@ fn operate(
     result
 }
 
+#[cfg(test)]
+#[path = "../../../tests/resources/skills.rs"]
+mod tests;
+

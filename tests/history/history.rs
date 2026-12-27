@@ -1,6 +1,6 @@
 use crate::adapters::{codex::history as codex,claude::history as claude,grok::history as grok,pi::history as pi,opencode::history as opencode};
 use super::*;
-use crate::adapters::{LaunchMode, CODEX, GROK};
+use crate::adapters::CODEX;
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/history")
@@ -13,46 +13,6 @@ fn file(name: &str) -> HistorySource {
         fingerprint: "fixture".into(),
         fingerprint_error: None,
     }
-}
-
-/// Repeats a trivial request on the writer connection until `stop`, and returns the longest wait
-/// with the number of requests answered.
-fn probe_writer_waits(db: &Database, stop: &AtomicBool) -> (std::time::Duration, usize) {
-    let (mut longest, mut answered) = (std::time::Duration::ZERO, 0);
-    while !stop.load(Ordering::SeqCst) {
-        let start = std::time::Instant::now();
-        db.with_connection(|_| Ok(())).unwrap();
-        longest = longest.max(start.elapsed());
-        answered += 1;
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    (longest, answered)
-}
-
-fn write_codex_session(root: &Path, session: usize, messages: usize, text: usize, usage: usize) {
-    let mut rows = vec![serde_json::json!({"type":"session_meta","payload":{"id":format!("slice-{session}"),"cwd":"/fixture"}}).to_string()];
-    for message in 0..messages {
-        rows.push(serde_json::json!({"type":"response_item","payload":{"type":"message","role":if message % 2 == 0 {"user"} else {"assistant"},"content":[{"type":"input_text","text":format!("Question {message}\n{}", "x".repeat(text))}]}}).to_string());
-    }
-    for event in 0..usage {
-        rows.push(serde_json::json!({"type":"token_usage_record","payload":{"response_id":format!("response-{session}-{event}"),"usage":{"input_tokens":100,"output_tokens":20}}}).to_string());
-    }
-    fs::write(root.join(format!("rollout-{session}.jsonl")), rows.join("\n") + "\n").unwrap();
-}
-
-/// Every stored session costs about `milliseconds`, whatever the machine or build.
-fn slow_down_session_writes(db: &Database, milliseconds: f64) {
-    db.with_connection(|conn| {
-        let burn = |rows: u64| format!("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < {rows}) SELECT MAX(x) FROM n");
-        let sample = 100_000_u64;
-        let start = std::time::Instant::now();
-        conn.query_row(&burn(sample), [], |row| row.get::<_, i64>(0)).map_err(|error| error.to_string())?;
-        let rows = (sample as f64 * milliseconds / (start.elapsed().as_secs_f64() * 1000.0)) as u64;
-        conn.execute_batch(&format!(
-            "CREATE TABLE burned(x); CREATE TRIGGER slow_session AFTER INSERT ON history_sessions BEGIN INSERT INTO burned {}; END;",
-            burn(rows.max(1)),
-        )).map_err(|error| error.to_string())
-    }).unwrap();
 }
 
 fn indexed_id(db: &Database, source: &Path) -> String {
@@ -331,54 +291,5 @@ fn claude_counts_subagent_calls_without_replaying_snapshots() {
     }));
     assert!(session.usage.iter().all(|item| !item.input_includes_cache));
     assert!(session.usage.iter().all(|item| item.input != Some(999)));
-}
-
-/// `counts` is (input, output, cache read, cache write).
-fn event(id: &str, model: Option<&str>, timestamp: i64, counts: (u64, u64, Option<u64>, Option<u64>), includes_cache: bool) -> UsageEvent {
-    let (input, output, read, write) = counts;
-    UsageEvent { native_cost_usd: None, native_usage: None, request_count: Some(1), id: id.into(), model: model.map(str::to_owned), timestamp: Some(timestamp), input: Some(input), output: Some(output), cache_read: read, cache_write: write, input_includes_cache: includes_cache, attributions: Vec::new() }
-}
-
-/// Stores a synthetic session through the same path a scan uses.
-fn store_events(db: &Database, tool: &str, key: &str, model: Option<&str>, usage: Vec<UsageEvent>) -> String {
-    let source = HistorySource { native_title: None, path: PathBuf::from(key), native_id: None, fingerprint: "fixture".into(), fingerprint_error: None };
-    let mut parsed = ParsedSession::new();
-    parsed.title = key.into();
-    parsed.model = model.map(str::to_owned);
-    parsed.updated_at = usage.iter().filter_map(|item| item.timestamp).max();
-    parsed.usage = usage;
-    db.with_connection(|conn| store_session(conn, tool, &source, &parsed, &HashMap::new())).unwrap();
-    stable_id(tool, &source.key())
-}
-
-const DAY: i64 = 86_400_000;
-const FIXTURE_DAY: i64 = 1790668800000;
-
-fn grok_fixture(dir: &Path, data: serde_json::Value) -> HistorySource {
-    fs::create_dir_all(dir).unwrap();
-    fs::write(dir.join("summary.json"), r#"{"info":{"id":"accuracy-fixture"},"current_model_id":"current-model","updated_at":"2026-09-30T00:00:00Z"}"#).unwrap();
-    fs::write(dir.join("chat_history.jsonl"), "{\"type\":\"user\",\"content\":\"Fixture question\"}\n").unwrap();
-    fs::write(dir.join("usage.json"), data.to_string()).unwrap();
-    HistorySource { native_title: None, path: dir.into(), native_id: None, fingerprint: "fixture".into(), fingerprint_error: None }
-}
-
-struct HistoryContractSecrets;
-
-impl crate::credentials::CredentialStore for HistoryContractSecrets {
-    fn put(&self, _id: &str, _secret: &str) -> Result<(), String> { Ok(()) }
-    fn get(&self, _id: &str) -> Result<String, String> { Err("missing".into()) }
-    fn delete(&self, _id: &str) -> Result<(), String> { Ok(()) }
-}
-
-fn transcript(id: &str, role: &str, text: &str) -> HistoryMessage {
-    HistoryMessage {
-        id: id.into(),
-        role: role.into(),
-        text: text.into(),
-        timestamp: Some(FIXTURE_DAY),
-        timestamp_source: MessageTimeSource::Native,
-        kind: HistoryMessageKind::Conversation,
-        skill_name: None,
-    }
 }
 

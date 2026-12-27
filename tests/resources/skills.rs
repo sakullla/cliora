@@ -55,23 +55,3 @@ fn skill_switches_restore_each_native_policy_and_complete_archived_package() {
     }
 }
 
-fn write_skill(dir: &Path, body: &str) {
-    fs::create_dir_all(dir).unwrap();
-    fs::write(dir.join("SKILL.md"), body).unwrap();
-}
-
-fn cursor_plugin(home: &Path, enabled: bool, folder: &str, display: &str) -> PathBuf {
-    let root = if enabled {
-        home.join(".cursor/plugins/local").join(folder)
-    } else {
-        home.join(".cursor/plugins/.cliora-disabled-plugins").join(folder)
-    };
-    fs::create_dir_all(root.join(".cursor-plugin")).unwrap();
-    fs::write(
-        root.join(".cursor-plugin/plugin.json"),
-        format!(r#"{{"name":"{display}"}}"#),
-    )
-    .unwrap();
-    root
-}
-

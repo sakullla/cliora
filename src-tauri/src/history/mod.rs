@@ -2246,3 +2246,7 @@ pub fn export(db: &Database, id: &str, format: &str, destination: &Path) -> Resu
     Ok(destination.display().to_string())
 }
 
+#[cfg(test)]
+#[path = "../../../tests/history/history.rs"]
+mod tests;
+

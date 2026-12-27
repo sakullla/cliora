@@ -361,3 +361,88 @@ pub(crate) fn open(app: &tauri::AppHandle, session_id: &str, home: &Path, value:
         app.opener().open_path(path, None::<&str>).map_err(|_| "无法使用默认应用打开，请检查文件关联".into())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_paths_enforce_containment_reveal_only_and_uri_safety() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let inside_file = root.join("src/a.ts");
+        let plain_file = root.join("file.txt");
+        let outside_file = outside.join("key.txt");
+        std::fs::write(&inside_file, "a").unwrap();
+        std::fs::write(&plain_file, "test").unwrap();
+        std::fs::write(&outside_file, "k").unwrap();
+
+        // Symlink / Windows junction pointing outside the conversation directory.
+        let link = root.join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(&outside)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "无法创建联接点");
+        }
+
+        // resolve_inside_with_hints allows valid inside paths (relative with location, dir, hinted).
+        assert_eq!(
+            resolve_inside_with_hints(&root, temp.path(), "src/a.ts:3", &[]).unwrap(),
+            inside_file.canonicalize().unwrap()
+        );
+        assert!(resolve_inside_with_hints(&root, temp.path(), &root.join("src").display().to_string(), &[]).is_ok());
+
+        // Plain resolve follows the link, while resolve_inside_with_hints refuses escape targets.
+        assert!(resolve(Some(&root), temp.path(), "link/key.txt").is_ok());
+        let escape_err = resolve_inside_with_hints(&root, temp.path(), "link/key.txt", &[]).unwrap_err();
+        assert!(escape_err.contains("不在对话目录内"), "{escape_err}");
+        assert!(resolve_inside_with_hints(&root, temp.path(), &link.join("key.txt").display().to_string(), &[]).is_err());
+        assert!(resolve_inside_with_hints(&root, temp.path(), "link", &[]).is_err());
+        assert!(resolve_inside_with_hints(&root, temp.path(), "../outside/key.txt", &[]).is_err());
+        assert!(resolve_inside_with_hints(&root, temp.path(), &outside_file.display().to_string(), &[]).is_err());
+        assert!(resolve_inside_with_hints(
+            &root,
+            temp.path(),
+            "key.txt",
+            &[outside_file.display().to_string()],
+        )
+        .is_err());
+
+        // reveal_only protects executables and scripts from direct launch while allowing plain files/dirs.
+        for exe in ["run.cmd", "run.exe", "run.bat", "run.ps1"] {
+            assert!(reveal_only(Path::new(exe)), "{exe} should be reveal_only");
+        }
+        #[cfg(windows)]
+        for script in ["run.js", "run.py", "run.sh"] {
+            assert!(reveal_only(Path::new(script)), "{script} should be reveal_only on Windows");
+        }
+        assert!(!reveal_only(&plain_file));
+        assert!(!reveal_only(&root.join("src")));
+
+        // resolve rejects remote (None) directory, NUL/control/non-file URIs, missing, and oversized paths.
+        assert!(resolve(None, temp.path(), &plain_file.display().to_string()).is_err());
+        for bad in [
+            "",
+            "missing.txt",
+            "file.txt\n",
+            "file:///tmp/%00",
+            "https://example.com/file.txt",
+            "javascript:alert(1)",
+        ] {
+            assert!(resolve(Some(&root), temp.path(), bad).is_err(), "{bad}");
+        }
+        assert!(resolve(Some(&root), temp.path(), &"a".repeat(8193)).is_err());
+    }
+}
+
