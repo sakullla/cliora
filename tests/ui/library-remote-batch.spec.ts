@@ -488,7 +488,7 @@ test('a failed remote library read is an error with retry and its counts stay un
   await library.getByRole('button', { name: '重试读取' }).click();
   await expect(library.getByRole('heading', { name: '还没有提示词' })).toBeVisible();
   await expect(tabs.locator('[data-count-state]')).toHaveCount(0);
-  await expect(tabs.getByRole('tab', { name: /提示词/ })).toContainText('0');
+  await expect(tabs.getByRole('tab', { name: /提示词/ })).toHaveText('提示词');
   // The retry read the selected host, not the local library.
   const reads = await page.evaluate(() => (window as any).__resourceCalls.filter((call: any) => call.command === 'list_remote_library_items'));
   expect(reads.length).toBeGreaterThan(0);

@@ -158,6 +158,7 @@ export function AcpEndpoints() {
             <strong title={row.name}>{row.name}</strong>
             <span className={styles.hostMeta}>
               <code title={row.url}>{addressLabel(row)}</code>
+              <span>{t(row.kind === 'websocket' ? 'settings.acpEndpoints.kindWebsocket' : 'settings.acpEndpoints.kindHttp')}</span>
               {row.auth === 'none'
                 ? <Badge tone="warning"><Icon name="alert" size={12} />{t('settings.acpEndpoints.authNone')}</Badge>
                 : <span>{t('settings.acpEndpoints.authBearer')}</span>}
