@@ -6700,7 +6700,7 @@ pub fn quit_app(app: AppHandle) {
 
 /// Packs signed screen coordinates into a Win32 `LPARAM` (`MAKELPARAM(x, y)`).
 /// Preserves signed 16-bit low/high words for negative multi-monitor coordinates.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn pack_win32_lparam(x: i32, y: i32) -> isize {
     let low = u32::from(x as i16 as u16);
     let high = u32::from(y as i16 as u16);

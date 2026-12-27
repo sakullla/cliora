@@ -148,7 +148,7 @@ fn windows_batch_command(command: Vec<String>) -> Vec<String> {
     wrap_batch_command(command, &crate::process_environment::directories())
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn wrap_batch_command(command: Vec<String>, directories: &[PathBuf]) -> Vec<String> {
     let Some(program) = command.first().cloned() else {
         return command;

@@ -16,7 +16,7 @@ pub(super) fn normalize(map: &mut Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn normalize_windows(map: &mut Map<String, Value>, directories: &[std::path::PathBuf]) -> Result<(), String> {
     use std::path::Path;
     let command = map.get("command").and_then(Value::as_str).unwrap_or("");
