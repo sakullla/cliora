@@ -149,7 +149,7 @@ pub struct AgentStoreConfig {
     pub pubkey_b64: String,
     pub release_base_url: String,
     pub allow_download: bool,
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     pub dev_binary_override: Option<PathBuf>,
 }
 
@@ -165,7 +165,7 @@ impl Default for AgentStoreConfig {
             pubkey_b64: CLIORA_AGENT_PUBKEY.to_owned(),
             release_base_url: DEFAULT_RELEASE_BASE_URL.to_owned(),
             allow_download: true,
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             dev_binary_override: None,
         }
     }
@@ -740,7 +740,6 @@ fn load_dev_override(
     config: &AgentStoreConfig,
     target: AgentTarget,
 ) -> Option<ResolvedAgent> {
-    #[cfg(test)]
     if let Some(path) = config.dev_binary_override.as_ref() {
         if path.is_file() {
             if let Ok(bytes) = fs::read(path) {
@@ -1135,6 +1134,7 @@ mod tests {
             pubkey_b64: TEST_PUBKEY.to_owned(),
             release_base_url: "http://127.0.0.1:1/releases".to_owned(),
             allow_download: false,
+            #[cfg(debug_assertions)]
             dev_binary_override: None,
         }
     }

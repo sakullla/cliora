@@ -19,6 +19,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 const CANARY: &str = "canary-synthetic-mcp-51fa7c";
+#[cfg(unix)]
+const OTHER: &str = "canary-other-mcp-b3d2";
 
 fn identifier() -> String {
     uuid::Uuid::new_v4().to_string()

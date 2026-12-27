@@ -4,6 +4,8 @@
 //! broker fails closed, an invalid frame does not break the endpoint, and a caller
 //! that stops waiting cancels the run it started.
 use super::*;
+#[cfg(unix)]
+use crate::secrets::ipc::{self, Handler, Request};
 use crate::secrets::ipc::Response;
 use serde_json::json;
 
@@ -47,6 +49,27 @@ fn compact_reads_return_a_complete_alias_map_or_no_values() {
     assert!(read_values(Response::failure("declined", "request declined"), &ids).is_err());
 }
 
+
+#[cfg(unix)]
+fn isolated() -> (tempfile::TempDir, std::sync::MutexGuard<'static, ()>) {
+    let guard = ipc::test_lock();
+    let directory = tempfile::tempdir().unwrap();
+    ipc::set_test_root(Some(directory.path().to_path_buf()));
+    (directory, guard)
+}
+
+#[cfg(unix)]
+struct Forward;
+
+#[cfg(unix)]
+impl Handler for Forward {
+    fn handle(&self, request: Request, _: &std::sync::atomic::AtomicBool) -> Response {
+        Response::success("ok", json!({
+            "operation": request.operation, "installation": request.installation,
+            "secretId": request.secret_id, "secretIds": request.secret_ids, "hasSession": request.session.is_some(),
+        }))
+    }
+}
 
 #[cfg(unix)]
 #[test]

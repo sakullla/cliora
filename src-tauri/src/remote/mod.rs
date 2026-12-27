@@ -54,8 +54,6 @@ pub use cliora_remote_core::{
 };
 #[cfg(unix)]
 pub(crate) use cliora_remote_core::kill_owned_process_group;
-#[cfg(all(test, not(windows)))]
-use cliora_remote_core::control_socket_path;
 
 use read_cache::CacheDomain;
 
@@ -4210,6 +4208,24 @@ pub(crate) mod tests {
         let lease =
             operations::register("local-transport-test", request, operations::Kind::Write).unwrap();
         operations::scoped(lease.context.clone(), run);
+    }
+
+    #[cfg(unix)]
+    fn gate_target(host: &str) -> RemoteTarget {
+        RemoteTarget {
+            id: host.into(),
+            name: host.into(),
+            host: host.into(),
+            port: 22,
+            user: "root".into(),
+            auth_method: "key".into(),
+            identity_file: None,
+            ssh_config: None,
+            default_path: None,
+            enabled: true,
+            created_at: 0,
+            updated_at: 0,
+        }
     }
 
     #[cfg(unix)]

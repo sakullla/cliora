@@ -673,6 +673,24 @@ mod tests {
     use super::*;
 
     #[cfg(unix)]
+    fn fixture_target() -> RemoteTarget {
+        RemoteTarget {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "history fixture".into(),
+            host: "fixture.invalid".into(),
+            port: 22,
+            user: "fixture".into(),
+            auth_method: "key".into(),
+            identity_file: None,
+            ssh_config: None,
+            default_path: None,
+            enabled: true,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[cfg(unix)]
     fn export_via_agent(
         target: &RemoteTarget,
         layout: RemoteHistoryLayout,

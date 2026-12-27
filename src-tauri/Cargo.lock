@@ -729,7 +729,6 @@ dependencies = [
  "toml_edit",
  "uuid",
  "windows-sys 0.101.0",
- "zeroize",
 ]
 
 [[package]]
