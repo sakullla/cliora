@@ -10151,12 +10151,22 @@ pub(crate) fn child_environment(spec: &AcpStart) -> ChildEnvironment {
         if !remove.contains(key) { remove.push(key.clone()); }
     }
     let mut set = std::collections::BTreeMap::new();
-    // User environment is applied FIRST (skipping every forbidden/removed isolation key),
-    // then overridden by adapter command, account_context, and managed credential layers.
+    // User environment is applied FIRST (skipping every forbidden/removed/protected key
+    // case-insensitively so Windows never emits a colliding lowercase user key after an
+    // uppercase protected key), then adapter command, account_context, and managed
+    // credential layers are applied.
     for (name, value) in &spec.user_environment {
         let blocked = forbidden
             .iter()
             .chain(&remove)
+            .chain(
+                spec.command
+                    .environment
+                    .iter()
+                    .chain(&spec.environment)
+                    .chain(&spec.credential)
+                    .map(|(key, _)| key),
+            )
             .any(|key| key.eq_ignore_ascii_case(name));
         if !blocked {
             set.insert(name.clone(), value.clone());

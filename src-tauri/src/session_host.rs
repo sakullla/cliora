@@ -401,12 +401,12 @@ fn hosted_command(plan: &LaunchPlan) -> Result<(std::path::PathBuf, Vec<String>)
     #[cfg(windows)]
     if script {
         let mut args = vec!["-NoProfile".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-File".into(), executable];
-        args.extend(plan.cli_args.iter().cloned());
+        args.extend(plan.spawn_cli_args().iter().cloned());
         return Ok((std::path::PathBuf::from("powershell.exe"), args));
     }
     #[cfg(not(windows))]
     let _ = script;
-    Ok((std::path::PathBuf::from(executable), plan.cli_args.clone()))
+    Ok((std::path::PathBuf::from(executable), plan.spawn_cli_args().to_vec()))
 }
 
 fn attach_reader(session: Arc<Session>, reader: Box<dyn Read + Send>) -> Result<(), String> {
@@ -1760,6 +1760,7 @@ fn ending_a_session_terminates_the_process_tree() {
             "/c".into(),
             "start /b ping -n 45 127.0.0.1".into(),
         ],
+        remote_spawn_cli_args: None,
         directory: std::env::temp_dir(),
         terminal: TerminalId::Workbench,
         session_markers: &[],
@@ -1949,6 +1950,7 @@ mod remote_state_tests {
             mode: LaunchMode::Normal,
             executable: program,
             cli_args: args,
+            remote_spawn_cli_args: None,
             directory: temp.path().to_path_buf(),
             terminal: TerminalId::Workbench,
             session_markers: &[],

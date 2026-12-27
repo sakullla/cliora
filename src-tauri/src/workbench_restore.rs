@@ -1091,6 +1091,7 @@ mod tests {
             mode: LaunchMode::Normal,
             executable: std::path::PathBuf::from("codex"),
             cli_args: Vec::new(),
+            remote_spawn_cli_args: None,
             directory: temp.path().to_path_buf(),
             terminal: TerminalId::Workbench,
             session_markers: &[],

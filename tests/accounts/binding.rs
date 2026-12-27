@@ -130,6 +130,7 @@ fn spawn_rejects_logout_or_reauthentication_since_plan_before_terminal_side_effe
         mode: crate::adapters::LaunchMode::Normal,
         executable: PathBuf::from("never-launched"),
         cli_args: vec![],
+        remote_spawn_cli_args: None,
         directory: temp.path().to_owned(),
         terminal: crate::launch::TerminalId::Auto,
         session_markers: &[],

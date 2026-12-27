@@ -173,6 +173,7 @@ fn plan(interaction: InteractionMode, protocol: ProtocolPreference, environment:
         mode: LaunchMode::Normal,
         executable: PathBuf::from("fixture-agent"),
         cli_args: Vec::new(),
+        remote_spawn_cli_args: None,
         directory: std::env::temp_dir(),
         terminal: crate::launch::TerminalId::Workbench,
         session_markers: &[],

@@ -367,11 +367,92 @@ pub(super) fn include_dependencies(snapshot: &PortableSnapshot, keys: &mut BTree
                     }
                     _ => {}
                 },
+                PortablePayload::EnvGroup(value) => match &value.scope {
+                    crate::env_vars::EnvScope::Workspace { workspace_id } => {
+                        keys.insert(format!("workspace:{workspace_id}"));
+                    }
+                    crate::env_vars::EnvScope::Repository { repository_id } => {
+                        keys.insert(format!("repository:{repository_id}"));
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }
         if keys.len() == before {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env_vars::{EnvScope, PortableEnvGroup};
+
+    #[test]
+    fn env_group_portable_pulls_scope_dependencies_and_skips_native_changes() {
+        let ws_group = PortableEnvGroup {
+            id: "eg-ws".into(),
+            name: "WS Env".into(),
+            description: String::new(),
+            scope: EnvScope::Workspace {
+                workspace_id: "ws-1".into(),
+            },
+            tags: Vec::new(),
+            entries: Vec::new(),
+            updated_at: 0,
+        };
+        let repo_group = PortableEnvGroup {
+            id: "eg-repo".into(),
+            name: "Repo Env".into(),
+            description: String::new(),
+            scope: EnvScope::Repository {
+                repository_id: "repo-2".into(),
+            },
+            tags: Vec::new(),
+            entries: Vec::new(),
+            updated_at: 0,
+        };
+        let snapshot = PortableSnapshot {
+            schema_version: 5,
+            entities: vec![
+                PortableEntity {
+                    id: "ws-1".into(),
+                    payload: PortablePayload::Workspace(PortableWorkspace {
+                        id: "ws-1".into(),
+                        name: "WS".into(),
+                        revision: 1,
+                        members: vec![PortableMember {
+                            repository_id: "repo-1".into(),
+                            favorite: false,
+                            locations: Vec::new(),
+                        }],
+                        legacy_mappings: Vec::new(),
+                    }),
+                },
+                PortableEntity {
+                    id: "eg-ws".into(),
+                    payload: PortablePayload::EnvGroup(ws_group.clone()),
+                },
+                PortableEntity {
+                    id: "eg-repo".into(),
+                    payload: PortablePayload::EnvGroup(repo_group),
+                },
+            ],
+        };
+
+        let mut ws_keys = BTreeSet::from(["env_group:eg-ws".to_owned()]);
+        include_dependencies(&snapshot, &mut ws_keys);
+        assert!(ws_keys.contains("workspace:ws-1"));
+        assert!(ws_keys.contains("repository:repo-1"));
+
+        let mut repo_keys = BTreeSet::from(["env_group:eg-repo".to_owned()]);
+        include_dependencies(&snapshot, &mut repo_keys);
+        assert!(repo_keys.contains("repository:repo-2"));
+
+        assert!(!super::super::triggers_native_changes(
+            &PortablePayload::EnvGroup(ws_group)
+        ));
     }
 }

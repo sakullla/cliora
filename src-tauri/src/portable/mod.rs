@@ -1525,7 +1525,9 @@ fn apply_import_selecting(
         prepared.push(entity);
     }
     let touched: BTreeSet<String> = prepared.iter().map(PortableEntity::key).collect();
-    let native_changes=prepared.iter().any(|entity|!matches!(entity.payload,PortablePayload::Workspace(_)|PortablePayload::Repository(_)|PortablePayload::Prompt(_)|PortablePayload::Preferences(_)|PortablePayload::AcpPreset(_)) && !matches!(&entity.payload,PortablePayload::Library(item) if item.kind==crate::library::LibraryKind::Prompt));
+    let native_changes = prepared
+        .iter()
+        .any(|entity| triggers_native_changes(&entity.payload));
     let result = db.with_connection(|conn| {
         let tx = conn.transaction().map_err(|error| error.to_string())?;
         let current: BTreeMap<_, _> = collect_snapshot_on(&tx, store, registry)?
@@ -3129,6 +3131,21 @@ fn restore_roots(db: &Database) -> Option<(PathBuf, PathBuf)> {
         let base = db.with_connection(|conn| Ok(conn.path().and_then(|path| Path::new(path).parent().map(Path::to_path_buf)))).ok().flatten()?;
         Some((home, base))
     }
+}
+
+pub(super) fn triggers_native_changes(payload: &PortablePayload) -> bool {
+    !matches!(
+        payload,
+        PortablePayload::Workspace(_)
+            | PortablePayload::Repository(_)
+            | PortablePayload::Prompt(_)
+            | PortablePayload::EnvGroup(_)
+            | PortablePayload::Preferences(_)
+            | PortablePayload::AcpPreset(_)
+    ) && !matches!(
+        payload,
+        PortablePayload::Library(item) if item.kind == crate::library::LibraryKind::Prompt
+    )
 }
 
 #[cfg(test)]

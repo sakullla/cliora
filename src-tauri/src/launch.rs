@@ -469,6 +469,12 @@ pub struct LaunchPreview {
 }
 
 impl LaunchPlan {
+    pub(crate) fn spawn_cli_args(&self) -> &[String] {
+        self.remote_spawn_cli_args
+            .as_deref()
+            .unwrap_or(&self.cli_args)
+    }
+
     pub fn preview(&self, login: bool) -> LaunchPreview {
         LaunchPreview {
             tool_id: self.tool_id.clone(),
@@ -523,6 +529,11 @@ pub struct LaunchPlan {
     pub mode: LaunchMode,
     pub executable: PathBuf,
     pub cli_args: Vec<String>,
+    /// Full remote SSH argument vector containing resolved secret user environment
+    /// values, used only at real spawn time (`terminal_command` and `session_host`).
+    /// `cli_args` stays secret-free so `LaunchPlan::preview()` and copyable
+    /// `native_command()` never leak secret plaintext.
+    pub(crate) remote_spawn_cli_args: Option<Vec<String>>,
     pub directory: PathBuf,
     pub terminal: TerminalId,
     pub session_markers: &'static [&'static str],
@@ -1478,26 +1489,77 @@ fn remote_terminal_plan(
         )
         .map_err(|error| LaunchPlanError::new(LaunchStage::Configuration, error))?
     };
-    let remote_command = if windows {
-        if recover && !resume {
-            crate::remote::session_kernel::windows("attach",&session,&[])
+    let build_remote_command = |user_env: &[(String, String)]| -> Result<String, LaunchPlanError> {
+        if windows {
+            if recover && !resume {
+                crate::remote::session_kernel::windows("attach", &session, &[])
+            } else {
+                let payload = crate::remote::twiglane_review::windows_launch_request(
+                    &session_directory,
+                    adapter.remote_command(crate::adapters::RemoteOs::Windows),
+                    &launch_args,
+                    &session,
+                    remote_adapter_env,
+                    user_env,
+                )
+                .map_err(|error| LaunchPlanError::new(LaunchStage::Tool, error.into()))?;
+                let mode = if session_mode == LaunchMode::Yolo { "yolo" } else { "normal" };
+                crate::remote::session_kernel::windows(
+                    "create",
+                    &session,
+                    &[&request.tool_id, &session_directory, mode, &payload],
+                )
+            }
+            .map_err(|err| LaunchPlanError::new(LaunchStage::Tool, err))
+        } else if recover && !resume {
+            Ok(remote_reattach_command(&session))
         } else {
-            let payload = crate::remote::twiglane_review::windows_launch_request(&session_directory,adapter.remote_command(crate::adapters::RemoteOs::Windows),&launch_args,&session,remote_adapter_env,&resolved_user_env.variables)
-                .map_err(|error|LaunchPlanError::new(LaunchStage::Tool,error.into()))?;
-            let mode = if session_mode == LaunchMode::Yolo {"yolo"} else {"normal"};
-            crate::remote::session_kernel::windows("create",&session,&[&request.tool_id,&session_directory,mode,&payload])
-        }.map_err(|err|LaunchPlanError::new(LaunchStage::Tool,err))?
-    } else if recover && !resume {
-        remote_reattach_command(&session)
-    } else {
-        let line = remote_cli_command(&session_directory, adapter.remote_command(crate::adapters::RemoteOs::Linux), &launch_args, &session, remote_adapter_env, &resolved_user_env.variables)
+            let line = remote_cli_command(
+                &session_directory,
+                adapter.remote_command(crate::adapters::RemoteOs::Linux),
+                &launch_args,
+                &session,
+                remote_adapter_env,
+                user_env,
+            )
             .map_err(|error| LaunchPlanError::new(LaunchStage::Configuration, error))?;
-        crate::remote::session_kernel::create("terminal", &session, &request.tool_id, &session_directory, session_mode, &line)
+            Ok(crate::remote::session_kernel::create(
+                "terminal",
+                &session,
+                &request.tool_id,
+                &session_directory,
+                session_mode,
+                &line,
+            ))
+        }
     };
     let mut remote_end_args = args.clone();
     remote_end_args[0] = "-T".into();
     remote_end_args.push(if windows {crate::remote::session_kernel::windows("end",&session,&[]).map_err(|e|LaunchPlanError::new(LaunchStage::Tool,e))?} else {remote_end_command(&session)});
-    args.push(remote_command);
+    let has_user_secrets = !(recover && !resume)
+        && resolved_user_env
+            .variables
+            .iter()
+            .any(|(key, _)| resolved_user_env.secret_keys.contains(key));
+    let (cli_args, remote_spawn_cli_args) = if has_user_secrets {
+        let non_secret_user_env: Vec<(String, String)> = resolved_user_env
+            .variables
+            .iter()
+            .filter(|(key, _)| !resolved_user_env.secret_keys.contains(key))
+            .cloned()
+            .collect();
+        let preview_command = build_remote_command(&non_secret_user_env)?;
+        let spawn_command = build_remote_command(&resolved_user_env.variables)?;
+        let mut preview_args = args.clone();
+        preview_args.push(preview_command);
+        let mut spawn_args = args;
+        spawn_args.push(spawn_command);
+        (preview_args, Some(spawn_args))
+    } else {
+        let remote_command = build_remote_command(&resolved_user_env.variables)?;
+        args.push(remote_command);
+        (args, None)
+    };
     let terminal = if recover { TerminalId::Workbench } else {
         session_terminal(db).map_err(|error| LaunchPlanError::new(LaunchStage::Terminal, error))?
     };
@@ -1513,7 +1575,8 @@ fn remote_terminal_plan(
         project_id: request.project_id.clone(),
         mode: session_mode,
         executable,
-        cli_args: args,
+        cli_args,
+        remote_spawn_cli_args,
         directory: PathBuf::from(session_directory),
         terminal,
         session_markers: &[],
@@ -1879,7 +1942,7 @@ fn remote_acp_plan_with_dirs(
         tool_id: request.tool_id.clone(), project_id: request.project_id.clone(), mode: request.mode,
         directory: PathBuf::from(directory), terminal: TerminalId::Workbench, interaction: InteractionMode::Acp,
         acp: Some(command), initial_prompt: request.initial_prompt.clone(), initial_attachments: Vec::new(), resume_native_id: None,
-        executable: ssh, cli_args: Vec::new(), environment: crate::remote::password::askpass_environment(target),
+        executable: ssh, cli_args: Vec::new(), remote_spawn_cli_args: None, environment: crate::remote::password::askpass_environment(target),
         user_environment: resolved_user_env.variables,
         user_environment_secret_keys: resolved_user_env.secret_keys,
         env_summary: resolved_user_env.summary,
@@ -2654,6 +2717,7 @@ pub fn plan_envelope_with_progress(
         if let Some(args) = login {
             plan.cli_args = plan.account_context.as_ref().map(|(_, c)| c.cli_args.clone()).unwrap_or_default();
             plan.cli_args.extend(args);
+            plan.remote_spawn_cli_args = None;
         }
     }
     if let Some(native) = resume {
@@ -3399,6 +3463,7 @@ fn plan_with_stage_at(
         mode: request.mode,
         executable,
         cli_args,
+        remote_spawn_cli_args: None,
         directory: process_directory,
         session_markers,
         credential,
@@ -3426,12 +3491,24 @@ pub fn login_plan(db: &Database, registry: &Registry, home: &Path, tool: &str, c
     let cli_args = adapter.login_args().ok_or("此 CLI 没有原生交互登录入口，请配置 API 连接")?;
     let probe = adapter::probe_registered(registry, tool, custom, home, None, Scope::Global)?;
     let selected = probe.selected_path.ok_or("未找到可验证的 CLI，先安装或重新检测")?;
-    Ok(LaunchPlan {resume_native_id:None,interaction:InteractionMode::Terminal,acp:None,initial_prompt:None,initial_attachments:Vec::new(),account_version:None,account_context:None,tool_id:tool.into(),project_id:None,mode:LaunchMode::Normal,executable:PathBuf::from(selected),cli_args,
+    Ok(LaunchPlan {resume_native_id:None,interaction:InteractionMode::Terminal,acp:None,initial_prompt:None,initial_attachments:Vec::new(),account_version:None,account_context:None,tool_id:tool.into(),project_id:None,mode:LaunchMode::Normal,executable:PathBuf::from(selected),cli_args,remote_spawn_cli_args:None,
         directory:projects::checked_directory(&home.display().to_string())?,session_markers:adapter.session_env_markers(),terminal:selected_terminal(db)?,credential:None,remote_session_id:None,remote_end_args:None,environment:Vec::new(),user_environment:Vec::new(),user_environment_secret_keys:std::collections::BTreeSet::new(),env_summary:LaunchEnvSummary::default(),env_group_ids:Vec::new(),protocol:crate::acp::ProtocolPreference::V1Only,session_environment:crate::acp::SessionEnvironment::default(),remote_target:None})
 }
 
 fn quote_powershell(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+    // PowerShell parses ASCII single quote (U+0027) and Unicode single-quote
+    // delimiters (U+2018..=U+201B) as string terminators; doubling each preserves
+    // the exact character verbatim with zero command injection.
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('\'');
+    for ch in value.chars() {
+        quoted.push(ch);
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            quoted.push(ch);
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 fn quote_shell(value: &str) -> String {
@@ -3522,9 +3599,14 @@ fn powershell_script(
     credential: Option<&(String, String)>,
     include_user_secrets: bool,
 ) -> Result<String, String> {
+    let cli_args = if include_user_secrets {
+        plan.spawn_cli_args()
+    } else {
+        &plan.cli_args
+    };
     if plan.project_id.as_deref().is_some_and(|id| id.starts_with("remote:")) {
         let mut parts = vec![format!("& {}", quote_powershell(&terminal_path(&plan.executable)?))];
-        parts.extend(plan.cli_args.iter().map(|arg| quote_powershell(arg)));
+        parts.extend(cli_args.iter().map(|arg| quote_powershell(arg)));
         return Ok(format!("{}{}", context_script(plan, true, credential, include_user_secrets), parts.join(" ")));
     }
     let directory = terminal_path(&plan.directory)?;
@@ -3533,7 +3615,7 @@ fn powershell_script(
     #[cfg(not(windows))]
     let executable = terminal_path(&plan.executable)?;
     let mut parts = vec![format!("& {}", quote_powershell(&executable))];
-    parts.extend(plan.cli_args.iter().map(|arg| quote_powershell(arg)));
+    parts.extend(cli_args.iter().map(|arg| quote_powershell(arg)));
     Ok(format!(
         "{}Set-Location -LiteralPath {}; {}",
         context_script(plan, true, credential, include_user_secrets),
@@ -3620,16 +3702,21 @@ fn shell_script(
     credential: Option<&(String, String)>,
     include_user_secrets: bool,
 ) -> Result<String, String> {
+    let cli_args = if include_user_secrets {
+        plan.spawn_cli_args()
+    } else {
+        &plan.cli_args
+    };
     if plan.project_id.as_deref().is_some_and(|id| id.starts_with("remote:")) {
         let executable = plan.executable.to_str().ok_or("SSH 路径文字编码无法识别")?;
         let mut parts = vec![quote_shell(executable)];
-        parts.extend(plan.cli_args.iter().map(|arg| quote_shell(arg)));
+        parts.extend(cli_args.iter().map(|arg| quote_shell(arg)));
         return Ok(format!("{}exec {}", context_script(plan, false, credential, include_user_secrets), parts.join(" ")));
     }
     let directory = plan.directory.to_str().ok_or("项目目录文字编码无法识别")?;
     let executable = plan.executable.to_str().ok_or("CLI 路径文字编码无法识别")?;
     let mut parts = vec![quote_shell(executable)];
-    parts.extend(plan.cli_args.iter().map(|arg| quote_shell(arg)));
+    parts.extend(cli_args.iter().map(|arg| quote_shell(arg)));
     Ok(format!(
         "{}cd -- {} && exec {}",
         context_script(plan, false, credential, include_user_secrets),
@@ -4787,6 +4874,7 @@ mod conversation_resume_tests {
             mode: LaunchMode::Normal,
             executable: PathBuf::from("/usr/local/bin/codex"),
             cli_args: Vec::new(),
+            remote_spawn_cli_args: None,
             directory: temp.path().to_path_buf(),
             terminal: TerminalId::PowerShell,
             session_markers: &["CLAUDE_CODE_CHILD_SESSION"],
@@ -4927,7 +5015,10 @@ mod conversation_resume_tests {
             user_environment: vec![
                 ("USER_OK".into(), "user-val".into()),
                 ("AGENT_OWNED".into(), "user-attempt".into()),
+                ("agent_owned".into(), "lowercase-hijack".into()),
                 ("CODEX_HOME".into(), "user-attempt".into()),
+                ("codex_home".into(), "lowercase-hijack".into()),
+                ("managed_key".into(), "lowercase-hijack".into()),
                 ("STRIPPED_KEY".into(), "user-attempt".into()),
                 ("NO_COLOR".into(), "1".into()),
             ],
@@ -4950,8 +5041,243 @@ mod conversation_resume_tests {
         assert_eq!(child_map.get("AGENT_OWNED").map(String::as_str), Some("from-agent"));
         assert_eq!(child_map.get("CODEX_HOME").map(String::as_str), Some("/isolated/codex"));
         assert_eq!(child_map.get("MANAGED_KEY").map(String::as_str), Some("conn-secret"));
+        assert!(!child_map.contains_key("agent_owned"));
+        assert!(!child_map.contains_key("codex_home"));
+        assert!(!child_map.contains_key("managed_key"));
         assert!(!child_map.contains_key("STRIPPED_KEY"));
         assert!(!child_map.contains_key("NO_COLOR"));
+    }
+
+    #[test]
+    fn remote_terminal_secret_user_env_is_stripped_from_preview_and_native_command_but_injected_on_spawn() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("remote-secret-env.db")).unwrap();
+        db.update_preferences(|preferences| preferences.remote_ssh_enabled = true)
+            .unwrap();
+        let target = crate::remote::save_target(
+            &db,
+            crate::remote::RemoteTarget {
+                id: String::new(),
+                name: "secret-fixture".into(),
+                host: "example.invalid".into(),
+                port: 22,
+                user: "dev".into(),
+                auth_method: "key".into(),
+                identity_file: None,
+                ssh_config: None,
+                default_path: None,
+                enabled: true,
+                created_at: 0,
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+        let posix_project = crate::remote::save_project(
+            &db,
+            crate::remote::RemoteProject {
+                id: String::new(),
+                target_id: target.id.clone(),
+                name: "posix-app".into(),
+                path: "/srv/app".into(),
+                preferred_tool: Some("codex".into()),
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+        let windows_project = crate::remote::save_project(
+            &db,
+            crate::remote::RemoteProject {
+                id: String::new(),
+                target_id: target.id,
+                name: "win-app".into(),
+                path: "C:\\work\\app".into(),
+                preferred_tool: Some("codex".into()),
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+
+        let secret_val = "top-secret-remote-token-9876";
+        let plain_val = "plain-remote-val";
+        let selection = LaunchEnvironmentSelection {
+            group_ids: Vec::new(),
+            inline_overrides: vec![
+                InlineEnvOverride {
+                    key: "PLAIN_REMOTE_KEY".into(),
+                    value: plain_val.into(),
+                    secret: false,
+                },
+                InlineEnvOverride {
+                    key: "SECRET_REMOTE_KEY".into(),
+                    value: secret_val.into(),
+                    secret: true,
+                },
+            ],
+        };
+        let make_request = |project_id: &str| LaunchRequest {
+            tool_id: "codex".into(),
+            project_id: Some(format!("remote:{project_id}")),
+            session_id: None,
+            directory: None,
+            initial_prompt: None,
+            mode: LaunchMode::Normal,
+            resume_latest: false,
+            remote_intent: Some(RemoteLaunchIntent::New),
+            agent: None,
+            session_options: None,
+            interaction: Some(InteractionMode::Terminal),
+            environment: Some(selection.clone()),
+        };
+
+        // 1. POSIX remote terminal: preview() and native_command() never leak secret plaintext,
+        // while spawn_cli_args() and external terminal_command() inject it.
+        let mut posix_plan = plan(&db, &Registry::builtins(), temp.path(), make_request(&posix_project.id)).unwrap();
+        let posix_preview_json = serde_json::to_string(&posix_plan.preview(false)).unwrap();
+        assert!(posix_preview_json.contains("PLAIN_REMOTE_KEY"));
+        assert!(posix_preview_json.contains(plain_val));
+        assert!(!posix_preview_json.contains(secret_val));
+        assert!(!posix_plan.cli_args.last().unwrap().contains("SECRET_REMOTE_KEY"));
+        assert!(!posix_plan.cli_args.last().unwrap().contains(secret_val));
+
+        let posix_copy = native_command(&posix_plan).unwrap();
+        assert!(posix_copy.contains(plain_val));
+        assert!(!posix_copy.contains(secret_val));
+        assert!(!posix_copy.contains("SECRET_REMOTE_KEY"));
+
+        let posix_spawn_arg = posix_plan.spawn_cli_args().last().unwrap();
+        assert!(posix_spawn_arg.contains(plain_val));
+        assert!(posix_spawn_arg.contains("SECRET_REMOTE_KEY"));
+        assert!(posix_spawn_arg.contains(secret_val));
+
+        posix_plan.terminal = TerminalId::GnomeTerminal;
+        let posix_ext = terminal_command(&posix_plan, None).unwrap();
+        let posix_ext_script = posix_ext.args.last().unwrap();
+        assert!(posix_ext_script.contains(secret_val));
+
+        // Helper to decode nested Windows remote launch request JSON from a session_kernel command.
+        let decode_windows_remote_payload = |remote_cmd: &str| -> serde_json::Value {
+            let encoded = remote_cmd
+                .split("-EncodedCommand ")
+                .nth(1)
+                .expect("EncodedCommand present")
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .trim_matches('\'');
+            let utf16_bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .expect("valid UTF-16LE base64");
+            let ps_script = String::from_utf16(
+                &utf16_bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .collect::<Vec<_>>(),
+            )
+            .expect("valid UTF-16LE script");
+            let req_b64 = ps_script
+                .split("--session-request '")
+                .nth(1)
+                .expect("session-request payload")
+                .split('\'')
+                .next()
+                .unwrap();
+            let req_vec: Vec<String> = serde_json::from_slice(
+                &base64::engine::general_purpose::STANDARD
+                    .decode(req_b64)
+                    .expect("valid request vec base64"),
+            )
+            .expect("valid request vec json");
+            let inner_b64 = req_vec.last().expect("windows launch request base64");
+            serde_json::from_slice(
+                &base64::engine::general_purpose::STANDARD
+                    .decode(inner_b64)
+                    .expect("valid inner json base64"),
+            )
+            .expect("valid windows launch request json")
+        };
+
+        // 2. Windows remote terminal: neither preview() nor native_command() leaks secret values
+        // (even inside nested base64-encoded JSON), while spawn_cli_args() and terminal_command() do.
+        let mut win_plan = plan(&db, &Registry::builtins(), temp.path(), make_request(&windows_project.id)).unwrap();
+        let win_preview = win_plan.preview(false);
+        let win_preview_json = serde_json::to_string(&win_preview).unwrap();
+        assert!(!win_preview_json.contains(secret_val));
+
+        let win_preview_payload = decode_windows_remote_payload(win_preview.args.last().unwrap());
+        let win_preview_env = win_preview_payload["environment"].as_array().unwrap();
+        assert!(win_preview_env.contains(&serde_json::json!(["PLAIN_REMOTE_KEY", plain_val])));
+        assert!(!win_preview_payload.to_string().contains("SECRET_REMOTE_KEY"));
+        assert!(!win_preview_payload.to_string().contains(secret_val));
+
+        let win_copy = native_command(&win_plan).unwrap();
+        assert!(!win_copy.contains(secret_val));
+        let win_copy_payload = decode_windows_remote_payload(&win_copy);
+        assert!(win_copy_payload["environment"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(["PLAIN_REMOTE_KEY", plain_val])));
+        assert!(!win_copy_payload.to_string().contains("SECRET_REMOTE_KEY"));
+        assert!(!win_copy_payload.to_string().contains(secret_val));
+
+        let win_spawn_payload = decode_windows_remote_payload(win_plan.spawn_cli_args().last().unwrap());
+        let win_spawn_env = win_spawn_payload["environment"].as_array().unwrap();
+        assert!(win_spawn_env.contains(&serde_json::json!(["PLAIN_REMOTE_KEY", plain_val])));
+        assert!(win_spawn_env.contains(&serde_json::json!(["SECRET_REMOTE_KEY", secret_val])));
+
+        win_plan.terminal = TerminalId::PowerShell;
+        let win_ext = terminal_command(&win_plan, None).unwrap();
+        let ext_bytes = base64::engine::general_purpose::STANDARD
+            .decode(win_ext.args.last().unwrap())
+            .unwrap();
+        let ext_ps = String::from_utf16(
+            &ext_bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let win_ext_payload = decode_windows_remote_payload(&ext_ps);
+        assert!(win_ext_payload["environment"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(["SECRET_REMOTE_KEY", secret_val])));
+    }
+
+    #[test]
+    fn powershell_quoting_escapes_unicode_single_quotes_newlines_and_subexpressions() {
+        let hostile = "hello\u{2019}; Write-Output INJECTED_OK; \u{2018}a\u{201A}b\u{201B}c'd$(whoami)\nline2";
+        let quoted = quote_powershell(hostile);
+        assert_eq!(
+            quoted,
+            "'hello\u{2019}\u{2019}; Write-Output INJECTED_OK; \u{2018}\u{2018}a\u{201A}\u{201A}b\u{201B}\u{201B}c''d$(whoami)\nline2'"
+        );
+
+        #[cfg(windows)]
+        {
+            let script = format!(
+                "$env:CLIORA_QUOTE_TEST = {quoted}; [Console]::Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($env:CLIORA_QUOTE_TEST)))"
+            );
+            let output = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded_powershell(&script)])
+                .output()
+                .expect("powershell.exe executes encoded command");
+            assert!(
+                output.status.success(),
+                "powershell failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stdout = String::from_utf8(output.stdout).expect("utf-8 base64 stdout");
+            assert!(!stdout.contains("INJECTED_OK"), "command injection occurred: {stdout}");
+            let decoded_bytes = base64::engine::general_purpose::STANDARD
+                .decode(stdout.trim())
+                .expect("valid base64 stdout");
+            let decoded = String::from_utf8(decoded_bytes).expect("valid utf-8 env value");
+            assert_eq!(decoded, hostile);
+        }
     }
 
 }
