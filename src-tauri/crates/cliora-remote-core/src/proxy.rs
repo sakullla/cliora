@@ -709,7 +709,14 @@ fn socks5_connect(stream: &mut TcpStream, host: &str, port: u16) -> Result<(), S
     Ok(())
 }
 
-fn through_proxy(endpoint: &Endpoint, host: &str, port: u16, deadline: Instant, identification: &[u8]) -> Result<(TcpStream, Vec<u8>), String> {
+// SSH can wait for a server banner. TLS and HTTP require the client to speak first.
+#[derive(Clone, Copy)]
+enum Opening<'a> {
+    Ssh(&'a [u8]),
+    ClientFirst,
+}
+
+fn through_proxy(endpoint: &Endpoint, host: &str, port: u16, deadline: Instant, opening: Opening<'_>) -> Result<(TcpStream, Vec<u8>), String> {
     let mut stream = connect_any(&endpoint.host, endpoint.port, deadline, PROXY_CONNECT_TIMEOUT)?;
     stream.set_read_timeout(Some(remaining(deadline)?)).map_err(|error| error.to_string())?;
     stream.set_write_timeout(Some(remaining(deadline)?)).map_err(|error| error.to_string())?;
@@ -722,8 +729,10 @@ fn through_proxy(endpoint: &Endpoint, host: &str, port: u16, deadline: Instant, 
     };
     // Some CONNECT proxies wait for the first client bytes before dialing.
     // Send OpenSSH's identification before probing for an early upstream close.
-    stream.write_all(identification).map_err(|error| error.to_string())?;
-    if greeting.is_empty() {
+    if let Opening::Ssh(identification) = opening {
+        stream.write_all(identification).map_err(|error| error.to_string())?;
+    }
+    if matches!(opening, Opening::Ssh(_)) && greeting.is_empty() {
         stream.set_read_timeout(Some(remaining(deadline)?)).map_err(|error| error.to_string())?;
         let mut buffer = [0u8; 4096];
         match stream.read(&mut buffer) {
@@ -741,18 +750,20 @@ fn through_proxy(endpoint: &Endpoint, host: &str, port: u16, deadline: Instant, 
 /// Prefer the proxy; connect directly when it fails. Returns the stream, any
 /// server bytes already read from it, and whether it fell back to direct.
 pub fn connect_outcome(endpoint: &Endpoint, host: &str, port: u16) -> Result<(TcpStream, Vec<u8>, bool), String> {
-    connect_identified(endpoint, host, port, &[])
+    connect_identified(endpoint, host, port, Opening::Ssh(&[]))
 }
 
-fn connect_identified(endpoint: &Endpoint, host: &str, port: u16, identification: &[u8]) -> Result<(TcpStream, Vec<u8>, bool), String> {
+fn connect_identified(endpoint: &Endpoint, host: &str, port: u16, opening: Opening<'_>) -> Result<(TcpStream, Vec<u8>, bool), String> {
     let started = Instant::now();
-    let proxy_error = match through_proxy(endpoint, host, port, started + PROXY_BUDGET, identification) {
+    let proxy_error = match through_proxy(endpoint, host, port, started + PROXY_BUDGET, opening) {
         Ok((stream, greeting)) => return Ok((stream, greeting, false)),
         Err(error) => error,
     };
     connect_any(host, port, started + TOTAL_BUDGET, TOTAL_BUDGET)
         .and_then(|mut stream| {
-            stream.write_all(identification).map_err(|error| error.to_string())?;
+            if let Opening::Ssh(identification) = opening {
+                stream.write_all(identification).map_err(|error| error.to_string())?;
+            }
             Ok((stream, Vec::new(), true))
         })
         .map_err(|direct| format!("通过代理 {} 连接失败（{proxy_error}），直接连接也失败（{direct}）", authority(&endpoint.host, endpoint.port)))
@@ -767,6 +778,19 @@ pub fn connect(endpoint: &Endpoint, host: &str, port: u16) -> Result<(TcpStream,
 /// Same as `connect`, but consults and updates the in-memory direct-reachability
 /// table so subsequent connections skip an unreachable proxy for `DIRECT_MEMORY_TTL`.
 pub fn connect_with_memory(endpoint: &Endpoint, host: &str, port: u16) -> Result<(TcpStream, Vec<u8>), String> {
+    connect_remembered(endpoint, host, port, Opening::Ssh(&[]))
+}
+
+/// Open a tunnel for TLS/HTTP without reading ahead for an SSH banner.
+pub fn connect_client_first(endpoint: &Endpoint, host: &str, port: u16) -> Result<TcpStream, String> {
+    let (stream, extra) = connect_remembered(endpoint, host, port, Opening::ClientFirst)?;
+    if !extra.is_empty() {
+        return Err("代理在客户端握手前返回了额外数据".into());
+    }
+    Ok(stream)
+}
+
+fn connect_remembered(endpoint: &Endpoint, host: &str, port: u16, opening: Opening<'_>) -> Result<(TcpStream, Vec<u8>), String> {
     sync_active_endpoint(Some(endpoint));
     if is_direct_remembered(endpoint, host, port) {
         let started = Instant::now();
@@ -778,7 +802,7 @@ pub fn connect_with_memory(endpoint: &Endpoint, host: &str, port: u16) -> Result
             }
         }
     }
-    let (stream, greeting, fell_back) = connect_outcome(endpoint, host, port)?;
+    let (stream, greeting, fell_back) = connect_identified(endpoint, host, port, opening)?;
     if fell_back {
         remember_direct(endpoint, host, port);
     }
@@ -835,7 +859,7 @@ fn helper(args: &[String]) -> Result<(), String> {
     if !identification.starts_with(b"SSH-2.0-") || !identification.ends_with(b"\n") {
         return Err("SSH 客户端版本行无效".into());
     }
-    let (stream, greeting, fell_back) = connect_identified(&endpoint, host, port, &identification)?;
+    let (stream, greeting, fell_back) = connect_identified(&endpoint, host, port, Opening::Ssh(&identification))?;
     if fell_back {
         eprintln!("{}", format_direct_fallback_marker(&endpoint, host, port));
     }
@@ -979,6 +1003,28 @@ mod tests {
         let mut output = Vec::new();
         relay(stream, &greeting, std::io::Cursor::new(b"client-hello".to_vec()), &mut output).unwrap();
         output
+    }
+
+    #[test]
+    fn relay_tunnel_sends_client_handshake_without_waiting_for_ssh_greeting() {
+        let requests = std::sync::Arc::new(Mutex::new(Vec::new()));
+        for (proxy, host) in [
+            (endpoint(Kind::Http, http_proxy("ok", requests)), "127.0.0.1"),
+            (endpoint(Kind::Socks5, socks_proxy()), "server.fixture"),
+        ] {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = server.local_addr().unwrap().port();
+            let worker = std::thread::spawn(move || {
+                let (mut stream, _) = server.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut bytes = [0; 3];
+                stream.read_exact(&mut bytes).unwrap();
+                assert_eq!(&bytes, b"GET");
+            });
+            let mut stream = connect_client_first(&proxy, host, port).unwrap();
+            stream.write_all(b"GET").unwrap();
+            worker.join().unwrap();
+        }
     }
 
     #[test]

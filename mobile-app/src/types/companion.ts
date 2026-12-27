@@ -457,6 +457,7 @@ export type CatalogAdapter = {
   acp?:
     | boolean
     | {
+        entry?: { yolo?: unknown } | null;
         state?: string;
         reason?: string;
         evidence?: string;
@@ -1005,6 +1006,12 @@ export type ActiveSessionRoute =
 
 /** Strictly normalized session kind carried by local notifications (`notifications.rs`). */
 export type NotificationSessionKind = 'acp' | 'pty' | 'secret_prompt';
+
+export type LocalNotificationContext = {
+  mutedByHost: Record<string, string[]>;
+  focusedHostId: string | null;
+  focusedSessionId: string | null;
+};
 
 /** Mirrors `mobile-app/src-tauri/src/notifications.rs::LocalNotificationPayload`. */
 export type LocalNotificationPayload = {

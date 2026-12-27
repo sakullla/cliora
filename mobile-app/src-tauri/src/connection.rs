@@ -463,7 +463,7 @@ impl MobileConnectionManager {
         Ok(state)
     }
 
-    /// Pair with a desktop host using a scanned QR or pasted `cliora-pair://v1/...` URI,
+    /// Pair with a desktop host using a scanned QR or pasted `cliora-pair://v2/...` URI,
     /// persisting the verified host profile and selecting it as active without disrupting
     /// other enabled hosts' concurrent connections.
     pub async fn pair_with_uri(
@@ -1165,6 +1165,10 @@ impl MobileConnectionManager {
     ) -> Result<Option<OfflineOverviewCache>, ClientError> {
         let target_id = self.resolve_host_id(host_id)?;
         Ok(self.inner.store.load_overview_cache(&target_id)?)
+    }
+
+    pub fn set_notification_context(&self, context: crate::notifications::LocalNotificationContext) {
+        self.inner.notifications.set_context(context);
     }
 
     /// Dispatch a desensitized manual local notification through the registered hook.

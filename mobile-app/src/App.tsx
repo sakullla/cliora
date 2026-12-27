@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { acpIsLive } from '@cliora/features/sessions/acpSession';
 import { useEdgeSwipeBack } from './hooks/useEdgeSwipeBack';
 import { useMobileViewport } from './hooks/useMobileViewport';
+import { usePwaInstall } from './hooks/usePwaInstall';
 import { MobileI18nProvider, useMobileI18n } from './i18n/mobileI18n';
 import { useBackHistoryBridge } from './lib/backNavigation';
 import {
   checkPairingOrigin,
   consumePendingHashPairing,
-  getWebCompanionEngine,
   isUnsupportedHostMethodError,
   isWebCompanionRuntime,
   mobileApi,
@@ -24,9 +24,10 @@ import {
   useAcpHistoryPagination,
   useAcpSessionList,
   useAcpSessionSnapshot,
+  usePtySessionList,
   type AcpHistoryPaginationInput,
 } from './lib/mobileSessionStore';
-import { notificationEnabled } from './lib/notificationPreferences';
+import { notificationEnabled, notificationKinds } from './lib/notificationPreferences';
 import {
   consumeWindowDeepLinkParams,
   registerPwaServiceWorker,
@@ -74,6 +75,7 @@ import { PairingSheet } from './components/PairingSheet';
 import { SettingsScreen } from './components/SettingsScreen';
 import styles from './App.module.css';
 
+const TerminalScreen = lazy(() => import('./components/TerminalScreen'));
 const ACP_SNAPSHOT_TAIL_LIMIT = 200;
 const LAUNCH_CATALOG_TTL_MS = 60_000;
 
@@ -95,6 +97,7 @@ const DEFAULT_CONNECTION_STATUS: ConnectionStatus = {
 type ScreenRoute =
   | { screen: 'home' }
   | { screen: 'settings' }
+  | { screen: 'pty'; sessionId: string }
   | { screen: 'chat'; sessionId: string };
 
 function ConnectedChat({
@@ -129,6 +132,7 @@ function CompanionAppInner() {
   const { t } = useMobileI18n();
 
   const [route, setRoute] = useState<ScreenRoute>({ screen: 'home' });
+  const pwaInstall = usePwaInstall();
   const [bootstrapping, setBootstrapping] = useState(true);
   const [autoPairing, setAutoPairing] = useState(false);
   const [syncState, setSyncState] = useState<'pending' | 'ready' | 'failed'>('pending');
@@ -167,6 +171,8 @@ function CompanionAppInner() {
   const [pwaUpdateAvailable, setPwaUpdateAvailable] = useState(false);
 
   const acpSessions = useAcpSessionList(activeHostId);
+  const terminals = usePtySessionList(activeHostId);
+  const [ptyRefresh, setPtyRefresh] = useState(0);
 
   const routeRef = useRef(route);
   routeRef.current = route;
@@ -188,8 +194,10 @@ function CompanionAppInner() {
   tRef.current = t;
 
   const workbenchReqRef = useRef(0);
+  const loadingWorkbenchRef = useRef<number | null>(null);
   const connectingHostsRef = useRef(new Set<string>());
   const catalogCacheRef = useRef(new Map<string, { data: LaunchCatalogPayload; fetchedAt: number }>());
+  const catalogRequestRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
   const pwaSwRef = useRef<PwaSwHandle | null>(null);
   const readingPositionsRef = useRef(new Map<string, number>());
@@ -220,8 +228,9 @@ function CompanionAppInner() {
 
   const switchHostScopedState = useCallback((nextHostId: string | null) => {
     ++workbenchReqRef.current;
+    ++catalogRequestRef.current;
     setHandoffUnavailable(false);
-    setRoute((prev) => (prev.screen === 'chat' ? { screen: 'home' } : prev));
+    setRoute((prev) => (prev.screen === 'chat' || prev.screen === 'pty' ? { screen: 'home' } : prev));
     setWorktreeRefreshTokens({});
     setWorktreeDiffCounts({});
     const cached = nextHostId ? mobileSessionStore.getHostCache(nextHostId) : null;
@@ -323,20 +332,15 @@ function CompanionAppInner() {
     }
   }, []);
 
-  const ensureLaunchCatalog = useCallback(async (force = false): Promise<LaunchCatalogPayload | null> => {
+  const refreshLaunchCatalog = useCallback(async (): Promise<LaunchCatalogPayload | null> => {
     const hid = activeHostIdRef.current;
     if (!hid) return null;
-    if (!force) {
-      const cached = catalogCacheRef.current.get(hid);
-      if (cached && Date.now() - cached.fetchedAt < LAUNCH_CATALOG_TTL_MS) {
-        setLaunchCatalog(cached.data);
-        return cached.data;
-      }
-    }
+    const request = ++catalogRequestRef.current;
     try {
       const data = await remoteRpc.launchCatalog(hid);
+      if (request !== catalogRequestRef.current || activeHostIdRef.current !== hid) return null;
       catalogCacheRef.current.set(hid, { data, fetchedAt: Date.now() });
-      if (activeHostIdRef.current === hid) setLaunchCatalog(data);
+      setLaunchCatalog(data);
       return data;
     } catch {
       return null;
@@ -434,7 +438,14 @@ function CompanionAppInner() {
       const hid = activeHostIdRef.current;
       if (!hid) return null;
       const req = ++workbenchReqRef.current;
+      loadingWorkbenchRef.current = req;
       const isCurrent = () => req === workbenchReqRef.current && activeHostIdRef.current === hid;
+      const failSync = () => {
+        if (isCurrent() && (!options?.silent || !mobileSessionStore.getAcpSessionList(hid).length)) {
+          setSyncState('failed');
+        }
+        return null;
+      };
 
       const applyMeta = (
         nextAttn: AttentionItem[],
@@ -461,10 +472,7 @@ function CompanionAppInner() {
         try {
           const summary = await remoteRpc.workbenchSummary(hid);
           if (!isCurrent()) return null;
-          if (summary.host_id && summary.host_id !== hid) {
-            if (!options?.silent) setSyncState('failed');
-            return null;
-          }
+          if (summary.host_id !== hid || !Array.isArray(summary.acp_sessions)) return failSync();
           const nextAttn = summary.attention ?? [];
           const nextSecrets = uniqueSecretNotices(summary.secret_notices ?? []);
           const { staleSessionIds } = mobileSessionStore.applyWorkbenchSummary(hid, {
@@ -486,10 +494,7 @@ function CompanionAppInner() {
           if (!isUnsupportedHostMethodError(err)) throw err;
           const snap = await remoteRpc.workbenchSnapshot(hid);
           if (!isCurrent()) return null;
-          if (snap.host_id && snap.host_id !== hid) {
-            if (!options?.silent) setSyncState('failed');
-            return null;
-          }
+          if (snap.host_id !== hid || !Array.isArray(snap.acp_sessions)) return failSync();
           const nextAttn = snap.attention ?? [];
           const nextSecrets = uniqueSecretNotices(snap.secret_notices ?? []);
           mobileSessionStore.applyWorkbenchSnapshot(hid, {
@@ -501,19 +506,47 @@ function CompanionAppInner() {
           return snap;
         }
       } catch {
-        if (isCurrent() && !options?.silent) setSyncState('failed');
-        return null;
+        return failSync();
+      } finally {
+        if (loadingWorkbenchRef.current === req) loadingWorkbenchRef.current = null;
       }
     },
     [refreshAcpSnapshot],
   );
+
+  // A desktop can accept connections before its workbench has restored conversations.
+  // Recheck an empty list a bounded number of times, without polling idle hosts forever.
+  useEffect(() => {
+    if (!activeHostId || connectionStatus.hostId !== activeHostId || connectionStatus.state !== 'connected'
+      || syncState !== 'ready' || acpSessions.length !== 0 || route.screen !== 'home') return;
+    const timers = [1000, 4000].map((delay) => window.setTimeout(() => {
+      if (activeHostIdRef.current === activeHostId && connRef.current.state === 'connected'
+        && loadingWorkbenchRef.current !== workbenchReqRef.current
+        && !mobileSessionStore.getAcpSessionList(activeHostId).length) {
+        void loadWorkbench({ silent: true });
+      }
+    }, delay));
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+  }, [activeHostId, connectionStatus.hostId, connectionStatus.sessionBindingId, connectionStatus.state,
+    syncState, acpSessions.length, route.screen, loadWorkbench]);
+
+  const refreshConversations = useCallback(() => {
+    setSyncState('pending');
+    void loadWorkbench();
+  }, [loadWorkbench]);
 
   const openTargetSession = useCallback(
     async (
       target: ActiveSessionRoute | null | undefined,
       snap?: WorkbenchSummaryPayload | WorkbenchSnapshotPayload | null,
     ) => {
-      if (!target?.sessionId || target.kind !== 'acp') return;
+      if (!target?.sessionId) return;
+      if (target.kind === 'pty') {
+        const available = snap?.pty_sessions?.some((s) => s.id === target.sessionId);
+        setHandoffUnavailable(!available);
+        if (available) setRoute({ screen: 'pty', sessionId: target.sessionId });
+        return;
+      }
       const available = snap?.acp_sessions?.some((a) => {
         if (a.id !== target.sessionId) return false;
         return 'timeline' in a ? acpIsLive(a) : a.state !== 'closed' && a.state !== 'failed';
@@ -536,10 +569,11 @@ function CompanionAppInner() {
       const host = hostsRef.current.find((h) => h.hostId === hostId) ?? null;
       const enabled = host?.enabled !== false;
       const cached = connByHostRef.current[hostId];
-      if (cached) {
-        setConnectionStatus(cached);
-        connRef.current = cached;
-      }
+      const nextStatus = cached ?? {
+        ...DEFAULT_CONNECTION_STATUS, hostId, hostName: host?.hostName, state: 'reconnecting' as const,
+      };
+      setConnectionStatus(nextStatus);
+      connRef.current = nextStatus;
       const online =
         enabled &&
         cached?.state !== 'host_offline' &&
@@ -557,7 +591,10 @@ function CompanionAppInner() {
         }
         return { status, snapshot: null };
       } catch (err) {
-        if (activeHostIdRef.current === hostId) showToast(normalizeCommandError(err).message);
+        if (activeHostIdRef.current === hostId) {
+          setSyncState('failed');
+          showToast(normalizeCommandError(err).message);
+        }
         return { status: null, snapshot: null };
       }
     },
@@ -613,7 +650,10 @@ function CompanionAppInner() {
         }
         await handleSelectHost(targetHostId);
       }
-      if (notif.sessionId && notif.sessionKind !== 'pty' && notif.sessionKind !== 'secret_prompt') {
+      if (activeHostIdRef.current !== targetHostId) return;
+      if (notif.sessionId && notif.sessionKind === 'pty') {
+        setRoute({ screen: 'pty', sessionId: notif.sessionId });
+      } else if (notif.sessionId && notif.sessionKind !== 'secret_prompt') {
         setRoute({ screen: 'chat', sessionId: notif.sessionId });
         await refreshAcpSnapshot(notif.sessionId, true);
       } else {
@@ -625,6 +665,19 @@ function CompanionAppInner() {
 
   const navNotifRef = useRef(navigateFromNotification);
   navNotifRef.current = navigateFromNotification;
+
+  const syncNotificationContext = useCallback(async () => {
+    const current = routeRef.current;
+    const focused = (current.screen === 'chat' || current.screen === 'pty')
+      && document.visibilityState === 'visible' && document.hasFocus();
+    await mobileApi.setNotificationContext({
+      mutedByHost: Object.fromEntries(hostsRef.current.map(({ hostId }) => [
+        hostId, notificationKinds.filter((kind) => !notificationEnabled(hostId, kind)),
+      ])),
+      focusedHostId: focused ? activeHostIdRef.current : null,
+      focusedSessionId: focused ? current.sessionId : null,
+    });
+  }, []);
 
   // Initial bootstrap
   useEffect(() => {
@@ -644,6 +697,9 @@ function CompanionAppInner() {
         setHosts(hostList.hosts);
         hostsRef.current = hostList.hosts;
         setNativeCaps(caps);
+        // Restore muted categories before any automatic connections can deliver events.
+        await syncNotificationContext().catch(() => {});
+        if (cancelled) return;
 
         if (allStatuses && typeof allStatuses === 'object') {
           setConnectionStatusByHost(allStatuses);
@@ -734,7 +790,7 @@ function CompanionAppInner() {
     return () => {
       cancelled = true;
     };
-  }, [loadWorkbench, syncHostAttention, updateHostConnectionStatus]);
+  }, [loadWorkbench, syncHostAttention, syncNotificationContext, updateHostConnectionStatus]);
 
   // Hash pairing runtime listener
   useEffect(() => {
@@ -773,6 +829,29 @@ function CompanionAppInner() {
   useEffect(() => {
     let cleanup: (() => void) | null = null;
     let alive = true;
+    let missingSessionTimer: number | undefined;
+    let missingSessionHost: string | undefined;
+    // Deltas are buffered until a session has a snapshot. Ask for its list entry
+    // as well, otherwise a conversation created on the desktop can stay invisible.
+    const reconcileUnknownSession = (hostId: string, sessionId?: string) => {
+      const missing = () => sessionId
+        ? !mobileSessionStore.getAcpSession(hostId, sessionId)
+        : mobileSessionStore.getAcpSessionList(hostId).length === 0;
+      if (!missing()) return;
+      if (missingSessionTimer !== undefined && missingSessionHost === hostId) return;
+      window.clearTimeout(missingSessionTimer);
+      missingSessionHost = hostId;
+      missingSessionTimer = window.setTimeout(() => {
+        missingSessionTimer = undefined;
+        if (!alive || activeHostIdRef.current !== hostId || connRef.current.hostId !== hostId
+          || connRef.current.state !== 'connected' || !missing()) return;
+        if (loadingWorkbenchRef.current === workbenchReqRef.current) {
+          reconcileUnknownSession(hostId, sessionId);
+          return;
+        }
+        void loadWorkbench({ silent: mobileSessionStore.hasHostCache(hostId) });
+      }, 350);
+    };
 
     subscribeCompanionEvents((event: CompanionEvent) => {
       if (!alive) return;
@@ -833,6 +912,7 @@ function CompanionAppInner() {
             secretsByHostRef.current = next;
             return next;
           });
+          mobileSessionStore.setPtyReconnectReplays(hid, event.payload.result.pty_replays ?? []);
           for (const catchup of event.payload.result.acp_catchups ?? []) {
             if (catchup.mode === 'full_snapshot' && catchup.snapshot.id === catchup.session_id) {
               mobileSessionStore.setAcpSnapshot(hid, catchup.snapshot);
@@ -850,8 +930,35 @@ function CompanionAppInner() {
           const hid = event.payload.host_id;
           const isActive = hid === activeHostIdRef.current;
           const ev = event.payload.event;
+          if (ev.event === 'pty_created' || ev.event === 'pty_state') {
+            mobileSessionStore.upsertPtySession(hid, ev.data.session);
+            break;
+          }
+          if (ev.event === 'pty_output') {
+            mobileSessionStore.queuePtyOutput(hid, ev.data.session_id, ev.data.offset, ev.data.data_base64);
+            break;
+          }
+          if (ev.event === 'pty_exit') {
+            mobileSessionStore.markPtyExited(hid, ev.data.session_id, ev.data.exit_code);
+            break;
+          }
+          if (ev.event === 'pty_grid_changed') {
+            mobileSessionStore.setPtyGrid(hid, ev.data);
+            const current = routeRef.current;
+            if (isActive && current.screen === 'pty' && current.sessionId === ev.data.session_id) {
+              setPtyRefresh((n) => n + 1);
+            }
+            break;
+          }
           if (ev.event === 'attention_updated') {
             const items = ev.data.items ?? [];
+            // Home receives lightweight activity even when desktop focus filtering
+            // omits all ACP events. An empty attention list may still signal a new chat.
+            if (isActive) {
+              const unknown = items.find((item) => item.session_kind === 'acp' && item.session_id
+                && !mobileSessionStore.getAcpSession(hid, item.session_id));
+              reconcileUnknownSession(hid, unknown?.session_id ?? undefined);
+            }
             const secrets = uniqueSecretNotices(ev.data.secret_notices ?? []);
             setAttentionByHost((prev) => {
               const next = { ...prev, [hid]: items };
@@ -888,6 +995,7 @@ function CompanionAppInner() {
             break;
           }
           if (ev.event === 'session_meta_updated') {
+            if (isActive) reconcileUnknownSession(hid, ev.data.session_id);
             mobileSessionStore.updateAcpSessionMeta(hid, ev.data.session_id, {
               customTitle: ev.data.custom_title ?? null,
               archived: Boolean(ev.data.archived),
@@ -939,9 +1047,14 @@ function CompanionAppInner() {
           if (!isActive) return;
           if (ev.event === 'acp_event') {
             mobileSessionStore.queueAcpEvent(hid, ev.data.session_id, ev.data.payload);
+            reconcileUnknownSession(hid, ev.data.session_id);
           } else if (ev.event === 'stream_lagged') {
-            if (ev.data.session_id) void refreshAcpSnapshot(ev.data.session_id, false);
-            else void loadWorkbench({ silent: true });
+            const current = routeRef.current;
+            if (current.screen === 'pty' && (!ev.data.session_id || current.sessionId === ev.data.session_id)) {
+              setPtyRefresh((n) => n + 1);
+            } else if (ev.data.session_id && !mobileSessionStore.getPtySession(hid, ev.data.session_id)) {
+              void refreshAcpSnapshot(ev.data.session_id, false);
+            } else void loadWorkbench({ silent: true });
           } else if (ev.event === 'acp_worktree_changed') {
             setWorktreeRefreshTokens((prev) => ({
               ...prev,
@@ -958,6 +1071,7 @@ function CompanionAppInner() {
 
     return () => {
       alive = false;
+      window.clearTimeout(missingSessionTimer);
       cleanup?.();
     };
   }, [clearHostAttention, loadWorkbench, refreshAcpSnapshot, switchHostScopedState, syncHostAttention, updateHostConnectionStatus]);
@@ -1014,15 +1128,27 @@ function CompanionAppInner() {
     };
   }, [showToast]);
 
+  useEffect(() => {
+    if (bootstrapping) return;
+    const refresh = () => { void syncNotificationContext().catch(() => {}); };
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('blur', refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('blur', refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, [activeHostId, bootstrapping, hosts, route, syncNotificationContext]);
+
   // Focus session reporting for stream filtering
   useEffect(() => {
+    // TerminalScreen waits for focus acknowledgement before requesting replay.
+    if (route.screen === 'pty') return;
     const focused = route.screen === 'chat' ? route.sessionId : null;
-    if (isWebCompanionRuntime()) {
-      getWebCompanionEngine().setActiveSessionContext({
-        hostId: activeHostId,
-        sessionId: focused,
-      });
-    }
     if (activeHostId && connectionStatus.state === 'connected') {
       void remoteRpc.setFocusSession(focused, activeHostId).catch(() => {});
     }
@@ -1257,7 +1383,10 @@ function CompanionAppInner() {
   const handleOpenCrossHostAttention = useCallback(
     async (entry: CrossHostAttention) => {
       await handleSelectHost(entry.hostId);
-      if (entry.item.session_id && entry.item.session_kind !== 'pty') {
+      if (activeHostIdRef.current !== entry.hostId) return;
+      if (entry.item.session_id && entry.item.session_kind === 'pty') {
+        setRoute({ screen: 'pty', sessionId: entry.item.session_id });
+      } else if (entry.item.session_id) {
         await handleOpenSession(entry.item.session_id);
       }
     },
@@ -1267,11 +1396,8 @@ function CompanionAppInner() {
   const handleAttachRemote = async (entry: RemoteSessionIndexEntry) => {
     setAttachingId(entry.remoteSessionId);
     try {
-      const res = await remoteRpc.attachRemoteSession(entry.targetId, entry.remoteSessionId);
-      await loadWorkbench();
-      if (res.sessionId && res.interaction === 'acp') {
-        await handleOpenSession(res.sessionId);
-      }
+      const res = await remoteRpc.attachRemoteSession(entry.targetId, entry.remoteSessionId, activeHostId);
+      await handleLaunched(res);
     } catch (err) {
       showToast(normalizeCommandError(err).message);
     } finally {
@@ -1280,9 +1406,15 @@ function CompanionAppInner() {
   };
 
   const handleLaunched = async (result: LaunchResult) => {
+    if (!activeHostId || activeHostIdRef.current !== activeHostId) return;
     setNewChatOpen(false);
     await loadWorkbench();
-    if (result.sessionId) {
+    if (activeHostIdRef.current !== activeHostId) return;
+    if (!result.sessionId) {
+      showToast(t('newChat.external'));
+    } else if (result.interaction === 'terminal') {
+      setRoute({ screen: 'pty', sessionId: result.sessionId });
+    } else {
       await handleOpenSession(result.sessionId);
     }
   };
@@ -1302,6 +1434,8 @@ function CompanionAppInner() {
       <div className={styles.shell}>
         {route.screen === 'home' && (
           <HomeScreen
+            onRefreshConversations={refreshConversations}
+            pwaInstall={bootstrapping || autoPairing || pairSheetOpen ? null : pwaInstall}
             bootstrapping={bootstrapping}
             autoPairing={autoPairing}
             hosts={hosts}
@@ -1312,6 +1446,8 @@ function CompanionAppInner() {
             secretNotices={secretNotices}
             otherHostsAttention={otherHostsAttention}
             sessions={acpSessions}
+            terminals={terminals}
+            onOpenTerminal={(sessionId) => setRoute({ screen: 'pty', sessionId })}
             unattachedRemote={unattachedRemote}
             attachingId={attachingId}
             adapterCatalog={launchCatalog?.adapters ?? null}
@@ -1340,6 +1476,8 @@ function CompanionAppInner() {
 
         {route.screen === 'settings' && (
           <SettingsScreen
+            onNotificationChange={syncNotificationContext}
+            pwaInstall={pwaInstall}
             identity={identity}
             hosts={hosts}
             activeHostId={activeHostId}
@@ -1366,6 +1504,15 @@ function CompanionAppInner() {
           />
         )}
 
+        {route.screen === 'pty' && activeHostId && (
+          <Suspense fallback={<div className={styles.loadingScreen}>{t('common.loading')}</div>}>
+            <TerminalScreen key={JSON.stringify([activeHostId, route.sessionId])}
+              hostId={activeHostId} sessionId={route.sessionId}
+              session={terminals.find((s) => s.id === route.sessionId)}
+              capabilities={capabilities} refresh={ptyRefresh}
+              onBack={() => setRoute({ screen: 'home' })} />
+          </Suspense>
+        )}
         {route.screen === 'chat' && (
           <ConnectedChat
             hostId={activeHostId}
@@ -1422,11 +1569,12 @@ function CompanionAppInner() {
         />
 
         <NewChatSheet
+          key={activeHostId}
           open={newChatOpen}
           hostId={activeHostId}
           catalog={launchCatalog}
           capabilities={capabilities}
-          onEnsureCatalog={ensureLaunchCatalog}
+          onRefreshCatalog={refreshLaunchCatalog}
           onLaunched={(res) => void handleLaunched(res)}
           onClose={() => setNewChatOpen(false)}
         />

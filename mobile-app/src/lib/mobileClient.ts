@@ -43,6 +43,7 @@ import type {
   HostSyncCursors,
   LaunchCatalogPayload,
   LaunchResult,
+  LocalNotificationContext,
   LocalNotificationPayload,
   LocalNotificationRoute,
   NativeCapabilities,
@@ -206,7 +207,7 @@ export function isWebCompanionRuntime(): boolean {
 
 let webEngineSingleton: WebCompanionEngine | null = null;
 
-/** Lazily create and return the browser-native `cliora-remote-v1` E2EE engine singleton. */
+/** Lazily create and return the browser-native `cliora-remote-v2` E2EE engine singleton. */
 export function getWebCompanionEngine(): WebCompanionEngine {
   if (!webEngineSingleton) {
     webEngineSingleton = new WebCompanionEngine();
@@ -235,7 +236,7 @@ export function peekPendingHashPairing(): WebHashPairingLaunch | null {
   return null;
 }
 
-/** Parse either a `cliora-pair://v1/...` URI or a Web `#pair=...` URL into normalized launch info. */
+/** Parse either a `cliora-pair://v2/...` URI or a Web `#pair=...` URL into normalized launch info. */
 export { extractWebPairFragment, parseWebHashLaunchParams };
 
 const SHORT_CODE_UNSUPPORTED_ORIGIN_MESSAGE =
@@ -595,6 +596,20 @@ export async function openNativeCameraSettings(): Promise<boolean> {
   }
 }
 
+/** Permission prompts are requested only by an explicit tap in Settings. */
+export async function localNotificationPermission(request = false): Promise<NotificationPermission | null> {
+  if (hasTauriRuntime()) {
+    if (request) {
+      const result = await invoke<string>('plugin:notification|request_permission');
+      return result === 'granted' ? 'granted' : result === 'denied' ? 'denied' : 'default';
+    }
+    const granted = await invoke<boolean | null>('plugin:notification|is_permission_granted');
+    return granted == null ? 'default' : granted ? 'granted' : 'denied';
+  }
+  if (!window.isSecureContext || typeof window.Notification?.requestPermission !== 'function') return null;
+  return request ? Notification.requestPermission() : Notification.permission;
+}
+
 // --- Tauri 2 Mobile / WebCompanionEngine IPC Commands ---
 
 export const mobileApi = {
@@ -667,6 +682,9 @@ export const mobileApi = {
     callNative<OfflineOverviewCache | null>('mobile_get_cached_overview', {
       hostId: hostId ?? null,
     }),
+
+  setNotificationContext: (context: LocalNotificationContext) =>
+    callNative<void>('mobile_set_notification_context', { context }),
 
   dispatchLocalNotification: (
     title: string,
@@ -1194,21 +1212,21 @@ export const remoteRpc = {
       'action_ack',
     ),
 
-  ptyReplay: async (sessionId: string, afterOffset?: number | null): Promise<PtyReplayPayload> =>
+  ptyReplay: async (sessionId: string, afterOffset?: number | null, hostId?: string | null): Promise<PtyReplayPayload> =>
     expectKind(
       await mobileApi.sendRpc({
         method: 'pty_replay',
         params: { session_id: sessionId, after_offset: afterOffset ?? null },
-      }),
+      }, hostId),
       'pty_replay',
     ),
 
-  ptyWriteInput: async (sessionId: string, dataBase64: string): Promise<ActionAckPayload> =>
+  ptyWriteInput: async (sessionId: string, dataBase64: string, hostId?: string | null): Promise<ActionAckPayload> =>
     expectKind(
       await mobileApi.sendRpc({
         method: 'pty_write_input',
         params: { session_id: sessionId, data_base64: dataBase64 },
-      }),
+      }, hostId),
       'action_ack',
     ),
 
@@ -1252,7 +1270,7 @@ export const remoteRpc = {
   listDirectories: async (params?: {
     targetId?: string | null;
     path?: string | null;
-  }): Promise<DirectoryListingPayload> =>
+  }, hostId?: string | null): Promise<DirectoryListingPayload> =>
     expectKind(
       await mobileApi.sendRpc({
         method: 'list_directories',
@@ -1260,7 +1278,7 @@ export const remoteRpc = {
           target_id: params?.targetId ?? null,
           path: params?.path ?? null,
         },
-      }),
+      }, hostId),
       'directories',
     ),
 
@@ -1281,18 +1299,18 @@ export const remoteRpc = {
       'worktree_base_preview',
     ).preview,
 
-  launchSession: async (request: RemoteLaunchRequest): Promise<LaunchResult> =>
+  launchSession: async (request: RemoteLaunchRequest, hostId?: string | null): Promise<LaunchResult> =>
     expectKind(
-      await mobileApi.sendRpc({ method: 'launch_session', params: { request } }),
+      await mobileApi.sendRpc({ method: 'launch_session', params: { request } }, hostId),
       'launch_result',
     ).result,
 
-  attachRemoteSession: async (targetId: string, remoteSessionId: string): Promise<LaunchResult> =>
+  attachRemoteSession: async (targetId: string, remoteSessionId: string, hostId?: string | null): Promise<LaunchResult> =>
     expectKind(
       await mobileApi.sendRpc({
         method: 'attach_remote_session',
         params: { target_id: targetId, remote_session_id: remoteSessionId },
-      }),
+      }, hostId),
       'launch_result',
     ).result,
 

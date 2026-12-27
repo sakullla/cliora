@@ -34,6 +34,8 @@
 }
 
 .hostPill {
+  min-width: 0;
+  margin-right: auto;
   min-height: var(--touch-compact);
   max-width: calc(100% - 56px);
   padding: 0 var(--space-3) 0 var(--space-2_5);
@@ -523,10 +525,12 @@
 /* Onboarding */
 .onboarding {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   text-align: center;
   padding: var(--space-6) var(--space-6) calc(var(--safe-bottom) + var(--space-10));
   gap: var(--space-3);

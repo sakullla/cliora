@@ -421,8 +421,18 @@ impl LocalNotificationDispatcher for TauriNotificationDispatcher {
     }
 }
 
+/// Rebuilt from the shared UI preferences at startup, on changes and on visibility transitions.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalNotificationContext {
+    muted_by_host: HashMap<String, Vec<String>>,
+    focused_host_id: Option<String>,
+    focused_session_id: Option<String>,
+}
+
 /// Deduplicating, desensitizing notification router sitting between live E2EE events and the OS hook.
 pub struct NotificationRouter {
+    context: Mutex<LocalNotificationContext>,
     dispatcher: Arc<dyn LocalNotificationDispatcher>,
     seen: Mutex<HashMap<String, u64>>,
     last_acp_states: Mutex<HashMap<String, (u64, String)>>,
@@ -431,10 +441,35 @@ pub struct NotificationRouter {
 impl NotificationRouter {
     pub fn new(dispatcher: Arc<dyn LocalNotificationDispatcher>) -> Self {
         Self {
+            context: Mutex::default(),
             dispatcher,
             seen: Mutex::new(HashMap::new()),
             last_acp_states: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn set_context(&self, context: LocalNotificationContext) {
+        if let Ok(mut current) = self.context.lock() {
+            *current = context;
+        }
+    }
+
+    fn dispatch(&self, payload: LocalNotificationPayload) -> bool {
+        let Ok(context) = self.context.lock() else {
+            return false;
+        };
+        if context
+            .muted_by_host
+            .get(&payload.host_id)
+            .is_some_and(|kinds| kinds.contains(&payload.kind))
+            || (context.focused_host_id.as_ref() == Some(&payload.host_id)
+                && payload.session_id.is_some()
+                && context.focused_session_id == payload.session_id)
+        {
+            return false;
+        }
+        drop(context);
+        self.dispatcher.dispatch(payload)
     }
 
     /// Inspect a live `RemoteEvent` and dispatch desensitized local notifications for urgent items.
@@ -464,7 +499,7 @@ impl NotificationRouter {
                 let now = unix_now_secs();
                 if self.should_dispatch(&dedup_key, now) {
                     let safe_host = sanitize_notification_text(host_name, 48);
-                    self.dispatcher.dispatch(LocalNotificationPayload {
+                    self.dispatch(LocalNotificationPayload {
                         id: dedup_key,
                         host_id: host_id.to_owned(),
                         host_name: safe_host.clone(),
@@ -501,7 +536,7 @@ impl NotificationRouter {
         let safe_title = sanitize_notification_text(title, 80);
         let safe_body = sanitize_notification_text(body, 140);
         let safe_kind = sanitize_notification_text(kind, 32);
-        self.dispatcher.dispatch(LocalNotificationPayload {
+        self.dispatch(LocalNotificationPayload {
             id: format!("manual:{host_id}:{now}"),
             host_id: host_id.to_owned(),
             host_name: safe_host,
@@ -563,7 +598,7 @@ impl NotificationRouter {
             }
             let safe_host = sanitize_notification_text(host_name, 48);
             let safe_session = sanitize_notification_text(session_id, 32);
-            self.dispatcher.dispatch(LocalNotificationPayload {
+            self.dispatch(LocalNotificationPayload {
                 id: format!("{dedup_key}:{seq}"),
                 host_id: host_id.to_owned(),
                 host_name: safe_host.clone(),
@@ -601,7 +636,7 @@ impl NotificationRouter {
         } else {
             format!("Desktop-only secret approval needed ({aliases_joined}). Return to desktop.")
         };
-        self.dispatcher.dispatch(LocalNotificationPayload {
+        self.dispatch(LocalNotificationPayload {
             id: dedup_key,
             host_id: host_id.to_owned(),
             host_name: safe_host.clone(),
@@ -662,7 +697,7 @@ impl NotificationRouter {
             format!("{safe_project} · {safe_title}")
         };
 
-        self.dispatcher.dispatch(LocalNotificationPayload {
+        self.dispatch(LocalNotificationPayload {
             id: dedup_key,
             host_id: host_id.to_owned(),
             host_name: safe_host.clone(),
@@ -694,6 +729,31 @@ impl NotificationRouter {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn applies_webview_preferences_before_os_delivery_and_only_for_the_focused_host() {
+        let recorder = Arc::new(RecordingNotificationDispatcher::new());
+        let router = NotificationRouter::new(recorder.clone());
+        router.set_context(
+            serde_json::from_value(json!({
+                "mutedByHost": { "a": ["approval"] },
+                "focusedHostId": "b",
+                "focusedSessionId": "chat"
+            }))
+            .unwrap(),
+        );
+        let emit = |host: &str, kind: &str, session: &str| {
+            router.dispatch_manual(host, "Desktop", kind, "", "", Some(session.into()), Some("acp"))
+        };
+        assert!(!emit("a", "approval", "other"));
+        assert!(emit("a", "failure", "chat"));
+        assert!(!emit("b", "failure", "chat"));
+        assert!(emit("b", "approval", "other"));
+        router.set_context(LocalNotificationContext::default());
+        assert!(emit("b", "failure", "chat"));
+        assert!(emit("a", "approval", "other"));
+        assert_eq!(recorder.take_all().len(), 4);
+    }
 
     #[test]
     fn deduplicates_secret_pair_and_notifies_on_acp_turn_completion() {

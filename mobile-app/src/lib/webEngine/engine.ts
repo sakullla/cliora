@@ -24,6 +24,7 @@ import type {
   HostListResponse,
   HostProfileSummary,
   HostSyncCursors,
+  LocalNotificationContext,
   LocalNotificationPayload,
   LocalNotificationRoute,
   NativeCapabilities,
@@ -266,6 +267,7 @@ export class WebCompanionEngine {
   private readonly localNotifListeners = new Set<(payload: LocalNotificationPayload) => void>();
   private readonly localNotifActionListeners = new Set<(route: LocalNotificationRoute) => void>();
   private activeSessionContext: { hostId: string | null; sessionId: string | null } | null = null;
+  private mutedByHost = new Map<string, string[]>();
   private readonly seenAttentionIdsByHost = new Map<string, Set<string>>();
   private readonly seenSecretKeysByHost = new Map<string, Set<string>>();
 
@@ -435,6 +437,14 @@ export class WebCompanionEngine {
           return this.getCachedOverview(
             typeof args.hostId === 'string' ? args.hostId : null,
           ) as T;
+        case 'mobile_set_notification_context': {
+          const context = args.context as LocalNotificationContext;
+          this.mutedByHost = new Map(Object.entries(context.mutedByHost));
+          this.setActiveSessionContext({
+            hostId: context.focusedHostId, sessionId: context.focusedSessionId,
+          });
+          return undefined as T;
+        }
         case 'mobile_dispatch_local_notification':
           return this.dispatchLocalNotification(
             String(args.title ?? ''),
@@ -880,7 +890,15 @@ export class WebCompanionEngine {
   ): boolean {
     const hostId = hostIdOverride?.trim() || this.currentActiveHostId() || 'local';
     const hostName = hostNameOverride?.trim() || this.resolveHostName(hostId);
-    if (!notificationEnabled(hostId, kind ?? 'info')) return false;
+    if (this.mutedByHost.get(hostId)?.includes(kind ?? 'info') || !notificationEnabled(hostId, kind ?? 'info')) return false;
+    if (shouldSuppressSessionNotification({
+      notificationHostId: hostId,
+      notificationSessionId: sessionId ?? null,
+      notificationKind: kind ?? 'info',
+      activeHostId: this.activeSessionContext?.hostId ?? null,
+      activeSessionId: this.activeSessionContext?.sessionId ?? null,
+      ...readPageVisibilityAndFocus(),
+    })) return false;
     const normalizedKind = normalizeNotificationSessionKind(sessionKind);
     const payload: LocalNotificationPayload = {
       id: `web-notif-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -908,14 +926,21 @@ export class WebCompanionEngine {
         'Notification' in globalThis &&
         globalThis.Notification?.permission === 'granted'
       ) {
-        const notif = new globalThis.Notification('Cliora', { body: 'Open Cliora to review activity.' });
+        const route: LocalNotificationRoute = {
+          hostId, sessionId: sessionId ?? null, sessionKind: normalizedKind, kind: payload.kind,
+        };
+        const body = 'Open Cliora to review activity.';
+        let notif: Notification;
+        try {
+          notif = new globalThis.Notification('Cliora', { body });
+        } catch {
+          // Mobile browsers may only support notifications via an active service worker.
+          void globalThis.navigator?.serviceWorker?.getRegistration()
+            .then((registration) => registration?.showNotification('Cliora', { body, data: route }))
+            .catch(() => {});
+          return true;
+        }
         notif.onclick = () => {
-          const route: LocalNotificationRoute = {
-            hostId,
-            sessionId: sessionId ?? null,
-            sessionKind: normalizedKind,
-            kind: payload.kind,
-          };
           for (const listener of this.localNotifActionListeners) {
             try {
               listener(route);
@@ -981,6 +1006,7 @@ export class WebCompanionEngine {
     this.seenAttentionIdsByHost.clear();
     this.seenSecretKeysByHost.clear();
     this.activeSessionContext = null;
+    this.mutedByHost.clear();
   }
 
   // --- Internal lifecycle ---
@@ -2190,6 +2216,11 @@ export class WebCompanionEngine {
       }
       case 'pty_exit': {
         const exitCode = event.data.exit_code ?? null;
+        if (exitCode !== null && exitCode !== 0) {
+          this.dispatchAttentionNotificationIfAllowed(hostId, {
+            kind: 'failure', sessionId: event.data.session_id, sessionKind: 'pty',
+          });
+        }
         const reason = exitCode !== null ? `pty_exited_${exitCode}` : 'pty_exited';
         const info = hostSync.markSessionEnded(event.data.session_id, reason, exitCode, now);
         this.emit({ kind: 'session_ended', payload: { host_id: hostId, info } });
@@ -2353,20 +2384,6 @@ export class WebCompanionEngine {
       sessionKind: NotificationSessionKind | null;
     },
   ): boolean {
-    const { isPageVisible, isWindowFocused } = readPageVisibilityAndFocus();
-    if (
-      shouldSuppressSessionNotification({
-        notificationHostId: hostId,
-        notificationSessionId: input.sessionId,
-        notificationKind: input.kind,
-        activeHostId: this.activeSessionContext?.hostId ?? null,
-        activeSessionId: this.activeSessionContext?.sessionId ?? null,
-        isPageVisible,
-        isWindowFocused,
-      })
-    ) {
-      return false;
-    }
     return this.dispatchLocalNotification(
       'Cliora',
       '',

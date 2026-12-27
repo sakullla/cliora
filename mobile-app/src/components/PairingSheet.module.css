@@ -77,6 +77,12 @@
   box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
+.inputActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
 .pasteBtn {
   align-self: flex-start;
   min-height: var(--touch-compact);

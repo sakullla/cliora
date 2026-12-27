@@ -1,5 +1,5 @@
 /**
- * Public entrypoint for the pure-TypeScript `cliora-remote-v1` Web/PWA E2EE companion engine.
+ * Public entrypoint for the pure-TypeScript `cliora-remote-v2` Web/PWA E2EE companion engine.
  */
 
 export {

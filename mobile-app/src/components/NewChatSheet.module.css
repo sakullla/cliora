@@ -1,3 +1,16 @@
+.options {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.hint {
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+
+.options,
 .stack {
   display: flex;
   flex-direction: column;
@@ -19,6 +32,7 @@
 
 .labelRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
@@ -32,6 +46,7 @@
 }
 
 .toggleLink {
+  min-height: var(--touch-compact);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
   color: var(--accent-ink);
@@ -105,6 +120,7 @@
 }
 
 .pathInput {
+  min-width: 0;
   width: 100%;
   min-height: var(--touch-min);
   padding: 0 var(--space-3);
@@ -141,9 +157,10 @@
 }
 
 .chipActive {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--on-accent);
+  background: var(--surface-2);
+  border-color: var(--text-2);
+  color: var(--text);
+  font-weight: var(--fw-semibold);
 }
 
 .textarea {
@@ -173,6 +190,7 @@
 }
 
 .error {
+  overflow-wrap: anywhere;
   padding: var(--space-2_5) var(--space-3);
   border-radius: var(--radius);
   background: var(--danger-soft);
@@ -198,4 +216,26 @@
 
 .startBtn:disabled {
   opacity: 0.45;
+}
+
+.directoryPath,
+.directoryActions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.directoryActions {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.directoryName {
+  color: var(--text-2);
+  font-size: var(--fs-control);
+  overflow-wrap: anywhere;
+}
+
+.chip:disabled {
+  opacity: 0.5;
 }

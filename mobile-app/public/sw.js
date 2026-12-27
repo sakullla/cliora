@@ -7,10 +7,11 @@
  */
 
 const SW_CACHE_PREFIX = 'cliora-pwa-shell-';
-const SW_CACHE_VERSION = 'v2';
+const SW_CACHE_VERSION = self.__CLIORA_SHELL?.version || 'dev';
 const SHELL_CACHE = `${SW_CACHE_PREFIX}${SW_CACHE_VERSION}`;
 
 const PRECACHE_SHELL_URLS = [
+  ...(self.__CLIORA_SHELL?.assets || []),
   '/',
   '/index.html',
   '/manifest.webmanifest',
@@ -81,24 +82,10 @@ function sanitizeSameOriginDeepLink(rawClickUrl, hostId, sessionId, sessionKind,
 }
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches
-      .open(SHELL_CACHE)
-      .then((cache) =>
-        Promise.all(
-          PRECACHE_SHELL_URLS.map((assetUrl) =>
-            fetch(new Request(assetUrl, { cache: 'reload' }))
-              .then((res) => {
-                if (res && res.ok && res.type === 'basic') {
-                  return cache.put(assetUrl, res.clone());
-                }
-                return undefined;
-              })
-              .catch(() => undefined),
-          ),
-        ),
-      ),
-  );
+  // A partial update must not take over from a working offline installation.
+  const shell = PRECACHE_SHELL_URLS.map((url) =>
+    new Request(url, { cache: 'reload', mode: 'same-origin', credentials: 'omit', redirect: 'error' }));
+  event.waitUntil(caches.open(SHELL_CACHE).then((cache) => cache.addAll(shell)));
 });
 
 self.addEventListener('activate', (event) => {

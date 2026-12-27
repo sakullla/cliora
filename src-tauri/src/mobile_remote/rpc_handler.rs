@@ -1415,6 +1415,7 @@ fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayloa
     let mut adapters: Vec<Value> = catalog
         .registered
         .into_iter()
+        .filter(|d| catalog.managed_ids.iter().any(|id| id == d.descriptor.id))
         .filter_map(|d| {
             let installed = home.as_deref().is_some_and(|h| {
                 crate::native::adapter::has_installation_fast(
@@ -2212,6 +2213,20 @@ fn handle_launch_session(
     ctx: &RpcContext,
     request: RemoteLaunchRequest,
 ) -> Result<RpcResponse, RpcErrorPayload> {
+    // The desktop may have disabled a tool while the phone's chooser was open.
+    if request.target_id.as_deref().is_none_or(|id| id.trim().is_empty())
+        && request.resume_native_id.as_deref().is_none_or(|id| id.trim().is_empty())
+        && !request.tool_id.starts_with(crate::acp::custom_agents::CUSTOM_TOOL_ID_PREFIX)
+    {
+        let preferences = ctx.db.preferences()
+            .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+        if !preferences.managed_tool_ids().contains(&request.tool_id) {
+            return Err(RpcErrorPayload::new(
+                ErrorCode::UnsupportedCapability,
+                "该工具未在电脑上启用，请重新打开发起新对话或在电脑上启用工具",
+            ));
+        }
+    }
     let (envelope, workspace_binding) = build_launch_envelope_with_workspace(&ctx.db, request)?;
     if let Some(custom_id) = envelope
         .request
@@ -2318,8 +2333,12 @@ fn handle_launch_session(
             "Desktop launch host is unavailable in headless test mode",
         ));
     };
-    let result = crate::commands::launch_now(app, envelope)
-        .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err.message))?;
+    let result = crate::commands::launch_with_policy(
+        app,
+        envelope,
+        crate::launch::TerminalPolicy::Workbench,
+    )
+    .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err.message))?;
     if let (Some(binding), Some(session_id)) = (workspace_binding, result.session_id.as_deref()) {
         let resolved_dir = crate::acp::snapshot(session_id)
             .ok()
@@ -3581,6 +3600,31 @@ mod tests {
             device_id: "dev-ctl".to_owned(),
             device_name: "ControlPhone".to_owned(),
             transport: TransportKind::Lan,
+        }
+    }
+
+    #[test]
+    fn mobile_catalog_and_new_chat_respect_desktop_tool_selection() {
+        let ctx = make_ctx(setup_db_with_devices());
+        let first = ctx.db.preferences().unwrap().managed_tools[0];
+        ctx.db.update_preferences(|p| p.set_managed(&[first])).unwrap();
+        let RpcResponse::LaunchCatalog(catalog) = super::handle_launch_catalog(&ctx).unwrap() else {
+            panic!("expected a launch catalog");
+        };
+        assert_eq!(catalog.adapters.len(), 1);
+        assert_eq!(catalog.adapters[0]["id"], first.stable_id());
+
+        ctx.db.update_preferences(|p| p.set_managed(&[])).unwrap();
+        let RpcResponse::LaunchCatalog(empty) = super::handle_launch_catalog(&ctx).unwrap() else {
+            panic!("expected a launch catalog");
+        };
+        assert!(empty.adapters.is_empty());
+        for interaction in ["acp", "terminal"] {
+            let request = serde_json::from_value(json!({
+                "tool_id": first.stable_id(), "interaction": interaction,
+            })).unwrap();
+            let error = super::handle_launch_session(&ctx, request).unwrap_err();
+            assert_eq!(error.code, ErrorCode::UnsupportedCapability);
         }
     }
 

@@ -157,12 +157,18 @@ export type NormalizedCatalogAdapter = {
   acpSupported: boolean;
   acpReason: string | null;
   yoloSupported: boolean;
+  acpYoloSupported?: boolean;
   launchSupported: boolean;
   launchReason: string | null;
   remoteAcpRefusal: string | null;
   /** R16 read-only custom stdio ACP agent marker from desktop `LaunchCatalog`. */
   custom?: boolean;
 };
+
+export function supportsLaunchYolo(adapter: NormalizedCatalogAdapter | undefined, interaction: RemoteLaunchInteraction) {
+  if (!adapter) return false;
+  return interaction === 'acp' ? adapter.acpYoloSupported ?? adapter.yoloSupported : adapter.yoloSupported;
+}
 
 type RawDescriptorLike = {
   id?: unknown;
@@ -237,7 +243,7 @@ export function normalizeCatalogAdapters(
 
     const launchReason = cleanText(launchObj?.reason);
 
-    let yoloSupported = true;
+    let yoloSupported = false;
     if (typeof raw.yoloSupported === 'boolean') {
       yoloSupported = raw.yoloSupported;
     } else if (typeof raw.yoloAvailable === 'boolean') {
@@ -253,6 +259,9 @@ export function normalizeCatalogAdapters(
       acpSupported,
       acpReason,
       yoloSupported,
+      acpYoloSupported: acpObj?.entry && typeof acpObj.entry === 'object'
+        ? Boolean((acpObj.entry as Record<string, unknown>).yolo)
+        : yoloSupported,
       launchSupported,
       launchReason,
       remoteAcpRefusal,
@@ -825,7 +834,7 @@ export function evaluateLaunchReadiness(input: LaunchReadinessInput): {
   if (input.permMode === 'yolo') {
     if (!input.capabilities.canLaunchYolo) {
       blockers.push({ code: 'yolo_locked', action: 'switch_to_normal' });
-    } else if (input.adapter && !input.adapter.yoloSupported) {
+    } else if (input.adapter && !supportsLaunchYolo(input.adapter, input.interaction)) {
       blockers.push({ code: 'yolo_unsupported', action: 'switch_to_normal' });
     }
   }

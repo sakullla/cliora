@@ -19,6 +19,7 @@ import type {
   HostProfileSummary,
   RemoteSessionIndexEntry,
   SecretApprovalReadonlyNotice,
+  WorkbenchSession,
 } from '../types/companion';
 import {
   IconAlertTriangle,
@@ -31,6 +32,9 @@ import {
   IconSettings,
 } from './Icons';
 import { SecretExpiryCountdown } from './LiveTimers';
+import { InstallEntry } from './InstallEntry';
+import type { PwaInstall } from '../hooks/usePwaInstall';
+import { isIosBrowser, isStandaloneDisplayMode } from '../lib/pwaServiceWorker';
 import styles from './HomeScreen.module.css';
 
 export type CrossHostAttention = {
@@ -40,6 +44,7 @@ export type CrossHostAttention = {
 };
 
 type HomeScreenProps = {
+  pwaInstall: PwaInstall;
   bootstrapping: boolean;
   autoPairing: boolean;
   hosts: HostProfileSummary[];
@@ -50,6 +55,8 @@ type HomeScreenProps = {
   secretNotices: SecretApprovalReadonlyNotice[];
   otherHostsAttention: CrossHostAttention[];
   sessions: readonly AcpSessionSnapshot[];
+  terminals: readonly WorkbenchSession[];
+  onOpenTerminal: (sessionId: string) => void;
   unattachedRemote: readonly RemoteSessionIndexEntry[];
   attachingId: string | null;
   adapterCatalog?: AdapterCatalogLookupInput;
@@ -59,6 +66,7 @@ type HomeScreenProps = {
   onOpenSettings: () => void;
   onOpenPair: () => void;
   onRetryConnect: () => void;
+  onRefreshConversations: () => void;
   onEnableActiveHost: () => void;
   onOpenSession: (sessionId: string, attentionKind?: 'approval' | 'answer') => void;
   onOpenCrossHostAttention: (entry: CrossHostAttention) => void;
@@ -69,6 +77,7 @@ type HomeScreenProps = {
 type FilterMode = 'all' | 'active' | 'archived';
 
 export function HomeScreen({
+  pwaInstall,
   bootstrapping,
   autoPairing,
   hosts,
@@ -79,6 +88,8 @@ export function HomeScreen({
   secretNotices,
   otherHostsAttention,
   sessions,
+  terminals,
+  onOpenTerminal,
   unattachedRemote,
   attachingId,
   adapterCatalog,
@@ -88,6 +99,7 @@ export function HomeScreen({
   onOpenSettings,
   onOpenPair,
   onRetryConnect,
+  onRefreshConversations,
   onEnableActiveHost,
   onOpenSession,
   onOpenCrossHostAttention,
@@ -95,7 +107,7 @@ export function HomeScreen({
   onOpenNewChat,
 }: HomeScreenProps) {
   const { t } = useMobileI18n();
-  const [filter, setFilter] = useState<FilterMode>('all');
+  const [filters, setFilters] = useState<Record<string, FilterMode>>({});
 
   const isRevoked = Boolean(
     connectionStatus.reason && connectionStatus.reason.toLowerCase().includes('revoked'),
@@ -115,6 +127,7 @@ export function HomeScreen({
   const hasAnyPending = activePinned.length > 0 || otherHostsAttention.length > 0;
 
   const hasArchived = useMemo(() => sessions.some((s) => Boolean(s.archived)), [sessions]);
+  const filter = hasArchived && activeHost ? filters[activeHost.hostId] ?? 'all' : 'all';
 
   const sortedSessions = useMemo(() => {
     const list = sessions.filter((s) => {
@@ -160,7 +173,10 @@ export function HomeScreen({
             <IconBrandLeaf size={44} />
           </div>
           <h1 className={styles.onboardingTitle}>{t('home.welcomeTitle')}</h1>
-          <p className={styles.onboardingDesc}>{t('home.welcomeDesc')}</p>
+          <p className={styles.onboardingDesc}>
+            {t(isStandaloneDisplayMode() && isIosBrowser(navigator.userAgent)
+              ? 'install.standalone' : 'home.welcomeDesc')}
+          </p>
           {autoPairing ? (
             <div className={styles.autoPairStatus}>{t('wb.autoPairing')}</div>
           ) : (
@@ -173,6 +189,7 @@ export function HomeScreen({
               {t('home.pairBtn')}
             </button>
           )}
+          <InstallEntry state={pwaInstall} />
         </main>
       </div>
     );
@@ -205,6 +222,18 @@ export function HomeScreen({
           <IconChevronDown size={14} className={styles.hostChevron} />
         </button>
 
+        {connState === 'connected' && syncState !== 'failed' && (
+          <button
+            type="button"
+            className={styles.iconBtn}
+            disabled={syncState === 'pending'}
+            aria-label={t('home.refreshConversations')}
+            onClick={onRefreshConversations}
+            data-testid="home-refresh-sessions"
+          >
+            <IconRefresh size={18} />
+          </button>
+        )}
         <button
           type="button"
           className={styles.iconBtn}
@@ -243,7 +272,7 @@ export function HomeScreen({
               <button
                 type="button"
                 className={styles.retryPill}
-                onClick={onRetryConnect}
+                onClick={connState === 'connected' ? onRefreshConversations : onRetryConnect}
                 data-testid="inline-retry-btn"
               >
                 <IconRefresh size={13} />
@@ -260,6 +289,8 @@ export function HomeScreen({
             {t('wb.targetGone')}
           </div>
         )}
+
+        <InstallEntry state={pwaInstall} />
 
         {/* Pinned "待审批" (Pending Approvals) Attention Strip */}
         {hasAnyPending && (
@@ -327,7 +358,9 @@ export function HomeScreen({
                       item.kind === 'failure' ? styles.pendingDanger : styles.pendingAction
                     }`}
                     onClick={() => {
-                      if (item.session_id) {
+                      if (item.session_id && item.session_kind === 'pty') {
+                        onOpenTerminal(item.session_id);
+                      } else if (item.session_id) {
                         onOpenSession(
                           item.session_id,
                           item.kind === 'approval' || item.kind === 'answer'
@@ -428,7 +461,7 @@ export function HomeScreen({
                     role="tab"
                     aria-selected={filter === mode}
                     className={`${styles.filterChip} ${filter === mode ? styles.filterChipActive : ''}`}
-                    onClick={() => setFilter(mode)}
+                    onClick={() => activeHost && setFilters((prev) => ({ ...prev, [activeHost.hostId]: mode }))}
                     data-testid={`home-filter-${mode}`}
                   >
                     {mode === 'all'
@@ -442,13 +475,15 @@ export function HomeScreen({
             )}
           </div>
 
-          {bootstrapping ? (
-            <div className={styles.emptyState}>{t('common.loading')}</div>
+          {bootstrapping || (sortedSessions.length === 0 && !showRetryPill && syncState === 'pending') ? (
+            <div className={styles.emptyState} role="status">{t('common.loading')}</div>
           ) : sortedSessions.length === 0 ? (
-            <div className={styles.emptyState} data-testid="home-empty-sessions">
-              <div className={styles.emptyTitle}>{t('home.noConversations')}</div>
-              <div className={styles.emptyHint}>{t('home.noConversationsHint')}</div>
-            </div>
+            !showRetryPill && (
+              <div className={styles.emptyState} data-testid="home-empty-sessions">
+                <div className={styles.emptyTitle}>{t('home.noConversations')}</div>
+                <div className={styles.emptyHint}>{t('home.noConversationsHint')}</div>
+              </div>
+            )
           ) : (
             <div className={styles.convList} data-testid="conversation-list">
               {sortedSessions.map((session) => {
@@ -502,6 +537,35 @@ export function HomeScreen({
             </div>
           )}
         </section>
+
+        {terminals.length > 0 && (
+          <section className={styles.convSection}>
+            <div className={styles.sectionHeader}>
+              <span className={styles.sectionTitle}>{t('newChat.terminal')} · {terminals.length}</span>
+            </div>
+            <div className={styles.convList}>
+              {terminals.map((session) => (
+                <button key={session.id} type="button" className={styles.convRow}
+                  data-testid={`terminal-row-${session.id}`} onClick={() => onOpenTerminal(session.id)}>
+                  <div className={styles.convMain}>
+                    <div className={styles.convTop}>
+                      <span className={styles.convTitle}>
+                        {formatToolDisplayName(session.toolId, adapterCatalog) || session.toolId}
+                        {' · '}{extractDirectoryBasename(session.directory, formatShortSessionId(session.id))}
+                      </span>
+                      {session.running && <span className={styles.convLiveDot} aria-label={t('wb.state.running')} />}
+                    </div>
+                    <div className={styles.convMeta}>
+                      <span className={styles.convDir}>{session.directory}</span>
+                      {!session.running && <span>{t('wb.state.closed')}</span>}
+                    </div>
+                  </div>
+                  <IconChevronRight size={16} className={styles.chevron} />
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Quiet unattached remote sessions if any */}
         {unattachedRemote.length > 0 && (

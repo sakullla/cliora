@@ -85,14 +85,14 @@ pub(crate) async fn connect_ws_with_system_proxy(
             let tcp_res = timeout(
                 io_timeout,
                 tokio::task::spawn_blocking(move || {
-                    crate::remote::proxy::connect_with_memory(&endpoint, &host_clone, port)
+                    crate::remote::proxy::connect_client_first(&endpoint, &host_clone, port)
                 }),
             )
             .await
             .map_err(|_| "relay_timeout")?
             .map_err(|_| "relay_disconnected")?;
 
-            let (std_stream, _greeting) = tcp_res.map_err(|_| "relay_disconnected")?;
+            let std_stream = tcp_res.map_err(|_| "relay_disconnected")?;
             let _ = std_stream.set_nodelay(true);
             std_stream
                 .set_nonblocking(true)

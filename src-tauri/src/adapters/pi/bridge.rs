@@ -1,4 +1,4 @@
-//! Cliora's own, version-pinned copy of the `pi-acp` bridge.
+//! Optional version-specific patch for the installed `pi-acp` bridge.
 //!
 //! Upstream `pi-acp` 0.0.35 answers an `input`/`editor` extension UI request by
 //! telling the user it is unsupported and replying `{id, cancelled: true}`. The
@@ -15,9 +15,8 @@
 //! 3. every patch anchor occurs exactly once and the result has the recorded
 //!    patched SHA-256.
 //!
-//! A mismatch never falls back to running the unpatched bridge. It returns a
-//! diagnostic naming the expected and found versions, and the ACP entry stays
-//! `unverified` so the shared UI offers the upgrade and terminal switch entries.
+//! Other installed releases run directly. For the patch target, a failed
+//! integrity check still prevents use of the private copy.
 //!
 //! The patch itself is [`patch.json`](patch/patch.json), the same file the Node
 //! fixture test applies, so the two cannot drift: Rust compiles it in and the
@@ -102,37 +101,27 @@ pub(crate) struct Verification {
     pub patched: String,
 }
 
-/// Check the installation and patch it in memory. `Err` is the reason the
-/// bridge cannot be used; it is never downgraded to "run the unpatched bridge".
-pub(crate) fn verify(bridge_program: &Path) -> Result<Verification, AcpIssue> {
+/// Only the patch target needs a private copy. Other versions keep their own entry point.
+fn verify(bridge_program: &Path) -> Result<Option<Verification>, AcpIssue> {
     let manifest = manifest();
     let package_dir = package_dir(bridge_program).ok_or_else(|| AcpIssue {
         code: "identity-unresolved",
         reason: format!(
-            "无法从 {} 定位 pi-acp 包目录，无法校验并运行 Cliora 私有桥；请重装 pi-acp@{} 或改用终端启动",
-            bridge_program.display(),
-            manifest.version
+            "无法从 {} 定位 pi-acp 包目录，请重装 pi-acp 或改用终端启动",
+            bridge_program.display()
         ),
         help: "https://github.com/svkozak/pi-acp",
     })?;
     let installed = installed_version(&package_dir).ok_or_else(|| AcpIssue {
         code: "identity-unresolved",
         reason: format!(
-            "{} 不是可识别的 pi-acp 安装（缺少可读的 package.json）；请重装 pi-acp@{} 或改用终端启动",
-            package_dir.display(),
-            manifest.version
+            "{} 不是可识别的 pi-acp 安装（缺少可读的 package.json），请重装 pi-acp 或改用终端启动",
+            package_dir.display()
         ),
         help: "https://github.com/svkozak/pi-acp",
     })?;
     if installed != manifest.version {
-        return Err(AcpIssue {
-            code: "version-unsupported",
-            reason: format!(
-                "已安装 pi-acp {installed} 未经核对，Cliora 不会假装它支持自由文本输入；Cliora 私有补丁只支持 {expected}。请执行 npm install -g pi-acp@{expected} 后重试，或改用终端启动",
-                expected = manifest.version
-            ),
-            help: "https://github.com/svkozak/pi-acp",
-        });
+        return Ok(None);
     }
     // An installed package keeps its entry at `dist/index.js`; only the
     // repository fixture moved that file, so the install path is recorded
@@ -185,12 +174,14 @@ pub(crate) fn verify(bridge_program: &Path) -> Result<Verification, AcpIssue> {
             help: "https://github.com/svkozak/pi-acp",
         });
     }
-    Ok(Verification { package_dir, version: installed, upstream_sha256: upstream_sha, patched_sha256: patched_sha, patched })
+    Ok(Some(Verification { package_dir, version: installed, upstream_sha256: upstream_sha, patched_sha256: patched_sha, patched }))
 }
 
 /// Verify, then materialize the private copy and return the command to run.
-pub(crate) fn prepare(home: &Path, bridge_program: &Path) -> Result<PrivateBridge, AcpIssue> {
-    let checked = verify(bridge_program)?;
+pub(crate) fn prepare(home: &Path, bridge_program: &Path) -> Result<Option<PrivateBridge>, AcpIssue> {
+    let Some(checked) = verify(bridge_program)? else {
+        return Ok(None);
+    };
     let node = find_node().ok_or_else(|| AcpIssue {
         code: "dependency-missing",
         reason: "Cliora 私有桥需要 Node.js 运行（pi-acp 也依赖它）；请安装 Node.js 22.19 或更新版本，或改用终端启动".into(),
@@ -201,7 +192,21 @@ pub(crate) fn prepare(home: &Path, bridge_program: &Path) -> Result<PrivateBridg
         reason,
         help: "https://github.com/svkozak/pi-acp",
     })?;
-    Ok(PrivateBridge { node, script })
+    Ok(Some(PrivateBridge { node, script }))
+}
+
+#[test]
+fn newer_pi_acp_runs_as_installed_without_applying_the_legacy_patch() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("dist/index.js");
+    std::fs::create_dir(dir.path().join("dist")).unwrap();
+    std::fs::write(&entry, "// synthetic bridge").unwrap();
+    let package = dir.path().join("package.json");
+    std::fs::write(&package, r#"{"name":"pi-acp","version":"0.0.36"}"#).unwrap();
+    assert!(prepare(dir.path(), &entry).unwrap().is_none());
+    assert!(!dir.path().join(".cliora").exists());
+    std::fs::write(&package, r#"{"name":"pi-acp","version":"0.0.35"}"#).unwrap();
+    assert_eq!(prepare(dir.path(), &entry).unwrap_err().code, "identity-unresolved");
 }
 
 /// Apply every anchor, requiring exactly one occurrence each and the patched
@@ -252,7 +257,7 @@ fn installed_version(package_dir: &Path) -> Option<String> {
     if value.get("name")?.as_str()? != PACKAGE_NAME {
         return None;
     }
-    value.get("version")?.as_str().map(str::to_owned)
+    value.get("version")?.as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned)
 }
 
 /// Write the patched bridge and its dependency links into

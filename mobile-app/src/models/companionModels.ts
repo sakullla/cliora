@@ -6,6 +6,7 @@
  * can execute every function directly.
  */
 
+import { parseWebHashLaunchParams } from './pairingLink.ts';
 import type {
   AttentionItem,
   AttentionKind,
@@ -1426,6 +1427,7 @@ export type PairingErrorCode =
   | 'pairing_expired'
   | 'pairing_replayed'
   | 'pairing_invalid'
+  | 'relay_as_tunnel'
   | 'protocol_version_mismatch'
   | 'short_code_unsupported_origin'
   | 'rate_limited'
@@ -1473,6 +1475,7 @@ export function classifyPairingError(
   if (code === 'pairing_replayed' || msg.includes('already used') || msg.includes('replayed')) {
     return 'pairing_replayed';
   }
+  if (code === 'relay_as_tunnel') return 'relay_as_tunnel';
   if (code === 'pairing_invalid') {
     return 'pairing_invalid';
   }
@@ -1531,8 +1534,8 @@ const SHORT_CODE_RE = /^[A-Za-z0-9]{4}[-\s]?[A-Za-z0-9]{4}$/;
 
 /**
  * Classifies and normalizes any pairing input pasted or scanned into PairingSheet:
- * - `cliora-pair://v1/<payload>`
- * - Web `#pair=<payload>[&session=<id>&kind=acp|pty]` URLs (normalized to `cliora-pair://v1/...`)
+ * - `cliora-pair://v2/<payload>`
+ * - Web `#pair=<payload>[&session=<id>&kind=acp|pty]` URLs (normalized to `cliora-pair://v2/...`)
  * - 8-character single-use short codes (`ABCD-1234` / `ABCD1234`)
  */
 export function classifyPairingInput(input: string): ClassifiedPairingInput {
@@ -1540,49 +1543,18 @@ export function classifyPairingInput(input: string): ClassifiedPairingInput {
   if (!trimmed) {
     return { kind: 'empty', normalized: '', targetSessionId: null, targetSessionKind: null };
   }
-  if (trimmed.startsWith('cliora-pair://v1/')) {
+  if (trimmed.startsWith('cliora-pair://')) {
     return { kind: 'uri', normalized: trimmed, targetSessionId: null, targetSessionKind: null };
   }
 
-  const hashIdx = trimmed.indexOf('#');
-  const fragment =
-    hashIdx >= 0
-      ? trimmed.slice(hashIdx + 1)
-      : trimmed.startsWith('pair=')
-        ? trimmed
-        : '';
-
-  if (fragment) {
-    let payload: string | null = null;
-    let targetSessionId: string | null = null;
-    let targetSessionKind: 'acp' | 'pty' | null = null;
-    for (const part of fragment.split('&')) {
-      const eq = part.indexOf('=');
-      if (eq < 0) continue;
-      const k = part.slice(0, eq).trim();
-      const v = part.slice(eq + 1).trim();
-      if (!v) continue;
-      if (k === 'pair') {
-        payload = v;
-      } else if (k === 'session') {
-        try {
-          targetSessionId = decodeURIComponent(v).trim() || null;
-        } catch {
-          targetSessionId = v;
-        }
-      } else if (k === 'kind') {
-        const lk = v.toLowerCase();
-        if (lk === 'acp' || lk === 'pty') targetSessionKind = lk;
-      }
-    }
-    if (payload) {
-      return {
-        kind: 'web_url',
-        normalized: `cliora-pair://v1/${payload}`,
-        targetSessionId,
-        targetSessionKind,
-      };
-    }
+  const launch = parseWebHashLaunchParams(trimmed);
+  if (launch) {
+    return {
+      kind: 'web_url',
+      normalized: launch.uri,
+      targetSessionId: launch.targetSessionId,
+      targetSessionKind: launch.targetSessionKind,
+    };
   }
 
   if (SHORT_CODE_RE.test(trimmed)) {

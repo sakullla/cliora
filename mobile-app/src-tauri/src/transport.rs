@@ -86,6 +86,9 @@ pub enum TransportError {
     #[error("pairing ticket expired: {0}")]
     PairingExpired(String),
 
+    #[error("Tunnel endpoint expects relay registration")]
+    RelayAsTunnel,
+
     #[error("pairing rejected ({:?}): {}", .0.code, .0.message)]
     PairingRejected(RpcErrorPayload),
 
@@ -319,7 +322,7 @@ pub fn prioritize_endpoints_with_sticky(
     out
 }
 
-/// Validate a QR / text pairing URI (`cliora-pair://v1/...` or Web `#pair=...`) and return safe preview metadata.
+/// Validate a QR / text pairing URI (`cliora-pair://v2/...` or Web `#pair=...`) and return safe preview metadata.
 pub fn inspect_pairing_uri(uri: &str, now: u64) -> Result<PairingTicketPreview, ProtocolError> {
     let ticket = PairingTicket::decode_any(uri, now)?;
     let host_pub = ticket.host_public_identity()?;
@@ -383,6 +386,7 @@ pub async fn pair_with_uri(
 
     let mut attempts = Vec::with_capacity(candidates.len());
     let mut confirmed_host_offline: Option<String> = None;
+    let mut relay_as_tunnel = false;
 
     for candidate in &candidates {
         let mut transport = match open_route(
@@ -443,6 +447,16 @@ pub async fn pair_with_uri(
         let response = match recv_handshake_message(&mut transport, config.handshake_timeout).await
         {
             Ok(msg) => msg,
+            Err(HandshakeRecvError::RelayAsTunnel) => {
+                relay_as_tunnel = true;
+                attempts.push(RouteAttemptSummary {
+                    kind: candidate.kind,
+                    url: candidate.url.clone(),
+                    outcome: "failed".to_owned(),
+                    detail: Some(TransportError::RelayAsTunnel.to_string()),
+                });
+                continue;
+            }
             Err(HandshakeRecvError::HostOffline(reason)) => {
                 confirmed_host_offline = Some(reason.clone());
                 attempts.push(RouteAttemptSummary {
@@ -526,6 +540,8 @@ pub async fn pair_with_uri(
 
     if let Some(reason) = confirmed_host_offline {
         Err(TransportError::HostOffline { reason, attempts })
+    } else if relay_as_tunnel {
+        Err(TransportError::RelayAsTunnel)
     } else {
         Err(TransportError::Unreachable {
             message: "unable to reach desktop host on any advertised route".to_owned(),
@@ -970,6 +986,7 @@ enum RouteOpenError {
 }
 
 enum HandshakeRecvError {
+    RelayAsTunnel,
     HostOffline(String),
     Failed(String),
 }
@@ -1404,6 +1421,17 @@ async fn recv_handshake_message(
             .map_err(|_| HandshakeRecvError::Failed("handshake response timeout".to_owned()))?;
         match frame {
             Some(TransportFrame::Payload(bytes)) => {
+                if transport.kind() == TransportKind::Tunnel
+                    && matches!(
+                        RelayFrame::decode(&bytes),
+                        Ok(RelayFrame::Error {
+                            code: RelayErrorCode::ProtocolError,
+                            ..
+                        })
+                    )
+                {
+                    return Err(HandshakeRecvError::RelayAsTunnel);
+                }
                 let msg = serde_json::from_slice::<HandshakeMessage>(&bytes).map_err(|err| {
                     HandshakeRecvError::Failed(format!("invalid handshake JSON: {err}"))
                 })?;
@@ -1447,6 +1475,11 @@ async fn perform_client_handshake(
 
     let reply = match recv_handshake_message(transport, timeout).await {
         Ok(msg) => msg,
+        Err(HandshakeRecvError::RelayAsTunnel) => {
+            return Err(HandshakeStepError::Transient(
+                TransportError::RelayAsTunnel.to_string(),
+            ));
+        }
         Err(HandshakeRecvError::HostOffline(reason)) => {
             return Err(HandshakeStepError::HostOffline(reason));
         }

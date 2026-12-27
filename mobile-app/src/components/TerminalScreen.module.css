@@ -1,0 +1,97 @@
+.screen {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding-bottom: calc(var(--safe-bottom) + var(--space-2));
+  background: var(--surface);
+}
+
+.header, .input, .keys {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+}
+
+.header {
+  padding-top: calc(var(--safe-top) + var(--space-1));
+  padding-inline: var(--space-1);
+}
+
+.header strong {
+  flex: 1;
+  font-size: var(--fs-title);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.screen button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  color: var(--text);
+}
+
+.screen button:disabled {
+  opacity: 0.45;
+}
+
+.viewport {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+  background: var(--toast-bg);
+  overscroll-behavior: contain;
+}
+
+.mount {
+  width: max-content;
+  padding: var(--space-1);
+}
+
+.notice, .error {
+  color: var(--text-3);
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--fs-caption);
+  overflow-wrap: anywhere;
+}
+
+.error {
+  color: var(--danger);
+}
+
+.keys {
+  overflow-x: auto;
+  gap: var(--space-1);
+}
+
+.keys button {
+  min-height: var(--touch-compact);
+  min-width: var(--touch-compact);
+  background: var(--surface-2);
+  border-radius: var(--radius);
+  padding: 0 var(--space-2);
+  font-size: var(--fs-control);
+}
+
+.input input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--touch-min);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-lg);
+  color: var(--text);
+  background: var(--surface);
+  font-size: 16px;
+}
+
+.input button {
+  background: var(--accent);
+  color: var(--on-accent);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-lg);
+}

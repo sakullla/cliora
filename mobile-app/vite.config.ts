@@ -60,6 +60,7 @@ export default defineConfig({
           groups: [
             { name: 'vendor-react', test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 30 },
             { name: 'vendor-crypto', test: /[\\/]node_modules[\\/]@noble[\\/]/, priority: 28 },
+            { name: 'vendor-tauri', test: /[\\/]node_modules[\\/]@tauri-apps[\\/]api[\\/]/, priority: 26 },
             { name: 'vendor-katex', test: /[\\/]node_modules[\\/]katex[\\/]/, priority: 24 },
           ],
         },

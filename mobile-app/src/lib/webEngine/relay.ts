@@ -213,6 +213,13 @@ export function encodeRelayFrame(frame: RelayFrame): Uint8Array {
   }
 }
 
+/** TAG_ERROR is also a newline, so a plain JSON parser can mistake it for whitespace. */
+export function isRelayProtocolError(bytes: Uint8Array): boolean {
+  if (bytes[0] !== TAG_ERROR) return false;
+  const frame = decodeRelayFrame(bytes);
+  return frame.type === 'error' && frame.code === 'protocol_error';
+}
+
 /** Decode a binary WebSocket payload into a `RelayFrame`. */
 export function decodeRelayFrame(bytes: Uint8Array): RelayFrame {
   if (bytes.length > MAX_FRAME_BYTES) {

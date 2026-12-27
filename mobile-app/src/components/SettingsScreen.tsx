@@ -3,6 +3,7 @@ import { useMobileI18n, type MobileLocale } from '../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
 import {
   isNativeTauriRuntime,
+  localNotificationPermission,
   normalizeCommandError,
   remoteRpc,
 } from '../lib/mobileClient';
@@ -34,9 +35,12 @@ import {
   IconTrash,
 } from './Icons';
 import { useMobileTheme } from './MobileThemeProvider';
+import { InstallEntry } from './InstallEntry';
+import type { PwaInstall } from '../hooks/usePwaInstall';
 import styles from './SettingsScreen.module.css';
 
 type SettingsScreenProps = {
+  pwaInstall: PwaInstall;
   identity: DeviceIdentitySummary | null;
   hosts: HostProfileSummary[];
   activeHostId: string | null;
@@ -51,6 +55,7 @@ type SettingsScreenProps = {
   onRemoveHost: (hostId: string) => Promise<void> | void;
   onOpenPair: () => void;
   onUpdateDeviceName: (name: string) => Promise<void>;
+  onNotificationChange: () => Promise<void>;
   onToast: (message: string) => void;
 };
 
@@ -76,6 +81,7 @@ function isValidWsUrl(raw: string): boolean {
 }
 
 export function SettingsScreen({
+  pwaInstall,
   identity,
   hosts,
   activeHostId,
@@ -90,6 +96,7 @@ export function SettingsScreen({
   onRemoveHost,
   onOpenPair,
   onUpdateDeviceName,
+  onNotificationChange,
   onToast,
 }: SettingsScreenProps) {
   const { t, locale, setLocale } = useMobileI18n();
@@ -109,6 +116,16 @@ export function SettingsScreen({
   const [deviceName, setDeviceName] = useState(identity?.deviceName ?? '');
   const [savingDeviceName, setSavingDeviceName] = useState(false);
   const [, setNotifVersion] = useState(0);
+  const [permission, setPermission] = useState<NotificationPermission | null>(null);
+  const [permissionBusy, setPermissionBusy] = useState(false);
+  useEffect(() => {
+    const refresh = () => {
+      void localNotificationPermission().then(setPermission).catch(() => setPermission(null));
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, []);
 
   // Web Push state for active host (when connected in PWA browser)
   const nativeTauri = useMemo(() => isNativeTauriRuntime(), []);
@@ -210,6 +227,7 @@ export function SettingsScreen({
         setWebPush(next);
       } else if (webPush.vapid_public_key) {
         const sub = await subscribeBrowserWebPush(webPush.vapid_public_key);
+        setPermission('granted');
         const next = await remoteRpc.webPushSubscribe(
           {
             endpoint: sub.endpoint,
@@ -259,6 +277,7 @@ export function SettingsScreen({
       </header>
 
       <main className={styles.body}>
+        <InstallEntry state={pwaInstall} settings />
         {/* Group 1: Paired Hosts */}
         <section className={styles.group}>
           <div className={styles.groupTitle}>{t('settings.pairedHosts')}</div>
@@ -537,6 +556,27 @@ export function SettingsScreen({
           <section className={styles.group}>
             <div className={styles.groupTitle}>{t('settings.notifications')}</div>
             <div className={styles.card}>
+              {permission && permission !== 'granted' && (
+                <div className={styles.settingRow}>
+                  <span className={styles.rowLabel}>{t('settings.systemNotifications')}</span>
+                  <button type="button" className={styles.pillBtn} disabled={permissionBusy}
+                    data-testid="settings-notification-permission"
+                    onClick={async () => {
+                      setPermissionBusy(true);
+                      try {
+                        const next = await localNotificationPermission(true);
+                        setPermission(next);
+                        if (next === 'denied') onToast(t('settings.notificationDenied'));
+                      } catch (err) {
+                        onToast(normalizeCommandError(err).message);
+                      } finally {
+                        setPermissionBusy(false);
+                      }
+                    }}>
+                    {t('settings.allowNotifications')}
+                  </button>
+                </div>
+              )}
               {NOTIF_ITEMS.map(({ kind, labelKey }) => {
                 const enabled = notificationEnabled(activeHost.hostId, kind);
                 return (
@@ -549,6 +589,7 @@ export function SettingsScreen({
                     onClick={() => {
                       setNotificationEnabled(activeHost.hostId, kind, !enabled);
                       setNotifVersion((v) => v + 1);
+                      void onNotificationChange().catch((err) => onToast(normalizeCommandError(err).message));
                     }}
                     data-testid={`settings-notif-${kind}`}
                   >

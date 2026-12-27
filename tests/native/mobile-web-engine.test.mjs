@@ -13,6 +13,7 @@ import {
   decodeBase64,
   decodePairingTicket,
   decodeRelayFrame,
+  DEFAULT_WEB_TRANSPORT_CONFIG,
   encodeBase64,
   encodeBase64Url,
   encodePairingUri,
@@ -20,6 +21,7 @@ import {
   inspectPairingTicket,
   issuePairingTicket,
   MemoryStorage,
+  pairWithUri,
   parseWebHashLaunchParams,
   planBrowserRoutes,
   redeemPairingShortCode,
@@ -49,6 +51,70 @@ import { validateAndNormalizeEndpoints } from '../../mobile-app/src/lib/webEngin
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MOBILE_APP_DIR = path.resolve(__dirname, '../../mobile-app');
+
+test('shared mobile API calls match registered Tauri commands, Rust arguments and PWA handlers', async () => {
+  const read = (file) => fs.readFileSync(path.join(MOBILE_APP_DIR, file), 'utf8');
+  const registered = Array.from(read('src-tauri/src/lib.rs').matchAll(/commands::(mobile_\w+)/g), (m) => m[1]);
+  const commands = read('src-tauri/src/commands.rs');
+  const web = Array.from(read('src/lib/webEngine/engine.ts').matchAll(/case '(mobile_\w+)'/g), (m) => m[1]);
+  const calls = new Map();
+  const previous = globalThis.window;
+  try {
+    globalThis.window = { __CLIORA_MOBILE_BRIDGE__: {
+      invoke: (cmd, args) => calls.set(cmd, Object.keys(args ?? {}).sort()),
+    } };
+    for (const method of Object.values(mobileApi)) {
+      // Supply optional arguments too, including hostId and timeoutMs.
+      await method(...Array(8).fill('fixture'));
+    }
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+  assert.deepEqual([...calls.keys()].sort(), registered.sort());
+  assert.deepEqual(web.sort(), registered);
+  const signatures = [...commands.matchAll(/pub (?:async )?fn (mobile_\w+)\(([^)]*)\)/g)];
+  assert.deepEqual(signatures.map((m) => m[1]).sort(), registered);
+  for (const [, name, signature] of signatures) {
+    const keys = [...signature.matchAll(/(?:^|,)\s*(\w+)\s*:/g)]
+      .map((m) => m[1]).filter((arg) => arg !== 'state')
+      .map((arg) => arg.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()));
+    assert.deepEqual(calls.get(name), keys.sort(), name);
+  }
+});
+
+test('mobile browser notification fallback respects host mutes and passes only routing data to the worker', async () => {
+  const engine = new WebCompanionEngine({ storage: new MemoryStorage() });
+  const previousNotification = Object.getOwnPropertyDescriptor(globalThis, 'Notification');
+  const previousWorker = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+  const displayed = [];
+  try {
+    Object.defineProperty(globalThis, 'Notification', { configurable: true, value: class {
+      static permission = 'granted';
+      constructor() { throw new TypeError('Service worker required'); }
+    } });
+    Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: {
+      getRegistration: async () => ({ showNotification: (...args) => displayed.push(args) }),
+    } });
+    await engine.invoke('mobile_set_notification_context', {
+      context: { mutedByHost: { a: ['completed'] }, focusedHostId: null, focusedSessionId: null },
+    });
+    const args = { title: 'Private project', body: 'Private output', kind: 'completed',
+      sessionId: 'chat', sessionKind: 'acp' };
+    assert.equal(await engine.invoke('mobile_dispatch_local_notification', { ...args, hostId: 'a' }), false);
+    assert.equal(await engine.invoke('mobile_dispatch_local_notification', { ...args, hostId: 'b' }), true);
+    assert.deepEqual(displayed, [['Cliora', {
+      body: 'Open Cliora to review activity.',
+      data: { hostId: 'b', sessionId: 'chat', sessionKind: 'acp', kind: 'completed' },
+    }]]);
+  } finally {
+    engine.dispose();
+    if (previousNotification) Object.defineProperty(globalThis, 'Notification', previousNotification);
+    else delete globalThis.Notification;
+    if (previousWorker) Object.defineProperty(navigator, 'serviceWorker', previousWorker);
+    else delete navigator.serviceWorker;
+  }
+});
 
 // ---------------------------------------------------------------------------
 // In-memory MockWebSocket harness for deterministic Direct & Relay WS testing
@@ -1199,6 +1265,41 @@ test("RelayFrame codec, WebMobileStore persistence/secret isolation, and PWA man
   assert.ok(html.includes('rel="manifest"'), 'index.html must link manifest.webmanifest');
   assert.ok(!html.includes('user-scalable=no'), 'index.html must not block pinch zoom with user-scalable=no');
   })();
+});
+
+test('A relay configured as a tunnel gives actionable feedback and allows another pairing route', async () => {
+  const host = WebIdentityKeyPair.generate();
+  const device = WebIdentityKeyPair.generate();
+  const registry = createMockWsRegistry();
+  const tunnel = { kind: 'tunnel', url: 'wss://relay.example.test/ws', priority: 30 };
+  const direct = { kind: 'tunnel', url: 'wss://desktop.example.test/ws', priority: 31 };
+  registry.register(tunnel.url, (peer) => {
+    peer.onClientMessage = () => {
+      peer.sendBinary(encodeRelayFrame({
+        type: 'error', code: 'protocol_error', message: 'invalid register frame',
+      }));
+    };
+  });
+  registry.register(direct.url, (peer) => {
+    peer.onClientMessage = (bytes) => {
+      const request = JSON.parse(bytesToUtf8(bytes));
+      const receipt = signPairResponse(host, request.ticket_id, 'Desktop', device.publicIdentity(),
+        'readonly', [direct], null, now);
+      peer.sendBinary(utf8ToBytes(JSON.stringify({ stage: 'pair_response', ...receipt })));
+    };
+  });
+  const now = Math.floor(Date.now() / 1000);
+  function pair(endpoints) {
+    const ticket = issuePairingTicket(host, 'Desktop', endpoints, { nowSecs: now, ttlSecs: 300 });
+    const uri = encodePairingUri(ticket);
+    assert.equal(inspectPairingTicket(uri).hostName, 'Desktop');
+    return pairWithUri(uri, device, 'Phone', 'web', now, {
+      ...DEFAULT_WEB_TRANSPORT_CONFIG, webSocketFactory: registry.factory,
+    });
+  }
+  await assert.rejects(pair([tunnel]), { code: 'relay_as_tunnel' });
+  const result = await pair([tunnel, direct]);
+  assert.deepEqual(result.attempts.map((a) => a.outcome), ['failed', 'connected']);
 });
 
 test("WebCompanionEngine Direct WS pairing, E2EE RPC, plaintext rejection, and pairWithUri cleanup", async () => {

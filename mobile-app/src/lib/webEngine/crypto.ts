@@ -22,7 +22,7 @@ import {
 
 export const PROTOCOL_NAME = 'cliora-remote-v2';
 export const PROTOCOL_VERSION = 2;
-export const PAIRING_URI_PREFIX = 'cliora-pair://v2/';
+export { PAIRING_URI_PREFIX } from '../../models/pairingLink.ts';
 export const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 export const MAX_RELAY_CONN_ID_LEN = 128;
 export const MAX_RELAY_FORWARD_OVERHEAD = 1 + 2 + MAX_RELAY_CONN_ID_LEN;

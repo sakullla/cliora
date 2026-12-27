@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMobileI18n } from '../i18n/mobileI18n';
-import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
+import { isUnsupportedHostMethodError, normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import {
   extractDirectoryBasename,
   type CapabilitySet,
@@ -9,12 +9,14 @@ import {
   buildBasicCompatLaunchRequest,
   buildNewSessionRequest,
   normalizeCatalogAdapters,
+  supportsLaunchYolo,
 } from '../models/launcherModels';
 import type {
   LaunchCatalogPayload,
   LaunchResult,
 } from '../types/companion';
 import { BottomSheet } from './BottomSheet';
+import { DirectoryPicker } from './DirectoryPicker';
 import { IconCheck, IconFolder } from './Icons';
 import styles from './NewChatSheet.module.css';
 
@@ -23,85 +25,85 @@ type NewChatSheetProps = {
   hostId: string | null;
   catalog: LaunchCatalogPayload | null;
   capabilities: CapabilitySet;
-  onEnsureCatalog: () => Promise<LaunchCatalogPayload | null>;
+  onRefreshCatalog: () => Promise<LaunchCatalogPayload | null>;
   onLaunched: (result: LaunchResult) => void;
   onClose: () => void;
 };
 
 export function NewChatSheet({
   open,
+  hostId,
   catalog,
   capabilities,
-  onEnsureCatalog,
+  onRefreshCatalog,
   onLaunched,
   onClose,
 }: NewChatSheetProps) {
   const { t } = useMobileI18n();
-  const [loading, setLoading] = useState(false);
+  const [catalogState, setCatalogState] = useState<'loading' | 'failed' | 'ready'>('loading');
+  const [retry, setRetry] = useState(0);
+  const [browsing, setBrowsing] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
   const [useCustomPath, setUseCustomPath] = useState(false);
-  const [customPath, setCustomPath] = useState('');
+  const [pathDraft, setCustomPath] = useState<string | null>(null);
   const [selectedToolId, setSelectedToolId] = useState<string>('');
+  const [interaction, setInteraction] = useState<'acp' | 'terminal'>('acp');
+  const [yoloTool, setYoloTool] = useState<string | null>(null);
   const [promptText, setPromptText] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const onEnsureCatalogRef = useRef(onEnsureCatalog);
-  onEnsureCatalogRef.current = onEnsureCatalog;
-
   useEffect(() => {
-    if (!open) return;
-    setError(null);
-    if (!catalog) {
-      setLoading(true);
-      void onEnsureCatalogRef.current().finally(() => setLoading(false));
+    if (!open) {
+      setInteraction('acp');
+      setYoloTool(null);
+      setBrowsing(false);
+      setCatalogState('loading');
+      return;
     }
-  }, [open, catalog]);
+    let active = true;
+    setError(null);
+    setCatalogState('loading');
+    void onRefreshCatalog().then((data) => {
+      if (active) setCatalogState(data ? 'ready' : 'failed');
+    });
+    return () => { active = false; };
+  }, [open, retry, onRefreshCatalog]);
 
   const projects = useMemo(
     () => (catalog?.projects ?? []).filter((p) => !p.isRemote),
     [catalog],
   );
 
-  const acpAdapters = useMemo(() => {
+  const adapters = useMemo(() => {
     const normalized = normalizeCatalogAdapters(catalog?.adapters ?? []);
-    return normalized.filter((a) => a.acpSupported && a.installed);
-  }, [catalog]);
+    return normalized.filter((a) => a.launchSupported && a.installed &&
+      (interaction === 'acp' ? a.acpSupported : !a.custom));
+  }, [catalog, interaction]);
 
-  // Initialize sensible defaults only AFTER catalog has actually loaded
+  const selectedProject = projects.find((p) => p.id === selectedProjectId) ?? projects[0];
+  const selectedTool = adapters.find((tool) => tool.id === selectedToolId) ?? adapters[0];
+  const supportsYolo = supportsLaunchYolo(selectedTool, interaction);
+  const allowYolo = capabilities.canLaunchYolo && supportsYolo;
+  const yolo = allowYolo && yoloTool === selectedTool?.id;
   useEffect(() => {
-    if (!open || !catalog) return;
-    if (projects.length > 0) {
-      if (!selectedProjectId) {
-        setSelectedProjectId(projects[0].id);
-      }
-      if (useCustomPath && !customPath.trim()) {
-        setUseCustomPath(false);
-      }
-    } else if (!useCustomPath) {
-      setUseCustomPath(true);
-      if (!customPath && catalog.home_directory) {
-        setCustomPath(catalog.home_directory);
-      }
-    }
-  }, [open, catalog, projects, selectedProjectId, useCustomPath, customPath]);
+    if (!allowYolo || selectedTool?.id !== yoloTool) setYoloTool(null);
+  }, [allowYolo, selectedTool?.id, yoloTool]);
 
-  useEffect(() => {
-    if (!open) return;
-    if (!selectedToolId && acpAdapters.length > 0) {
-      setSelectedToolId(acpAdapters[0].id);
-    }
-  }, [open, acpAdapters, selectedToolId]);
-
-  const selectedProject = useMemo(
-    () => projects.find((p) => p.id === selectedProjectId) ?? null,
-    [projects, selectedProjectId],
-  );
+  const switchInteraction = (mode: typeof interaction) => {
+    if (interaction === mode) return;
+    setSelectedToolId(selectedTool?.id ?? '');
+    setInteraction(mode);
+    setYoloTool(null);
+    setError(null);
+  };
+  const custom = useCustomPath || projects.length === 0;
+  const customPath = pathDraft ?? (projects.length === 0 ? catalog?.home_directory ?? '' : '');
 
   const canStart =
     capabilities.canLaunchNormal &&
-    Boolean(selectedToolId) &&
-    (useCustomPath ? customPath.trim().length > 0 : Boolean(selectedProject)) &&
+    catalogState === 'ready' && Boolean(hostId) && Boolean(selectedTool) &&
+    (custom ? customPath.trim().length > 0 : Boolean(selectedProject)) &&
     !submitting;
 
   const handleStart = async () => {
@@ -110,20 +112,20 @@ export function NewChatSheet({
     setError(null);
     try {
       const req = buildNewSessionRequest({
-        toolId: selectedToolId,
-        interaction: 'acp',
+        toolId: selectedTool.id,
+        interaction,
         targetId: 'local',
-        locationKind: useCustomPath ? 'custom' : 'project',
-        projectId: useCustomPath ? null : selectedProject?.id ?? null,
+        locationKind: custom ? 'custom' : 'project',
+        projectId: custom ? null : selectedProject?.id ?? null,
         workspaceId: null,
         repositoryId: null,
-        directory: useCustomPath ? customPath.trim() : selectedProject?.path ?? null,
+        directory: custom ? customPath.trim() : selectedProject?.path ?? null,
         worktreeChoice: 'current',
         existingWorktreePath: null,
         worktreeBase: null,
         worktreeBranch: '',
         presetId: null,
-        permMode: 'normal',
+        permMode: yolo ? 'yolo' : 'normal',
         initialPrompt: promptText.trim(),
         attachments: [],
         acpInitialSettings: [],
@@ -131,10 +133,11 @@ export function NewChatSheet({
       });
       let result: LaunchResult;
       try {
-        result = await remoteRpc.launchSession(req);
-      } catch {
+        result = await remoteRpc.launchSession(req, hostId);
+      } catch (err) {
+        if (!isUnsupportedHostMethodError(err)) throw err;
         const basic = buildBasicCompatLaunchRequest(req);
-        result = await remoteRpc.launchSession(basic);
+        result = await remoteRpc.launchSession(basic, hostId);
       }
       setPromptText('');
       onLaunched(result);
@@ -148,18 +151,48 @@ export function NewChatSheet({
   return (
     <BottomSheet
       open={open}
-      onClose={onClose}
-      title={t('newChat.title')}
+      onClose={() => browsing ? setBrowsing(false) : onClose()}
+      title={t(browsing ? 'newChat.browse' : 'newChat.title')}
       testId="new-chat-sheet"
     >
       <div className={styles.stack}>
-        {loading && !catalog ? (
+        {catalogState === 'loading' ? (
           <div className={styles.loading}>{t('common.loading')}</div>
+        ) : catalogState === 'failed' || !catalog || !hostId ? (
+          <div className={styles.section}>
+            <div className={styles.error} role="alert">{t('newChat.catalogFailed')}</div>
+            <button type="button" className={styles.chip} onClick={() => setRetry((n) => n + 1)}>
+              {t('common.retry')}
+            </button>
+          </div>
+        ) : browsing ? (
+          <DirectoryPicker hostId={hostId}
+            initialPath={(custom && customPath.trim()) || catalog.home_directory || '~'}
+            onSelect={(path) => {
+              setCustomPath(path);
+              setUseCustomPath(true);
+              setBrowsing(false);
+              setError(null);
+            }}
+            onCancel={() => setBrowsing(false)}
+          />
         ) : (
-          <>
+          <fieldset className={styles.options} disabled={submitting}>
+            <div className={styles.chipRow}>
+              {(['acp', 'terminal'] as const).map((mode) => (
+                <button key={mode} type="button" aria-pressed={interaction === mode}
+                  className={`${styles.chip} ${interaction === mode ? styles.chipActive : ''}`}
+                  data-testid={`new-chat-mode-${mode}`} onClick={() => switchInteraction(mode)}>
+                  {t(mode === 'acp' ? 'newChat.chat' : 'newChat.terminal')}
+                </button>
+              ))}
+            </div>
             <div className={styles.section}>
               <div className={styles.labelRow}>
                 <span className={styles.label}>{t('newChat.project')}</span>
+                <button type="button" className={styles.toggleLink} onClick={() => setBrowsing(true)}>
+                  {t('newChat.browse')}
+                </button>
                 {projects.length > 0 && (
                   <button
                     type="button"
@@ -171,10 +204,11 @@ export function NewChatSheet({
                 )}
               </div>
 
-              {useCustomPath ? (
+              {custom ? (
                 <input
                   type="text"
                   className={styles.pathInput}
+                  aria-label={t('launch.customDirPathLabel')}
                   value={customPath}
                   onChange={(e) => setCustomPath(e.target.value)}
                   placeholder={t('newChat.customPathPlaceholder')}
@@ -186,7 +220,7 @@ export function NewChatSheet({
               ) : (
                 <div className={styles.projectList}>
                   {projects.map((proj) => {
-                    const active = proj.id === selectedProjectId;
+                    const active = proj.id === selectedProject?.id;
                     return (
                       <button
                         key={proj.id}
@@ -212,18 +246,22 @@ export function NewChatSheet({
 
             <div className={styles.section}>
               <span className={styles.label}>{t('newChat.agent')}</span>
-              {acpAdapters.length === 0 ? (
-                <div className={styles.emptyHint}>{t('newChat.noAgents')}</div>
+              {adapters.length === 0 ? (
+                <div className={styles.emptyHint}>{t(interaction === 'acp' ? 'newChat.noAgents' : 'newChat.noTerminal')}</div>
               ) : (
                 <div className={styles.chipRow}>
-                  {acpAdapters.map((adapter) => {
-                    const active = adapter.id === selectedToolId;
+                  {adapters.map((adapter) => {
+                    const active = adapter.id === selectedTool?.id;
                     return (
                       <button
                         key={adapter.id}
+                        aria-pressed={active}
                         type="button"
                         className={`${styles.chip} ${active ? styles.chipActive : ''}`}
-                        onClick={() => setSelectedToolId(adapter.id)}
+                        onClick={() => {
+                          setSelectedToolId(adapter.id);
+                          setError(null);
+                        }}
                         data-testid={`new-chat-tool-${adapter.id}`}
                       >
                         {adapter.name}
@@ -234,6 +272,25 @@ export function NewChatSheet({
               )}
             </div>
 
+            {selectedTool && (
+              <div className={styles.section}>
+                <span className={styles.label}>{t('launch.permLabel')}</span>
+                <div className={styles.chipRow}>
+                  <button type="button" aria-pressed={!yolo} onClick={() => setYoloTool(null)}
+                    className={`${styles.chip} ${!yolo ? styles.chipActive : ''}`}>
+                    {t('launch.permNormal')}
+                  </button>
+                  <button type="button" disabled={!allowYolo} aria-pressed={yolo}
+                    onClick={() => setYoloTool(selectedTool.id)} data-testid="new-chat-yolo"
+                    className={`${styles.chip} ${yolo ? styles.chipActive : ''}`}>
+                    {t('launch.permYolo')}
+                  </button>
+                </div>
+                {!allowYolo && <span className={styles.hint}>
+                  {t(supportsYolo ? 'launch.yoloLocked' : 'launch.yoloUnsupportedTool')}
+                </span>}
+              </div>
+            )}
             <div className={styles.section}>
               <span className={styles.label}>{t('newChat.prompt')}</span>
               <textarea
@@ -241,7 +298,7 @@ export function NewChatSheet({
                 rows={3}
                 value={promptText}
                 onChange={(e) => setPromptText(e.target.value)}
-                placeholder={t('newChat.promptPlaceholder')}
+                placeholder={t(interaction === 'acp' ? 'newChat.promptPlaceholder' : 'launch.promptPlaceholderPty')}
                 data-testid="new-chat-prompt-input"
               />
             </div>
@@ -249,6 +306,10 @@ export function NewChatSheet({
             {error && (
               <div className={styles.error} role="alert">
                 {error}
+                {interaction === 'acp' && selectedTool && !selectedTool.custom && (
+                  <div><button type="button" className={styles.toggleLink}
+                    onClick={() => switchInteraction('terminal')}>{t('launch.guard.switchToPty')}</button></div>
+                )}
               </div>
             )}
 
@@ -259,9 +320,9 @@ export function NewChatSheet({
               onClick={() => void handleStart()}
               data-testid="new-chat-submit-btn"
             >
-              {submitting ? t('newChat.starting') : t('newChat.start')}
+              {submitting ? t('newChat.starting') : t(interaction === 'acp' ? 'newChat.start' : 'newChat.startTerminal')}
             </button>
-          </>
+          </fieldset>
         )}
       </div>
     </BottomSheet>

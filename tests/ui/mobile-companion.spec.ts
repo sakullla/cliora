@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
+import { WebIdentityKeyPair, WebPublicIdentity, type WebSessionCipher } from '../../mobile-app/src/lib/webEngine/crypto';
+import { issuePairingTicket, signPairResponse } from '../../mobile-app/src/lib/webEngine/pairing';
+import { WebServerHandshake } from '../../mobile-app/src/lib/webEngine/handshake';
+import { encodeRelayFrame } from '../../mobile-app/src/lib/webEngine/relay';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MOBILE_DIST_DIR =
@@ -67,6 +71,9 @@ async function assertNoHorizontalOverflow(page: Page, label: string) {
 }
 
 type HarnessOptions = {
+  webHostId?: string;
+  nativeScannerUnavailable?: boolean;
+  emptyUntilRestored?: boolean;
   paired?: boolean;
   permission?: 'control' | 'readonly';
   allowPersistentRules?: boolean;
@@ -81,8 +88,13 @@ type HarnessOptions = {
 };
 
 async function installBridge(page: Page, options: HarnessOptions = {}) {
-  await page.addInitScript((opts: HarnessOptions) => {
-    const win = window as unknown as Record<string, any>;
+  await page.addInitScript(createHarness, options);
+}
+
+// Native tests install this in the page. Web tests run it in the test process
+// so each desktop remains alive independently of navigation and page shutdown.
+function createHarness(opts: HarnessOptions) {
+    const win: Record<string, any> = opts.webHostId ? {} : window;
     const rpcLog: Array<{ method: string; params?: any; hostId?: string | null }> = [];
     const listeners = new Set<(event: any) => void>();
 
@@ -486,14 +498,23 @@ async function installBridge(page: Page, options: HarnessOptions = {}) {
       : [];
 
     win.__MOBILE_TEST__ = {
+      launchTools: [
+        { id: 'missing', name: 'Missing', installed: false, acpSupported: true },
+        { id: 'terminal', name: 'Terminal', installed: true, acpSupported: false, yoloSupported: true },
+        { id: 'desktop', name: 'Desktop only', installed: true, launchSupported: false, acpSupported: true },
+        { id: 'claude', name: 'Claude Code', installed: true, acpSupported: true,
+          acp: { entry: { yolo: { kind: 'client' } } }, yoloSupported: false },
+        { id: 'custom-test', name: 'Test Agent', installed: true, acpSupported: true, custom: true },
+      ],
       getRpcLog: () => [...rpcLog],
       emitEvent: (ev: any) => {
         for (const fn of listeners) fn(ev);
       },
     };
 
-    win.__CLIORA_MOBILE_BRIDGE__ = {
-      canRedeemSameOriginShortCode: true,
+    const bridge = {
+      canRedeemSameOriginShortCode: !opts.nativeScannerUnavailable,
+      scanQr: async () => ({ status: 'unsupported' }),
       redeemShortCode: async (code: string) => ({
         uri: `cliora-pair://v2/redeemed-${code}`,
         ticketId: 't-short',
@@ -523,11 +544,14 @@ async function installBridge(page: Page, options: HarnessOptions = {}) {
               deviceName: args.name,
               platform: 'ios',
             };
+          case 'mobile_set_notification_context':
+            win.__MOBILE_TEST__.notificationContext = args.context;
+            return;
           case 'mobile_native_capabilities':
             return {
-              platform: 'web',
+              platform: opts.nativeScannerUnavailable ? 'ios' : 'web',
               nativeNotifications: false,
-              cameraQrScanner: false,
+              cameraQrScanner: Boolean(opts.nativeScannerUnavailable),
               photoPicker: true,
               lanDiscovery: false,
             };
@@ -613,7 +637,7 @@ async function installBridge(page: Page, options: HarnessOptions = {}) {
                     generated_at: 1765600000,
                     attention: attentionItems,
                     secret_notices: secretNotices,
-                    acp_sessions: [
+                    acp_sessions: opts.emptyUntilRestored && !win.desktopRestored ? [] : [
                       {
                         id: acpMain.id,
                         tool_id: acpMain.toolId,
@@ -787,25 +811,36 @@ async function installBridge(page: Page, options: HarnessOptions = {}) {
                     ],
                     workspaces: [],
                     presets: [],
-                    adapters: [
-                      {
-                        id: 'claude',
-                        name: 'Claude Code',
-                        installed: true,
-                        acpSupported: true,
-                      },
-                    ],
+                    adapters: win.__MOBILE_TEST__.launchTools,
                     remote_targets: [],
                     home_directory: '/srv/project',
                   },
                 };
+              case 'list_directories': {
+                const parent = params.path === '~' ? '/srv/project' : params.path;
+                if (parent === '/denied') throw { code: 'invalid_request', message: 'Access denied' };
+                const items = parent === '/srv/project' ? ['/srv/project/Other']
+                  : parent === 'D:\\' ? ['D:\\My Projects'] : [];
+                return {
+                  kind: 'directories',
+                  payload: { parent, items, truncated: false, is_git_repo: false, drives: ['D:\\'] },
+                };
+              }
+              case 'pty_replay':
+                return { kind: 'pty_replay', payload: {
+                  session_id: params.session_id, data_base64: btoa('ready> '), start_offset: 0,
+                  end_offset: 7, cols: 80, rows: 24, truncated: false, owner: { kind: 'desktop' },
+                } };
               case 'launch_session':
+                if (win.__MOBILE_TEST__.failAcp && params.request.interaction === 'acp') {
+                  throw { code: 'invalid_request', message: 'Bridge unavailable', retryable: false };
+                }
                 return {
                   kind: 'launch_result',
                   payload: {
                     result: {
-                      sessionId: 'acp-main',
-                      interaction: 'acp',
+                      sessionId: params.request.interaction === 'terminal' ? 'pty-hidden' : 'acp-main',
+                      interaction: params.request.interaction,
                     },
                   },
                 };
@@ -820,8 +855,566 @@ async function installBridge(page: Page, options: HarnessOptions = {}) {
         }
       },
     };
-  }, options);
+    if (opts.nativeScannerUnavailable) Object.defineProperty(window, 'createImageBitmap', { value: undefined });
+    if (opts.webHostId) {
+      activeHostId = opts.webHostId;
+      // Reuse only desktop RPC fixtures. The browser runs the real PWA transport.
+      win.__MOBILE_TEST__.reply = async (request: any) => {
+        if (request.method === 'subscribe') return { status: 'ok', data: {
+          kind: 'subscribed', payload: { acp_catchups: [], pty_replays: [], attention: [], secret_notices: [] },
+        } };
+        try {
+          const data = await bridge.invoke('mobile_send_rpc', { request, hostId: opts.webHostId });
+          return { status: 'ok', data };
+        } catch (error) {
+          return { status: 'err', error };
+        }
+      };
+      return win.__MOBILE_TEST__;
+    }
+    win.__CLIORA_MOBILE_BRIDGE__ = bridge;
 }
+
+async function registerDesktop(page: Page, name: string, updateSummary?: (summary: any) => void) {
+  const host = WebIdentityKeyPair.generate();
+  const hostId = host.publicIdentity().hostId();
+  const desktop = createHarness({ webHostId: hostId });
+  const url = baseUrl.replace('http:', 'ws:') + '/ws/' + name;
+  const endpoints = [{ kind: 'lan' as const, url, priority: 0 }];
+  const ticket = issuePairingTicket(host, name, endpoints);
+  let device: WebPublicIdentity;
+  await page.routeWebSocket(url, (socket) => {
+    let handshake: WebServerHandshake;
+    let cipher: WebSessionCipher | undefined;
+    socket.onMessage(async (bytes) => {
+      if (typeof bytes === 'string') throw new Error('Binary frame expected');
+      if (!cipher) {
+        const msg = JSON.parse(bytes.toString());
+        if (msg.stage === 'pair_request') {
+          if (device) throw new Error('Pairing ticket reused');
+          device = WebPublicIdentity.fromB64(msg.device_pubkey_b64);
+          const receipt = signPairResponse(host, msg.ticket_id, name, device,
+            'control', endpoints, null, Math.floor(Date.now() / 1000));
+          socket.send(Buffer.from(JSON.stringify({ stage: 'pair_response', ...receipt })));
+        } else if (msg.stage === 'client_hello') {
+          const hello = WebServerHandshake.respond(host, msg, device, 'control', false);
+          handshake = hello.handshake;
+          socket.send(Buffer.from(JSON.stringify({ stage: 'server_hello', ...hello.serverHello })));
+        } else {
+          cipher = handshake.verifyClientFinish(msg).cipher;
+          let seq = 0;
+          desktop.emitRemote = (event: unknown) => {
+            socket.send(Buffer.from(cipher!.encryptJson({ type: 'event', seq: ++seq, event })));
+          };
+        }
+        return;
+      }
+      const wire = cipher.decryptJson<{ type: string; id: string; request: unknown }>(bytes);
+      if (wire.type !== 'request') return;
+      const result = await desktop.reply(wire.request);
+      if (result.data?.kind === 'workbench_summary') {
+        const summary = result.data.payload;
+        summary.host_id = hostId;
+        summary.host_name = name;
+        updateSummary?.(summary);
+      }
+      socket.send(Buffer.from(cipher.encryptJson({ type: 'response', id: wire.id, result })));
+    });
+  });
+  return { hostId, desktop, link: baseUrl + '/#pair=' + Buffer.from(JSON.stringify(ticket)).toString('base64url') };
+}
+
+async function openPairedPwa(page: Page, updateSummary?: (summary: any) => void) {
+  const { hostId, link, desktop } = await registerDesktop(page, 'Studio-Linux', updateSummary);
+  await page.addInitScript(() => { Object.defineProperty(navigator, 'standalone', { value: true }); });
+  await page.goto(link);
+  await expect(page.getByTestId('host-switcher-pill')).toContainText('Studio-Linux');
+  await expect(page).toHaveURL(baseUrl + '/');
+  return { hostId, desktop };
+}
+
+async function addMac(page: Page, updateSummary: (summary: any) => void) {
+  const mac = await registerDesktop(page, 'Cliora-Macos', (summary) => {
+    summary.acp_sessions[0].id = 'mac-session';
+    summary.acp_sessions[0].title = 'Mac conversation';
+    summary.attention = [];
+    updateSummary(summary);
+  });
+  await page.getByTestId('host-switcher-pill').click();
+  await page.getByTestId('host-switcher-add-btn').click();
+  await page.getByTestId('pair-uri-input').fill(mac.link);
+  await page.getByTestId('pair-submit-btn').click();
+  await expect(page.getByTestId('host-switcher-pill')).toContainText('Cliora-Macos');
+  return mac.hostId;
+}
+
+test('pairing a second desktop clears the first desktop’s archive filter', async ({ page }) => {
+  const { hostId: firstId } = await openPairedPwa(page, (summary) => {
+    summary.acp_sessions.push({ ...summary.acp_sessions[0], id: 'old', archived: true });
+  });
+  await page.getByTestId('home-filter-archived').click();
+  await expect(page.getByTestId('conversation-row-old')).toBeVisible();
+  await addMac(page, () => {});
+  await expect(page.getByTestId('conversation-row-mac-session')).toBeVisible();
+  await expect(page.getByTestId('conversation-row-old')).toHaveCount(0);
+  await page.getByTestId('host-switcher-pill').click();
+  await page.getByTestId('host-switch-' + firstId).click();
+  await expect(page.getByTestId('conversation-row-old')).toBeVisible();
+  await page.getByTestId('home-filter-all').click();
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  await expect(page.getByTestId('conversation-row-mac-session')).toHaveCount(0);
+});
+
+test('a newly paired desktop recovers from an initially empty workbench and can refresh in place', async ({ page }) => {
+  await openPairedPwa(page);
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  let available = false;
+  let title = 'Mac conversation';
+  await addMac(page, (summary) => {
+    if (!available) summary.acp_sessions = [];
+    else summary.acp_sessions[0].title = title;
+  });
+  await expect(page.getByTestId('home-new-chat-fab')).toBeEnabled();
+  await expect(page.getByTestId('conversation-row-acp-main')).toHaveCount(0);
+  available = true;
+  const row = page.getByTestId('conversation-row-mac-session');
+  await expect(row).toContainText(title);
+  title = 'Updated on Mac';
+  await page.getByTestId('home-refresh-sessions').click();
+  await expect(row).toContainText(title);
+});
+
+test('a second desktop returning the wrong host or a missing list shows retry, never an empty workbench', async ({ page }) => {
+  await openPairedPwa(page);
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  let mode = 'wrong-host';
+  await addMac(page, (summary) => {
+    if (mode === 'wrong-host') summary.host_id = 'another-desktop';
+    if (mode === 'missing-list') delete summary.acp_sessions;
+  });
+  const retry = page.getByTestId('inline-retry-btn');
+  await expect(retry).toContainText('同步失败');
+  await expect(page.getByTestId('home-empty-sessions')).toHaveCount(0);
+  await expect(page.getByTestId('conversation-list')).toHaveCount(0);
+  mode = 'missing-list';
+  await retry.click();
+  await expect(retry).toBeVisible();
+  await expect(page.getByTestId('home-empty-sessions')).toHaveCount(0);
+  mode = 'ready';
+  await retry.click();
+  await expect(page.getByTestId('conversation-row-mac-session')).toBeVisible();
+  await expect(retry).toHaveCount(0);
+});
+
+test('a delta for an unknown conversation refreshes only the current desktop summary', async ({ page }) => {
+  await installBridge(page);
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  await page.evaluate(() => {
+    const win = window as any;
+    const bridge = win.__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    bridge.invoke = async (cmd: string, args: any) => {
+      const response = await invoke(cmd, args);
+      if (response?.kind === 'workbench_summary' && args.hostId === 'host-studio') {
+        const sessions = response.payload.acp_sessions;
+        sessions.push({ ...sessions[0], id: 'late-session' });
+      }
+      return response;
+    };
+    win.__MOBILE_TEST__.emitEvent({
+      kind: 'remote_event', payload: { host_id: 'host-studio', seq: 3,
+        event: { event: 'acp_event', data: { session_id: 'late-session', seq: 2,
+          payload: { sessionId: 'late-session', seq: 2, update: 'status', status: { state: 'ready' } },
+        } },
+      },
+    });
+  });
+  await expect(page.getByTestId('conversation-row-late-session')).toBeVisible();
+});
+
+test('home refreshes an empty list on a desktop activity signal even without focused session events', async ({ page }) => {
+  await installBridge(page, { emptyUntilRestored: true, pendingMode: 'none' });
+  await page.clock.install();
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('home-empty-sessions')).toBeVisible();
+  // Desktop restoration finishes after the bounded startup rechecks.
+  await page.clock.runFor(5000);
+  await page.evaluate(() => {
+    const win = window as any;
+    win.desktopRestored = true;
+    win.__MOBILE_TEST__.emitEvent({
+      kind: 'remote_event', payload: { host_id: 'host-studio', seq: 4,
+        event: { event: 'attention_updated', data: { items: [], secret_notices: [] } },
+      },
+    });
+  });
+  await page.clock.runFor(500);
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+});
+
+test('reopening a paired standalone PWA reconnects without the launch fragment or a new ticket', async ({ page }) => {
+  const { desktop } = await openPairedPwa(page);
+  const conversation = page.getByTestId('conversation-row-acp-main');
+  await expect(conversation).toBeVisible();
+  const summaryCount = () => desktop.getRpcLog().filter((entry: any) => entry.method === 'workbench_summary').length;
+  const previous = summaryCount();
+  await page.reload();
+  await expect(page.getByTestId('host-switcher-pill')).toContainText('Studio-Linux');
+  await expect(conversation).toBeVisible();
+  await expect(page.getByTestId('pairing-sheet')).toHaveCount(0);
+  await expect.poll(summaryCount).toBeGreaterThan(previous);
+});
+
+for (const runtime of ['native', 'PWA']) {
+  test(`${runtime} asks for OS notification permission only on tap`, async ({ page }) => {
+    await installBridge(page);
+    await page.addInitScript((native) => {
+      const win = window as any;
+      win.permissionRequests = 0;
+      const grant = () => {
+        win.permissionRequests++;
+        return Promise.resolve('granted');
+      };
+      if (native) {
+        win.__TAURI_INTERNALS__ = { invoke(cmd: string) {
+          if (cmd === 'plugin:notification|is_permission_granted') return Promise.resolve(null);
+          if (cmd === 'plugin:notification|request_permission') return grant();
+          throw new Error(cmd);
+        } };
+      } else {
+        win.Notification = { permission: 'default', requestPermission: grant };
+      }
+    }, runtime === 'native');
+    await page.goto(baseUrl);
+    await page.getByTestId('home-settings-btn').click();
+    const button = page.getByTestId('settings-notification-permission');
+    await expect(button).toBeVisible();
+    expect(await page.evaluate(() => (window as any).permissionRequests)).toBe(0);
+    await button.click();
+    await expect(button).toHaveCount(0);
+    expect(await page.evaluate(() => (window as any).permissionRequests)).toBe(1);
+  });
+}
+
+test('notification settings reach the native dispatcher per host and survive a restart', async ({ page }) => {
+  await installBridge(page);
+  await page.goto(baseUrl);
+  await page.getByTestId('home-settings-btn').click();
+  await page.getByTestId('settings-notif-completed').click();
+  const muted = () => page.evaluate(() => (window as any).__MOBILE_TEST__.notificationContext?.mutedByHost);
+  const expected = { 'host-studio': ['completed'], 'host-macmini': [] };
+  await expect.poll(muted).toEqual(expected);
+  await page.reload();
+  await expect.poll(muted).toEqual(expected);
+});
+
+for (const runtime of ['native bridge', 'standalone PWA'] as const) {
+  test.describe(runtime, () => {
+    let hostId: string;
+    let desktop: ReturnType<typeof createHarness>;
+    test.beforeEach(async ({ page }) => {
+      if (runtime === 'standalone PWA') {
+        ({ hostId, desktop } = await openPairedPwa(page));
+      } else {
+        hostId = 'host-studio';
+        await installBridge(page);
+        await page.goto(baseUrl);
+      }
+    });
+
+    const emit = async (page: Page, event: unknown) => {
+      if (desktop) desktop.emitRemote(event);
+      else await page.evaluate(({ hostId, event }) => (window as any).__MOBILE_TEST__.emitEvent({
+        kind: 'remote_event', payload: { host_id: hostId, seq: 1, event },
+      }), { hostId, event });
+    };
+
+    test('terminal launch filters tools, obeys desktop policy, replays and writes to the selected host', async ({ page }) => {
+      await page.getByTestId('home-new-chat-fab').click();
+      const yolo = page.getByTestId('new-chat-yolo');
+      await expect(yolo).toBeDisabled();
+      await emit(page, { event: 'device_policy_changed', data: { permission: 'control', allow_persistent_rules: true } });
+      await yolo.click();
+      await page.getByTestId('new-chat-mode-terminal').click();
+      await expect(page.locator('[data-testid^="new-chat-tool-"]')).toHaveText(['Terminal', 'Claude Code']);
+      await expect(yolo).toBeDisabled();
+      await page.getByTestId('new-chat-tool-terminal').click();
+      await expect(yolo).toHaveAttribute('aria-pressed', 'false');
+      await yolo.click();
+      await emit(page, { event: 'device_policy_changed', data: { permission: 'control', allow_persistent_rules: false } });
+      await expect(yolo).toBeDisabled();
+      await emit(page, { event: 'device_policy_changed', data: { permission: 'control', allow_persistent_rules: true } });
+      await expect(yolo).toHaveAttribute('aria-pressed', 'false');
+      await yolo.click();
+      await page.getByTestId('new-chat-submit-btn').click();
+      const input = page.getByTestId('terminal-input');
+      await expect(input).toBeEnabled();
+      const rows = page.locator('.xterm-rows');
+      await expect(rows).toContainText('ready>');
+      await emit(page, { event: 'pty_output', data: {
+        session_id: 'pty-hidden', offset: 5, data_base64: btoa('> live'),
+      } });
+      await expect(rows).toContainText('ready> live');
+      await emit(page, { event: 'pty_output', data: {
+        session_id: 'pty-hidden', offset: 50, data_base64: btoa('gap'),
+      } });
+      await expect(rows).not.toContainText('live');
+      await expect(rows).toContainText('ready>');
+      await expect(rows).not.toContainText('gap');
+      await input.fill('你好');
+      await page.getByTestId('terminal-send').click();
+      await expect(input).toHaveValue('');
+      await assertNoHorizontalOverflow(page, 'terminal');
+      const calls = desktop ? desktop.getRpcLog() : await page.evaluate(() => (window as any).__MOBILE_TEST__.getRpcLog());
+      expect(calls.filter((c: any) => c.method === 'launch_session')).toEqual([expect.objectContaining({
+        hostId, params: { request: expect.objectContaining({ interaction: 'terminal', mode: 'yolo', tool_id: 'terminal' }) },
+      })]);
+      expect(calls.filter((c: any) => c.method === 'pty_write_input')).toEqual([{
+        hostId, method: 'pty_write_input', params: { session_id: 'pty-hidden', data_base64: Buffer.from('你好\r').toString('base64') },
+      }]);
+      await page.getByTestId('terminal-back').click();
+      await page.getByTestId('terminal-row-pty-hidden').click();
+      await expect(input).toBeEnabled();
+      await emit(page, { event: 'device_policy_changed', data: { permission: 'readonly', allow_persistent_rules: false } });
+      await expect(input).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Ctrl+C' })).toBeDisabled();
+      await emit(page, { event: 'pty_exit', data: { session_id: 'pty-hidden', exit_code: 0 } });
+      await expect(page.getByTestId('terminal-screen')).toContainText('进程已退出');
+    });
+
+    test('ACP client approval can be enabled independently of terminal flags', async ({ page }) => {
+      await page.getByTestId('home-new-chat-fab').click();
+      await emit(page, { event: 'device_policy_changed', data: { permission: 'control', allow_persistent_rules: true } });
+      await page.getByTestId('new-chat-yolo').click();
+      await page.getByTestId('new-chat-submit-btn').click();
+      await expect(page.getByTestId('new-chat-sheet')).toBeHidden();
+      const calls = desktop ? desktop.getRpcLog() : await page.evaluate(() => (window as any).__MOBILE_TEST__.getRpcLog());
+      expect(calls.filter((c: any) => c.method === 'launch_session')).toEqual([expect.objectContaining({
+        hostId, params: { request: expect.objectContaining({ interaction: 'acp', mode: 'yolo', tool_id: 'claude' }) },
+      })]);
+    });
+
+    test('ACP failure allows an explicit terminal switch with the same prompt and tool', async ({ page }) => {
+      if (desktop) desktop.failAcp = true;
+      else await page.evaluate(() => { (window as any).__MOBILE_TEST__.failAcp = true; });
+      await page.getByTestId('home-new-chat-fab').click();
+      await page.getByTestId('new-chat-prompt-input').fill('Keep my draft');
+      await page.getByTestId('new-chat-submit-btn').click();
+      await page.getByText('一键切为 PTY 终端').click();
+      await expect(page.getByTestId('new-chat-tool-claude')).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByTestId('new-chat-prompt-input')).toHaveValue('Keep my draft');
+      await expect(page.getByTestId('new-chat-submit-btn')).toHaveText('启动终端');
+      await page.getByTestId('new-chat-submit-btn').click();
+      await expect(page.getByTestId('terminal-input')).toBeEnabled();
+    });
+
+    test('new chat refreshes the enabled tools and never retains a disabled selection', async ({ page }) => {
+      const open = page.getByTestId('home-new-chat-fab');
+      const sheet = page.getByTestId('new-chat-sheet');
+      await open.click();
+      await expect(sheet.locator('[data-testid^="new-chat-tool-"]')).toHaveText(['Claude Code', 'Test Agent']);
+      await page.getByTestId('new-chat-tool-custom-test').click();
+      await page.getByTestId('new-chat-sheet-close').click();
+      if (desktop) desktop.launchTools.pop();
+      else await page.evaluate(() => { (window as any).__MOBILE_TEST__.launchTools.pop(); });
+      await open.click();
+      await expect(page.getByTestId('new-chat-tool-claude')).toHaveAttribute('aria-pressed', 'true');
+      await expect(sheet.locator('[data-testid^="new-chat-tool-"]')).toHaveCount(1);
+      await page.getByTestId('new-chat-sheet-close').click();
+      if (desktop) desktop.launchTools = [];
+      else await page.evaluate(() => { (window as any).__MOBILE_TEST__.launchTools = []; });
+      await open.click();
+      await expect(sheet).toContainText('暂无可用工具');
+      await expect(page.getByTestId('new-chat-submit-btn')).toBeDisabled();
+    });
+
+    test('new chat browses folders on the selected desktop and launches in the confirmed directory', async ({ page }) => {
+      await page.getByTestId('home-new-chat-fab').click();
+      const sheet = page.getByTestId('new-chat-sheet');
+      const click = (name: string) => sheet.getByRole('button', { name, exact: true }).click();
+      const path = page.getByTestId('new-chat-custom-path');
+      await page.getByTestId('new-chat-prompt-input').fill('Keep my draft');
+      await click('自定义目录路径');
+      await path.fill('/denied');
+      await click('选择文件夹');
+      await expect(sheet.getByRole('alert')).toContainText('Access denied');
+      await expect(sheet.getByText('选择此目录')).toBeDisabled();
+      await click('取消');
+      await expect(path).toHaveValue('/denied');
+      await path.clear();
+      await expect(path).toBeVisible();
+      await expect(page.getByTestId('new-chat-submit-btn')).toBeDisabled();
+      await click('选择项目');
+      await click('选择文件夹');
+      await click('Other');
+      await expect(sheet.getByText('/srv/project/Other')).toBeVisible();
+      await click('上一级');
+      await expect(sheet.getByText('Other')).toBeVisible();
+      await sheet.getByText('D:\\', { exact: true }).click();
+      await click('My Projects');
+      await expect(sheet.getByText('此目录下没有子文件夹')).toBeVisible();
+      await assertNoHorizontalOverflow(page, 'directory picker');
+      await click('选择此目录');
+      await expect(path).toHaveValue('D:\\My Projects');
+      await expect(page.getByTestId('new-chat-prompt-input')).toHaveValue('Keep my draft');
+      await page.getByTestId('new-chat-submit-btn').click();
+      await expect(sheet).toBeHidden();
+      const calls = desktop ? desktop.getRpcLog() : await page.evaluate(() => (window as any).__MOBILE_TEST__.getRpcLog());
+      expect(calls.filter((c: any) => c.method === 'launch_session')).toEqual([expect.objectContaining({
+        hostId,
+        params: { request: expect.objectContaining({
+          tool_id: 'claude', directory: 'D:\\My Projects', project_id: null, initial_prompt: 'Keep my draft',
+        }) },
+      })]);
+    });
+  });
+}
+
+test('PWA can cold-start offline and decode a photo after a single online visit', async ({ page, context }) => {
+  await page.clock.setFixedTime(1700000010000);
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('home-pair-desktop-btn')).toBeVisible();
+  await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await context.setOffline(true);
+  await page.reload();
+  await page.getByTestId('home-pair-desktop-btn').click({ timeout: 5000 });
+  await page.getByTestId('pair-image-input').setInputFiles(path.resolve(__dirname, '../fixtures/mobile-pairing-qr.png'));
+  await expect(page.getByTestId('pair-preview-card')).toContainText('QR Fixture');
+  const cached = await page.evaluate(async () => {
+    const keys = await caches.keys();
+    return Promise.all(keys.map(async (key) => (await (await caches.open(key)).keys()).map((r) => r.url)));
+  });
+  expect(cached.flat().every((url) => !/[?#]|\/api\/|\/ws\b|\/healthz/.test(url))).toBe(true);
+});
+
+test('iPhone Chrome guides installation and keeps the guide in Settings after dismissal', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'iPhone CriOS/130 Mobile Safari' });
+  });
+  await page.goto(baseUrl);
+  const install = page.getByTestId('pwa-install');
+  await expect(install).toContainText('Chrome 地址栏');
+  await install.click();
+  const guide = page.getByTestId('install-guide');
+  await expect(guide).toContainText('添加到主屏幕');
+  await expect(guide).toContainText('分开保存配对');
+  await assertNoHorizontalOverflow(page, 'installation guide');
+  await page.getByTestId('install-guide-close').click();
+  await page.getByRole('button', { name: '隐藏首页安装提示' }).click();
+  await expect(install).toHaveCount(0);
+  await page.getByTestId('home-settings-btn').click();
+  await expect(install).toBeVisible();
+});
+
+test('Android preserves a single-use installation request across navigation and hides it after install', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'Android Chrome/130 Mobile' });
+  });
+  await page.goto(baseUrl);
+  const install = page.getByTestId('pwa-install');
+  await expect(install).toContainText('Chrome 右上角');
+  await page.evaluate(() => {
+    const event = Object.assign(new Event('beforeinstallprompt', { cancelable: true }), {
+      prompt: () => { document.title = 'install requested'; },
+      userChoice: Promise.resolve({ outcome: 'dismissed' }),
+    });
+    window.dispatchEvent(event);
+  });
+  await page.getByTestId('home-settings-btn').click();
+  await expect(install).toContainText('轻点安装');
+  await install.click();
+  await expect(page).toHaveTitle('install requested');
+  await expect(install).toContainText('Chrome 右上角');
+  await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')));
+  await expect(install).toHaveCount(0);
+});
+
+for (const runtime of ['iOS Home Screen', 'native WebView'] as const) {
+  test(`${runtime} without BarcodeDetector scans the same desktop ticket from camera and photos`, async ({ page }) => {
+    // A synthetic v2 ticket rendered by mobile_remote::qr::encode_qr_matrix. No live credentials.
+    const qr = fs.readFileSync(path.resolve(__dirname, '../fixtures/mobile-pairing-qr.png'));
+    const native = runtime === 'native WebView';
+    if (native) await installBridge(page, { paired: false, nativeScannerUnavailable: true });
+    await page.clock.setFixedTime(1700000010000);
+    await page.addInitScript((data) => {
+      Object.defineProperty(navigator, 'userAgent', { value: 'iPhone Mobile Safari' });
+      Object.defineProperty(navigator, 'standalone', { value: true });
+      Object.defineProperty(window, 'BarcodeDetector', { value: undefined });
+      Object.defineProperty(navigator, 'mediaDevices', { value: {
+        async getUserMedia() {
+          const img = new Image();
+          img.src = 'data:image/png;base64,' + data;
+          await img.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = img.width;
+          canvas.height = img.height;
+          const context = canvas.getContext('2d')!;
+          const stream = canvas.captureStream(10);
+          (window as any).__testCamera = stream;
+          const draw = () => {
+            if (!stream.active) return;
+            context.drawImage(img, 0, 0);
+            requestAnimationFrame(draw);
+          };
+          draw();
+          return stream;
+        },
+      } });
+    }, qr.toString('base64'));
+    await page.goto(baseUrl);
+    if (!native) await expect(page.getByText(/主屏幕应用单独保存/)).toBeVisible();
+    await expect(page.getByTestId('pwa-install')).toHaveCount(0);
+    await page.getByTestId('home-pair-desktop-btn').click();
+    await page.getByTestId('pair-scan-btn').click();
+    const preview = page.getByTestId('pair-preview-card');
+    const name = native ? 'Workstation-New' : 'QR Fixture';
+    await expect(preview).toContainText(name);
+    const scanned = await page.getByTestId('pair-uri-input').inputValue();
+    expect(scanned).toMatch(/cliora-pair:\/\/v2\/|#pair=/);
+    expect(await page.evaluate(() => (window as any).__testCamera.active)).toBe(false);
+    await page.getByTestId('pair-uri-input').fill('');
+    await expect(preview).toHaveCount(0);
+    await page.getByTestId('pair-image-input').setInputFiles({ name: 'qr.png', mimeType: 'image/png', buffer: qr });
+    await expect(preview).toContainText(name);
+    await expect(page.getByTestId('pair-uri-input')).toHaveValue(scanned);
+    await expect(page.getByTestId('pair-submit-btn')).toBeEnabled();
+  });
+}
+
+test('relay page explains a tunnel mismatch after QR launch and never offers short codes', async ({ page }) => {
+  await page.route('**/healthz', (route) => route.fulfill({
+    json: { protocol: 'cliora-remote-v2', status: 'ok', active_rooms: 1, max_frame_bytes: 8388608 },
+  }));
+  const wsUrl = baseUrl.replace('http:', 'ws:') + '/ws';
+  await page.routeWebSocket(wsUrl, (ws) => {
+    ws.onMessage(() => ws.send(Buffer.from(encodeRelayFrame({
+      type: 'error', code: 'protocol_error', message: 'invalid register frame',
+    }))));
+  });
+  const ticket = issuePairingTicket(WebIdentityKeyPair.generate(), 'Test Desktop',
+    [{ kind: 'tunnel', url: wsUrl, priority: 30 }]);
+  await page.goto(baseUrl + '/#pair=' + Buffer.from(JSON.stringify(ticket)).toString('base64url'));
+  await expect(page.getByTestId('pair-preview-card')).toContainText('Test Desktop');
+  await expect(page.getByTestId('pair-error')).toContainText('外部隧道指向了中继服务');
+  const input = page.getByTestId('pair-uri-input');
+  await expect(input).toHaveAttribute('placeholder', /完整配对链接/);
+  await expect(page.getByTestId('pairing-sheet')).not.toContainText('8 位短码');
+  await input.fill('ABCD-1234');
+  await expect(page.getByTestId('pair-error')).toContainText('不支持短码');
+  await expect(page.getByTestId('pair-submit-btn')).toBeDisabled();
+  await assertNoHorizontalOverflow(page, 'relay pairing');
+});
+
+test('desktop web companion still offers short codes', async ({ page }) => {
+  await page.goto(baseUrl);
+  await page.getByTestId('home-pair-desktop-btn').click();
+  const input = page.getByTestId('pair-uri-input');
+  await expect(input).toHaveAttribute('placeholder', /8 位短码/);
+  await input.fill('ABCD-1234');
+  await expect(page.getByTestId('pair-submit-btn')).toBeEnabled();
+});
 
 test('2-level Home IA: Host Switcher pill, Settings gear, Pending Approvals strip, Prompt Secrets redline, zero bottom tabs & zero PTY', async ({
   page,

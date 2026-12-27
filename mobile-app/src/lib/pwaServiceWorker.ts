@@ -263,11 +263,11 @@ export function formatDesensitizedPushNotification(
   };
 }
 
-function isIosBrowser(userAgent: string): boolean {
+export function isIosBrowser(userAgent: string): boolean {
   return /iphone|ipad|ipod/i.test(userAgent);
 }
 
-function isStandaloneDisplayMode(): boolean {
+export function isStandaloneDisplayMode(): boolean {
   if (typeof window === 'undefined') return false;
   const nav = navigator as Navigator & { standalone?: boolean };
   if (nav.standalone === true) return true;

@@ -336,6 +336,7 @@ impl WorktreeLaunch {
 /// The worktree and ACP-directory part of one plan: what the launch asked for and where its
 /// progress goes. Bundled so the planner keeps a readable argument list.
 struct WorktreePlan<'a> {
+    terminal_policy: TerminalPolicy,
     launch: WorktreeLaunch,
     additional_directories: &'a [String],
     progress: &'a mut dyn FnMut(crate::git_worktree::WorktreeProgress),
@@ -1195,6 +1196,7 @@ fn remote_launch_plan(
     request: &LaunchRequest,
     login: Option<Vec<String>>,
     additional_directories: &[String],
+    terminal_policy: TerminalPolicy,
 ) -> Result<Option<LaunchPlan>, LaunchPlanError> {
     let Some(project_key) = remote_project_key(request.project_id.as_deref()) else {
         return Ok(None);
@@ -1242,6 +1244,7 @@ fn remote_launch_plan(
         project,
         resolved.target,
         additional_directories,
+        terminal_policy,
     )
     .map(Some)
 }
@@ -1257,6 +1260,7 @@ fn remote_terminal_plan(
     project: crate::remote::RemoteProject,
     target: crate::remote::RemoteTarget,
     additional_directories: &[String],
+    terminal_policy: TerminalPolicy,
 ) -> Result<LaunchPlan, LaunchPlanError> {
     let project_key = project.id.as_str();
     if let Some(context) = crate::remote::operations::current() {
@@ -1560,7 +1564,7 @@ fn remote_terminal_plan(
         args.push(remote_command);
         (args, None)
     };
-    let terminal = if recover { TerminalId::Workbench } else {
+    let terminal = if recover || matches!(terminal_policy, TerminalPolicy::Workbench) { TerminalId::Workbench } else {
         session_terminal(db).map_err(|error| LaunchPlanError::new(LaunchStage::Terminal, error))?
     };
     Ok(LaunchPlan {
@@ -1736,7 +1740,7 @@ pub(crate) fn plan_remote_history(
 ) -> Result<LaunchPlan, LaunchPlanError> {
     crate::remote::ensure_enabled(db)
         .map_err(|error| LaunchPlanError::new(LaunchStage::ProjectDirectory, error.to_string()))?;
-    remote_terminal_plan(db, registry, &request, None, project, target, &[])
+    remote_terminal_plan(db, registry, &request, None, project, target, &[], TerminalPolicy::Preference)
 }
 
 /// ACP frames travel on SSH stdin/stdout. The agent runs in the project and
@@ -2576,7 +2580,10 @@ pub fn plan_with_stage(
     home: &Path,
     request: LaunchRequest,
 ) -> Result<LaunchPlan, LaunchPlanError> {
-    plan_with_stage_for(db, registry, home, request, WorktreeLaunch::given(), &[], &mut |_| {})
+    plan_with_stage_for(db, registry, home, request, WorktreePlan {
+        launch: WorktreeLaunch::given(), terminal_policy: TerminalPolicy::Preference,
+        additional_directories: &[], progress: &mut |_| {},
+    })
 }
 
 pub fn plan_envelope(
@@ -2585,7 +2592,7 @@ pub fn plan_envelope(
     home: &Path,
     envelope: LaunchEnvelope,
 ) -> Result<LaunchPlan, LaunchPlanError> {
-    plan_envelope_with_progress(db, registry, home, envelope, &mut |_| {})
+    plan_envelope_with_progress(db, registry, home, envelope, TerminalPolicy::Preference, &mut |_| {})
 }
 
 /// For a local history resume carrying an explicit working directory, ignore a
@@ -2625,6 +2632,13 @@ pub(crate) fn resolve_launch_project(
     Ok(Some(project))
 }
 
+#[derive(Clone, Copy)]
+pub enum TerminalPolicy {
+    Preference,
+    // Mobile clients can only attach to terminals hosted by the workbench.
+    Workbench,
+}
+
 /// Same plan as `plan_envelope`, but an explicit worktree creation reports its
 /// real stages while it runs. A plain or remote launch never calls `progress`.
 pub fn plan_envelope_with_progress(
@@ -2632,6 +2646,7 @@ pub fn plan_envelope_with_progress(
     registry: &Registry,
     home: &Path,
     envelope: LaunchEnvelope,
+    terminal_policy: TerminalPolicy,
     progress: &mut dyn FnMut(crate::git_worktree::WorktreeProgress),
 ) -> Result<LaunchPlan, LaunchPlanError> {
     let mut envelope = envelope;
@@ -2686,7 +2701,7 @@ pub fn plan_envelope_with_progress(
         }
         let adapter = registry.get(&request.tool_id).ok_or_else(|| LaunchPlanError::new(LaunchStage::Tool, "未注册的 CLI".into()))?;
         let args = adapter.acp_terminal_login_args();
-        if let Some(mut plan) = remote_launch_plan(db, registry, request, args.clone(), &[])? {
+        if let Some(mut plan) = remote_launch_plan(db, registry, request, args.clone(), &[], terminal_policy)? {
             plan.terminal = TerminalId::Workbench;
             return Ok(plan);
         }
@@ -2708,9 +2723,12 @@ pub fn plan_envelope_with_progress(
         registry,
         home,
         envelope.request,
-        worktree,
-        &session_environment.additional_directories,
-        progress,
+        WorktreePlan {
+            launch: worktree,
+            terminal_policy,
+            additional_directories: &session_environment.additional_directories,
+            progress,
+        },
     )?;
     if envelope.acp_terminal_login {
         plan.terminal = TerminalId::Workbench;
@@ -2781,9 +2799,7 @@ fn plan_with_stage_for(
     registry: &Registry,
     home: &Path,
     request: LaunchRequest,
-    worktree: WorktreeLaunch,
-    additional_directories: &[String],
-    progress: &mut dyn FnMut(crate::git_worktree::WorktreeProgress),
+    worktree: WorktreePlan<'_>,
 ) -> Result<LaunchPlan, LaunchPlanError> {
     if request.resume_latest && request.session_id.is_some() {
         return Err(LaunchPlanError::new(
@@ -2801,7 +2817,7 @@ fn plan_with_stage_for(
             request,
             None,
             None,
-            WorktreePlan { launch: worktree, additional_directories, progress },
+            worktree,
         );
     }
     if let Some(native_id) = &request.session_id {
@@ -2848,7 +2864,7 @@ fn plan_with_stage_for(
         request,
         directory.as_deref(),
         None,
-        WorktreePlan { launch: worktree, additional_directories, progress },
+        worktree,
     )
 }
 
@@ -2866,7 +2882,7 @@ pub fn plan_history(
         request,
         Some(cwd),
         None,
-        WorktreePlan { launch: WorktreeLaunch::given(), additional_directories: &[], progress: &mut |_| {} },
+        WorktreePlan { launch: WorktreeLaunch::given(), terminal_policy: TerminalPolicy::Preference, additional_directories: &[], progress: &mut |_| {} },
     )
 }
 
@@ -2878,7 +2894,7 @@ pub fn plan_history_context(db: &Database, registry: &Registry, home: &Path, req
         request,
         Some(cwd),
         Some(context),
-        WorktreePlan { launch: WorktreeLaunch::given(), additional_directories: &[], progress: &mut |_| {} },
+        WorktreePlan { launch: WorktreeLaunch::given(), terminal_policy: TerminalPolicy::Preference, additional_directories: &[], progress: &mut |_| {} },
     )
 }
 
@@ -3035,8 +3051,8 @@ fn plan_with_stage_at(
     resume_context: Option<Option<(String, crate::accounts::NativeContext)>>,
     worktree: WorktreePlan<'_>,
 ) -> Result<LaunchPlan, LaunchPlanError> {
-    let WorktreePlan { launch: worktree, additional_directories, progress } = worktree;
-    if let Some(plan) = remote_launch_plan(db, registry, &request, None, additional_directories)? {
+    let WorktreePlan { launch: worktree, additional_directories, progress, terminal_policy } = worktree;
+    if let Some(plan) = remote_launch_plan(db, registry, &request, None, additional_directories, terminal_policy)? {
         return Ok(plan);
     }
     if request.remote_intent.is_some() {
@@ -3267,8 +3283,11 @@ fn plan_with_stage_at(
         // A conversation always lives in the workbench: it is the only host
         // that can render it, and the only one that may create a worktree.
         (_, InteractionMode::Acp) => TerminalId::Workbench,
-        (LaunchForm::Terminal, InteractionMode::Terminal) => session_terminal(db)
-            .map_err(|message| LaunchPlanError::new(LaunchStage::Terminal, message))?,
+        (LaunchForm::Terminal, InteractionMode::Terminal) => match terminal_policy {
+            TerminalPolicy::Workbench => TerminalId::Workbench,
+            TerminalPolicy::Preference => session_terminal(db)
+                .map_err(|message| LaunchPlanError::new(LaunchStage::Terminal, message))?,
+        },
         (LaunchForm::Desktop, InteractionMode::Terminal) => TerminalId::Desktop,
     };
     let executable = match &acp {
@@ -4589,6 +4608,33 @@ mod conversation_resume_tests {
         acp_env.protocol = Some(crate::acp::ProtocolPreference::V1Only);
         let explicit_v1 = plan_envelope(&db, &local_registry, temp.path(), acp_env).unwrap();
         assert_eq!(explicit_v1.protocol, crate::acp::ProtocolPreference::V1Only);
+    }
+
+    #[test]
+    fn mobile_terminal_keeps_the_desktop_terminal_preference() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("app.db")).unwrap();
+        let registry = Registry::builtins().with_fixture_installation_at(
+            "codex",
+            "0.165.0",
+            format!("fixture-cli/codex{}", std::env::consts::EXE_SUFFIX),
+        );
+        terminal_preference(&db).unwrap();
+        set_terminal(&db, TerminalId::Auto).unwrap();
+        let mut session = envelope();
+        session.request.tool_id = "codex".into();
+        session.request.directory = Some(temp.path().display().to_string());
+        session.request.interaction = Some(InteractionMode::Terminal);
+        let plan = plan_envelope_with_progress(
+            &db,
+            &registry,
+            temp.path(),
+            session,
+            TerminalPolicy::Workbench,
+            &mut |_| {},
+        ).unwrap();
+        assert_eq!(plan.terminal, TerminalId::Workbench);
+        assert_eq!(terminal_preference(&db).unwrap(), TerminalId::Auto);
     }
 
     #[test]

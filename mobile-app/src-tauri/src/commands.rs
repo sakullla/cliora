@@ -57,6 +57,11 @@ impl From<ClientError> for CommandError {
                 message: reason,
                 retryable: true,
             },
+            ClientError::Transport(TransportError::RelayAsTunnel) => Self {
+                code: "relay_as_tunnel".to_owned(),
+                message: TransportError::RelayAsTunnel.to_string(),
+                retryable: false,
+            },
             ClientError::Transport(TransportError::Unreachable { message, .. }) => Self {
                 code: "reconnecting".to_owned(),
                 message,
@@ -393,6 +398,14 @@ pub fn mobile_get_cached_overview(
         .manager
         .get_cached_overview(host_id.as_deref())
         .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn mobile_set_notification_context(
+    state: State<'_, MobileAppState>,
+    context: crate::notifications::LocalNotificationContext,
+) {
+    state.manager.set_notification_context(context);
 }
 
 #[tauri::command]

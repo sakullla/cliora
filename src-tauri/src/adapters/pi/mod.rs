@@ -123,15 +123,11 @@ impl CliAdapter for Pi {
     /// ACP 入口：`pi-acp` 桥接。桥接自身运行 PATH 上的 `pi`（0.81.0 起），
     /// 会话映射保存在 `~/.pi/pi-acp/session-map.json`，因此 Pi 必须在场。
     ///
-    /// Cliora 只启动自己校验并打过补丁的私有副本：上游 0.0.35 会取消
-    /// `input`/`editor` 自由文本请求，客户端无法从 ACP 侧补救。版本、源文件
-    /// 摘要或补丁后摘要不符时入口保持 unverified 并给出升级/改用终端的理由。
-    /// 上游没有子会话事件，子代理仍为上游缺失；远端不部署该副本，因此本地
-    /// 与远端都只声明未验证。
+    /// 仅 0.0.35 使用经过校验的自由文本补丁，其他版本直接使用已安装的桥。
     fn acp(&self) -> super::AcpCapability {
         super::AcpCapability::unverified(
             "documented",
-            "已核对 pi-acp@0.0.35 并用 Cliora 私有补丁副本运行（只把 input/editor 自由文本转标准表单）；Pi 未提供子代理事件，子代理上游缺失，远端不运行该私有副本故仅支持终端；真实 Pi 对话待验证",
+            "本地直接运行已安装的 pi-acp，自由文本输入取决于该版本。仅 0.0.35 使用 Cliora 校验过的私有补丁副本。真实 Pi 对话待验证。",
             super::AcpEntry {
                 executable: "pi-acp",
                 args: &[],
@@ -141,7 +137,7 @@ impl CliAdapter for Pi {
                     program: Some("pi"),
                     installer: Some(super::AcpInstaller::Npm),
                     obsolete_package: None,
-                    install_hint: "npm install -g pi-acp@0.0.35；Cliora 运行校验后的私有补丁副本，其他 pi-acp 版本会拒绝并提示升级或改用终端",
+                    install_hint: "npm install -g pi-acp",
                     help_url: "https://github.com/svkozak/pi-acp",
                 }),
                 environment: super::AcpEnvironmentPolicy::NONE,
@@ -153,28 +149,16 @@ impl CliAdapter for Pi {
             },
         )
         .with_remote_refusal(
-            "Pi 的 ACP 对话需要 Cliora 在本地校验并打过补丁的 pi-acp@0.0.35 私有副本，远端主机没有该副本，本版本也不部署远端补丁：远端会退回未修补的桥并取消自由文本。请改用终端启动",
+            "SSH 远端尚未支持 Pi 的 ACP 桥，请改用终端启动",
         )
     }
 
-    /// Cliora's Pi conversation runs a locally verified private copy of the
-    /// bridge, so a remote host has no counterpart to run: the remote global
-    /// `pi-acp` would cancel `input`/`editor` exactly like the unpatched
-    /// upstream. Remote deployment of the patch is not implemented, so the
-    /// remote planner refuses the conversation and points at the terminal.
+    /// The local bridge selection does not apply to an SSH launch.
     fn acp_remote_refusal(&self) -> Option<&'static str> {
         self.acp().remote_refusal
     }
 
-    /// Start Cliora's verified private bridge instead of the installed program.
-    ///
-    /// The installed `pi-acp` is only read: its package version, its
-    /// `dist/index.js` digest and the patched digest must all match the
-    /// reviewed record, and only then is a private copy materialized under
-    /// `~/.cliora/pi-bridge`. A mismatch fails closed with the specific
-    /// reason (upgrade or switch to the terminal); it never runs the
-    /// unpatched bridge, whose `input`/`editor` handling is what this fix
-    /// removes.
+    /// Run the selected installation unless it needs the legacy private copy.
     fn acp_command(
         &self,
         home: &Path,
@@ -246,7 +230,10 @@ impl CliAdapter for Pi {
             }
             None => entry.locate(&directories)?,
         };
-        let private = bridge::prepare(home, &bridge)?;
+        let (program, args) = match bridge::prepare(home, &bridge)? {
+            Some(private) => (private.node, vec![private.script.to_string_lossy().into_owned()]),
+            None => (bridge, Vec::new()),
+        };
         // The bridge starts `pi` itself; bind it to the installation the launch
         // already resolved, so ACP never runs a different Pi than the terminal.
         let mut environment: Vec<(String, String)> = entry
@@ -259,8 +246,8 @@ impl CliAdapter for Pi {
             environment.push(("PI_ACP_PI_COMMAND".into(), pi.to_string_lossy().into_owned()));
         }
         Ok(super::AcpCommand {
-            program: private.node,
-            args: vec![private.script.to_string_lossy().into_owned()],
+            program,
+            args,
             environment,
             remove_environment: entry.environment.remove.iter().map(|key| (*key).to_owned()).collect(),
             origin: entry.origin.as_str(),

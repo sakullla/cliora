@@ -1,11 +1,13 @@
 /**
- * Single-use pairing ticket parsing (`cliora-pair://v1/...` & Web `#pair=...`),
+ * Single-use pairing ticket parsing (`cliora-pair://v2/...` & Web `#pair=...`),
  * URL hash extraction/cleanup, PairRequest signing, PairResponse verification,
  * and 8-char short-code redemption.
  *
  * Byte-for-byte compatible with `mobile-protocol/src/pairing.rs`.
  */
 
+import { parseWebHashLaunchParams, type WebHashPairingLaunch } from '../../models/pairingLink.ts';
+export { parseWebHashLaunchParams, type WebHashPairingLaunch } from '../../models/pairingLink.ts';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import type {
@@ -81,17 +83,6 @@ export interface PairResponse {
   host_signature_b64: string;
 }
 
-export interface WebHashPairingLaunch {
-  /** Normalized `cliora-pair://v1/<base64url>` URI. */
-  uri: string;
-  /** Raw base64url ticket payload from `#pair=...`. */
-  payload: string;
-  /** Optional target session ID from `&session=...`. */
-  targetSessionId: string | null;
-  /** Optional target session kind (`acp` | `pty`) from `&kind=...`. */
-  targetSessionKind: 'acp' | 'pty' | null;
-}
-
 export interface ShortCodeRedeemResult {
   uri: string;
   ticketId: string;
@@ -120,57 +111,6 @@ export function extractWebPairFragment(input: string): string | null {
     }
   }
   return null;
-}
-
-/** Parse `#pair=<base64url>[&session=<id>&kind=acp|pty]` from a URL or location hash. */
-export function parseWebHashLaunchParams(hashOrUrl: string): WebHashPairingLaunch | null {
-  const trimmed = hashOrUrl.trim();
-  if (!trimmed) return null;
-
-  const hashIdx = trimmed.indexOf('#');
-  const fragment =
-    hashIdx >= 0
-      ? trimmed.slice(hashIdx + 1)
-      : trimmed.startsWith('pair=')
-        ? trimmed
-        : '';
-  if (!fragment) return null;
-
-  let payload: string | null = null;
-  let targetSessionId: string | null = null;
-  let targetSessionKind: 'acp' | 'pty' | null = null;
-
-  for (const part of fragment.split('&')) {
-    const eqIdx = part.indexOf('=');
-    if (eqIdx < 0) continue;
-    const key = part.slice(0, eqIdx).trim();
-    const rawVal = part.slice(eqIdx + 1).trim();
-    if (!rawVal) continue;
-
-    if (key === 'pair') {
-      payload = rawVal;
-    } else if (key === 'session') {
-      try {
-        const decoded = decodeURIComponent(rawVal).trim();
-        if (decoded) targetSessionId = decoded;
-      } catch {
-        targetSessionId = rawVal;
-      }
-    } else if (key === 'kind') {
-      const normalized = rawVal.toLowerCase();
-      if (normalized === 'acp' || normalized === 'pty') {
-        targetSessionKind = normalized;
-      }
-    }
-  }
-
-  if (!payload) return null;
-  return {
-    uri: `${PAIRING_URI_PREFIX}${payload}`,
-    payload,
-    targetSessionId,
-    targetSessionKind,
-  };
 }
 
 export interface BrowserLocationLike {
@@ -338,12 +278,12 @@ export function verifyPairingTicketExpiry(ticket: PairingTicket, nowSecs = unixN
   }
 }
 
-/** Encode a signed `PairingTicket` into `cliora-pair://v1/<base64url>`. */
+/** Encode a signed `PairingTicket` into `cliora-pair://v2/<base64url>`. */
 export function encodePairingUri(ticket: PairingTicket): string {
   return `${PAIRING_URI_PREFIX}${encodeBase64Url(utf8ToBytes(JSON.stringify(ticket)))}`;
 }
 
-/** Decode either `cliora-pair://v1/<base64url>` or a Web `#pair=<base64url>[&...]` URL without checking expiry. */
+/** Decode either `cliora-pair://v2/<base64url>` or a Web `#pair=<base64url>[&...]` URL without checking expiry. */
 export function decodePairingTicketUnverifiedTime(input: string): PairingTicket {
   const trimmed = input.trim();
   let encoded: string | null = null;
@@ -385,7 +325,7 @@ export function decodePairingTicketUnverifiedTime(input: string): PairingTicket 
   return parsed;
 }
 
-/** Decode either `cliora-pair://v1/...` or Web `#pair=...`, verifying cryptographic signature and expiry. */
+/** Decode either `cliora-pair://v2/...` or Web `#pair=...`, verifying cryptographic signature and expiry. */
 export function decodePairingTicket(input: string, nowSecs = unixNowSecs()): PairingTicket {
   const ticket = decodePairingTicketUnverifiedTime(input);
   verifyPairingTicketExpiry(ticket, nowSecs);

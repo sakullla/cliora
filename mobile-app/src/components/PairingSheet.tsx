@@ -24,7 +24,8 @@ import type {
 } from '../types/companion';
 import { BottomSheet } from './BottomSheet';
 import { readTextFromClipboard } from './clipboard';
-import { IconCamera, IconClipboard, IconDesktop } from './Icons';
+import { createWebQrScanner } from '../lib/webQrScanner';
+import { IconCamera, IconClipboard, IconDesktop, IconImage } from './Icons';
 import styles from './PairingSheet.module.css';
 
 type PairingSheetProps = {
@@ -59,6 +60,7 @@ export function PairingSheet({
   const [submitting, setSubmitting] = useState(false);
 
   const webVideoRef = useRef<HTMLVideoElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const webStreamRef = useRef<MediaStream | null>(null);
   const webTimerRef = useRef<number | null>(null);
   const webActiveRef = useRef(false);
@@ -95,6 +97,7 @@ export function PairingSheet({
     }
     if (mountedRef.current) {
       setWebScanning(false);
+      setScanning(false);
     }
   }, []);
 
@@ -112,16 +115,30 @@ export function PairingSheet({
 
   useEffect(() => {
     if (!webScanning || !webStreamRef.current || !webVideoRef.current) return;
+    const requestId = reqIdRef.current;
+    const failed = () => {
+      if (reqIdRef.current !== requestId) return;
+      stopWebScanner();
+      setScanNotice(t('pair.scanFailed'));
+    };
     try {
       webVideoRef.current.srcObject = webStreamRef.current;
-      void webVideoRef.current.play().catch(() => {});
+      void webVideoRef.current.play().catch(failed);
     } catch {
-      // ignore synthetic streams
+      failed();
     }
-  }, [webScanning]);
+  }, [webScanning, stopWebScanner, t]);
 
   const shortCodeAllowed = pairingOrigin === 'web';
   const classified = useMemo(() => classifyPairingInput(uri), [uri]);
+  const unsupportedCode = classified.kind === 'short_code' && pairingOrigin !== null && !shortCodeAllowed;
+  const visibleError = unsupportedCode ? t('pair.error.short_code_unsupported_origin') : error;
+
+  const changeInput = (value: string) => {
+    if (value !== uri) setPreview(null);
+    setUri(value);
+    setError(null);
+  };
 
   useEffect(() => {
     if (open) {
@@ -135,29 +152,20 @@ export function PairingSheet({
 
   useEffect(() => {
     if (!open) return;
-    const preserveInitial = Boolean(initialError && initialUri && uri === initialUri);
-    if (classified.kind === 'empty' || classified.kind === 'short_code') {
-      setPreview(null);
-      if (!preserveInitial) setError(null);
-      return;
-    }
+    // A valid ticket preview does not mean the connection succeeded. Only a
+    // new input or another pairing attempt should clear the connection error.
+    if (classified.kind === 'empty' || classified.kind === 'short_code') return;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
         const info = await mobileApi.inspectPairingUri(classified.normalized);
-        if (!cancelled) {
-          setPreview(info);
-          if (!preserveInitial) setError(null);
-        }
+        if (!cancelled) setPreview(info);
       } catch (err) {
         if (!cancelled) {
           setPreview(null);
           const norm = normalizeCommandError(err);
-          setError(
-            norm.code === 'pairing_expired'
-              ? t('pair.error.pairing_expired')
-              : t('pair.error.pairing_invalid'),
-          );
+          setError(norm.code === 'protocol_version_mismatch' ? t('pair.error.protocol_version_mismatch')
+            : norm.code === 'pairing_expired' ? t('pair.error.pairing_expired') : t('pair.error.pairing_invalid'));
         }
       }
     }, 120);
@@ -177,32 +185,19 @@ export function PairingSheet({
       setScanNotice(t('pair.scanWebNoCamera'));
       return;
     }
-    type DetectorCtor = new (opts?: { formats?: string[] }) => {
-      detect: (source: CanvasImageSource) => Promise<Array<{ rawValue?: string }>>;
-    };
-    const BarcodeDetectorCtor = (window as unknown as { BarcodeDetector?: DetectorCtor }).BarcodeDetector;
-    if (typeof BarcodeDetectorCtor !== 'function') {
-      setScanNotice(t('pair.scanWebNoDetector'));
-      return;
-    }
-    let detector: InstanceType<DetectorCtor>;
-    try {
-      detector = new BarcodeDetectorCtor({ formats: ['qr_code'] });
-    } catch {
-      setScanNotice(t('pair.scanWebNoDetector'));
-      return;
-    }
-
     stopWebScanner();
+    setScanning(true);
+    const scan = createWebQrScanner();
     const requestId = ++reqIdRef.current;
     let stream: MediaStream;
     try {
       stream = await mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } },
         audio: false,
       });
     } catch (err) {
       if (!mountedRef.current || !openRef.current || reqIdRef.current !== requestId) return;
+      setScanning(false);
       const name = err instanceof Error ? err.name : '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
         setCameraDenied(true);
@@ -227,15 +222,18 @@ export function PairingSheet({
       const video = webVideoRef.current;
       if (video && video.readyState >= 2) {
         try {
-          const hits = await detector.detect(video);
-          const value = hits.find((h) => typeof h.rawValue === 'string' && h.rawValue.trim())?.rawValue?.trim();
+          const value = await scan(video);
+          if (reqIdRef.current !== requestId) return;
           if (value) {
             stopWebScanner();
-            setUri(value);
+            changeInput(value);
             return;
           }
         } catch {
-          // ignore warm-up frame error
+          if (reqIdRef.current !== requestId) return;
+          stopWebScanner();
+          setScanNotice(t('pair.scanFailed'));
+          return;
         }
       }
       if (webActiveRef.current && mountedRef.current && openRef.current && reqIdRef.current === requestId) {
@@ -245,20 +243,46 @@ export function PairingSheet({
     webTimerRef.current = window.setTimeout(() => void tick(), 180);
   };
 
+  const scanImage = async (file: File) => {
+    stopWebScanner();
+    const requestId = ++reqIdRef.current;
+    setScanning(true);
+    setScanNotice(null);
+    setError(null);
+    const url = URL.createObjectURL(file);
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      if (reqIdRef.current !== requestId) return;
+      const value = await createWebQrScanner()(image);
+      if (reqIdRef.current !== requestId) return;
+      if (value) changeInput(value);
+      else setScanNotice(t('pair.scanImageFailed'));
+    } catch {
+      if (reqIdRef.current === requestId) setScanNotice(t('pair.scanImageFailed'));
+    } finally {
+      URL.revokeObjectURL(url);
+      if (reqIdRef.current === requestId) setScanning(false);
+    }
+  };
+
   const handleScanQr = async () => {
     setScanNotice(null);
     setCameraDenied(false);
     setError(null);
-    if (isWebCompanionRuntime()) {
+    if (isWebCompanionRuntime() || capabilities?.cameraQrScanner === false) {
       await startWebQrScanner();
       return;
     }
+    const requestId = ++reqIdRef.current;
     setScanning(true);
     try {
       const result = await triggerNativeQrScan();
+      if (reqIdRef.current !== requestId) return;
       switch (result.status) {
         case 'scanned':
-          setUri(result.value);
+          changeInput(result.value);
           break;
         case 'cancelled':
           break;
@@ -270,8 +294,7 @@ export function PairingSheet({
           setScanNotice(t(result.reason === 'camera_busy' ? 'pair.cameraBusy' : 'pair.scanFailed'));
           break;
         case 'unsupported':
-          if (capabilities?.platform === 'web') {
-            setScanning(false);
+          if (window.isSecureContext && typeof navigator.mediaDevices?.getUserMedia === 'function') {
             await startWebQrScanner();
             return;
           }
@@ -279,13 +302,13 @@ export function PairingSheet({
           break;
       }
     } finally {
-      setScanning(false);
+      if (reqIdRef.current === requestId) setScanning(false);
     }
   };
 
   const handleCancelScan = async () => {
     stopWebScanner();
-    await cancelNativeQrScan();
+    if (!isWebCompanionRuntime()) await cancelNativeQrScan();
     setScanning(false);
   };
 
@@ -311,8 +334,7 @@ export function PairingSheet({
       setScanNotice(t('common.pasteEmpty'));
       return;
     }
-    setUri(text);
-    setError(null);
+    changeInput(text);
   };
 
   const handlePair = async () => {
@@ -367,13 +389,13 @@ export function PairingSheet({
         onClose();
       }}
       title={t('pair.oneStepTitle')}
-      subtitle={t('pair.oneStepSubtitle')}
+      subtitle={shortCodeAllowed ? t('pair.oneStepSubtitle') : t('pair.scanFullLink')}
       testId="pairing-sheet"
     >
       <div className={styles.stack}>
         {webScanning ? (
           <div className={styles.scannerBox}>
-            <video ref={webVideoRef} className={styles.video} playsInline muted />
+            <video ref={webVideoRef} className={styles.video} playsInline muted autoPlay />
             <button
               type="button"
               className={styles.cancelScanBtn}
@@ -399,24 +421,38 @@ export function PairingSheet({
           <textarea
             className={styles.textarea}
             rows={2}
+            readOnly={scanning || submitting}
             value={uri}
-            onChange={(e) => setUri(e.target.value)}
-            placeholder={t('pair.inputPlaceholder')}
+            onChange={(e) => changeInput(e.target.value)}
+            placeholder={shortCodeAllowed ? t('pair.inputPlaceholder') : t('pair.uriPlaceholderNative')}
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
             data-testid="pair-uri-input"
           />
-          <button
-            type="button"
-            className={styles.pasteBtn}
-            onClick={() => void handlePaste()}
-            aria-label={t('common.paste')}
-            data-testid="pair-paste-btn"
-          >
-            <IconClipboard size={15} />
-            <span>{t('common.paste')}</span>
-          </button>
+          <div className={styles.inputActions}>
+            <button
+              type="button"
+              className={styles.pasteBtn}
+              disabled={scanning || submitting}
+              onClick={() => void handlePaste()}
+              data-testid="pair-paste-btn"
+            >
+              <IconClipboard size={15} />
+              <span>{t('common.paste')}</span>
+            </button>
+            <input hidden type="file" accept="image/*" ref={imageInputRef} data-testid="pair-image-input"
+              onChange={(e) => {
+                const file = e.currentTarget.files?.[0];
+                e.currentTarget.value = '';
+                if (file) void scanImage(file);
+              }} />
+            <button type="button" className={styles.pasteBtn} disabled={scanning || submitting}
+              onClick={() => imageInputRef.current?.click()}>
+              <IconImage size={15} />
+              <span>{t('pair.scanImage')}</span>
+            </button>
+          </div>
         </div>
 
         {preview && (
@@ -446,16 +482,16 @@ export function PairingSheet({
           </div>
         )}
 
-        {error && (
+        {visibleError && (
           <div className={styles.error} role="alert" data-testid="pair-error">
-            {error}
+            {visibleError}
           </div>
         )}
 
         <button
           type="button"
           className={styles.submitBtn}
-          disabled={classified.kind === 'empty' || submitting}
+          disabled={classified.kind === 'empty' || scanning || submitting || (classified.kind === 'short_code' && !shortCodeAllowed)}
           onClick={() => void handlePair()}
           data-testid="pair-submit-btn"
         >

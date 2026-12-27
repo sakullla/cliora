@@ -167,6 +167,8 @@ export function RemoteControlSettings({
   const [relayUrlDraft, setRelayUrlDraft] = useState('');
   const [relayRoomDraft, setRelayRoomDraft] = useState('');
   const [relayTokenDraft, setRelayTokenDraft] = useState('');
+  const relayTokenInput = useRef<HTMLInputElement>(null);
+  const [tokenCopy, setTokenCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [companionEntryUrlDraft, setCompanionEntryUrlDraft] = useState('');
   const [dockerCopied, setDockerCopied] = useState(false);
   const [quickTunnelUrlCopied, setQuickTunnelUrlCopied] = useState(false);
@@ -215,6 +217,7 @@ export function RemoteControlSettings({
     setRelayUrlDraft(next.config.relayUrl);
     setRelayRoomDraft(next.config.relayRoomId);
     setRelayTokenDraft('');
+    setTokenCopy('idle');
     setCompanionEntryUrlDraft(next.config.companionEntryUrl ?? '');
   }, []);
 
@@ -477,8 +480,16 @@ export function RemoteControlSettings({
     const generated = generateRelayCredentials();
     setRelayRoomDraft(generated.roomId);
     setRelayTokenDraft(generated.token);
+    setTokenCopy('idle');
     setDockerCopied(false);
     setBanner({ tone: 'success', text: t('settings.mobileRemote.relayGeneratedNotice') });
+  };
+
+  const handleCopyRelayToken = async () => {
+    const token = relayTokenDraft.trim();
+    if (!token) return;
+    const ok = await copyTextSafe(token);
+    if (relayTokenInput.current?.value.trim() === token) setTokenCopy(ok ? 'copied' : 'failed');
   };
 
   const handleCopyDockerCommand = async () => {
@@ -1796,23 +1807,39 @@ export function RemoteControlSettings({
                               />
                             </label>
 
-                            <label className={styles.field} htmlFor={relayTokenId}>
-                              <span className={styles.fieldLabel}>
-                                <span>{t('settings.mobileRemote.relayTokenLabel')}</span>
-                                {config.hasRelayToken && (
+                            <div className={styles.field}>
+                              <div className={styles.fieldLabel}>
+                                <label htmlFor={relayTokenId}>{t('settings.mobileRemote.relayTokenLabel')}</label>
+                                {relayTokenDraft.trim() ? (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    icon={<Icon name={tokenCopy === 'copied' ? 'check' : 'copy'} size={13} />}
+                                    onClick={() => void handleCopyRelayToken()}
+                                  >
+                                    {tokenCopy === 'copied'
+                                      ? t('settings.mobileRemote.relayTokenCopied')
+                                      : t('settings.mobileRemote.relayCopyToken')}
+                                  </Button>
+                                ) : config.hasRelayToken && (
                                   <Badge tone="success">{t('settings.mobileRemote.relayTokenConfigured')}</Badge>
                                 )}
-                              </span>
+                              </div>
                               <input
                                 id={relayTokenId}
+                                ref={relayTokenInput}
                                 type="password"
                                 value={relayTokenDraft}
                                 placeholder={config.hasRelayToken
                                   ? t('settings.mobileRemote.relayTokenPlaceholderConfigured')
                                   : t('settings.mobileRemote.relayTokenPlaceholderEmpty')}
-                                onChange={(e) => { setRelayTokenDraft(e.currentTarget.value); setDockerCopied(false); }}
+                                onChange={(e) => { setRelayTokenDraft(e.currentTarget.value); setTokenCopy('idle'); }}
                               />
-                            </label>
+                              {tokenCopy === 'failed' && (
+                                <span className={styles.fieldError} role="alert">{t('settings.mobileRemote.relayTokenCopyFailed')}</span>
+                              )}
+                            </div>
                           </div>
 
                           <div className={styles.field}>

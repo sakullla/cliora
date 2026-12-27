@@ -120,6 +120,7 @@ pub fn run() {
             commands::mobile_get_overview,
             commands::mobile_get_cached_overview,
             commands::mobile_dispatch_local_notification,
+            commands::mobile_set_notification_context,
             commands::mobile_native_capabilities,
             commands::mobile_discover_lan_hosts,
             commands::mobile_apply_discovered_host_route,

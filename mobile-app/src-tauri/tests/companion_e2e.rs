@@ -752,6 +752,39 @@ async fn unused_local_port() -> u16 {
 }
 
 #[tokio::test]
+async fn pairing_reports_relay_as_tunnel_only_after_trying_other_routes() {
+    let room_id = "room-tunnel-mismatch";
+    let token = b"cliora-e2e-relay-secret-token-01";
+    let relay = start_test_relay(room_id, token).await;
+    let host = MockHostState::new("Studio", Some(room_id.to_owned()));
+    let tunnel = EndpointCandidate::new(TransportKind::Tunnel, relay.ws_url());
+    host.set_endpoints(vec![tunnel.clone()]);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(MobileStore::open(dir.path().to_path_buf()).unwrap());
+    let manager = MobileConnectionManager::new(
+        store,
+        Arc::new(RecordingNotificationDispatcher::new()),
+        fast_config(false),
+    );
+    let uri = host.issue_pairing_uri(Some(B64_STD.encode(token)));
+    let err = manager.pair_with_uri(&uri, None).await.unwrap_err();
+    let error = cliora_mobile_lib::commands::CommandError::from(err);
+    assert_eq!(error.code, "relay_as_tunnel");
+    assert!(!error.retryable);
+
+    host.set_endpoints(vec![
+        tunnel,
+        EndpointCandidate::new(TransportKind::Relay, relay.ws_url()),
+    ]);
+    let bridge = MockRelayHostBridge::start(&relay.ws_url(), room_id, token, host.clone()).await;
+    let uri = host.issue_pairing_uri(Some(B64_STD.encode(token)));
+    let paired = manager.pair_with_uri(&uri, None).await.unwrap();
+    assert_eq!(paired.transport, TransportKind::Relay);
+    bridge.stop().await;
+    relay.shutdown().await;
+}
+
+#[tokio::test]
 async fn encrypted_pairing_and_rpc_roundtrip_through_live_relay() {
     let room_id = "room-e2e-pair";
     let room_token = b"cliora-e2e-relay-secret-token-01";
@@ -877,9 +910,16 @@ async fn route_failover_lan_tailscale_tunnel_to_relay_and_lan_preference() {
     let host = MockHostState::new("Workstation", Some(room_id.to_owned()));
     let host_bridge = MockRelayHostBridge::start(&relay.ws_url(), room_id, room_token, host.clone()).await;
 
-    let dead_lan = unused_local_port().await;
-    let dead_ts = unused_local_port().await;
-    let dead_tunnel = unused_local_port().await;
+    // Explicitly reject each direct handshake. Windows can retry a closed TCP port
+    // until after the relay wins, when unfinished probes are correctly cancelled.
+    let reject = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rejected_url = format!("ws://{}/ws", reject.local_addr().unwrap());
+    let reject_direct = tokio::spawn(async move {
+        for _ in 0..3 {
+            let (socket, _) = reject.accept().await.unwrap();
+            drop(socket);
+        }
+    });
 
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(MobileStore::open(dir.path().to_path_buf()).unwrap());
@@ -897,9 +937,9 @@ async fn route_failover_lan_tailscale_tunnel_to_relay_and_lan_preference() {
         allow_persistent_rules: false,
         endpoints: vec![
             EndpointCandidate::new(TransportKind::Relay, relay.ws_url()),
-            EndpointCandidate::new(TransportKind::Tunnel, format!("ws://127.0.0.1:{dead_tunnel}/ws")),
-            EndpointCandidate::new(TransportKind::Tailscale, format!("ws://127.0.0.1:{dead_ts}/ws")),
-            EndpointCandidate::new(TransportKind::Lan, format!("ws://127.0.0.1:{dead_lan}/ws")),
+            EndpointCandidate::new(TransportKind::Tunnel, rejected_url.clone()),
+            EndpointCandidate::new(TransportKind::Tailscale, rejected_url.clone()),
+            EndpointCandidate::new(TransportKind::Lan, rejected_url),
         ],
         relay_room_id: Some(room_id.to_owned()),
         relay_room_token_b64: Some(B64_STD.encode(room_token)),
@@ -933,6 +973,7 @@ async fn route_failover_lan_tailscale_tunnel_to_relay_and_lan_preference() {
     assert_eq!(status.route_attempts[1].outcome, "failed");
     assert_eq!(status.route_attempts[2].outcome, "failed");
     assert_eq!(status.route_attempts[3].outcome, "connected");
+    reject_direct.await.unwrap();
     manager.disconnect().await;
 
     // Now start a live direct LAN listener alongside Relay and verify LAN is chosen first.

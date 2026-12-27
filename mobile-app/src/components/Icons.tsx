@@ -279,6 +279,14 @@ export function IconList(props: IconProps) {
   );
 }
 
+export function IconShare(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M12 15V2m-4 4 4-4 4 4M7 10H4v11h16V10h-3" />
+    </BaseIcon>
+  );
+}
+
 export function IconDownload(props: IconProps) {
   return (
     <BaseIcon {...props}>

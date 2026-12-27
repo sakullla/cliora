@@ -726,6 +726,38 @@ async function openMobileRemoteSettings(page: Page) {
 
 const getCalls = (page: Page) => page.evaluate(() => (window as any).__mobileRemoteTest.calls);
 
+test('relay setup copies the unsaved room token only on request and keeps the Docker template redacted', async ({ page }) => {
+  await installAcpMock(page);
+  await installMobileRemoteHarness(page, { enabled: true });
+  await page.goto('/');
+  const panel = (await openMobileRemoteSettings(page)).locator('[data-mobile-remote-settings]');
+  await panel.locator('[data-collapsible="network"] button').first().click();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: (text: string) => { (window as any).__copiedText = text; } },
+    });
+  });
+  const clipboard = () => page.evaluate(() => (window as any).__copiedText);
+  await panel.getByLabel('自托管 E2EE 中继 URL（可选）').fill('wss://relay.example.com/ws');
+  await panel.getByRole('button', { name: '一键生成房间与密钥' }).click();
+  const input = panel.getByLabel('中继房间密钥');
+  await expect(input).toHaveAttribute('type', 'password');
+  const draft = await input.inputValue();
+  expect(draft).toHaveLength(44);
+  expect(await clipboard()).toBeUndefined();
+  await panel.getByRole('button', { name: '复制密钥', exact: true }).click();
+  await expect(panel.getByRole('button', { name: '已复制密钥' })).toBeVisible();
+  expect(await clipboard()).toBe(draft);
+  await panel.locator('[data-copy-docker-cmd]').click();
+  expect(await clipboard()).toContain('<YOUR_ROOM_TOKEN>');
+  expect(await clipboard()).not.toContain(draft);
+  await panel.getByRole('button', { name: '保存网络与中继设置' }).click();
+  await expect(panel.getByText('已保存密钥', { exact: true })).toBeVisible();
+  await expect(input).toHaveValue('');
+  await expect(panel.getByRole('button', { name: /复制密钥/ })).toHaveCount(0);
+});
+
 test('sidebar capsule & workbench handoff entries are hidden when off, appear when enabled, support live pairing, and auto-close on disable', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));

@@ -1069,7 +1069,7 @@ test("theme/error/usage formatters, path basename reduction, visualViewport, and
     classifyPairingInput('https://100.88.1.5:37219/#pair=xyz789&session=acp-main&kind=acp'),
     {
       kind: 'web_url',
-      normalized: 'cliora-pair://v1/xyz789',
+      normalized: 'cliora-pair://v2/xyz789',
       targetSessionId: 'acp-main',
       targetSessionKind: 'acp',
     },

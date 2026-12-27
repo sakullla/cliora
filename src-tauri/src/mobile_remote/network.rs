@@ -585,12 +585,8 @@ pub fn build_endpoint_candidates_with_topology(
         }
     }
 
-    if let Some(tunnel_ws) = normalize_ws_url(&config.tunnel_url) {
-        if seen.insert(tunnel_ws.clone()) {
-            endpoints.push(EndpointCandidate::new(TransportKind::Tunnel, tunnel_ws));
-        }
-    }
-
+    // A configured relay requires registration even if its HTTPS base was also
+    // pasted into the tunnel field. Reserve its URL before deduplicating tunnels.
     if config.has_relay_token && !config.relay_room_id.trim().is_empty() {
         if let Some(relay_ws) = normalize_ws_url(&config.relay_url) {
             if seen.insert(relay_ws.clone()) {
@@ -599,9 +595,39 @@ pub fn build_endpoint_candidates_with_topology(
         }
     }
 
+    if let Some(tunnel_ws) = normalize_ws_url(&config.tunnel_url) {
+        if seen.insert(tunnel_ws.clone()) {
+            endpoints.push(EndpointCandidate::new(TransportKind::Tunnel, tunnel_ws));
+        }
+    }
+
     // Stable sort preserves the OS/metric ranking within the same priority tier.
     endpoints.sort_by_key(|ep| ep.priority);
     endpoints
+}
+
+#[test]
+fn relay_registration_wins_over_duplicate_tunnel_only_when_configured() {
+    let mut config = MobileRemoteConfig {
+        tunnel_url: "https://relay.example.test".into(),
+        relay_url: "wss://relay.example.test/ws".into(),
+        relay_room_id: "room".into(),
+        has_relay_token: true,
+        ..Default::default()
+    };
+    let external_routes = |config: &MobileRemoteConfig| {
+        build_endpoint_candidates_with_topology(config, None, None, None)
+            .into_iter()
+            .filter(|ep| matches!(ep.kind, TransportKind::Relay | TransportKind::Tunnel))
+            .map(|ep| ep.kind)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(external_routes(&config), [TransportKind::Relay]);
+    config.has_relay_token = false;
+    assert_eq!(external_routes(&config), [TransportKind::Tunnel]);
+    config.has_relay_token = true;
+    config.tunnel_url = "https://desktop.example.test".into();
+    assert_eq!(external_routes(&config), [TransportKind::Tunnel, TransportKind::Relay]);
 }
 
 fn is_loopback_endpoint(url_str: &str) -> bool {

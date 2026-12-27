@@ -1,0 +1,82 @@
+.entry {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: 100%;
+  max-width: var(--mobile-max-w);
+  margin: var(--space-1) auto;
+  background: var(--surface);
+  border-radius: var(--radius-2xl);
+  box-shadow: var(--shadow-sm);
+}
+
+.action,
+.dismiss {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--touch-min);
+  color: var(--text-3);
+}
+
+.action {
+  flex: 1;
+  min-width: 0;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  text-align: start;
+}
+
+.action:has(+ .dismiss) {
+  padding-inline-end: 0;
+}
+
+.dismiss {
+  width: var(--touch-min);
+}
+
+.copy {
+  display: grid;
+  gap: var(--space-0_5);
+  flex: 1;
+  font-size: var(--fs-caption);
+}
+
+.copy strong {
+  color: var(--text);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+}
+
+.steps {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-2) 0;
+  text-align: start;
+}
+
+.steps li {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+}
+
+.steps svg,
+.action svg {
+  flex: none;
+}
+
+.steps svg,
+.action > svg:first-child {
+  color: var(--accent-ink);
+}
+
+.note {
+  padding: var(--space-3);
+  margin-top: var(--space-3);
+  background: var(--surface-2);
+  border-radius: var(--radius-lg);
+  color: var(--text-2);
+  font-size: var(--fs-control);
+  text-align: start;
+}

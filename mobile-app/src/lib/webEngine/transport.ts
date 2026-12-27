@@ -43,6 +43,7 @@ import {
   buildRelayRegister,
   decodeRelayFrame,
   encodeRelayFrame,
+  isRelayProtocolError,
 } from './relay.ts';
 import {
   detectBrowserPageOrigin,
@@ -790,7 +791,7 @@ async function openRoute(
 async function recvHandshakeMessage(
   transport: WebLogicalTransport,
   timeoutMs: number,
-): Promise<{ ok: true; msg: HandshakeMessage } | { ok: false; kind: 'host_offline' | 'failed'; reason: string }> {
+): Promise<{ ok: true; msg: HandshakeMessage } | { ok: false; kind: 'host_offline' | 'failed' | 'relay_as_tunnel'; reason: string }> {
   const deadline = Date.now() + timeoutMs;
   while (true) {
     const remaining = deadline - Date.now();
@@ -815,6 +816,9 @@ async function recvHandshakeMessage(
       };
     }
     try {
+      if (transport.kind === 'tunnel' && isRelayProtocolError(frame.bytes)) {
+        return { ok: false, kind: 'relay_as_tunnel', reason: 'Tunnel endpoint expects relay registration' };
+      }
       const msg = JSON.parse(bytesToUtf8(frame.bytes)) as HandshakeMessage;
       return { ok: true, msg };
     } catch (err) {
@@ -829,7 +833,7 @@ async function recvHandshakeMessage(
 
 /**
  * Perform single-use authenticated pairing across browser-safe prioritized routes
- * (`cliora-pair://v1/...` or Web `#pair=...`) and verify the signed `PairResponse`.
+ * (`cliora-pair://v2/...` or Web `#pair=...`) and verify the signed `PairResponse`.
  */
 export async function pairWithUri(
   uri: string,
@@ -880,6 +884,7 @@ export async function pairWithUri(
     }
   }
   let confirmedHostOffline: string | null = null;
+  let relayAsTunnel: string | null = null;
 
   for (const candidate of runnableRoutes) {
 
@@ -919,10 +924,11 @@ export async function pairWithUri(
     if (!reply.ok) {
       transport.close();
       if (reply.kind === 'host_offline') confirmedHostOffline = reply.reason;
+      if (reply.kind === 'relay_as_tunnel') relayAsTunnel = reply.reason;
       attempts.push({
         kind: candidate.kind,
         url: candidate.url,
-        outcome: reply.kind,
+        outcome: reply.kind === 'relay_as_tunnel' ? 'failed' : reply.kind,
         detail: reply.reason,
       });
       continue;
@@ -996,6 +1002,9 @@ export async function pairWithUri(
       retryable: true,
       attempts,
     });
+  }
+  if (relayAsTunnel) {
+    throw new WebTransportError('relay_as_tunnel', relayAsTunnel, { attempts });
   }
   throw new WebTransportError('reconnecting', 'Unable to reach desktop host on any advertised route', {
     retryable: true,

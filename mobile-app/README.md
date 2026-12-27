@@ -1,6 +1,22 @@
 # Cliora Mobile Companion (`mobile-app/`)
 
-Dedicated Tauri 2 Mobile companion application for Cliora Remote Control (`cliora-remote-v1`, R1–R11), designed for portrait mobile touch screens (`360px`–`430px`, validated at `390×844`) with zero desktop SPA responsive fallback.
+The installed PWA and the Tauri 2 Android/iOS app use the same React interface and `cliora-remote-v2` protocol. Both target portrait touch screens.
+
+## Starting a session
+
+Use **New Session** to select Chat (ACP) or Terminal (PTY), then choose a project or folder on the paired computer. The tool list reflects the enabled installations on that computer. A failed chat launch can be switched to Terminal while keeping the folder and draft. Review the selection and press Start to launch it.
+
+New sessions default to Normal. YOLO requires Full Control, the desktop permission for persistent rules and autoApprove, and support from the tool in the selected mode. Changing the mode or tool clears YOLO. Local terminals launched by phone open in the workbench without changing the desktop terminal preference. Reopen them in the Terminal section on Home. The screen keeps the desktop grid, so swipe horizontally to read long lines.
+
+## Keeping the two clients in sync
+
+Build with `npm --prefix mobile-app run build`. The native shell, desktop web server and relay image consume `mobile-app/dist`. Rebuild the desktop and the relay web assets along with the mobile app when shipping changes. The build stamps the service worker with the current static asset list so the installed PWA can restart offline and load the QR decoder. Pairing and live RPC still require a reachable desktop.
+
+Keep feature UI, permissions and typed RPC calls in the shared frontend. Add each mobile command to `lib/mobileClient.ts`, `lib/webEngine/engine.ts`, Rust `commands.rs` and the Tauri handler list. Check both clients with the same desktop fixtures. The launcher reads the selected desktop's current catalog and directories, including drive roots. A phone's photo picker is only used for local images.
+
+Both clients accept the full pairing link, a live QR scan or a photo of the code. Only the desktop web origin can redeem a short code. The native app and relay PWA never send short codes to another origin. A newly installed iOS PWA may have separate storage from the browser. Install first and pair inside the installed app. Each installation keeps its own identity.
+
+Local notifications use per-desktop category settings and suppress alerts for the foreground conversation. The native shell uses the OS notification plugin. The PWA can use the service worker and separately subscribe to Web Push on supported hosts. Raw LAN discovery is native-only. The browser can use compatible routes advertised by the desktop or configured in Settings.
 
 ## Architecture
 
@@ -26,10 +42,10 @@ npm --prefix mobile-app install
 # Type-check & build mobile web bundle (outputs to mobile-app/dist)
 npm --prefix mobile-app run build
 
-# Run mobile pure model unit tests (from repo root)
-node --test tests/native/mobile-companion-models.test.mjs
+# Check mobile models, IPC coverage and web protocol interoperability
+node --test tests/native/mobile-*.test.mjs
 
-# Run 390x844 mobile companion Playwright E2E suite (from repo root)
+# Run the PWA and simulated native bridge scenarios in Chromium
 npx playwright test tests/ui/mobile-companion.spec.ts
 
 # Run Rust companion engine tests & clippy

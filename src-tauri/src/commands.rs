@@ -6772,7 +6772,15 @@ pub(crate) fn launch_now(
     app: &AppHandle,
     request: impl Into<launch::LaunchEnvelope>,
 ) -> Result<launch::LaunchResult, ApiError> {
-    launch_now_with_stage(app, request).map_err(|failure| {
+    launch_with_policy(app, request.into(), launch::TerminalPolicy::Preference)
+}
+
+pub(crate) fn launch_with_policy(
+    app: &AppHandle,
+    envelope: launch::LaunchEnvelope,
+    policy: launch::TerminalPolicy,
+) -> Result<launch::LaunchResult, ApiError> {
+    launch_with_stage_and_policy(app, envelope, policy).map_err(|failure| {
         let mut error = failure.error;
         error.launch_stage = Some(failure.stage);
         error
@@ -6783,10 +6791,17 @@ pub(crate) fn launch_now_with_stage(
     app: &AppHandle,
     envelope: impl Into<launch::LaunchEnvelope>,
 ) -> Result<launch::LaunchResult, Box<LaunchFailure>> {
-    let envelope = envelope.into();
+    launch_with_stage_and_policy(app, envelope.into(), launch::TerminalPolicy::Preference)
+}
+
+fn launch_with_stage_and_policy(
+    app: &AppHandle,
+    envelope: launch::LaunchEnvelope,
+    policy: launch::TerminalPolicy,
+) -> Result<launch::LaunchResult, Box<LaunchFailure>> {
     let reporter = WorktreeLaunchReporter::new(app, &envelope);
     reporter.stage(crate::git_worktree::STAGE_CREATING, None, None, None, None);
-    match launch_now_reported(app, envelope, &reporter) {
+    match launch_now_reported(app, envelope, &reporter, policy) {
         Ok((result, directory)) => {
             reporter.stage(
                 crate::git_worktree::STAGE_SUCCEEDED,
@@ -6812,6 +6827,7 @@ fn launch_now_reported(
     app: &AppHandle,
     envelope: launch::LaunchEnvelope,
     reporter: &WorktreeLaunchReporter,
+    policy: launch::TerminalPolicy,
 ) -> Result<(launch::LaunchResult, String), Box<LaunchFailure>> {
     use launch::LaunchStage;
     let home = home().map_err(|error| LaunchFailure::new(LaunchStage::ProjectDirectory, error))?;
@@ -6904,6 +6920,7 @@ fn launch_now_reported(
                     acp_initial_settings: envelope.acp_initial_settings,
                     initial_attachments: envelope.initial_attachments,
                 },
+                policy,
                 &mut progress,
             ))
         })
