@@ -7,6 +7,7 @@ import { useStickyScroll } from '../hooks/useStickyScroll';
 import { useErrorText } from '../i18n/errorText';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
+import { triggerHaptic } from '../lib/haptics';
 import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import type { AcpHistoryPagination } from '../lib/mobileSessionStore';
 import { collectPendingEntries, requestMarks } from '../models/approvalModel';
@@ -21,7 +22,7 @@ import {
   type ReadingAnchor,
 } from '../models/companionModels';
 import { checkSubmission, composerDraft, sendRejected } from '../models/composerDraft';
-import type { HomeRow, NextPendingTarget } from '../models/homeModel';
+import { formatListTime, type HomeRow, type NextPendingTarget } from '../models/homeModel';
 import { appendDraftReference } from '../models/workspaceFilesModel';
 import type {
   AcpSessionSnapshot,
@@ -84,6 +85,8 @@ type ChatScreenProps = {
   /** Next actionable pending session across the active or other connected computers (R5). */
   nextPending?: NextPendingTarget | null;
   onOpenNextPending?: (row: HomeRow) => void;
+  /** Timestamp (ms) of local offline read-only cache backing this view, or null when live. */
+  offlineCacheAt?: number | null;
   renderChanges?: (props: ChatChangesSlotProps) => React.ReactNode;
   onLoadEarlierHistory: (sessionId: string) => Promise<boolean>;
   onRefreshSnapshot: (sessionId: string, requireFresh?: boolean) => Promise<AcpSessionSnapshot | null>;
@@ -140,6 +143,7 @@ function Conversation({
   wideSplit = false,
   nextPending = null,
   onOpenNextPending,
+  offlineCacheAt = null,
   renderChanges,
   onLoadEarlierHistory,
   onRefreshSnapshot,
@@ -156,7 +160,7 @@ function Conversation({
   shownHost: React.RefObject<string | null | undefined>;
   changesPane: React.RefObject<ChangesPane>;
 }) {
-  const { t } = useMobileI18n();
+  const { t, locale } = useMobileI18n();
   const errorText = useErrorText();
   const hostKey = hostId || 'default';
   const readingKey = `${hostKey}\0${snapshot.id}`;
@@ -562,6 +566,7 @@ function Conversation({
   };
 
   const stop = async () => {
+    triggerHaptic('warning');
     try {
       await remoteRpc.acpStopTurn(snapshot.id, hostId);
       setStoppingSince((since) => since ?? Date.now());
@@ -570,6 +575,7 @@ function Conversation({
     }
   };
   const forceStop = async () => {
+    triggerHaptic('warning');
     try {
       await remoteRpc.acpForceStop(snapshot.id, snapshot.foreground?.actionTurnId ?? undefined, hostId);
     } catch (failure) {
@@ -811,7 +817,13 @@ function Conversation({
 
       {connection !== 'connected' && (
         <div className={bars.bar} role="status" data-testid="chat-offline-strip">
-          <span>{t(`conn.${connection}.title`)}</span>
+          <span>
+            {offlineCacheAt
+              ? `${t(`conn.${connection}.title`)} · ${t('home.offlineCache', {
+                  time: formatListTime(offlineCacheAt, Date.now(), locale, t('home.yesterday')),
+                })}`
+              : t(`conn.${connection}.title`)}
+          </span>
           {(connection === 'host_offline' || connection === 'reconnecting') && (
             <button type="button" className={bars.action} onClick={onRetryConnect}>{t('common.retry')}</button>
           )}

@@ -9,6 +9,8 @@
 const SW_CACHE_PREFIX = 'cliora-pwa-shell-';
 const SW_CACHE_VERSION = self.__CLIORA_SHELL?.version || 'dev';
 const SHELL_CACHE = `${SW_CACHE_PREFIX}${SW_CACHE_VERSION}`;
+const PUSH_META_CACHE = 'cliora-pwa-meta-v1';
+const PUSH_RESYNC_MARKER_URL = '/__cliora_push_resync_pending';
 
 const PRECACHE_SHELL_URLS = [
   ...(self.__CLIORA_SHELL?.assets || []),
@@ -22,11 +24,12 @@ const PRECACHE_SHELL_URLS = [
 ];
 
 const STATIC_ASSET_EXT_RE = /\.(?:js|mjs|css|png|svg|jpe?g|webp|ico|woff2?|wasm)$/i;
-const SENSITIVE_QUERY_KEY_RE = /^(?:pair|ticket|token|secret|code|auth|key)$/i;
+const SENSITIVE_QUERY_KEY_RE = /^(?:pair|ticket|token|secret|code|auth|key|share_title|share_text|share_url)$/i;
 
 function isForbiddenCachePath(pathname) {
   const lower = pathname.toLowerCase();
   if (lower === '/sw.js') return true;
+  if (lower === PUSH_RESYNC_MARKER_URL) return true;
   if (lower === '/ws' || lower.startsWith('/ws/')) return true;
   if (lower === '/api' || lower.startsWith('/api/')) return true;
   if (lower.includes('pair-code') || lower.includes('pair_code')) return true;
@@ -349,5 +352,71 @@ self.addEventListener('notificationclick', (event) => {
           await self.clients.openWindow(targetUrl);
         }
       }),
+  );
+});
+
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(
+    (async () => {
+      let nextSub = event.newSubscription || null;
+      if (!nextSub && self.registration && self.registration.pushManager) {
+        try {
+          const appKey = event.oldSubscription && event.oldSubscription.options
+            ? event.oldSubscription.options.applicationServerKey
+            : null;
+          if (appKey && typeof self.registration.pushManager.subscribe === 'function') {
+            nextSub = await self.registration.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: appKey,
+            });
+          } else if (typeof self.registration.pushManager.getSubscription === 'function') {
+            nextSub = await self.registration.pushManager.getSubscription();
+          }
+        } catch {
+          nextSub = null;
+        }
+      }
+
+      const changedAt = Date.now();
+      const resubscribed = Boolean(nextSub && nextSub.endpoint);
+
+      // Persist a non-sensitive pending-sync marker so the next foreground open reconciles with desktop.
+      try {
+        if (typeof caches !== 'undefined' && caches && typeof caches.open === 'function') {
+          const meta = await caches.open(PUSH_META_CACHE);
+          await meta.put(
+            PUSH_RESYNC_MARKER_URL,
+            new Response(
+              JSON.stringify({ pending: true, resubscribed, changedAt }),
+              { headers: { 'Content-Type': 'application/json; charset=utf-8' } },
+            ),
+          );
+        }
+      } catch {
+        // ignore restricted cache storage
+      }
+
+      try {
+        if (self.clients && typeof self.clients.matchAll === 'function') {
+          const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+          for (const client of clientList) {
+            try {
+              const clientOrigin = new URL(client.url).origin;
+              if (clientOrigin === self.location.origin && typeof client.postMessage === 'function') {
+                client.postMessage({
+                  type: 'CLIORA_PUSH_SUBSCRIPTION_CHANGED',
+                  resubscribed,
+                  changedAt,
+                });
+              }
+            } catch {
+              // ignore individual client postMessage failures
+            }
+          }
+        }
+      } catch {
+        // ignore client enumeration errors
+      }
+    })(),
   );
 });

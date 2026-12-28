@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
+import { triggerHaptic } from '../../lib/haptics';
 
 const TRIGGER_PX = 64;
 const MAX_PX = 88;
@@ -18,12 +19,20 @@ export function usePullToRefresh(
     if (!el || !enabled) return;
     let start: { x: number; y: number } | null = null;
     let pulled = 0;
+    let thresholdHapticFired = false;
     const move = (next: number) => {
+      if (next >= TRIGGER_PX && !thresholdHapticFired) {
+        thresholdHapticFired = true;
+        triggerHaptic('light');
+      } else if (next < TRIGGER_PX) {
+        thresholdHapticFired = false;
+      }
       pulled = next;
       setDistance(next);
     };
     const onStart = (event: TouchEvent) => {
       const touch = event.touches[0];
+      thresholdHapticFired = false;
       start = event.touches.length === 1 && el.scrollTop <= 0 ? { x: touch.clientX, y: touch.clientY } : null;
     };
     const onMove = (event: TouchEvent) => {

@@ -64,6 +64,10 @@ export type HarnessOptions = {
   /** Further conversations of several CLIs, the first `extraWaiting` of them with a pending request. */
   extraSessions?: number;
   extraWaiting?: number;
+  /** Optional override for hostB permission (defaults to 'readonly'). */
+  hostBPermission?: 'control' | 'readonly';
+  /** Give hostB (MacMini-Build) an actionable pending approval session for cross-host R5 tests. */
+  hostBPending?: boolean;
   /** Fields of the main session snapshot, for example `plans` or `plan`. */
   snapshot?: Record<string, unknown>;
   /** Items after the built-in timeline of the main session. */
@@ -119,7 +123,7 @@ export function createHarness(opts: HarnessOptions) {
       hostName: 'MacMini-Build',
       hostPubkeyB64: 'HOST_B_PUB',
       hostFingerprint: 'F0E1-D2C3-B4A5-0002',
-      permission: 'readonly',
+      permission: opts.hostBPermission ?? 'readonly',
       allowPersistentRules: false,
       endpoints: [{ kind: 'tailscale', url: 'ws://100.88.1.5:37219/ws', priority: 1 }],
       relayRoomId: null,
@@ -129,6 +133,9 @@ export function createHarness(opts: HarnessOptions) {
       lastTransport: 'tailscale',
       enabled: true,
     };
+    let hostBPendingOpen = Boolean(opts.hostBPending);
+    let hostBSeq = 3;
+    const forkedSnapshots = new Map<string, any>();
 
     const hosts: any[] = opts.paired === false ? [] : [hostA, hostB];
     let activeHostId: string | null = opts.paired === false ? null : hostA.hostId;
@@ -993,14 +1000,73 @@ export function createHarness(opts: HarnessOptions) {
             if (opts.rpcResults?.[method]) return structuredClone(opts.rpcResults[method]);
 
             switch (method) {
-              case 'workbench_summary':
+              case 'workbench_summary': {
+                const targetHid = args.hostId ?? activeHostId ?? hostA.hostId;
+                if (targetHid === hostB.hostId && opts.hostBPending) {
+                  const hostBAttn = hostBPendingOpen
+                    ? [{
+                        item_id: 'attn-hostb-1',
+                        kind: 'approval',
+                        session_id: 'acp-hostb-1',
+                        session_kind: 'acp',
+                        host_label: 'local',
+                        target_id: null,
+                        title: 'Release Pipeline Check',
+                        project_name: 'macmini-ci',
+                        tool_id: 'codex',
+                        summary: 'cargo clippy --all-targets',
+                        pending_count: 1,
+                        expires_at: null,
+                        updated_at: 1765600120,
+                      }]
+                    : [];
+                  return {
+                    kind: 'workbench_summary',
+                    payload: {
+                      host_id: hostB.hostId,
+                      host_name: hostB.hostName,
+                      generated_at: 1765600000,
+                      attention: hostBAttn,
+                      secret_notices: [],
+                      acp_sessions: [
+                        {
+                          id: 'acp-hostb-1',
+                          tool_id: 'codex',
+                          project_id: 'proj-hostb',
+                          directory: '/srv/project/macmini-ci',
+                          state: hostBPendingOpen ? 'waiting_permission' : 'ready',
+                          title: 'Release Pipeline Check',
+                          custom_title: null,
+                          archived: false,
+                          pending_count: hostBPendingOpen ? 1 : 0,
+                          timeline_count: 3,
+                          last_message_preview: null,
+                          seq: hostBSeq,
+                          updated_at: 1765600120,
+                          has_ssh_owner: false,
+                          end_reason: '',
+                          permission_profile: 'manual',
+                          permission_profile_locked: false,
+                        },
+                      ],
+                      pty_sessions: [],
+                      pty_grids: [],
+                      unattached_remote_sessions: [],
+                    },
+                  };
+                }
+                const liveAttention = attentionItems.filter((item: any) => {
+                  if (item.session_id === acpMain.id) return acpMain.pending.length > 0;
+                  const ex = extraSessions.find((s) => s.id === item.session_id);
+                  return ex ? ex.pending_count > 0 : true;
+                });
                 return {
                   kind: 'workbench_summary',
                   payload: {
                     host_id: activeHostId ?? hostA.hostId,
                     host_name: hostA.hostName,
                     generated_at: 1765600000,
-                    attention: attentionItems,
+                    attention: liveAttention,
                     secret_notices: secretNotices,
                     acp_sessions: opts.emptyUntilRestored && !win.desktopRestored ? [] : [
                       {
@@ -1040,7 +1106,70 @@ export function createHarness(opts: HarnessOptions) {
                     unattached_remote_sessions: [],
                   },
                 };
+              }
               case 'acp_get_snapshot': {
+                if (forkedSnapshots.has(params.session_id)) {
+                  const forked = structuredClone(forkedSnapshots.get(params.session_id));
+                  return {
+                    kind: 'acp_snapshot',
+                    payload: {
+                      session: forked,
+                      has_more_history: false,
+                      oldest_seq: 1,
+                      total_items: forked.timeline.length,
+                    },
+                  };
+                }
+                if (params.session_id === 'acp-hostb-1') {
+                  const hostBSession = structuredClone(acpMain);
+                  Object.assign(hostBSession, {
+                    id: 'acp-hostb-1',
+                    toolId: 'codex',
+                    projectId: 'proj-hostb',
+                    directory: '/srv/project/macmini-ci',
+                    state: hostBPendingOpen ? 'waiting_permission' : 'ready',
+                    pending: hostBPendingOpen ? ['req-hostb-1'] : [],
+                    info: { ...hostBSession.info, title: 'Release Pipeline Check' },
+                    seq: hostBSeq,
+                    timeline: hostBSession.timeline.filter((item: any) => !item.permission && item.decision !== 'pending'),
+                  });
+                  if (hostBPendingOpen) {
+                    hostBSession.timeline.push({
+                      kind: 'tool',
+                      id: 'tool-hostb-1',
+                      callId: 'call-hostb-1',
+                      title: 'cargo clippy --all-targets',
+                      toolKind: 'execute',
+                      status: 'pending',
+                      content: [],
+                      locations: [],
+                      rawInput: '{"command":"cargo clippy --all-targets"}',
+                      output: null,
+                      capabilities: [],
+                      turnId: 'turn-1',
+                      subagent: null,
+                      permission: {
+                        requestId: 'req-hostb-1',
+                        turnId: 'turn-1',
+                        description: 'Run clippy checks on MacMini-Build',
+                        subject: 'cargo clippy --all-targets',
+                        options: [
+                          { optionId: 'allow-b', name: '允许一次', kind: 'allow_once' },
+                          { optionId: 'reject-b', name: '拒绝', kind: 'reject_once' },
+                        ],
+                      },
+                    });
+                  }
+                  return {
+                    kind: 'acp_snapshot',
+                    payload: {
+                      session: hostBSession,
+                      has_more_history: false,
+                      oldest_seq: 1,
+                      total_items: hostBSession.timeline.length,
+                    },
+                  };
+                }
                 const extra = extraSessions.find((session) => session.id === params.session_id);
                 const session = structuredClone(acpMain);
                 if (extra) {
@@ -1083,9 +1212,28 @@ export function createHarness(opts: HarnessOptions) {
                 };
               }
               case 'acp_respond_permission': {
-                acpMain.pending = acpMain.pending.filter((id: string) => id !== params.request_id);
-                acpMain.seq += 1;
-                if (acpMain.pending.length === 0) acpMain.state = 'ready';
+                if (params.session_id === 'acp-hostb-1') {
+                  hostBPendingOpen = false;
+                  hostBSeq += 1;
+                  emit({
+                    kind: 'remote_event',
+                    payload: {
+                      host_id: hostB.hostId,
+                      event: { event: 'attention_updated', data: { items: [], secret_notices: [] } },
+                    },
+                  });
+                } else if (params.session_id && params.session_id !== acpMain.id) {
+                  const extra = extraSessions.find((s) => s.id === params.session_id);
+                  if (extra) {
+                    extra.pending_count = 0;
+                    extra.state = 'ready';
+                    extra.seq += 1;
+                  }
+                } else {
+                  acpMain.pending = acpMain.pending.filter((id: string) => id !== params.request_id);
+                  acpMain.seq += 1;
+                  if (acpMain.pending.length === 0) acpMain.state = 'ready';
+                }
                 return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
               }
               case 'acp_respond_batch_permission': {
@@ -1710,8 +1858,182 @@ export function createHarness(opts: HarnessOptions) {
                     },
                   },
                 };
-              case 'attention_list':
+              case 'workspace_list_tree': {
+                const rel = String(params.relative_path || '').replace(/^\/+|\/+$/g, '');
+                const showHidden = Boolean(params.show_hidden);
+                const query = String(params.query || '').trim().toLowerCase();
+                const allRoot = [
+                  { name: 'src', path: 'src', kind: 'dir', sizeBytes: null, hasChildren: true },
+                  { name: 'README.md', path: 'README.md', kind: 'file', sizeBytes: 1280, hasChildren: false },
+                  { name: 'Cargo.toml', path: 'Cargo.toml', kind: 'file', sizeBytes: 640, hasChildren: false },
+                  { name: '.env.example', path: '.env.example', kind: 'file', sizeBytes: 120, hasChildren: false },
+                ];
+                const allSrc = [
+                  { name: 'authz.rs', path: 'src/authz.rs', kind: 'file', sizeBytes: 2048, hasChildren: false },
+                  { name: 'main.rs', path: 'src/main.rs', kind: 'file', sizeBytes: 820, hasChildren: false },
+                  { name: 'logo.png', path: 'src/logo.png', kind: 'file', sizeBytes: 18432, hasChildren: false },
+                ];
+                const isHidden = (e: { name: string }) => e.name.startsWith('.');
+                let entries = rel === 'src' ? allSrc : allRoot;
+                if (!showHidden) entries = entries.filter((e) => !isHidden(e));
+                if (query) {
+                  entries = [...allRoot, ...allSrc]
+                    .filter((e) => (showHidden || !isHidden(e)) && (e.name.toLowerCase().includes(query) || e.path.toLowerCase().includes(query)));
+                }
+                return {
+                  kind: 'workspace_tree',
+                  payload: {
+                    tree: {
+                      root: '/srv/project/cliora',
+                      relativePath: rel,
+                      entries,
+                      truncated: false,
+                      showHidden,
+                    },
+                  },
+                };
+              }
+              case 'workspace_read_file': {
+                const filePath = String(params.relative_path || '');
+                if (filePath.endsWith('.png')) {
+                  return {
+                    kind: 'workspace_file',
+                    payload: {
+                      file: {
+                        path: filePath,
+                        status: 'binary',
+                        content: null,
+                        sizeBytes: 18432,
+                        truncated: false,
+                        reason: 'binary',
+                      },
+                    },
+                  };
+                }
+                const sourceLines = filePath === 'README.md'
+                  ? ['# Cliora', '', 'End-to-end encrypted mobile companion.']
+                  : [
+                      'pub struct AuthPolicy {',
+                      '    pub allow_remote: bool,',
+                      '}',
+                      '',
+                      'pub fn check_policy(policy: &AuthPolicy) -> bool {',
+                      '    policy.allow_remote',
+                      '}',
+                    ];
+                const startLine = Math.max(1, Number(params.start_line || 1));
+                const maxLines = Math.max(1, Number(params.max_lines || 400));
+                const slice = sourceLines.slice(startLine - 1, startLine - 1 + maxLines);
+                const endLine = startLine + slice.length - 1;
+                return {
+                  kind: 'workspace_file',
+                  payload: {
+                    file: {
+                      path: filePath,
+                      status: 'ok',
+                      content: slice.join('\n'),
+                      sizeBytes: sourceLines.join('\n').length,
+                      totalLines: sourceLines.length,
+                      startLine,
+                      endLine,
+                      truncated: endLine < sourceLines.length,
+                      language: filePath.endsWith('.rs') ? 'rust' : filePath.endsWith('.md') ? 'markdown' : null,
+                    },
+                  },
+                };
+              }
+              case 'acp_fork_session': {
+                const forkedId = `acp-fork-${forkedSnapshots.size + 1}`;
+                const forked = structuredClone(acpMain);
+                forked.id = forkedId;
+                forked.pending = [];
+                forked.state = 'ready';
+                forked.seq = 1;
+                forked.info = { ...forked.info, title: `Fork · ${acpMain.info?.title || 'Session'}` };
+                forked.timeline = forked.timeline.filter((item: any) => !item.permission);
+                forkedSnapshots.set(forkedId, forked);
+                extraSessions.unshift({
+                  id: forkedId,
+                  tool_id: forked.toolId,
+                  project_id: forked.projectId,
+                  directory: forked.directory,
+                  state: 'ready',
+                  title: forked.info.title,
+                  custom_title: null,
+                  archived: false,
+                  pending_count: 0,
+                  timeline_count: forked.timeline.length,
+                  last_message_preview: null,
+                  seq: 1,
+                  updated_at: 1765600200,
+                  has_ssh_owner: false,
+                  end_reason: '',
+                  permission_profile: 'manual',
+                  permission_profile_locked: false,
+                });
+                return { kind: 'acp_snapshot', payload: { session: forked } };
+              }
+              case 'acp_kill_terminal': {
+                const term = (acpMain.terminals || []).find((t: any) => t.terminalId === params.terminal_id);
+                if (term) {
+                  term.released = true;
+                  term.exit = { exitCode: 137, signal: 'SIGKILL' };
+                }
+                acpMain.seq += 1;
+                return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+              }
+              case 'acp_cancel_work_item': {
+                for (const item of acpMain.timeline) {
+                  if (item.kind === 'tool' && (item.callId === params.item_id || item.id === params.item_id)) {
+                    item.status = 'cancelled';
+                  }
+                  if (item.kind === 'subagent' && (item.sessionId === params.item_id || item.id === params.item_id)) {
+                    item.state = 'cancelled';
+                  }
+                }
+                acpMain.seq += 1;
+                return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+              }
+              case 'web_push_subscribe':
+                return {
+                  kind: 'web_push_status',
+                  payload: {
+                    enabled: true,
+                    supported: true,
+                    vapid_public_key: opts.webPushStatus?.vapid_public_key
+                      ?? 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U',
+                    subscribed: true,
+                    subscription_count: 1,
+                    relay_push_available: true,
+                  },
+                };
+              case 'attention_list': {
+                const targetHid = args.hostId ?? activeHostId ?? hostA.hostId;
+                if (targetHid === hostB.hostId && hostBPendingOpen) {
+                  return {
+                    kind: 'attention_list',
+                    payload: {
+                      items: [{
+                        item_id: 'attn-hostb-1',
+                        kind: 'approval',
+                        session_id: 'acp-hostb-1',
+                        session_kind: 'acp',
+                        host_label: 'local',
+                        target_id: null,
+                        title: 'Release Pipeline Check',
+                        project_name: 'macmini-ci',
+                        tool_id: 'codex',
+                        summary: 'cargo clippy --all-targets',
+                        pending_count: 1,
+                        expires_at: null,
+                        updated_at: 1765600120,
+                      }],
+                      secret_notices: [],
+                    },
+                  };
+                }
                 return { kind: 'attention_list', payload: { items: [], secret_notices: [] } };
+              }
               default:
                 return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
             }

@@ -9,6 +9,7 @@ import {
 } from '@cliora/features/sessions/acp/composerModel';
 import { useErrorText } from '../i18n/errorText';
 import { useMobileI18n } from '../i18n/mobileI18n';
+import { triggerHaptic } from '../lib/haptics';
 import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import {
   commandOf,
@@ -176,6 +177,7 @@ export function ApprovalDock({
     if (!canAnswer || busyRef.current || tapTooSoon(shownAt.current, performance.now())) return;
     if (!isOpen(entry.key) || requests.some((request) => request.sending)) return;
     const { key } = entry;
+    triggerHaptic('confirm');
     busyRef.current = true;
     setBusy(true);
     setProblem(null);
@@ -303,6 +305,7 @@ export function ApprovalDock({
   const submitBatch = async () => {
     if (!canAnswer || busyRef.current || !batch || batchItems.length === 0) return;
     if (tapTooSoon(listedAt.current, performance.now())) return;
+    triggerHaptic('confirm');
     busyRef.current = true;
     setBusy(true);
     setProblem(null);

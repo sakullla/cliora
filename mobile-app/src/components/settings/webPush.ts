@@ -3,6 +3,9 @@ import { deviceNotificationsEnabled, pushOwner, setPushOwner, type PushOwner } f
 import {
   browserPushRegistration,
   browserWebPush,
+  clearPushResyncPending,
+  evaluateWebPushContextSupport,
+  readPushResyncPending,
   subscribeBrowserWebPush,
   unsubscribeBrowserWebPush,
   type BrowserPush,
@@ -234,8 +237,7 @@ export async function silencePush(hosts: HostProfileSummary[], statusOf: StatusO
   })();
 }
 
-/**
- * Ends push before its host is disconnected or removed. The browser stops it, so the host may be offline.
+/** Ends push before its host is disconnected or removed. The browser stops it, so the host may be offline.
  * `unknown`: there is a subscription that is not recorded and no way to tell whose it is.
  * Aborting ends the wait. Push is then left alone, or `stopped` says that it had ended already.
  */
@@ -258,6 +260,8 @@ export async function stopHostPush(
     // With no other host paired, there is nobody else whose push could be ended by mistake.
     await unsubscribeBrowserWebPush();
     setPushOwner(null);
+    clearPushResyncFailure();
+    void clearPushResyncPending();
     if (canChangePush(host, status)) {
       // The connection ends next, so the host gets a moment to hear of it.
       const told = remoteRpc.webPushUnsubscribe(push.endpoint, host.hostId).then(() => {}, () => {});
@@ -266,5 +270,149 @@ export async function stopHostPush(
     return 'stopped';
   } catch {
     return 'failed';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Background subscription rotation self-healing (R8)
+// ---------------------------------------------------------------------------
+
+export type PushResyncFailure = {
+  hostId: string;
+  hostName: string;
+  error: unknown;
+};
+
+type ResyncListener = () => void;
+const resyncListeners = new Set<ResyncListener>();
+let lastResyncFailure: PushResyncFailure | null = null;
+let inFlightResync: Promise<SyncWebPushResult> | null = null;
+
+function setPushResyncFailure(next: PushResyncFailure | null): void {
+  lastResyncFailure = next;
+  for (const listener of resyncListeners) listener();
+}
+
+export function clearPushResyncFailure(): void {
+  if (lastResyncFailure !== null) setPushResyncFailure(null);
+}
+
+export function getPushResyncFailure(): PushResyncFailure | null {
+  return lastResyncFailure;
+}
+
+export function subscribePushResyncFailure(listener: ResyncListener): () => void {
+  resyncListeners.add(listener);
+  return () => {
+    resyncListeners.delete(listener);
+  };
+}
+
+export type SyncWebPushResult =
+  | { status: 'idle' | 'skipped' | 'deferred_offline' | 'deferred_readonly' | 'unsupported' }
+  | { status: 'synced'; hostId: string; endpoint: string }
+  | { status: 'failed'; hostId: string; error: unknown };
+
+/**
+ * Reconciles a browser-rotated Web Push subscription (after SW `pushsubscriptionchange`) back
+ * to the owning desktop automatically without requiring the user to open Notification Settings.
+ */
+export async function syncWebPushIfNeeded(
+  hosts: HostProfileSummary[],
+  statusOf: StatusOf,
+  label: string | null,
+  options?: { force?: boolean },
+): Promise<SyncWebPushResult> {
+  if (isNativeTauriRuntime()) return { status: 'unsupported' };
+  if (inFlightResync) return inFlightResync;
+
+  const work = (async (): Promise<SyncWebPushResult> => {
+    const pending = await readPushResyncPending();
+    if (!pending && !options?.force) return { status: 'idle' };
+
+    const recorded = pushOwner();
+    if (!recorded || !deviceNotificationsEnabled()) {
+      clearPushResyncFailure();
+      await clearPushResyncPending();
+      return { status: 'skipped' };
+    }
+
+    const ownerHost = hosts.find((item) => item.hostId === recorded.hostId);
+    if (!ownerHost) {
+      clearPushResyncFailure();
+      await clearPushResyncPending();
+      return { status: 'skipped' };
+    }
+
+    const support = evaluateWebPushContextSupport();
+    if (!support.supported) return { status: 'unsupported' };
+
+    const hostConn = statusOf(ownerHost.hostId);
+    if (hostConn?.state !== 'connected') {
+      return { status: 'deferred_offline' };
+    }
+    if (!canChangePush(ownerHost, hostConn)) {
+      if (recorded.endpoint) {
+        setPushOwner({ ...recorded, confirmed: false });
+      }
+      return { status: 'deferred_readonly' };
+    }
+
+    try {
+      const status = await remoteRpc.webPushStatus(ownerHost.hostId);
+      if (!status.enabled || !status.supported || !status.vapid_public_key) {
+        const err = new Error('web_push_host_disabled');
+        setPushResyncFailure({ hostId: ownerHost.hostId, hostName: ownerHost.hostName, error: err });
+        return { status: 'failed', hostId: ownerHost.hostId, error: err };
+      }
+
+      let currentPush = await browserWebPush().catch(() => null);
+      let registration = await browserPushRegistration().catch(() => null);
+      const needsResubscribe =
+        !registration ||
+        (currentPush?.key && !sameKey(currentPush, status));
+
+      if (needsResubscribe) {
+        if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+          throw new Error('notification_permission_denied');
+        }
+        registration = await subscribeBrowserWebPush(status.vapid_public_key);
+        currentPush = { endpoint: registration.endpoint, key: status.vapid_public_key.replace(/=+$/, '') };
+      }
+
+      if (!registration) throw new Error('push_subscription_keys_missing');
+
+      // Record the latest endpoint before RPC so an interrupted write is still tracked as unconfirmed.
+      setPushOwner({
+        hostId: ownerHost.hostId,
+        hostName: ownerHost.hostName,
+        endpoint: registration.endpoint,
+        confirmed: false,
+      });
+
+      await remoteRpc.webPushSubscribe({ ...registration, label }, ownerHost.hostId);
+      confirmOwner({
+        hostId: ownerHost.hostId,
+        hostName: ownerHost.hostName,
+        endpoint: registration.endpoint,
+      });
+      clearPushResyncFailure();
+      await clearPushResyncPending();
+      return { status: 'synced', hostId: ownerHost.hostId, endpoint: registration.endpoint };
+    } catch (error) {
+      const curRecorded = pushOwner();
+      if (curRecorded && curRecorded.hostId === ownerHost.hostId && curRecorded.endpoint) {
+        setPushOwner({ ...curRecorded, confirmed: false });
+      }
+      setPushResyncFailure({ hostId: ownerHost.hostId, hostName: ownerHost.hostName, error });
+      return { status: 'failed', hostId: ownerHost.hostId, error };
+    }
+  })();
+
+  inFlightResync = work;
+  try {
+    return await work;
+  } finally {
+    if (inFlightResync === work) inFlightResync = null;
   }
 }

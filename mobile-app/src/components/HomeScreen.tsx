@@ -13,7 +13,7 @@ import {
   type AdapterCatalogLookupInput,
   type CapabilitySet,
 } from '../models/companionModels';
-import { buildHomeList, type HomeList, type HomeRow, type HostAttention } from '../models/homeModel';
+import { buildHomeList, formatListTime, type HomeList, type HomeRow, type HostAttention } from '../models/homeModel';
 import type {
   AcpSessionSnapshot,
   AttentionItem,
@@ -75,6 +75,8 @@ type HomeScreenProps = {
   onOpenNewChat: () => void;
   /** Pre-computed home list when lifted into App.tsx (avoids duplicate derivation). */
   homeList?: HomeList;
+  /** Timestamp (ms) of the local offline read-only cache currently displayed, or null when live. */
+  offlineCacheAt?: number | null;
   /** Another page is open beside the list. */
   quietNewChat?: boolean;
   /** The session beside the list in the wide layout. */
@@ -123,7 +125,7 @@ export function HomeScreen(props: HomeScreenProps) {
     syncState,
     terminals,
   } = props;
-  const { t } = useMobileI18n();
+  const { t, locale } = useMobileI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [sheet, setSheet] = useState<'archived' | 'remote' | null>(null);
 
@@ -216,7 +218,11 @@ export function HomeScreen(props: HomeScreenProps) {
     />
   );
   const needsYou = list.needsYou.length + list.secrets.length > 0;
-  const loading = props.bootstrapping || (syncState === 'pending' && !connectionLine);
+  const offlineCacheTime = !online && props.offlineCacheAt
+    ? formatListTime(props.offlineCacheAt, Date.now(), locale, t('home.yesterday'))
+    : '';
+  const showOfflineCacheLine = Boolean(offlineCacheTime && (list.recent.length > 0 || needsYou));
+  const loading = props.bootstrapping || (syncState === 'pending' && !connectionLine && !showOfflineCacheLine);
 
   const header = (
     <PageHeader
@@ -285,6 +291,12 @@ export function HomeScreen(props: HomeScreenProps) {
             onAction={connectionLine.run}
             testId="inline-retry-bar"
             actionTestId={connectionLine.id}
+          />
+        )}
+        {showOfflineCacheLine && (
+          <StatusLine
+            text={t('home.offlineCache', { time: offlineCacheTime })}
+            testId="home-offline-cache-strip"
           />
         )}
         {props.handoffUnavailable && <StatusLine text={t('home.targetGone')} testId="home-target-gone" />}

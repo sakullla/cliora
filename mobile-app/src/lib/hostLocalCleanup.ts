@@ -15,6 +15,7 @@ import {
   MOBILE_ACP_CONFIG_CATALOG_PREFIX,
 } from '../models/launcherModels.ts';
 import { notificationKinds } from './notificationPreferences.ts';
+import { clearHostOfflineSessionCache } from './offlineSessionCache.ts';
 
 export type PurgeHostLocalDataOptions = {
   /** Clear composer text drafts and attachment metadata for this host. Default: true. */
@@ -25,6 +26,8 @@ export type PurgeHostLocalDataOptions = {
   launcher?: boolean;
   /** Clear per-host notification kind preferences (leaves browser-global pushOwner to webPush lifecycle). Default: true. */
   notifications?: boolean;
+  /** Clear per-host offline read-only session snapshot cache (leaves overview cache intact). Default: true. */
+  offlineCache?: boolean;
   /** Optional storage override (for unit tests). */
   storage?: DraftStorageLike | null;
 };
@@ -35,6 +38,7 @@ export type PurgeHostLocalDataResult = {
   savedDiffCommentSessions: number;
   launcherKeys: number;
   notificationKeys: number;
+  offlineSessionCache: number;
 };
 
 function resolveStorage(storage?: DraftStorageLike | null): DraftStorageLike | null {
@@ -79,6 +83,7 @@ export function purgeHostLocalData(
   let savedDiffCommentSessions = 0;
   let launcherKeys = 0;
   let notificationKeys = 0;
+  let offlineSessionCache = 0;
 
   if (options.drafts !== false) {
     composerDrafts = purgeHostComposerDrafts(hostKey, options.storage);
@@ -105,11 +110,16 @@ export function purgeHostLocalData(
     }
   }
 
+  if (options.offlineCache !== false) {
+    offlineSessionCache = clearHostOfflineSessionCache(hostKey, options.storage);
+  }
+
   return {
     composerDrafts,
     unsavedDiffNotes,
     savedDiffCommentSessions,
     launcherKeys,
     notificationKeys,
+    offlineSessionCache,
   };
 }

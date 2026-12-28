@@ -2,30 +2,44 @@ import { useEffect, useRef, useState } from 'react';
 import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import { mobileApi, normalizeCommandError } from '../../lib/mobileClient';
+import {
+  clearAllOfflineSessionCaches,
+  getOfflineSessionCacheStats,
+  isOfflineSessionCacheEnabled,
+  setOfflineSessionCacheEnabled,
+  subscribeOfflineSessionCache,
+} from '../../lib/offlineSessionCache';
 import type { ProfileBackupExportResult } from '../../types/companion';
 import { BottomSheet } from '../BottomSheet';
 import { copyTextToClipboard } from '../clipboard';
 import type { SettingsScreenProps } from '../SettingsScreen';
-import { Button, ListGroup, ListRow, Page, PageHeader } from '../ui';
+import { Button, ListGroup, ListRow, Page, PageHeader, SwitchRow } from '../ui';
 import styles from './settings.module.css';
 
 type DevicePageProps = Pick<
-  SettingsScreenProps, 'identity' | 'onBack' | 'onUpdateDeviceName' | 'onBackupImported' | 'onToast'
+  SettingsScreenProps,
+  'identity' | 'onBack' | 'onUpdateDeviceName' | 'onBackupImported' | 'onOfflineCacheCleared' | 'onToast'
 > & { storageRisk: 'memory' | 'evictable' | null };
 
 const MIN_PASSPHRASE = 8;
 
 export function DevicePage({
-  identity, storageRisk, onBack, onUpdateDeviceName, onBackupImported, onToast,
+  identity, storageRisk, onBack, onUpdateDeviceName, onBackupImported, onOfflineCacheCleared, onToast,
 }: DevicePageProps) {
   const { t } = useMobileI18n();
   const errorText = useErrorText();
   const [name, setName] = useState(identity?.deviceName ?? '');
   const [saving, setSaving] = useState(false);
   const [sheet, setSheet] = useState<'export' | 'restore' | null>(null);
+  const [offlineEnabled, setOfflineEnabled] = useState(() => isOfflineSessionCacheEnabled());
+  const [offlineStats, setOfflineStats] = useState(() => getOfflineSessionCacheStats());
   const changed = Boolean(name.trim()) && name.trim() !== identity?.deviceName;
 
   useEffect(() => setName(identity?.deviceName ?? ''), [identity?.deviceName]);
+  useEffect(() => subscribeOfflineSessionCache(() => {
+    setOfflineEnabled(isOfflineSessionCacheEnabled());
+    setOfflineStats(getOfflineSessionCacheStats());
+  }), []);
 
   const saveName = async () => {
     if (!changed || saving) return;
@@ -78,6 +92,33 @@ export function DevicePage({
           </ListGroup>
         </>
       )}
+      <ListGroup title={t('settings.offlineCacheTitle')} note={t('settings.offlineCacheDesc')} testId="settings-offline-cache-section">
+        <SwitchRow
+          title={t('settings.offlineCacheEnable')}
+          checked={offlineEnabled}
+          onChange={(next) => {
+            setOfflineSessionCacheEnabled(next);
+            if (!next) {
+              onOfflineCacheCleared?.();
+              onToast(t('settings.offlineCacheCleared'));
+            }
+          }}
+          testId="settings-offline-cache-toggle"
+        />
+        <ListRow
+          title={t('settings.offlineCacheClear')}
+          note={offlineStats.sessionCount > 0
+            ? t('settings.offlineCacheCount', { count: offlineStats.sessionCount })
+            : t('settings.offlineCacheEmpty')}
+          disabled={offlineStats.hostCount === 0}
+          onClick={() => {
+            clearAllOfflineSessionCaches();
+            onOfflineCacheCleared?.();
+            onToast(t('settings.offlineCacheCleared'));
+          }}
+          testId="settings-offline-cache-clear"
+        />
+      </ListGroup>
       <ListGroup title={t('settings.backupTitle')} note={t('settings.backupDesc')} testId="settings-backup-section">
         <ListRow title={t('settings.backupExport')} onClick={() => setSheet('export')} testId="settings-backup-export" />
         <ListRow title={t('settings.backupImport')} onClick={() => setSheet('restore')} testId="settings-backup-restore" />

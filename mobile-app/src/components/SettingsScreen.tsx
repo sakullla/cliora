@@ -11,12 +11,12 @@ import type {
   EndpointCandidate,
   HostProfileSummary,
   MobileStorageStatus,
-  MobileThemePreference,
   NativeCapabilities,
   ProfileBackupImportResult,
 } from '../types/companion';
 import { InstallEntry } from './InstallEntry';
 import { useMobileTheme } from './MobileThemeProvider';
+import { AppearancePage } from './settings/AppearancePage';
 import { ChoicePage } from './settings/ChoicePage';
 import { DevicePage } from './settings/DevicePage';
 import { HostPage } from './settings/HostPage';
@@ -49,10 +49,10 @@ export type SettingsScreenProps = {
   onUpdateDeviceName: (name: string) => Promise<void>;
   onNotificationChange: () => Promise<void>;
   onBackupImported?: (result: ProfileBackupImportResult) => Promise<void> | void;
+  onOfflineCacheCleared?: () => void;
   onToast: (message: string) => void;
 };
 
-const THEMES: MobileThemePreference[] = ['system', 'light', 'dark'];
 /** Each language is written in itself, so that a reader finds it in either one. */
 const LANGUAGES: Record<MobileLocale, string> = { zh: '中文', en: 'English' };
 
@@ -137,13 +137,10 @@ export function SettingsScreen(props: SettingsScreenProps) {
         );
       case 'appearance':
         return (
-          <ChoicePage
-            title={t('settings.appearance')}
+          <AppearancePage
             value={themePreference}
-            options={THEMES.map((value) => ({ value, label: t(`theme.${value}`) }))}
             onChange={setThemePreference}
             onBack={onBack}
-            testId="settings-theme"
           />
         );
       case 'language':

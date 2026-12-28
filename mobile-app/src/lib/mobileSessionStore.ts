@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 import { applyAcpEvent, applyAcpEvents, acpIsLive } from '../../../src/features/sessions/acpSession.ts';
 import { preferRecentSnapshot } from '../models/companionModels.ts';
 import { recordObservedAcpConfig } from '../models/launcherModels.ts';
+import type { OfflineHostSessionCache } from './offlineSessionCache.ts';
 import type {
   AcpEvent,
   AcpSessionSnapshot,
@@ -41,6 +42,8 @@ export type HostWorkbenchCache = {
   hostId: string;
   acpSessions: Record<string, AcpSessionSnapshot>;
   acpHydrated: Record<string, boolean>;
+  /** Session IDs currently populated from the local offline read-only cache (must be replaced once online). */
+  acpFromOfflineCache: Record<string, boolean>;
   acpHistory: Record<string, AcpHistoryPagination>;
   acpSummaries: Record<string, AcpSessionSummary>;
   /** When this phone last saw a session move, in milliseconds. */
@@ -54,6 +57,8 @@ export type HostWorkbenchCache = {
   attention: AttentionItem[];
   secretNotices: SecretApprovalReadonlyNotice[];
   lastSyncAt: number | null;
+  /** Timestamp (ms) of the offline cache currently hydrated into this host, or null when live. */
+  offlineCacheAt: number | null;
   synced: boolean;
 };
 
@@ -146,6 +151,7 @@ function createEmptyHostCache(hostId: string): HostWorkbenchCache {
     hostId,
     acpSessions: {},
     acpHydrated: {},
+    acpFromOfflineCache: {},
     acpHistory: {},
     acpSummaries: {},
     acpActivity: {},
@@ -158,6 +164,7 @@ function createEmptyHostCache(hostId: string): HostWorkbenchCache {
     attention: [],
     secretNotices: [],
     lastSyncAt: null,
+    offlineCacheAt: null,
     synced: false,
   };
 }
@@ -460,6 +467,97 @@ export class MobileSessionStore {
     return Boolean(this.caches.get(hostId)?.synced);
   }
 
+  getHostOfflineCacheAt(hostId: string | null | undefined): number | null {
+    if (!hostId) return null;
+    return this.caches.get(hostId)?.offlineCacheAt ?? null;
+  }
+
+  /**
+   * Hydrates read-only sessions from a local offline cache when the host has no live synced state yet.
+   * Never overwrites already live-synced data or higher-sequence snapshots.
+   */
+  hydrateFromOfflineCache(hostId: string, offline: OfflineHostSessionCache): boolean {
+    this.flushNow();
+    const existing = this.caches.get(hostId);
+    // Never regress live synced data with an offline snapshot.
+    if (existing && existing.synced && existing.offlineCacheAt === null) {
+      return false;
+    }
+    if (
+      existing &&
+      existing.offlineCacheAt !== null &&
+      existing.offlineCacheAt >= offline.syncedAt &&
+      Object.keys(existing.acpSessions).length > 0
+    ) {
+      return false;
+    }
+
+    const cache = this.getOrCreateCache(hostId);
+    const nextAcp: Record<string, AcpSessionSnapshot> = {};
+    const nextHydrated: Record<string, boolean> = {};
+    const nextFromOffline: Record<string, boolean> = {};
+    const nextSummaries: Record<string, AcpSessionSummary> = {};
+    const changedIds = new Set<string>(Object.keys(cache.acpSessions));
+
+    for (const summary of offline.acpSummaries) {
+      nextSummaries[summary.id] = summary;
+      const cachedSnap = offline.acpSnapshots[summary.id]?.snapshot;
+      if (cachedSnap) {
+        nextAcp[summary.id] = cachedSnap;
+        nextHydrated[summary.id] = true;
+        nextFromOffline[summary.id] = true;
+      } else {
+        nextAcp[summary.id] = acpSummaryToStubSnapshot(summary, cache.acpSessions[summary.id]);
+        nextHydrated[summary.id] = false;
+        nextFromOffline[summary.id] = true;
+      }
+      changedIds.add(summary.id);
+    }
+
+    for (const [sid, entry] of Object.entries(offline.acpSnapshots)) {
+      if (!(sid in nextAcp)) {
+        nextAcp[sid] = entry.snapshot;
+        nextHydrated[sid] = true;
+        nextFromOffline[sid] = true;
+        changedIds.add(sid);
+      }
+    }
+
+    const nextPty: Record<string, WorkbenchSession> = {};
+    for (const pty of offline.ptySessions) {
+      nextPty[pty.id] = pty;
+    }
+
+    cache.acpSessions = nextAcp;
+    cache.acpHydrated = nextHydrated;
+    cache.acpFromOfflineCache = nextFromOffline;
+    cache.acpSummaries = nextSummaries;
+    cache.ptySessions = nextPty;
+    cache.offlineCacheAt = offline.syncedAt;
+    cache.lastSyncAt = offline.syncedAt;
+    cache.synced = false;
+
+    this.rebuildAcpList(hostId);
+    this.rebuildPtyList(hostId);
+    this.emitSet(this.acpListListeners.get(hostId));
+    this.emitSet(this.ptyListListeners.get(hostId));
+    for (const sid of changedIds) {
+      this.emitSet(this.acpSessionListeners.get(this.sessionKey(hostId, sid)));
+    }
+    return true;
+  }
+
+  /** Drops any host cache that is currently populated purely from offline storage. */
+  clearOfflineOnlyHostCache(hostId?: string | null): void {
+    const targets = hostId ? [hostId] : Array.from(this.caches.keys());
+    for (const hid of targets) {
+      const cache = this.caches.get(hid);
+      if (cache && cache.offlineCacheAt !== null) {
+        this.deleteHostCache(hid);
+      }
+    }
+  }
+
   isSessionHydrated(hostId: string | null | undefined, sessionId: string): boolean {
     if (!hostId) return false;
     return Boolean(this.caches.get(hostId)?.acpHydrated[sessionId]);
@@ -734,7 +832,8 @@ export class MobileSessionStore {
     const existing = cache.acpSessions[received.id];
     const prevHistory = cache.acpHistory[received.id];
     const prevSig = existing ? acpMetaSignature(existing) : null;
-    const wasHydrated = Boolean(cache.acpHydrated[received.id]);
+    const wasOfflineCached = Boolean(cache.acpFromOfflineCache[received.id]);
+    const wasHydrated = Boolean(cache.acpHydrated[received.id]) && !wasOfflineCached;
     if (wasHydrated) received = this.replayRecentEvents(hostId, existing, received) ?? received;
     const preferred = wasHydrated ? preferRecentSnapshot(existing, received) : received;
 
@@ -800,6 +899,7 @@ export class MobileSessionStore {
     }
     cache.acpSessions[snap.id] = snap;
     cache.acpHydrated[snap.id] = true;
+    delete cache.acpFromOfflineCache[snap.id];
     this.setHistoryPagination(cache, hostId, snap.id, nextPagination);
     if (!acpIsLive(snap)) {
       cache.endedSessions[snap.id] = {
@@ -955,7 +1055,8 @@ export class MobileSessionStore {
 
     for (const s of snap.acp_sessions ?? []) {
       const existing = cache.acpSessions[s.id];
-      const merged = cache.acpHydrated[s.id]
+      const wasLiveHydrated = Boolean(cache.acpHydrated[s.id]) && !cache.acpFromOfflineCache[s.id];
+      const merged = wasLiveHydrated
         ? this.replayRecentEvents(hostId, existing, s) ?? preferRecentSnapshot(existing, s)
         : s;
       const replayed = this.replayAndClearUnhydratedBuffer(hostId, s.id, merged);
@@ -980,6 +1081,7 @@ export class MobileSessionStore {
     this.clearHostUnhydratedBuffers(hostId);
     cache.acpSessions = nextAcp;
     cache.acpHydrated = nextHydrated;
+    cache.acpFromOfflineCache = {};
 
     const nextPty: Record<string, WorkbenchSession> = {};
     for (const p of snap.pty_sessions ?? []) {
@@ -996,6 +1098,7 @@ export class MobileSessionStore {
     cache.attention = snap.attention ?? [];
     cache.secretNotices = snap.secret_notices ?? [];
     cache.lastSyncAt = Date.now();
+    cache.offlineCacheAt = null;
     cache.synced = true;
 
     this.rebuildAcpList(hostId);
@@ -1019,7 +1122,8 @@ export class MobileSessionStore {
     for (const s of summary.acp_sessions ?? []) {
       nextSummaries[s.id] = s;
       const existing = cache.acpSessions[s.id];
-      const wasHydrated = Boolean(cache.acpHydrated[s.id]);
+      const wasOfflineCached = Boolean(cache.acpFromOfflineCache[s.id]);
+      const wasHydrated = Boolean(cache.acpHydrated[s.id]) && !wasOfflineCached;
       const known = cache.acpSummaries[s.id];
       if (known && s.seq > known.seq) cache.acpActivity[s.id] = Date.now();
       // A desktop fills in the current time when the CLI reports none: that is not when the session was used.
@@ -1035,7 +1139,7 @@ export class MobileSessionStore {
           s.pending_count > 0 &&
           existing.pending.length !== s.pending_count,
       );
-      if (seqAdvanced || pendingReplacedWithPlaceholders) {
+      if (wasOfflineCached || seqAdvanced || pendingReplacedWithPlaceholders) {
         staleSessionIds.push(s.id);
         nextHydrated[s.id] = false;
       } else {
@@ -1056,6 +1160,7 @@ export class MobileSessionStore {
 
     cache.acpSessions = nextAcp;
     cache.acpHydrated = nextHydrated;
+    cache.acpFromOfflineCache = {};
     cache.acpSummaries = nextSummaries;
     for (const sid of Object.keys(cache.acpHistory)) {
       if (!(sid in nextAcp)) {
@@ -1079,6 +1184,7 @@ export class MobileSessionStore {
     cache.attention = summary.attention ?? [];
     cache.secretNotices = summary.secret_notices ?? [];
     cache.lastSyncAt = Date.now();
+    cache.offlineCacheAt = null;
     cache.synced = true;
 
     this.rebuildAcpList(hostId);
@@ -1341,6 +1447,19 @@ export function useAcpSessionList(
   );
   const getSnapshot = useCallback(
     () => mobileSessionStore.getAcpSessionList(hostId),
+    [hostId],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function useHostOfflineCacheAt(hostId: string | null | undefined): number | null {
+  const subscribe = useCallback(
+    (listener: Listener) =>
+      hostId ? mobileSessionStore.subscribeAcpList(hostId, listener) : NOOP_SUBSCRIBE(),
+    [hostId],
+  );
+  const getSnapshot = useCallback(
+    () => mobileSessionStore.getHostOfflineCacheAt(hostId),
     [hostId],
   );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);

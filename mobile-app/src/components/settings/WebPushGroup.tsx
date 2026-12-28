@@ -1,15 +1,27 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import { normalizeCommandError, remoteRpc } from '../../lib/mobileClient';
 import { pushOwner, setPushOwner } from '../../lib/notificationPreferences';
-import { evaluateWebPushContextSupport } from '../../lib/pwaServiceWorker';
+import { clearPushResyncPending, evaluateWebPushContextSupport } from '../../lib/pwaServiceWorker';
 import type { ConnectionStatus, HostProfileSummary, WebPushStatusPayload } from '../../types/companion';
 import { BottomSheet } from '../BottomSheet';
 import { Button, ListGroup, ListRow, SwitchRow } from '../ui';
 import { hostState } from './hostState';
 import styles from './settings.module.css';
-import { canChangePush, disablePush, enablePush, readPush, type PushState, type SentAgain, type StatusOf } from './webPush';
+import {
+  canChangePush,
+  clearPushResyncFailure,
+  disablePush,
+  enablePush,
+  getPushResyncFailure,
+  readPush,
+  subscribePushResyncFailure,
+  syncWebPushIfNeeded,
+  type PushState,
+  type SentAgain,
+  type StatusOf,
+} from './webPush';
 
 /** What the host itself lacks for push, or null. */
 function hostBlocker(push: WebPushStatusPayload, connection: ConnectionStatus | null) {
@@ -47,6 +59,11 @@ export function WebPushGroup({
   const [busy, setBusy] = useState(false);
   const [moving, setMoving] = useState(false);
   const [resumeError, setResumeError] = useState<string | null>(null);
+  const resyncFailure = useSyncExternalStore(
+    subscribePushResyncFailure,
+    getPushResyncFailure,
+    getPushResyncFailure,
+  );
 
   const latest = useRef({ host, hosts, statusOf, deviceName });
   latest.current = { host, hosts, statusOf, deviceName };
@@ -72,6 +89,7 @@ export function WebPushGroup({
   const errorText = (err: unknown) => {
     const { message } = normalizeCommandError(err);
     if (message === 'notification_permission_denied') return t('hosts.webPushPermissionDenied');
+    if (message === 'web_push_host_disabled') return t('hosts.webPushHostDisabled');
     return failureText(err);
   };
 
@@ -135,10 +153,14 @@ export function WebPushGroup({
     try {
       if (next) {
         await enablePush(host, status.vapid_public_key, deviceName, push.endpoint, statusOf, hosts);
+        clearPushResyncFailure();
+        void clearPushResyncPending();
         onPermission('granted');
         setResumeError(null);
       } else {
         await disablePush(hostId);
+        clearPushResyncFailure();
+        void clearPushResyncPending();
       }
       await load();
     } catch (err) {
@@ -201,8 +223,35 @@ export function WebPushGroup({
   const confirm = async () => {
     sentAgain.current.clear();
     setBusy(true);
+    clearPushResyncFailure();
     await load();
     setBusy(false);
+  };
+
+  const retryResync = async () => {
+    setBusy(true);
+    try {
+      const res = await syncWebPushIfNeeded(hosts, statusOf, deviceName, { force: true });
+      if (res.status === 'synced') onToast(t('settings.webPushResyncOk'));
+    } finally {
+      await load();
+      setBusy(false);
+    }
+  };
+
+  const resyncFailureRow = () => {
+    if (!resyncFailure || unconfirmed) return null;
+    if (unavailable && resyncFailure.hostId === hostId) return null;
+    return (
+      <ListRow
+        title={t('settings.webPushResyncTitle')}
+        note={t('settings.webPushResyncFailed', { name: resyncFailure.hostName, error: errorText(resyncFailure.error) })}
+        wrapNote
+        disabled={busy}
+        onClick={() => void retryResync()}
+        testId="webpush-resync-failed"
+      />
+    );
   };
 
   const unconfirmedRow = () => {
@@ -230,6 +279,7 @@ export function WebPushGroup({
     >
       {resumeRow()}
       {unconfirmedRow()}
+      {resyncFailureRow()}
       {unavailable ? (
         <ListRow
           title={t('settings.webPush')}

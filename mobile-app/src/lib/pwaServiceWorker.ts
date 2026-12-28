@@ -10,6 +10,182 @@ export type DeepLinkRoute = {
   kind: string | null;
 };
 
+export type LaunchShortcutAction = 'new' | 'search';
+
+export type WindowLaunchParams = {
+  action: LaunchShortcutAction | null;
+  shareText: string | null;
+};
+
+const MAX_SHARED_TEXT_CHARS = 16_384;
+const CONTROL_CHARS_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
+const PUSH_META_CACHE = 'cliora-pwa-meta-v1';
+const PUSH_RESYNC_MARKER_URL = '/__cliora_push_resync_pending';
+const PUSH_RESYNC_STORAGE_KEY = 'cliora.mobile.pushResyncPending';
+
+export type PushResyncMarker = {
+  pending: boolean;
+  resubscribed: boolean;
+  changedAt: number;
+};
+
+function sanitizeSharedField(raw: string | null, maxLen: number): string {
+  if (!raw) return '';
+  const cleaned = raw.replace(CONTROL_CHARS_RE, ' ').replace(/\r\n?/g, '\n').trim();
+  if (!cleaned) return '';
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
+function sanitizeSharedUrl(raw: string | null): string {
+  const cleaned = sanitizeSharedField(raw, 2048);
+  if (!cleaned) return '';
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Parses PWA shortcut (`?action=new|search`) and Web Share Target (`?share_title=...&share_text=...&share_url=...`)
+ * launch parameters safely, rejecting dangerous URL schemes and capping payload length (R8).
+ */
+export function parseLaunchParams(search: string | null | undefined): WindowLaunchParams | null {
+  const raw = (search ?? '').trim();
+  if (!raw) return null;
+  const params = new URLSearchParams(raw.startsWith('?') ? raw.slice(1) : raw);
+  const rawAction = (params.get('action') || '').trim().toLowerCase();
+  const action: LaunchShortcutAction | null =
+    rawAction === 'new' || rawAction === 'search' ? rawAction : null;
+
+  const title = sanitizeSharedField(params.get('share_title'), 512);
+  const text = sanitizeSharedField(params.get('share_text'), MAX_SHARED_TEXT_CHARS);
+  const url = sanitizeSharedUrl(params.get('share_url'));
+
+  const parts: string[] = [];
+  if (title && !text.includes(title)) parts.push(title);
+  if (text) parts.push(text);
+  if (url && !parts.some((part) => part.includes(url))) parts.push(url);
+
+  const combined = parts.join('\n').trim();
+  const shareText = combined
+    ? combined.length > MAX_SHARED_TEXT_CHARS
+      ? combined.slice(0, MAX_SHARED_TEXT_CHARS)
+      : combined
+    : null;
+
+  if (!action && !shareText) return null;
+  return { action, shareText };
+}
+
+/** Consumes `?action=...` and share target query params from `window.location.search` and scrubs them cleanly. */
+export function consumeWindowLaunchParams(): WindowLaunchParams | null {
+  if (typeof window === 'undefined' || !window.location) return null;
+  const parsed = parseLaunchParams(window.location.search);
+  const hasAnyParam = (() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      return ['action', 'share_title', 'share_text', 'share_url'].some((k) => sp.has(k));
+    } catch {
+      return false;
+    }
+  })();
+  if (hasAnyParam) {
+    try {
+      const nextUrl = new URL(window.location.href);
+      for (const key of ['action', 'share_title', 'share_text', 'share_url']) {
+        nextUrl.searchParams.delete(key);
+      }
+      window.history?.replaceState?.(null, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+    } catch {
+      // ignore history API errors in restricted environments
+    }
+  }
+  return parsed;
+}
+
+export function markPushResyncPending(detail?: Partial<PushResyncMarker>): void {
+  const marker: PushResyncMarker = {
+    pending: true,
+    resubscribed: Boolean(detail?.resubscribed),
+    changedAt: typeof detail?.changedAt === 'number' && Number.isFinite(detail.changedAt)
+      ? detail.changedAt
+      : Date.now(),
+  };
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(PUSH_RESYNC_STORAGE_KEY, JSON.stringify(marker));
+    }
+  } catch {
+    // ignore restricted storage
+  }
+}
+
+export async function readPushResyncPending(): Promise<PushResyncMarker | null> {
+  let latest: PushResyncMarker | null = null;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(PUSH_RESYNC_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<PushResyncMarker> | null;
+        if (parsed?.pending) {
+          latest = {
+            pending: true,
+            resubscribed: Boolean(parsed.resubscribed),
+            changedAt: typeof parsed.changedAt === 'number' ? parsed.changedAt : 0,
+          };
+        }
+      }
+    }
+  } catch {
+    // ignore malformed localStorage
+  }
+
+  try {
+    if (typeof caches !== 'undefined' && caches && typeof caches.open === 'function') {
+      const meta = await caches.open(PUSH_META_CACHE);
+      const hit = await meta.match(PUSH_RESYNC_MARKER_URL);
+      if (hit) {
+        const parsed = (await hit.json().catch(() => null)) as Partial<PushResyncMarker> | null;
+        if (parsed?.pending) {
+          const fromSw: PushResyncMarker = {
+            pending: true,
+            resubscribed: Boolean(parsed.resubscribed),
+            changedAt: typeof parsed.changedAt === 'number' ? parsed.changedAt : 0,
+          };
+          if (!latest || fromSw.changedAt >= latest.changedAt) {
+            latest = fromSw;
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore restricted cache storage
+  }
+
+  return latest;
+}
+
+export async function clearPushResyncPending(): Promise<void> {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(PUSH_RESYNC_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof caches !== 'undefined' && caches && typeof caches.open === 'function') {
+      const meta = await caches.open(PUSH_META_CACHE);
+      await meta.delete(PUSH_RESYNC_MARKER_URL);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 /**
  * Parses deep-link query params (`?hostId=<id>&sessionId=<id>&sessionKind=acp|pty&kind=...`)
  * from Web Push `notificationclick` or external Webhook / ntfy / Bark notification links (R9).
@@ -160,11 +336,12 @@ export type PwaSwHandle = {
 
 let activeRegistration: ServiceWorkerRegistration | null = null;
 
-/** Registers `/sw.js` in secure web/PWA origins, detects waiting updates, and relays `CLIORA_NOTIFICATION_CLICK`. */
+/** Registers `/sw.js` in secure web/PWA origins, detects waiting updates, and relays SW messages. */
 export function registerPwaServiceWorker(callbacks: {
   enabled: boolean;
   onUpdateAvailable: () => void;
   onNotificationClick: (route: DeepLinkRoute) => void;
+  onPushSubscriptionChanged?: (detail: { resubscribed: boolean; changedAt: number }) => void;
 }): PwaSwHandle {
   let waitingWorker: ServiceWorker | null = null;
   let controller: ServiceWorker | null = null;
@@ -172,7 +349,12 @@ export function registerPwaServiceWorker(callbacks: {
   let disposed = false;
 
   const onMessage = (event: MessageEvent) => {
-    const data = event.data as { type?: string; route?: DeepLinkRoute } | null;
+    const data = event.data as {
+      type?: string;
+      route?: DeepLinkRoute;
+      resubscribed?: boolean;
+      changedAt?: number;
+    } | null;
     if (data?.type === 'CLIORA_NOTIFICATION_CLICK' && data.route) {
       callbacks.onNotificationClick({
         hostId: data.route.hostId ?? null,
@@ -180,6 +362,13 @@ export function registerPwaServiceWorker(callbacks: {
         sessionKind: data.route.sessionKind ?? null,
         kind: data.route.kind ?? null,
       });
+    } else if (data?.type === 'CLIORA_PUSH_SUBSCRIPTION_CHANGED') {
+      const detail = {
+        resubscribed: Boolean(data.resubscribed),
+        changedAt: typeof data.changedAt === 'number' ? data.changedAt : Date.now(),
+      };
+      markPushResyncPending(detail);
+      callbacks.onPushSubscriptionChanged?.(detail);
     }
   };
 
@@ -194,8 +383,7 @@ export function registerPwaServiceWorker(callbacks: {
     window.location.reload();
   };
 
-  if (
-    callbacks.enabled &&
+  const isBrowserSwContext =
     typeof window !== 'undefined' &&
     typeof navigator !== 'undefined' &&
     'serviceWorker' in navigator &&
@@ -204,39 +392,45 @@ export function registerPwaServiceWorker(callbacks: {
       window.location.hostname === 'localhost' ||
       window.location.hostname === '127.0.0.1') &&
     (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
-    !isNativeTauriOrigin(window.location.protocol, window.location.hostname)
-  ) {
-    controller = navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener('message', onMessage);
-    navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+    !isNativeTauriOrigin(window.location.protocol, window.location.hostname);
 
-    void navigator.serviceWorker
-      .register('/sw.js', { scope: '/' })
-      .then((reg) => {
-        if (disposed) return;
-        activeRegistration = reg;
-        if (reg.waiting && navigator.serviceWorker.controller) {
-          waitingWorker = reg.waiting;
-          callbacks.onUpdateAvailable();
-        }
-        reg.addEventListener('updatefound', () => {
-          const installing = reg.installing;
-          if (!installing) return;
-          installing.addEventListener('statechange', () => {
-            if (
-              installing.state === 'installed' &&
-              navigator.serviceWorker.controller &&
-              !disposed
-            ) {
-              waitingWorker = reg.waiting ?? installing;
-              callbacks.onUpdateAvailable();
-            }
+  if (isBrowserSwContext) {
+    navigator.serviceWorker.addEventListener?.('message', onMessage);
+  }
+
+  if (callbacks.enabled && isBrowserSwContext) {
+    controller = navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener?.('controllerchange', onControllerChange);
+
+    if (typeof navigator.serviceWorker.register === 'function') {
+      void navigator.serviceWorker
+        .register('/sw.js', { scope: '/' })
+        .then((reg) => {
+          if (disposed) return;
+          activeRegistration = reg;
+          if (reg.waiting && navigator.serviceWorker.controller) {
+            waitingWorker = reg.waiting;
+            callbacks.onUpdateAvailable();
+          }
+          reg.addEventListener('updatefound', () => {
+            const installing = reg.installing;
+            if (!installing) return;
+            installing.addEventListener('statechange', () => {
+              if (
+                installing.state === 'installed' &&
+                navigator.serviceWorker.controller &&
+                !disposed
+              ) {
+                waitingWorker = reg.waiting ?? installing;
+                callbacks.onUpdateAvailable();
+              }
+            });
           });
+        })
+        .catch(() => {
+          // Silent graceful degradation on non-HTTPS / restricted contexts (R7)
         });
-      })
-      .catch(() => {
-        // Silent graceful degradation on non-HTTPS / restricted contexts (R7)
-      });
+    }
   }
 
   return {

@@ -1305,6 +1305,23 @@ test("RelayFrame codec, WebMobileStore persistence/secret isolation, and PWA man
     const iconFile = path.join(MOBILE_APP_DIR, 'public', rel);
     assert.ok(fs.existsSync(iconFile), `Missing PWA icon referenced by manifest: ${icon.src}`);
   }
+  assert.ok(Array.isArray(manifest.shortcuts) && manifest.shortcuts.length >= 2, 'manifest must define shortcuts');
+  const shortcutUrls = manifest.shortcuts.map((s) => s.url);
+  assert.ok(shortcutUrls.includes('/?action=new'), 'manifest shortcuts must include /?action=new');
+  assert.ok(shortcutUrls.includes('/?action=search'), 'manifest shortcuts must include /?action=search');
+  for (const shortcut of manifest.shortcuts) {
+    for (const icon of shortcut.icons ?? []) {
+      const iconFile = path.join(MOBILE_APP_DIR, 'public', icon.src.replace(/^\/+/, ''));
+      assert.ok(fs.existsSync(iconFile), `Missing shortcut icon: ${icon.src}`);
+    }
+  }
+  assert.equal(manifest.share_target?.action, '/');
+  assert.equal(manifest.share_target?.method, 'GET');
+  assert.deepEqual(manifest.share_target?.params, {
+    title: 'share_title',
+    text: 'share_text',
+    url: 'share_url',
+  });
 
   const html = fs.readFileSync(htmlPath, 'utf8');
   assert.ok(html.includes('rel="manifest"'), 'index.html must link manifest.webmanifest');
@@ -3118,7 +3135,10 @@ test("SW security invariants, LAN discovery, and M2 remoteRpc wrappers", async (
   assert.ok(swPublic.includes('SKIP_WAITING'));
   assert.ok(swPublic.includes("addEventListener('push'"));
   assert.ok(swPublic.includes("addEventListener('notificationclick'"));
+  assert.ok(swPublic.includes("addEventListener('pushsubscriptionchange'"));
   assert.ok(swPublic.includes('CLIORA_NOTIFICATION_CLICK'));
+  assert.ok(swPublic.includes('CLIORA_PUSH_SUBSCRIPTION_CHANGED'));
+  assert.ok(swPublic.includes('share_text'));
   // Strictly zero lock-screen blind allow/deny action buttons in Web Push notification
   assert.equal(/\bactions\s*:\s*\[/.test(swPublic), false);
 
