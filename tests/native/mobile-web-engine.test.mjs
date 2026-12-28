@@ -4447,3 +4447,173 @@ test('scripts/mobile-release.mjs patches Android and iOS projects cleanly in iso
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test('WebCompanionEngine Relay Pong timeout closes blackholed waiting_room and auto-reconnects', async () => {
+  const hostKp = WebIdentityKeyPair.generate();
+  const relayUrl = 'wss://relay-pong-timeout.example.com/ws';
+  const roomId = 'room-pong-timeout';
+  const roomTokenB64 = encodeBase64(utf8ToBytes('relay-pong-secret-key-32-bytes!!'));
+  const registry = createMockWsRegistry();
+  const now = Math.floor(Date.now() / 1000);
+  const ticket = issuePairingTicket(
+    hostKp,
+    'Blackhole Relay Desktop',
+    [{ kind: 'relay', url: relayUrl, priority: 40 }],
+    { relayRoomId: roomId, relayRoomTokenB64: roomTokenB64, nowSecs: now, ttlSecs: 300 },
+  );
+
+  let pairedDevicePub = null;
+  let connectionCount = 0;
+  let waitingRoomPingsSeen = 0;
+  let waitingRoomClosedByClient = false;
+
+  registry.register(relayUrl, (peer) => {
+    connectionCount += 1;
+    const connIdx = connectionCount;
+    let registered = false;
+    let stage = 'init';
+    let serverHs = null;
+    let serverCipher = null;
+
+    const sendForwarded = (payload) => {
+      peer.sendBinary(encodeRelayFrame({ type: 'forward', conn_id: `c-${connIdx}`, payload }));
+    };
+
+    peer.onClientClose = () => {
+      if (connIdx === 2) {
+        waitingRoomClosedByClient = true;
+      }
+    };
+
+    peer.onClientMessage = (bytes) => {
+      const frame = decodeRelayFrame(bytes);
+      if (!registered) {
+        assert.equal(frame.type, 'register');
+        registered = true;
+        // Conn 1: pair while host is online.
+        // Conn 2: host_online = false (enters waiting_room), answers 1st ping then blackholes.
+        // Conn 3: host_online = true (auto-reconnected after waiting_room Pong timeout).
+        peer.sendBinary(
+          encodeRelayFrame({
+            type: 'registered',
+            data: {
+              room_id: roomId,
+              role: 'client',
+              conn_id: `c-${connIdx}`,
+              host_online: connIdx !== 2,
+            },
+          }),
+        );
+        return;
+      }
+
+      if (frame.type === 'ping') {
+        if (connIdx === 2) {
+          waitingRoomPingsSeen += 1;
+          // Answer only the first ping so counter resets once, then blackhole subsequent pings.
+          if (waitingRoomPingsSeen === 1) {
+            peer.sendBinary(encodeRelayFrame({ type: 'pong', timestamp: frame.timestamp }));
+          }
+          return;
+        }
+        peer.sendBinary(encodeRelayFrame({ type: 'pong', timestamp: frame.timestamp }));
+        return;
+      }
+
+      if (frame.type !== 'forward') return;
+
+      if (stage === 'init') {
+        const msg = JSON.parse(bytesToUtf8(frame.payload));
+        if (msg.stage === 'pair_request') {
+          pairedDevicePub = WebPublicIdentity.fromB64(msg.device_pubkey_b64);
+          const resp = signPairResponse(
+            hostKp,
+            msg.ticket_id,
+            'Blackhole Relay Desktop',
+            pairedDevicePub,
+            'control',
+            [{ kind: 'relay', url: relayUrl, priority: 40 }],
+            roomId,
+            now,
+          );
+          sendForwarded(utf8ToBytes(JSON.stringify({ stage: 'pair_response', ...resp })));
+          return;
+        }
+        if (msg.stage === 'client_hello') {
+          const { handshake, serverHello } = WebServerHandshake.respond(
+            hostKp,
+            msg,
+            pairedDevicePub,
+            'control',
+            true,
+          );
+          serverHs = handshake;
+          stage = 'await_finish';
+          sendForwarded(utf8ToBytes(JSON.stringify({ stage: 'server_hello', ...serverHello })));
+          return;
+        }
+      } else if (stage === 'await_finish') {
+        const msg = JSON.parse(bytesToUtf8(frame.payload));
+        const { cipher } = serverHs.verifyClientFinish(msg);
+        serverCipher = cipher;
+        stage = 'encrypted';
+      } else if (stage === 'encrypted') {
+        const wire = serverCipher.decryptJson(frame.payload);
+        if (wire.type === 'request' && wire.request.method === 'subscribe') {
+          sendForwarded(
+            serverCipher.encryptJson({
+              type: 'response',
+              id: wire.id,
+              result: {
+                status: 'ok',
+                data: {
+                  kind: 'subscribed',
+                  payload: { acp_catchups: [], pty_replays: [], attention: [], secret_notices: [] },
+                },
+              },
+            }),
+          );
+        }
+      }
+    };
+  });
+
+  const engine = new WebCompanionEngine({
+    storage: new MemoryStorage(),
+    webSocketFactory: registry.factory,
+    pageOrigin: { protocol: 'https:', host: 'relay-pong-timeout.example.com' },
+    autoReconnect: true,
+    reconnectInitialBackoffMs: 25,
+    reconnectMaxBackoffMs: 80,
+    heartbeatIntervalMs: 0,
+    consumeLocationHash: false,
+    transport: { relayHeartbeatIntervalMs: 35 },
+  });
+
+  try {
+    // Conn 1: pair host cleanly.
+    const pairRes = await engine.invoke('mobile_pair_host', { uri: encodePairingUri(ticket) });
+    assert.equal(pairRes.transport, 'relay');
+
+    // Conn 2: connect while host is offline -> enters waiting_room (`host_offline`).
+    const connStatus = await engine.invoke('mobile_connect', {});
+    assert.equal(connStatus.state, 'host_offline');
+    assert.equal(connectionCount, 2);
+
+    // Wait for waiting_room Pong timeout to close Conn 2 and auto-reconnect to Conn 3 (`connected`).
+    const deadline = Date.now() + 3000;
+    while (engine.getConnectionStatus().state !== 'connected' && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    assert.equal(waitingRoomClosedByClient, true, 'blackholed waiting_room socket must be actively closed');
+    assert.ok(
+      waitingRoomPingsSeen >= 3,
+      `expected >= 3 pings in waiting_room (1 answered + 2 unanswered), got ${waitingRoomPingsSeen}`,
+    );
+    assert.equal(connectionCount, 3, 'engine must auto-reconnect after relay heartbeat timeout');
+    assert.equal(engine.getConnectionStatus().state, 'connected');
+  } finally {
+    engine.dispose();
+  }
+});

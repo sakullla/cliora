@@ -1336,6 +1336,7 @@ export const mobileRemote = {
     }),
   startQuickTunnel: () => command<MobileRemoteStatus>('mobile_remote_start_quick_tunnel'),
   stopQuickTunnel: () => command<MobileRemoteStatus>('mobile_remote_stop_quick_tunnel'),
+  reconnectRelay: () => command<MobileRemoteStatus>('mobile_remote_reconnect_relay'),
   diagnose: (stage?: MobileDiagnosticStage, retryRelay = false) =>
     command<MobileRemoteDiagnosis>('mobile_remote_diagnose', { stage, retryRelay }),
   listDevices: (includeRevoked = false) => command<PairedDeviceRecord[]>('mobile_remote_list_devices', { includeRevoked }),

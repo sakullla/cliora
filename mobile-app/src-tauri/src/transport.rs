@@ -978,6 +978,7 @@ pub async fn connect_and_handshake_with_options(
     }
 }
 
+#[derive(Debug)]
 enum RouteOpenError {
     Skipped(String),
     HostOffline(String),
@@ -1178,34 +1179,47 @@ async fn open_relay_ws(
         .encode()
         .map_err(|err| RouteOpenError::Failed(format!("relay register encode failed: {err}")))?;
 
-    ws_sink
-        .send(Message::Binary(register_bytes.into()))
-        .await
-        .map_err(|err| RouteOpenError::Failed(format!("relay register send failed: {err}")))?;
+    tokio::time::timeout(
+        connect_timeout,
+        ws_sink.send(Message::Binary(register_bytes.into())),
+    )
+    .await
+    .map_err(|_| RouteOpenError::Failed("relay register send timed out".to_owned()))?
+    .map_err(|err| RouteOpenError::Failed(format!("relay register send failed: {err}")))?;
 
-    let registered = match tokio::time::timeout(connect_timeout, ws_source.next()).await {
-        Ok(Some(Ok(Message::Binary(bytes)))) => {
-            RelayFrame::decode(&bytes).map_err(|err| RouteOpenError::Failed(err.to_string()))?
-        }
-        Ok(Some(Ok(Message::Close(_)))) | Ok(None) => {
-            return Err(RouteOpenError::Failed(
-                "relay closed connection before registration confirmation".to_owned(),
-            ));
-        }
-        Ok(Some(Err(err))) => {
-            return Err(RouteOpenError::Failed(format!(
-                "relay registration read failed: {err}"
-            )));
-        }
-        Ok(Some(Ok(_))) => {
-            return Err(RouteOpenError::Failed(
-                "relay returned non-binary registration response".to_owned(),
-            ));
-        }
-        Err(_) => {
-            return Err(RouteOpenError::Failed(
-                "relay registration timed out".to_owned(),
-            ));
+    let reg_deadline = tokio::time::Instant::now() + connect_timeout;
+    let registered = loop {
+        match tokio::time::timeout_at(reg_deadline, ws_source.next()).await {
+            Ok(Some(Ok(Message::Binary(bytes)))) => {
+                break RelayFrame::decode(&bytes)
+                    .map_err(|err| RouteOpenError::Failed(err.to_string()))?;
+            }
+            Ok(Some(Ok(Message::Ping(payload)))) => {
+                let _ =
+                    tokio::time::timeout_at(reg_deadline, ws_sink.send(Message::Pong(payload)))
+                        .await;
+            }
+            Ok(Some(Ok(Message::Pong(_) | Message::Frame(_)))) => {}
+            Ok(Some(Ok(Message::Close(_)))) | Ok(None) => {
+                return Err(RouteOpenError::Failed(
+                    "relay closed connection before registration confirmation".to_owned(),
+                ));
+            }
+            Ok(Some(Err(err))) => {
+                return Err(RouteOpenError::Failed(format!(
+                    "relay registration read failed: {err}"
+                )));
+            }
+            Ok(Some(Ok(_))) => {
+                return Err(RouteOpenError::Failed(
+                    "relay returned non-binary registration response".to_owned(),
+                ));
+            }
+            Err(_) => {
+                return Err(RouteOpenError::Failed(
+                    "relay registration timed out".to_owned(),
+                ));
+            }
         }
     };
 
@@ -1251,6 +1265,9 @@ async fn open_relay_ws(
     let (outbound_tx, mut outbound_rx) = mpsc::channel::<Vec<u8>>(TRANSPORT_QUEUE_CAPACITY);
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
+    const MAX_UNANSWERED_RELAY_PINGS: u32 = 2;
+    let write_timeout = connect_timeout.clamp(Duration::from_secs(1), Duration::from_secs(10));
+
     let driver_task = tokio::spawn(async move {
         let mut heartbeat = tokio::time::interval(heartbeat_interval);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1258,19 +1275,41 @@ async fn open_relay_ws(
 
         let mut sent_terminal = false;
         let mut close_reason: Option<String> = None;
+        let mut unanswered_relay_pings: u32 = 0;
 
         loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
-                        let _ = ws_sink.send(Message::Close(None)).await;
+                        let _ = tokio::time::timeout(
+                            Duration::from_millis(250),
+                            ws_sink.send(Message::Close(None)),
+                        )
+                        .await;
                         break;
                     }
                 }
                 _ = heartbeat.tick() => {
+                    if unanswered_relay_pings >= MAX_UNANSWERED_RELAY_PINGS {
+                        close_reason = Some("relay heartbeat timeout".to_owned());
+                        let _ = tokio::time::timeout(
+                            Duration::from_millis(250),
+                            ws_sink.send(Message::Close(None)),
+                        )
+                        .await;
+                        break;
+                    }
+                    unanswered_relay_pings = unanswered_relay_pings.saturating_add(1);
                     let ping = RelayFrame::Ping { timestamp: unix_now_secs() };
                     if let Ok(encoded) = ping.encode() {
-                        if ws_sink.send(Message::Binary(encoded.into())).await.is_err() {
+                        if !matches!(
+                            tokio::time::timeout(
+                                write_timeout,
+                                ws_sink.send(Message::Binary(encoded.into())),
+                            )
+                            .await,
+                            Ok(Ok(()))
+                        ) {
                             close_reason = Some("relay heartbeat send failed".to_owned());
                             break;
                         }
@@ -1278,7 +1317,11 @@ async fn open_relay_ws(
                 }
                 maybe_out = outbound_rx.recv() => {
                     let Some(payload) = maybe_out else {
-                        let _ = ws_sink.send(Message::Close(None)).await;
+                        let _ = tokio::time::timeout(
+                            Duration::from_millis(250),
+                            ws_sink.send(Message::Close(None)),
+                        )
+                        .await;
                         break;
                     };
                     let forward = RelayFrame::Forward {
@@ -1287,7 +1330,14 @@ async fn open_relay_ws(
                     };
                     match forward.encode() {
                         Ok(encoded) => {
-                            if ws_sink.send(Message::Binary(encoded.into())).await.is_err() {
+                            if !matches!(
+                                tokio::time::timeout(
+                                    write_timeout,
+                                    ws_sink.send(Message::Binary(encoded.into())),
+                                )
+                                .await,
+                                Ok(Ok(()))
+                            ) {
                                 close_reason = Some("relay forward write failed".to_owned());
                                 for _ in 0..16 {
                                     match tokio::time::timeout(Duration::from_millis(25), ws_source.next()).await {
@@ -1326,47 +1376,59 @@ async fn open_relay_ws(
                     match maybe_in {
                         Some(Ok(Message::Binary(data))) => {
                             match RelayFrame::decode(&data) {
-                                Ok(RelayFrame::Forward { payload, .. }) => {
-                                    if inbound_tx.send(TransportFrame::Payload(payload)).await.is_err() {
-                                        break;
-                                    }
-                                }
-                                Ok(RelayFrame::HostOffline { reason, .. }) => {
-                                    if inbound_tx.send(TransportFrame::HostOffline(reason)).await.is_err() {
-                                        break;
-                                    }
-                                    if !keep_waiting {
-                                        sent_terminal = true;
-                                        break;
-                                    }
-                                }
-                                Ok(RelayFrame::HostOnline { .. }) => {
-                                    if inbound_tx.send(TransportFrame::HostOnline).await.is_err() {
-                                        break;
-                                    }
-                                }
-                                Ok(RelayFrame::Ping { timestamp }) => {
-                                    if let Ok(pong) = (RelayFrame::Pong { timestamp }).encode() {
-                                        if ws_sink.send(Message::Binary(pong.into())).await.is_err() {
+                                Ok(frame) => {
+                                    unanswered_relay_pings = 0;
+                                    match frame {
+                                        RelayFrame::Forward { payload, .. } => {
+                                            if inbound_tx.send(TransportFrame::Payload(payload)).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                        RelayFrame::HostOffline { reason, .. } => {
+                                            if inbound_tx.send(TransportFrame::HostOffline(reason)).await.is_err() {
+                                                break;
+                                            }
+                                            if !keep_waiting {
+                                                sent_terminal = true;
+                                                break;
+                                            }
+                                        }
+                                        RelayFrame::HostOnline { .. } => {
+                                            if inbound_tx.send(TransportFrame::HostOnline).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                        RelayFrame::Ping { timestamp } => {
+                                            if let Ok(pong) = (RelayFrame::Pong { timestamp }).encode() {
+                                                if !matches!(
+                                                    tokio::time::timeout(
+                                                        write_timeout,
+                                                        ws_sink.send(Message::Binary(pong.into())),
+                                                    )
+                                                    .await,
+                                                    Ok(Ok(()))
+                                                ) {
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        RelayFrame::Pong { .. } => {}
+                                        RelayFrame::Error { code: RelayErrorCode::HostOffline, message } => {
+                                            if inbound_tx.send(TransportFrame::HostOffline(message)).await.is_err() {
+                                                break;
+                                            }
+                                            if !keep_waiting {
+                                                sent_terminal = true;
+                                                break;
+                                            }
+                                        }
+                                        RelayFrame::Error { code, message } => {
+                                            close_reason = Some(format!("relay error ({code:?}): {message}"));
                                             break;
                                         }
+                                        _ => {}
                                     }
                                 }
-                                Ok(RelayFrame::Pong { .. }) => {}
-                                Ok(RelayFrame::Error { code: RelayErrorCode::HostOffline, message }) => {
-                                    if inbound_tx.send(TransportFrame::HostOffline(message)).await.is_err() {
-                                        break;
-                                    }
-                                    if !keep_waiting {
-                                        sent_terminal = true;
-                                        break;
-                                    }
-                                }
-                                Ok(RelayFrame::Error { code, message }) => {
-                                    close_reason = Some(format!("relay error ({code:?}): {message}"));
-                                    break;
-                                }
-                                Ok(_) => {}
                                 Err(err) => {
                                     close_reason = Some(format!("malformed relay frame: {err}"));
                                     break;
@@ -1374,7 +1436,14 @@ async fn open_relay_ws(
                             }
                         }
                         Some(Ok(Message::Ping(payload))) => {
-                            if ws_sink.send(Message::Pong(payload)).await.is_err() {
+                            if !matches!(
+                                tokio::time::timeout(
+                                    write_timeout,
+                                    ws_sink.send(Message::Pong(payload)),
+                                )
+                                .await,
+                                Ok(Ok(()))
+                            ) {
                                 break;
                             }
                         }
@@ -1620,5 +1689,108 @@ mod tests {
         assert_eq!(native_preview, web_preview);
         assert_eq!(web_preview.host_name, "Studio Desktop");
         assert_eq!(web_preview.ticket_id, ticket.ticket_id);
+    }
+
+    #[tokio::test]
+    async fn open_relay_ws_skips_register_ws_ping_and_closes_on_unanswered_pings_in_waiting_room() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock relay");
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/ws");
+        let room_id = "native-wait-room";
+        let token = b"native-relay-secret-token-32bytes";
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut ws = tokio_tungstenite::accept_async(stream).await.expect("ws");
+
+            // Consume Register frame.
+            let Some(Ok(Message::Binary(reg_bytes))) = ws.next().await else {
+                panic!("expected Register");
+            };
+            assert!(matches!(
+                RelayFrame::decode(&reg_bytes).expect("decode Register"),
+                RelayFrame::Register(_)
+            ));
+
+            // Send WS Ping + Pong before Registered (host_online = false -> waiting room).
+            ws.send(Message::Ping(vec![7, 8].into())).await.unwrap();
+            ws.send(Message::Pong(vec![9].into())).await.unwrap();
+            let ack = RelayFrame::Registered(mobile_protocol::RelayRegistered {
+                room_id: room_id.to_owned(),
+                role: RelayRole::Client,
+                conn_id: "client-wait-1".to_owned(),
+                host_online: false,
+            });
+            ws.send(Message::Binary(ack.encode().unwrap().into()))
+                .await
+                .unwrap();
+
+            // Answer the 1st RelayFrame::Ping with Pong (resets counter), then silently blackhole
+            // subsequent Pings (even while sending WS-level Ping frames) until client closes.
+            let mut answered_first_ping = false;
+            let mut ws_ping_tick = tokio::time::interval(Duration::from_millis(20));
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            let mut received_pings = 0usize;
+            while tokio::time::Instant::now() < deadline {
+                tokio::select! {
+                    _ = ws_ping_tick.tick() => {
+                        if ws.send(Message::Ping(vec![1].into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    msg = ws.next() => {
+                        match msg {
+                            Some(Ok(Message::Binary(bytes))) => {
+                                if let Ok(RelayFrame::Ping { timestamp }) = RelayFrame::decode(&bytes) {
+                                    received_pings += 1;
+                                    if !answered_first_ping {
+                                        answered_first_ping = true;
+                                        let pong = RelayFrame::Pong { timestamp }.encode().unwrap();
+                                        let _ = ws.send(Message::Binary(pong.into())).await;
+                                    }
+                                }
+                            }
+                            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            received_pings
+        });
+
+        let (mut transport, host_online) = open_relay_ws(
+            &ws_url,
+            room_id,
+            token,
+            Duration::from_secs(2),
+            Duration::from_millis(45),
+            true,
+        )
+        .await
+        .expect("open_relay_ws in waiting room should succeed despite pre-register WS Ping");
+        assert!(!host_online);
+
+        // First ping gets Pong -> stays alive; next two pings are unanswered -> closes with timeout.
+        let closed = tokio::time::timeout(Duration::from_secs(2), transport.recv())
+            .await
+            .expect("waiting room transport must detect dead relay via Pong timeout");
+        match closed {
+            Some(TransportFrame::Closed(Some(reason))) => {
+                assert_eq!(reason, "relay heartbeat timeout");
+            }
+            other => panic!("expected Closed(relay heartbeat timeout), got {other:?}"),
+        }
+
+        let ping_count = tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("server join timeout")
+            .expect("server panicked");
+        assert!(
+            ping_count >= 3,
+            "expected at least 3 pings (1 answered + 2 unanswered), got {ping_count}"
+        );
     }
 }

@@ -483,6 +483,25 @@ export function RemoteControlSettings({
     void applyConfigUpdate('relay-clear', { relayToken: '' }, t('settings.mobileRemote.networkSaved'));
   };
 
+  const handleReconnectRelay = async () => {
+    setSavingKey('relay-reconnect');
+    setBanner(null);
+    try {
+      const next = await mobileRemote.reconnectRelay();
+      if (!mountedRef.current) return;
+      applyFreshStatus(next, false);
+      setBanner({ tone: 'success', text: t('settings.mobileRemote.reconnectRelayNotice') });
+    } catch (error) {
+      if (mountedRef.current) {
+        setBanner({ tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.reconnectRelayFailed')) });
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSavingKey((current) => (current === 'relay-reconnect' ? null : current));
+      }
+    }
+  };
+
   const handleGenerateRelayCredentials = () => {
     const generated = generateRelayCredentials();
     setRelayRoomDraft(generated.roomId);
@@ -1484,6 +1503,9 @@ export function RemoteControlSettings({
                 {status.relay.state === 'error' && (
                   <Badge tone="danger" dot>{relayStateLabel(status.relay.state)}</Badge>
                 )}
+                {status.relay.state === 'connecting' && (
+                  <Badge tone="info" dot>{relayStateLabel(status.relay.state)}</Badge>
+                )}
                 {quickTunnel.state === 'running' && (
                   <Badge tone="success" dot>{quickTunnelStateLabel(quickTunnel.state)}</Badge>
                 )}
@@ -1508,7 +1530,11 @@ export function RemoteControlSettings({
                 </div>
 
                 {(config.relayUrl || status.relay.state !== 'disabled') && (
-                  <RelayVerification status={status} onPair={openPairSubView} />
+                  <RelayVerification
+                    status={status}
+                    onPair={openPairSubView}
+                    onStatusChange={(next) => applyFreshStatus(next, false)}
+                  />
                 )}
 
                 {diagnosis && (
@@ -1795,16 +1821,33 @@ export function RemoteControlSettings({
                               </div>
                               <p>{t('settings.mobileRemote.customRelayHint')}</p>
                             </div>
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              data-generate-relay-config=""
-                              icon={<Icon name="sparkle" size={14} />}
-                              onClick={handleGenerateRelayCredentials}
-                            >
-                              {t('settings.mobileRemote.relayGenerateButton')}
-                            </Button>
+                            <div className={styles.sectionActions}>
+                              {config.enabled && config.relayUrl.trim() && config.relayRoomId.trim() && config.hasRelayToken && (
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  data-reconnect-relay=""
+                                  disabled={savingKey !== null}
+                                  icon={<Icon name="refresh" size={14} />}
+                                  onClick={() => void handleReconnectRelay()}
+                                >
+                                  {savingKey === 'relay-reconnect'
+                                    ? t('settings.mobileRemote.reconnectingRelay')
+                                    : t('settings.mobileRemote.reconnectRelayButton')}
+                                </Button>
+                              )}
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                data-generate-relay-config=""
+                                icon={<Icon name="sparkle" size={14} />}
+                                onClick={handleGenerateRelayCredentials}
+                              >
+                                {t('settings.mobileRemote.relayGenerateButton')}
+                              </Button>
+                            </div>
                           </div>
 
                           <div className={styles.formGrid}>

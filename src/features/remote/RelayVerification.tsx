@@ -12,7 +12,15 @@ type Stage = typeof stages[number];
 type Result = { checkedAt: number; code: string; status: 'ok' | 'warn' | 'error' | 'unconfigured' };
 type Report = Partial<Record<Stage, Result>>;
 
-export function RelayVerification({ status, onPair }: { status: MobileRemoteStatus; onPair: () => void }) {
+export function RelayVerification({
+  status,
+  onPair,
+  onStatusChange,
+}: {
+  status: MobileRemoteStatus;
+  onPair: () => void;
+  onStatusChange?: (next: MobileRemoteStatus) => void;
+}) {
   const { t, i18n } = useTranslation();
   const generation = useRef(0);
   const [results, setResults] = useState<Report>({});
@@ -32,6 +40,16 @@ export function RelayVerification({ status, onPair }: { status: MobileRemoteStat
     const current = ++generation.current;
     setCopied(null);
     if (steps.length > 1) setResults({});
+    if (retry) {
+      setRunning(steps[0] ?? 'relay_host');
+      try {
+        const next = await mobileRemote.reconnectRelay();
+        if (generation.current !== current) return;
+        onStatusChange?.(next);
+      } catch {
+        // Fall back to `diagnose(..., true)` if reconnect command is unavailable.
+      }
+    }
     for (const stage of steps) {
       setRunning(stage);
       let result: Result;

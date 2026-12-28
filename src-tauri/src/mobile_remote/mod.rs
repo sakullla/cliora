@@ -865,6 +865,13 @@ pub(crate) fn config_update_requires_full_restart(
         || prev.host_name != saved.host_name
 }
 
+pub(crate) fn relay_config_is_complete(cfg: &MobileRemoteConfig) -> bool {
+    cfg.enabled
+        && !cfg.relay_url.trim().is_empty()
+        && !cfg.relay_room_id.trim().is_empty()
+        && cfg.has_relay_token
+}
+
 pub(crate) fn config_update_requires_relay_only_restart(
     prev: &MobileRemoteConfig,
     saved: &MobileRemoteConfig,
@@ -876,6 +883,26 @@ pub(crate) fn config_update_requires_relay_only_restart(
             || prev.relay_room_id != saved.relay_room_id
             || prev.has_relay_token != saved.has_relay_token
             || relay_token_updated)
+}
+
+pub(crate) fn should_restart_relay_bridge_on_save(
+    prev: &MobileRemoteConfig,
+    saved: &MobileRemoteConfig,
+    relay_token_updated: bool,
+    relay_fields_submitted: bool,
+    current_relay_state: Option<&str>,
+) -> bool {
+    if config_update_requires_full_restart(prev, saved) || !saved.enabled {
+        return false;
+    }
+    if config_update_requires_relay_only_restart(prev, saved, relay_token_updated) {
+        return true;
+    }
+    // Saving the relay form with a blank password field (keeping the stored token) still
+    // rebuilds the relay bridge whenever it is missing or not in a healthy `connected` state.
+    relay_fields_submitted
+        && relay_config_is_complete(saved)
+        && current_relay_state != Some("connected")
 }
 
 /// Smoothly rebuild ONLY the outbound relay bridge without restarting the local direct listener
@@ -948,12 +975,40 @@ async fn restart_relay_bridge_only(
     off_runtime(move || build_status(&db, config, host_fingerprint)).await
 }
 
+/// Immediately cancel and rebuild the outbound relay bridge using the already-stored relay
+/// room token in the OS credential store, without requiring the user to re-enter the password.
+pub async fn reconnect_relay(
+    db: Arc<Database>,
+    app: Option<AppHandle>,
+) -> Result<MobileRemoteStatus, String> {
+    let (_, config) = host_identity(&db).await?;
+    if !config.enabled {
+        return Err("请先开启“手机远程控制”服务后再重连中继".to_owned());
+    }
+    if config.relay_url.trim().is_empty()
+        || config.relay_room_id.trim().is_empty()
+        || !config.has_relay_token
+    {
+        return Err("请先完整配置中继地址、房间 ID 和密钥".to_owned());
+    }
+    if normalize_ws_url(&config.relay_url).is_none() {
+        return Err("中继地址格式无效".to_owned());
+    }
+    let stored_token = off_runtime(|| load_relay_room_token(&AppCredentialStore)).await?;
+    if stored_token.is_none() {
+        return Err("未找到已保存的中继密钥，请重新保存中继密钥".to_owned());
+    }
+    restart_relay_bridge_only(db, app).await
+}
+
 pub async fn update_config(
     db: Arc<Database>,
     app: Option<AppHandle>,
     update: MobileRemoteConfigUpdate,
 ) -> Result<MobileRemoteStatus, String> {
     let relay_token_updated = update.relay_token.is_some();
+    let relay_fields_submitted =
+        update.relay_url.is_some() || update.relay_room_id.is_some() || relay_token_updated;
     let (db, prev, saved) = off_runtime(move || {
         let prev = load_config(&db)?;
         let saved = save_config(&db, &AppCredentialStore, update)?;
@@ -964,7 +1019,17 @@ pub async fn update_config(
     if config_update_requires_full_restart(&prev, &saved) {
         return apply_runtime_state(db, app).await;
     }
-    if config_update_requires_relay_only_restart(&prev, &saved, relay_token_updated) {
+    let current_relay_state = runtime()
+        .lock()
+        .ok()
+        .and_then(|slot| slot.relay_bridge.as_ref().map(|bridge| bridge.status().state));
+    if should_restart_relay_bridge_on_save(
+        &prev,
+        &saved,
+        relay_token_updated,
+        relay_fields_submitted,
+        current_relay_state.as_deref(),
+    ) {
         if saved.enabled {
             crate::power::set_remote_keep_awake(saved.keep_awake);
         }
@@ -1128,7 +1193,7 @@ pub async fn diagnose(
     retry_relay: bool,
 ) -> Result<MobileRemoteDiagnosis, String> {
     let (_, config) = host_identity(&db).await?;
-    let (bound_port, listen_error, quick_tunnel) = {
+    let (bound_port, listen_error, quick_tunnel, need_rebuild_relay) = {
         let slot = runtime()
             .lock()
             .map_err(|_| "远程控制运行态锁不可用".to_owned())?;
@@ -1139,9 +1204,12 @@ pub async fn diagnose(
             .as_ref()
             .map(QuickTunnelHandle::status)
             .unwrap_or_else(idle_quick_tunnel_status);
+        let mut need_rebuild = false;
         if retry_relay && config.enabled {
             if let Some(bridge) = &slot.relay_bridge {
-                bridge.retry_now();
+                bridge.reconnect_now();
+            } else if relay_config_is_complete(&config) {
+                need_rebuild = true;
             }
         }
         if stage == Some(diagnose::DiagnosticStage::RelayDevice) {
@@ -1160,8 +1228,11 @@ pub async fn diagnose(
                 }],
             });
         }
-        (port, err, qt)
+        (port, err, qt, need_rebuild)
     };
+    if need_rebuild_relay {
+        let _ = restart_relay_bridge_only(Arc::clone(&db), None).await;
+    }
     let relay_token = if matches!(stage, None | Some(diagnose::DiagnosticStage::RelayRoom | diagnose::DiagnosticStage::RelayHost)) {
         off_runtime(|| load_relay_room_token(&AppCredentialStore)).await.ok().flatten()
     } else {
@@ -1900,5 +1971,69 @@ mod tests {
         }));
 
         server.shutdown().await;
+    }
+
+    #[test]
+    fn passwordless_relay_save_triggers_bridge_restart_when_not_connected() {
+        use crate::mobile_remote::storage::MobileRemoteConfig;
+        use crate::mobile_remote::should_restart_relay_bridge_on_save;
+
+        let base = MobileRemoteConfig {
+            enabled: true,
+            relay_url: "wss://relay.example.com/ws".to_owned(),
+            relay_room_id: "room-42".to_owned(),
+            has_relay_token: true,
+            ..Default::default()
+        };
+
+        // Saving the relay form with blank password (relay_token_updated = false,
+        // relay_fields_submitted = true) must rebuild whenever relay is not `connected`.
+        for state in [None, Some("disabled"), Some("connecting"), Some("error")] {
+            assert!(
+                should_restart_relay_bridge_on_save(&base, &base, false, true, state),
+                "expected relay rebuild for state {state:?}"
+            );
+        }
+
+        // Healthy `connected` relay with unchanged config and no new password stays untouched.
+        assert!(!should_restart_relay_bridge_on_save(
+            &base,
+            &base,
+            false,
+            true,
+            Some("connected"),
+        ));
+
+        // Explicit new password still rebuilds even when `connected`.
+        assert!(should_restart_relay_bridge_on_save(
+            &base,
+            &base,
+            true,
+            true,
+            Some("connected"),
+        ));
+
+        // Unrelated setting save (e.g. toggling keep_awake, relay_fields_submitted = false)
+        // does not tear down an in-progress `connecting` attempt.
+        let mut keep_awake_toggled = base.clone();
+        keep_awake_toggled.keep_awake = !base.keep_awake;
+        assert!(!should_restart_relay_bridge_on_save(
+            &base,
+            &keep_awake_toggled,
+            false,
+            false,
+            Some("connecting"),
+        ));
+
+        // Incomplete relay config (no saved token) does not trigger restart.
+        let mut no_token = base.clone();
+        no_token.has_relay_token = false;
+        assert!(!should_restart_relay_bridge_on_save(
+            &no_token,
+            &no_token,
+            false,
+            true,
+            Some("error"),
+        ));
     }
 }

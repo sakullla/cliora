@@ -754,6 +754,7 @@ pub fn run() {
             commands::mobile_remote_issue_pairing_ticket,
             commands::mobile_remote_start_quick_tunnel,
             commands::mobile_remote_stop_quick_tunnel,
+            commands::mobile_remote_reconnect_relay,
             commands::mobile_remote_diagnose,
             commands::mobile_remote_list_devices,
             commands::mobile_remote_set_device_permission,

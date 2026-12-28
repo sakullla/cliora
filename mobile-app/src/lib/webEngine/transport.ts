@@ -86,6 +86,9 @@ export const DEFAULT_WEB_TRANSPORT_CONFIG: WebTransportConfig = {
 /** Happy Eyeballs staggered head-start for the primary/sticky direct route before racing fallbacks (R5). */
 export const HAPPY_EYEBALLS_HEAD_START_MS = 250;
 
+/** Maximum consecutive unanswered relay pings before declaring the relay socket half-open/dead. */
+const MAX_UNANSWERED_RELAY_PINGS = 2;
+
 export type ConnectOutcome =
   | { kind: 'established'; session: EstablishedWebSession }
   | {
@@ -497,6 +500,7 @@ async function openRelayWs(
   let phase: 'registering' | 'live' | 'done' = 'registering';
   let assignedConnId = '';
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let unansweredRelayPings = 0;
   const dispatcher = createOrderedSocketDispatcher();
   const stopHeartbeat = () => {
     if (heartbeatTimer !== null) {
@@ -548,6 +552,8 @@ async function openRelayWs(
       });
       return;
     }
+
+    unansweredRelayPings = 0;
 
     switch (frame.type) {
       case 'forward':
@@ -670,13 +676,39 @@ async function openRelayWs(
             }
             assignedConnId = registeredFrame.data.conn_id;
             phase = 'live';
+            unansweredRelayPings = 0;
             if (heartbeatIntervalMs > 0) {
               heartbeatTimer = setInterval(() => {
                 if (phase !== 'live') return;
+                if (unansweredRelayPings >= MAX_UNANSWERED_RELAY_PINGS) {
+                  phase = 'done';
+                  stopHeartbeat();
+                  try {
+                    ws.close(4000, 'relay heartbeat timeout');
+                  } catch {
+                    // ignore
+                  }
+                  transport.pushInbound({
+                    type: 'closed',
+                    reason: 'relay heartbeat timeout',
+                  });
+                  return;
+                }
+                unansweredRelayPings += 1;
                 try {
                   ws.send(encodeRelayFrame({ type: 'ping', timestamp: unixNowSecs() }));
                 } catch {
-                  // socket close handler will emit closed
+                  phase = 'done';
+                  stopHeartbeat();
+                  try {
+                    ws.close();
+                  } catch {
+                    // ignore
+                  }
+                  transport.pushInbound({
+                    type: 'closed',
+                    reason: 'relay heartbeat send failed',
+                  });
                 }
               }, heartbeatIntervalMs);
             }

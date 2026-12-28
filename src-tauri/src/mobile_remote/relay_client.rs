@@ -5,7 +5,7 @@
 //! opaque E2EE streams through the exact same `session::run_peer_session` state machine as direct WS.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -35,8 +35,36 @@ const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const HEARTBEAT: Duration = Duration::from_secs(DEFAULT_RELAY_HEARTBEAT_SECS);
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(DEFAULT_RELAY_HEARTBEAT_SECS * 3);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(DEFAULT_RELAY_HEARTBEAT_SECS * 2);
 const WAKE_PING_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, Debug)]
+struct RelayTiming {
+    initial_backoff: Duration,
+    max_backoff: Duration,
+    io_timeout: Duration,
+    heartbeat: Duration,
+    response_timeout: Duration,
+    wake_ping_timeout: Duration,
+}
+
+impl Default for RelayTiming {
+    fn default() -> Self {
+        Self {
+            initial_backoff: INITIAL_BACKOFF,
+            max_backoff: MAX_BACKOFF,
+            io_timeout: IO_TIMEOUT,
+            heartbeat: HEARTBEAT,
+            response_timeout: RESPONSE_TIMEOUT,
+            wake_ping_timeout: WAKE_PING_TIMEOUT,
+        }
+    }
+}
+
+enum ConnectionExit {
+    Shutdown,
+    Reconnect,
+}
 
 static SESSION_EPOCH: AtomicU64 = AtomicU64::new(0);
 
@@ -69,14 +97,24 @@ pub(crate) async fn connect_ws_with_system_proxy(
     ws_config: WebSocketConfig,
     io_timeout: Duration,
 ) -> Result<WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>, &'static str> {
-    connect_ws_with_proxy_settings(
-        ws_url,
-        ws_config,
-        io_timeout,
-        crate::remote::proxy::detect(),
-        false,
+    let deadline = Instant::now() + io_timeout;
+    let detect_budget = (io_timeout / 3)
+        .max(Duration::from_millis(250))
+        .min(Duration::from_secs(3))
+        .min(io_timeout);
+    let proxy_settings = timeout(
+        detect_budget,
+        tokio::task::spawn_blocking(crate::remote::proxy::detect),
     )
     .await
+    .ok()
+    .and_then(Result::ok)
+    .flatten();
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err("relay_timeout");
+    }
+    connect_ws_with_proxy_settings(ws_url, ws_config, remaining, proxy_settings, false).await
 }
 
 pub(crate) async fn connect_ws_with_proxy_settings(
@@ -189,19 +227,24 @@ where
     Ok(ws_stream)
 }
 
-fn retry_delay(backoff: Duration, stable: bool) -> Duration {
+fn retry_delay(backoff: Duration, stable: bool, initial_backoff: Duration) -> Duration {
     if stable {
-        INITIAL_BACKOFF
+        initial_backoff
     } else {
         backoff
     }
 }
 
-/// Apply jitter to reconnect backoff (uniform in `[max(500ms, base/2), base]`) to prevent
+/// Apply jitter to reconnect backoff (uniform in `[max(floor, base/2), base]`) to prevent
 /// synchronized thundering-herd reconnect storms after relay restarts or outages (R5).
-fn jittered_backoff(base: Duration) -> Duration {
-    let base_ms = u64::try_from(base.as_millis()).unwrap_or(1_000).max(500);
-    let min_ms = (base_ms / 2).max(500);
+fn jittered_backoff(base: Duration, initial_backoff: Duration) -> Duration {
+    let floor_ms = u64::try_from((initial_backoff / 2).as_millis())
+        .unwrap_or(500)
+        .clamp(1, 500);
+    let base_ms = u64::try_from(base.as_millis())
+        .unwrap_or(1_000)
+        .max(floor_ms);
+    let min_ms = (base_ms / 2).max(floor_ms);
     if min_ms >= base_ms {
         return Duration::from_millis(base_ms);
     }
@@ -209,11 +252,13 @@ fn jittered_backoff(base: Duration) -> Duration {
     Duration::from_millis(chosen)
 }
 
-fn is_parked_error(err: &str) -> bool {
-    matches!(
-        err,
-        "relay_auth_failed" | "relay_protocol_mismatch" | "relay_host_replaced"
-    )
+fn should_park_error(err: &str, consecutive_auth_failures: u32) -> bool {
+    match err {
+        "relay_protocol_mismatch" | "relay_host_replaced" => true,
+        // Allow one transient auth hiccup (e.g., during relay restart/update) before parking.
+        "relay_auth_failed" => consecutive_auth_failures >= 2,
+        _ => false,
+    }
 }
 
 fn bridge_error(code: RelayErrorCode) -> Option<String> {
@@ -227,6 +272,7 @@ fn bridge_error(code: RelayErrorCode) -> Option<String> {
         RelayErrorCode::RateLimited => Some("relay_rate_limited".into()),
         RelayErrorCode::RoomFull => Some("relay_room_full".into()),
         RelayErrorCode::AuthFailed => Some("relay_auth_failed".into()),
+        RelayErrorCode::Timeout => Some("relay_timeout".into()),
         _ => Some("relay_disconnected".into()),
     }
 }
@@ -263,9 +309,9 @@ impl Default for RelayBridgeStatus {
 /// Handle to a running outbound relay bridge task.
 pub struct RelayBridgeHandle {
     shutdown_tx: watch::Sender<bool>,
-    retry: Arc<Notify>,
+    reconnect_tx: watch::Sender<u64>,
+    wake_retry: Arc<Notify>,
     wake_probe: Arc<Notify>,
-    reset_backoff: Arc<AtomicBool>,
     status: Arc<Mutex<RelayBridgeStatus>>,
     task: Option<JoinHandle<()>>,
 }
@@ -275,25 +321,30 @@ impl RelayBridgeHandle {
         self.status.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
-    /// Manually retry immediately, resetting backoff to `INITIAL_BACKOFF` even if parked (R5).
+    /// Immediately cancel any in-flight connect, active session, backoff wait, or parked error
+    /// and reconnect fresh with reset backoff.
+    pub fn reconnect_now(&self) {
+        self.reconnect_tx.send_modify(|gen| {
+            *gen = gen.wrapping_add(1);
+        });
+    }
+
+    /// Manually retry immediately, resetting backoff to `INITIAL_BACKOFF` in any state (R1, R5).
     pub fn retry_now(&self) {
-        self.reset_backoff.store(true, Ordering::Release);
-        if self.status().state == "error" {
-            self.retry.notify_one();
-        }
+        self.reconnect_now();
     }
 
     /// Trigger an accelerated wake/network-change probe (R5):
-    /// - If currently parked in transient error backoff, retries immediately with reset backoff.
+    /// - If currently in transient error backoff (not parked), retries immediately with reset backoff.
     /// - If currently connected, sends an immediate relay heartbeat ping with a short 3s deadline
-    ///   so half-open post-sleep sockets are preempted within seconds instead of waiting 60s.
+    ///   so half-open post-sleep sockets are preempted within seconds instead of waiting 40s.
     pub fn notify_network_or_wake(&self) {
         let current = self.status();
         if current.state == "error" {
-            // Do not auto-retry parked auth/version/conflict errors on wake.
-            if !current.error.as_deref().is_some_and(is_parked_error) {
-                self.reset_backoff.store(true, Ordering::Release);
-                self.retry.notify_one();
+            // Only wake transient backoff errors (`next_retry_at.is_some()`); parked errors
+            // require explicit user action (`reconnect_now`).
+            if current.next_retry_at.is_some() {
+                self.wake_retry.notify_one();
             }
         } else if current.state == "connected" {
             self.wake_probe.notify_one();
@@ -322,7 +373,24 @@ pub fn start_relay_bridge(
     room_token: Zeroizing<Vec<u8>>,
     shared: HostShared,
 ) -> RelayBridgeHandle {
+    start_relay_bridge_with_timing(
+        relay_ws_url,
+        room_id,
+        room_token,
+        shared,
+        RelayTiming::default(),
+    )
+}
+
+fn start_relay_bridge_with_timing(
+    relay_ws_url: String,
+    room_id: String,
+    room_token: Zeroizing<Vec<u8>>,
+    shared: HostShared,
+    timing: RelayTiming,
+) -> RelayBridgeHandle {
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let (reconnect_tx, mut reconnect_rx) = watch::channel(0u64);
     let status = Arc::new(Mutex::new(RelayBridgeStatus {
         state: "connecting".to_owned(),
         error: None,
@@ -331,20 +399,21 @@ pub fn start_relay_bridge(
         ..Default::default()
     }));
     let task_status = Arc::clone(&status);
-    let retry = Arc::new(Notify::new());
-    let retry_signal = Arc::clone(&retry);
+    let wake_retry = Arc::new(Notify::new());
+    let wake_retry_signal = Arc::clone(&wake_retry);
     let wake_probe = Arc::new(Notify::new());
     let wake_probe_signal = Arc::clone(&wake_probe);
-    let reset_backoff = Arc::new(AtomicBool::new(false));
-    let reset_backoff_flag = Arc::clone(&reset_backoff);
 
     let task = tokio::spawn(async move {
-        let mut backoff = INITIAL_BACKOFF;
+        let mut backoff = timing.initial_backoff;
+        let mut consecutive_auth_failures: u32 = 0;
         loop {
             if *shutdown_rx.borrow() {
                 break;
             }
+            let _ = reconnect_rx.borrow_and_update();
             set_status(&task_status, shared.app.as_ref(), "connecting", None);
+            let mut connected_once = false;
             let mut stable = false;
             match run_relay_connection(
                 &relay_ws_url,
@@ -353,22 +422,37 @@ pub fn start_relay_bridge(
                 &shared,
                 &task_status,
                 &mut shutdown_rx,
+                &mut reconnect_rx,
                 &wake_probe_signal,
+                timing,
+                &mut connected_once,
                 &mut stable,
             )
             .await
             {
-                Ok(()) => {
-                    // Clean shutdown requested.
+                Ok(ConnectionExit::Shutdown) => {
                     break;
                 }
+                Ok(ConnectionExit::Reconnect) => {
+                    backoff = timing.initial_backoff;
+                    consecutive_auth_failures = 0;
+                    continue;
+                }
                 Err(err) => {
-                    let parked = is_parked_error(&err);
-                    backoff = retry_delay(backoff, stable);
+                    if connected_once {
+                        consecutive_auth_failures = 0;
+                    }
+                    if err == "relay_auth_failed" {
+                        consecutive_auth_failures = consecutive_auth_failures.saturating_add(1);
+                    } else {
+                        consecutive_auth_failures = 0;
+                    }
+                    let parked = should_park_error(&err, consecutive_auth_failures);
+                    backoff = retry_delay(backoff, stable, timing.initial_backoff);
                     let wait = if parked {
                         None
                     } else {
-                        Some(jittered_backoff(backoff))
+                        Some(jittered_backoff(backoff, timing.initial_backoff))
                     };
                     if let Ok(mut current) = task_status.lock() {
                         current.next_retry_at =
@@ -380,35 +464,46 @@ pub fn start_relay_bridge(
                         break;
                     }
 
-                    let manual_retry = if let Some(sleep_dur) = wait {
+                    let mut manual_retry = false;
+                    let mut wake_triggered = false;
+
+                    if let Some(sleep_dur) = wait {
                         tokio::select! {
                             _ = shutdown_rx.changed() => {
                                 if *shutdown_rx.borrow() {
                                     break;
                                 }
-                                false
                             }
-                            _ = retry_signal.notified() => true,
-                            _ = tokio::time::sleep(sleep_dur) => false,
+                            _ = reconnect_rx.changed() => {
+                                manual_retry = true;
+                            }
+                            _ = wake_retry_signal.notified() => {
+                                wake_triggered = true;
+                            }
+                            _ = tokio::time::sleep(sleep_dur) => {}
                         }
                     } else {
-                        // Parked on AuthFailed / ProtocolVersionMismatch / HostReplaced:
-                        // wait solely for shutdown or explicit user retry.
+                        // Parked on repeated AuthFailed / ProtocolVersionMismatch / HostReplaced:
+                        // wait solely for shutdown or explicit user reconnect.
                         tokio::select! {
                             _ = shutdown_rx.changed() => {
                                 if *shutdown_rx.borrow() {
                                     break;
                                 }
-                                false
                             }
-                            _ = retry_signal.notified() => true,
+                            _ = reconnect_rx.changed() => {
+                                manual_retry = true;
+                            }
                         }
-                    };
+                    }
 
-                    if manual_retry || reset_backoff_flag.swap(false, Ordering::AcqRel) {
-                        backoff = INITIAL_BACKOFF;
+                    if manual_retry {
+                        backoff = timing.initial_backoff;
+                        consecutive_auth_failures = 0;
+                    } else if wake_triggered {
+                        backoff = timing.initial_backoff;
                     } else if !parked {
-                        backoff = (backoff * 2).min(MAX_BACKOFF);
+                        backoff = (backoff * 2).min(timing.max_backoff);
                     }
                 }
             }
@@ -418,9 +513,9 @@ pub fn start_relay_bridge(
 
     RelayBridgeHandle {
         shutdown_tx,
-        retry,
+        reconnect_tx,
+        wake_retry,
         wake_probe,
-        reset_backoff,
         status,
         task: Some(task),
     }
@@ -459,16 +554,26 @@ async fn run_relay_connection(
     shared: &HostShared,
     status: &Arc<Mutex<RelayBridgeStatus>>,
     shutdown_rx: &mut watch::Receiver<bool>,
+    reconnect_rx: &mut watch::Receiver<u64>,
     wake_probe: &Arc<Notify>,
+    timing: RelayTiming,
+    connected_once: &mut bool,
     stable: &mut bool,
-) -> Result<(), String> {
+) -> Result<ConnectionExit, String> {
     let mut ws_config = WebSocketConfig::default();
     ws_config.max_message_size = Some(MAX_FRAME_BYTES);
     ws_config.max_frame_size = Some(MAX_FRAME_BYTES);
 
     let ws_stream = tokio::select! {
-        _ = shutdown_rx.changed() => return Ok(()),
-        result = connect_ws_with_system_proxy(relay_ws_url, ws_config, IO_TIMEOUT) => {
+        biased;
+        _ = shutdown_rx.changed() => {
+            if *shutdown_rx.borrow() {
+                return Ok(ConnectionExit::Shutdown);
+            }
+            return Ok(ConnectionExit::Reconnect);
+        }
+        _ = reconnect_rx.changed() => return Ok(ConnectionExit::Reconnect),
+        result = connect_ws_with_system_proxy(relay_ws_url, ws_config, timing.io_timeout) => {
             result.map_err(str::to_owned)?
         }
     };
@@ -489,30 +594,65 @@ async fn run_relay_connection(
         unix_now_secs(),
         nonce_b64,
     )
-    .map_err(|err| format!("构造中继认证帧失败：{err}"))?;
+    .map_err(|_| "relay_ws_failed".to_owned())?;
     let register_bytes = RelayFrame::Register(register)
         .encode()
-        .map_err(|err| format!("编码中继认证帧失败：{err}"))?;
-    timeout(
-        IO_TIMEOUT,
-        ws_sink.send(Message::Binary(register_bytes.into())),
-    )
-    .await
-    .map_err(|_| "relay_timeout")?
-    .map_err(|_| "relay_disconnected")?;
+        .map_err(|_| "relay_ws_failed".to_owned())?;
 
-    // Wait for `RelayFrame::Registered`.
-    let registered_msg = tokio::select! {
-        _ = shutdown_rx.changed() => return Ok(()),
-        msg = tokio::time::timeout(Duration::from_secs(10), ws_source.next()) => {
-            msg.map_err(|_| "relay_timeout".to_owned())?
+    let send_res = tokio::select! {
+        biased;
+        _ = shutdown_rx.changed() => {
+            if *shutdown_rx.borrow() {
+                return Ok(ConnectionExit::Shutdown);
+            }
+            return Ok(ConnectionExit::Reconnect);
+        }
+        _ = reconnect_rx.changed() => return Ok(ConnectionExit::Reconnect),
+        res = timeout(timing.io_timeout, ws_sink.send(Message::Binary(register_bytes.into()))) => res,
+    };
+    send_res
+        .map_err(|_| "relay_timeout".to_owned())?
+        .map_err(|_| "relay_disconnected".to_owned())?;
+
+    // Wait for `RelayFrame::Registered`, tolerating intervening WS Ping/Pong control frames
+    // (e.g., emitted by reverse proxies or the relay prior to registration confirmation).
+    let reg_deadline = Instant::now() + timing.io_timeout;
+    let reg_frame = loop {
+        let next_msg = tokio::select! {
+            biased;
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    return Ok(ConnectionExit::Shutdown);
+                }
+                return Ok(ConnectionExit::Reconnect);
+            }
+            _ = reconnect_rx.changed() => return Ok(ConnectionExit::Reconnect),
+            msg = tokio::time::timeout_at(reg_deadline, ws_source.next()) => {
+                msg.map_err(|_| "relay_timeout".to_owned())?
+            }
+        };
+        match next_msg {
+            Some(Ok(Message::Binary(reg_bytes))) => {
+                break RelayFrame::decode(&reg_bytes)
+                    .map_err(|_| "relay_incompatible".to_owned())?;
+            }
+            Some(Ok(Message::Ping(payload))) => {
+                let _ = tokio::time::timeout_at(reg_deadline, ws_sink.send(Message::Pong(payload)))
+                    .await;
+            }
+            Some(Ok(Message::Pong(_) | Message::Frame(_))) => {}
+            Some(Ok(Message::Text(_))) => {
+                return Err("relay_incompatible".to_owned());
+            }
+            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
+                return Err("relay_disconnected".to_owned());
+            }
         }
     };
-    let Some(Ok(Message::Binary(reg_bytes))) = registered_msg else {
-        return Err("中继未返回有效注册响应".to_owned());
-    };
-    match RelayFrame::decode(&reg_bytes).map_err(|_| "relay_incompatible")? {
+
+    match reg_frame {
         RelayFrame::Registered(ack) if ack.role == RelayRole::Host && ack.room_id == room_id => {
+            *connected_once = true;
             if let Ok(mut current) = status.lock() {
                 current.last_response_at = Some(unix_now_secs());
             }
@@ -522,7 +662,7 @@ async fn run_relay_connection(
             return Err(bridge_error(code).unwrap_or_else(|| "relay_ws_failed".into()));
         }
         _ => {
-            return Err("中继返回了意外的首帧".to_owned());
+            return Err("relay_incompatible".to_owned());
         }
     }
 
@@ -531,6 +671,7 @@ async fn run_relay_connection(
     let (ctrl_out_tx, mut ctrl_out_rx) = mpsc::channel::<Message>(CTRL_QUEUE_CAPACITY);
     let (data_out_tx, mut data_out_rx) = mpsc::channel::<RelayFrame>(PEER_QUEUE_CAPACITY * 2);
     let (writer_err_tx, mut writer_err_rx) = oneshot::channel::<String>();
+    let writer_io_timeout = timing.io_timeout;
 
     let writer_task = tokio::spawn(async move {
         let mut sink = ws_sink;
@@ -552,7 +693,7 @@ async fn run_relay_connection(
                 break;
             };
             let is_close = matches!(msg, Message::Close(_));
-            if !matches!(timeout(IO_TIMEOUT, sink.send(msg)).await, Ok(Ok(()))) {
+            if !matches!(timeout(writer_io_timeout, sink.send(msg)).await, Ok(Ok(()))) {
                 let _ = writer_err_tx.send("relay_disconnected".to_owned());
                 break;
             }
@@ -567,23 +708,28 @@ async fn run_relay_connection(
     let registered_at = Instant::now();
     let mut last_response = registered_at;
     let mut wake_deadline: Option<Instant> = None;
-    let mut heartbeat = tokio::time::interval(HEARTBEAT);
+    let mut heartbeat = tokio::time::interval(timing.heartbeat);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await; // consume immediate first tick
 
     let result = loop {
-        let idle_deadline = last_response + RESPONSE_TIMEOUT;
+        let idle_deadline = last_response + timing.response_timeout;
         let effective_deadline = match wake_deadline {
             Some(wd) => wd.min(idle_deadline),
             None => idle_deadline,
         };
 
         tokio::select! {
+            biased;
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
                     let _ = ctrl_out_tx.try_send(Message::Close(None));
-                    break Ok(());
+                    break Ok(ConnectionExit::Shutdown);
                 }
+            }
+            _ = reconnect_rx.changed() => {
+                let _ = ctrl_out_tx.try_send(Message::Close(None));
+                break Ok(ConnectionExit::Reconnect);
             }
             err_res = &mut writer_err_rx => {
                 break Err(err_res.unwrap_or_else(|_| "relay_disconnected".to_owned()));
@@ -594,7 +740,7 @@ async fn run_relay_connection(
                     if ctrl_out_tx.try_send(Message::Binary(bytes.into())).is_err() {
                         break Err("relay_disconnected".into());
                     }
-                    wake_deadline = Some(Instant::now() + WAKE_PING_TIMEOUT);
+                    wake_deadline = Some(Instant::now() + timing.wake_ping_timeout);
                 }
             }
             _ = tokio::time::sleep_until(effective_deadline) => {
@@ -604,24 +750,24 @@ async fn run_relay_connection(
                 let ping = RelayFrame::Ping { timestamp: unix_now_secs() };
                 if let Ok(bytes) = ping.encode() {
                     if ctrl_out_tx.try_send(Message::Binary(bytes.into())).is_err() {
-                        break Err("中继心跳发送失败".to_owned());
+                        break Err("relay_disconnected".into());
                     }
                 }
             }
             maybe_in = ws_source.next() => {
-                if matches!(maybe_in, Some(Ok(Message::Binary(_) | Message::Pong(_) | Message::Ping(_)))) {
-                    last_response = Instant::now();
-                    wake_deadline = None;
-                    *stable = registered_at.elapsed() >= HEARTBEAT;
-                    if let Ok(mut current) = status.lock() {
-                        current.last_response_at = Some(unix_now_secs());
-                    }
-                }
                 match maybe_in {
                     Some(Ok(Message::Binary(data))) => {
                         let Ok(frame) = RelayFrame::decode(&data) else {
                             break Err("relay_incompatible".into());
                         };
+                        // Only valid application-layer RelayFrames refresh liveness so reverse-proxy
+                        // WS Ping/Pong keepalives cannot mask a dead upstream relay.
+                        last_response = Instant::now();
+                        wake_deadline = None;
+                        *stable = registered_at.elapsed() >= timing.heartbeat;
+                        if let Ok(mut current) = status.lock() {
+                            current.last_response_at = Some(unix_now_secs());
+                        }
                         match frame {
                             RelayFrame::Forward { conn_id, payload } => {
                                 forward_to_relayed_peer(
@@ -681,10 +827,16 @@ async fn run_relay_connection(
     clients.clear();
     drop(ctrl_out_tx);
     drop(data_out_tx);
-    if result.is_ok() {
-        let _ = timeout(Duration::from_secs(1), writer_task).await;
-    } else {
-        writer_task.abort();
+    match &result {
+        Ok(ConnectionExit::Shutdown) => {
+            let _ = timeout(Duration::from_secs(1), writer_task).await;
+        }
+        Ok(ConnectionExit::Reconnect) => {
+            let _ = timeout(Duration::from_millis(200), writer_task).await;
+        }
+        Err(_) => {
+            writer_task.abort();
+        }
     }
     result
 }
@@ -1427,6 +1579,408 @@ mod tests {
             .await
             .expect("stage1 task must exit cleanly on drop");
         assert!(stage1_end.is_none());
+    }
+
+    fn make_test_shared() -> HostShared {
+        let db = Arc::new(Database::open(Path::new(":memory:")).expect("in-memory db"));
+        let creds = TestCreds::default();
+        let (host_identity, _) = ensure_host_identity(&db, &creds).expect("host identity");
+        HostShared {
+            db,
+            app: None,
+            host_identity: Arc::new(host_identity),
+            tickets: Arc::new(Mutex::new(PairingTicketStore::new())),
+            short_codes: Arc::new(Mutex::new(ShortCodeStore::new())),
+            connections: Arc::new(ActiveConnections::default()),
+            authz_cache: Arc::new(AuthzCache::default()),
+            bound_port: Arc::new(Mutex::new(None)),
+            quick_tunnel_url: Arc::new(Mutex::new(None)),
+            web_root_override: None,
+        }
+    }
+
+    async fn wait_for_status(
+        handle: &RelayBridgeHandle,
+        timeout_dur: Duration,
+        predicate: impl Fn(&RelayBridgeStatus) -> bool,
+    ) -> RelayBridgeStatus {
+        let deadline = Instant::now() + timeout_dur;
+        loop {
+            let st = handle.status();
+            if predicate(&st) {
+                return st;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for relay bridge status; last={st:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[test]
+    fn response_timeout_is_40s_and_auth_failed_parks_only_after_two_consecutive_failures() {
+        assert_eq!(RESPONSE_TIMEOUT, Duration::from_secs(40));
+        assert!(!should_park_error("relay_auth_failed", 0));
+        assert!(!should_park_error("relay_auth_failed", 1));
+        assert!(should_park_error("relay_auth_failed", 2));
+        assert!(should_park_error("relay_protocol_mismatch", 1));
+        assert!(should_park_error("relay_host_replaced", 1));
+        for transient in [
+            "relay_host_conflict",
+            "relay_busy",
+            "relay_ws_failed",
+            "relay_timeout",
+            "relay_disconnected",
+            "relay_tls_failed",
+            "relay_rate_limited",
+            "relay_room_full",
+        ] {
+            assert!(
+                !should_park_error(transient, 100),
+                "{transient} must never permanently park"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_bridge_skips_ws_ping_during_register_and_reconnects_across_all_states() {
+        let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .expect("bind mock relay");
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/ws");
+        let room_id = "room-r1-all-states";
+        let conn_count = Arc::new(AtomicUsize::new(0));
+        let conn_count_srv = Arc::clone(&conn_count);
+        let (conn1_ready_tx, conn1_ready_rx) = oneshot::channel::<()>();
+        let (conn2_pong_tx, conn2_pong_rx) = oneshot::channel::<()>();
+        let (conn3_ready_tx, conn3_ready_rx) = oneshot::channel::<()>();
+
+        let server_task = tokio::spawn(async move {
+            let mut conn1_ready_tx = Some(conn1_ready_tx);
+            let mut conn2_pong_tx = Some(conn2_pong_tx);
+            let mut conn3_ready_tx = Some(conn3_ready_tx);
+
+            for expected_idx in 1..=4usize {
+                let (stream, _) = listener.accept().await.expect("accept ws");
+                let mut ws = tokio_tungstenite::accept_async(stream)
+                    .await
+                    .expect("accept ws handshake");
+                conn_count_srv.store(expected_idx, Ordering::SeqCst);
+
+                // Read client's Register frame.
+                let Some(Ok(Message::Binary(reg_bytes))) = ws.next().await else {
+                    panic!("expected Register frame on conn {expected_idx}");
+                };
+                assert!(matches!(
+                    RelayFrame::decode(&reg_bytes).expect("decode Register"),
+                    RelayFrame::Register(_)
+                ));
+
+                match expected_idx {
+                    1 => {
+                        // Hang in `connecting` state without sending Registered until cancelled.
+                        if let Some(tx) = conn1_ready_tx.take() {
+                            let _ = tx.send(());
+                        }
+                        let _ = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+                    }
+                    2 => {
+                        // Emit WS Ping and Pong control frames BEFORE Registered.
+                        ws.send(Message::Ping(vec![1, 2, 3].into())).await.unwrap();
+                        ws.send(Message::Pong(vec![4, 5].into())).await.unwrap();
+                        let ack = RelayFrame::Registered(mobile_protocol::RelayRegistered {
+                            room_id: room_id.to_owned(),
+                            role: RelayRole::Host,
+                            conn_id: "host-2".to_owned(),
+                            host_online: true,
+                        });
+                        ws.send(Message::Binary(ack.encode().unwrap().into()))
+                            .await
+                            .unwrap();
+                        // Verify the desktop replied with Pong before closing on reconnect.
+                        let deadline = Instant::now() + Duration::from_secs(2);
+                        while Instant::now() < deadline {
+                            match tokio::time::timeout(Duration::from_millis(500), ws.next()).await
+                            {
+                                Ok(Some(Ok(Message::Pong(p)))) if p.as_ref() == [1, 2, 3] => {
+                                    if let Some(tx) = conn2_pong_tx.take() {
+                                        let _ = tx.send(());
+                                    }
+                                }
+                                Ok(Some(Ok(Message::Close(_)))) | Ok(None) | Ok(Some(Err(_))) => {
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    3 => {
+                        // Connect, then simulate relay graceful restart with GoingAway Close.
+                        let ack = RelayFrame::Registered(mobile_protocol::RelayRegistered {
+                            room_id: room_id.to_owned(),
+                            role: RelayRole::Host,
+                            conn_id: "host-3".to_owned(),
+                            host_online: true,
+                        });
+                        ws.send(Message::Binary(ack.encode().unwrap().into()))
+                            .await
+                            .unwrap();
+                        if let Some(tx) = conn3_ready_tx.take() {
+                            let _ = tx.send(());
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        let _ = ws
+                            .send(Message::Close(Some(
+                                tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                                    code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Away,
+                                    reason: "relay_shutting_down".into(),
+                                },
+                            )))
+                            .await;
+                    }
+                    4 => {
+                        // Auto-reconnected after GoingAway.
+                        let ack = RelayFrame::Registered(mobile_protocol::RelayRegistered {
+                            room_id: room_id.to_owned(),
+                            role: RelayRole::Host,
+                            conn_id: "host-4".to_owned(),
+                            host_online: true,
+                        });
+                        ws.send(Message::Binary(ack.encode().unwrap().into()))
+                            .await
+                            .unwrap();
+                        let _ = tokio::time::timeout(Duration::from_secs(3), ws.next()).await;
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        });
+
+        let timing = RelayTiming {
+            initial_backoff: Duration::from_millis(30),
+            max_backoff: Duration::from_millis(120),
+            io_timeout: Duration::from_secs(5),
+            heartbeat: Duration::from_secs(2),
+            response_timeout: Duration::from_secs(4),
+            wake_ping_timeout: Duration::from_secs(1),
+        };
+        let handle = start_relay_bridge_with_timing(
+            ws_url,
+            room_id.to_owned(),
+            Zeroizing::new(b"secret-token-for-r1-test".to_vec()),
+            make_test_shared(),
+            timing,
+        );
+
+        // Conn 1 is hung in `connecting` (would otherwise block 5s io_timeout).
+        tokio::time::timeout(Duration::from_secs(2), conn1_ready_rx)
+            .await
+            .expect("conn 1 should connect")
+            .expect("conn 1 signal");
+        assert_eq!(handle.status().state, "connecting");
+
+        // Trigger reconnect_now() while `connecting`: must cancel immediately and complete Conn 2.
+        let started = Instant::now();
+        handle.reconnect_now();
+        wait_for_status(&handle, Duration::from_secs(2), |s| s.state == "connected").await;
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "reconnect_now during connecting must cancel immediately"
+        );
+        tokio::time::timeout(Duration::from_secs(2), conn2_pong_rx)
+            .await
+            .expect("desktop must answer WS Ping during registration")
+            .expect("pong signal");
+        assert_eq!(conn_count.load(Ordering::SeqCst), 2);
+
+        // Trigger reconnect_now() while `connected`: must move immediately to Conn 3.
+        handle.reconnect_now();
+        tokio::time::timeout(Duration::from_secs(2), conn3_ready_rx)
+            .await
+            .expect("conn 3 should connect immediately on reconnect_now during connected")
+            .expect("conn 3 signal");
+
+        // Conn 3 sends Close(GoingAway); bridge must auto-reconnect to Conn 4 without manual action.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while conn_count.load(Ordering::SeqCst) < 4 {
+            assert!(Instant::now() < deadline, "bridge did not auto-reconnect to conn 4");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        wait_for_status(&handle, Duration::from_secs(2), |s| s.state == "connected").await;
+
+        handle.shutdown().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
+    }
+
+    #[tokio::test]
+    async fn relay_bridge_auth_failed_retries_once_then_parks_and_recovers_on_reconnect() {
+        let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .expect("bind mock relay");
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/ws");
+        let room_id = "room-r1-auth";
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_srv = Arc::clone(&attempts);
+
+        let server_task = tokio::spawn(async move {
+            for idx in 1..=3usize {
+                let (stream, _) = listener.accept().await.expect("accept");
+                let mut ws = tokio_tungstenite::accept_async(stream).await.expect("ws");
+                attempts_srv.store(idx, Ordering::SeqCst);
+                let _ = ws.next().await; // consume Register
+                if idx <= 2 {
+                    let err = RelayFrame::Error {
+                        code: RelayErrorCode::AuthFailed,
+                        message: "bad token".to_owned(),
+                    };
+                    let _ = ws.send(Message::Binary(err.encode().unwrap().into())).await;
+                } else {
+                    let ack = RelayFrame::Registered(mobile_protocol::RelayRegistered {
+                        room_id: room_id.to_owned(),
+                        role: RelayRole::Host,
+                        conn_id: "host-ok".to_owned(),
+                        host_online: true,
+                    });
+                    let _ = ws.send(Message::Binary(ack.encode().unwrap().into())).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+                }
+            }
+        });
+
+        let timing = RelayTiming {
+            initial_backoff: Duration::from_millis(30),
+            max_backoff: Duration::from_millis(120),
+            io_timeout: Duration::from_secs(2),
+            heartbeat: Duration::from_secs(2),
+            response_timeout: Duration::from_secs(4),
+            wake_ping_timeout: Duration::from_secs(1),
+        };
+        let handle = start_relay_bridge_with_timing(
+            ws_url,
+            room_id.to_owned(),
+            Zeroizing::new(b"secret-token-auth-test".to_vec()),
+            make_test_shared(),
+            timing,
+        );
+
+        // Must automatically retry once after 1st AuthFailed, then park after 2nd AuthFailed.
+        let parked = wait_for_status(&handle, Duration::from_secs(2), |s| {
+            s.state == "error"
+                && s.error.as_deref() == Some("relay_auth_failed")
+                && s.next_retry_at.is_none()
+        })
+        .await;
+        assert_eq!(parked.error.as_deref(), Some("relay_auth_failed"));
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+
+        // Wake probe while parked must NOT auto-retry.
+        handle.notify_network_or_wake();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+
+        // Manual reconnect_now() must unpark immediately and succeed on attempt 3.
+        handle.reconnect_now();
+        wait_for_status(&handle, Duration::from_secs(2), |s| s.state == "connected").await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+
+        handle.shutdown().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
+    }
+
+    #[tokio::test]
+    async fn relay_bridge_heartbeat_timeout_ignores_ws_control_pings_and_auto_reconnects() {
+        let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .expect("bind mock relay");
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/ws");
+        let room_id = "room-r1-blackhole";
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_srv = Arc::clone(&attempts);
+
+        let server_task = tokio::spawn(async move {
+            // Conn 1: register OK, then send ONLY WS-level Ping frames (no app-layer RelayFrame).
+            let (stream1, _) = listener.accept().await.expect("accept 1");
+            let mut ws1 = tokio_tungstenite::accept_async(stream1).await.expect("ws 1");
+            attempts_srv.store(1, Ordering::SeqCst);
+            let _ = ws1.next().await; // Register
+            let ack1 = RelayFrame::Registered(mobile_protocol::RelayRegistered {
+                room_id: room_id.to_owned(),
+                role: RelayRole::Host,
+                conn_id: "host-bh-1".to_owned(),
+                host_online: true,
+            });
+            ws1.send(Message::Binary(ack1.encode().unwrap().into()))
+                .await
+                .unwrap();
+
+            let mut ping_tick = tokio::time::interval(Duration::from_millis(25));
+            let bh_deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < bh_deadline {
+                tokio::select! {
+                    _ = ping_tick.tick() => {
+                        if ws1.send(Message::Ping(vec![9].into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    msg = ws1.next() => {
+                        match msg {
+                            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+
+            // Conn 2: healthy reconnect after timeout.
+            let (stream2, _) = listener.accept().await.expect("accept 2");
+            let mut ws2 = tokio_tungstenite::accept_async(stream2).await.expect("ws 2");
+            attempts_srv.store(2, Ordering::SeqCst);
+            let _ = ws2.next().await; // Register
+            let ack2 = RelayFrame::Registered(mobile_protocol::RelayRegistered {
+                room_id: room_id.to_owned(),
+                role: RelayRole::Host,
+                conn_id: "host-bh-2".to_owned(),
+                host_online: true,
+            });
+            ws2.send(Message::Binary(ack2.encode().unwrap().into()))
+                .await
+                .unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(2), ws2.next()).await;
+        });
+
+        let timing = RelayTiming {
+            initial_backoff: Duration::from_millis(30),
+            max_backoff: Duration::from_millis(120),
+            io_timeout: Duration::from_secs(2),
+            heartbeat: Duration::from_millis(50),
+            response_timeout: Duration::from_millis(140),
+            wake_ping_timeout: Duration::from_millis(60),
+        };
+        let handle = start_relay_bridge_with_timing(
+            ws_url,
+            room_id.to_owned(),
+            Zeroizing::new(b"secret-token-blackhole".to_vec()),
+            make_test_shared(),
+            timing,
+        );
+
+        // Must connect on Conn 1, time out despite WS Pings, and auto-reconnect on Conn 2.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while attempts.load(Ordering::SeqCst) < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "bridge stayed stuck on WS-Ping-only blackhole instead of timing out"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        wait_for_status(&handle, Duration::from_secs(2), |s| s.state == "connected").await;
+
+        handle.shutdown().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
     }
 }
 

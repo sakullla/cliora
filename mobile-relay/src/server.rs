@@ -10,6 +10,7 @@
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -22,7 +23,7 @@ use mobile_protocol::{
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Notify};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::error::Error as WsError;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -118,12 +119,22 @@ impl RelayServer {
             .transpose()?;
         let hub = Arc::new(RelayHub::new(config));
         let web_push = Arc::new(WebPushForwarder::new());
+        let active_ws = ActiveWsTracker::default();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let loop_hub = Arc::clone(&hub);
+        let loop_active_ws = active_ws.clone();
         let loop_shutdown = shutdown_rx.clone();
         let task = tokio::spawn(async move {
-            accept_loop(listener, loop_hub, static_web, web_push, loop_shutdown).await;
+            accept_loop(
+                listener,
+                loop_hub,
+                static_web,
+                web_push,
+                loop_active_ws,
+                loop_shutdown,
+            )
+            .await;
         });
 
         let metrics_task = metrics_listener.map(|m_listener| {
@@ -138,10 +149,50 @@ impl RelayServer {
             local_addr,
             metrics_addr,
             hub,
+            active_ws,
             shutdown_tx,
             task: Some(task),
             metrics_task,
         })
+    }
+}
+
+/// Tracks active WebSocket connection tasks so graceful shutdown can flush `CloseCode::Away`
+/// (`GoingAway`) frames before the relay process exits.
+#[derive(Clone, Default)]
+struct ActiveWsTracker {
+    count: Arc<AtomicUsize>,
+    zero_notify: Arc<Notify>,
+}
+
+impl ActiveWsTracker {
+    fn enter(&self) -> ActiveWsGuard {
+        self.count.fetch_add(1, Ordering::AcqRel);
+        ActiveWsGuard {
+            tracker: self.clone(),
+        }
+    }
+
+    async fn wait_until_zero(&self) {
+        loop {
+            let notified = self.zero_notify.notified();
+            if self.count.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+struct ActiveWsGuard {
+    tracker: ActiveWsTracker,
+}
+
+impl Drop for ActiveWsGuard {
+    fn drop(&mut self) {
+        if self.tracker.count.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.tracker.zero_notify.notify_waiters();
+        }
     }
 }
 
@@ -150,6 +201,7 @@ pub struct RelayHandle {
     local_addr: SocketAddr,
     metrics_addr: Option<SocketAddr>,
     hub: Arc<RelayHub>,
+    active_ws: ActiveWsTracker,
     shutdown_tx: watch::Sender<bool>,
     task: Option<JoinHandle<()>>,
     metrics_task: Option<JoinHandle<()>>,
@@ -192,7 +244,8 @@ impl RelayHandle {
         self.hub.metrics_snapshot()
     }
 
-    /// Signal graceful shutdown and wait for the accept loops to stop.
+    /// Signal graceful shutdown, wait for accept loops to stop, and allow active WebSocket
+    /// peers a bounded window to flush `CloseCode::Away` (`GoingAway`) close frames.
     pub async fn shutdown(mut self) {
         let _ = self.shutdown_tx.send(true);
         if let Some(task) = self.task.take() {
@@ -201,6 +254,11 @@ impl RelayHandle {
         if let Some(metrics_task) = self.metrics_task.take() {
             let _ = metrics_task.await;
         }
+        let _ = tokio::time::timeout(
+            FINAL_FLUSH_TIMEOUT + Duration::from_millis(500),
+            self.active_ws.wait_until_zero(),
+        )
+        .await;
     }
 }
 
@@ -221,6 +279,7 @@ async fn accept_loop(
     hub: Arc<RelayHub>,
     static_web: Option<StaticWebDir>,
     web_push: Arc<WebPushForwarder>,
+    active_ws: ActiveWsTracker,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     loop {
@@ -239,6 +298,7 @@ async fn accept_loop(
                         let conn_hub = Arc::clone(&hub);
                         let conn_web = static_web.clone();
                         let conn_wp = Arc::clone(&web_push);
+                        let conn_active_ws = active_ws.clone();
                         let conn_shutdown = shutdown_rx.clone();
                         tokio::spawn(async move {
                             handle_tcp_connection(
@@ -247,6 +307,7 @@ async fn accept_loop(
                                 conn_hub,
                                 conn_web,
                                 conn_wp,
+                                conn_active_ws,
                                 conn_shutdown,
                             )
                             .await;
@@ -713,6 +774,7 @@ async fn handle_tcp_connection(
     hub: Arc<RelayHub>,
     static_web: Option<StaticWebDir>,
     web_push: Arc<WebPushForwarder>,
+    active_ws: ActiveWsTracker,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let auth_timeout = hub.config().auth_timeout;
@@ -854,6 +916,7 @@ async fn handle_tcp_connection(
                 .max_frame_size(Some(max_frame_bytes))
                 .max_write_buffer_size(max_frame_bytes.saturating_mul(2).max(256 * 1024));
 
+            let _ws_guard = active_ws.enter();
             let prefixed = PrefixedStream::new(read_buf, stream);
             let ws_stream = match tokio::time::timeout(
                 auth_timeout,
@@ -1128,6 +1191,23 @@ async fn send_error_and_close(
     .await;
 }
 
+async fn send_close_only(
+    ws: &mut RelayWsStream,
+    close_code: CloseCode,
+    close_reason: &'static str,
+) {
+    let _ = tokio::time::timeout(FINAL_FLUSH_TIMEOUT, async {
+        let _ = ws
+            .send(Message::Close(Some(CloseFrame {
+                code: close_code,
+                reason: close_reason.into(),
+            })))
+            .await;
+        let _ = ws.flush().await;
+    })
+    .await;
+}
+
 async fn handle_ws_connection(
     mut ws: RelayWsStream,
     hub: Arc<RelayHub>,
@@ -1136,14 +1216,32 @@ async fn handle_ws_connection(
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let config = hub.config().clone();
+    if *shutdown_rx.borrow() {
+        send_close_only(&mut ws, CloseCode::Away, "relay_shutting_down").await;
+        return;
+    }
 
     // Phase 1: Wait for the initial authenticated `RelayFrame::Register`.
-    let register = match tokio::time::timeout(
-        config.auth_timeout,
-        read_register_frame(&mut ws, config.max_frame_bytes),
-    )
-    .await
-    {
+    let register_result = tokio::select! {
+        biased;
+        _ = shutdown_rx.changed() => {
+            if *shutdown_rx.borrow() {
+                send_close_only(&mut ws, CloseCode::Away, "relay_shutting_down").await;
+                return;
+            }
+            tokio::time::timeout(
+                config.auth_timeout,
+                read_register_frame(&mut ws, config.max_frame_bytes),
+            )
+            .await
+        }
+        res = tokio::time::timeout(
+            config.auth_timeout,
+            read_register_frame(&mut ws, config.max_frame_bytes),
+        ) => res,
+    };
+
+    let register = match register_result {
         Ok(Ok(reg)) => reg,
         Ok(Err((code, msg, close_code, reason))) => {
             hub.record_auth_failed();
@@ -1294,6 +1392,19 @@ async fn handle_ws_connection(
     let mut flush_final = false;
 
     loop {
+        if *shutdown_rx.borrow() {
+            guard.reason = "relay_shutting_down";
+            flush_final = tokio::time::timeout(
+                Duration::from_millis(200),
+                outbound_tx.send(OutboundItem::Close {
+                    close_code: CloseCode::Away,
+                    reason: "relay_shutting_down",
+                }),
+            )
+            .await
+            .is_ok();
+            break;
+        }
         let idle_deadline =
             tokio::time::Instant::from_std(last_activity + config.heartbeat_timeout);
 
@@ -1303,6 +1414,15 @@ async fn handle_ws_connection(
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
                     guard.reason = "relay_shutting_down";
+                    flush_final = tokio::time::timeout(
+                        Duration::from_millis(200),
+                        outbound_tx.send(OutboundItem::Close {
+                            close_code: CloseCode::Away,
+                            reason: "relay_shutting_down",
+                        }),
+                    )
+                    .await
+                    .is_ok();
                     break;
                 }
             }
@@ -1651,7 +1771,10 @@ async fn handle_ws_connection(
         // Briefly drain any in-flight peer frames after sending our Close frame + TCP FIN so the
         // OS TCP stack does not emit a TCP RST (which on Windows discards unread error/goodbye
         // frames like `HostReplaced` still sitting in the peer's receive buffer).
-        if matches!(exit_reason, "host_replaced" | "disconnected_by_host") {
+        if matches!(
+            exit_reason,
+            "host_replaced" | "disconnected_by_host" | "relay_shutting_down"
+        ) {
             let _ = tokio::time::timeout(Duration::from_millis(250), async {
                 while let Some(item) = ws_rx.next().await {
                     if matches!(item, Ok(Message::Close(_)) | Err(_)) {
@@ -2213,5 +2336,106 @@ mod tests {
             extract_client_ip("127.0.0.1".parse().unwrap(), &all_trusted, &trusted),
             "127.0.0.1".parse::<IpAddr>().unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_flushes_going_away_close_frame_to_active_peers() {
+        let room_id = "shutdown-room";
+        let token = b"relay-shutdown-test-secret-32-bytes";
+        let config = RelayConfig::with_static_token("127.0.0.1:0".parse().unwrap(), token.to_vec());
+        let server = RelayServer::bind(config).await.expect("bind relay server");
+        let addr = server.local_addr();
+        let ws_url = server.ws_url();
+
+        async fn connect_and_register(
+            addr: SocketAddr,
+            ws_url: &str,
+            room_id: &str,
+            token: &[u8],
+            role: RelayRole,
+            nonce: &str,
+        ) -> tokio_tungstenite::WebSocketStream<TcpStream> {
+            let tcp = TcpStream::connect(addr).await.expect("connect tcp");
+            let (mut ws, _) = tokio_tungstenite::client_async(ws_url, tcp)
+                .await
+                .expect("connect ws");
+            let reg = mobile_protocol::RelayRegister::build(
+                token,
+                room_id,
+                role,
+                None,
+                if role == RelayRole::Host { 1 } else { 0 },
+                unix_timestamp_secs(),
+                nonce.to_owned(),
+            )
+            .expect("build register");
+            ws.send(Message::Binary(
+                RelayFrame::Register(reg)
+                    .encode()
+                    .expect("encode register")
+                    .into(),
+            ))
+            .await
+            .expect("send register");
+            let msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
+                .await
+                .expect("register ack timeout")
+                .expect("register ack item")
+                .expect("register ack ws ok");
+            let Message::Binary(bytes) = msg else {
+                panic!("expected binary Registered frame, got {msg:?}");
+            };
+            assert!(matches!(
+                RelayFrame::decode(&bytes).expect("decode registered"),
+                RelayFrame::Registered(_)
+            ));
+            ws
+        }
+
+        let mut host_ws =
+            connect_and_register(addr, &ws_url, room_id, token, RelayRole::Host, "nonce-host-1")
+                .await;
+        let mut client_ws = connect_and_register(
+            addr,
+            &ws_url,
+            room_id,
+            token,
+            RelayRole::Client,
+            "nonce-client-1",
+        )
+        .await;
+
+        // Trigger graceful shutdown while both host and client sockets are active.
+        let shutdown_task = tokio::spawn(async move {
+            server.shutdown().await;
+        });
+
+        async fn expect_going_away(ws: &mut tokio_tungstenite::WebSocketStream<TcpStream>) {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            loop {
+                let item = tokio::time::timeout_at(deadline, ws.next())
+                    .await
+                    .expect("timed out waiting for GoingAway close frame");
+                match item {
+                    Some(Ok(Message::Close(Some(frame)))) => {
+                        assert_eq!(frame.code, CloseCode::Away);
+                        assert_eq!(frame.reason.as_str(), "relay_shutting_down");
+                        return;
+                    }
+                    Some(Ok(Message::Binary(_))) => {
+                        // A HostOffline / ClientDisconnected control frame may precede Close.
+                        continue;
+                    }
+                    other => panic!("expected Close(GoingAway), got {other:?}"),
+                }
+            }
+        }
+
+        expect_going_away(&mut host_ws).await;
+        expect_going_away(&mut client_ws).await;
+        tokio::time::timeout(Duration::from_secs(3), shutdown_task)
+            .await
+            .expect("server shutdown timed out")
+            .expect("server shutdown task panicked");
     }
 }

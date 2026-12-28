@@ -793,14 +793,30 @@ async fn probe_relay_ws_auth(
     .await
     .map_err(|_| ("relay_timeout", String::new()))?
     .map_err(|_| ("relay_disconnected", String::new()))?;
-    let reply = tokio::time::timeout(PROBE_TIMEOUT, ws_source.next())
-        .await
-        .map_err(|_| ("relay_timeout", String::new()))?;
+
+    let reg_deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
+    let frame_bytes = loop {
+        let reply = tokio::time::timeout_at(reg_deadline, ws_source.next())
+            .await
+            .map_err(|_| ("relay_timeout", String::new()))?;
+        match reply {
+            Some(Ok(Message::Binary(bytes))) => break bytes,
+            Some(Ok(Message::Ping(payload))) => {
+                let _ = tokio::time::timeout_at(reg_deadline, ws_sink.send(Message::Pong(payload)))
+                    .await;
+            }
+            Some(Ok(Message::Pong(_) | Message::Frame(_))) => {}
+            Some(Ok(Message::Text(_))) => {
+                let _ = tokio::time::timeout(PROBE_TIMEOUT, ws_sink.send(Message::Close(None))).await;
+                return Err(("relay_incompatible", String::new()));
+            }
+            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
+                return Err(("relay_disconnected", String::new()));
+            }
+        }
+    };
     let _ = tokio::time::timeout(PROBE_TIMEOUT, ws_sink.send(Message::Close(None))).await;
 
-    let Some(Ok(Message::Binary(frame_bytes))) = reply else {
-        return Err(("relay_disconnected", String::new()));
-    };
     match RelayFrame::decode(&frame_bytes) {
         Ok(RelayFrame::Registered(reply))
             if reply.room_id == room_id && reply.role == RelayRole::Client =>

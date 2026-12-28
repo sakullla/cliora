@@ -10281,6 +10281,16 @@ pub async fn mobile_remote_update_config(
 }
 
 #[tauri::command]
+pub async fn mobile_remote_reconnect_relay(
+    app: AppHandle,
+) -> Result<crate::mobile_remote::MobileRemoteStatus, ApiError> {
+    let db = opened_database(&app).await?;
+    crate::mobile_remote::reconnect_relay(db, Some(app))
+        .await
+        .map_err(native_error)
+}
+
+#[tauri::command]
 pub async fn mobile_remote_issue_pairing_ticket(
     app: AppHandle,
     ttl_seconds: Option<u64>,
