@@ -1230,14 +1230,65 @@ export function resolveSessionRemoteHost(
 }
 
 // ---------------------------------------------------------------------------
+// Screens of the app. There is no URL router: App.tsx holds one route.
+// ---------------------------------------------------------------------------
+
+/** The first screen of the settings, or one of its subpages. A host page names its host. */
+export type SettingsPage =
+  | { page: 'root' }
+  | { page: 'hosts' }
+  | { page: 'host'; hostId: string }
+  | { page: 'notifications' }
+  | { page: 'appearance' }
+  | { page: 'language' }
+  | { page: 'device' };
+
+export type ScreenRoute<Resume = unknown> =
+  | { screen: 'home' }
+  | { screen: 'overview' }
+  | { screen: 'settings'; at: SettingsPage }
+  | { screen: 'pty'; sessionId: string }
+  | { screen: 'chat'; sessionId: string }
+  /** `from` is the screen Back returns to; `resume` continues a saved session. */
+  | { screen: 'newChat'; resume: Resume | null; from: ScreenRoute<Resume> };
+
+export const SETTINGS_ROOT: SettingsPage = { page: 'root' };
+
+/** The screen Back leads to: one level up in the settings, the opener of a new session, otherwise home. */
+export function parentRoute<Resume>(route: ScreenRoute<Resume>): ScreenRoute<Resume> {
+  if (route.screen === 'newChat') return route.from;
+  if (route.screen === 'settings' && route.at.page !== 'root') {
+    return { screen: 'settings', at: route.at.page === 'host' ? { page: 'hosts' } : SETTINGS_ROOT };
+  }
+  return { screen: 'home' };
+}
+
+/** Opens a new session above the current screen. A second request replaces the first and keeps its opener. */
+export function newChatRoute<Resume>(
+  current: ScreenRoute<Resume>,
+  resume: Resume | null,
+): ScreenRoute<Resume> {
+  return { screen: 'newChat', resume, from: current.screen === 'newChat' ? current.from : current };
+}
+
+/** Sessions, and what a new session would resume or return to, belong to the host that was left. */
+export function routeAfterHostSwitch<Resume>(route: ScreenRoute<Resume>): ScreenRoute<Resume> {
+  if (route.screen === 'chat' || route.screen === 'pty') return { screen: 'home' };
+  if (route.screen === 'newChat') {
+    return { screen: 'newChat', resume: null, from: routeAfterHostSwitch(route.from) };
+  }
+  return route;
+}
+
+// ---------------------------------------------------------------------------
 // 8. Theme preference, readable error classification, Markdown, Pairing & Diff UI models
 // ---------------------------------------------------------------------------
 
 export type MobileThemePreference = 'system' | 'light' | 'dark';
 export type ResolvedMobileTheme = 'light' | 'dark';
 
-export const LIGHT_THEME_COLOR = '#f6f7f9';
-export const DARK_THEME_COLOR = '#14161a';
+export const LIGHT_THEME_COLOR = '#f3f5f9';
+export const DARK_THEME_COLOR = '#0e1118';
 
 export function parseThemePreference(raw: string | null | undefined): MobileThemePreference {
   if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;

@@ -46,7 +46,14 @@ npm --prefix mobile-app run build
 node --test tests/native/mobile-*.test.mjs
 
 # Run the PWA and simulated native bridge scenarios in Chromium
-npx playwright test tests/ui/mobile-companion.spec.ts
+npx playwright test tests/ui/mobile
+
+# Draw every screen from synthetic data and check overflow, primary buttons and touch targets
+node scripts/capture-mobile.mjs --size all --theme all --locale all
+
+# Work on a build of your own instead of mobile-app/dist
+(cd mobile-app && npx vite build --outDir /tmp/mobile-dist --emptyOutDir && node scripts/precache.mjs /tmp/mobile-dist)
+CLIORA_MOBILE_DIST_DIR=/tmp/mobile-dist npx playwright test tests/ui/mobile
 
 # Run Rust companion engine tests & clippy
 cargo test --manifest-path mobile-app/src-tauri/Cargo.toml

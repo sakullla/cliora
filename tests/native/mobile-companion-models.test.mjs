@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import {
   canRedeemSameOriginShortCode,
@@ -65,6 +68,9 @@ import {
   isUnsupportedHostMethodError,
   KEYBOARD_OPEN_THRESHOLD_PX,
   LIGHT_THEME_COLOR,
+  newChatRoute,
+  parentRoute,
+  routeAfterHostSwitch,
   loadSessionDraft,
   markdownContainsMath,
   MOBILE_DRAFT_STORAGE_PREFIX,
@@ -165,6 +171,14 @@ function createMemoryStorage() {
       map.delete(key);
     },
   };
+}
+
+/** The provider and the words of every screen. */
+function readMobileI18n() {
+  const folder = new URL('../../mobile-app/src/i18n/', import.meta.url);
+  const areas = fs.readdirSync(new URL('areas/', folder)).map((name) => `areas/${name}`);
+  assert.ok(areas.length >= 10);
+  return ['mobileI18n.tsx', ...areas].map((name) => fs.readFileSync(new URL(name, folder), 'utf8')).join('\n');
 }
 
 test("mobile reading anchors, relay diagnostics, PWA controller claim, and late notification isolation", () => {
@@ -1766,10 +1780,7 @@ test("Markdown, GFM table, KaTeX math parsing, mobileI18n, and diff path disambi
   // T5 R9 / R10: mobileI18n drops desktop @cliora/i18n/catalog, cleans cliora-remote-v1 remnants,
   // and strict markdownContainsMath ignores ordinary $ characters
   (() => {
-  const i18nSrc = fs.readFileSync(
-    new URL('../../mobile-app/src/i18n/mobileI18n.tsx', import.meta.url),
-    'utf8',
-  );
+  const i18nSrc = readMobileI18n();
   assert.doesNotMatch(i18nSrc, /@cliora\/i18n\/catalog/);
   assert.doesNotMatch(i18nSrc, /cliora-remote-v1/);
   const buildDocSrc = fs.readFileSync(
@@ -2843,10 +2854,7 @@ test("subagent group alignment, desensitized push formatting, and media/image bu
   assert.equal(foundNested.ancestors[0].item.sessionId, 'child-a');
 
   // 2. Verify clean-room Mobile PWA uses modular CSS tokens & ChatTimeline + ChatScreen
-  const i18nSrc = fs.readFileSync(
-    new URL('../../mobile-app/src/i18n/mobileI18n.tsx', import.meta.url),
-    'utf8',
-  );
+  const i18nSrc = readMobileI18n();
   const tokensSrc = fs.readFileSync(
     new URL('../../mobile-app/src/styles/tokens.css', import.meta.url),
     'utf8',
@@ -3558,4 +3566,72 @@ test("MobileSessionStore windowed ACP pagination and PTY replay snapshot classif
   assert.equal(observedChunksWhenReplayFired, 1);
   unsubReplay();
   })();
+});
+
+test('routes: back goes one level up, a new session returns to its opener, and a host switch leaves nothing behind', () => {
+  const home = { screen: 'home' };
+  const settings = (at) => ({ screen: 'settings', at });
+  assert.deepEqual(parentRoute(settings({ page: 'host', hostId: 'a' })), settings({ page: 'hosts' }));
+  assert.deepEqual(parentRoute(settings({ page: 'hosts' })), settings({ page: 'root' }));
+  for (const page of ['notifications', 'appearance', 'language', 'device']) {
+    assert.deepEqual(parentRoute(settings({ page })), settings({ page: 'root' }));
+  }
+  assert.deepEqual(parentRoute(settings({ page: 'root' })), home);
+  assert.deepEqual(parentRoute({ screen: 'chat', sessionId: 's' }), home);
+
+  const chat = { screen: 'chat', sessionId: 's' };
+  const fromChat = newChatRoute(chat, null);
+  assert.deepEqual(parentRoute(fromChat), chat);
+  // Resuming from an open page replaces it and does not nest.
+  assert.deepEqual(newChatRoute(fromChat, { nativeSessionId: 'n' }), {
+    screen: 'newChat', resume: { nativeSessionId: 'n' }, from: chat,
+  });
+
+  assert.deepEqual(routeAfterHostSwitch(chat), home);
+  assert.deepEqual(routeAfterHostSwitch({ screen: 'pty', sessionId: 'p' }), home);
+  assert.deepEqual(routeAfterHostSwitch(newChatRoute(chat, { nativeSessionId: 'n' })), {
+    screen: 'newChat', resume: null, from: home,
+  });
+  assert.deepEqual(routeAfterHostSwitch(settings({ page: 'hosts' })), settings({ page: 'hosts' }));
+});
+
+test('the browser suite rebuilds the mobile app when its public files or the shared desktop sources change', () => {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'cliora-mobile-rebuild-'));
+  try {
+    const put = (file, content = '', time = 1) => {
+      fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      fs.writeFileSync(path.join(dir, file), content);
+      fs.utimesSync(path.join(dir, file), time, time);
+    };
+    for (const file of ['test-ui.mjs', 'ui-test-report.mjs']) {
+      put(`scripts/${file}`, fs.readFileSync(new URL(`../../scripts/${file}`, import.meta.url)));
+    }
+    const config = ['index.html', 'vite.config.ts', 'tsconfig.json', 'package-lock.json'];
+    for (const file of ['src/index.ts', ...config, 'mobile-app/src/main.tsx', 'mobile-app/public/sw.js', ...config.map((name) => `mobile-app/${name}`)]) put(file);
+    const log = (name) => `require('node:fs').appendFileSync(${JSON.stringify(path.join(dir, 'log'))}, '${name} ');`;
+    put('node_modules/@playwright/test/cli.js', '');
+    put('mobile-app/node_modules/typescript/bin/tsc', log('tsc'));
+    put('mobile-app/node_modules/vite/bin/vite.js', log('vite'));
+    put('mobile-app/scripts/precache.mjs', `import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(path.join(dir, 'log'))}, 'precache ');`);
+
+    const builds = (changed, env = {}) => {
+      put('dist/index.html', '', 9);
+      put('mobile-app/dist/index.html', '', 5);
+      put('log');
+      if (changed) put(changed, fs.readFileSync(path.join(dir, changed)), 7);
+      const run = spawnSync(process.execPath, ['scripts/test-ui.mjs', '--reporter=line'], {
+        cwd: dir, encoding: 'utf8', env: { ...process.env, CLIORA_MOBILE_DIST_DIR: '', ...env },
+      });
+      assert.equal(run.status, 0, run.stderr);
+      if (changed) fs.utimesSync(path.join(dir, changed), 1, 1);
+      return fs.readFileSync(path.join(dir, 'log'), 'utf8').trim();
+    };
+    assert.equal(builds(null), '');
+    for (const changed of ['mobile-app/public/sw.js', 'src/index.ts', 'mobile-app/src/main.tsx']) {
+      assert.equal(builds(changed), 'tsc vite precache', changed);
+    }
+    assert.equal(builds('src/index.ts', { CLIORA_MOBILE_DIST_DIR: '/elsewhere' }), '');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

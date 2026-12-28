@@ -1,25 +1,29 @@
+/* The visible area above the keyboard, so that a sheet never opens behind it. The shadow dims the rest. */
 .backdrop {
   position: fixed;
-  inset: 0;
+  top: var(--vvt, 0px);
+  right: 0;
+  left: 0;
+  height: var(--vvh, 100dvh);
   z-index: var(--z-sheet);
   display: flex;
   align-items: flex-end;
   justify-content: center;
   background: var(--overlay);
-  backdrop-filter: blur(2px);
+  box-shadow: 0 0 0 100vmax var(--overlay);
   animation: fadeIn var(--fast) var(--ease);
 }
 
 .sheet {
+  position: relative;
   width: 100%;
   max-width: var(--mobile-max-w);
-  max-height: calc(var(--vvh, 100dvh) - var(--safe-top) - var(--space-6));
+  max-height: calc(100% - var(--safe-top) - var(--space-6));
   display: flex;
   flex-direction: column;
   background: var(--surface);
   border-top-left-radius: var(--acp-sheet-radius);
   border-top-right-radius: var(--acp-sheet-radius);
-  border-top: 1px solid var(--line);
   box-shadow: var(--shadow-lg);
   padding-bottom: calc(var(--safe-bottom) + var(--space-3));
   animation: slideUp var(--medium) var(--spring);
@@ -27,7 +31,7 @@
 }
 
 .tall {
-  min-height: min(64vh, 520px);
+  min-height: min(64%, 520px);
 }
 
 .handleBar {
@@ -50,8 +54,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: var(--space-1) var(--space-4) var(--space-3);
-  border-bottom: 1px solid var(--line-subtle);
+  padding: var(--space-1) var(--space-4) var(--space-2);
   flex-shrink: 0;
 }
 
@@ -85,19 +88,22 @@
 }
 
 .closeBtn {
-  width: var(--touch-compact);
-  height: var(--touch-compact);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  z-index: var(--z-base);
+  width: var(--touch-min);
+  height: var(--touch-min);
+  display: grid;
+  place-items: center;
   border-radius: var(--radius-pill);
-  color: var(--text-3);
-  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+  background: var(--surface-3);
+  color: var(--text);
 }
 
-.closeBtn:active {
-  background: var(--surface-2);
-  color: var(--text);
+/* Clipped, not hidden: assistive technology and Tab still reach it, a finger does not. */
+.closeBtn:not(:focus-visible) {
+  clip-path: inset(50%);
 }
 
 .body {
@@ -105,7 +111,11 @@
   min-height: 0;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  padding: var(--space-3_5) var(--space-4) var(--space-2);
+  padding: var(--space-2) var(--space-4);
+}
+
+:root[data-keyboard-open='true'] .sheet {
+  padding-bottom: var(--space-2);
 }
 
 @media (min-width: 900px) {
@@ -116,9 +126,8 @@
 
   .sheet {
     max-width: 560px;
-    max-height: min(84vh, 720px);
+    max-height: min(100%, 720px);
     border-radius: var(--acp-sheet-radius);
-    border: 1px solid var(--line);
     padding-bottom: var(--space-3);
   }
 

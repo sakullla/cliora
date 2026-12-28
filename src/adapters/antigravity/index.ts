@@ -1,7 +1,7 @@
 import { quoteAttachmentPath } from '../attachments';
 import i18n from '../../i18n';
-import icon from '../../assets/tools/antigravity.svg';
 import type { ToolUiAdapter } from '../contract';
+import { antigravityIcon } from './icon';
 import { AntigravityConfigurationEditor } from './ConfigurationEditor';
 import { antigravityTerminalActivity, antigravityTerminalSemantics } from './terminalScreen';
 
@@ -12,7 +12,7 @@ export const antigravityUiAdapter: ToolUiAdapter = {
   // workspace keeps the raw JSON fallback and the session-only launch flags
   // are presented as reference data inside the editor.
   configuration: { Editor: AntigravityConfigurationEditor },
-  icon: { light: icon, source: 'https://antigravity.google/favicon.svg' },
+  icon: antigravityIcon,
   id: 'antigravity',
   // Verified install source is a local plugin directory (agy plugin install
   // <dir>, 1.5.9 evidence); the label says so instead of the generic default.

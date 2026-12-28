@@ -1,7 +1,7 @@
-import icon from '../../assets/tools/zcode.svg';
 import type { ToolUiAdapter } from '../contract';
+import { zcodeIcon } from './icon';
 
 export const zcodeUiAdapter: ToolUiAdapter = {
-  icon: { light: icon, source: 'https://z-cdn.chatglm.cn/z-ai/static/logo.svg' },
+  icon: zcodeIcon,
   id: 'zcode',
 };

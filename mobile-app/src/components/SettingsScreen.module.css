@@ -114,7 +114,7 @@
 }
 
 .dotOnline {
-  background: var(--accent);
+  background: var(--live);
 }
 
 .dotReconnecting {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, access } from 'node:fs/promises';
+import { readFile, access, readdir } from 'node:fs/promises';
 
 const sources = [
   'src-tauri/src/accounts/context.rs', 'src-tauri/src/accounts/native.rs',
@@ -47,4 +47,26 @@ test('adapter implementations have only the frontend and backend package roots',
     }
     await access(`src/adapters/${cli}/index.ts`);
   }
+});
+test('CLI icons are declared by their adapters and load without the rest of the desktop', async () => {
+  const folders = (await readdir('src/adapters', { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory() && entry.name !== 'providers').map((entry) => entry.name);
+  const index = await readFile('src/adapters/icons.ts', 'utf8');
+  for (const name of folders) {
+    const icon = await readFile(`src/adapters/${name}/icon.ts`, 'utf8');
+    const adapter = await readFile(`src/adapters/${name}/index.ts`, 'utf8');
+    assert.equal(icon.match(/toolId: '(\w+)'/)?.[1], adapter.match(/\bid: '(\w+)'/)?.[1], `${name}: one id`);
+    assert.match(adapter, /from '\.\/icon'/, `${name}: the adapter uses its icon.ts`);
+    assert.ok(index.includes(`from './${name}/icon'`), `${name}: registered in icons.ts`);
+    const imports = [...icon.matchAll(/^import (.+) from '([^']+)';$/gm)];
+    for (const [, what, from] of imports) {
+      assert.ok(from.startsWith('../../assets/tools/') || (what.startsWith('type ') && from === '../iconContract'), `${name}: ${from}`);
+    }
+  }
+  for (const [, from] of index.matchAll(/ from '([^']+)'/g)) assert.match(from, /^\.\/(?:iconContract|\w+\/icon)$/);
+  assert.doesNotMatch(index, /['"](?:codex|claude_code|grok|pi|opencode)['"]/, 'ids stay in the adapters');
+  // The mobile app reads the declarations and has no list of its own.
+  const mobileIcon = await readFile('mobile-app/src/components/ToolIcon.tsx', 'utf8');
+  assert.match(mobileIcon, /from '@cliora\/adapters\/icons'/);
+  assert.doesNotMatch(mobileIcon, /assets\/tools|claude|codex/);
 });

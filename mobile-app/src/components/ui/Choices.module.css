@@ -1,0 +1,68 @@
+.select {
+  max-width: 100%;
+  min-height: var(--touch-min);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  color: var(--text);
+}
+
+.select svg {
+  flex: none;
+  color: var(--text-3);
+}
+
+.select:disabled {
+  opacity: 0.45;
+}
+
+.value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.option {
+  width: 100%;
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  text-align: left;
+  font-size: var(--fs-body);
+}
+
+.option:active:not(:disabled) {
+  color: var(--text-2);
+}
+
+.option:disabled {
+  opacity: 0.5;
+}
+
+.option[aria-checked='true'] {
+  font-weight: var(--fw-semibold);
+}
+
+.option svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.optionText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+
+.optionNote {
+  font-size: var(--fs-control);
+  font-weight: var(--fw-regular);
+  color: var(--text-3);
+}

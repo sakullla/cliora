@@ -88,7 +88,7 @@ test("OMP native lifecycle verification handles start, state, and teardown", asy
   assert.match(frontend, /\[ompUiAdapter\.id, ompUiAdapter\]/);
   const adapter = await readFile(path.join(repository, 'src/adapters/omp/index.ts'), 'utf8');
   assert.match(adapter, /id: 'omp'/);
-  assert.match(adapter, /omp\.svg/);
+  assert.match(await readFile(path.join(repository, 'src/adapters/omp/icon.ts'), 'utf8'), /omp\.svg/);
   assert.match(adapter, /configuration: \{ Editor: OmpConfigurationEditor \}/);
   const backend = await readFile(path.join(repository, 'src-tauri/src/adapters/omp/mod.rs'), 'utf8');
   for (const module of ['accounts', 'agents', 'configuration', 'history', 'mcp', 'memory', 'plugins', 'skills']) {

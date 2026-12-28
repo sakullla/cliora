@@ -1,6 +1,6 @@
 import { quoteAttachmentPath } from '../attachments';
-import icon from '../../assets/tools/opencode.svg';
 import type { ToolUiAdapter } from '../contract';
+import { opencodeIcon } from './icon';
 import { OpenCodeConfigurationEditor } from './ConfigurationEditor';
 import i18n from '../../i18n';
 export const opencodeUiAdapter: ToolUiAdapter = {
@@ -15,4 +15,4 @@ export const opencodeUiAdapter: ToolUiAdapter = {
     methods: { get browser() { return i18n.t('tools.adapters.opencode.accounts.methodBrowser'); } },
   },
   configuration: { Editor: OpenCodeConfigurationEditor },
-  plugins: { get installLabel() { return i18n.t('tools.adapters.opencode.installLabel'); } }, icon: { light: icon, source: 'https://opencode.ai/favicon-v3.svg' } };
+  plugins: { get installLabel() { return i18n.t('tools.adapters.opencode.installLabel'); } }, icon: opencodeIcon };

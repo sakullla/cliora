@@ -1,6 +1,6 @@
 import { native } from '../../lib/native';
-import icon from '../../assets/tools/codex.svg';
 import type { ToolUiAdapter } from '../contract';
+import { codexIcon } from './icon';
 import { CodexConfigurationEditor } from './ConfigurationEditor';
 import i18n from '../../i18n';
 import { quoteAttachmentPath } from '../attachments';
@@ -22,7 +22,7 @@ export function readReasoningEffort(text: string): string | null {
 
 export const codexUiAdapter: ToolUiAdapter = {
   remoteAgent: { root: '.codex/agents', extension: 'toml' },
-  icon: { light: icon, tile: 'light', source: 'OpenAI.Codex 26.924.2738.0 / webview/assets/codex-new-f14177b03534.svg' },
+  icon: codexIcon,
   id: 'codex',
   terminalActivity: codexTerminalActivity,
   terminalSemantics: codexTerminalSemantics,

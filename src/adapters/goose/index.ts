@@ -1,12 +1,12 @@
-import icon from '../../assets/tools/goose.svg';
 import type { ToolUiAdapter } from '../contract';
+import { gooseIcon } from './icon';
 import { nativeSettingsEditor } from '../NativeSettingsEditor';
 
 export const gooseUiAdapter: ToolUiAdapter = {
   id: 'goose',
   primaryRole: 'settings',
   remoteAgent: { root: '.agents/agents', extension: 'md' },
-  icon: { light: icon, source: 'src/assets/tools/goose.svg' },
+  icon: gooseIcon,
   configuration: {
     Editor: nativeSettingsEditor({
       name: 'Goose',

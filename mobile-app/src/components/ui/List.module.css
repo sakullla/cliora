@@ -1,0 +1,129 @@
+.group + .group {
+  margin-top: var(--space-6);
+}
+
+.groupTitle {
+  padding-bottom: var(--space-1);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  color: var(--text-3);
+}
+
+.groupNote {
+  padding-top: var(--space-1);
+  font-size: var(--fs-control);
+  color: var(--text-3);
+}
+
+/* The pressed fill reaches past the text, so words line up with the title above. */
+.rows {
+  margin-inline: calc(var(--space-2) * -1);
+}
+
+.row {
+  width: 100%;
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2);
+  border-radius: var(--radius-lg);
+  text-align: left;
+  color: var(--text);
+}
+
+button.row:active:not(:disabled) {
+  background: var(--row-hover);
+}
+
+@media (hover: hover) {
+  button.row:hover:not(:disabled, [aria-current]) {
+    background: var(--row-hover);
+  }
+}
+
+.row[aria-current='page'] {
+  background: var(--selected);
+}
+
+.row[aria-current='page'] .title {
+  font-weight: var(--fw-semibold);
+}
+
+.row:disabled {
+  opacity: 0.5;
+}
+
+.icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.title,
+.note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.title {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+}
+
+.note {
+  font-size: var(--fs-control);
+  color: var(--text-3);
+}
+
+.end {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-control);
+  color: var(--text-3);
+}
+
+.danger .title,
+.danger .icon {
+  color: var(--danger);
+}
+
+.track {
+  flex: none;
+  width: 48px;
+  height: 28px;
+  padding: var(--space-0_5);
+  border-radius: var(--radius-pill);
+  background: var(--control-line-hover);
+  transition: background var(--fast) var(--ease);
+}
+
+.thumb {
+  display: block;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  background: var(--switch-thumb);
+  box-shadow: var(--shadow-sm);
+  transition: transform var(--fast) var(--ease);
+}
+
+.row[aria-checked='true'] .track {
+  background: var(--accent);
+}
+
+.row[aria-checked='true'] .thumb {
+  transform: translateX(20px);
+}

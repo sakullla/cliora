@@ -1,5 +1,5 @@
 import { createContext, useContext, useState } from 'react';
-import { uiAdapterFor } from '../adapters';
+import { toolIconFor } from '../adapters/icons';
 import type { FilterSelectOption } from './FilterSelect';
 import { Icon } from './Icon';
 
@@ -12,7 +12,7 @@ export function toolOptions(tools: Array<{ id: string; name: string }>, size = 1
 /** Adapter declarations and portable user overrides share a single renderer. */
 export function ToolIcon({ toolId, size = 30 }: { toolId: string; size?: number }) {
   const overrides = useContext(ToolIconsContext);
-  const declaration = uiAdapterFor(toolId).icon;
+  const declaration = toolIconFor(toolId);
   const source = overrides[toolId] || declaration?.light;
   const [failed, setFailed] = useState<string | null>(null);
   return <span className={`tool-logo ${!overrides[toolId] && declaration?.tile === 'light' ? 'tool-logo-pale' : ''}`} style={{ width: size, height: size }} aria-hidden="true">

@@ -1,12 +1,12 @@
-import icon from '../../assets/tools/copilot.svg';
 import type { ToolUiAdapter } from '../contract';
+import { copilotIcon } from './icon';
 import { nativeSettingsEditor } from '../NativeSettingsEditor';
 
 export const copilotUiAdapter: ToolUiAdapter = {
   id: 'copilot',
   primaryRole: 'settings',
   remoteAgent: { root: '.copilot/agents', extension: 'md' },
-  icon: { light: icon, source: 'src/assets/tools/copilot.svg' },
+  icon: copilotIcon,
   configuration: {
     Editor: nativeSettingsEditor({
       name: 'GitHub Copilot CLI',

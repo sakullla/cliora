@@ -1,5 +1,5 @@
-import icon from '../../assets/tools/omp.svg';
 import type { ToolUiAdapter } from '../contract';
+import { ompIcon } from './icon';
 import { OmpConfigurationEditor } from './ConfigurationEditor';
 
 /**
@@ -8,6 +8,6 @@ import { OmpConfigurationEditor } from './ConfigurationEditor';
  */
 export const ompUiAdapter: ToolUiAdapter = {
   id: 'omp',
-  icon: { light: icon, source: 'https://github.com/can1357/oh-my-pi' },
+  icon: ompIcon,
   configuration: { Editor: OmpConfigurationEditor },
 };

@@ -1,0 +1,162 @@
+import fs from 'node:fs';
+import { WebIdentityKeyPair } from '../../../mobile-app/src/lib/webEngine/crypto';
+import { issuePairingTicket } from '../../../mobile-app/src/lib/webEngine/pairing';
+import { encodeRelayFrame } from '../../../mobile-app/src/lib/webEngine/relay';
+import { assertNoHorizontalOverflow, baseUrl, closeSheet, expect, installBridge, openPairedPwa, PAIRING_QR, test } from './fixtures';
+
+test('reopening a paired standalone PWA reconnects without the launch fragment or a new ticket', async ({ page }) => {
+  const { desktop } = await openPairedPwa(page);
+  const conversation = page.getByTestId('conversation-row-acp-main');
+  await expect(conversation).toBeVisible();
+  const summaryCount = () => desktop.getRpcLog().filter((entry: any) => entry.method === 'workbench_summary').length;
+  const previous = summaryCount();
+  await page.reload();
+  await expect(page.getByTestId('host-switcher-pill')).toContainText('Studio-Linux');
+  await expect(conversation).toBeVisible();
+  await expect(page.getByTestId('pairing-sheet')).toHaveCount(0);
+  await expect.poll(summaryCount).toBeGreaterThan(previous);
+});
+
+test('PWA can cold-start offline and decode a photo after a single online visit', async ({ page, context }) => {
+  await page.clock.setFixedTime(1700000010000);
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('home-pair-desktop-btn')).toBeVisible();
+  await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await context.setOffline(true);
+  await page.reload();
+  await page.getByTestId('home-pair-desktop-btn').click({ timeout: 5000 });
+  await page.getByTestId('pair-image-input').setInputFiles(PAIRING_QR);
+  await expect(page.getByTestId('pair-preview-card')).toContainText('QR Fixture');
+  const cached = await page.evaluate(async () => {
+    const keys = await caches.keys();
+    return Promise.all(keys.map(async (key) => (await (await caches.open(key)).keys()).map((r) => r.url)));
+  });
+  expect(cached.flat().every((url) => !/[?#]|\/api\/|\/ws\b|\/healthz/.test(url))).toBe(true);
+});
+
+test('iPhone Chrome guides installation and keeps the guide in Settings after dismissal', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'iPhone CriOS/130 Mobile Safari' });
+  });
+  await page.goto(baseUrl);
+  const install = page.getByTestId('pwa-install');
+  await expect(install).toContainText('Chrome 地址栏');
+  await install.click();
+  const guide = page.getByTestId('install-guide');
+  await expect(guide).toContainText('添加到主屏幕');
+  await expect(guide).toContainText('分开保存配对');
+  await assertNoHorizontalOverflow(page, 'installation guide');
+  await closeSheet(page, 'install-guide');
+  await page.getByRole('button', { name: '隐藏首页安装提示' }).click();
+  await expect(install).toHaveCount(0);
+  await page.getByTestId('home-settings-btn').click();
+  await expect(install).toBeVisible();
+});
+
+test('Android preserves a single-use installation request across navigation and hides it after install', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'Android Chrome/130 Mobile' });
+  });
+  await page.goto(baseUrl);
+  const install = page.getByTestId('pwa-install');
+  await expect(install).toContainText('Chrome 右上角');
+  await page.evaluate(() => {
+    const event = Object.assign(new Event('beforeinstallprompt', { cancelable: true }), {
+      prompt: () => { document.title = 'install requested'; },
+      userChoice: Promise.resolve({ outcome: 'dismissed' }),
+    });
+    window.dispatchEvent(event);
+  });
+  await page.getByTestId('home-settings-btn').click();
+  await expect(install).toContainText('轻点安装');
+  await install.click();
+  await expect(page).toHaveTitle('install requested');
+  await expect(install).toContainText('Chrome 右上角');
+  await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')));
+  await expect(install).toHaveCount(0);
+});
+
+for (const runtime of ['iOS Home Screen', 'native WebView'] as const) {
+  test(`${runtime} without BarcodeDetector scans the same desktop ticket from camera and photos`, async ({ page }) => {
+    const qr = fs.readFileSync(PAIRING_QR);
+    const native = runtime === 'native WebView';
+    if (native) await installBridge(page, { paired: false, nativeScannerUnavailable: true });
+    await page.clock.setFixedTime(1700000010000);
+    await page.addInitScript((data) => {
+      Object.defineProperty(navigator, 'userAgent', { value: 'iPhone Mobile Safari' });
+      Object.defineProperty(navigator, 'standalone', { value: true });
+      Object.defineProperty(window, 'BarcodeDetector', { value: undefined });
+      Object.defineProperty(navigator, 'mediaDevices', { value: {
+        async getUserMedia() {
+          const img = new Image();
+          img.src = 'data:image/png;base64,' + data;
+          await img.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = img.width;
+          canvas.height = img.height;
+          const context = canvas.getContext('2d')!;
+          const stream = canvas.captureStream(10);
+          (window as any).__testCamera = stream;
+          const draw = () => {
+            if (!stream.active) return;
+            context.drawImage(img, 0, 0);
+            requestAnimationFrame(draw);
+          };
+          draw();
+          return stream;
+        },
+      } });
+    }, qr.toString('base64'));
+    await page.goto(baseUrl);
+    if (!native) await expect(page.getByText(/主屏幕应用单独保存/)).toBeVisible();
+    await expect(page.getByTestId('pwa-install')).toHaveCount(0);
+    await page.getByTestId('home-pair-desktop-btn').click();
+    await page.getByTestId('pair-scan-btn').click();
+    const preview = page.getByTestId('pair-preview-card');
+    const name = native ? 'Workstation-New' : 'QR Fixture';
+    await expect(preview).toContainText(name);
+    const scanned = await page.getByTestId('pair-uri-input').inputValue();
+    expect(scanned).toMatch(/cliora-pair:\/\/v2\/|#pair=/);
+    expect(await page.evaluate(() => (window as any).__testCamera.active)).toBe(false);
+    await page.getByTestId('pair-uri-input').fill('');
+    await expect(preview).toHaveCount(0);
+    await page.getByTestId('pair-image-input').setInputFiles({ name: 'qr.png', mimeType: 'image/png', buffer: qr });
+    await expect(preview).toContainText(name);
+    await expect(page.getByTestId('pair-uri-input')).toHaveValue(scanned);
+    await expect(page.getByTestId('pair-submit-btn')).toBeEnabled();
+  });
+}
+
+test('relay page explains a tunnel mismatch after QR launch and never offers short codes', async ({ page }) => {
+  await page.route('**/healthz', (route) => route.fulfill({
+    json: { protocol: 'cliora-remote-v2', status: 'ok', active_rooms: 1, max_frame_bytes: 8388608 },
+  }));
+  const wsUrl = baseUrl.replace('http:', 'ws:') + '/ws';
+  await page.routeWebSocket(wsUrl, (ws) => {
+    ws.onMessage(() => ws.send(Buffer.from(encodeRelayFrame({
+      type: 'error', code: 'protocol_error', message: 'invalid register frame',
+    }))));
+  });
+  const ticket = issuePairingTicket(WebIdentityKeyPair.generate(), 'Test Desktop',
+    [{ kind: 'tunnel', url: wsUrl, priority: 30 }]);
+  await page.goto(baseUrl + '/#pair=' + Buffer.from(JSON.stringify(ticket)).toString('base64url'));
+  await expect(page.getByTestId('pair-preview-card')).toContainText('Test Desktop');
+  await expect(page.getByTestId('pair-error')).toContainText('外部隧道指向了中继服务');
+  const input = page.getByTestId('pair-uri-input');
+  await expect(input).toHaveAttribute('placeholder', /完整配对链接/);
+  await expect(page.getByTestId('pairing-sheet')).not.toContainText('8 位短码');
+  await input.fill('ABCD-1234');
+  await expect(page.getByTestId('pair-error')).toContainText('不支持短码');
+  await expect(page.getByTestId('pair-submit-btn')).toBeDisabled();
+  await assertNoHorizontalOverflow(page, 'relay pairing');
+});
+
+test('desktop web companion still offers short codes', async ({ page }) => {
+  await page.goto(baseUrl);
+  await page.getByTestId('home-pair-desktop-btn').click();
+  const input = page.getByTestId('pair-uri-input');
+  await expect(input).toHaveAttribute('placeholder', /8 位短码/);
+  await input.fill('ABCD-1234');
+  await expect(page.getByTestId('pair-submit-btn')).toBeEnabled();
+});

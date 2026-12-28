@@ -248,7 +248,7 @@
 }
 
 .indicatorLive {
-  background: var(--accent);
+  background: var(--live);
   animation: pulse 1.4s ease-in-out infinite;
 }
 
@@ -333,7 +333,7 @@
 }
 
 .stepLive {
-  color: var(--accent);
+  color: var(--live);
 }
 
 .stepFail {
@@ -344,7 +344,7 @@
   width: 6px;
   height: 6px;
   border-radius: var(--radius-pill);
-  background: var(--accent);
+  background: var(--live);
   animation: pulse 1.3s ease-in-out infinite;
 }
 

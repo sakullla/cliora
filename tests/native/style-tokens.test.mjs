@@ -73,7 +73,7 @@ const isVar = (part) => /^var\(\s*--[\w-]+\s*\)$/.test(part);
 function colorIssue(file, property, value) {
   if (/^(-webkit-)?mask(-|$)/.test(property)) return null;
   if (property.startsWith('--')) {
-    if (file === 'src/styles/tokens.css' || file === 'src/components/CodeEditor.css') return null;
+    if (file === 'src/styles/tokens.css' || file === mobileTokens || file === 'src/components/CodeEditor.css') return null;
     if (file.endsWith('/SessionWorkbench.module.css') && /^--(term|wb)-/.test(property)) return null;
   }
   const bare = value
@@ -124,6 +124,24 @@ export function violations(file, css) {
 
 const files = cssFiles(new URL('src/', root));
 
+/*
+ * The mobile app follows the same rules. A file leaves this list once its screen is redone; the list only
+ * shrinks and must end empty. The old emerald accent is forbidden everywhere, listed or not.
+ */
+const mobileTokens = 'mobile-app/src/styles/tokens.css';
+const mobilePending = new Set([
+  'ApprovalDock',
+  'ChangesScreen',
+  'ChatScreen',
+  'ChatTimeline',
+  'HomeScreen',
+  'MarkdownProse',
+  'OverviewScreen',
+  'PairingSheet',
+  'SettingsScreen',
+].map((name) => `mobile-app/src/components/${name}.module.css`));
+const mobileFiles = cssFiles(new URL('mobile-app/src/', root));
+
 test('the rules reject literals and accept tokens', () => {
   const bad = [
     '.a { color: #fff; }',
@@ -160,6 +178,67 @@ test('every stylesheet uses tokens for colors, radii and spacing', () => {
   const found = [];
   for (const file of files) found.push(...violations(file, readFileSync(new URL(file, root), 'utf8')));
   assert.deepEqual(found, []);
+});
+
+test('mobile stylesheets use tokens, except the screens that are not redone yet', () => {
+  assert.ok(mobileFiles.includes(mobileTokens), `${mobileTokens} is missing`);
+  const found = [];
+  for (const file of mobileFiles) {
+    if (mobilePending.has(file)) continue;
+    const css = readFileSync(new URL(file, root), 'utf8');
+    found.push(...violations(file, css), ...oldSelection(css).map((item) => `${file}:${item}`));
+    if (/backdrop-filter/.test(css)) found.push(`${file} backdrop-filter`);
+  }
+  assert.deepEqual(found, []);
+});
+
+test('the mobile app has the colors and corners of the desktop and no emerald accent', () => {
+  const themes = (file) => {
+    const css = readFileSync(new URL(file, root), 'utf8');
+    const dark = css.indexOf(':root[data-theme="dark"]');
+    const read = (text) => new Map(declarations(text).map(({ property, value }) => [property, value]));
+    return { light: read(css.slice(0, dark)), dark: read(css.slice(dark, css.indexOf('\n}', dark) + 2)) };
+  };
+  const desktop = themes('src/styles/tokens.css');
+  const mobile = themes(mobileTokens);
+  // Type, spacing, layers and motion are the phone's own.
+  const own = /^--(?:fs|fw|font|space|z|acp-fs|acp-lh)-|^--(?:ease|spring|fast|medium|slow)$/;
+  for (const theme of ['light', 'dark']) {
+    let compared = 0;
+    for (const [name, value] of mobile[theme]) {
+      if (!name.startsWith('--') || own.test(name) || !desktop[theme].has(name)) continue;
+      assert.equal(value, desktop[theme].get(name), `${theme} ${name}`);
+      compared += 1;
+    }
+    assert.ok(compared > 80, `${theme}: only ${compared} tokens compared`);
+    assert.equal(mobile[theme].get('--acp-running') ?? 'var(--live)', 'var(--live)');
+    assert.notEqual(mobile[theme].get('--live'), mobile[theme].get('--accent'));
+  }
+  assert.equal(mobile.light.get('--fs-body'), '15px');
+  assert.equal(mobile.light.get('--touch-min'), '44px');
+
+  const emerald = /#(?:177d58|126647|2ea074|eaf5f0|d2ece0|3fb984|53c795|8adbb6|13261f|173327)\b|rgba?\(\s*(?:23[\s,]+125[\s,]+88|63[\s,]+185[\s,]+132)\b/i;
+  const sources = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = new URL(entry.name + (entry.isDirectory() ? '/' : ''), dir);
+    return entry.isDirectory() ? sources(path) : /\.(?:css|tsx?|js|webmanifest)$/.test(entry.name) ? [path] : [];
+  });
+  const shell = ['mobile-app/index.html', 'mobile-app/src-tauri/tauri.conf.json'].map((file) => new URL(file, root));
+  for (const path of [...sources(new URL('mobile-app/src/', root)), ...sources(new URL('mobile-app/public/', root)), ...shell]) {
+    assert.doesNotMatch(readFileSync(path, 'utf8'), emerald, path.href.slice(root.href.length));
+  }
+});
+
+test('the browser bar, the manifest and the native window start in the background color', () => {
+  const read = (file) => readFileSync(new URL(file, root), 'utf8');
+  const css = read(mobileTokens);
+  const [light, dark] = [...css.matchAll(/--bg: (#\w+);/g)].map((match) => match[1]);
+  const models = read('mobile-app/src/models/companionModels.ts');
+  assert.equal(models.match(/LIGHT_THEME_COLOR = '(#\w+)'/)[1], light);
+  assert.equal(models.match(/DARK_THEME_COLOR = '(#\w+)'/)[1], dark);
+  assert.equal(read('mobile-app/index.html').match(/name="theme-color" content="(#\w+)"/)[1], light);
+  const manifest = JSON.parse(read('mobile-app/public/manifest.webmanifest'));
+  assert.deepEqual([manifest.theme_color, manifest.background_color], [light, light]);
+  assert.equal(JSON.parse(read('mobile-app/src-tauri/tauri.conf.json')).app.windows[0].backgroundColor, light);
 });
 
 test('tokens.css omits removed legacy tokens and base.css avoids global control pollution', () => {

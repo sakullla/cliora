@@ -159,44 +159,34 @@ test('zh and en declare matching settings.mobileRemote placeholders', () => {
   }
 });
 
-test('mobile-app/src/i18n/mobileI18n.tsx avoids desktop catalog import and maintains zh/en key and placeholder parity', () => {
-  const source = readFileSync(new URL('mobile-app/src/i18n/mobileI18n.tsx', root), 'utf8');
-  assert.equal(
-    source.includes('@cliora/i18n/catalog'),
-    false,
-    'mobileI18n.tsx must not import the desktop @cliora/i18n/catalog bundle',
-  );
-  const zhMatch = source.match(/const zhMessages = \{([\s\S]*?)\n\} as const;/);
-  const enMatch = source.match(/const enMessages: Record<MobileMessageKey, string> = \{([\s\S]*?)\n\};/);
-  assert.ok(zhMatch && enMatch, 'zhMessages and enMessages declarations must be present in mobileI18n.tsx');
-
-  const parseEntries = (block) => {
-    const map = new Map();
-    for (const match of block.matchAll(/^\s*'([^']+)':\s*(['"])((?:\\.|(?!\2).)*)\2,/gm)) {
-      map.set(match[1], match[3]);
-    }
-    return map;
-  };
+test('the mobile catalog is split by screen, has no desktop catalog and keeps zh/en keys and placeholders equal', async () => {
+  const areaRoot = new URL('mobile-app/src/i18n/areas/', root);
+  const provider = readFileSync(new URL('mobile-app/src/i18n/mobileI18n.tsx', root), 'utf8');
+  assert.doesNotMatch(provider, /@cliora\//, 'the provider must not load desktop modules');
   const placeholders = (text) => [...String(text).matchAll(/\{\{\s*([\w.]+)\s*\}\}/g)].map((match) => match[1]).sort();
 
-  const zhMap = parseEntries(zhMatch[1]);
-  const enMap = parseEntries(enMatch[1]);
-  assert.ok(zhMap.size > 200, 'mobileI18n.tsx zhMessages entries were not parsed');
-  assert.deepEqual(
-    [...zhMap.keys()].filter((key) => !enMap.has(key)),
-    [],
-    'mobileI18n zhMessages has keys missing from enMessages',
-  );
-  assert.deepEqual(
-    [...enMap.keys()].filter((key) => !zhMap.has(key)),
-    [],
-    'mobileI18n enMessages has keys missing from zhMessages',
-  );
-  for (const [key, zhValue] of zhMap) {
-    assert.deepEqual(
-      placeholders(enMap.get(key)),
-      placeholders(zhValue),
-      `mobileI18n.${key} 的插值参数不一致`,
-    );
+  const owner = new Map();
+  const problems = [];
+  for (const entry of readdirSync(areaRoot).sort()) {
+    const area = entry.replace(/\.ts$/, '');
+    const source = readFileSync(new URL(entry, areaRoot), 'utf8');
+    if (/^import /m.test(source)) problems.push(`${area} imports a module`);
+    for (const language of ['Zh', 'En']) {
+      if (!provider.includes(`...${area}${language},`)) problems.push(`mobileI18n.tsx does not merge ${area}${language}`);
+    }
+    const words = await import(new URL(entry, areaRoot));
+    const zh = words[`${area}Zh`];
+    const en = words[`${area}En`];
+    assert.ok(zh && en, `${entry} must export ${area}Zh and ${area}En`);
+    // A repeated key in one object literal is a TypeScript error; across files the last one would win silently.
+    for (const key of Object.keys(zh)) {
+      if (owner.has(key)) problems.push(`${key} is in ${owner.get(key)} and ${area}`);
+      owner.set(key, area);
+      if (typeof en[key] !== 'string' || !en[key]) problems.push(`en is missing ${key} (${area})`);
+      else if (placeholders(en[key]).join() !== placeholders(zh[key]).join()) problems.push(`placeholders differ: ${key} (${area})`);
+    }
+    for (const key of Object.keys(en)) if (!Object.hasOwn(zh, key)) problems.push(`zh is missing ${key} (${area})`);
   }
+  assert.deepEqual(problems, []);
+  assert.ok(owner.size > 200, 'the mobile words were not found');
 });

@@ -41,9 +41,14 @@ import {
   formatUnreadDocumentTitle,
   groupAttention,
   isLanOnlyEndpoints,
+  newChatRoute,
+  parentRoute,
+  routeAfterHostSwitch,
+  SETTINGS_ROOT,
   shouldAutoConnectOnBootstrap,
   uniqueSecretNotices,
   type ReadingAnchor,
+  type ScreenRoute as AppRoute,
 } from './models/companionModels';
 import type {
   AcpSessionSnapshot,
@@ -82,6 +87,7 @@ import { NewChatSheet, type InitialResumeTarget } from './components/NewChatShee
 import { OverviewScreen } from './components/OverviewScreen';
 import { PairingSheet } from './components/PairingSheet';
 import { SettingsScreen } from './components/SettingsScreen';
+import { Button } from './components/ui';
 import styles from './App.module.css';
 
 const TerminalScreen = lazy(() => import('./components/TerminalScreen'));
@@ -103,12 +109,7 @@ const DEFAULT_CONNECTION_STATUS: ConnectionStatus = {
   routeAttempts: [],
 };
 
-type ScreenRoute =
-  | { screen: 'home' }
-  | { screen: 'overview' }
-  | { screen: 'settings' }
-  | { screen: 'pty'; sessionId: string }
-  | { screen: 'chat'; sessionId: string };
+type ScreenRoute = AppRoute<InitialResumeTarget>;
 
 function ConnectedChat({
   hostId,
@@ -146,7 +147,6 @@ function CompanionAppInner() {
   );
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [browserStoragePersisted, setBrowserStoragePersisted] = useState<boolean | null>(null);
-  const [initialResumeTarget, setInitialResumeTarget] = useState<InitialResumeTarget | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -227,7 +227,6 @@ function CompanionAppInner() {
   const [pairInitialUri, setPairInitialUri] = useState<string | null>(null);
   const [pairInitialError, setPairInitialError] = useState<string | null>(null);
   const [pairingOrigin, setPairingOrigin] = useState<PairingOrigin | null>(null);
-  const [newChatOpen, setNewChatOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [pwaUpdateAvailable, setPwaUpdateAvailable] = useState(false);
 
@@ -293,7 +292,7 @@ function CompanionAppInner() {
     ++workbenchReqRef.current;
     ++catalogRequestRef.current;
     setHandoffUnavailable(false);
-    setRoute((prev) => (prev.screen === 'chat' || prev.screen === 'pty' ? { screen: 'home' } : prev));
+    setRoute(routeAfterHostSwitch);
     setWorktreeRefreshTokens({});
     setWorktreeDiffCounts({});
     const cached = nextHostId ? mobileSessionStore.getHostCache(nextHostId) : null;
@@ -1468,6 +1467,14 @@ function CompanionAppInner() {
     [handleSelectHost, handleOpenSession],
   );
 
+  const goBack = useCallback(() => setRoute(parentRoute), []);
+  const openNewChat = useCallback((resume: InitialResumeTarget | null = null) => {
+    setRoute((current) => newChatRoute(current, resume));
+  }, []);
+  const closeNewChat = useCallback(() => {
+    setRoute((current) => (current.screen === 'newChat' ? parentRoute(current) : current));
+  }, []);
+
   const handleAttachRemote = async (entry: RemoteSessionIndexEntry) => {
     setAttachingId(entry.remoteSessionId);
     try {
@@ -1482,7 +1489,7 @@ function CompanionAppInner() {
 
   const handleLaunched = async (result: LaunchResult) => {
     if (!activeHostId || activeHostIdRef.current !== activeHostId) return;
-    setNewChatOpen(false);
+    closeNewChat();
     await loadWorkbench();
     if (activeHostIdRef.current !== activeHostId) return;
     if (!result.sessionId) {
@@ -1543,15 +1550,14 @@ function CompanionAppInner() {
 
   const handleResumeFromOverview = useCallback((item: HistorySession) => {
     if (!item.nativeId) return;
-    setInitialResumeTarget({
+    openNewChat({
       toolId: item.toolId,
       nativeSessionId: item.nativeId,
       directory: item.cwd ?? null,
       title: item.title ?? null,
       projectId: item.projectId ?? null,
     });
-    setNewChatOpen(true);
-  }, []);
+  }, [openNewChat]);
 
   const handleSessionClosed = useCallback(
     (sessionId: string) => {
@@ -1612,7 +1618,7 @@ function CompanionAppInner() {
         else setHostSwitcherOpen(true);
       }}
       onOpenOverview={() => setRoute({ screen: 'overview' })}
-      onOpenSettings={() => setRoute({ screen: 'settings' })}
+      onOpenSettings={() => setRoute({ screen: 'settings', at: SETTINGS_ROOT })}
       onOpenPair={() => {
         setPairInitialUri(null);
         setPairInitialError(null);
@@ -1625,12 +1631,9 @@ function CompanionAppInner() {
       onOpenSession={(sid) => void handleOpenSession(sid)}
       onOpenCrossHostAttention={(entry) => void handleOpenCrossHostAttention(entry)}
       onAttachRemote={(entry) => void handleAttachRemote(entry)}
-      onOpenNewChat={() => {
-        setInitialResumeTarget(null);
-        setNewChatOpen(true);
-      }}
+      onOpenNewChat={() => openNewChat()}
       railMode={railMode}
-      activeScreen={route.screen}
+      activeScreen={route.screen === 'newChat' ? 'home' : route.screen}
       activeSessionId={activeSessionId}
       onToggleCollapseRail={railMode ? () => setRailCollapsed(true) : undefined}
     />
@@ -1688,28 +1691,22 @@ function CompanionAppInner() {
                 </div>
                 <p className={styles.wideEmptyDesc}>{t('home.noConversationsHint')}</p>
                 <div className={styles.wideEmptyActions}>
-                  <button
-                    type="button"
-                    className={styles.widePrimaryBtn}
+                  <Button
+                    variant="primary"
                     disabled={!capabilities.canLaunchNormal}
-                    onClick={() => {
-                      setInitialResumeTarget(null);
-                      setNewChatOpen(true);
-                    }}
+                    onClick={() => openNewChat()}
                     data-testid="wide-empty-new-chat-btn"
                   >
                     <IconPlus size={18} />
                     <span>{t('home.newChat')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.wideSecondaryBtn}
+                  </Button>
+                  <Button
                     onClick={() => setRoute({ screen: 'overview' })}
                     data-testid="wide-empty-overview-btn"
                   >
                     <IconChart size={18} />
                     <span>{t('overview.entry')}</span>
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
@@ -1721,7 +1718,7 @@ function CompanionAppInner() {
                 capabilities={capabilities}
                 connectionStatus={connectionStatus}
                 adapterCatalog={null}
-                onBack={() => setRoute({ screen: 'home' })}
+                onBack={goBack}
                 onResumeHistory={handleResumeFromOverview}
                 onToast={showToast}
               />
@@ -1729,6 +1726,8 @@ function CompanionAppInner() {
 
             {route.screen === 'settings' && (
               <SettingsScreen
+                at={route.at}
+                onOpenPage={(at) => setRoute({ screen: 'settings', at })}
                 onNotificationChange={syncNotificationContext}
                 pwaInstall={pwaInstall}
                 identity={identity}
@@ -1738,7 +1737,7 @@ function CompanionAppInner() {
                 activeHostId={activeHostId}
                 connectionStatus={connectionStatus}
                 connectionStatusByHost={connectionStatusByHost}
-                onBack={() => setRoute({ screen: 'home' })}
+                onBack={goBack}
                 onSelectHost={(hid) => void handleSelectHost(hid)}
                 onConnectHost={handleConnectHost}
                 onDisconnectHost={handleDisconnectHost}
@@ -1761,6 +1760,19 @@ function CompanionAppInner() {
               />
             )}
 
+            {/* Stays mounted: what was typed survives leaving the page and coming back. */}
+            <NewChatSheet
+              key={activeHostId}
+              open={route.screen === 'newChat'}
+              hostId={activeHostId}
+              catalog={launchCatalog}
+              capabilities={capabilities}
+              initialResume={route.screen === 'newChat' ? route.resume : null}
+              onRefreshCatalog={refreshLaunchCatalog}
+              onLaunched={(result) => void handleLaunched(result)}
+              onClose={goBack}
+            />
+
             {route.screen === 'pty' && activeHostId && (
               <Suspense fallback={<div className={styles.loadingScreen}>{t('common.loading')}</div>}>
                 <TerminalScreen
@@ -1772,7 +1784,7 @@ function CompanionAppInner() {
                   refresh={ptyRefresh}
                   onClosed={handleTerminalClosed}
                   onToast={showToast}
-                  onBack={() => setRoute({ screen: 'home' })}
+                  onBack={goBack}
                 />
               </Suspense>
             )}
@@ -1800,7 +1812,7 @@ function CompanionAppInner() {
                 }}
                 onSessionClosed={handleSessionClosed}
                 onRetryConnect={() => void handleConnectHost(activeHostId)}
-                onBack={() => setRoute({ screen: 'home' })}
+                onBack={goBack}
                 onToast={showToast}
               />
             )}
@@ -1827,30 +1839,12 @@ function CompanionAppInner() {
         <PairingSheet
           pairingOrigin={pairingOrigin}
           open={pairSheetOpen}
-          defaultDeviceName={identity?.deviceName ?? 'Mobile Browser'}
+          defaultDeviceName={identity?.deviceName ?? t('pair.defaultDeviceName')}
           capabilities={nativeCaps}
           initialUri={pairInitialUri}
           initialError={pairInitialError}
           onClose={() => setPairSheetOpen(false)}
           onPaired={(outcome, target) => void handlePaired(outcome, target)}
-        />
-
-        <NewChatSheet
-          key={activeHostId}
-          open={newChatOpen}
-          hostId={activeHostId}
-          catalog={launchCatalog}
-          capabilities={capabilities}
-          initialResume={initialResumeTarget}
-          onRefreshCatalog={refreshLaunchCatalog}
-          onLaunched={(res) => {
-            setInitialResumeTarget(null);
-            void handleLaunched(res);
-          }}
-          onClose={() => {
-            setInitialResumeTarget(null);
-            setNewChatOpen(false);
-          }}
         />
 
         {/* Left-edge swipe-back tactile indicator */}

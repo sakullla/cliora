@@ -1,0 +1,45 @@
+.button {
+  min-height: var(--touch-min);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1_5);
+  padding: 0 var(--space-5);
+  border-radius: var(--radius-lg);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+}
+
+.button:disabled {
+  opacity: 0.45;
+}
+
+.block {
+  width: 100%;
+  min-height: 48px;
+}
+
+.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: var(--fw-semibold);
+}
+
+.primary:active:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.secondary {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.secondary:active:not(:disabled) {
+  background: var(--surface-3);
+}
+
+.danger {
+  background: var(--danger);
+  color: var(--on-danger);
+  font-weight: var(--fw-semibold);
+}

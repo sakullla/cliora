@@ -24,16 +24,20 @@ async function run(args) {
   if (code !== 0) process.exit(Number(code ?? 1));
 }
 const artifact = path.join(root, 'dist/index.html');
-const sourceTime = Math.max(newest(path.join(root, 'src')), ...['index.html', 'vite.config.ts', 'tsconfig.json', 'package-lock.json'].map(name => statSync(path.join(root, name)).mtimeMs));
+const sharedTime = newest(path.join(root, 'src'));
+const sourceTime = Math.max(sharedTime, ...['index.html', 'vite.config.ts', 'tsconfig.json', 'package-lock.json'].map(name => statSync(path.join(root, name)).mtimeMs));
 if (!existsSync(artifact) || statSync(artifact).mtimeMs < sourceTime) {
   await run(['node_modules/typescript/bin/tsc', '-b']);
   await run(['node_modules/vite/bin/vite.js', 'build']);
 }
 const mobileRoot = path.join(root, 'mobile-app');
 const mobileArtifact = path.join(mobileRoot, 'dist/index.html');
-if (existsSync(path.join(mobileRoot, 'node_modules'))) {
+// A run against a build of its own (CLIORA_MOBILE_DIST_DIR) leaves mobile-app/dist alone.
+if (!process.env.CLIORA_MOBILE_DIST_DIR && existsSync(path.join(mobileRoot, 'node_modules'))) {
   const mobileSourceTime = Math.max(
-    newest(path.join(mobileRoot, 'src')),
+    // The mobile app imports models and icons of the desktop, and copies public/ (sw.js, manifest) into the build.
+    sharedTime,
+    ...['src', 'public', 'scripts'].map(name => path.join(mobileRoot, name)).filter(existsSync).map(newest),
     ...['index.html', 'vite.config.ts', 'tsconfig.json', 'package-lock.json']
       .map(name => path.join(mobileRoot, name))
       .filter(file => existsSync(file))
@@ -51,6 +55,8 @@ if (existsSync(path.join(mobileRoot, 'node_modules'))) {
     };
     await runMobile([mobileTsc, '-b']);
     await runMobile([mobileVite, 'build']);
+    // Stamps the service worker with the asset list, as `npm run build:mobile` does.
+    await runMobile(['scripts/precache.mjs']);
   }
 }
 

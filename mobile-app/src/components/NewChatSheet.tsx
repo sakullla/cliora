@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMobileI18n } from '../i18n/mobileI18n';
+import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
 import { processImageAttachmentFile } from '../lib/imageAttachmentCompressor';
 import {
   isUnsupportedHostMethodError,
@@ -35,7 +36,6 @@ import type {
   RemoteWorktreeBase,
   WorktreeBasePreview,
 } from '../types/companion';
-import { BottomSheet } from './BottomSheet';
 import { DirectoryPicker } from './DirectoryPicker';
 import {
   IconBookOpen,
@@ -49,6 +49,7 @@ import {
   IconMicOff,
   IconX,
 } from './Icons';
+import { Page, PageHeader } from './ui';
 import styles from './NewChatSheet.module.css';
 
 export type InitialResumeTarget = {
@@ -718,12 +719,26 @@ export function NewChatSheet({
 
   const projectWorktrees = selectedProject?.worktrees ?? [];
 
+  const stopBrowsing = () => setBrowsing(false);
+  useBackHandler(BACK_PRIORITY.SESSION, open, onClose, { swipeBack: true, id: 'new-chat-screen' });
+  // A layer of its own, so that a quick second Back leaves the page and not the app.
+  useBackHandler(BACK_PRIORITY.SESSION_SUBVIEW, open && browsing, stopBrowsing, {
+    swipeBack: true,
+    id: 'new-chat-browse',
+  });
+
+  if (!open) return null;
+
   return (
-    <BottomSheet
-      open={open}
-      onClose={() => (browsing ? setBrowsing(false) : onClose())}
-      title={t(browsing ? 'newChat.browse' : 'newChat.title')}
+    <Page
       testId="new-chat-sheet"
+      header={(
+        <PageHeader
+          title={t(browsing ? 'newChat.browse' : 'newChat.title')}
+          onBack={browsing ? stopBrowsing : onClose}
+          backTestId="new-chat-back-btn"
+        />
+      )}
     >
       <div className={styles.stack}>
         {catalogState === 'loading' ? (
@@ -1455,6 +1470,6 @@ export function NewChatSheet({
           </fieldset>
         )}
       </div>
-    </BottomSheet>
+    </Page>
   );
 }

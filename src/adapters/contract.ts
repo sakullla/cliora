@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react';
 import type { ConfigurationEditorProps } from '../types/configuration';
 import type { Connection } from '../types/native';
+import type { ToolIconDeclaration } from './iconContract';
 
 export type ReasoningControl = {
   label: string;
@@ -67,7 +68,8 @@ export type ToolUiAdapter = {
   primaryRole?: string;
   plugins?: { installLabel?: string; projectTrust?: boolean; projectUpdate?: boolean };
   officialUsage?: { accountRequired: boolean; automaticRefresh: boolean };
-  icon?: { light: string; dark?: string; fit?: 'contain' | 'cover'; tile?: 'light'; scale?: number; source: string };
+  /** Declared in the `icon.ts` of the adapter and registered in `icons.ts`. */
+  icon?: ToolIconDeclaration;
   authEnvName?: (connection: Connection) => string;
   incompleteConnectionText?: string;
   reasoning?: ReasoningControl;

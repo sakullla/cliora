@@ -48,9 +48,13 @@ import { copyTextToClipboard } from './ChatTimeline';
 import { useMobileTheme } from './MobileThemeProvider';
 import { InstallEntry } from './InstallEntry';
 import type { PwaInstall } from '../hooks/usePwaInstall';
+import type { SettingsPage } from '../models/companionModels';
 import styles from './SettingsScreen.module.css';
 
 type SettingsScreenProps = {
+  /** The open subpage. `onBack` leads one level up from it. */
+  at: SettingsPage;
+  onOpenPage: (at: SettingsPage) => void;
   pwaInstall: PwaInstall;
   identity: DeviceIdentitySummary | null;
   nativeCaps?: NativeCapabilities | null;

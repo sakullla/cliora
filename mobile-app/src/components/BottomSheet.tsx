@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { useMobileI18n } from '../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
 import { IconX } from './Icons';
 import styles from './BottomSheet.module.css';
@@ -38,8 +39,8 @@ export type BottomSheetProps = {
 };
 
 /**
- * Clean non-nested mobile bottom sheet with swipe-down dismiss, Escape/Back handling,
- * focus management, safe-area padding, and hairline elevation.
+ * A sheet is a drag handle, a title and its content. A tap beside it, a swipe down, Escape and the system
+ * back all close it. The close button is there for screen readers and the keyboard and shows on focus only.
  */
 export function BottomSheet({
   open,
@@ -53,6 +54,7 @@ export function BottomSheet({
   headerAction,
   children,
 }: BottomSheetProps) {
+  const { t } = useMobileI18n();
   const sheetId = useId();
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
@@ -251,6 +253,17 @@ export function BottomSheet({
             : undefined
         }
       >
+        {dismissible && (
+          <button
+            type="button"
+            className={styles.closeBtn}
+            onClick={onClose}
+            aria-label={t('common.close')}
+            data-testid={testId ? `${testId}-close` : undefined}
+          >
+            <IconX size={20} />
+          </button>
+        )}
         <div className={styles.handleBar} data-sheet-drag-handle="true" aria-hidden="true">
           <span className={styles.handle} />
         </div>
@@ -260,20 +273,7 @@ export function BottomSheet({
               {title && <h2 className={styles.title}>{title}</h2>}
               {subtitle && <p className={styles.subtitle}>{subtitle}</p>}
             </div>
-            <div className={styles.headerActions}>
-              {headerAction}
-              {dismissible && (
-                <button
-                  type="button"
-                  className={styles.closeBtn}
-                  onClick={onClose}
-                  aria-label="Close"
-                  data-testid={testId ? `${testId}-close` : undefined}
-                >
-                  <IconX size={18} />
-                </button>
-              )}
-            </div>
+            {headerAction && <div className={styles.headerActions}>{headerAction}</div>}
           </div>
         )}
         <div className={styles.body}>{children}</div>

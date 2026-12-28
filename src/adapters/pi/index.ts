@@ -1,6 +1,6 @@
 import { quoteAttachmentPath } from '../attachments';
-import icon from '../../assets/tools/pi.svg';
 import type { ToolUiAdapter } from '../contract';
+import { piIcon } from './icon';
 import { PiConfigurationEditor } from './ConfigurationEditor';
 import i18n from '../../i18n';
 export const piUiAdapter: ToolUiAdapter = {
@@ -15,4 +15,4 @@ export const piUiAdapter: ToolUiAdapter = {
     methods: { get browser() { return i18n.t('tools.adapters.pi.accounts.methodBrowser'); } },
   },
   configuration: { Editor: PiConfigurationEditor },
-  plugins: { projectTrust: true, projectUpdate: false }, primaryRole: 'models', icon: { light: icon, scale: 1.35, source: 'https://pi.dev/logo-auto.svg' } };
+  plugins: { projectTrust: true, projectUpdate: false }, primaryRole: 'models', icon: piIcon };
