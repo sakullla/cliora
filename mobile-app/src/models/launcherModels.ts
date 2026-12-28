@@ -86,6 +86,27 @@ export function buildLauncherMruStorageKey(hostId: string | null | undefined): s
   return `${LAUNCHER_MRU_STORAGE_PREFIX}.${hid}`;
 }
 
+function parseLauncherRecord(parsed: unknown): LauncherMruRecord | null {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const rec = parsed as Record<string, unknown>;
+  const locationKind: LauncherLocationKind =
+    rec.locationKind === 'workspace' || rec.locationKind === 'custom' ? rec.locationKind : 'project';
+  const rawDirectory = cleanText(rec.directory, 4096);
+  return {
+    targetId: cleanText(rec.targetId) ?? 'local',
+    locationKind,
+    projectId: cleanText(rec.projectId),
+    workspaceId: cleanText(rec.workspaceId),
+    repositoryId: cleanText(rec.repositoryId),
+    directory: rawDirectory ? stripWindowsVerbatimPrefix(rawDirectory) || null : null,
+    toolId: cleanText(rec.toolId) ?? '',
+    interaction: rec.interaction === 'terminal' ? 'terminal' : 'acp',
+    presetId: cleanText(rec.presetId),
+    updatedAt:
+      typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0,
+  };
+}
+
 export function loadLauncherMru(
   hostId: string | null | undefined,
   storage?: DraftStorageLike | null,
@@ -94,34 +115,7 @@ export function loadLauncherMru(
   if (!store) return null;
   try {
     const raw = store.getItem(buildLauncherMruStorageKey(hostId));
-    if (!raw) return null;
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return null;
-    const rec = parsed as Record<string, unknown>;
-    const targetId = cleanText(rec.targetId) ?? 'local';
-    const locationKind: LauncherLocationKind =
-      rec.locationKind === 'workspace' || rec.locationKind === 'custom'
-        ? rec.locationKind
-        : 'project';
-    const toolId = cleanText(rec.toolId) ?? '';
-    const interaction: RemoteLaunchInteraction =
-      rec.interaction === 'terminal' ? 'terminal' : 'acp';
-    const updatedAt =
-      typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0;
-    const rawDirectory = cleanText(rec.directory, 4096);
-    const directory = rawDirectory ? stripWindowsVerbatimPrefix(rawDirectory) || null : null;
-    return {
-      targetId,
-      locationKind,
-      projectId: cleanText(rec.projectId),
-      workspaceId: cleanText(rec.workspaceId),
-      repositoryId: cleanText(rec.repositoryId),
-      directory,
-      toolId,
-      interaction,
-      presetId: cleanText(rec.presetId),
-      updatedAt,
-    };
+    return raw ? parseLauncherRecord(JSON.parse(raw)) : null;
   } catch {
     return null;
   }
@@ -140,6 +134,45 @@ export function saveLauncherMru(
       directory: record.directory ? stripWindowsVerbatimPrefix(record.directory) || null : null,
     };
     store.setItem(buildLauncherMruStorageKey(hostId), JSON.stringify(normalizedRecord));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const LAUNCH_DRAFT_STORAGE_PREFIX = 'cliora.mobile.launcher.draft';
+
+/** What was typed for a new session and, with it, what was picked. YOLO is never part of it. */
+export type LaunchDraft = { text: string; choice: LauncherMruRecord | null };
+
+const launchDraftKey = (hostId: string | null | undefined) =>
+  `${LAUNCH_DRAFT_STORAGE_PREFIX}.${(hostId ?? '').trim() || 'default'}`;
+
+export function loadLaunchDraft(
+  hostId: string | null | undefined,
+  storage?: DraftStorageLike | null,
+): LaunchDraft {
+  try {
+    const parsed: unknown = JSON.parse(resolveStorage(storage)?.getItem(launchDraftKey(hostId)) ?? 'null');
+    if (!parsed || typeof parsed !== 'object') return { text: '', choice: null };
+    const { text, choice } = parsed as Record<string, unknown>;
+    return { text: typeof text === 'string' ? text : '', choice: parseLauncherRecord(choice) };
+  } catch {
+    return { text: '', choice: null };
+  }
+}
+
+/** Without text there is no draft, and what was picked is forgotten with it. */
+export function saveLaunchDraft(
+  hostId: string | null | undefined,
+  draft: LaunchDraft,
+  storage?: DraftStorageLike | null,
+): boolean {
+  const store = resolveStorage(storage);
+  if (!store) return false;
+  try {
+    if (draft.text.trim()) store.setItem(launchDraftKey(hostId), JSON.stringify(draft));
+    else store.removeItem(launchDraftKey(hostId));
     return true;
   } catch {
     return false;
@@ -414,6 +447,117 @@ export function extractTargetProjects(
   return out;
 }
 
+/** Where a new session starts: a registered project, a repository of a business project or any folder. */
+export type LaunchPlace = {
+  key: string;
+  kind: 'project' | 'workspace';
+  projectId: string | null;
+  workspaceId: string | null;
+  repositoryId: string | null;
+  name: string;
+  path: string;
+  available: boolean;
+  preferredTool: string | null;
+  /** Unix seconds of the last use known here; 0 when never. */
+  usedAt: number;
+  /** Another place has the same name, so the path has to be readable in full. */
+  duplicate: boolean;
+  worktrees: WorkbenchWorktree[];
+};
+
+/** A session of this host, for the order of the places and the first suggestion. Seconds. */
+export type RecentLaunchSession = {
+  projectId: string | null;
+  directory: string;
+  toolId: string;
+  updatedAt: number;
+};
+
+const toSeconds = (time: number | null | undefined) =>
+  typeof time !== 'number' || !Number.isFinite(time) ? 0 : time > 1e11 ? time / 1000 : time;
+
+const placePathKey = (path: string) =>
+  stripWindowsVerbatimPrefix(path).replace(/\\/g, '/').replace(/\/+$/, '');
+
+function sessionIsIn(place: Pick<LaunchPlace, 'projectId' | 'path'>, session: RecentLaunchSession): boolean {
+  if (session.projectId && session.projectId === place.projectId) return true;
+  return Boolean(place.path) && placePathKey(session.directory) === placePathKey(place.path);
+}
+
+/** Every place of a target, last used first. Places never used keep the order of the desktop. */
+export function launchPlaces(
+  catalog: LaunchCatalogPayload | null | undefined,
+  targetId: string,
+  recent: readonly RecentLaunchSession[] = [],
+): LaunchPlace[] {
+  const out: LaunchPlace[] = extractTargetProjects(catalog, targetId).map((project) => ({
+    key: `project:${project.id}`,
+    kind: 'project',
+    projectId: project.id,
+    workspaceId: null,
+    repositoryId: null,
+    name: cleanText(project.name) ?? project.path ?? project.id,
+    path: project.path ?? '',
+    available: project.available !== false && Boolean(project.path),
+    preferredTool: cleanText(project.preferredTool),
+    usedAt: toSeconds(project.lastOpened),
+    duplicate: false,
+    worktrees: project.worktrees ?? [],
+  }));
+  const paths = new Set(out.map((place) => placePathKey(place.path)));
+  for (const repo of extractWorkspaceRepos(catalog?.workspaces, targetId)) {
+    if (paths.has(placePathKey(repo.directory))) continue;
+    out.push({
+      key: `workspace:${repo.key}`,
+      kind: 'workspace',
+      projectId: repo.projectId,
+      workspaceId: repo.workspaceId,
+      repositoryId: repo.repositoryId,
+      name: repo.repositoryName,
+      path: repo.directory,
+      available: repo.available,
+      preferredTool: null,
+      usedAt: 0,
+      duplicate: false,
+      worktrees: repo.worktrees,
+    });
+  }
+  const names = new Map<string, number>();
+  for (const place of out) {
+    const name = place.name.toLowerCase();
+    names.set(name, (names.get(name) ?? 0) + 1);
+    for (const session of recent) {
+      if (session.updatedAt > place.usedAt && sessionIsIn(place, session)) place.usedAt = session.updatedAt;
+    }
+  }
+  for (const place of out) place.duplicate = (names.get(place.name.toLowerCase()) ?? 0) > 1;
+  return out.sort((a, b) => b.usedAt - a.usedAt);
+}
+
+export function filterLaunchPlaces(places: readonly LaunchPlace[], query: string): LaunchPlace[] {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return places.filter((place) => {
+    const text = `${place.name} ${place.path}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
+}
+
+/** The tools that can start here: installed, launchable and able to run the chosen kind of session. */
+export function usableLaunchTools(
+  adapters: readonly NormalizedCatalogAdapter[],
+  targetId: string,
+  interaction: RemoteLaunchInteraction,
+): NormalizedCatalogAdapter[] {
+  return adapters.filter(
+    (a) =>
+      a.launchSupported &&
+      (targetId !== 'local' || a.installed) &&
+      (interaction === 'acp'
+        ? a.acpSupported && (targetId === 'local' || !a.remoteAcpRefusal)
+        : !a.custom),
+  );
+}
+
 /**
  * Resolves preferred tool when switching to a registered project:
  * honors `project.preferredTool` when it exists in the adapter catalog and is usable on this host.
@@ -448,6 +592,8 @@ export type InitialLauncherContext = {
 export function resolveInitialLauncherContext(
   catalog: LaunchCatalogPayload | null | undefined,
   mru: LauncherMruRecord | null | undefined,
+  /** Sessions of this host. With them, a missing record falls back to the place used last. */
+  recent?: readonly RecentLaunchSession[],
 ): InitialLauncherContext {
   const adapters = normalizeCatalogAdapters(catalog?.adapters);
   const enabledTargets = (catalog?.remote_targets ?? []).filter((t) => t.enabled !== false);
@@ -488,7 +634,7 @@ export function resolveInitialLauncherContext(
     } else if (
       mru.locationKind === 'project' &&
       mru.projectId &&
-      projects.some((p) => p.id === mru.projectId)
+      projects.some((p) => p.id === mru.projectId && p.available !== false)
     ) {
       locationKind = 'project';
       projectId = mru.projectId;
@@ -502,10 +648,24 @@ export function resolveInitialLauncherContext(
   }
 
   if (!projectId && !workspaceId && !customDirectory) {
-    if (projects.length > 0) {
+    const places = recent ? launchPlaces(catalog, targetId, recent) : [];
+    const lastSession = [...(recent ?? [])]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .find((session) => places.some((place) => place.available && sessionIsIn(place, session)));
+    const last =
+      (lastSession && places.find((place) => place.available && sessionIsIn(place, lastSession))) ||
+      places.find((place) => place.available);
+    if (last?.kind === 'workspace') {
+      locationKind = 'workspace';
+      workspaceId = last.workspaceId ?? '';
+      repositoryId = last.repositoryId ?? '';
+    } else if (last) {
+      locationKind = 'project';
+      projectId = last.projectId ?? '';
+    } else if (projects.length > 0 && !recent) {
       locationKind = 'project';
       projectId = projects[0].id;
-    } else if (workspaceRepos.length > 0) {
+    } else if (workspaceRepos.length > 0 && !recent) {
       locationKind = 'workspace';
       workspaceId = workspaceRepos[0].workspaceId;
       repositoryId = workspaceRepos[0].repositoryId;
@@ -518,28 +678,16 @@ export function resolveInitialLauncherContext(
   const selectedProject =
     locationKind === 'project' ? projects.find((p) => p.id === projectId) ?? null : null;
 
-  let interaction: RemoteLaunchInteraction = mru?.interaction === 'terminal' ? 'terminal' : 'acp';
-
-  let toolId = '';
-  if (mru?.toolId && adapters.some((a) => a.id === mru.toolId)) {
-    toolId = mru.toolId;
-  } else if (selectedProject?.preferredTool) {
-    const resolved = resolvePreferredToolForProject(selectedProject, adapters, '', targetId);
-    if (resolved) toolId = resolved;
-  }
-
-  if (!toolId) {
-    const usable = adapters.filter(
-      (a) => a.launchSupported && (targetId !== 'local' || a.installed),
-    );
-    const acpUsable = usable.find(
-      (a) => a.acpSupported && (targetId === 'local' || !a.remoteAcpRefusal),
-    );
-    toolId = (acpUsable ?? usable[0] ?? adapters[0])?.id ?? '';
-    if (!mru && acpUsable) {
-      interaction = 'acp';
-    }
-  }
+  const interaction: RemoteLaunchInteraction = mru?.interaction === 'terminal' ? 'terminal' : 'acp';
+  // A tool that was uninstalled or cannot run this kind of session is never suggested.
+  const usable = usableLaunchTools(adapters, targetId, interaction);
+  const lastTools = [...(recent ?? [])].sort((a, b) => b.updatedAt - a.updatedAt).map((s) => s.toolId);
+  const toolId =
+    [mru?.toolId, selectedProject?.preferredTool, ...lastTools].find((id) =>
+      usable.some((a) => a.id === id),
+    ) ??
+    usable[0]?.id ??
+    '';
 
   const presetId =
     mru?.presetId && (catalog?.presets ?? []).some((p) => p.id === mru.presetId)
@@ -1171,4 +1319,13 @@ export function hasExtendedLaunchFields(request: RemoteLaunchRequest): boolean {
       (request.acp_initial_settings && request.acp_initial_settings.length > 0) ||
       request.workspace_id,
   );
+}
+
+/**
+ * Whether a failed launch may have started a session anyway: the request was sent and no answer came. There
+ * is no request id to ask with, so the person has to look before starting again.
+ */
+export function launchOutcomeUnknown(error: { code: string; message: string }): boolean {
+  if (/not connected to desktop host/i.test(error.message)) return false;
+  return ['rpc_timeout', 'host_offline', 'reconnecting'].includes(error.code);
 }

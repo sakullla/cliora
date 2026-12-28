@@ -4,56 +4,38 @@ import { isUnsupportedHostMethodError, normalizeCommandError, remoteRpc } from '
 import { extractDirectoryBasename } from '../models/companionModels';
 import { computeParentDirectory } from '../models/launcherModels';
 import type { DirectoryListingPayload } from '../types/companion';
-import { IconChevronRight, IconFolder } from './Icons';
+import { IconArrowUp, IconFolder } from './Icons';
+import { Button, ListRow, Page, PageHeader, Select } from './ui';
 import styles from './NewChatSheet.module.css';
 
 type DirectoryPickerProps = {
   hostId: string;
-  targetId?: string | null;
+  targetId: string;
   initialPath: string;
-  onSelect: (path: string, isGitRepo?: boolean) => void;
-  onCancel: () => void;
+  onSelect: (path: string) => void;
+  onBack: () => void;
 };
 
-export function DirectoryPicker({
-  hostId,
-  targetId = null,
-  initialPath,
-  onSelect,
-  onCancel,
-}: DirectoryPickerProps) {
+/** Walks the folders of the desktop, or of an SSH host. The folder on screen is the one that is used. */
+export function DirectoryPicker({ hostId, targetId, initialPath, onSelect, onBack }: DirectoryPickerProps) {
   const { t } = useMobileI18n();
-  const normalizedTargetId = targetId && targetId !== 'local' ? targetId : null;
   const [path, setPath] = useState(initialPath);
-  const [request, setRequest] = useState({ path: initialPath, targetId: normalizedTargetId });
   const [listing, setListing] = useState<DirectoryListingPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    setPath(initialPath);
-    setRequest({ path: initialPath, targetId: normalizedTargetId });
-  }, [initialPath, normalizedTargetId]);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);
     void remoteRpc
-      .listDirectories(
-        {
-          path: request.path,
-          ...(request.targetId ? { targetId: request.targetId } : {}),
-        },
-        hostId,
-      )
+      .listDirectories({ path, ...(targetId !== 'local' ? { targetId } : {}) }, hostId)
       .then((result) => {
-        if (!active) return;
-        setListing(result);
-        setPath(result.parent);
+        if (active) setListing(result);
       })
       .catch((err) => {
         if (!active) return;
+        setListing(null);
         setError(
           isUnsupportedHostMethodError(err)
             ? t('launch.customDirUnsupportedHost')
@@ -66,75 +48,87 @@ export function DirectoryPicker({
     return () => {
       active = false;
     };
-  }, [hostId, request, t]);
+  }, [hostId, path, targetId, t]);
 
-  const browse = (next: string) => {
-    setPath(next);
-    setRequest({ path: next, targetId: normalizedTargetId });
-  };
-  const parent = listing && computeParentDirectory(listing.parent);
-  const current = listing?.parent === path.trim() && !loading && !error ? listing : null;
+  const shownPath = listing && !loading ? listing.parent : path;
+  const parent = computeParentDirectory(shownPath);
+  const drives = targetId === 'local' ? listing?.drives ?? [] : [];
+  const drive = drives.find((item) => shownPath.toLowerCase().startsWith(item.toLowerCase())) ?? '';
+
   return (
-    <>
-      <form className={styles.directoryPath} onSubmit={(event) => {
-        event.preventDefault();
-        if (!loading && path.trim()) browse(path.trim());
-      }}>
-        <input className={styles.pathInput} value={path} aria-label={t('launch.customDirPathLabel')}
-          autoCapitalize="off" autoCorrect="off" spellCheck={false} readOnly={loading}
-          onChange={(e) => { setError(null); setPath(e.target.value); }} />
-        <button type="submit" className={styles.chip} disabled={loading || !path.trim()}>
-          {t('launch.customDirGo')}
-        </button>
-      </form>
-      <div className={styles.chipRow}>
-        <button type="button" className={styles.chip} disabled={loading} onClick={() => browse('~')}>
-          {t('newChat.home')}
-        </button>
-        <button type="button" className={styles.chip} disabled={!parent || loading}
-          onClick={() => parent && browse(parent)}>{t('launch.customDirUp')}</button>
-        {!normalizedTargetId && listing?.drives?.map((drive) => (
-          <button type="button" key={drive} className={styles.chip} disabled={loading}
-            aria-label={t('launch.customDirSwitchDrive', { drive })} onClick={() => browse(drive)}>
-            {drive}
-          </button>
-        ))}
-      </div>
-      {loading ? <div role="status" className={styles.loading}>{t('common.loading')}</div>
-        : error ? <div role="alert" className={styles.error}>{error}</div>
-        : current && (
-          <div className={styles.section}>
-            <div className={styles.directoryMetaRow}>
-              <div className={styles.directoryName}>{current.parent}</div>
-              {current.is_git_repo && (
-                <span className={styles.badge} data-testid="directory-git-badge">
-                  {t('launch.customDirGitBadge')}
-                </span>
-              )}
-            </div>
-            {current.items.length ? (
-              <div className={styles.projectList} key={current.parent}>
-                {current.items.map((item) => (
-                  <button key={item} type="button" className={styles.projectRow} onClick={() => browse(item)}>
-                    <IconFolder className={styles.folderIcon} />
-                    <span className={styles.projectMeta}>
-                      <span className={styles.projectName}>{extractDirectoryBasename(item)}</span>
-                    </span>
-                    <IconChevronRight />
-                  </button>
-                ))}
-              </div>
-            ) : <div className={styles.emptyHint}>{t('launch.customDirEmpty')}</div>}
-            {current.truncated && <div className={styles.emptyHint}>{t('launch.customDirTruncated')}</div>}
-          </div>
-        )}
-      <div className={styles.directoryActions}>
-        <button type="button" className={styles.chip} onClick={onCancel}>{t('common.cancel')}</button>
-        <button type="button" className={styles.startBtn} disabled={!current}
-          onClick={() => current && onSelect(current.parent, current.is_git_repo)}>
+    <Page
+      testId="new-chat-sheet"
+      header={(
+        <PageHeader
+          title={t('newChat.browse')}
+          onBack={onBack}
+          backTestId="new-chat-back-btn"
+          actions={drives.length > 0 && (
+            <Select
+              label={t('newChat.drive')}
+              value={drive}
+              options={[
+                { value: '', label: t('newChat.home') },
+                ...drives.map((item) => ({ value: item, label: item })),
+              ]}
+              onChange={(next) => setPath(next || '~')}
+              testId="new-chat-drive"
+            />
+          )}
+        />
+      )}
+      footer={(
+        <Button
+          variant="primary"
+          block
+          disabled={loading || !listing}
+          onClick={() => listing && onSelect(listing.parent)}
+          data-testid="new-chat-folder-use"
+        >
           {t('launch.customDirUseCurrent')}
-        </button>
+        </Button>
+      )}
+    >
+      <div data-testid="new-chat-folders" aria-busy={loading}>
+        <p className={styles.path} data-testid="new-chat-folder-path">
+          {shownPath}
+          {listing?.is_git_repo && !loading && (
+            <span data-testid="directory-git-badge"> · {t('launch.customDirGitBadge')}</span>
+          )}
+        </p>
+        <div className={styles.sheetRows}>
+          {parent && (
+            <ListRow
+              title={t('launch.customDirUp')}
+              icon={<IconArrowUp size={20} />}
+              disabled={loading}
+              onClick={() => setPath(parent)}
+              testId="new-chat-folder-up"
+            />
+          )}
+          {!error && listing?.items.map((item) => (
+            <ListRow
+              key={item}
+              title={extractDirectoryBasename(item, item)}
+              icon={<IconFolder size={20} />}
+              disabled={loading}
+              onClick={() => setPath(item)}
+            />
+          ))}
+        </div>
+        {error ? (
+          <div className={styles.stack} role="alert">
+            <p className={styles.empty}>{error}</p>
+            {path !== '~' && <Button onClick={() => setPath('~')}>{t('newChat.home')}</Button>}
+          </div>
+        ) : !listing ? (
+          <p className={styles.empty} role="status">{t('common.loading')}</p>
+        ) : listing.items.length === 0 ? (
+          <p className={styles.empty}>{t('launch.customDirEmpty')}</p>
+        ) : listing.truncated ? (
+          <p className={styles.empty}>{t('launch.customDirTruncated')}</p>
+        ) : null}
       </div>
-    </>
+    </Page>
   );
 }
