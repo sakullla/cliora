@@ -11,6 +11,14 @@
 
 import type { DraftStorageLike } from '../models/companionModels.ts';
 import type {
+  AcpElicitationSchema,
+  AcpPlanEntry,
+  AcpPlanItem,
+  AcpProfileBasis,
+  AcpRuleBasis,
+  AcpRuleCandidate,
+} from '../../../src/types/acp.ts';
+import type {
   AcpSessionSnapshot,
   AcpSessionSummary,
   WorkbenchSession,
@@ -89,11 +97,16 @@ function hostCacheKey(hostId: string): string {
 // ---------------------------------------------------------------------------
 
 const SECRET_PLACEHOLDER_RE = /\{\{cliora-secret:[^}]*\}\}/gi;
-const PEM_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+const PEM_PRIVATE_KEY_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+const PEM_PRIVATE_KEY_TRUNCATED_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:\r?\n[A-Za-z0-9+/=_-]{8,})*/g;
 const PAIR_URI_RE = /cliora-pair:\/\/[^\s"'`<>]+/gi;
 const BEARER_TOKEN_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi;
+const BASIC_AUTH_RE = /\b(Basic\s+)[A-Za-z0-9+/=]{8,}/gi;
 const DATA_URI_BINARY_RE = /data:(?:image|audio|video|application\/octet-stream)[^;\s"')]*;base64,[A-Za-z0-9+/=]{32,}/gi;
-const SENSITIVE_KV_RE = /\b(relay_?token|room_?token|auth_?token|access_?token|refresh_?token|api_?key|client_?secret|private_?key|password|passphrase)\s*([:=]\s*)(["']?)[^\s"',;}\]]{4,}\3/gi;
+const SENSITIVE_KV_RE =
+  /(["']?\b[A-Za-z0-9_-]*(?:relay_?token|room_?token|auth_?token|access_?token|refresh_?token|api_?key|secret_?key|client_?secret|private_?key|password|passphrase)["']?)(\s*[:=]\s*)(?:(["'])[^"'\r\n]{4,}\3|[^\s"',;}\]]{4,})/gi;
 
 function truncateText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
@@ -105,12 +118,99 @@ export function sanitizeTextForOfflineCache(raw: string | null | undefined, maxC
   if (typeof raw !== 'string' || !raw) return '';
   const scrubbed = raw
     .replace(PEM_PRIVATE_KEY_RE, '[redacted-private-key]')
+    .replace(PEM_PRIVATE_KEY_TRUNCATED_RE, '[redacted-private-key]')
     .replace(SECRET_PLACEHOLDER_RE, '[secret]')
     .replace(PAIR_URI_RE, '[redacted-pairing-uri]')
     .replace(BEARER_TOKEN_RE, '$1[redacted]')
+    .replace(BASIC_AUTH_RE, '$1[redacted]')
     .replace(DATA_URI_BINARY_RE, '[media-omitted-offline]')
-    .replace(SENSITIVE_KV_RE, '$1$2[redacted]');
+    .replace(SENSITIVE_KV_RE, (_m, key: string, sep: string, quote?: string) =>
+      quote ? `${key}${sep}${quote}[redacted]${quote}` : `${key}${sep}[redacted]`,
+    );
   return truncateText(scrubbed, maxChars);
+}
+
+function sanitizePlanEntry(entry: AcpPlanEntry): AcpPlanEntry {
+  return {
+    ...entry,
+    content: sanitizeTextForOfflineCache(entry.content, 512),
+  };
+}
+
+function sanitizePlanEntries(
+  entries: readonly AcpPlanEntry[] | null | undefined,
+  maxEntries = 32,
+): AcpPlanEntry[] {
+  if (!Array.isArray(entries)) return [];
+  return entries.slice(0, maxEntries).map(sanitizePlanEntry);
+}
+
+function sanitizePlanItem(plan: AcpPlanItem): AcpPlanItem {
+  return {
+    ...plan,
+    entries: sanitizePlanEntries(plan.entries),
+    markdown: plan.markdown != null ? sanitizeTextForOfflineCache(plan.markdown, 4_000) : null,
+  };
+}
+
+function sanitizeRuleBasis(rule: AcpRuleBasis | undefined): AcpRuleBasis | undefined {
+  if (!rule) return undefined;
+  return {
+    ...rule,
+    commandPrefix:
+      rule.commandPrefix != null ? sanitizeTextForOfflineCache(rule.commandPrefix, 256) : undefined,
+    label: sanitizeTextForOfflineCache(rule.label, 256),
+  };
+}
+
+function sanitizeRuleCandidate(
+  candidate: AcpRuleCandidate | undefined,
+): AcpRuleCandidate | undefined {
+  if (!candidate) return undefined;
+  return {
+    ...candidate,
+    commandPrefix:
+      candidate.commandPrefix != null
+        ? sanitizeTextForOfflineCache(candidate.commandPrefix, 256)
+        : undefined,
+    label: sanitizeTextForOfflineCache(candidate.label, 256),
+  };
+}
+
+function sanitizeProfileBasis(
+  profile: AcpProfileBasis | null | undefined,
+): AcpProfileBasis | null | undefined {
+  if (!profile) return profile;
+  return {
+    ...profile,
+    target: profile.target != null ? sanitizeTextForOfflineCache(profile.target, 512) : undefined,
+    summary: sanitizeTextForOfflineCache(profile.summary, 512),
+  };
+}
+
+function sanitizeElicitationSchema(
+  schema: AcpElicitationSchema | null | undefined,
+): AcpElicitationSchema {
+  if (!schema || !schema.properties || typeof schema.properties !== 'object') {
+    return { type: 'object', properties: {} };
+  }
+  const properties: AcpElicitationSchema['properties'] = {};
+  for (const [key, field] of Object.entries(schema.properties)) {
+    if (!field || typeof field !== 'object') continue;
+    const nextField = {
+      ...field,
+      title: field.title != null ? sanitizeTextForOfflineCache(field.title, 256) : undefined,
+      description:
+        field.description != null ? sanitizeTextForOfflineCache(field.description, 512) : undefined,
+      default: undefined,
+    };
+    properties[key] = nextField;
+  }
+  return {
+    type: schema.type ?? 'object',
+    properties,
+    required: Array.isArray(schema.required) ? [...schema.required] : undefined,
+  };
 }
 
 function sanitizeTimelineItem(item: AcpSessionSnapshot['timeline'][number]): AcpSessionSnapshot['timeline'][number] {
@@ -118,6 +218,12 @@ function sanitizeTimelineItem(item: AcpSessionSnapshot['timeline'][number]): Acp
     return {
       ...item,
       text: sanitizeTextForOfflineCache(item.text),
+      attachments: Array.isArray(item.attachments)
+        ? item.attachments.map((att) => ({
+            ...att,
+            name: sanitizeTextForOfflineCache(att.name, 256),
+          }))
+        : item.attachments,
     };
   }
   if (item.kind === 'tool') {
@@ -129,9 +235,14 @@ function sanitizeTimelineItem(item: AcpSessionSnapshot['timeline'][number]): Acp
           if (part.type === 'diff') {
             return {
               ...part,
+              path: sanitizeTextForOfflineCache(part.path, 512),
+              oldPath: part.oldPath != null ? sanitizeTextForOfflineCache(part.oldPath, 512) : null,
               oldText: part.oldText != null ? sanitizeTextForOfflineCache(part.oldText, 2_000) : null,
               newText: sanitizeTextForOfflineCache(part.newText, 2_000),
             };
+          }
+          if (part.type === 'image' || part.type === 'audio') {
+            return { ...part, mediaId: null };
           }
           return part;
         })
@@ -143,6 +254,12 @@ function sanitizeTimelineItem(item: AcpSessionSnapshot['timeline'][number]): Acp
       output: item.output
         ? { ...item.output, text: sanitizeTextForOfflineCache(item.output.text, 4_000) }
         : null,
+      locations: Array.isArray(item.locations)
+        ? item.locations.map((loc) => ({
+            ...loc,
+            path: sanitizeTextForOfflineCache(loc.path, 512),
+          }))
+        : [],
       content,
       permission: item.permission
         ? {
@@ -153,29 +270,77 @@ function sanitizeTimelineItem(item: AcpSessionSnapshot['timeline'][number]): Acp
             subject: item.permission.subject != null
               ? sanitizeTextForOfflineCache(item.permission.subject, 1_000)
               : item.permission.subject,
+            options: Array.isArray(item.permission.options)
+              ? item.permission.options.map((opt) => ({
+                  ...opt,
+                  name: sanitizeTextForOfflineCache(opt.name, 256),
+                }))
+              : [],
+            ruleCandidate: sanitizeRuleCandidate(item.permission.ruleCandidate),
           }
         : null,
+      autoAllowed: sanitizeProfileBasis(item.autoAllowed),
     };
   }
   if (item.kind === 'access') {
     return {
       ...item,
-      detail: sanitizeTextForOfflineCache(item.detail, 1_000),
+      path: sanitizeTextForOfflineCache(item.path, 512),
+      userPath: item.userPath != null ? sanitizeTextForOfflineCache(item.userPath, 512) : null,
+      detail: item.detail != null ? sanitizeTextForOfflineCache(item.detail, 1_000) : null,
+      diff: item.diff
+        ? {
+            ...item.diff,
+            path: sanitizeTextForOfflineCache(item.diff.path, 512),
+            oldText:
+              item.diff.oldText != null
+                ? sanitizeTextForOfflineCache(item.diff.oldText, 2_000)
+                : null,
+            newText: sanitizeTextForOfflineCache(item.diff.newText, 2_000),
+          }
+        : null,
     };
   }
   if (item.kind === 'elicitation') {
     return {
       ...item,
       message: sanitizeTextForOfflineCache(item.message, 1_000),
+      detail: item.detail != null ? sanitizeTextForOfflineCache(item.detail, 1_000) : null,
+      site: item.site != null ? sanitizeTextForOfflineCache(item.site, 256) : null,
       url: null,
+      requestedSchema: sanitizeElicitationSchema(item.requestedSchema),
     };
   }
   if (item.kind === 'subagent') {
     return {
       ...item,
-      title: sanitizeTextForOfflineCache(item.title, 256),
+      title: item.title != null ? sanitizeTextForOfflineCache(item.title, 256) : null,
       description: item.description != null ? sanitizeTextForOfflineCache(item.description, 1_000) : null,
       summary: sanitizeTextForOfflineCache(item.summary, 2_000),
+      cwd: item.cwd != null ? sanitizeTextForOfflineCache(item.cwd, 512) : null,
+      workspace: item.workspace != null ? sanitizeTextForOfflineCache(item.workspace, 512) : item.workspace,
+      plan: sanitizePlanEntries(item.plan),
+      config: [],
+    };
+  }
+  if (item.kind === 'notice') {
+    return {
+      ...item,
+      text: sanitizeTextForOfflineCache(item.text, 2_000),
+      rule: sanitizeRuleBasis(item.rule),
+      profile: sanitizeProfileBasis(item.profile) ?? undefined,
+    };
+  }
+  if (item.kind === 'plan') {
+    return {
+      ...item,
+      ...sanitizePlanItem(item),
+    };
+  }
+  if (item.kind === 'compaction') {
+    return {
+      ...item,
+      summary: sanitizeTextForOfflineCache(item.summary, 4_000),
     };
   }
   return item;
@@ -198,16 +363,19 @@ export function sanitizeSnapshotForOfflineCache(
   const terminals = Array.isArray(snapshot.terminals)
     ? snapshot.terminals.slice(-8).map((term) => ({
         ...term,
+        command: sanitizeTextForOfflineCache(term.command, 1_000),
+        cwd: sanitizeTextForOfflineCache(term.cwd, 512),
         output: sanitizeTextForOfflineCache(term.output, 2_000),
       }))
     : [];
 
   return {
     ...snapshot,
+    directory: sanitizeTextForOfflineCache(snapshot.directory, 512),
     authError: null,
     timeline: tail,
-    plan: Array.isArray(snapshot.plan) ? snapshot.plan.slice(0, 32) : [],
-    plans: Array.isArray(snapshot.plans) ? snapshot.plans.slice(-4) : [],
+    plan: sanitizePlanEntries(snapshot.plan),
+    plans: Array.isArray(snapshot.plans) ? snapshot.plans.slice(-4).map(sanitizePlanItem) : [],
     grants: [],
     terminals,
     queue: { items: [], paused: Boolean(snapshot.queue?.paused), error: '' },
@@ -215,6 +383,35 @@ export function sanitizeSnapshotForOfflineCache(
     commands: [],
     media: [],
     diagnostics: [],
+    background: snapshot.background
+      ? {
+          ...snapshot.background,
+          items: Array.isArray(snapshot.background.items)
+            ? snapshot.background.items.slice(0, 16).map((bg) => ({
+                ...bg,
+                title: sanitizeTextForOfflineCache(bg.title, 256),
+              }))
+            : [],
+        }
+      : { known: false, items: [] },
+    connection: snapshot.connection
+      ? {
+          ...snapshot.connection,
+          downgrade: snapshot.connection.downgrade
+            ? {
+                ...snapshot.connection.downgrade,
+                message: sanitizeTextForOfflineCache(snapshot.connection.downgrade.message, 512),
+              }
+            : null,
+        }
+      : snapshot.connection,
+    agent: snapshot.agent
+      ? {
+          ...snapshot.agent,
+          authMethods: [],
+          extensions: null,
+        }
+      : snapshot.agent,
     info: snapshot.info
       ? {
           ...snapshot.info,
@@ -225,6 +422,8 @@ export function sanitizeSnapshotForOfflineCache(
     transport: snapshot.transport
       ? {
           ...snapshot.transport,
+          name: snapshot.transport.name != null ? sanitizeTextForOfflineCache(snapshot.transport.name, 256) : null,
+          host: snapshot.transport.host != null ? sanitizeTextForOfflineCache(snapshot.transport.host, 256) : null,
           auth: 'none',
           error: null,
         }
@@ -235,6 +434,7 @@ export function sanitizeSnapshotForOfflineCache(
 export function sanitizeSummaryForOfflineCache(summary: AcpSessionSummary): AcpSessionSummary {
   return {
     ...summary,
+    directory: sanitizeTextForOfflineCache(summary.directory, 512),
     title: summary.title != null ? sanitizeTextForOfflineCache(summary.title, 256) : null,
     custom_title: summary.custom_title != null ? sanitizeTextForOfflineCache(summary.custom_title, 256) : null,
     last_message_preview:

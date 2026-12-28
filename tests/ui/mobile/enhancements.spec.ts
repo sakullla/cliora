@@ -462,7 +462,78 @@ test('R8: shortcuts, share_target, Wake Lock, App Badge 0->N->0, and pushsubscri
   await expect.poll(() => page.evaluate(() => (window as any).__BADGE_SEQ__.at(-1))).toBe(0);
 });
 
-test('R9: offline read-only session snapshot cache survives offline reload, locks writes, and wipes when disabled', async ({
+test('R8: opening Notification Settings after background push resync failure clears stale failure and pending marker once readPush confirms', async ({
+  page,
+}) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await page.addInitScript(() => {
+    const win = window as any;
+    let subscribeAttempts = 0;
+    const bridge = win.__CLIORA_MOBILE_BRIDGE__;
+    const origInvoke = bridge.invoke.bind(bridge);
+    bridge.invoke = async (cmd: string, args: any = {}) => {
+      if (cmd === 'mobile_send_rpc' && args.request?.method === 'web_push_subscribe') {
+        subscribeAttempts += 1;
+        win.__PUSH_SUB_ATTEMPTS__ = subscribeAttempts;
+        if (subscribeAttempts === 1) {
+          throw { code: 'internal_error', message: 'transient_desktop_error' };
+        }
+      }
+      return origInvoke(cmd, args);
+    };
+
+    localStorage.setItem(
+      'cliora.mobile.notifications.pushOwner',
+      JSON.stringify({
+        hostId: 'host-studio',
+        hostName: 'Studio-Linux',
+        endpoint: 'https://push.example/rotated-3',
+        confirmed: true,
+      }),
+    );
+    localStorage.setItem(
+      'cliora.mobile.pushResyncPending',
+      JSON.stringify({ pending: true, resubscribed: true, changedAt: Date.now() }),
+    );
+    (window as any).Notification = { permission: 'granted', requestPermission: () => Promise.resolve('granted') };
+    const sub = {
+      endpoint: 'https://push.example/rotated-3',
+      options: { applicationServerKey: null },
+      getKey: () => new Uint8Array([7, 8, 9]).buffer,
+      unsubscribe: async () => true,
+    };
+    const reg = { pushManager: { getSubscription: async () => sub } };
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        ready: Promise.resolve(reg),
+        getRegistration: async () => reg,
+        addEventListener() {},
+        removeEventListener() {},
+      },
+    });
+  });
+
+  await page.goto(baseUrl);
+  // Wait for background syncWebPushIfNeeded to attempt and fail once
+  await expect.poll(() => page.evaluate(() => (window as any).__PUSH_SUB_ATTEMPTS__ ?? 0)).toBe(1);
+  // Pending marker remains until confirmed
+  expect(await page.evaluate(() => localStorage.getItem('cliora.mobile.pushResyncPending'))).not.toBeNull();
+
+  // Open Settings -> Notifications: readPush automatically retries web_push_subscribe and succeeds
+  await page.getByTestId('home-settings-btn').click();
+  await page.getByTestId('settings-open-notifications').click();
+
+  await expect.poll(() => page.evaluate(() => (window as any).__PUSH_SUB_ATTEMPTS__ ?? 0)).toBeGreaterThanOrEqual(2);
+  await expect(page.getByTestId('settings-webpush-toggle-btn')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('webpush-resync-failed')).toHaveCount(0);
+  await expect(page.getByTestId('webpush-unconfirmed')).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('cliora.mobile.pushResyncPending')))
+    .toBeNull();
+});
+
+test('R9: offline read-only session snapshot cache survives offline reload, persists streamed acp_event turns, locks writes, and wipes when disabled', async ({
   page,
 }) => {
   // Step 1: Online session sync & open conversation to cache its tail snapshot
@@ -471,13 +542,42 @@ test('R9: offline read-only session snapshot cache survives offline reload, lock
   await page.getByTestId('conversation-row-acp-main').click();
   await expect(page.getByTestId('chat-scroll-container')).toContainText('Analysis paragraph 1');
 
+  // Stream a new live turn via acp_event while staying on the conversation (never leaving/re-entering)
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST__.emitEvent({
+      kind: 'remote_event',
+      payload: {
+        host_id: 'host-studio',
+        seq: 50,
+        event: {
+          event: 'acp_event',
+          data: {
+            session_id: 'acp-main',
+            payload: {
+              sessionId: 'acp-main',
+              seq: 50,
+              kind: 'chunk',
+              messageId: 'm-streamed-live-1',
+              role: 'agent',
+              text: 'Streamed subway conclusion 42',
+              truncated: false,
+              turnId: 'turn-live-50',
+              subagent: null,
+            },
+          },
+        },
+      },
+    });
+  });
+  await expect(page.getByTestId('chat-scroll-container')).toContainText('Streamed subway conclusion 42');
+
   // Verify cache written to localStorage
   const cachedKeyPresent = await page.evaluate(
     () => localStorage.getItem('cliora.mobile.offlineSessions.v1.host-studio') !== null,
   );
   expect(cachedKeyPresent).toBe(true);
 
-  // Step 2: Cold launch while offline -> cached home list + read-only conversation available
+  // Step 2: Cold launch while offline immediately (without leaving chat first) -> streamed turn must be persisted
   await installBridge(page, { pendingMode: 'none', initialOffline: true });
   await page.goto(baseUrl);
   await expect(page.getByTestId('home-offline-cache-strip')).toBeVisible();
@@ -486,6 +586,7 @@ test('R9: offline read-only session snapshot cache survives offline reload, lock
   await page.getByTestId('conversation-row-acp-main').click();
   await expect(page.getByTestId('chat-offline-strip')).toContainText('离线缓存');
   await expect(page.getByTestId('chat-scroll-container')).toContainText('Analysis paragraph 1');
+  await expect(page.getByTestId('chat-scroll-container')).toContainText('Streamed subway conclusion 42');
   await expect(page.getByTestId('chat-composer-input')).toBeDisabled();
   await assertNoHorizontalOverflow(page, 'r9-offline-chat-390');
 

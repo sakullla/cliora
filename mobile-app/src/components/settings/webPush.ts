@@ -83,6 +83,8 @@ function confirmOwner({ hostId, endpoint }: PushOwner): boolean {
   const recorded = pushOwner();
   if (!recorded || recorded.hostId !== hostId || recorded.endpoint !== endpoint) return false;
   setPushOwner({ ...recorded, confirmed: true });
+  clearPushResyncFailure();
+  void clearPushResyncPending();
   return true;
 }
 
@@ -132,7 +134,14 @@ export async function readPush(
   // Pushes signed with another key are refused.
   if (answer && push.key && !sameKey(push, answer)) return state;
   // A host can forget the subscription, for example when the desktop clears its list.
-  if (owner.confirmed) return answer && !answer.subscribed ? state : { ...state, owner };
+  if (owner.confirmed) {
+    if (answer && !answer.subscribed) return state;
+    if (answer?.subscribed && lastResyncFailure?.hostId === owner.hostId) {
+      clearPushResyncFailure();
+      void clearPushResyncPending();
+    }
+    return { ...state, owner };
+  }
 
   if (!connected(owner.hostId)) return { ...state, unconfirmed: { owner, why: 'offline' } };
   const ownerHost = hosts.find(({ hostId }) => hostId === owner.hostId);
@@ -209,6 +218,8 @@ export async function enablePush(
 export async function disablePush(hostId: string): Promise<void> {
   const ended = await unsubscribeBrowserWebPush();
   setPushOwner(null);
+  clearPushResyncFailure();
+  void clearPushResyncPending();
   await remoteRpc.webPushUnsubscribe(ended?.endpoint ?? null, hostId).catch(() => {});
 }
 
@@ -222,6 +233,8 @@ export async function silencePush(hosts: HostProfileSummary[], statusOf: StatusO
   const known = ended && recorded?.endpoint === ended.endpoint;
   if (known) setPushOwner({ hostId: recorded.hostId, hostName: recorded.hostName, endpoint: null });
   else if (recorded?.endpoint) setPushOwner(null);
+  clearPushResyncFailure();
+  void clearPushResyncPending();
   // Nothing arrives any more, so the switch does not wait for the hosts. One that is offline drops its copy when
   // its next push is refused.
   void (async () => {

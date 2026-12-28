@@ -563,6 +563,14 @@ export class MobileSessionStore {
     return Boolean(this.caches.get(hostId)?.acpHydrated[sessionId]);
   }
 
+  /** True only when `sessionId` holds a live online-hydrated snapshot (never an unhydrated stub or offline replay). */
+  isLiveHydratedSession(hostId: string | null | undefined, sessionId: string): boolean {
+    if (!hostId) return false;
+    const cache = this.caches.get(hostId);
+    if (!cache || cache.offlineCacheAt !== null) return false;
+    return Boolean(cache.acpHydrated[sessionId] && !cache.acpFromOfflineCache[sessionId]);
+  }
+
   deleteHostCache(hostId: string): void {
     const prevCache = this.caches.get(hostId);
     const prevHistoryIds = prevCache ? Object.keys(prevCache.acpHistory) : [];

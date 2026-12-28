@@ -136,6 +136,8 @@ const DEFAULT_CONNECTION_STATUS: ConnectionStatus = {
 
 type ScreenRoute = AppRoute<InitialResumeTarget>;
 
+const OFFLINE_SNAPSHOT_PERSIST_THROTTLE_MS = 1_000;
+
 function ConnectedChat({
   hostId,
   sessionId,
@@ -148,6 +150,113 @@ function ConnectedChat({
 } & Omit<React.ComponentProps<typeof ChatScreen>, 'hostId' | 'snapshot' | 'historyPagination'>) {
   const snapshot = useAcpSessionSnapshot(hostId, sessionId);
   const historyPagination = useAcpHistoryPagination(hostId, sessionId);
+  const isRevoked = Boolean(rest.connectionStatus.reason?.toLowerCase().includes('revoked'));
+  const offlineCacheAt = rest.offlineCacheAt ?? null;
+  const connState = rest.connectionStatus.state;
+
+  const timerRef = useRef<number | null>(null);
+  const pendingRef = useRef<{ hostId: string; sessionId: string; snapshot: AcpSessionSnapshot } | null>(null);
+  const lastSavedRef = useRef<{ hostId: string; sessionId: string; snapshot: AcpSessionSnapshot } | null>(null);
+  const stateRef = useRef({ hostId, sessionId, offlineCacheAt, isRevoked });
+  stateRef.current = { hostId, sessionId, offlineCacheAt, isRevoked };
+
+  const clearPersistTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const persistIfLive = useCallback((hid: string, sid: string, snap: AcpSessionSnapshot) => {
+    if (stateRef.current.hostId === hid && stateRef.current.isRevoked) return;
+    if (!mobileSessionStore.isLiveHydratedSession(hid, sid)) return;
+    if (
+      lastSavedRef.current &&
+      lastSavedRef.current.hostId === hid &&
+      lastSavedRef.current.sessionId === sid &&
+      lastSavedRef.current.snapshot === snap
+    ) {
+      return;
+    }
+    if (saveOfflineAcpSnapshot(hid, snap)) {
+      lastSavedRef.current = { hostId: hid, sessionId: sid, snapshot: snap };
+    }
+  }, []);
+
+  const flushPending = useCallback(() => {
+    clearPersistTimer();
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    if (pending) {
+      persistIfLive(pending.hostId, pending.sessionId, pending.snapshot);
+    }
+  }, [clearPersistTimer, persistIfLive]);
+
+  const flushLatestFromStore = useCallback(() => {
+    clearPersistTimer();
+    const cur = stateRef.current;
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    if (cur.isRevoked || cur.offlineCacheAt !== null || !cur.hostId) return;
+    mobileSessionStore.flushNow();
+    const latest = mobileSessionStore.getAcpSession(cur.hostId, cur.sessionId);
+    if (latest && latest.id === cur.sessionId) {
+      persistIfLive(cur.hostId, cur.sessionId, latest);
+    } else if (pending) {
+      persistIfLive(pending.hostId, pending.sessionId, pending.snapshot);
+    }
+  }, [clearPersistTimer, persistIfLive]);
+
+  // Throttle live streamed snapshot updates (e.g. from acp_event) into offline read-only cache.
+  useEffect(() => {
+    if (isRevoked || offlineCacheAt !== null) {
+      clearPersistTimer();
+      pendingRef.current = null;
+      return;
+    }
+    if (!hostId || !snapshot || snapshot.id !== sessionId) return;
+    if (!mobileSessionStore.isLiveHydratedSession(hostId, sessionId)) return;
+    if (
+      lastSavedRef.current &&
+      lastSavedRef.current.hostId === hostId &&
+      lastSavedRef.current.sessionId === sessionId &&
+      lastSavedRef.current.snapshot === snapshot
+    ) {
+      return;
+    }
+
+    pendingRef.current = { hostId, sessionId, snapshot };
+    if (connState !== 'connected') {
+      flushPending();
+      return;
+    }
+    if (timerRef.current === null) {
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        flushPending();
+      }, OFFLINE_SNAPSHOT_PERSIST_THROTTLE_MS);
+    }
+  }, [hostId, sessionId, snapshot, offlineCacheAt, isRevoked, connState, clearPersistTimer, flushPending]);
+
+  // Flush any pending streamed updates on page background/unload or session switch/unmount.
+  useEffect(() => {
+    const onHideOrUnload = () => {
+      flushLatestFromStore();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushLatestFromStore();
+    };
+    window.addEventListener('pagehide', onHideOrUnload);
+    window.addEventListener('beforeunload', onHideOrUnload);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', onHideOrUnload);
+      window.removeEventListener('beforeunload', onHideOrUnload);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      flushPending();
+    };
+  }, [hostId, sessionId, flushLatestFromStore, flushPending]);
+
   if (!snapshot) {
     return <div className={styles.loadingScreen} data-toast-room>{loadingLabel}</div>;
   }
@@ -407,7 +516,7 @@ function CompanionAppInner() {
       notifications: false,
       offlineCache: true,
     });
-    mobileSessionStore.clearOfflineOnlyHostCache(hostId);
+    mobileSessionStore.deleteHostCache(hostId);
   }, []);
 
   const runPendingPushResync = useCallback(() => {
@@ -853,6 +962,9 @@ function CompanionAppInner() {
         if (activeHostIdRef.current !== hostId) return { status: null, snapshot: null };
         const hasCache = mobileSessionStore.hasHostCache(hostId);
         updateHostConnectionStatus(status, { silent: hasCache });
+        if (status.reason?.toLowerCase().includes('revoked')) {
+          handleHostRevokedCleanup(hostId);
+        }
         if (enabled && status.state === 'connected') {
           const snapshot = await loadWorkbench({ silent: hasCache });
           return { status, snapshot };
@@ -866,7 +978,7 @@ function CompanionAppInner() {
         return { status: null, snapshot: null };
       }
     },
-    [loadWorkbench, showToast, switchHostScopedState, updateHostConnectionStatus],
+    [handleHostRevokedCleanup, loadWorkbench, showToast, switchHostScopedState, updateHostConnectionStatus],
   );
 
   const navigateFromNotification = useCallback(
@@ -1091,6 +1203,9 @@ function CompanionAppInner() {
               connRef.current.state === 'connected' &&
               mobileSessionStore.hasHostCache(hid);
             updateHostConnectionStatus(status, { silent });
+            if (status.reason?.toLowerCase().includes('revoked')) {
+              handleHostRevokedCleanup(hid);
+            }
             if (status.state === 'connected') void loadWorkbench({ silent });
             runPendingPushResync();
           })
@@ -1099,7 +1214,7 @@ function CompanionAppInner() {
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [loadWorkbench, runPendingPushResync, updateHostConnectionStatus]);
+  }, [handleHostRevokedCleanup, loadWorkbench, runPendingPushResync, updateHostConnectionStatus]);
 
   // Companion live event subscription
   useEffect(() => {
@@ -1655,6 +1770,9 @@ function CompanionAppInner() {
       try {
         const status = await mobileApi.connect(hid);
         updateHostConnectionStatus(status);
+        if (status.reason?.toLowerCase().includes('revoked')) {
+          handleHostRevokedCleanup(hid);
+        }
         if (status.state === 'connected') {
           if (activeHostIdRef.current === hid) await loadWorkbench();
           else await syncHostAttention(hid);
@@ -1665,7 +1783,7 @@ function CompanionAppInner() {
         connectingHostsRef.current.delete(hid);
       }
     },
-    [loadWorkbench, showToast, syncHostAttention, updateHostConnectionStatus],
+    [handleHostRevokedCleanup, loadWorkbench, showToast, syncHostAttention, updateHostConnectionStatus],
   );
 
   const handleDisconnectHost = useCallback(
