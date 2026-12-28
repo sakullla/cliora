@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PwaInstall } from '../hooks/usePwaInstall';
 import { useMobileI18n, type MobileLocale } from '../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
@@ -64,6 +64,13 @@ export function SettingsScreen(props: SettingsScreenProps) {
   const [permission, setPermission] = useState<NotificationPermission | null>(null);
   const [storage, setStorage] = useState<MobileStorageStatus | null>(null);
 
+  /** The page on screen now, or null after the settings were left, for work that ends later. */
+  const shown = useRef<SettingsPage | null>(null);
+  useEffect(() => {
+    shown.current = at;
+    return () => { shown.current = null; };
+  }, [at]);
+
   useBackHandler(BACK_PRIORITY.TAB, true, () => {
     onBack();
     return true;
@@ -102,7 +109,10 @@ export function SettingsScreen(props: SettingsScreenProps) {
               key={host.hostId}
               host={host}
               status={statusOf(host.hostId)}
-              onRemoved={() => onOpenPage({ page: 'hosts' })}
+              onRemoved={() => {
+                const now = shown.current;
+                if (now?.page === 'host' && now.hostId === host.hostId) onOpenPage({ page: 'hosts' });
+              }}
             />
           );
         }

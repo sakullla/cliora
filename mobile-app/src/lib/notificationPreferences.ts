@@ -68,8 +68,9 @@ export function setDeviceNotificationsEnabled(enabled: boolean) {
 /**
  * The host that the browser's one push subscription belongs to. The name stays readable after the host is removed.
  * Without an endpoint, push was on when the phone was silenced and comes back for this host only.
+ * `confirmed`: the host has answered that it registered this very endpoint. Its status does not tell which one it has.
  */
-export type PushOwner = { hostId: string; hostName: string; endpoint: string | null };
+export type PushOwner = { hostId: string; hostName: string; endpoint: string | null; confirmed?: boolean };
 
 export function pushOwner(): PushOwner | null {
   try {

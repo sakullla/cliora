@@ -8,7 +8,7 @@ import { BottomSheet } from '../BottomSheet';
 import { Button, ListGroup, ListRow, SwitchRow } from '../ui';
 import { hostState } from './hostState';
 import styles from './settings.module.css';
-import { canChangePush, disablePush, enablePush, readPush, type PushState, type StatusOf } from './webPush';
+import { canChangePush, disablePush, enablePush, readPush, type PushState, type SentAgain, type StatusOf } from './webPush';
 
 /** What the host itself lacks for push, or null. */
 function hostBlocker(push: WebPushStatusPayload, connection: ConnectionStatus | null) {
@@ -46,13 +46,15 @@ export function WebPushGroup({
   const [moving, setMoving] = useState(false);
   const [resumeError, setResumeError] = useState<string | null>(null);
 
-  const latest = useRef({ host, hosts, statusOf });
-  latest.current = { host, hosts, statusOf };
+  const latest = useRef({ host, hosts, statusOf, deviceName });
+  latest.current = { host, hosts, statusOf, deviceName };
+  const sentAgain = useRef<SentAgain>(new Map());
   const reads = useRef(0);
   const load = useCallback(async () => {
     const read = ++reads.current;
     const now = latest.current;
-    const next = await readPush(now.host, now.hosts, now.statusOf).catch(() => 'failed' as const);
+    const next = await readPush(now.host, now.hosts, now.statusOf, now.deviceName, sentAgain.current)
+      .catch(() => 'failed' as const);
     if (read === reads.current) setPush(next);
     return next;
   }, []);
@@ -117,9 +119,10 @@ export function WebPushGroup({
 
   const status = typeof push === 'object' ? push.status : null;
   const owner = typeof push === 'object' ? push.owner : null;
+  const unconfirmed = typeof push === 'object' ? push.unconfirmed : null;
   const on = owner?.hostId === hostId;
   /** The host that loses push when this one gets it. A host that was removed has nothing to lose. */
-  const previous = owner ?? (waitingHost ? waiting : null);
+  const previous = owner ?? unconfirmed?.owner ?? (waitingHost ? waiting : null);
   const mustMove = previous ? previous.hostId !== hostId : typeof push === 'object' && push.unknownOwner;
 
   const change = async (next: boolean) => {
@@ -138,8 +141,9 @@ export function WebPushGroup({
     } catch (err) {
       const error = errorText(err);
       const left = await load();
-      const lost = owner && !on && typeof left === 'object' && left.owner?.hostId !== owner.hostId;
-      onToast(lost ? t('settings.webPushMoveFailed', { error, previous: owner.hostName }) : error);
+      const held = owner ?? unconfirmed?.owner;
+      const lost = held && held.hostId !== hostId && typeof left === 'object' && left.endpoint !== held.endpoint;
+      onToast(lost ? t('settings.webPushMoveFailed', { error, previous: held.hostName }) : error);
     } finally {
       setBusy(false);
     }
@@ -191,12 +195,38 @@ export function WebPushGroup({
     );
   };
 
+  const confirm = async () => {
+    sentAgain.current.clear();
+    setBusy(true);
+    await load();
+    setBusy(false);
+  };
+
+  const unconfirmedRow = () => {
+    // The row of the host in use already says that it is offline or read-only, or lacks push.
+    if (!unconfirmed || (unavailable && unconfirmed.owner.hostId === hostId)) return null;
+    const name = unconfirmed.owner.hostName;
+    return (
+      <ListRow
+        title={t('settings.webPushUnconfirmed')}
+        note={unconfirmed.why === 'failed'
+          ? t('settings.webPushConfirmFailed', { name, error: errorText(unconfirmed.error) })
+          : t(unconfirmed.why === 'offline' ? 'settings.webPushConfirmOffline' : 'settings.webPushConfirmReadonly', { name })}
+        wrapNote
+        disabled={busy}
+        onClick={unconfirmed.why === 'failed' ? () => void confirm() : undefined}
+        testId="webpush-unconfirmed"
+      />
+    );
+  };
+
   return (
     <ListGroup
       note={owner ? t('settings.webPushOwner', { name: owner.hostName }) + t('settings.webPushKinds') : t('settings.webPushKinds')}
       testId="settings-webpush-section"
     >
       {resumeRow()}
+      {unconfirmedRow()}
       {unavailable ? (
         <ListRow
           title={t('settings.webPush')}

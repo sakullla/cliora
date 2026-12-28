@@ -1418,11 +1418,14 @@ function CompanionAppInner() {
         catalogCacheRef.current.delete(hostId);
         setHosts(list.hosts);
         hostsRef.current = list.hosts;
-        const nextActive = list.activeHostId ?? list.hosts[0]?.hostId ?? null;
+        // A tapped notification may have opened another host meanwhile: its screen stays.
+        const current = activeHostIdRef.current;
+        const nextActive = list.hosts.some((h) => h.hostId === current)
+          ? current : list.activeHostId ?? list.hosts[0]?.hostId ?? null;
         setActiveHostId(nextActive);
         activeHostIdRef.current = nextActive;
         if (wasActive) {
-          switchHostScopedState(nextActive);
+          if (nextActive !== current) switchHostScopedState(nextActive);
           const conn = await mobileApi.getConnectionStatus();
           updateHostConnectionStatus(conn);
           if (nextActive && conn.state === 'connected') void loadWorkbench();

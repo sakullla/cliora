@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import { mobileApi, normalizeCommandError } from '../../lib/mobileClient';
 import type { ConnectionStatus, HostProfileSummary, RouteAttemptSummary, TransportKind } from '../../types/companion';
@@ -17,6 +17,7 @@ type HostPageProps = Pick<
 > & {
   host: HostProfileSummary;
   status: ConnectionStatus | null;
+  /** Called after the host is gone, also when this page was left while that happened. */
   onRemoved: () => void;
 };
 
@@ -41,6 +42,19 @@ export function HostPage({
   const [removeError, setRemoveError] = useState<string | null>(null);
   /** Push could not be stopped and the sheet says so: the next tap removes the host all the same. */
   const [pushWarned, setPushWarned] = useState(false);
+  const [removing, setRemoving] = useState<'waiting' | 'committed' | null>(null);
+  /** The step before a host is disconnected or removed. Aborting it keeps the host; null once there is no way back. */
+  const waiting = useRef<{ action: 'disable' | 'remove'; abort: AbortController } | null>(null);
+  /** The same as `removing === 'committed'`, for a tap that comes before the sheet shows it. */
+  const committed = useRef(false);
+  const left = useRef(false);
+  useEffect(() => {
+    left.current = false;
+    return () => {
+      left.current = true;
+      waiting.current?.abort.abort();
+    };
+  }, []);
   const state = hostState(host, status);
   const enabled = host.enabled !== false;
 
@@ -55,10 +69,21 @@ export function HostPage({
     }
   };
 
-  const stopPush = () => stopHostPush(host, status, hosts.length === 1);
+  /** Ends push first. Null when the reader called it off meanwhile, which has then been said. */
+  const stopPush = async (action: 'disable' | 'remove') => {
+    const abort = new AbortController();
+    waiting.current = { action, abort };
+    const push = await stopHostPush(host, status, hosts.length === 1, abort.signal);
+    waiting.current = null;
+    if (!abort.signal.aborted) return push;
+    const kept = t(action === 'remove' ? 'settings.removeCancelled' : 'settings.disableCancelled', { name: host.hostName });
+    onToast(push === 'stopped' ? `${kept} ${t('settings.webPushStoppedReopen')}` : kept);
+    return null;
+  };
 
   const toggle = async (next: boolean) => {
-    const push = next ? 'none' : await stopPush();
+    const push = next ? 'none' : await stopPush('disable');
+    if (!push) return;
     try {
       await onToggleHostEnabled(host.hostId, next);
     } catch (err) {
@@ -77,14 +102,24 @@ export function HostPage({
     setSheet('remove');
   };
 
+  const closeRemove = () => {
+    if (committed.current) return;
+    if (waiting.current?.action === 'remove') waiting.current.abort.abort();
+    setSheet(null);
+  };
+
   const remove = async () => {
     setRemoveError(null);
-    const push = await stopPush();
+    setRemoving('waiting');
+    const push = await stopPush('remove');
+    if (!push) return;
     if (!pushWarned && (push === 'failed' || push === 'unknown')) {
       setPushWarned(true);
       setRemoveError(t(push === 'failed' ? 'settings.webPushStopFailed' : 'settings.webPushStopUnknown'));
       return;
     }
+    committed.current = true;
+    setRemoving('committed');
     try {
       await onRemoveHost(host.hostId);
       // The app reports a failure in a toast instead of throwing, so look whether the host is gone.
@@ -93,7 +128,9 @@ export function HostPage({
       }
     } catch (err) {
       const { message } = normalizeCommandError(err);
-      setRemoveError(push === 'stopped' ? `${message} ${t('settings.webPushStopped')}` : message);
+      const text = push === 'stopped' ? `${message} ${t('settings.webPushStopped')}` : message;
+      if (left.current) onToast(text);
+      else setRemoveError(text);
       return;
     }
     onRemoved();
@@ -187,7 +224,8 @@ export function HostPage({
 
       <BottomSheet
         open={sheet === 'remove'}
-        onClose={() => setSheet(null)}
+        onClose={closeRemove}
+        dismissible={removing !== 'committed'}
         title={t('settings.removeHostTitle', { name: host.hostName })}
         role="alertdialog"
         testId="settings-remove-sheet"
@@ -196,14 +234,23 @@ export function HostPage({
           <p className={styles.text}>{t('settings.removeHostConfirm')}</p>
           {removeError && <p className={styles.error} role="alert">{removeError}</p>}
           <div className={styles.actions}>
-            <Button onClick={() => setSheet(null)}>{t('common.cancel')}</Button>
+            {removing !== 'committed' && (
+              <Button onClick={closeRemove}>{t('common.cancel')}</Button>
+            )}
             <Button
               variant="danger"
               disabled={busy}
-              onClick={() => void run(remove)}
+              onClick={() => void run(remove).finally(() => {
+                committed.current = false;
+                setRemoving(null);
+              })}
               data-testid="settings-remove-confirm"
             >
-              {t(pushWarned ? 'settings.removeHostAnyway' : 'settings.removeHost')}
+              {t(removing === 'committed'
+                ? 'settings.removingHost'
+                : removing === 'waiting'
+                  ? 'settings.removeHostWaiting'
+                  : pushWarned ? 'settings.removeHostAnyway' : 'settings.removeHost')}
             </Button>
           </div>
         </div>

@@ -63,7 +63,9 @@ export function NotificationsPage(props: NotificationsPageProps) {
     apply(next);
     try {
       await onChange();
-      if (!next && !isNativeTauriRuntime()) await silencePush(hosts, statusOf);
+      if (!next && !isNativeTauriRuntime()) {
+        await silencePush(hosts, statusOf, () => onToast(t('settings.webPushLost')));
+      }
     } catch (err) {
       // Do not claim silence that was not reached.
       apply(!next);

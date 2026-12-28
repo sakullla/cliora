@@ -1,6 +1,7 @@
 import { isNativeTauriRuntime, remoteRpc } from '../../lib/mobileClient';
 import { deviceNotificationsEnabled, pushOwner, setPushOwner, type PushOwner } from '../../lib/notificationPreferences';
 import {
+  browserPushRegistration,
   browserWebPush,
   subscribeBrowserWebPush,
   unsubscribeBrowserWebPush,
@@ -11,7 +12,8 @@ import type { ConnectionStatus, HostProfileSummary, WebPushStatusPayload } from 
 
 /*
  * A browser has one push subscription, bound to the key of one host. The phone records which host that is
- * (`PushOwner`), because a host only tells whether it knows any subscription of this phone, not which one.
+ * (`PushOwner`), because a host only tells whether it knows any subscription of this phone, not which one. For the same
+ * reason an endpoint counts as registered only after that host has answered its registration.
  */
 
 export type StatusOf = (hostId: string) => ConnectionStatus | null;
@@ -25,24 +27,60 @@ export function canChangePush(host: HostProfileSummary, status: ConnectionStatus
   }).canMutateWebPush;
 }
 
-/** The host sends to a subscription made with its present key. */
-function sendsTo(push: BrowserPush, status: WebPushStatusPayload): boolean {
-  return status.subscribed && (push.key === null || push.key === status.vapid_public_key?.replace(/=+$/, ''));
+const sameKey = (push: BrowserPush, status: WebPushStatusPayload) =>
+  push.key === status.vapid_public_key?.replace(/=+$/, '');
+
+/** How long leaving a host may wait for hosts: asking whose push it is and telling the host that it ended, together. */
+const HOST_WAIT_MS = 3000;
+
+/** `work`, or `otherwise` once `deadline` has passed or `signal` is aborted. */
+async function within<T>(work: Promise<T>, otherwise: T, deadline: number, signal?: AbortSignal): Promise<T> {
+  let stop = () => {};
+  const stopped = new Promise<T>((resolve) => {
+    stop = () => resolve(otherwise);
+  });
+  const timer = setTimeout(stop, Math.max(0, deadline - Date.now()));
+  signal?.addEventListener('abort', stop);
+  if (signal?.aborted) stop();
+  try {
+    return await Promise.race([work, stopped]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
+  }
 }
 
 /**
- * The host of a subscription: the recorded one, or for a subscription of an earlier version the connected host whose
- * key it was made with. Null when neither fits; it is never guessed.
+ * The host of a subscription: the recorded one, or the connected host whose key it was made with, for a subscription
+ * of an earlier version or one that the browser renewed. It is never guessed: `none` when every host answered and it
+ * fits none of them, `unknown` when that cannot be told.
  */
-async function findOwner(push: BrowserPush, hosts: HostProfileSummary[], statusOf: StatusOf): Promise<PushOwner | null> {
-  const recorded = pushOwner();
+async function findOwner(
+  push: BrowserPush,
+  hosts: HostProfileSummary[],
+  statusOf: StatusOf,
+  recorded = pushOwner(),
+): Promise<PushOwner | 'none' | 'unknown'> {
   if (recorded?.endpoint === push.endpoint) return recorded;
-  if (!push.key) return null;
-  const connected = hosts.filter(({ hostId }) => statusOf(hostId)?.state === 'connected');
-  const matches = await Promise.all(connected.map(({ hostId }) =>
-    remoteRpc.webPushStatus(hostId).then((status) => sendsTo(push, status), () => false)));
-  const host = connected[matches.indexOf(true)];
-  return host ? { hostId: host.hostId, hostName: host.hostName, endpoint: push.endpoint } : null;
+  if (!push.key) return 'unknown';
+  const answers = await Promise.all(hosts.map(({ hostId }) => (statusOf(hostId)?.state === 'connected'
+    ? remoteRpc.webPushStatus(hostId).catch(() => null)
+    : null)));
+  // A renewed subscription belongs to its host even if that has dropped the old one by now.
+  const host = hosts.find(({ hostId }, index) => {
+    const status = answers[index];
+    return status && sameKey(push, status) && (status.subscribed || (recorded?.endpoint && recorded.hostId === hostId));
+  });
+  if (host) return { hostId: host.hostId, hostName: host.hostName, endpoint: push.endpoint, confirmed: false };
+  return answers.includes(null) ? 'unknown' : 'none';
+}
+
+/** Marks the endpoint as registered, unless the browser's push was changed or ended meanwhile. */
+function confirmOwner({ hostId, endpoint }: PushOwner): boolean {
+  const recorded = pushOwner();
+  if (!recorded || recorded.hostId !== hostId || recorded.endpoint !== endpoint) return false;
+  setPushOwner({ ...recorded, confirmed: true });
+  return true;
 }
 
 export type PushState = {
@@ -50,37 +88,70 @@ export type PushState = {
   status: WebPushStatusPayload | null;
   /** The host that pushes to this browser now. */
   owner: PushOwner | null;
+  /** The browser is subscribed for this host, which has not confirmed the endpoint: pushes may not arrive. */
+  unconfirmed: { owner: PushOwner; why: 'offline' | 'readonly' | 'failed'; error?: unknown } | null;
   /** The browser has a subscription of a host that cannot be named. */
   unknownOwner: boolean;
   /** The subscription of the browser, whoever it belongs to. */
   endpoint: string | null;
 };
 
+/** The registrations already sent again, by host and endpoint. Each is sent once until the reader asks for another. */
+export type SentAgain = Map<string, Promise<WebPushStatusPayload>>;
+
 export async function readPush(
   host: HostProfileSummary,
   hosts: HostProfileSummary[],
   statusOf: StatusOf,
+  label: string | null,
+  sentAgain: SentAgain,
 ): Promise<PushState> {
   const connected = (hostId: string) => statusOf(hostId)?.state === 'connected';
   const [status, push] = await Promise.all([
     connected(host.hostId) ? remoteRpc.webPushStatus(host.hostId) : null,
     browserWebPush().catch(() => null),
   ]);
-  if (!push) return { status, owner: null, unknownOwner: false, endpoint: null };
-  let owner = await findOwner(push, hosts, statusOf);
-  const known = owner !== null || push.key === status?.vapid_public_key?.replace(/=+$/, '');
-  if (owner) {
-    // The browser may have changed while the hosts were asked.
-    if (pushOwner()?.endpoint !== owner.endpoint && (await browserWebPush().catch(() => null))?.endpoint === push.endpoint) {
-      setPushOwner(owner);
-    }
-    // A host can forget the subscription, for example when the desktop clears its list.
-    const answer = owner.hostId === host.hostId
-      ? status
-      : connected(owner.hostId) ? await remoteRpc.webPushStatus(owner.hostId).catch(() => null) : null;
-    if (answer && !sendsTo(push, answer)) owner = null;
+  const state: PushState = {
+    status, owner: null, unconfirmed: null, unknownOwner: false, endpoint: push?.endpoint ?? null,
+  };
+  if (!push) return state;
+  const owner = await findOwner(push, hosts, statusOf);
+  if (typeof owner === 'string') {
+    return { ...state, unknownOwner: !status || !sameKey(push, status) };
   }
-  return { status, owner, unknownOwner: !known, endpoint: push.endpoint };
+  // The browser may have changed while the hosts were asked.
+  if (pushOwner()?.endpoint !== owner.endpoint && (await browserWebPush().catch(() => null))?.endpoint === push.endpoint) {
+    setPushOwner(owner);
+  }
+  const answer = owner.hostId === host.hostId
+    ? status
+    : connected(owner.hostId) ? await remoteRpc.webPushStatus(owner.hostId).catch(() => null) : null;
+  // Pushes signed with another key are refused.
+  if (answer && push.key && !sameKey(push, answer)) return state;
+  // A host can forget the subscription, for example when the desktop clears its list.
+  if (owner.confirmed) return answer && !answer.subscribed ? state : { ...state, owner };
+
+  if (!connected(owner.hostId)) return { ...state, unconfirmed: { owner, why: 'offline' } };
+  const ownerHost = hosts.find(({ hostId }) => hostId === owner.hostId);
+  if (!ownerHost || !canChangePush(ownerHost, statusOf(owner.hostId))) {
+    return { ...state, unconfirmed: { owner, why: 'readonly' } };
+  }
+  const id = JSON.stringify([owner.hostId, push.endpoint]);
+  let sent = sentAgain.get(id);
+  if (!sent) {
+    sent = browserPushRegistration().then((registration) => {
+      if (registration?.endpoint !== push.endpoint) throw new Error('push_subscription_changed');
+      return remoteRpc.webPushSubscribe({ ...registration, label }, owner.hostId);
+    });
+    sentAgain.set(id, sent);
+  }
+  try {
+    const registered = await sent;
+    if (!confirmOwner(owner)) return state;
+    return { ...state, owner: { ...owner, confirmed: true }, status: owner.hostId === host.hostId ? registered : status };
+  } catch (error) {
+    return { ...state, unconfirmed: { owner, why: 'failed', error } };
+  }
 }
 
 /**
@@ -102,13 +173,14 @@ export async function enablePush(
     const subscription = await subscribeBrowserWebPush(key);
     endpoint = subscription.endpoint;
     // Recorded before the host answers: silencing the phone or removing the host meanwhile finds its owner.
-    setPushOwner({ hostId, hostName, endpoint });
+    setPushOwner({ hostId, hostName, endpoint, confirmed: false });
     if (!deviceNotificationsEnabled()) {
       await unsubscribeBrowserWebPush();
       setPushOwner({ hostId, hostName, endpoint: null });
       return;
     }
     await remoteRpc.webPushSubscribe({ ...subscription, label }, hostId);
+    confirmOwner({ hostId, hostName, endpoint });
   } catch (err) {
     let left = await browserWebPush().catch(() => null);
     if (left && left.endpoint === endpoint) {
@@ -137,19 +209,23 @@ export async function disablePush(hostId: string): Promise<void> {
   await remoteRpc.webPushUnsubscribe(ended?.endpoint ?? null, hostId).catch(() => {});
 }
 
-/** The phone is silenced: ends push and remembers its host. Throws while push would still arrive. */
-export async function silencePush(hosts: HostProfileSummary[], statusOf: StatusOf): Promise<void> {
+/**
+ * The phone is silenced: ends push and remembers its host. Throws while push would still arrive. `onLost` is called
+ * when the host cannot be named, because its push then does not come back by itself.
+ */
+export async function silencePush(hosts: HostProfileSummary[], statusOf: StatusOf, onLost: () => void): Promise<void> {
   const ended = await unsubscribeBrowserWebPush();
   const recorded = pushOwner();
   const known = ended && recorded?.endpoint === ended.endpoint;
-  if (known) setPushOwner({ ...recorded, endpoint: null });
+  if (known) setPushOwner({ hostId: recorded.hostId, hostName: recorded.hostName, endpoint: null });
   else if (recorded?.endpoint) setPushOwner(null);
   // Nothing arrives any more, so the switch does not wait for the hosts. One that is offline drops its copy when
   // its next push is refused.
   void (async () => {
     if (ended && !known) {
-      const owner = await findOwner(ended, hosts, statusOf);
-      if (owner && !pushOwner()) setPushOwner({ ...owner, endpoint: null });
+      const owner = await within(findOwner(ended, hosts, statusOf, recorded), 'unknown', Date.now() + HOST_WAIT_MS);
+      if (typeof owner === 'string') onLost();
+      else if (!pushOwner()) setPushOwner({ hostId: owner.hostId, hostName: owner.hostName, endpoint: null });
     }
     if (deviceNotificationsEnabled()) return;
     for (const host of hosts) {
@@ -160,29 +236,32 @@ export async function silencePush(hosts: HostProfileSummary[], statusOf: StatusO
 
 /**
  * Ends push before its host is disconnected or removed. The browser stops it, so the host may be offline.
- * `unknown`: there is a subscription of an earlier version and no way to tell whose it is.
+ * `unknown`: there is a subscription that is not recorded and no way to tell whose it is.
+ * Aborting ends the wait. Push is then left alone, or `stopped` says that it had ended already.
  */
 export async function stopHostPush(
   host: HostProfileSummary,
   status: ConnectionStatus | null,
   onlyHost: boolean,
+  signal: AbortSignal,
 ): Promise<'none' | 'stopped' | 'failed' | 'unknown'> {
   if (isNativeTauriRuntime()) return 'none';
+  const deadline = Date.now() + HOST_WAIT_MS;
   try {
     const push = await browserWebPush();
     if (!push) return 'none';
-    const connected = status?.state === 'connected';
-    const owner = await findOwner(push, [host], () => status);
+    const owner = await within(findOwner(push, [host], () => status), 'unknown', deadline, signal);
+    if (signal.aborted) return 'none';
+    if (typeof owner === 'object' ? owner.hostId !== host.hostId : !onlyHost) {
+      return typeof owner === 'object' ? 'none' : owner;
+    }
     // With no other host paired, there is nobody else whose push could be ended by mistake.
-    if (owner ? owner.hostId !== host.hostId : !onlyHost) return owner || (connected && push.key) ? 'none' : 'unknown';
     await unsubscribeBrowserWebPush();
     setPushOwner(null);
     if (canChangePush(host, status)) {
       // The connection ends next, so the host gets a moment to hear of it.
-      await Promise.race([
-        remoteRpc.webPushUnsubscribe(push.endpoint, host.hostId).catch(() => {}),
-        new Promise((resolve) => { setTimeout(resolve, 3000); }),
-      ]);
+      const told = remoteRpc.webPushUnsubscribe(push.endpoint, host.hostId).then(() => {}, () => {});
+      await within(told, undefined, deadline, signal);
     }
     return 'stopped';
   } catch {

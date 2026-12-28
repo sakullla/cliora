@@ -435,15 +435,22 @@ export function registerPwaServiceWorker(callbacks: {
   };
 }
 
+/** What a host needs to push to this browser. */
+export type PushRegistration = { endpoint: string; p256dh: string; auth: string };
+
+function pushRegistration(subscription: PushSubscription): PushRegistration {
+  const { endpoint } = subscription;
+  const p256dh = arrayBufferToBase64Url(subscription.getKey('p256dh'));
+  const auth = arrayBufferToBase64Url(subscription.getKey('auth'));
+  if (!endpoint || !p256dh || !auth) throw new Error('push_subscription_keys_missing');
+  return { endpoint, p256dh, auth };
+}
+
 /**
  * Subscribes the browser PushManager using the host's VAPID public key (R9). A browser holds one subscription, bound
  * to one key: one made for another key is ended first, because that host's pushes would be refused.
  */
-export async function subscribeBrowserWebPush(vapidPublicKey: string): Promise<{
-  endpoint: string;
-  p256dh: string;
-  auth: string;
-}> {
+export async function subscribeBrowserWebPush(vapidPublicKey: string): Promise<PushRegistration> {
   const support = evaluateWebPushContextSupport();
   if (!support.supported) {
     throw new Error(support.reason);
@@ -469,16 +476,7 @@ export async function subscribeBrowserWebPush(vapidPublicKey: string): Promise<{
     });
   }
 
-  const p256dh = arrayBufferToBase64Url(subscription.getKey('p256dh'));
-  const auth = arrayBufferToBase64Url(subscription.getKey('auth'));
-  if (!subscription.endpoint || !p256dh || !auth) {
-    throw new Error('push_subscription_keys_missing');
-  }
-  return {
-    endpoint: subscription.endpoint,
-    p256dh,
-    auth,
-  };
+  return pushRegistration(subscription);
 }
 
 async function browserPushSubscription(): Promise<PushSubscription | null> {
@@ -498,6 +496,12 @@ function subscriptionKey(subscription: PushSubscription): string | null {
 export async function browserWebPush(): Promise<BrowserPush | null> {
   const existing = await browserPushSubscription();
   return existing && { endpoint: existing.endpoint, key: subscriptionKey(existing) };
+}
+
+/** The present subscription as a host needs it, or null without one. Never makes one or asks for permission. */
+export async function browserPushRegistration(): Promise<PushRegistration | null> {
+  const existing = await browserPushSubscription();
+  return existing && pushRegistration(existing);
 }
 
 /** Ends the browser's push subscription and returns what it was, or null without one. Throws if it stays active. */
