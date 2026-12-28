@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import { WebIdentityKeyPair } from '../../../mobile-app/src/lib/webEngine/crypto';
-import { issuePairingTicket } from '../../../mobile-app/src/lib/webEngine/pairing';
+import { inspectPairingTicket, issuePairingTicket } from '../../../mobile-app/src/lib/webEngine/pairing';
 import { encodeRelayFrame } from '../../../mobile-app/src/lib/webEngine/relay';
-import { assertNoHorizontalOverflow, baseUrl, closeSheet, expect, installBridge, openPairedPwa, PAIRING_QR, test } from './fixtures';
+import { assertNoHorizontalOverflow, baseUrl, closeSheet, expect, installBridge, openPairedPwa, PAIRING_QR, registerDesktop, test } from './fixtures';
 
 test('reopening a paired standalone PWA reconnects without the launch fragment or a new ticket', async ({ page }) => {
   const { desktop } = await openPairedPwa(page);
@@ -133,7 +133,9 @@ test('relay page explains a tunnel mismatch after QR launch and never offers sho
     json: { protocol: 'cliora-remote-v2', status: 'ok', active_rooms: 1, max_frame_bytes: 8388608 },
   }));
   const wsUrl = baseUrl.replace('http:', 'ws:') + '/ws';
+  let contacts = 0;
   await page.routeWebSocket(wsUrl, (ws) => {
+    contacts += 1;
     ws.onMessage(() => ws.send(Buffer.from(encodeRelayFrame({
       type: 'error', code: 'protocol_error', message: 'invalid register frame',
     }))));
@@ -142,6 +144,9 @@ test('relay page explains a tunnel mismatch after QR launch and never offers sho
     [{ kind: 'tunnel', url: wsUrl, priority: 30 }]);
   await page.goto(baseUrl + '/#pair=' + Buffer.from(JSON.stringify(ticket)).toString('base64url'));
   await expect(page.getByTestId('pair-preview-card')).toContainText('Test Desktop');
+  await expect(page.getByTestId('pair-submit-btn')).toBeEnabled();
+  expect(contacts).toBe(0);
+  await page.getByTestId('pair-submit-btn').click();
   await expect(page.getByTestId('pair-error')).toContainText('外部隧道指向了中继服务');
   const input = page.getByTestId('pair-uri-input');
   await expect(input).toHaveAttribute('placeholder', /完整配对链接/);
@@ -205,6 +210,99 @@ for (const [code, words] of [['pairing_expired', '已过期'], ['pairing_invalid
     await expect(page.getByTestId('pair-scan-btn')).toBeEnabled();
   });
 }
+
+test('an opened pairing link pairs only after the desktop and fingerprint were confirmed', async ({ page }) => {
+  const { link } = await registerDesktop(page, 'Studio-Linux');
+  const preview = page.getByTestId('pair-preview-card');
+  const unpaired = async () => {
+    await expect(page.getByTestId('home-pair-desktop-btn')).toBeVisible();
+    await expect(page.getByTestId('pairing-sheet')).toHaveCount(0);
+    await expect(page.getByTestId('host-switcher-pill')).toHaveCount(0);
+  };
+  await page.goto(baseUrl);
+  await unpaired();
+  // Once into the running app, once as a cold start.
+  for (const open of [() => page.goto(link), async () => { await page.goto('about:blank'); await page.goto(link); }]) {
+    await open();
+    await expect(preview).toContainText('Studio-Linux');
+    await expect(preview).toContainText(inspectPairingTicket(link).hostFingerprint);
+    await expect(page).toHaveURL(baseUrl + '/');
+    await closeSheet(page, 'pairing-sheet');
+    await unpaired();
+    await page.reload();
+    await unpaired();
+  }
+  // The system back closes the sheet and pairs nothing either.
+  await page.goto(link);
+  await expect(preview).toBeVisible();
+  await page.goBack();
+  await unpaired();
+  // A ticket works once: that it still does shows that nothing above has used it. The link leads to its session.
+  await page.goto(link + '&session=acp-main&kind=acp');
+  await expect(preview).toBeVisible();
+  await page.getByTestId('pair-submit-btn').click();
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+  await page.goBack();
+  await expect(page.getByTestId('host-switcher-pill')).toContainText('Studio-Linux');
+});
+
+test('a bad code stays explained and can be replaced after a cancelled scan or the same code again', async ({ page }) => {
+  await installBridge(page, { paired: false });
+  await page.addInitScript(() => {
+    const win = window as any;
+    const bridge = win.__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    win.failure = 'pairing_expired';
+    win.checks = 0;
+    bridge.invoke = async (cmd: string, args: any) => {
+      if (cmd === 'mobile_inspect_pairing_uri') {
+        win.checks += 1;
+        if (win.failure) throw { code: win.failure, message: win.failure, retryable: false };
+      }
+      const result = await invoke(cmd, args);
+      return cmd === 'mobile_native_capabilities' ? { ...result, cameraQrScanner: true } : result;
+    };
+    win.scans = 0;
+    bridge.scanQr = async () => {
+      win.scans += 1;
+      return win.scan;
+    };
+    Object.defineProperty(navigator, 'clipboard', { value: { readText: async () => 'cliora-pair://v2/old' } });
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('home-pair-desktop-btn').click();
+  await page.getByTestId('pair-paste-btn').click();
+  const usable = async () => {
+    await expect(page.getByTestId('pair-error')).toContainText('已过期');
+    await expect(page.getByTestId('pair-scan-btn')).toBeEnabled();
+    await expect(page.getByTestId('pair-submit-btn')).toHaveCount(0);
+  };
+  const checks = () => page.evaluate(() => (window as any).checks);
+  await usable();
+
+  await page.evaluate(() => { (window as any).scan = { status: 'cancelled' }; });
+  await page.getByTestId('pair-scan-btn').click();
+  await expect.poll(() => page.evaluate(() => (window as any).scans)).toBe(1);
+  await usable();
+
+  let before = await checks();
+  await page.getByTestId('pair-paste-btn').click();
+  await expect.poll(checks).toBe(before + 1);
+  await usable();
+
+  before = await checks();
+  await page.evaluate(() => { (window as any).scan = { status: 'scanned', value: 'cliora-pair://v2/old' }; });
+  await page.getByTestId('pair-scan-btn').click();
+  await expect.poll(checks).toBe(before + 1);
+  await usable();
+
+  // The same input is really checked again, not only its old error kept.
+  await page.evaluate(() => { (window as any).failure = null; });
+  await page.getByTestId('pair-paste-btn').click();
+  await expect(page.getByTestId('pair-preview-card')).toContainText('Workstation-New');
+  await expect(page.getByTestId('pair-error')).toHaveCount(0);
+  await expect(page.getByTestId('pair-submit-btn')).toBeEnabled();
+});
 
 test('a refused camera explains what to do and leaves the link field usable', async ({ page }) => {
   await page.addInitScript(() => {

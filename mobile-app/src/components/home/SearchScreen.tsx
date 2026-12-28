@@ -113,19 +113,33 @@ export function SearchScreen({
 
   const nameOf = (id: string) => formatToolDisplayName(id, adapterCatalog) || id;
 
+  // The desktop also searches inside messages, so only the cached list is filtered here.
+  const found = useMemo(
+    () => (online && !error ? history : filterHistoryItems(history, query, toolId)),
+    [history, online, error, query, toolId],
+  );
+
+  /** Saved conversations that are open right now, by the id the CLI gave them. */
+  const openIds = useMemo(
+    () => new Map(sessions.flatMap((session) => (session.nativeSessionId ? [[session.nativeSessionId, session.id]] : []))),
+    [sessions],
+  );
+
   const open = useMemo(() => {
     if (!query.trim()) return [];
+    // A word from its messages finds an open session through the history, and the session itself is shown.
+    const inside = new Set(found.map((item) => item.nativeId && openIds.get(item.nativeId)).filter(Boolean));
     const list = buildHomeList({ sessions, terminals, attention: [], otherHosts: [], live: online });
     return [...list.needsYou, ...list.recent, ...list.archived].filter((row) =>
-      (toolId === 'all' || row.toolId === toolId) && matchesRow(row, query, nameOf(row.toolId)));
-  }, [sessions, terminals, online, query, toolId, adapterCatalog]);
+      (toolId === 'all' || row.toolId === toolId)
+      && (matchesRow(row, query, nameOf(row.toolId)) || (row.kind === 'acp' && inside.has(row.sessionId))));
+  }, [sessions, terminals, online, query, toolId, adapterCatalog, found, openIds]);
 
   const saved = useMemo(() => {
-    const openIds = new Set(sessions.map((session) => session.nativeSessionId).filter(Boolean));
-    // The desktop also searches inside messages, so only the cached list is filtered here.
-    const items = online && !error ? history : filterHistoryItems(history, query, toolId);
-    return items.filter((item) => !item.nativeId || !openIds.has(item.nativeId));
-  }, [history, sessions, online, error, query, toolId]);
+    // Without words the open sessions are not listed here, but the home page has them.
+    const listed = new Set(query.trim() ? open.map((row) => row.sessionId) : openIds.values());
+    return found.filter((item) => !item.nativeId || !listed.has(openIds.get(item.nativeId) ?? ''));
+  }, [found, open, openIds, query]);
 
   const toolIds = [...new Set([...tools, ...sessions.map((session) => session.toolId), ...(toolId === 'all' ? [] : [toolId])])]
     .sort((a, b) => nameOf(a).localeCompare(nameOf(b)));

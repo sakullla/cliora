@@ -26,8 +26,11 @@ type OverviewScreenProps = {
 
 type Days = '7' | '30';
 
-/** The usage a report covers is named with it: a failed switch keeps the old numbers and their period. */
-type State = { snapshot: OverviewSnapshotPayload; fromCache: boolean; syncedAt: number; days: Days };
+/**
+ * The usage a report covers is named with it: a failed switch keeps the old numbers and their period.
+ * The report inside a snapshot, saved or not, has no limit in time.
+ */
+type State = { snapshot: OverviewSnapshotPayload; fromCache: boolean; syncedAt: number; days: Days | 'all' };
 
 const ALL = '*';
 
@@ -48,6 +51,8 @@ export function OverviewScreen({ hostId, connectionStatus, onBack, onToast }: Ov
   const [usageLoading, setUsageLoading] = useState(false);
   const [openKey, setOpenKey] = useState<string | null>(null);
   const requestRef = useRef(0);
+  const usageRequestRef = useRef(0);
+  const periodRef = useRef<Days>('7');
   const hostRef = useRef(hostId);
   hostRef.current = hostId;
 
@@ -64,8 +69,27 @@ export function OverviewScreen({ hostId, connectionStatus, onBack, onToast }: Ov
     setUsageLoading(false);
   }, [hostId]);
 
+  const loadUsage = useCallback(async (days: Days) => {
+    if (!hostId || !online) return;
+    const request = ++usageRequestRef.current;
+    const current = () => request === usageRequestRef.current && hostRef.current === hostId;
+    periodRef.current = days;
+    setUsageLoading(true);
+    try {
+      const result = await remoteRpc.overviewUsageReport(Number(days), hostId);
+      if (!current()) return;
+      setState((prev) => prev && { ...prev, days, snapshot: { ...prev.snapshot, usage_report: result.report } });
+    } catch (err) {
+      if (current()) onToast(normalizeCommandError(err).message);
+    } finally {
+      if (current()) setUsageLoading(false);
+    }
+  }, [hostId, online, onToast]);
+
   const load = useCallback(async () => {
     const request = ++requestRef.current;
+    ++usageRequestRef.current;
+    setUsageLoading(false);
     const current = () => request === requestRef.current && hostRef.current === hostId;
     setError(null);
     if (!hostId) {
@@ -81,8 +105,9 @@ export function OverviewScreen({ hostId, connectionStatus, onBack, onToast }: Ov
         if (!result.hostId || result.hostId === hostId) {
           setState({
             snapshot: result.snapshot, fromCache: result.fromCache,
-            syncedAt: result.cachedAt || result.snapshot.synced_at, days: '7',
+            syncedAt: result.cachedAt || result.snapshot.synced_at, days: 'all',
           });
+          void loadUsage(periodRef.current);
         }
         setLoading(false);
         return;
@@ -93,11 +118,11 @@ export function OverviewScreen({ hostId, connectionStatus, onBack, onToast }: Ov
     const cached = await mobileApi.getCachedOverview(hostId).catch(() => null);
     if (!current()) return;
     if (cached?.host_id === hostId) {
-      setState({ snapshot: cached.snapshot, fromCache: true, syncedAt: cached.cached_at || cached.snapshot.synced_at, days: '7' });
+      setState({ snapshot: cached.snapshot, fromCache: true, syncedAt: cached.cached_at || cached.snapshot.synced_at, days: 'all' });
     }
     setError(failure);
     setLoading(false);
-  }, [hostId, online]);
+  }, [hostId, online, loadUsage]);
 
   useEffect(() => {
     void load();
@@ -117,20 +142,6 @@ export function OverviewScreen({ hostId, connectionStatus, onBack, onToast }: Ov
       if (hostRef.current === hostId) onToast(normalizeCommandError(err).message);
     } finally {
       if (hostRef.current === hostId) setRefreshing(null);
-    }
-  };
-
-  const selectDays = async (days: Days) => {
-    if (!hostId || !online) return;
-    setUsageLoading(true);
-    try {
-      const result = await remoteRpc.overviewUsageReport(Number(days), hostId);
-      if (hostRef.current !== hostId) return;
-      setState((prev) => prev && { ...prev, days, snapshot: { ...prev.snapshot, usage_report: result.report } });
-    } catch (err) {
-      if (hostRef.current === hostId) onToast(normalizeCommandError(err).message);
-    } finally {
-      if (hostRef.current === hostId) setUsageLoading(false);
     }
   };
 
@@ -201,7 +212,7 @@ export function OverviewScreen({ hostId, connectionStatus, onBack, onToast }: Ov
               onClick={() => {
                 if (state) {
                   void refreshQuota(null);
-                  void selectDays(state.days);
+                  void loadUsage(periodRef.current);
                 }
                 else void load();
               }}
@@ -249,19 +260,23 @@ export function OverviewScreen({ hostId, connectionStatus, onBack, onToast }: Ov
           <section className={styles.usage} data-testid="overview-usage-panel" aria-busy={usageLoading}>
             <div className={styles.usageHead}>
               <h2>{t('overview.usage')}</h2>
-              <Select<Days>
+              <Select<Days | 'all'>
                 label={t('overview.period')}
                 value={state!.days}
                 options={[
+                  ...(state!.days === 'all' ? [{ value: 'all' as const, label: t('overview.usagePeriodAll') }] : []),
                   { value: '7', label: t('overview.usagePeriod7d') },
                   { value: '30', label: t('overview.usagePeriod30d') },
                 ]}
-                onChange={(days) => void selectDays(days)}
+                onChange={(days) => days !== 'all' && void loadUsage(days)}
                 disabled={!online || usageLoading}
                 testId="overview-usage-period"
               />
             </div>
-            {!usage ? <p className={styles.none}>{t('overview.usageEmpty')}</p> : (
+            {/* The numbers of all time would only flash before those of the chosen period. */}
+            {usageLoading && state!.days === 'all' ? (
+              <p className={styles.none} role="status">{t('common.loading')}</p>
+            ) : !usage ? <p className={styles.none}>{t('overview.usageEmpty')}</p> : (
               <>
                 <div className={styles.total} data-testid="overview-usage-kpis">
                   <strong>{formatCompactTokens(usage.totals.total)} <small>{t('overview.usage.tokens')}</small></strong>

@@ -35,12 +35,10 @@ import {
 } from './lib/pwaServiceWorker';
 import {
   buildPinnedAttentionList,
-  classifyPairingError,
   DEFAULT_DOCUMENT_TITLE,
   deriveCapabilities,
   formatUnreadDocumentTitle,
   groupAttention,
-  isLanOnlyEndpoints,
   newChatRoute,
   parentRoute,
   routeAfterHostSwitch,
@@ -197,7 +195,6 @@ function CompanionAppInner() {
   const [search, setSearch] = useState<SearchState | null>(null);
   const pwaInstall = usePwaInstall();
   const [bootstrapping, setBootstrapping] = useState(true);
-  const [autoPairing, setAutoPairing] = useState(false);
   const [syncState, setSyncState] = useState<'pending' | 'ready' | 'failed'>('pending');
   const [handoffUnavailable, setHandoffUnavailable] = useState(false);
 
@@ -226,8 +223,13 @@ function CompanionAppInner() {
   // Sheets & overlays
   const [hostSwitcherOpen, setHostSwitcherOpen] = useState(false);
   const [pairSheetOpen, setPairSheetOpen] = useState(false);
-  const [pairInitialUri, setPairInitialUri] = useState<string | null>(null);
-  const [pairInitialError, setPairInitialError] = useState<string | null>(null);
+  /**
+   * Counts what each desktop said about its waiting requests. A new request can look exactly like the one
+   * before it (same item, same number), so a text read earlier holds only until the desktop speaks again.
+   */
+  const [attentionRevisions, setAttentionRevisions] = useState<Record<string, number>>({});
+  /** One opening of the pairing sheet, with the link it was opened with. */
+  const [pairLaunch, setPairLaunch] = useState<{ id: number; link: WebHashPairingLaunch | null }>({ id: 0, link: null });
   const [pairingOrigin, setPairingOrigin] = useState<PairingOrigin | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [pwaUpdateAvailable, setPwaUpdateAvailable] = useState(false);
@@ -252,8 +254,6 @@ function CompanionAppInner() {
   secretsByHostRef.current = secretNoticesByHost;
   const identityRef = useRef(identity);
   identityRef.current = identity;
-  const tRef = useRef(t);
-  tRef.current = t;
   const localeRef = useRef(locale);
   localeRef.current = locale;
 
@@ -279,6 +279,16 @@ function CompanionAppInner() {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
+  }, []);
+
+  const markAttentionHeard = useCallback((hostId: string) => {
+    setAttentionRevisions((prev) => ({ ...prev, [hostId]: (prev[hostId] ?? 0) + 1 }));
+  }, []);
+
+  /** A link only fills the sheet. Pairing starts when the user has seen the desktop and connects. */
+  const openPairing = useCallback((link: WebHashPairingLaunch | null = null) => {
+    setPairLaunch((prev) => ({ id: prev.id + 1, link }));
+    setPairSheetOpen(true);
   }, []);
 
   useEffect(() => {
@@ -380,6 +390,7 @@ function CompanionAppInner() {
       const res = await remoteRpc.attentionList(hostId);
       const items = res.items ?? [];
       const secrets = uniqueSecretNotices(res.secret_notices ?? []);
+      markAttentionHeard(hostId);
       setAttentionByHost((prev) => {
         const next = { ...prev, [hostId]: items };
         attnByHostRef.current = next;
@@ -397,7 +408,7 @@ function CompanionAppInner() {
     } catch {
       // ignore transient background poll failure
     }
-  }, []);
+  }, [markAttentionHeard]);
 
   const refreshLaunchCatalog = useCallback(async (): Promise<LaunchCatalogPayload | null> => {
     const hid = activeHostIdRef.current;
@@ -674,44 +685,6 @@ function CompanionAppInner() {
     [loadWorkbench, showToast, switchHostScopedState, updateHostConnectionStatus],
   );
 
-  const handleHashPairing = useCallback(
-    async (launch: WebHashPairingLaunch, fallbackDeviceName?: string | null): Promise<boolean> => {
-      setAutoPairing(true);
-      try {
-        const outcome = await mobileApi.pairHost(launch.uri, fallbackDeviceName ?? null);
-        const list = await mobileApi.listHosts();
-        setHosts(list.hosts);
-        hostsRef.current = list.hosts;
-        const { status, snapshot } = await handleSelectHost(outcome.host.hostId);
-        if (status?.state === 'connected' && launch.targetSessionId) {
-          await openTargetSession(
-            { kind: launch.targetSessionKind ?? 'acp', sessionId: launch.targetSessionId },
-            snapshot,
-          );
-        }
-        return true;
-      } catch (err) {
-        const norm = normalizeCommandError(err);
-        let lanOnly = false;
-        if (norm.code === 'reconnecting' || norm.code === 'host_offline') {
-          const inspected = await mobileApi.inspectPairingUri(launch.uri).catch(() => null);
-          lanOnly = isLanOnlyEndpoints(inspected?.endpoints);
-        }
-        const code = classifyPairingError(norm, { lanOnly });
-        setPairInitialUri(launch.uri);
-        setPairInitialError(tRef.current(`pair.error.${code}` as Parameters<typeof t>[0]));
-        setPairSheetOpen(true);
-        return false;
-      } finally {
-        setAutoPairing(false);
-      }
-    },
-    [handleSelectHost, openTargetSession],
-  );
-
-  const handleHashPairingRef = useRef(handleHashPairing);
-  handleHashPairingRef.current = handleHashPairing;
-
   const navigateFromNotification = useCallback(
     async (notif: LocalNotificationRoute) => {
       const targetHostId = notif.hostId?.trim() || activeHostIdRef.current || '';
@@ -785,11 +758,7 @@ function CompanionAppInner() {
         }
 
         const pendingHash = consumePendingHashPairing();
-        if (pendingHash) {
-          setBootstrapping(false);
-          const paired = await handleHashPairingRef.current(pendingHash, ident.deviceName);
-          if (paired || cancelled) return;
-        }
+        if (pendingHash) openPairing(pendingHash);
 
         const pendingDeepLink = consumeWindowDeepLinkParams();
         if (pendingDeepLink) {
@@ -864,17 +833,17 @@ function CompanionAppInner() {
     return () => {
       cancelled = true;
     };
-  }, [loadWorkbench, syncHostAttention, syncNotificationContext, updateHostConnectionStatus]);
+  }, [loadWorkbench, openPairing, syncHostAttention, syncNotificationContext, updateHostConnectionStatus]);
 
   // Hash pairing runtime listener
   useEffect(() => {
     const onHash = () => {
       const pending = consumePendingHashPairing();
-      if (pending) void handleHashPairingRef.current(pending, identityRef.current?.deviceName ?? null);
+      if (pending) openPairing(pending);
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
-  }, []);
+  }, [openPairing]);
 
   // Silent foreground reconnect & sync
   useEffect(() => {
@@ -993,6 +962,7 @@ function CompanionAppInner() {
           const hid = event.payload.host_id;
           const nextAttn = event.payload.result.attention ?? [];
           const nextSecrets = uniqueSecretNotices(event.payload.result.secret_notices ?? []);
+          markAttentionHeard(hid);
           setAttentionByHost((prev) => {
             const next = { ...prev, [hid]: nextAttn };
             attnByHostRef.current = next;
@@ -1043,6 +1013,7 @@ function CompanionAppInner() {
           }
           if (ev.event === 'attention_updated') {
             const items = ev.data.items ?? [];
+            markAttentionHeard(hid);
             // Home receives lightweight activity even when desktop focus filtering
             // omits all ACP events. An empty attention list may still signal a new chat.
             if (isActive) {
@@ -1170,7 +1141,7 @@ function CompanionAppInner() {
       window.clearTimeout(homeTimer);
       cleanup?.();
     };
-  }, [clearHostAttention, loadWorkbench, refreshAcpSnapshot, switchHostScopedState, syncHostAttention, updateHostConnectionStatus]);
+  }, [clearHostAttention, loadWorkbench, markAttentionHeard, refreshAcpSnapshot, switchHostScopedState, syncHostAttention, updateHostConnectionStatus]);
 
   // Notifications & PWA Service Worker
   useEffect(() => {
@@ -1343,11 +1314,11 @@ function CompanionAppInner() {
         ),
       );
       for (const item of grouped) {
-        list.push({ hostId: host.hostId, hostName: host.hostName, item });
+        list.push({ hostId: host.hostId, hostName: host.hostName, item, revision: attentionRevisions[host.hostId] ?? 0 });
       }
     }
     return list;
-  }, [hosts, activeHostId, connectionStatusByHost, attentionByHost, secretNoticesByHost]);
+  }, [hosts, activeHostId, connectionStatusByHost, attentionByHost, secretNoticesByHost, attentionRevisions]);
 
   const totalPending = Object.values(attentionCountByHost).reduce((a, b) => a + b, 0);
   useEffect(() => {
@@ -1465,8 +1436,6 @@ function CompanionAppInner() {
 
   const handlePaired = async (outcome: PairOutcome, targetRoute?: ActiveSessionRoute | null) => {
     setPairSheetOpen(false);
-    setPairInitialUri(null);
-    setPairInitialError(null);
     const list = await mobileApi.listHosts();
     setHosts(list.hosts);
     hostsRef.current = list.hosts;
@@ -1621,14 +1590,14 @@ function CompanionAppInner() {
 
   const renderHomeScreen = (railMode: boolean) => (
     <HomeScreen
-      pwaInstall={bootstrapping || autoPairing || pairSheetOpen || route.screen !== 'home' ? null : pwaInstall}
+      pwaInstall={bootstrapping || pairSheetOpen || route.screen !== 'home' ? null : pwaInstall}
       bootstrapping={bootstrapping}
-      autoPairing={autoPairing}
       hosts={hosts}
       activeHost={activeHost}
       connectionStatus={connectionStatus}
       syncState={syncState}
       attention={attention}
+      attentionRevision={(activeHostId && attentionRevisions[activeHostId]) || 0}
       secretNotices={secretNotices}
       otherHostsAttention={otherHostsAttention}
       sessions={acpSessions}
@@ -1641,7 +1610,7 @@ function CompanionAppInner() {
       onApplyUpdate={pwaUpdateAvailable && route.screen === 'home'
         ? () => pwaSwRef.current?.applyUpdate() : undefined}
       onOpenHostSwitcher={() => {
-        if (hosts.length === 0) setPairSheetOpen(true);
+        if (hosts.length === 0) openPairing();
         else setHostSwitcherOpen(true);
       }}
       onOpenOverview={() => setRoute({ screen: 'overview' })}
@@ -1650,11 +1619,7 @@ function CompanionAppInner() {
         setRoute({ screen: 'home' });
       }}
       onOpenSettings={() => setRoute({ screen: 'settings', at: SETTINGS_ROOT })}
-      onOpenPair={() => {
-        setPairInitialUri(null);
-        setPairInitialError(null);
-        setPairSheetOpen(true);
-      }}
+      onOpenPair={() => openPairing()}
       onRetryConnect={() => void handleConnectHost(activeHostId)}
       onRefreshConversations={refreshConversations}
       onEnableActiveHost={() => {
@@ -1761,11 +1726,7 @@ function CompanionAppInner() {
                 onUpdateHostEndpoints={handleUpdateHostEndpoints}
                 onHostUpdated={handleHostUpdated}
                 onRemoveHost={handleRemoveHost}
-                onOpenPair={() => {
-                  setPairInitialUri(null);
-                  setPairInitialError(null);
-                  setPairSheetOpen(true);
-                }}
+                onOpenPair={() => openPairing()}
                 onUpdateDeviceName={async (name) => {
                   const updated = await mobileApi.updateDeviceName(name);
                   setIdentity(updated);
@@ -1844,21 +1805,19 @@ function CompanionAppInner() {
           connectionStatusByHost={connectionStatusByHost}
           attentionCountByHost={attentionCountByHost}
           onSelectHost={(hid) => void handleSelectHost(hid)}
-          onAddHost={() => {
-            setPairInitialUri(null);
-            setPairInitialError(null);
-            setPairSheetOpen(true);
-          }}
+          onAddHost={() => openPairing()}
           onClose={() => setHostSwitcherOpen(false)}
         />
 
         <PairingSheet
+          key={pairLaunch.id}
           pairingOrigin={pairingOrigin}
           open={pairSheetOpen}
           defaultDeviceName={identity?.deviceName ?? t('pair.defaultDeviceName')}
           capabilities={nativeCaps}
-          initialUri={pairInitialUri}
-          initialError={pairInitialError}
+          initialUri={pairLaunch.link?.uri}
+          initialTarget={pairLaunch.link?.targetSessionId
+            ? { kind: pairLaunch.link.targetSessionKind ?? 'acp', sessionId: pairLaunch.link.targetSessionId } : null}
           onClose={() => setPairSheetOpen(false)}
           onPaired={(outcome, target) => void handlePaired(outcome, target)}
         />

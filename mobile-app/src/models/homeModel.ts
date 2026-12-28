@@ -35,8 +35,9 @@ export type HomeRow = {
   /** Requests that wait, at least 1 for a row that needs the user. */
   count: number;
   attentionId: string | null;
-  /** Changes when the waiting request may have changed. */
-  version: string;
+  /** What the desktop said last, and the newest event known: a text read before either moved may be outdated. */
+  revision: number;
+  seq: number;
   running: boolean;
   ended: boolean;
   /** Milliseconds, or null when the desktop does not know. */
@@ -51,7 +52,7 @@ export type HomeSecret = {
   hostName: string | null;
 };
 
-export type HostAttention = { hostId: string; hostName: string; item: AttentionGroup };
+export type HostAttention = { hostId: string; hostName: string; item: AttentionGroup; revision?: number };
 
 export type HomeList = {
   needsYou: HomeRow[];
@@ -71,6 +72,8 @@ type HomeListInput = {
   /** When this phone last saw a session move, for sessions without a time of their own. */
   activity?: Readonly<Record<string, number>>;
   versions?: Readonly<Record<string, number>>;
+  /** Counts what the active desktop said about its waiting requests. */
+  revision?: number;
 };
 
 const NEED_ORDER: Record<HomeNeed, number> = { approval: 0, answer: 0, auth: 0, failure: 1 };
@@ -98,7 +101,7 @@ function toSecret(item: AttentionGroup, hostName: string | null, prefix: string)
   };
 }
 
-function rowFromAttention(item: AttentionGroup, other: HostAttention | null): HomeRow | null {
+function rowFromAttention(item: AttentionGroup, other: HostAttention | null, revision: number): HomeRow | null {
   const need = needOf(item);
   if (!need || !item.session_id) return null;
   const kind = item.session_kind === 'pty' ? 'pty' : 'acp';
@@ -113,8 +116,8 @@ function rowFromAttention(item: AttentionGroup, other: HostAttention | null): Ho
     need,
     count: Math.max(1, item.pending_count),
     attentionId: item.item_id,
-    // An aggregated item is stamped with the current time on every update, so follow it in steps.
-    version: `${item.item_id}:${item.pending_count}:${Math.floor(item.updated_at / 30)}`,
+    revision,
+    seq: 0,
     running: false,
     ended: false,
     time: null,
@@ -136,7 +139,7 @@ function groupBySession(items: readonly AttentionGroup[]): Map<string, Attention
  * others), then everything else by last activity. The order depends on nothing but the arguments.
  */
 export function buildHomeList(input: HomeListInput): HomeList {
-  const { sessions, terminals, attention, otherHosts, live, activity = {}, versions = {} } = input;
+  const { sessions, terminals, attention, otherHosts, live, activity = {}, versions = {}, revision = 0 } = input;
   const items = groupBySession(attention);
   const rows: HomeRow[] = [];
   const archived: HomeRow[] = [];
@@ -166,7 +169,8 @@ export function buildHomeList(input: HomeListInput): HomeList {
       need,
       count,
       attentionId: item?.item_id ?? null,
-      version: `${versions[session.id] ?? session.seq}:${count}`,
+      revision,
+      seq: versions[session.id] ?? session.seq,
       running: live && (session.state === 'running' || session.state === 'starting'),
       ended: !acpIsLive(session),
       time: Number.isFinite(parsed) ? parsed : null,
@@ -190,7 +194,8 @@ export function buildHomeList(input: HomeListInput): HomeList {
       need: item ? needOf(item) : null,
       count: 1,
       attentionId: item?.item_id ?? null,
-      version: '',
+      revision,
+      seq: 0,
       running: false,
       ended: !terminal.running,
       time: terminal.startedAt || null,
@@ -200,13 +205,13 @@ export function buildHomeList(input: HomeListInput): HomeList {
   // A request can arrive before the session is in the list.
   for (const rest of items.values()) {
     const item = strongest(rest);
-    const row = item && rowFromAttention(item, null);
+    const row = item && rowFromAttention(item, null, revision);
     if (row) rows.push(row);
   }
 
   const others = new Map<string, HomeRow>();
   for (const entry of otherHosts) {
-    const row = rowFromAttention(entry.item, entry);
+    const row = rowFromAttention(entry.item, entry, entry.revision ?? 0);
     if (!row) continue;
     const known = others.get(row.key);
     if (!known || (known.need === 'failure' && row.need !== 'failure')) others.set(row.key, row);

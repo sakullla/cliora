@@ -34,19 +34,22 @@ type PairingSheetProps = {
   open: boolean;
   defaultDeviceName: string;
   capabilities: NativeCapabilities | null;
+  /** A link that was opened or scanned outside this sheet. It pairs nothing before the user confirms. */
   initialUri?: string | null;
-  initialError?: string | null;
+  /** The conversation that link leads to. */
+  initialTarget?: ActiveSessionRoute | null;
   onClose: () => void;
   onPaired: (outcome: PairOutcome, targetRoute?: ActiveSessionRoute | null) => void;
 };
 
+/** Mounted anew for every opening, so that nothing of an earlier link is left. */
 export function PairingSheet({
   pairingOrigin,
   open,
   defaultDeviceName,
   capabilities,
   initialUri,
-  initialError,
+  initialTarget,
   onClose,
   onPaired,
 }: PairingSheetProps) {
@@ -57,7 +60,11 @@ export function PairingSheet({
   const [cameraDenied, setCameraDenied] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [webScanning, setWebScanning] = useState(false);
-  const [error, setError] = useState<string | null>(() => initialError ?? null);
+  /** Why the code in the field cannot be used. It lasts until another check, which every input starts. */
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [checkRound, setCheckRound] = useState(0);
+  /** Why the last attempt to connect failed. */
+  const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const webVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -69,8 +76,10 @@ export function PairingSheet({
   const openRef = useRef(open);
   openRef.current = open;
   const reqIdRef = useRef(0);
-  /** The conversation a redeemed short code leads to; it belongs to that link only. */
-  const redeemedRef = useRef<{ uri: string; target: ActiveSessionRoute | null } | null>(null);
+  /** The conversation a redeemed short code or an opened link leads to; it belongs to that link only. */
+  const linkRef = useRef<{ uri: string; target: ActiveSessionRoute | null } | null>(
+    initialUri ? { uri: initialUri, target: initialTarget ?? null } : null,
+  );
 
   const stopWebScanner = useCallback(() => {
     reqIdRef.current += 1;
@@ -135,39 +144,34 @@ export function PairingSheet({
   const shortCodeAllowed = pairingOrigin === 'web';
   const classified = useMemo(() => classifyPairingInput(uri), [uri]);
   const unsupportedCode = classified.kind === 'short_code' && pairingOrigin !== null && !shortCodeAllowed;
-  const visibleError = unsupportedCode ? t('pair.error.short_code_unsupported_origin') : error;
+  const visibleError = unsupportedCode ? t('pair.error.short_code_unsupported_origin') : error ?? checkError;
 
   const changeInput = (value: string) => {
     if (value !== uri) setPreview(null);
     setUri(value);
     setError(null);
+    setCheckError(null);
+    // The same code again is checked again: it may have expired, and its error was just taken away.
+    setCheckRound((n) => n + 1);
   };
 
   useEffect(() => {
-    if (open) {
-      setUri(initialUri ?? '');
-      setPreview(null);
-      setError(initialError ?? null);
-      setScanNotice(null);
-      setCameraDenied(false);
-    }
-  }, [open, initialUri, initialError]);
-
-  useEffect(() => {
     if (!open) return;
-    // A valid ticket preview does not mean the connection succeeded. Only a
-    // new input or another pairing attempt should clear the connection error.
+    // This only reads the code. A valid one does not mean that the connection succeeded, so the
+    // connection error stays until a new input or another attempt.
     if (classified.kind === 'empty' || classified.kind === 'short_code') return;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
         const info = await mobileApi.inspectPairingUri(classified.normalized);
-        if (!cancelled) setPreview(info);
+        if (cancelled) return;
+        setPreview(info);
+        setCheckError(null);
       } catch (err) {
         if (!cancelled) {
           setPreview(null);
           const norm = normalizeCommandError(err);
-          setError(norm.code === 'protocol_version_mismatch' ? t('pair.error.protocol_version_mismatch')
+          setCheckError(norm.code === 'protocol_version_mismatch' ? t('pair.error.protocol_version_mismatch')
             : norm.code === 'pairing_expired' ? t('pair.error.pairing_expired') : t('pair.error.pairing_invalid'));
         }
       }
@@ -176,7 +180,7 @@ export function PairingSheet({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, classified.kind, classified.normalized, uri, initialUri, initialError, t]);
+  }, [open, classified.kind, classified.normalized, checkRound, t]);
 
   const startWebQrScanner = async () => {
     if (typeof window === 'undefined' || !window.isSecureContext) {
@@ -352,7 +356,7 @@ export function PairingSheet({
       if (classified.kind === 'short_code') {
         // A code names no desktop. Show whose it is; connecting is a step of its own.
         const redeemed = await redeemPairingShortCode(classified.normalized);
-        redeemedRef.current = {
+        linkRef.current = {
           uri: redeemed.uri,
           target: redeemed.targetSessionId
             ? { kind: redeemed.targetSessionKind ?? 'acp', sessionId: redeemed.targetSessionId }
@@ -365,7 +369,7 @@ export function PairingSheet({
       const targetUri = classified.normalized;
       const targetRoute: ActiveSessionRoute | null = classified.targetSessionId
         ? { kind: classified.targetSessionKind ?? 'acp', sessionId: classified.targetSessionId }
-        : redeemedRef.current?.uri === uri ? redeemedRef.current.target : null;
+        : linkRef.current?.uri === uri ? linkRef.current.target : null;
       const outcome = await mobileApi.pairHost(targetUri, defaultDeviceName || null);
       onPaired(outcome, targetRoute);
     } catch (err) {

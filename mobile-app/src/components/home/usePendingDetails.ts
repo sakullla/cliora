@@ -9,7 +9,8 @@ const TAIL_LIMIT = 40;
 const RETRY_AFTER_MS = 15_000;
 const ROW_HEIGHT = 60;
 
-type Detail = { version: string; text: string | null; at: number };
+/** `seq` is the event the text was read at. */
+type Detail = { revision: number; seq: number; text: string | null; at: number };
 
 const details = new Map<string, Detail>();
 const loading = new Set<string>();
@@ -27,11 +28,18 @@ function pump() {
   }
 }
 
+/** Null when the desktop may ask for something else by now: an outdated command must never be shown. */
+function currentDetail(key: string, row: HomeRow): Detail | null {
+  const known = details.get(key);
+  return known && known.revision === row.revision && known.seq >= row.seq ? known : null;
+}
+
 /**
  * What the waiting sessions of the first screen ask for. The list of sessions carries no request text, so it
  * is read per session, two at a time, and again only when the session moved. A failure keeps the plain words.
+ * Only the session open beside the list (`liveId`) receives its events, so only its own snapshot is current.
  */
-export function usePendingDetails(hostId: string | null, rows: readonly HomeRow[], enabled: boolean) {
+export function usePendingDetails(hostId: string | null, rows: readonly HomeRow[], enabled: boolean, liveId: string | null) {
   const [revision, setRevision] = useState(0);
   const mounted = useRef(true);
   useEffect(() => {
@@ -45,40 +53,39 @@ export function usePendingDetails(hostId: string | null, rows: readonly HomeRow[
     [rows],
   );
 
+  const live = !liveId || !hostId || !mobileSessionStore.isSessionHydrated(hostId, liveId)
+    ? null : mobileSessionStore.getAcpSession(hostId, liveId);
+  const liveText = live && pendingDetail(live);
+
   useEffect(() => {
     if (!enabled || !hostId) return;
     const jobs: Array<() => Promise<void>> = [];
     for (const row of wanted) {
       const target = row.otherHost?.hostId ?? hostId;
       const key = `${target}|${row.sessionId}`;
-      const held = mobileSessionStore.isSessionHydrated(target, row.sessionId)
-        ? mobileSessionStore.getAcpSession(target, row.sessionId) : null;
-      const text = held && pendingDetail(held);
-      if (text) {
-        if (details.get(key)?.text !== text) {
-          details.set(key, { version: row.version, text, at: Date.now() });
-          setRevision((n) => n + 1);
-        }
-        continue;
-      }
-      const known = details.get(key);
-      const settled = known?.version === row.version && (known.text || Date.now() - known.at < RETRY_AFTER_MS);
+      if (liveText && !row.otherHost && row.sessionId === liveId) continue;
+      const known = currentDetail(key, row);
+      const settled = known && (known.text || Date.now() - known.at < RETRY_AFTER_MS);
       if (settled || loading.has(key)) continue;
       jobs.push(async () => {
         if (loading.has(key)) return;
         loading.add(key);
         let next: string | null = null;
+        let seq = row.seq;
         try {
           const { session } = await remoteRpc.acpGetSnapshotWindowed(row.sessionId, {
             tailLimit: TAIL_LIMIT,
             hostId: target,
           });
-          if (session.id === row.sessionId) next = pendingDetail(session);
+          if (session.id === row.sessionId) {
+            next = pendingDetail(session);
+            seq = Math.max(seq, session.seq);
+          }
         } catch {
           // The row keeps saying that it waits.
         }
         loading.delete(key);
-        details.set(key, { version: row.version, text: next, at: Date.now() });
+        details.set(key, { revision: row.revision, seq, text: next, at: Date.now() });
         if (mounted.current) setRevision((n) => n + 1);
       });
     }
@@ -90,15 +97,16 @@ export function usePendingDetails(hostId: string | null, rows: readonly HomeRow[
         if (index >= 0) queue.splice(index, 1);
       }
     };
-  }, [enabled, hostId, wanted, revision]);
+  }, [enabled, hostId, wanted, revision, liveId, liveText]);
 
   return useMemo(() => {
     const texts: Record<string, string> = {};
     for (const row of wanted) {
-      const text = details.get(`${row.otherHost?.hostId ?? hostId}|${row.sessionId}`)?.text;
+      const text = liveText && !row.otherHost && row.sessionId === liveId
+        ? liveText : currentDetail(`${row.otherHost?.hostId ?? hostId}|${row.sessionId}`, row)?.text;
       if (text) texts[row.key] = text;
     }
     return texts;
     // `revision` stands for the contents of `details`.
-  }, [hostId, wanted, revision]);
+  }, [hostId, wanted, revision, liveId, liveText]);
 }

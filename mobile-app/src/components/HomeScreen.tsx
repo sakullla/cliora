@@ -47,12 +47,13 @@ import styles from './HomeScreen.module.css';
 type HomeScreenProps = {
   pwaInstall: PwaInstall;
   bootstrapping: boolean;
-  autoPairing: boolean;
   hosts: HostProfileSummary[];
   activeHost: HostProfileSummary | null;
   connectionStatus: ConnectionStatus;
   syncState: 'pending' | 'ready' | 'failed';
   attention: AttentionItem[];
+  /** Moves whenever the desktop said something about its waiting requests. */
+  attentionRevision: number;
   secretNotices: SecretApprovalReadonlyNotice[];
   otherHostsAttention: HostAttention[];
   sessions: readonly AcpSessionSnapshot[];
@@ -112,6 +113,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const {
     activeHost,
     attention,
+    attentionRevision,
     connectionStatus,
     hosts,
     otherHostsAttention,
@@ -146,9 +148,10 @@ export function HomeScreen(props: HomeScreenProps) {
     live,
     activity: mobileSessionStore.getAcpActivity(hostId),
     versions: mobileSessionStore.getAcpVersions(hostId),
-  }), [sessions, terminals, attention, secretNotices, otherHostsAttention, live, hostId]);
+    revision: attentionRevision,
+  }), [sessions, terminals, attention, attentionRevision, secretNotices, otherHostsAttention, live, hostId]);
 
-  const details = usePendingDetails(hostId, list.needsYou, online);
+  const details = usePendingDetails(hostId, list.needsYou, online, props.currentSessionId ?? null);
   const pull = usePullToRefresh(scrollRef, online && syncState !== 'pending', props.onRefreshConversations);
 
   const settingsButton = (
@@ -174,13 +177,9 @@ export function HomeScreen(props: HomeScreenProps) {
         <div className={styles.welcome}>
           <IconBrandLeaf size={48} />
           <p>{t(standaloneIos ? 'install.standalone' : 'home.welcome')}</p>
-          {props.autoPairing ? (
-            <div role="status" className={styles.quiet}>{t('home.autoPairing')}</div>
-          ) : (
-            <Button variant="primary" block onClick={props.onOpenPair} data-testid="home-pair-desktop-btn">
-              {t('home.pairBtn')}
-            </Button>
-          )}
+          <Button variant="primary" block onClick={props.onOpenPair} data-testid="home-pair-desktop-btn">
+            {t('home.pairBtn')}
+          </Button>
         </div>
         <InstallEntry state={props.pwaInstall} />
       </Page>

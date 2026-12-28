@@ -399,6 +399,160 @@ test('quota and usage are one page: what needs attention first, one retry per CL
   await expect(page.getByTestId('overview-usage-period')).toContainText('30 天');
 });
 
+/** The usage inside a snapshot has no limit in time: 900 requests, against 42 in the last 7 days. */
+async function countAllTime(page: Page) {
+  await patchBridge(page, async (cmd, args, answer, win) => {
+    if (cmd === 'mobile_send_rpc' && args.request.method === 'overview_usage_report') {
+      if (win.held !== false) await new Promise<void>((done) => { win.release = done; });
+      if (win.refused) throw { code: 'rpc_timeout', message: 'usage timed out', retryable: true };
+    }
+    const result = await answer();
+    if (result?.snapshot) {
+      const totals = { total: 9000000, input: 1, output: 1, requests: 900, sessions: 90, cost: 99 };
+      result.snapshot.usage_report = { currency: 'USD', totals, byTool: [], byModel: [] };
+    }
+    return result;
+  });
+}
+
+test('usage is named after the period it covers, also before and without a 7-day report', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await countAllTime(page);
+  await page.goto(baseUrl);
+  const period = page.getByTestId('overview-usage-period');
+  const numbers = page.getByTestId('overview-usage-kpis');
+  const release = (refused: boolean) => page.evaluate((value) => {
+    Object.assign(window as any, { refused: value });
+    (window as any).release();
+  }, refused);
+  const asked = () => page.waitForFunction(() => Boolean((window as any).release));
+
+  await more(page, 'overview');
+  await asked();
+  await expect(page.getByTestId('overview-quota-card-claude')).toBeVisible();
+  await expect(period).toHaveText('全部时间');
+  await expect(numbers).toHaveCount(0);
+  await release(false);
+  await expect(numbers).toContainText('42 次请求');
+  await expect(period).toHaveText('近 7 天');
+
+  // Without the report the numbers of the snapshot stay, under their own name.
+  await page.reload();
+  await more(page, 'overview');
+  await asked();
+  await release(true);
+  await expect(numbers).toContainText('900 次请求');
+  await expect(period).toHaveText('全部时间');
+  await page.evaluate(() => { Object.assign(window as any, { refused: false, held: false }); });
+  await page.getByTestId('overview-refresh-btn').click();
+  await expect(numbers).toContainText('42 次请求');
+  await expect(period).toHaveText('近 7 天');
+});
+
+test('usage saved on the phone covers all time and says so', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', initialOffline: true, overviewCachedHosts: ['host-studio'] });
+  await countAllTime(page);
+  await patchBridge(page, async (cmd, _args, answer) => {
+    const result = await answer();
+    return cmd === 'mobile_connect' ? { ...result, state: 'host_offline', reason: 'desktop_sleeping' } : result;
+  });
+  await page.goto(baseUrl);
+  await more(page, 'overview');
+  await expect(page.getByTestId('overview-usage-kpis')).toContainText('900 次请求');
+  await expect(page.getByTestId('overview-usage-period')).toHaveText('全部时间');
+  await expect(page.getByTestId('overview-usage-period')).toBeDisabled();
+});
+
+/** After `win.moved` the main session waits with another command that looks the same in every list. */
+async function replaceRequest(page: Page) {
+  await patchBridge(page, async (cmd, args, answer, win) => {
+    const reading = cmd === 'mobile_send_rpc' && args.request.method === 'acp_get_snapshot';
+    if (reading && win.moved) {
+      win.reads = [...(win.reads ?? []), args.hostId];
+      await new Promise<void>((done) => { win.release = done; });
+    }
+    const result = await answer();
+    return reading && win.moved ? JSON.parse(JSON.stringify(result).replaceAll('cargo test --lib', 'git push --force')) : result;
+  });
+}
+
+const sayWaiting = (page: Page, moved: boolean) => page.evaluate((value) => {
+  const win = window as any;
+  win.moved = value;
+  // The same item, number and second as before: nothing in it tells the two requests apart.
+  win.__MOBILE_TEST__.emitEvent({ kind: 'remote_event', payload: { host_id: 'host-studio', seq: 9,
+    event: { event: 'attention_updated', data: { secret_notices: [], items: [{ item_id: 'acp:acp-main:approval',
+      kind: 'approval', session_id: 'acp-main', session_kind: 'acp', host_label: 'local', target_id: null,
+      title: 'Authz Refactor', project_name: 'cliora', tool_id: 'claude', summary: '', pending_count: 2,
+      expires_at: null, updated_at: 1765600100 }] } } } });
+}, moved);
+
+test('a new request of another desktop never shows the command of the one before', async ({ page }) => {
+  await installBridge(page);
+  await replaceRequest(page);
+  await page.goto(baseUrl);
+  // Its whole conversation is held on the phone from here on.
+  await page.getByTestId('conversation-row-acp-main').click();
+  await expect(page.getByTestId('chat-screen')).toContainText('cargo test --lib');
+  await page.goBack();
+  await page.getByTestId('host-switcher-pill').click();
+  await page.getByTestId('host-switch-host-macmini').click();
+  const row = page.getByTestId('pending-cross-host-host-studio-acp:acp-main:approval');
+  await sayWaiting(page, false);
+  await expect(row).toContainText('cargo test --lib');
+
+  await sayWaiting(page, true);
+  await page.waitForFunction(() => Boolean((window as any).release));
+  await expect(row).toContainText('Studio-Linux · 等你批准 2 项');
+  await expect(row).not.toContainText('cargo test');
+  await page.evaluate(() => (window as any).release());
+  await expect(row).toContainText('git push --force');
+  expect(await page.evaluate(() => (window as any).reads)).toContain('host-studio');
+});
+
+test('a new request on this desktop hides the command of the one before until it was read', async ({ page }) => {
+  await installBridge(page);
+  await replaceRequest(page);
+  await page.goto(baseUrl);
+  const row = page.getByTestId('conversation-row-acp-main');
+  await row.click();
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+  await page.goBack();
+  await expect(row).toContainText('cargo test --lib');
+  await sayWaiting(page, true);
+  await page.waitForFunction(() => Boolean((window as any).release));
+  await expect(row).toContainText('等你批准 2 项');
+  await expect(row).not.toContainText('cargo test');
+  await page.evaluate(() => (window as any).release());
+  await expect(row).toContainText('git push --force');
+});
+
+test('a word from the messages finds the session that is open right now, once', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await patchBridge(page, async (cmd, args, answer) => {
+    const result = await answer();
+    if (cmd === 'mobile_send_rpc' && args.request.method === 'overview_history_list') {
+      // The desktop finds the word inside the messages of the open session, which has this native id.
+      result.payload.items = args.request.params.query === 'flamingo'
+        ? [{ ...result.payload.items[0], id: 'hist-open', nativeId: 'native-1' }] : [];
+    }
+    return result;
+  });
+  await page.goto(baseUrl);
+  // Only a session that was read has its native id.
+  await page.getByTestId('conversation-row-acp-main').click();
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+  await page.goBack();
+  await more(page, 'search');
+  await page.getByTestId('search-input').fill('flamingo');
+  const open = page.getByTestId('search-open').getByTestId('conversation-row-acp-main');
+  await expect(open).toBeVisible();
+  await expect(page.getByTestId('history-item-hist-open')).toHaveCount(0);
+  await expect(page.getByTestId('search-empty')).toHaveCount(0);
+  await open.click();
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+});
+
 test('saved quota, usage and history stay with their own desktop while offline', async ({ page }) => {
   await installBridge(page, { pendingMode: 'none', initialOffline: true, overviewCachedHosts: ['host-studio'] });
   // This desktop stays unreachable: the harness would connect on start.

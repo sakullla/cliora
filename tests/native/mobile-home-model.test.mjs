@@ -56,6 +56,16 @@ test('recent: running first, ended last, then time; a session without a time use
   assert.equal(list.recent.find((row) => row.sessionId === 'seen').time, null);
 });
 
+test('a waiting row carries what a text read for it must be at least as new as', () => {
+  const [far] = groupAttention([item('z', 'approval')]);
+  const list = build({
+    sessions: [session('a', { pending: ['1'], seq: 3 })], attention: [item('unlisted', 'answer')],
+    versions: { a: 7 }, revision: 2, otherHosts: [{ hostId: 'h2', hostName: 'Mac', item: far, revision: 5 }],
+  });
+  assert.deepEqual(list.needsYou.map(({ sessionId, revision, seq }) => [sessionId, revision, seq]),
+    [['a', 2, 7], ['unlisted', 2, 0], ['z', 5, 0]]);
+});
+
 test('an offline desktop asks for nothing, archived sessions leave the list unless they wait', () => {
   const sessions = [session('a', { state: 'waiting_permission', pending: ['1'] }), session('b', { archived: true }),
     session('c', { archived: true, pending: ['1'] })];

@@ -104,6 +104,8 @@ export async function openPairedPwa(page: Page, updateSummary?: (summary: any) =
   const { hostId, link, desktop } = await registerDesktop(page, 'Studio-Linux', updateSummary);
   await page.addInitScript(() => { Object.defineProperty(navigator, 'standalone', { value: true }); });
   await page.goto(link);
+  await expect(page.getByTestId('pair-preview-card')).toContainText('Studio-Linux');
+  await page.getByTestId('pair-submit-btn').click();
   await expect(page.getByTestId('host-switcher-pill')).toContainText('Studio-Linux');
   await expect(page).toHaveURL(baseUrl + '/');
   return { hostId, desktop };
