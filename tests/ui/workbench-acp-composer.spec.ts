@@ -198,5 +198,25 @@ test('core controls update mode, model, auto-approve, and context usage ring ope
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.prompts.at(-1))).toEqual(['a1', '/compact']);
 });
 
+test('the usage number shows from 70% on, or when the window size is unknown', async ({ page }) => {
+  const usage = (used: number, size: number) => ({ title: null, updatedAt: null, usage: { used, size, cost: null } });
+  await installAcpMock(page, { conversations: [snapshot({ id: 'a1', info: usage(138_000, 200_000), timeline: [agentMessage('m1', '好。')] })] });
+  await openWorkbench(page);
+  const ring = page.locator('[data-acp-context-ring]');
+  const trigger = page.locator('[data-acp-context-trigger]');
+  await expect(trigger.locator('svg')).toBeVisible();
+  await expect(trigger).toHaveText('');
+  await expect(trigger).toHaveAttribute('aria-label', /69%/);
+  await trigger.hover();
+  await expect(page.locator('[data-acp-context-popover]')).toContainText('69%');
+
+  await page.evaluate((info) => (window as any).__acpSessionState('a1', { seq: 2, info }), usage(140_000, 200_000));
+  await expect(trigger).toHaveText('70%');
+  await expect(ring).toHaveAttribute('data-level', 'normal');
+  await page.evaluate((info) => (window as any).__acpSessionState('a1', { seq: 3, info }), usage(48_200, 0));
+  await expect(trigger).toHaveText(/48/);
+  await expect(trigger.locator('svg')).toHaveCount(0);
+});
+
 /** A running conversation whose input holds a draft, with pickers that fill the action row. */
 

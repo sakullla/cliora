@@ -1491,6 +1491,9 @@ export function formatTokens(value: number): string {
 /** From this share of the context window on, usage reads as near the limit. */
 export const USAGE_HIGH = 0.8;
 
+/** Below this share the ring alone says enough; the number is in its tooltip and label. */
+export const USAGE_NUMBER_FROM = 0.7;
+
 /** What the usage meter shows: the share used (null without a known size) and whether
  *  it is near the limit. */
 export function usageLevel(used: number, size: number): { ratio: number | null; high: boolean } {

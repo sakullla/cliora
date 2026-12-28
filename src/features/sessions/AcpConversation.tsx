@@ -88,8 +88,9 @@ import {
 import { acpCanForkAt, buildAcpConversationSummary, buildBranchDraftFromMessage, planResendAttachments, type AcpRegenerateTarget } from './acp/acpSummary';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
-import { acpRunPhase, displayPath, hasCompactCommand, insideDirectory, pendingApprovalItems, pendingRequest, visibleControls, visibleMessageText } from './acp/acpView';
-import { createChangedFilesExtractor, type ChangedFileEntry } from './acp/changedFilesModel';
+import { acpRunPhase, hasCompactCommand, insideDirectory, pendingApprovalItems, pendingRequest, visibleControls, visibleMessageText } from './acp/acpView';
+import { changedFileSet, createChangedFilesExtractor, type ChangedFileEntry } from './acp/changedFilesModel';
+import { AcpSessionChangesContext } from './acp/repositoryPath';
 import {
   inspectorHasContent,
   resolveInspectorOpen,
@@ -98,6 +99,7 @@ import {
   buildSegments,
   findSubagentInTree,
   flattenSubagentSegments,
+  planProgress,
   resolveActivePlan,
   segmentOptions,
   subagentSegmentHasPendingBlockingCard,
@@ -176,6 +178,8 @@ export type AcpConversationHandle = AcpComposerHandle & {
   openHistory: () => void;
   openDiagnostics: () => void;
   openExport: () => void;
+  /** Opens the finished plan the conversation no longer shows by itself. */
+  showPlan: () => void;
   forkCurrent: (messageId?: string | null, options?: { prefillDraft?: string; notice?: string }) => Promise<void>;
   openNewWithSummary: (upToTurnId?: string | null) => void;
   openInspector: () => void;
@@ -573,6 +577,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const [historyOpen, setHistoryOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  /** Above zero while the reader has a finished plan open. */
+  const [planRequested, setPlanRequested] = useState(0);
   const [dismissedResumeGen, setDismissedResumeGen] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [localInspectorOpen, setLocalInspectorOpen] = useState<boolean | null>(null);
@@ -768,20 +774,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   // and cleanly switches to an overlay drawer on narrower pane widths.
   const narrowBody = bodyWidth > 0 ? bodyWidth < 780 : inSplit;
   const inspectorLayout: 'docked' | 'overlay' = narrowBody ? 'overlay' : 'docked';
-  const combinedChangeCount = useMemo(() => {
-    const seen = new Set<string>();
-    for (const file of allChangedFiles) {
-      const key = displayPath(snapshot.directory, file.path).replace(/\\/g, '/').toLowerCase();
-      if (key) seen.add(key);
-    }
-    if (worktreeChanges?.available) {
-      for (const file of worktreeChanges.files) {
-        const key = displayPath(snapshot.directory, file.path).replace(/\\/g, '/').toLowerCase();
-        if (key) seen.add(key);
-      }
-    }
-    return seen.size;
-  }, [allChangedFiles, worktreeChanges, snapshot.directory]);
+  const combinedChanges = useMemo(() => changedFileSet(snapshot.directory, [
+    ...allChangedFiles,
+    ...(worktreeChanges?.available ? worktreeChanges.files : []),
+  ]), [allChangedFiles, worktreeChanges, snapshot.directory]);
+  const combinedChangeCount = combinedChanges.count;
   const hasInspectorContent = useMemo(
     () => inspectorHasContent(snapshot) || combinedChangeCount > 0,
     [snapshot, combinedChangeCount],
@@ -1669,6 +1666,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     openHistory: () => setHistoryOpen(true),
     openDiagnostics: () => setDiagnosticsOpen(true),
     openExport: () => setExportOpen(true),
+    showPlan: () => {
+      revealConversation();
+      setPlanRequested((current) => current + 1);
+    },
     forkCurrent: (messageId = null, options) => handleForkSession(snapshotRef.current.nativeSessionId, messageId, options),
     openNewWithSummary: (upToTurnId = null) => openSummaryNewForTurn(upToTurnId),
     openInspector: () => {
@@ -1990,6 +1991,14 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     () => resolveActivePlan(snapshot),
     [snapshot.timeline, snapshot.plan],
   );
+  // A finished plan gives its line back to the conversation; the More menu brings it up again.
+  const planFinished = !!activePlan && planProgress(activePlan.entries).finished;
+  const activePlanId = activePlan?.id ?? '';
+  useEffect(() => { setPlanRequested(0); }, [sessionId, activePlanId, planFinished]);
+  const shownPlan = planFinished && !planRequested ? null : activePlan;
+  useEffect(() => {
+    if (planRequested) bodyRef.current?.querySelector<HTMLElement>('[data-acp-plan-anchor] summary')?.focus({ preventScroll: true });
+  }, [planRequested]);
   const hasBackgroundItems = (snapshot.background?.items?.length ?? 0) > 0;
 
   const showStatusBar = Boolean(
@@ -2003,7 +2012,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   // it cleanly occupies the bottom action slot instead of stacking a 62vh dock on top of the composer.
   const focusedApprovalActive = live && !login && dockItems.length > 0 && actionDockExpanded;
 
-  return <AcpSessionContext.Provider value={snapshot.id}><AcpToolContext.Provider value={snapshot.toolId}><ViewMemoryEpochContext.Provider value={detailView.epoch}><AcpDetailContext.Provider value={detailView.detail}><AcpRewindContext.Provider value={rewindContext}><div className={workbenchStyles.terminalInstance} hidden={!viewActive} style={placement} data-pane-session={snapshot.id} data-acp="true" data-focused={(active && focused) || undefined} data-running={live || undefined}>
+  return <AcpSessionContext.Provider value={snapshot.id}><AcpToolContext.Provider value={snapshot.toolId}><ViewMemoryEpochContext.Provider value={detailView.epoch}><AcpDetailContext.Provider value={detailView.detail}><AcpRewindContext.Provider value={rewindContext}><AcpSessionChangesContext.Provider value={combinedChanges.key}><div className={workbenchStyles.terminalInstance} hidden={!viewActive} style={placement} data-pane-session={snapshot.id} data-acp="true" data-focused={(active && focused) || undefined} data-running={live || undefined}>
     {header}
     <div
       ref={bodyRef}
@@ -2049,11 +2058,14 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
             if (live && store.get(snapshot.id)) reference.insert(text);
             setReference(null);
           }} />}
-        {activePlan && <div className={styles.planAnchor} data-acp-plan-anchor="">
+        {shownPlan && <div className={styles.planAnchor} data-acp-plan-anchor="">
           <AcpPlan
-            entries={activePlan.entries}
-            markdown={activePlan.markdown}
-            planId={activePlan.planId}
+            key={planRequested ? 'requested' : 'live'}
+            entries={shownPlan.entries}
+            markdown={shownPlan.markdown}
+            planId={shownPlan.planId}
+            defaultOpen={planRequested > 0}
+            onCollapse={planRequested ? () => setPlanRequested(0) : undefined}
             onOpenExternal={openExternal}
           />
         </div>}
@@ -2343,5 +2355,5 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       onClose={closeRewind}
     />}
     {exportOpen && createPortal(<AcpExportDialog open={exportOpen} snapshot={snapshot} toolName={toolName} branch={worktreeChanges?.branch ?? null} onClose={() => setExportOpen(false)} onExportFile={onExportMarkdownFile} />, document.body)}
-  </div></AcpRewindContext.Provider></AcpDetailContext.Provider></ViewMemoryEpochContext.Provider></AcpToolContext.Provider></AcpSessionContext.Provider>;
+  </div></AcpSessionChangesContext.Provider></AcpRewindContext.Provider></AcpDetailContext.Provider></ViewMemoryEpochContext.Provider></AcpToolContext.Provider></AcpSessionContext.Provider>;
 });

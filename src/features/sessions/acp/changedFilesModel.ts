@@ -76,6 +76,17 @@ export type ChangedFileEntry = {
   summaries: string[];
 };
 
+/** The distinct files of a list, as a count and as one comparable text. Tool calls and Git
+ *  spell the same file differently, so paths are compared relative to the session. */
+export function changedFileSet(directory: string | undefined, files: readonly { path: string }[]): { count: number; key: string } {
+  const seen = new Set<string>();
+  for (const file of files) {
+    const key = displayPath(directory, file.path).replace(/\\/g, '/').toLowerCase();
+    if (key) seen.add(key);
+  }
+  return { count: seen.size, key: [...seen].sort().join('\n') };
+}
+
 export type ChangedFilesSummary = {
   files: number;
   added: number;

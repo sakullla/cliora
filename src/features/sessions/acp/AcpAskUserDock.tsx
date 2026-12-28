@@ -1151,13 +1151,6 @@ export function AcpActionDock({
     ? t('sessions.acpAskDockFromSubagent', { name: subagentName })
     : t('sessions.acpAskDockFromMain');
 
-  function selectApprovalByOffset(delta: number) {
-    if (approvalItems.length < 2) return;
-    const next = (activeApprovalIndex + delta + approvalItems.length) % approvalItems.length;
-    setActiveApprovalId(requestIdOf(approvalItems[next]));
-    setExpiredNotice('');
-  }
-
   function handleApprovalTabsKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (approvalItems.length < 2) return;
@@ -1255,6 +1248,7 @@ export function AcpActionDock({
     </section>;
   }
 
+  const viewContext = onLocateContext ? () => onLocateContext(activeItem.id) : undefined;
   const activeFormId = `${dockId}-ask-form`;
   const activeFormDraft = activeAskStep?.kind === 'form-field'
     ? (drafts[activeAskStep.requestId] ?? initialFormValues(activeAskStep.item.requestedSchema ?? { properties: {} }))
@@ -1319,7 +1313,7 @@ export function AcpActionDock({
         </span>}
       </div>
       <div className={styles.askDockHeadRight}>
-        {onLocateContext && <button
+        {effectiveSection === 'ask' && onLocateContext && <button
           type="button"
           className={styles.askHeadAction}
           data-acp-ask-context=""
@@ -1441,31 +1435,6 @@ export function AcpActionDock({
     </div>}
 
     {effectiveSection === 'approvals' && approvalItems.length > 1 && <div className={styles.askRequestNav}>
-      <div className={styles.askPager} role="group" aria-label={dockLabel}>
-        <button
-          type="button"
-          className={styles.askIconAction}
-          data-acp-ask-prev=""
-          aria-label={t('sessions.acpAskDockPrev')}
-          title={t('sessions.acpAskDockPrev')}
-          onClick={() => selectApprovalByOffset(-1)}
-        >
-          <Icon name="chevronLeft" size={12} />
-        </button>
-        <span className={styles.askPagerIndex} data-acp-ask-index="">
-          {t('sessions.acpAskDockIndex', { current: activeApprovalIndex + 1, total: approvalItems.length })}
-        </span>
-        <button
-          type="button"
-          className={styles.askIconAction}
-          data-acp-ask-next=""
-          aria-label={t('sessions.acpAskDockNext')}
-          title={t('sessions.acpAskDockNext')}
-          onClick={() => selectApprovalByOffset(1)}
-        >
-          <Icon name="chevronRight" size={12} />
-        </button>
-      </div>
       <div className={styles.askTabs} role="tablist" aria-label={dockLabel} onKeyDown={handleApprovalTabsKeyDown}>
         {approvalItems.map((item, index) => {
           const id = requestIdOf(item);
@@ -1683,6 +1652,7 @@ export function AcpActionDock({
           directory={snapshot.directory}
           docked
           onAnswer={trackAnswerAccess}
+          onViewContext={viewContext}
         /> : activeApprovalItem.kind === 'tool' && activeApprovalItem.permission ? <AcpPermissionCard
           key={activeId}
           title={activeApprovalItem.title || activeApprovalItem.callId}
@@ -1697,6 +1667,7 @@ export function AcpActionDock({
           docked
           onAnswer={trackAnswerPermission}
           onAllowAlways={onAllowAlways ? trackAllowAlways : undefined}
+          onViewContext={viewContext}
         /> : null
       ) : null}
     </div>

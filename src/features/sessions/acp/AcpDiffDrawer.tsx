@@ -1,19 +1,22 @@
 import { reviewStatus } from './diffCommentsModel';
-import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { writeClipboard } from '../../../lib/clipboard';
 import { distinctPaths } from '../../../lib/paths';
+import { formatUnifiedPatch } from '../../../lib/textDiff';
 import type { AcpDiffChange, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, GitHunkActionResult } from '../../../types/acp';
-import { AcpCopyButton } from './AcpCopyButton';
-import { AcpDiff, type AcpDiffHunkReview } from './AcpDiff';
+import type { WorkbenchMenuNode } from '../workbenchMenuModel';
+import { AcpDiff, type AcpDiffHunkNav, type AcpDiffHunkReview } from './AcpDiff';
+import { AcpMoreMenu, useMenuCopy } from './AcpMoreMenu';
 import { insideDirectory } from './acpView';
 import { AcpRepositoryRootContext, changedFileLabel, changedFilePath } from './repositoryPath';
 import { diffChangeLetter, filterChangedFiles, type AcpFilesScope, type ChangedFileEntry } from './changedFilesModel';
-import type { DiffHunkRange } from './diffHunksModel';
+import { readDiffViewMode, subscribeDiffViewMode, writeDiffViewMode, type DiffHunkRange } from './diffHunksModel';
 import { AcpSessionContext } from './acpImageCache';
 import {
   AcpDiffCommentsContext,
+  commentsForPath,
   commentsToSend,
   formatDiffReviewComments,
   normalizeReviewPath,
@@ -54,16 +57,6 @@ const DRAWER_FILTER_THRESHOLD = 12;
 /** Standalone docked drawer width bounds (matches CSS min/default and pointer resize). */
 const DIFF_DRAWER_MIN_WIDTH = 320;
 const DIFF_DRAWER_DEFAULT_MAX_WIDTH = 620;
-
-type DrawerSecondaryAction = {
-  id: 'revert-file' | 'open-external' | 'file-keep' | 'file-reject' | 'scope-reject';
-  label: string;
-  title?: string;
-  icon: 'records' | 'arrowUpRight' | 'check' | 'close';
-  disabled: boolean;
-  tone?: 'danger';
-  run: () => void;
-};
 
 function changeBadgeKey(change: AcpDiffChange): string {
   switch (change) {
@@ -196,13 +189,10 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const [customWidth, setCustomWidth] = useState<number | null>(null);
   const [parentWidth, setParentWidth] = useState(0);
   const [resizing, setResizing] = useState(false);
-  const [compact, setCompact] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
-  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
-  const moreMenuRef = useRef<HTMLDivElement | null>(null);
-  const [errorCopyResult, setErrorCopyResult] = useState<'' | 'copied' | 'failed'>('');
-  const errorCopyTimerRef = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(errorCopyTimerRef.current), []);
+  const [wrap, setWrap] = useState(true);
+  const viewMode = useSyncExternalStore(subscribeDiffViewMode, readDiffViewMode, () => 'unified' as const);
+  const hunkNavRef = useRef<AcpDiffHunkNav | null>(null);
+  const [copyResult, copyFromMenu] = useMenuCopy();
 
   const filtered = useMemo(
     () => (files.length > DRAWER_FILTER_THRESHOLD ? filterChangedFiles(files, filter, directory, (path) => (
@@ -401,41 +391,18 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   }, [open]);
 
   const hasActiveEntry = Boolean(activeEntry);
-  // CSS shrinks the toolbar in the same frame as the drawer. React only needs
-  // to move the external editor command when the menu layout changes.
+  // The file list and the file strip trade places with the width; keep the open file in view.
   useLayoutEffect(() => {
     if (!open || !hasActiveEntry) return undefined;
     const drawer = drawerRef.current;
     if (!drawer) return undefined;
-    const measure = () => {
-      const toolbar = drawer.querySelector<HTMLElement>('[data-acp-diff-toolbar]');
-      setCompact(Boolean(toolbar && getComputedStyle(toolbar).getPropertyValue('--diff-compact').trim() === '1'));
-      revealSelectedFile();
-    };
-    measure();
+    revealSelectedFile();
     if (typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(revealSelectedFile);
     observer.observe(drawer);
     return () => observer.disconnect();
   }, [open, hasActiveEntry, revealSelectedFile]);
 
-  useEffect(() => {
-    setMoreOpen(false);
-    setErrorCopyResult('');
-  }, [activeEntry?.path, open]);
-
-  useLayoutEffect(() => {
-    if (!moreOpen) return undefined;
-    const menu = moreMenuRef.current;
-    (menu?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? menu)?.focus({ preventScroll: true });
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (target && (moreMenuRef.current?.contains(target) || moreButtonRef.current?.contains(target))) return;
-      setMoreOpen(false);
-    };
-    window.addEventListener('pointerdown', onPointerDown, true);
-    return () => window.removeEventListener('pointerdown', onPointerDown, true);
-  }, [moreOpen]);
   useEffect(() => {
     if (!open || !hasActiveEntry || embedded || mode === 'overlay') return undefined;
     const parent = drawerRef.current?.parentElement;
@@ -573,16 +540,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLElement>) {
-    if (moreOpen && (event.key === 'Escape' || event.key === 'Tab')) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        moreButtonRef.current?.focus({ preventScroll: true });
-      }
-      setMoreOpen(false);
-      return;
-    }
-    if (moreOpen) return;
     if (event.key === 'Escape') {
       const target = event.target as HTMLElement | null;
       if (target?.tagName === 'TEXTAREA' || target?.tagName === 'INPUT' || target?.tagName === 'SELECT') return;
@@ -620,6 +577,14 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           ? -1
           : 0;
       if (hunkDelta !== 0) {
+        // One comparison is stepped from the toolbar's side; separate pieces keep their own buttons.
+        const nav = hunkNavRef.current;
+        if (nav && nav.count > 1) {
+          event.preventDefault();
+          event.stopPropagation();
+          nav.step(hunkDelta);
+          return;
+        }
         const selector = hunkDelta > 0 ? '[data-diff-hunk-next]' : '[data-diff-hunk-prev]';
         const button = drawerRef.current?.querySelector<HTMLButtonElement>(selector);
         if (button && !button.disabled) {
@@ -683,65 +648,126 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const showToggleScope = Boolean(!showMultiScopeSwitch && onToggleScope && scope && allFilesCount > 0);
   const hasScopeControl = showMultiScopeSwitch || showToggleScope;
   const updatingHunk = Boolean(pendingHash || stagingHash);
-  const menuActions: DrawerSecondaryAction[] = [];
-  if (compact && onOpenPath) menuActions.push({
-    id: 'open-external',
-    label: t('sessions.acpDiffDrawerOpenExternal'),
-    icon: 'arrowUpRight',
-    disabled: opening,
-    run: () => handleExternalOpen(activeEntry),
-  });
-  if (netDiff && review && activeHunks.length > 0) {
-    menuActions.push({
-      id: 'file-keep',
-      label: t('sessions.acpDiffFileKeep'),
-      title: t('sessions.acpDiffFileKeepHint'),
-      icon: 'check',
-      disabled: updatingHunk || activeHunks.every((range) => keptHashes.has(range.hash)),
-      run: () => keepDiffHunks(sessionId, activeHunks.map((range) => ({ path: netDiff.path, hash: range.hash }))),
-    });
-    if (!onRevertFile && review.onRejectFile) menuActions.push({
-      id: 'file-reject',
-      label: t('sessions.acpDiffFileReject'),
-      title: review.busyReason || t('sessions.acpDiffFileRejectHint'),
-      icon: 'close',
-      tone: 'danger',
-      disabled: updatingHunk || Boolean(review.busyReason),
-      run: () => review.onRejectFile?.(activeEntry.path),
-    });
-  }
-  if (onRevertFile) menuActions.push({
-    id: 'revert-file',
-    label: isZh ? '回退该文件' : 'Revert file',
-    title: isZh ? '预览并回退该文件至 Checkpoint 快照' : 'Preview & revert this file to checkpoint',
-    icon: 'records',
-    disabled: updatingHunk || revertBusy,
-    run: () => onRevertFile(activeEntry.path),
-  });
-  if (review?.onRejectScope) menuActions.push({
-    id: 'scope-reject',
-    label: t(review.scope === 'turn' ? 'sessions.acpDiffScopeRejectTurn' : 'sessions.acpDiffScopeRejectAll'),
-    title: review.busyReason || undefined,
-    icon: 'close',
-    disabled: updatingHunk || Boolean(review.busyReason),
-    tone: 'danger',
-    run: () => review.onRejectScope?.(review.scope),
-  });
+  const keptCount = activeHunks.filter((range) => keptHashes.has(range.hash)).length;
+  const reviewed = netDiff && activeHunks.length > 1 ? { kept: keptCount, total: activeHunks.length } : null;
+  const fileCommentCount = commentsForPath(comments, activeEntry.path, directory ?? commentsCtx?.directory)
+    .filter((note) => !note.scope || note.scope === (netDiff ? reviewScope ?? scope : scope ?? 'all')).length;
+  const worktreeUnread = isWorktreeScope && Boolean(worktreeDiffError);
+  // What the body compares: the net change on disk, or the pieces the tools reported.
+  const textPieces = worktreeUnread || netRevertedAbsent ? []
+    : netDiff ? [{ path: activeEntry.path, oldText: netDiff.baseText, newText: netDiff.currentText ?? '', oldPath: null }]
+      : activeEntry.diffs.filter((piece) => !piece.isBinary);
+  const separatePieces = !netDiff && activeEntry.diffs.length > 1;
+  const netLabel = netDiff && reviewScope !== 'worktree'
+    ? t(reviewScope === 'turn' ? 'sessions.acpDiffNetTurn' : 'sessions.acpDiffNetAll') : '';
 
-  /** The "⋯" menu keeps focus inside: arrows move, Esc and Tab close it. */
-  function handleMoreMenuKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    const items = Array.from(moreMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
-    if (!items.length) return;
-    const index = items.indexOf(document.activeElement as HTMLButtonElement);
-    let next = -1;
-    if (event.key === 'ArrowDown') next = index < 0 ? 0 : (index + 1) % items.length;
-    else if (event.key === 'ArrowUp') next = index <= 0 ? items.length - 1 : index - 1;
-    else if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = items.length - 1;
-    if (next < 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    items[next]?.focus();
+  /** Everything beside moving between files, the scope and closing. */
+  function moreNodes(entry: ChangedFileEntry): WorkbenchMenuNode[] {
+    const nodes: WorkbenchMenuNode[] = [];
+    const divider = (id: string) => nodes.push({ kind: 'divider', id });
+    const nav = hunkNavRef.current;
+    if (nav && nav.count > 1) nodes.push({
+      kind: 'action', id: 'hunk-next', icon: 'chevronDown', shortcut: '] / F7',
+      label: t(nav.unreviewed ? 'sessions.acpDiffHunkNextUnreviewed' : 'sessions.acpDiffHunkNext'),
+      onSelect: () => nav.step(1),
+    }, {
+      kind: 'action', id: 'hunk-prev', icon: 'chevronUp', shortcut: '[ / ⇧F7',
+      label: t('sessions.acpDiffHunkPrev'),
+      onSelect: () => nav.step(-1),
+    });
+    divider('view');
+    if (textPieces.length > 0) nodes.push({
+      kind: 'action', id: 'split-view', icon: 'columns', checked: viewMode === 'split', ariaPressed: viewMode === 'split',
+      label: t('sessions.acpDiffSplitView'),
+      onSelect: () => writeDiffViewMode(viewMode === 'split' ? 'unified' : 'split'),
+    }, {
+      kind: 'action', id: 'wrap', icon: 'list', checked: wrap, ariaPressed: wrap,
+      label: t('sessions.acpDiffWrap'),
+      onSelect: () => setWrap(!wrap),
+    });
+    divider('copy');
+    if (textPieces.length > 0) nodes.push({
+      kind: 'action', id: 'copy-patch', icon: 'copy', label: t('sessions.acpDiffCopyPatch'),
+      onSelect: () => copyFromMenu(textPieces.map((piece) => formatUnifiedPatch(piece.path, piece.oldText, piece.newText, { oldPath: piece.oldPath })).join('\n')),
+    });
+    // Separate pieces copy their own text from their headings.
+    if (textPieces.length === 1 && !separatePieces) nodes.push({
+      kind: 'action', id: 'copy-new', icon: 'clipboard', label: t('sessions.acpDiffCopyNew'),
+      onSelect: () => copyFromMenu(textPieces[0].newText),
+    });
+    nodes.push({
+      kind: 'action', id: 'copy-path', icon: 'link', label: t('sessions.acpDiffDrawerCopyPath'),
+      onSelect: () => copyFromMenu(shownPath),
+    });
+    divider('open');
+    if (onOpenTwiglane) nodes.push({
+      kind: 'action', id: 'twiglane', icon: 'branch', disabled: openingTwiglane, title: t('sessions.reviewHint'),
+      label: t(openingTwiglane ? 'sessions.acpDiffDrawerTwiglaneOpening' : 'sessions.acpDiffDrawerTwiglane'),
+      dataAttrs: { 'data-acp-diff-drawer-twiglane': '' },
+      onSelect: handleOpenTwiglane,
+    });
+    if (onOpenPath) nodes.push({
+      kind: 'action', id: 'open-external', icon: 'arrowUpRight', disabled: opening,
+      label: t('sessions.acpDiffDrawerOpenExternal'),
+      onSelect: () => handleExternalOpen(entry),
+    });
+    if (canLocateEntry && onLocateStep) nodes.push({
+      kind: 'action', id: 'locate', icon: 'search', label: t('sessions.acpDiffDrawerLocate'),
+      onSelect: () => onLocateStep(entry.lastStepId || entry.stepId),
+    });
+    if (isWorktreeScope && onRefreshWorktree) nodes.push({
+      kind: 'action', id: 'refresh', icon: 'refresh', disabled: worktreeLoading,
+      label: t('sessions.acpDiffDrawerRefreshWorktree'),
+      dataAttrs: { 'data-acp-worktree-refresh': '' },
+      onSelect: onRefreshWorktree,
+    });
+    divider('review');
+    if (netDiff && review && activeHunks.length > 0) {
+      nodes.push({
+        kind: 'action', id: 'file-keep', icon: 'check', title: t('sessions.acpDiffFileKeepHint'),
+        label: t('sessions.acpDiffFileKeep'),
+        disabled: updatingHunk || keptCount === activeHunks.length,
+        onSelect: () => keepDiffHunks(sessionId, activeHunks.map((range) => ({ path: netDiff.path, hash: range.hash }))),
+      });
+      if (!onRevertFile && review.onRejectFile) nodes.push({
+        kind: 'action', id: 'file-reject', icon: 'close', danger: true,
+        title: review.busyReason || t('sessions.acpDiffFileRejectHint'),
+        label: t('sessions.acpDiffFileReject'),
+        disabled: updatingHunk || Boolean(review.busyReason),
+        onSelect: () => review.onRejectFile?.(entry.path),
+      });
+    }
+    if (onRevertFile) nodes.push({
+      kind: 'action', id: 'revert-file', icon: 'records', title: t('sessions.acpDiffRevertFileHint'),
+      label: t('sessions.acpDiffRevertFile'),
+      disabled: updatingHunk || revertBusy,
+      onSelect: () => onRevertFile(entry.path),
+    });
+    if (review?.onRejectScope) nodes.push({
+      kind: 'action', id: 'scope-reject', icon: 'close', danger: true, title: review.busyReason || undefined,
+      label: t(review.scope === 'turn' ? 'sessions.acpDiffScopeRejectTurn' : 'sessions.acpDiffScopeRejectAll'),
+      disabled: updatingHunk || Boolean(review.busyReason),
+      onSelect: () => review.onRejectScope?.(review.scope),
+    });
+    return nodes.map((node) => (node.kind === 'action'
+      ? { ...node, dataAttrs: { 'data-acp-diff-more-item': node.id, ...node.dataAttrs } } : node));
+  }
+
+  function errorNodes(entry: ChangedFileEntry): WorkbenchMenuNode[] {
+    const nodes: WorkbenchMenuNode[] = [];
+    if (onOpenPath) nodes.push({
+      kind: 'action', id: 'open', icon: 'arrowUpRight', disabled: opening,
+      label: t('sessions.acpDiffDrawerOpenExternal'),
+      dataAttrs: { 'data-acp-diff-error-open': '' },
+      onSelect: () => handleExternalOpen(entry),
+    });
+    nodes.push({
+      kind: 'action', id: 'copy', icon: 'copy',
+      label: t('sessions.acpDiffDrawerCopyPath'),
+      dataAttrs: { 'data-acp-diff-error-copy': '' },
+      onSelect: () => copyFromMenu(shownPath),
+    });
+    return nodes;
   }
 
   /** "发送全部批注": one Markdown block into the composer draft; nothing is sent. */
@@ -904,14 +930,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     </ul>}
   </div> : null;
 
-  function handleCopyErrorPath() {
-    void writeClipboard(shownPath).then((ok) => {
-      setErrorCopyResult(ok ? 'copied' : 'failed');
-      window.clearTimeout(errorCopyTimerRef.current);
-      errorCopyTimerRef.current = window.setTimeout(() => setErrorCopyResult(''), 1600);
-    });
-  }
-
   return <aside
     ref={drawerRef}
     className={embedded ? inspectorStyles.diffDrawerEmbedded : `${styles.diffDrawer} ${inspectorStyles.diffDrawerShell}`}
@@ -962,7 +980,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           <strong className={styles.diffDrawerName}>{activeName}</strong>
           {activeFolder && <span className={styles.diffDrawerFolder}>{activeFolder}</span>}
         </div>
-        <AcpCopyButton text={shownPath} label={t('sessions.acpDiffDrawerCopyPath')} className={inspectorStyles.diffCopyPath} />
         <span
           className={inspectorStyles.diffToolbarChip}
           data-change={netRevertedAbsent ? 'delete' : activeEntry.change}
@@ -971,38 +988,31 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         >
           {t(netRevertedAbsent ? 'sessions.acpDiffChangeReverted' : changeBadgeKey(activeEntry.change))}
         </span>
-        {isWorktreeScope && worktreeBranch && <span className={`${inspectorStyles.worktreeBranchChip} ${inspectorStyles.diffToolbarBranch}`} data-acp-worktree-branch="" title={worktreeBranch}>
-          <Icon name="branch" size={10} />
-          <span className={inspectorStyles.worktreeBranchName} data-acp-worktree-branch-name="">{worktreeBranch}</span>
-        </span>}
         {(shownAdded > 0 || shownRemoved > 0) && <span className={`${styles.changedFilesStats} ${inspectorStyles.diffToolbarStats}`} data-acp-diff-drawer-stats="">
           {shownAdded > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: shownAdded })}</span>}
           {shownRemoved > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: shownRemoved })}</span>}
         </span>}
+        {reviewed && <span
+          className={`${styles.diffReviewedChip} ${inspectorStyles.diffToolbarNote}`}
+          data-diff-reviewed={`${reviewed.kept}/${reviewed.total}`}
+          data-complete={reviewed.kept === reviewed.total || undefined}
+          title={t('sessions.acpDiffReviewedHint', reviewed)}
+        >
+          {t('sessions.acpDiffReviewedCount', reviewed)}
+        </span>}
+        {fileCommentCount > 0 && fileCommentCount !== comments.length && <span
+          className={`${styles.diffCommentBadge} ${inspectorStyles.diffToolbarNote}`}
+          data-diff-file-comment-count={fileCommentCount}
+          title={t('sessions.acpDiffFileCommentCount', { count: fileCommentCount })}
+          // A bare span cannot carry an aria-label; the icon-plus-count badge is one labelled image.
+          role="img"
+          aria-label={t('sessions.acpDiffFileCommentCount', { count: fileCommentCount })}
+        >
+          <Icon name="chat" size={10} />
+          <span aria-hidden="true">{fileCommentCount}</span>
+        </span>}
       </div>
       {(hasScopeControl || hasMultiple) && <div className={inspectorStyles.diffToolbarCenter} data-acp-diff-toolbar-group="center">
-        {showMultiScopeSwitch && availableScopes && onChangeScope && scope
-          ? <div className={inspectorStyles.drawerScopeGroup} role="group" aria-label={t('sessions.acpChangedFilesTitle')}>
-            {availableScopes.map((itemScope) => <button
-              key={itemScope}
-              type="button"
-              className={inspectorStyles.drawerScopeBtn}
-              data-acp-diff-drawer-scope={itemScope}
-              data-active={scope === itemScope || undefined}
-              aria-pressed={scope === itemScope}
-              onClick={() => onChangeScope(itemScope)}
-            >
-              {scopeLabel(itemScope)}
-            </button>)}
-          </div>
-          : showToggleScope && onToggleScope && scope && <button
-            type="button"
-            className={styles.diffDrawerActionBtn}
-            data-acp-diff-drawer-scope={scope}
-            onClick={onToggleScope}
-          >
-            <span>{scopeLabel(scope)}</span>
-          </button>}
         {hasMultiple && <div className={styles.diffDrawerStepper}>
           <button
             type="button"
@@ -1030,103 +1040,43 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
             <Icon name="arrowDown" size={12} />
           </button>
         </div>}
+        {showMultiScopeSwitch && availableScopes && onChangeScope && scope
+          ? <AcpMoreMenu
+            label={t('sessions.acpDiffScopeLabel', { scope: scopeLabel(scope) })}
+            className={inspectorStyles.diffScopeBtn}
+            triggerAttrs={{ 'data-acp-diff-scope': scope, ...(netLabel ? { title: netLabel } : {}) }}
+            nodes={() => availableScopes.map((itemScope) => ({
+              kind: 'action',
+              id: itemScope,
+              label: scopeLabel(itemScope),
+              detail: itemScope === 'worktree' ? worktreeBranch || undefined : itemScope === scope ? netLabel || undefined : undefined,
+              icon: itemScope === 'worktree' ? 'branch' : itemScope === 'all' ? 'chat' : 'clock',
+              checked: scope === itemScope,
+              ariaPressed: scope === itemScope,
+              dataAttrs: { 'data-acp-diff-drawer-scope': itemScope },
+              onSelect: () => onChangeScope(itemScope),
+            }))}
+          >
+            <span>{scopeLabel(scope)}</span>
+            <Icon name="chevronDown" size={11} />
+          </AcpMoreMenu>
+          : showToggleScope && onToggleScope && scope && <button
+            type="button"
+            className={styles.diffDrawerActionBtn}
+            data-acp-diff-drawer-scope={scope}
+            onClick={onToggleScope}
+          >
+            <span>{scopeLabel(scope)}</span>
+          </button>}
       </div>}
       <div className={inspectorStyles.diffToolbarEnd} data-acp-diff-toolbar-group="end">
-        {isWorktreeScope && onRefreshWorktree && <button
-          type="button"
-          className={styles.iconAction}
-          data-acp-worktree-refresh=""
-          disabled={worktreeLoading}
-          aria-label={t('sessions.acpDiffDrawerRefreshWorktree')}
-          title={t('sessions.acpDiffDrawerRefreshWorktree')}
-          onClick={onRefreshWorktree}
-        >
-          <Icon name="refresh" size={12} />
-        </button>}
-        {onOpenTwiglane && <button
-          type="button"
-          className={`${styles.diffDrawerActionBtn} ${styles.diffDrawerTwiglaneBtn}`}
-          data-acp-diff-drawer-twiglane=""
-          data-primary="true"
-          disabled={openingTwiglane}
-          aria-label={t('sessions.acpDiffDrawerTwiglane')}
-          title={t('sessions.reviewHint')}
-          onClick={handleOpenTwiglane}
-        >
-          <Icon name="branch" size={12} />
-          <span>{openingTwiglane ? t('sessions.acpDiffDrawerTwiglaneOpening') : t('sessions.acpDiffDrawerTwiglane')}</span>
-        </button>}
-        {canLocateEntry && onLocateStep && <button
-          type="button"
-          className={styles.diffDrawerActionBtn}
-          data-acp-diff-drawer-locate=""
-          aria-label={t('sessions.acpDiffDrawerLocate')}
-          title={t('sessions.acpDiffDrawerLocate')}
-          onClick={() => onLocateStep(activeEntry.lastStepId || activeEntry.stepId)}
-        >
-          <Icon name="arrowDown" size={12} />
-          <span>{t('sessions.acpDiffDrawerLocate')}</span>
-        </button>}
-        {!compact && onOpenPath && <button
-          type="button"
-          className={styles.diffDrawerActionBtn}
-          data-acp-diff-drawer-open-external=""
-          disabled={opening}
-          aria-label={t('sessions.acpDiffDrawerOpenExternal')}
-          title={t('sessions.acpDiffDrawerOpenExternal')}
-          onClick={() => handleExternalOpen(activeEntry)}
-        >
-          <Icon name="arrowUpRight" size={12} />
-          <span>{t('sessions.acpDiffDrawerOpenExternal')}</span>
-        </button>}
-        {menuActions.length > 0 && <span className={inspectorStyles.diffMoreWrap}>
-          <button
-            ref={moreButtonRef}
-            type="button"
-            className={styles.iconAction}
-            data-acp-diff-drawer-more=""
-            aria-haspopup="menu"
-            aria-expanded={moreOpen}
-            aria-label={t('sessions.acpDiffDrawerMore')}
-            title={t('sessions.acpDiffDrawerMore')}
-            onClick={() => setMoreOpen((value) => !value)}
-          >
-            <Icon name="more" size={13} />
-          </button>
-          {moreOpen && <div
-            ref={moreMenuRef}
-            className={inspectorStyles.diffMoreMenu}
-            data-acp-diff-drawer-more-menu=""
-            role="menu"
-            tabIndex={-1}
-            aria-label={t('sessions.acpDiffDrawerMore')}
-            onKeyDown={handleMoreMenuKeyDown}
-          >
-            {menuActions.map((action) => <button
-              key={action.id}
-              type="button"
-              role="menuitem"
-              className={inspectorStyles.diffMoreItem}
-              data-tone={action.tone}
-              data-acp-diff-drawer-revert-file={action.id === 'revert-file' ? '' : undefined}
-              data-acp-diff-drawer-open-external={action.id === 'open-external' ? '' : undefined}
-              data-acp-diff-scope-reject={action.id === 'scope-reject' ? '' : undefined}
-              data-diff-file-keep={action.id === 'file-keep' ? '' : undefined}
-              data-diff-file-reject={action.id === 'file-reject' ? '' : undefined}
-              data-acp-diff-more-item={action.id}
-              disabled={action.disabled}
-              title={action.title}
-              onClick={() => {
-                setMoreOpen(false);
-                moreButtonRef.current?.focus({ preventScroll: true });
-                action.run();
-              }}
-            >
-              <Icon name={action.icon} size={12} />
-              <span>{action.label}</span>
-            </button>)}
-          </div>}
-        </span>}
+        <AcpMoreMenu
+          key={activeEntry.path}
+          label={t('sessions.acpDiffDrawerMore')}
+          result={copyResult}
+          triggerAttrs={{ 'data-acp-diff-drawer-more': '' }}
+          nodes={() => moreNodes(activeEntry)}
+        />
         <button
           type="button"
           className={styles.iconAction}
@@ -1338,11 +1288,9 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
               oldText={netDiff.baseText}
               newText={netDiff.currentText ?? ''}
               truncated={false}
-              label={reviewScope === 'worktree' ? undefined : t(reviewScope === 'turn' ? 'sessions.acpDiffNetTurn' : 'sessions.acpDiffNetAll')}
+              toolbar={{ wrap, navRef: hunkNavRef }}
               open
               embedded
-              hideStats
-              hidePath={reviewScope === 'worktree'}
               directory={directory}
               onOpenPath={onOpenPath}
               onOpenTwiglane={onOpenTwiglane ? handleOpenTwiglane : undefined}
@@ -1415,7 +1363,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                     open
                     embedded
                     hideStats
-                    hidePath={!multi}
+                    toolbar={{ wrap, navRef: multi ? undefined : hunkNavRef }}
                     embeddedActions={hasDistinctSteps && canLocateEntry && onLocateStep ? <button
                       type="button"
                       className={styles.linkAction}
@@ -1462,30 +1410,12 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                     <Icon name="refresh" size={12} />
                     {t('sessions.acpDiffErrorRetry')}
                   </button>}
-                  {onOpenPath && <button
-                    type="button"
-                    className={styles.diffDrawerActionBtn}
-                    data-acp-diff-error-open=""
-                    disabled={opening}
-                    onClick={() => handleExternalOpen(activeEntry)}
-                  >
-                    <Icon name="arrowUpRight" size={12} />
-                    {t('sessions.acpDiffDrawerOpenExternal')}
-                  </button>}
-                  <button
-                    type="button"
-                    className={styles.diffDrawerActionBtn}
-                    data-acp-diff-error-copy=""
-                    data-copy-result={errorCopyResult || undefined}
-                    onClick={handleCopyErrorPath}
-                  >
-                    <Icon name={errorCopyResult === 'copied' ? 'check' : 'copy'} size={12} />
-                    {errorCopyResult === 'copied'
-                      ? t('sessions.acpCopied')
-                      : errorCopyResult === 'failed'
-                        ? t('sessions.acpCopyFailed')
-                        : t('sessions.acpDiffDrawerCopyPath')}
-                  </button>
+                  <AcpMoreMenu
+                    label={t('sessions.acpCardMore')}
+                    result={copyResult}
+                    triggerAttrs={{ 'data-acp-diff-error-more': '' }}
+                    nodes={() => errorNodes(activeEntry)}
+                  />
                 </div>
               </div>
               : <div className={styles.diffDrawerFallback} data-acp-diff-drawer-fallback="">

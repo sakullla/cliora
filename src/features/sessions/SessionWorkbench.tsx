@@ -112,6 +112,7 @@ import { readLastLaunchTool, readProjectChoice, rememberLaunchTool, writeProject
 import { publishLiveSessions } from './liveSessions';
 import type { TaskEntry } from './taskCenterModel';
 import { visibleMessageText } from './acp/acpView';
+import { finishedPlanLabel } from './acp/timelineModel';
 import { WorkbenchLauncher, type LauncherQuickProject, type QuickProjectDirectory } from './WorkbenchLauncher';
 import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { acpInboxRequests, createAcpStore, type AcpInboxRequest, type AcpSummary } from './acpStore';
@@ -9756,6 +9757,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           isRemote,
           canHandoff: canHandoffSession,
           detailView: conversation ? readAcpDetail(session.id) : undefined,
+          finishedPlan: conversationSnapshot ? finishedPlanLabel(conversationSnapshot) : undefined,
           findOpen: findOpen && selectedId === session.id,
           canCompanionTerminal: isLocalSession,
           companionOpen,
@@ -9768,6 +9770,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             interrupt: t('sessions.sendInterrupt'),
             focusMode: focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode'),
             focusHint: stageWindowChrome ? undefined : t('sessions.focusHint'),
+            acpPlan: t('sessions.acpPlanView'),
             acpDetailView: t('sessions.acpDetailView'),
             acpDetailViewHint: t('sessions.acpDetailViewHint'),
             acpHistoryOpen: t('sessions.acpHistoryOpen'),
@@ -9825,6 +9828,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               setAppearanceOpen(false);
               setShortcutsOpen(true);
             },
+            onShowPlan: () => openConversationDialog((acpHandle) => acpHandle.showPlan()),
             onToggleDetailView: () => { toggleAcpDetail(session.id); },
             onFind: () => {
               if (findOpen && selectedIdRef.current === session.id) {

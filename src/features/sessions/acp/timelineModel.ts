@@ -1,5 +1,5 @@
 import type { AcpPlanEntry, AcpSessionSnapshot, AcpTimelineItem, AcpToolCall, AcpToolKind, AcpTurnReason } from '../../../types/acp';
-import { resolveSubagentOutcome } from './acpView.ts';
+import { normalizePlanStatus, resolveSubagentOutcome } from './acpView.ts';
 
 export type AcpToolItem = Extract<AcpTimelineItem, { kind: 'tool' }>;
 export type AcpMessageItem = Extract<AcpTimelineItem, { kind: 'message' }>;
@@ -376,6 +376,29 @@ export function resolveActivePlan(
     };
   }
   return null;
+}
+
+/** Steps done, skipped and failed, and whether nothing is left: every step was completed or
+ *  skipped. A failed step, or a plan written as prose only, is never finished. */
+export function planProgress(entries: readonly Pick<AcpPlanEntry, 'status'>[]): {
+  done: number; skipped: number; failed: number; total: number; finished: boolean;
+} {
+  const counts = { done: 0, skipped: 0, failed: 0 };
+  for (const entry of entries) {
+    const status = normalizePlanStatus(entry.status);
+    if (status === 'completed') counts.done += 1;
+    else if (status === 'skipped') counts.skipped += 1;
+    else if (status === 'failed') counts.failed += 1;
+  }
+  const total = entries.length;
+  return { ...counts, total, finished: total > 0 && counts.done + counts.skipped === total };
+}
+
+/** "3/3" once the plan is finished and has left the conversation; undefined while it shows there. */
+export function finishedPlanLabel(snapshot: Pick<AcpSessionSnapshot, 'timeline' | 'plan'>): string | undefined {
+  const plan = resolveActivePlan(snapshot);
+  const progress = plan ? planProgress(plan.entries) : null;
+  return progress?.finished ? `${progress.done}/${progress.total}` : undefined;
 }
 
 /** Collects all top-level subagent segments (unwrapping parallel groups and folded process entries) in timeline order. */

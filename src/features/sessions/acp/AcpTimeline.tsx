@@ -15,6 +15,7 @@ import { AcpElicitationForm, type ElicitationAction } from './AcpElicitationForm
 import { unfinishedTurnEnd } from './AcpEndedBar';
 import { AcpMessage } from './AcpMessage';
 import { AcpPermissionCard } from './AcpPermissionCard';
+import { AcpMoreMenu, useMenuCopy } from './AcpMoreMenu';
 import { AcpProcess } from './AcpProcess';
 import { AcpStartupGroup } from './AcpStartupGroup';
 import { AcpStep } from './AcpStep';
@@ -155,6 +156,31 @@ function pendingCardInSight(node: HTMLElement, box: DOMRect): boolean {
 
 function cleanFailedTurnDetail(text: string): string {
   return text.replace(/^(?:agent\s*未能完成本轮[：:]\s*|The agent could not finish this turn:\s*)/i, '').trim() || text;
+}
+
+function cleanTurnError(reason: string, text: string): string {
+  return reason === 'failed' ? cleanFailedTurnDetail(text) : text.trim();
+}
+
+/** A turn that did not finish: send it again, with the rest in the menu beside it. */
+function TurnRetryActions({ detail, onRetry, onEdit }: { detail: string; onRetry: () => void; onEdit: () => void }) {
+  const { t } = useTranslation();
+  const [copyResult, copy] = useMenuCopy();
+  return <div className={styles.turnRetry} data-acp-turn-retry="">
+    <button type="button" className={styles.action} data-variant="secondary" data-acp-retry="send" onClick={onRetry}>
+      <Icon name="refresh" size={12} />
+      <span>{t('sessions.acpRetryTurn')}</span>
+    </button>
+    <AcpMoreMenu
+      label={t('sessions.acpCardMore')}
+      result={copyResult}
+      triggerAttrs={{ 'data-acp-retry-more': '' }}
+      nodes={() => [
+        { kind: 'action', id: 'retry-edit', label: t('sessions.acpRetryEdit'), icon: 'pencil', dataAttrs: { 'data-acp-retry': 'edit' }, onSelect: onEdit },
+        ...(detail ? [{ kind: 'action', id: 'copy-error', label: t('sessions.acpCopyError'), icon: 'copy', onSelect: () => copy(detail) } as const] : []),
+      ]}
+    />
+  </div>;
 }
 
 function mergeFailedTurnNotices(rawSegments: readonly TimelineSegment[]): {
@@ -460,16 +486,11 @@ const SegmentRow = memo(function SegmentRow({
       }
       case 'turn': {
         const retryActions = retry && retry.turnItemId === item.id
-          ? <div className={styles.turnRetry} data-acp-turn-retry="">
-            <button type="button" className={styles.action} data-variant="secondary" data-acp-retry="send" onClick={() => handlers.onRetryTurn(retry)}>
-              <Icon name="refresh" size={12} />
-              <span>{t('sessions.acpRetryTurn')}</span>
-            </button>
-            <button type="button" className={styles.action} data-variant="quiet" data-acp-retry="edit" onClick={() => handlers.onReuseMessage(retry.text)}>
-              <Icon name="pencil" size={12} />
-              <span>{t('sessions.acpRetryEdit')}</span>
-            </button>
-          </div>
+          ? <TurnRetryActions
+            detail={pairedNotice ? cleanTurnError(item.reason, pairedNotice.text) : ''}
+            onRetry={() => handlers.onRetryTurn(retry)}
+            onEdit={() => handlers.onReuseMessage(retry.text)}
+          />
           : null;
         if (item.reason === 'end_turn') {
           if (regenerate && regenerate.turnItemId === item.id) {
@@ -502,7 +523,7 @@ const SegmentRow = memo(function SegmentRow({
           </p>;
         }
         if ((item.reason === 'failed' || item.reason === 'disconnected') && pairedNotice) {
-          const detail = item.reason === 'failed' ? cleanFailedTurnDetail(pairedNotice.text) : pairedNotice.text.trim();
+          const detail = cleanTurnError(item.reason, pairedNotice.text);
           const cause = item.reason === 'failed' ? acpFailureCause(detail) : null;
           const noticeFindActive = activeFindItemId === pairedNotice.id;
           const noticeLocated = locatedId === pairedNotice.id;
@@ -518,7 +539,7 @@ const SegmentRow = memo(function SegmentRow({
               <Icon name="alert" size={13} className={styles.turnFailedIcon} />
               <span className={styles.turnFailedTitle}>{t(cause ? `sessions.acpFailure_${cause}` : 'sessions.acpTurnFailedTitle')}</span>
               {!cause && <span className={styles.turnFailedHint}>{t(item.reason === 'failed' ? 'sessions.acpTurnFailedHint' : 'sessions.acpTurnDisconnectedHint')}</span>}
-              {detail && <AcpCopyButton text={detail} label={t('sessions.acpCopyError')} className={styles.turnFailedCopy} />}
+              {detail && !retryActions && <AcpCopyButton text={detail} label={t('sessions.acpCopyError')} className={styles.turnFailedCopy} />}
             </div>
             {cause && <p className={styles.turnFailedNext} data-acp-failure-cause={cause}>{t(`sessions.acpFailureNext_${cause}`)}</p>}
             {detail && <p className={styles.turnFailedDetail} data-item-id={pairedNotice.id} data-code={pairedNotice.code}>

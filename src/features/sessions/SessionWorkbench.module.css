@@ -1777,7 +1777,7 @@
   overflow: hidden;
 }
 .contextMenu button > svg { flex: none; }
-.contextMenu button > span:not(.menuCheck):not(.menuCount):not(.menuChevron) {
+.contextMenu button > span:not(.menuCheck, .menuCount, .menuChevron, .menuText) {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -1809,6 +1809,12 @@
   line-height: 1;
   white-space: nowrap;
 }
+/* A choice that needs a sentence keeps it under its name. */
+.contextMenu button > .menuText { display: grid; flex: 1 1 auto; min-width: 0; gap: var(--space-0_5); padding-block: var(--space-1_5); white-space: normal; }
+.contextMenu button:has(> .menuText) { align-items: start; }
+.contextMenu button:has(> .menuText) > svg { margin-top: var(--space-2); }
+.menuText > span { min-width: 0; overflow-wrap: anywhere; }
+.menuText > small { min-width: 0; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.45; overflow-wrap: anywhere; }
 .menuEllipsis { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menuCheck { display: inline-flex; flex: none; margin-left: auto; color: var(--text-3); }
 .menuChevron { display: inline-flex; flex: none; align-items: center; margin-left: auto; color: var(--text-3); }

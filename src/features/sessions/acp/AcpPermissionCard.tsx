@@ -1,9 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { buildNumberedDiffRows } from '../../../lib/textDiff';
 import type { AcpPermissionRequest, AcpRuleCandidate, AcpToolContent, AcpToolKind, AcpToolLocation } from '../../../types/acp';
+import type { WorkbenchMenuNode } from '../workbenchMenuModel';
 import { ruleScopeText } from './AcpAutoApproval';
+import { AcpMoreMenu } from './AcpMoreMenu';
 import { askUserCopy } from './askUserCopy';
 import { commandTitleWithoutVerb, displayPath, visibleControls } from './acpView';
 import cardStyles from './acp.module.css';
@@ -289,141 +292,54 @@ export function digitAnswers(option: Pick<AcpPermissionRequest['options'][number
 }
 
 /**
- * The card's secondary "⋯" menu (ADR-9): "always allow this kind of action" saves a rule
- * for this project and agent and allows the request once. It exists only when the host
- * offered a rule for this request, binds no single key, and keeps Esc to itself.
+ * What the "⋯" of an approval holds: finding the step that asks, leaving the request
+ * without an answer, and saving an "always allow" rule for this project and agent when the
+ * host offered one (ADR-9). The rule comes last and alone, so opening the menu and pressing
+ * Enter never saves it. No entry answers to a single key.
  */
-function PermissionRuleMenu({ candidate, busy, onSelect }: {
-  candidate: AcpRuleCandidate;
-  busy: boolean;
-  onSelect: () => void;
-}) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const [menuStyle, setMenuStyle] = useState<CSSProperties | null>(null);
-  const rootRef = useRef<HTMLSpanElement | null>(null);
-  const buttonRef = useRef<HTMLButtonElement | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  const itemRef = useRef<HTMLButtonElement | null>(null);
-  const scope = ruleScopeText(t, candidate);
-  useEffect(() => {
-    if (!open) return undefined;
-    itemRef.current?.focus({ preventScroll: true });
-    const close = (event: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', close, true);
-    return () => document.removeEventListener('pointerdown', close, true);
-  }, [open]);
-  useEffect(() => { if (busy) setOpen(false); }, [busy]);
-  // Anchor in viewport coordinates so .askDock's overflow:hidden never clips the menu
-  // and narrow viewports (e.g. 720px) keep the full label inside the screen.
-  useLayoutEffect(() => {
-    if (!open) {
-      setMenuStyle(null);
-      return undefined;
-    }
-    const place = () => {
-      const button = buttonRef.current;
-      if (!button) return;
-      const rect = button.getBoundingClientRect();
-      const menu = menuRef.current;
-      const margin = 12;
-      const gap = 6;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const maxWidth = Math.max(120, Math.min(360, vw - margin * 2));
-      const measuredWidth = menu ? menu.getBoundingClientRect().width : 0;
-      const width = measuredWidth > 0 ? Math.min(maxWidth, measuredWidth) : maxWidth;
-      const left = Math.min(Math.max(margin, rect.left), Math.max(margin, vw - width - margin));
-      const aboveRoom = rect.top - margin - gap;
-      const belowRoom = vh - rect.bottom - margin - gap;
-      const menuHeight = menu ? menu.getBoundingClientRect().height : 48;
-      const placeAbove = aboveRoom >= menuHeight || aboveRoom >= belowRoom;
-      const next: CSSProperties = placeAbove
-        ? {
-          position: 'fixed',
-          left,
-          bottom: Math.max(margin, vh - rect.top + gap),
-          top: 'auto',
-          maxHeight: Math.max(64, aboveRoom),
-        }
-        : {
-          position: 'fixed',
-          left,
-          top: Math.max(margin, rect.bottom + gap),
-          bottom: 'auto',
-          maxHeight: Math.max(64, belowRoom),
-        };
-      setMenuStyle((current) => (
-        current
-        && current.left === next.left
-        && current.top === next.top
-        && current.bottom === next.bottom
-        && current.maxHeight === next.maxHeight
-      ) ? current : next);
-    };
-    const onScroll = (event: Event) => {
-      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
-      place();
-    };
-    place();
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', onScroll, true);
-    return () => {
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', onScroll, true);
-    };
-  }, [open, scope]);
-  return <span ref={rootRef} className={cardStyles.permRuleMenuWrap}>
-    <button
-      ref={buttonRef}
-      type="button"
-      className={cardStyles.action}
-      data-variant="quiet"
-      data-permission-more=""
-      aria-label={t('sessions.acpPermissionMore')}
-      title={t('sessions.acpPermissionMore')}
-      aria-haspopup="menu"
-      aria-expanded={open}
-      disabled={busy}
-      onClick={() => setOpen((value) => !value)}
-    ><Icon name="more" size={14} /></button>
-    {open && <div
-      ref={menuRef}
-      role="menu"
-      className={cardStyles.permRuleMenu}
-      style={menuStyle ?? undefined}
-      aria-label={t('sessions.acpPermissionMore')}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          event.stopPropagation();
-          setOpen(false);
-          buttonRef.current?.focus();
-        }
-      }}
-    >
-      <button
-        ref={itemRef}
-        type="button"
-        role="menuitem"
-        className={cardStyles.permRuleMenuItem}
-        data-permission-always-rule=""
-        data-rule-kind={candidate.toolKind}
-        disabled={busy}
-        title={t('sessions.acpPermissionAlwaysRuleHint')}
-        onKeyDown={(event) => { if (/^[1-9]$/.test(event.key)) event.stopPropagation(); }}
-        onClick={() => {
-          setOpen(false);
-          onSelect();
-        }}
-      >
-        <Icon name="shield" size={12} />
-        <span>{t('sessions.acpPermissionAlwaysRule', { scope })}</span>
-      </button>
-    </div>}
-  </span>;
+function permissionMenuNodes(t: TFunction, { candidate, inline, onViewContext, onDismiss, onAllowAlways }: {
+  candidate: AcpRuleCandidate | null;
+  inline: boolean;
+  onViewContext?: () => void;
+  onDismiss: () => void;
+  onAllowAlways: () => void;
+}): WorkbenchMenuNode[] {
+  const nodes: WorkbenchMenuNode[] = [];
+  if (onViewContext) nodes.push(viewContextNode(t, onViewContext));
+  nodes.push({
+    kind: 'action',
+    id: 'permission-dismiss',
+    label: t('sessions.acpPermissionDismiss'),
+    icon: 'clock',
+    // The inline card leaves on Esc; the docked one only folds away.
+    shortcut: inline ? 'Esc' : undefined,
+    dataAttrs: { 'data-permission-dismiss': '' },
+    onSelect: onDismiss,
+  });
+  if (candidate) {
+    nodes.push({ kind: 'divider', id: 'permission-rule-divider' }, {
+      kind: 'action',
+      id: 'permission-always-rule',
+      label: t('sessions.acpPermissionAlwaysRule', { scope: ruleScopeText(t, candidate) }),
+      detail: t('sessions.acpPermissionAlwaysRuleHint'),
+      icon: 'shield',
+      dataAttrs: { 'data-permission-always-rule': '', 'data-rule-kind': candidate.toolKind },
+      onSelect: onAllowAlways,
+    });
+  }
+  return nodes;
+}
+
+/** Shows the step that asks, in the conversation behind the card. */
+export function viewContextNode(t: TFunction, onSelect: () => void): WorkbenchMenuNode {
+  return {
+    kind: 'action',
+    id: 'approval-context',
+    label: t('sessions.acpAskDockViewContext'),
+    icon: 'arrowUpRight',
+    dataAttrs: { 'data-acp-ask-context': '' },
+    onSelect,
+  };
 }
 
 /**
@@ -445,6 +361,7 @@ export function AcpPermissionCard({
   directory,
   onAnswer,
   onAllowAlways,
+  onViewContext,
   selectedOptionId,
   onSelectOption,
   onSubmitSelected,
@@ -466,6 +383,8 @@ export function AcpPermissionCard({
   onAnswer: (requestId: string, optionId: string | null) => void | Promise<void>;
   /** Saves the request's "always allow" rule and allows it once (ADR-9). */
   onAllowAlways?: (requestId: string) => void | Promise<void>;
+  /** Shows the step that asks (a docked request stands away from it). */
+  onViewContext?: () => void;
   /** Controlled draft optionId when a userQuestion participates in batch Q&A (R9). */
   selectedOptionId?: string | null;
   onSelectOption?: (optionId: string) => void;
@@ -624,13 +543,20 @@ export function AcpPermissionCard({
 
   const digits = digitShortcuts(request.options);
   const singleAllow = request.options.filter(({ kind }) => kind.startsWith('allow') && !lastingOption(kind)).length === 1;
-  const ruleMenu = request.ruleCandidate && onAllowAlways
-    ? <PermissionRuleMenu
-      candidate={request.ruleCandidate}
-      busy={busy}
-      onSelect={() => { void Promise.resolve(onAllowAlways(request.requestId)).catch(() => {}); }}
-    />
-    : null;
+  const moreMenu = <AcpMoreMenu
+    label={t('sessions.acpPermissionMore')}
+    disabled={busy}
+    triggerAttrs={{ 'data-permission-more': '' }}
+    buttonRef={(node) => { permActionRefs.current[request.options.length] = node; }}
+    onTriggerKeyDown={(event) => handlePermActionKeyDown(event, request.options.length, request.options.length + 1)}
+    nodes={() => permissionMenuNodes(t, {
+      candidate: onAllowAlways ? request.ruleCandidate ?? null : null,
+      inline: !docked,
+      onViewContext,
+      onDismiss: () => { void onAnswer(request.requestId, null); },
+      onAllowAlways: () => { void Promise.resolve(onAllowAlways?.(request.requestId)).catch(() => {}); },
+    })}
+  />;
 
   // Keys act only while focus is inside this card: no global listener, so typing a
   // digit in the input never answers an approval. When docked inside AcpActionDock,
@@ -690,16 +616,7 @@ export function AcpPermissionCard({
             aria-keyshortcuts={digits[index] != null ? String(digits[index]) : undefined}
             onKeyDown={(event) => handlePermActionKeyDown(event, index, request.options.length + 1)}
           >{option.name}{digits[index] != null && <kbd className={cardStyles.actionKbd} aria-hidden="true">{digits[index]}</kbd>}</button>)}
-          <button
-            ref={(node) => { permActionRefs.current[request.options.length] = node; }}
-            type="button"
-            className={cardStyles.action}
-            data-variant="quiet"
-            disabled={busy}
-            onClick={() => onAnswer(request.requestId, null)}
-            onKeyDown={(event) => handlePermActionKeyDown(event, request.options.length, request.options.length + 1)}
-          >{t('sessions.acpPermissionDismiss')}</button>
-          {ruleMenu}
+          {moreMenu}
         </div>
       </div>
     </section>;
@@ -728,17 +645,7 @@ export function AcpPermissionCard({
         aria-keyshortcuts={digits[index] != null ? String(digits[index]) : undefined}
         onKeyDown={(event) => handlePermActionKeyDown(event, index, request.options.length + 1)}
       >{option.name}{digits[index] != null && <kbd className={cardStyles.actionKbd} aria-hidden="true">{digits[index]}</kbd>}</button>)}
-      <button
-        ref={(node) => { permActionRefs.current[request.options.length] = node; }}
-        type="button"
-        className={cardStyles.action}
-        data-variant="quiet"
-        disabled={busy}
-        onClick={() => onAnswer(request.requestId, null)}
-        aria-keyshortcuts="Escape"
-        onKeyDown={(event) => handlePermActionKeyDown(event, request.options.length, request.options.length + 1)}
-      >{t('sessions.acpPermissionDismiss')}<kbd className={cardStyles.actionKbd} aria-hidden="true">Esc</kbd></button>
-      {ruleMenu}
+      {moreMenu}
     </div>
   </section>;
 }

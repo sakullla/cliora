@@ -292,14 +292,15 @@ test("batch approval and always-allow rule entries never bind single-key shortcu
   // the "always allow" rule entry is a secondary menu item with no single-key shortcut (ADR-9)
   (() => {
   const cardSource = readFileSync(new URL('../../src/features/sessions/acp/AcpPermissionCard.tsx', import.meta.url), 'utf8');
-  const item = cardSource.match(/<button[\s\S]*?data-permission-always-rule=""[\s\S]*?>/);
-  const more = cardSource.match(/<button[\s\S]*?data-permission-more=""[\s\S]*?>/);
-  assert.ok(item && more, 'the card renders the ⋯ trigger and the rule item');
-  for (const snippet of [item[0], more[0]]) {
-    assert.equal(/aria-keyshortcuts|data-shortcut/.test(snippet), false, 'the rule entry must not bind a single key');
+  const nodes = cardSource.match(/function permissionMenuNodes\([\s\S]*?\n}\n/)?.[0];
+  const rule = nodes?.slice(nodes.indexOf('if (candidate)'));
+  const more = cardSource.match(/<AcpMoreMenu[\s\S]*?\/>;/)?.[0];
+  assert.ok(rule?.includes("'data-permission-always-rule'") && more?.includes("'data-permission-more'"), 'the card renders the ⋯ trigger and the rule item');
+  for (const snippet of [rule, more]) {
+    assert.equal(/aria-keyshortcuts|data-shortcut|shortcut:/.test(snippet), false, 'the rule entry must not bind a single key');
   }
-  assert.match(item[0], /role="menuitem"/);
-  // Only a request the host offered a rule for shows the menu.
-  assert.match(cardSource, /const ruleMenu = request\.ruleCandidate && onAllowAlways/);
+  // Only a request the host offered a rule for shows it, and only after the entries that save nothing.
+  assert.match(cardSource, /candidate: onAllowAlways \? request\.ruleCandidate \?\? null : null/);
+  assert.ok(nodes.indexOf("id: 'permission-dismiss'") < nodes.indexOf("id: 'permission-always-rule'"));
   })();
 });

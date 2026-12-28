@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpUsage } from '../../../types/acp';
 import { formatAcpRate, type AcpRateReading } from './acpRate';
-import { formatTokens, usageLevel } from './acpView';
+import { USAGE_NUMBER_FROM, formatTokens, usageLevel } from './acpView';
 import { useComposerPopover } from './useComposerPopover';
 import styles from './acpComposer.module.css';
 
@@ -143,7 +143,7 @@ export function AcpContextRing({
     ? ''
     : ratio == null
       ? formatTokens(usage.used)
-      : `${percent}%`;
+      : ratio < USAGE_NUMBER_FROM ? '' : `${percent}%`;
 
   const meta = usage?.meta ?? null;
   const metaTier = (meta?.tier ?? '').trim();
@@ -282,7 +282,7 @@ export function AcpContextRing({
                 />
               </svg>
             )}
-            <span className={styles.usageText} aria-hidden="true">{shortLabel}</span>
+            {shortLabel && <span className={styles.usageText} aria-hidden="true">{shortLabel}</span>}
           </>
         )}
       </button>

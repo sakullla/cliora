@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../../components/Icon';
+import { Icon, type IconName } from '../../../components/Icon';
 import type { AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
+import type { WorkbenchMenuNode } from '../workbenchMenuModel';
 import { AcpCopyButton } from './AcpCopyButton';
+import { AcpMoreMenu } from './AcpMoreMenu';
 import { AcpUnsentMessages } from './AcpQueue.tsx';
 import { queueOf } from './acpQueue.ts';
 import { visibleControls } from './acpView';
@@ -121,7 +123,6 @@ export function AcpEndedBar({
   const showEndpointReconnect = isEndpoint && !!onReconnect && snapshot.transport?.phase !== 'ready';
   const showEndpointResumeHistory = isEndpoint && !!onResumeHistory && !!snapshot.nativeSessionId;
   const showExport = !!onExportMarkdown && (snapshot.timeline?.length ?? 0) > 0;
-  const hasPrimaryRecovery = Boolean(onResume || showEndpointReconnect || showEndpointResumeHistory);
   const title = t(hostedDisconnect ? 'sessions.sshDisconnectedTitle'
     : failed ? 'sessions.acpFailedTitle'
       : disconnected ? 'sessions.acpEndedDisconnected' : 'sessions.acpEndedTitle');
@@ -130,11 +131,6 @@ export function AcpEndedBar({
       : disconnected ? '' : t('sessions.acpEndedHint');
   const unsupported = isEndpoint && !showEndpointResumeHistory;
   const disabled = busy || reattaching || !!action;
-  const terminalLabel = t(action === 'terminal' ? 'sessions.acpOpeningTerminal' : 'sessions.acpOpenTerminalShort');
-  const diagnosticsLabel = snapshot.diagnostics?.length
-    ? t('sessions.acpDiagnostics', { count: snapshot.diagnostics.length })
-    : t('sessions.acpEndedDiagnostics');
-
   async function runAction(kind: 'resume' | 'new' | 'terminal' | 'reconnect' | 'resumeHistory', task: () => Promise<void> | void) {
     if (disabled) return;
     setAction(kind);
@@ -146,6 +142,68 @@ export function AcpEndedBar({
     } finally {
       setAction('');
     }
+  }
+
+  type EndedAction = { id: string; kind: Exclude<typeof action, ''>; label: string; working: string; icon: IconName; hint?: string; run: () => Promise<void> | void };
+  // The way that keeps most of the conversation leads; every other way is in the menu.
+  const ways: EndedAction[] = [];
+  if (showEndpointResumeHistory && onResumeHistory) ways.push({
+    id: 'resume-history', kind: 'resumeHistory', icon: 'clock', run: onResumeHistory,
+    label: t(showEndpointReconnect ? 'sessions.acpReconnectAndResume' : 'sessions.acpResumeHistory'),
+    working: t(showEndpointReconnect ? 'sessions.acpEndpointConnecting' : 'sessions.acpEndpointResuming'),
+  });
+  if (showEndpointReconnect && onReconnect) ways.push({
+    id: 'reconnect', kind: 'reconnect', icon: 'refresh', run: onReconnect,
+    label: t('sessions.acpReconnectOnly'), working: t('sessions.acpEndpointConnecting'),
+  });
+  if (onResume) ways.push({
+    id: 'resume', kind: 'resume', icon: 'refresh', run: onResume,
+    label: t('sessions.reattachShort'), working: t('sessions.reattaching'),
+  });
+  if (onNewConversation) ways.push({
+    id: 'new', kind: 'new', icon: 'plus', run: onNewConversation,
+    label: t('sessions.acpEndedNewConversation'), working: t('sessions.acpReopening'), hint: t('sessions.acpRestoreReopen'),
+  });
+  if (onOpenTerminal) ways.push({
+    id: 'terminal', kind: 'terminal', icon: 'terminal', run: onOpenTerminal,
+    label: t('sessions.acpOpenTerminalShort'), working: t('sessions.acpOpeningTerminal'),
+  });
+  const [primary, ...rest] = ways;
+  const running = action || (reattaching ? 'resume' : '');
+  const inMenu = rest.find((way) => way.kind === running);
+
+  function moreNodes(): WorkbenchMenuNode[] {
+    const nodes: WorkbenchMenuNode[] = rest.map((way) => ({
+      kind: 'action',
+      id: way.id,
+      label: way.label,
+      title: way.hint,
+      icon: way.icon,
+      disabled,
+      dataAttrs: { [`data-acp-ended-${way.id}`]: '' },
+      onSelect: () => { void runAction(way.kind, way.run); },
+    }));
+    nodes.push({ kind: 'divider', id: 'ended-divider' });
+    if (showExport) nodes.push({
+      kind: 'action',
+      id: 'export',
+      label: t('sessions.acpExportMarkdown'),
+      title: t('sessions.acpExportMarkdownHint'),
+      icon: 'download',
+      disabled: busy,
+      dataAttrs: { 'data-acp-ended-export': '' },
+      onSelect: onExportMarkdown,
+    });
+    if (onOpenDiagnostics) nodes.push({
+      kind: 'action',
+      id: 'diagnostics',
+      label: snapshot.diagnostics?.length ? t('sessions.acpDiagnostics', { count: snapshot.diagnostics.length }) : t('sessions.acpEndedDiagnostics'),
+      title: t('sessions.acpEndedDiagnosticsHint'),
+      icon: 'info',
+      dataAttrs: { 'data-acp-ended-diagnostics': '' },
+      onSelect: onOpenDiagnostics,
+    });
+    return nodes;
   }
 
   return <section
@@ -165,96 +223,26 @@ export function AcpEndedBar({
         {(detail || unsupported) && <p className={styles.endedDetail}>{unsupported ? t('sessions.acpResumeUnsupported') : detail}</p>}
       </div>
       <div className={styles.endedActions}>
-        {showEndpointResumeHistory && onResumeHistory && <button
+        {primary && <button
           type="button"
           className={styles.button}
           data-variant="primary"
-          data-acp-ended-resume-history=""
+          {...{ [`data-acp-ended-${primary.id}`]: '' }}
+          title={primary.hint}
           disabled={disabled}
-          aria-busy={action === 'resumeHistory' || undefined}
-          onClick={() => void runAction('resumeHistory', onResumeHistory)}
+          aria-busy={running === primary.kind || undefined}
+          onClick={() => void runAction(primary.kind, primary.run)}
         >
-          <Icon name="clock" size={13} />
-          {t(action === 'resumeHistory'
-            ? showEndpointReconnect ? 'sessions.acpEndpointConnecting' : 'sessions.acpEndpointResuming'
-            : showEndpointReconnect ? 'sessions.acpReconnectAndResume' : 'sessions.acpResumeHistory')}
+          <Icon name={primary.icon} size={13} />
+          {running === primary.kind ? primary.working : primary.label}
         </button>}
-        {showEndpointReconnect && onReconnect && <button
-          type="button"
-          className={styles.button}
-          data-variant={showEndpointResumeHistory ? 'secondary' : 'primary'}
-          data-acp-ended-reconnect=""
-          disabled={disabled}
-          aria-busy={action === 'reconnect' || undefined}
-          onClick={() => void runAction('reconnect', onReconnect)}
-        >
-          <Icon name="refresh" size={13} />
-          {t(action === 'reconnect' ? 'sessions.acpEndpointConnecting' : 'sessions.acpReconnectOnly')}
-        </button>}
-        {onResume && <button
-          type="button"
-          className={styles.button}
-          data-variant={showEndpointReconnect || showEndpointResumeHistory ? 'secondary' : 'primary'}
-          data-acp-ended-resume=""
-          disabled={disabled}
-          aria-busy={(reattaching || action === 'resume') || undefined}
-          onClick={() => void runAction('resume', onResume)}
-        >
-          <Icon name="refresh" size={13} />
-          {t(reattaching || action === 'resume' ? 'sessions.reattaching' : 'sessions.reattachShort')}
-        </button>}
-        {onNewConversation && <button
-          type="button"
-          className={styles.button}
-          data-variant={hasPrimaryRecovery ? 'secondary' : 'primary'}
-          data-acp-ended-new=""
-          title={t('sessions.acpRestoreReopen')}
-          disabled={disabled}
-          aria-busy={action === 'new' || undefined}
-          onClick={() => void runAction('new', onNewConversation)}
-        >
-          <Icon name={hasPrimaryRecovery ? 'plus' : 'refresh'} size={13} />
-          {t(action === 'new' ? 'sessions.acpReopening' : 'sessions.acpEndedNewConversation')}
-        </button>}
-        {onOpenTerminal && <button
-          type="button"
-          className={`${styles.button} ${styles.endedTool}`}
-          data-variant="quiet"
-          data-acp-ended-terminal=""
-          title={terminalLabel}
-          aria-label={terminalLabel}
-          disabled={disabled}
-          aria-busy={action === 'terminal' || undefined}
-          onClick={() => void runAction('terminal', onOpenTerminal)}
-        >
-          <Icon name="terminal" size={13} />
-          <span>{terminalLabel}</span>
-        </button>}
-        {showExport && onExportMarkdown && <button
-          type="button"
-          className={`${styles.button} ${styles.endedTool}`}
-          data-variant="quiet"
-          title={t('sessions.acpExportMarkdownHint')}
-          aria-label={t('sessions.acpExportMarkdown')}
-          data-acp-ended-export=""
-          disabled={busy}
-          onClick={onExportMarkdown}
-        >
-          <Icon name="download" size={13} />
-          <span>{t('sessions.acpExportMarkdown')}</span>
-        </button>}
-        {onOpenDiagnostics && <button
-          type="button"
-          className={`${styles.button} ${styles.endedTool}`}
-          data-variant="quiet"
-          aria-label={diagnosticsLabel}
-          data-acp-ended-diagnostics=""
-          title={t('sessions.acpEndedDiagnosticsHint')}
-          onClick={onOpenDiagnostics}
-        >
-          <Icon name="info" size={13} />
-          <span>{t('sessions.acpEndedDiagnostics')}</span>
-        </button>}
+        {(rest.length > 0 || showExport || onOpenDiagnostics) && <AcpMoreMenu
+          label={t('sessions.acpCardMore')}
+          busy={!!inMenu}
+          triggerAttrs={{ 'data-acp-ended-more': '' }}
+          nodes={moreNodes}
+        />}
+        {inMenu && <span className={styles.endedWorking} role="status">{inMenu.working}</span>}
       </div>
     </div>
     {error && <p className={styles.error} role="alert">{visibleControls(error)}</p>}

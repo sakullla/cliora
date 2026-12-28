@@ -6,6 +6,8 @@ export type WorkbenchMenuAction = {
   kind: 'action';
   id: string;
   label: string;
+  /** A second, wrapping line under the label. */
+  detail?: string;
   icon: IconName;
   onSelect?: () => void;
   disabled?: boolean;
@@ -97,6 +99,8 @@ export type StageMoreMenuLabels = {
   menuShortcuts: string;
   /** The conversation's "show detailed process" switch (ADR-4). */
   acpDetailView?: string;
+  /** A finished plan leaves the conversation and is read from here. */
+  acpPlan?: string;
   acpDetailViewHint?: string;
   findLabel?: string;
   findShortcut?: string;
@@ -127,6 +131,7 @@ export type StageMoreMenuCallbacks = {
   onAppearance?: () => void;
   onShortcuts?: () => void;
   onToggleDetailView?: () => void;
+  onShowPlan?: () => void;
   onFind?: () => void;
   onToggleCompanionTerminal?: () => void;
   onContinueOnMobile?: () => void;
@@ -151,6 +156,8 @@ export type StageMoreMenuContext = {
   /** Whether the conversation shows its detailed process; absent outside a conversation
    *  view, which then offers no switch. */
   detailView?: boolean;
+  /** Progress of a finished plan ("3/3"); absent while the plan still shows its own line. */
+  finishedPlan?: string;
   /** Stage header tools integrated into the More menu (R13). */
   findOpen?: boolean;
   canCompanionTerminal?: boolean;
@@ -335,6 +342,18 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
       icon: 'clock',
       dataAttrs: { 'data-acp-menu-history': '' },
       onSelect: callbacks?.onHistory,
+    });
+  }
+
+  if (ctx.isAcp && ctx.finishedPlan && labels.acpPlan) {
+    nodes.push({
+      kind: 'action',
+      id: 'acp-plan',
+      label: labels.acpPlan,
+      icon: 'check',
+      badge: ctx.finishedPlan,
+      dataAttrs: { 'data-acp-menu-plan': '' },
+      onSelect: callbacks?.onShowPlan,
     });
   }
 
@@ -828,6 +847,22 @@ export function computeRootMenuPosition(
     left: Math.max(margin, Math.min(anchor.x, maxLeft)),
     top: Math.max(margin, Math.min(anchor.y, maxTop)),
   };
+}
+
+/** A menu that belongs to a button: under it, or above it where the window ends, on the
+ *  button's own side of the window. */
+export function computeAnchoredMenuPosition(
+  anchor: MenuRect,
+  menuSize: MenuSize,
+  viewport: ViewportSize,
+  margin = 8,
+  gap = 4,
+): MenuPoint {
+  const below = anchor.bottom + gap;
+  const above = anchor.top - gap - menuSize.height;
+  const fitsBelow = below + menuSize.height <= viewport.height - margin;
+  const x = (anchor.left + anchor.right) / 2 > viewport.width / 2 ? anchor.right - menuSize.width : anchor.left;
+  return computeRootMenuPosition({ x, y: fitsBelow || above < margin ? below : above }, menuSize, viewport, margin);
 }
 
 export function computeSubmenuPosition(

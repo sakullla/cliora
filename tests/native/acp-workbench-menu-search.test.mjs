@@ -5,6 +5,7 @@ import {
   buildConversationTargetMenu,
   buildSessionRowMenu,
   buildStageMoreMenu,
+  computeAnchoredMenuPosition,
   computeRootMenuPosition,
   computeSubmenuPosition,
   countTopLevelEntries,
@@ -667,4 +668,26 @@ test("draft-only prefill and opened menu geometry stability", () => {
   assert.doesNotMatch(menuSrc, /setRootBox\(\s*null\s*\)/);
   assert.match(menuSrc, /setRootBox\(\(prev\)\s*=>/);
   })();
+});
+
+test('a menu that belongs to a button opens beside it, never over it, and stays in the window', () => {
+  const rect = (left, top) => ({ left, top, right: left + 30, bottom: top + 30, width: 30, height: 30 });
+  const viewport = { width: 720, height: 860 };
+  const size = { width: 260, height: 220 };
+  // Room below; a card at the end of the window opens upward; a button on the right aligns its end.
+  assert.deepEqual(computeAnchoredMenuPosition(rect(40, 100), size, viewport), { left: 40, top: 134 });
+  assert.deepEqual(computeAnchoredMenuPosition(rect(290, 808), size, viewport), { left: 290, top: 584 });
+  assert.deepEqual(computeAnchoredMenuPosition(rect(650, 90), size, viewport), { left: 420, top: 124 });
+  assert.deepEqual(computeAnchoredMenuPosition(rect(700, 300), { width: 260, height: 840 }, viewport), { left: 452, top: 12 });
+});
+
+test('a finished plan is offered in the stage menu, and only then', () => {
+  const base = { isAcp: true, acpIsLive: true, declaredList: true, declaredFork: true, diagnosticsCount: 0, running: true, busy: false,
+    findOpen: false, canCompanionTerminal: true, focusMode: false, labels: { ...STAGE_LABELS, acpPlan: '查看计划' } };
+  const entry = nodes => nodes.find(node => node.id === 'acp-plan');
+  const nodes = buildStageMoreMenu({ ...base, finishedPlan: '3/3' });
+  assert.equal(entry(nodes)?.badge, '3/3');
+  assert.ok(countTopLevelEntries(nodes) <= 8);
+  assert.equal(entry(buildStageMoreMenu(base)), undefined);
+  assert.equal(entry(buildStageMoreMenu({ ...base, isAcp: false, finishedPlan: '3/3' })), undefined);
 });

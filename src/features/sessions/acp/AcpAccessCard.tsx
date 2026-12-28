@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
 import type { AcpAccess } from '../../../types/acp';
 import { AcpDiff } from './AcpDiff';
+import { AcpMoreMenu } from './AcpMoreMenu';
+import { viewContextNode } from './AcpPermissionCard';
 import { splitMatchRuns } from './acpSearch';
 import { accessAutomatic, accessDecisionKey, accessKindKey, accessTitleKey, displayPath, visibleControls } from './acpView';
 import composerStyles from './acpComposer.module.css';
@@ -60,6 +62,7 @@ export function AcpAccessCard({
   docked = false,
   dockedReceipt = false,
   onFocusDock,
+  onViewContext,
   searchQuery = '',
   searchCase = false,
   findActive = false,
@@ -78,6 +81,8 @@ export function AcpAccessCard({
   dockedReceipt?: boolean;
   /** Focuses/expands the Action Dock on this request when the user clicks the timeline receipt. */
   onFocusDock?: () => void;
+  /** Shows the step that asks, behind the dock. */
+  onViewContext?: () => void;
   searchQuery?: string;
   searchCase?: boolean;
   findActive?: boolean;
@@ -122,7 +127,8 @@ export function AcpAccessCard({
   if (pending && answerable && access.requestId) {
     const requestId = access.requestId;
     const byUser = access.userPath != null;
-    const actionCount = byUser ? 2 : 3;
+    const answers = byUser ? 2 : 3;
+    const actionCount = docked && onViewContext ? answers + 1 : answers;
 
     function handleActionKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
       if (busy || actionCount < 2 || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
@@ -223,6 +229,14 @@ export function AcpAccessCard({
               onClick={() => void onAnswer(requestId, 'deny')}
               onKeyDown={(event) => handleActionKeyDown(event, byUser ? 1 : 2)}
             >{t('sessions.acpAccessDeny')}<kbd className={styles.actionKbd} aria-hidden="true">{byUser ? 2 : 3}</kbd></button>
+            {onViewContext && <AcpMoreMenu
+              label={t('sessions.acpPermissionMore')}
+              disabled={busy}
+              triggerAttrs={{ 'data-permission-more': '' }}
+              buttonRef={(node) => { actionRefs.current[answers] = node; }}
+              onTriggerKeyDown={(event) => handleActionKeyDown(event, answers)}
+              nodes={() => [viewContextNode(t, onViewContext)]}
+            />}
           </div>
         </div>
       </section>;

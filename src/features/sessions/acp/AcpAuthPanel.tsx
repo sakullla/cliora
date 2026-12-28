@@ -6,6 +6,8 @@ import { formatSkippedProtectedKeysNotice } from '../../../lib/envVars';
 import type { AcpSessionSnapshot } from '../../../types/acp';
 import type { LaunchPreview } from '../../../types/launch';
 import { acpProtocolLoginMethods } from '../acpSession';
+import type { WorkbenchMenuNode } from '../workbenchMenuModel';
+import { AcpMoreMenu } from './AcpMoreMenu';
 import { visibleControls } from './acpView';
 import styles from './acpComposer.module.css';
 
@@ -19,9 +21,10 @@ function errorText(value: unknown): string {
 }
 
 /**
- * Stands in for the composer while the agent waits for a login. Each method the
- * agent can complete over the protocol is a button; a failed login says why and
- * stays here to be tried again. A login the agent runs in its own terminal flow
+ * Stands in for the composer while the agent waits for a login. The first method the
+ * agent can complete over the protocol is the one button; the other ways and the
+ * sign-out are in the menu beside it. A failed login says why and stays here to be
+ * tried again. A login the agent runs in its own terminal flow
  * is confirmed first: the dialog names the program, the target, the directory and
  * the way it logs in, and the arguments stay an array — nothing is joined into a
  * shell line. A sign-out is offered only when the agent published one, and its
@@ -112,41 +115,92 @@ export function AcpAuthPanel({ snapshot, toolName, onAuthenticate, onLoginTermin
     finally { setBusy(''); }
   }
 
+  // The first way the agent lists leads; without one, its own terminal login does.
+  const [primary, ...rest] = methods;
+  const methodName = (method: { id: string; name?: string | null }) => visibleControls(method.name || method.id);
+  const methodLabel = (method: { id: string; name?: string | null }) => loginLabel(methodName(method), t('sessions.acpLoginWith', { name: methodName(method) }));
+  const signingIn = !!busy && busy !== 'terminal' && busy !== 'logout';
+
+  function moreNodes(): WorkbenchMenuNode[] {
+    const nodes: WorkbenchMenuNode[] = rest.map((method) => ({
+      kind: 'action',
+      id: `login-${method.id}`,
+      label: methodLabel(method),
+      detail: method.description ? visibleControls(method.description) : undefined,
+      icon: 'user',
+      dataAttrs: { 'data-acp-login-method': method.id },
+      onSelect: () => { void login(method.id); },
+    }));
+    if (primary && onLoginTerminal) nodes.push({
+      kind: 'action',
+      id: 'login-terminal',
+      label: t('sessions.acpLoginTerminal'),
+      detail: t('sessions.acpLoginTerminalHint', { tool: toolName }),
+      icon: 'terminal',
+      dataAttrs: { 'data-acp-login-terminal': '' },
+      onSelect: () => { void terminal(); },
+    });
+    // Ways this conversation cannot run itself: the terminal login is where they happen.
+    for (const method of others) nodes.push({
+      kind: 'action',
+      id: `login-other-${method.id}`,
+      label: t('sessions.acpLoginTerminalMethod', { name: methodName(method) }),
+      detail: method.description ? visibleControls(method.description) : undefined,
+      icon: 'info',
+      disabled: !onLoginTerminal,
+      dataAttrs: { 'data-acp-login-other': method.id },
+      onSelect: () => { void terminal(); },
+    });
+    if (maySignOut) nodes.push({ kind: 'divider', id: 'login-divider' }, {
+      kind: 'action',
+      id: 'logout',
+      label: t('sessions.acpLogout'),
+      detail: t('sessions.acpLogoutHint', { tool: toolName }),
+      icon: 'arrowLeft',
+      dataAttrs: { 'data-acp-logout': '' },
+      onSelect: () => { void signOut(); },
+    });
+    return nodes;
+  }
+  const hasMore = rest.length > 0 || others.length > 0 || maySignOut || (!!primary && !!onLoginTerminal);
+
   return <section className={styles.auth} data-acp-auth="" data-card="auth" aria-label={t('sessions.acpLoginTitle', { tool: toolName })}>
     <div className={styles.authHead}>
       <strong className={styles.authTitle}><Icon name="lock" size={14} />{t('sessions.acpLoginTitle', { tool: toolName })}</strong>
-      <p className={styles.authHint}>{t('sessions.acpLoginHint', { tool: toolName })}</p>
+      <p className={styles.authHint}>{t(primary ? 'sessions.acpLoginHint' : 'sessions.acpLoginNoMethods', { tool: toolName })}</p>
     </div>
     {reason && <p className={styles.error} role="alert" data-acp-auth-error="">{visibleControls(reason)}</p>}
     {outcome && <p className={styles.authDetail} role="status" data-acp-auth-outcome="">{outcome}</p>}
-    {methods.length > 0 ? <ul className={styles.authMethods}>
-      {methods.map((method) => {
-        const name = visibleControls(method.name || method.id);
-        return <li key={method.id} className={styles.authMethod}>
-          <button
-            type="button"
-            className={styles.button}
-            data-variant={methods.length === 1 ? 'primary' : 'secondary'}
-            disabled={!!busy}
-            aria-busy={busy === method.id || undefined}
-            onClick={() => void login(method.id)}
-          >
-            {busy === method.id ? t('sessions.acpLoginRunning') : loginLabel(name, t('sessions.acpLoginWith', { name }))}
-          </button>
-          {method.description && <span className={styles.authDetail}>{visibleControls(method.description)}</span>}
-        </li>;
-      })}
-    </ul> : <p className={styles.authHint}>{t('sessions.acpLoginNoMethods', { tool: toolName })}</p>}
-    {others.length > 0 && <ul className={styles.authOthers}>
-      {others.map((method) => <li key={method.id}>{t('sessions.acpLoginTerminalMethod', { name: visibleControls(method.name || method.id) })}{method.description ? ` · ${visibleControls(method.description)}` : ''}</li>)}
-    </ul>}
-    {onLoginTerminal && <div className={styles.authTerminal}>
-      <button type="button" className={styles.button} data-variant={methods.length ? 'quiet' : 'primary'} disabled={!!busy} onClick={() => void terminal()}><Icon name="terminal" size={12} />{t('sessions.acpLoginTerminal')}</button>
-      <span className={styles.authDetail}>{t('sessions.acpLoginTerminalHint', { tool: toolName })}</span>
-    </div>}
-    {maySignOut && <div className={styles.authTerminal}>
-      <button type="button" className={styles.button} data-variant="quiet" disabled={!!busy} onClick={() => void signOut()}><Icon name="arrowLeft" size={12} />{t('sessions.acpLogout')}</button>
-      <span className={styles.authDetail}>{t('sessions.acpLogoutHint', { tool: toolName })}</span>
-    </div>}
+    <div className={styles.authActions}>
+      {primary ? <button
+        type="button"
+        className={styles.button}
+        data-variant="primary"
+        data-acp-login-primary=""
+        title={primary.description ? visibleControls(primary.description) : undefined}
+        disabled={!!busy}
+        aria-busy={signingIn || undefined}
+        onClick={() => void login(primary.id)}
+      >
+        {signingIn ? t('sessions.acpLoginRunning') : methodLabel(primary)}
+      </button> : onLoginTerminal && <button
+        type="button"
+        className={styles.button}
+        data-variant="primary"
+        data-acp-login-primary=""
+        title={t('sessions.acpLoginTerminalHint', { tool: toolName })}
+        disabled={!!busy}
+        aria-busy={busy === 'terminal' || undefined}
+        onClick={() => void terminal()}
+      >
+        <Icon name="terminal" size={12} />{t('sessions.acpLoginTerminal')}
+      </button>}
+      {hasMore && <AcpMoreMenu
+        label={t('sessions.acpLoginMore')}
+        disabled={!!busy}
+        triggerAttrs={{ 'data-acp-auth-more': '' }}
+        nodes={moreNodes}
+      />}
+    </div>
   </section>;
 }

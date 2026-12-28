@@ -561,6 +561,30 @@ export const workbenchScenes = [
   { name: 'workbench-acp-elicitation', title: 'Chat/ACP · Agent 表单提问阻塞卡', state: 'layer-1 elicitation form dock', acpMode: 'elicitation', run: async (page, { t }) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); await page.locator('[data-acp-ask-dock]').waitFor(); } },
   { name: 'workbench-acp-auth', title: 'Chat/ACP · CLI 登录鉴权卡', state: 'layer-1 auth required panel', acpMode: 'auth', run: async (page, { t }) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); await page.locator('[data-acp-auth]').waitFor(); } },
   { name: 'workbench-acp-ended', title: 'Chat/ACP · 会话断开与恢复条', state: 'ended/disconnected recovery bar', acpMode: 'ended', run: async (page, { t }) => { await page.locator('[data-acp-state="closed"]').waitFor(); } },
+  // The menus that hold what the cards and the toolbar no longer show: one click, everything readable.
+  { name: 'workbench-acp-approval-more', title: 'Chat/ACP · 审批卡的更多菜单', state: 'approval card more menu open', acpMode: 'permission', run: async (page) => { await page.locator('[data-permission-more]').click(); await page.locator('[data-permission-always-rule]').waitFor(); } },
+  { name: 'workbench-acp-auth-more', title: 'Chat/ACP · 登录卡的其他方式', state: 'auth card more menu open', acpMode: 'auth', run: async (page) => { await page.locator('[data-acp-auth-more]').click(); await page.locator('[data-acp-login-terminal]').waitFor(); } },
+  { name: 'workbench-acp-ended-more', title: 'Chat/ACP · 结束卡的其他操作', state: 'ended card more menu open', acpMode: 'ended', run: async (page) => { await page.locator('[data-acp-ended-more]').click(); await page.locator('[data-acp-ended-diagnostics]').waitFor(); } },
+  {
+    name: 'workbench-acp-diff-more', title: 'Chat/ACP · 差异视图的更多菜单', state: 'one toolbar row, its more menu open', acpMode: 'review',
+    run: async (page) => {
+      await page.locator('[data-tool="inspector"]').click();
+      await page.locator('[data-acp-inspector-file]').first().click();
+      const drawer = page.locator('[data-acp-diff-drawer]');
+      await drawer.locator('[data-diff-hunk-group="1"]').waitFor();
+      await drawer.locator('[data-acp-diff-drawer-more]').click();
+      await page.locator('[data-acp-diff-more-item="copy-path"]').waitFor();
+    },
+  },
+  {
+    name: 'workbench-acp-plan-more', title: 'Chat/ACP · 从更多查看已完成的计划', state: 'finished plan opened from the title bar menu', acpMode: 'conversation',
+    run: async (page) => {
+      await page.locator('[data-acp-body="acp1"] table').waitFor();
+      await page.locator('[data-tool="more"]').click();
+      await page.locator('[data-acp-menu-plan]').click();
+      await page.locator('[data-acp-plan-anchor] details[open]').waitFor();
+    },
+  },
   { name: 'workbench-acp-queue', title: 'Chat/ACP · 运行中排队与单行状态微条', state: 'running turn + layer-2 calm status/queue bar', acpMode: 'queue', run: async (page, { t }) => { await page.locator('[data-acp-state="running"]').waitFor(); await page.locator('[data-acp-queue]').waitFor(); } },
   { name: 'workbench-acp-diff-drawer', title: 'Chat/ACP · 变更与 Diff 审查抽屉', state: 'focused changes & diff review drawer', acpMode: 'conversation', run: async (page, { t }) => { await page.locator('[data-tool="inspector"]').click(); await page.locator('[data-acp-inspector]').waitFor(); const firstFile = page.locator('[data-acp-inspector-file]').first(); if (await firstFile.count()) { await firstFile.click(); await page.locator('[data-acp-diff-drawer]').waitFor(); } } },
   { name: 'workbench-acp-diff-error', title: 'Chat/ACP · Diff 读取失败清晰错误态', state: 'diff drawer file read error card', acpMode: 'diff-error', run: async (page, { t }) => { await page.locator('[data-tool="inspector"]').click(); await page.locator('[data-acp-inspector]').waitFor(); const scope = page.locator('[data-acp-inspector-scopes]').getByRole('radio', { name: /工作树|Git|worktree/i }).first(); if (await scope.count()) await scope.click(); await page.locator(`[data-acp-inspector-file="${acpDiffMissing}"]`).click(); await page.locator('[data-acp-diff-error-card]').waitFor(); } },

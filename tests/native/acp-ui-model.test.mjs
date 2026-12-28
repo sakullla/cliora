@@ -6,9 +6,12 @@ import {
   findSubagentInTree,
   groupTimelineItems,
   isGroupableTool,
+  finishedPlanLabel,
   locateTimelineAnchor,
+  planProgress,
   resolveActivePlan,
 } from '../../src/features/sessions/acp/timelineModel.ts';
+import { changedFileSet } from '../../src/features/sessions/acp/changedFilesModel.ts';
 import {
   evaluateConvergenceStep,
   evaluateScrollFollowTransition,
@@ -353,4 +356,22 @@ test('workbenchGridModel handles 2-4 pane topologies and collapses cleanly at 72
   const narrow = resolveEffectiveGrid(saved, { stageWidth: 720, focusedSessionId: 's3', availableSessionIds: sessions });
   assert.equal(narrow.effectiveTopology, '1');
   assert.deepEqual(narrow.visiblePanes, ['s3']);
+});
+
+test('a plan is finished only when every step was completed or skipped', () => {
+  const steps = (...statuses) => statuses.map((status) => ({ content: status, priority: 'medium', status }));
+  assert.equal(planProgress(steps('completed', 'skipped', 'done')).finished, true);
+  for (const open of ['pending', 'in_progress', 'failed']) assert.equal(planProgress(steps('completed', open)).finished, false, open);
+  assert.equal(planProgress([]).finished, false);
+  assert.equal(finishedPlanLabel({ timeline: [], plan: steps('completed', 'skipped') }), '1/2');
+  assert.equal(finishedPlanLabel({ timeline: [], plan: steps('completed', 'failed') }), undefined);
+  // Prose without steps cannot say it is finished, so it stays in view.
+  assert.equal(finishedPlanLabel({ timeline: [{ kind: 'plan', id: 'p', planId: 'p', entries: [], markdown: '# 计划', subagent: null }], plan: [] }), undefined);
+});
+
+test('changed files compare as one set, whatever way each source writes the path', () => {
+  const set = (...paths) => changedFileSet('C:/work', paths.map((path) => ({ path })));
+  assert.deepEqual(set('C:/work/src/a.ts', 'src/b.ts'), set('src\\b.ts', 'src/a.ts', 'C:/work/src/a.ts'));
+  assert.equal(set('src/a.ts', 'C:/work/src/a.ts').count, 1);
+  assert.notEqual(set('src/a.ts').key, set('src/b.ts').key);
 });

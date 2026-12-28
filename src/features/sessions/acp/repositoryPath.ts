@@ -4,6 +4,9 @@ import { decodeFileUrl, displayPath, fileChipParts, insideDirectory } from './ac
 /** Repository root of the conversation's directory; null when it is not known (remote, no Git). */
 export const AcpRepositoryRootContext = createContext<string | null>(null);
 
+/** The files behind the change count in the title bar (`changedFileSet().key`). */
+export const AcpSessionChangesContext = createContext<string>('');
+
 type GitRoot = { mainCheckout: string; worktree?: string | null; isWorktree?: boolean };
 
 /**

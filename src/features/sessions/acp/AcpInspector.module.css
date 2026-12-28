@@ -979,23 +979,19 @@
 }
 
 .worktreeBranchChip > svg { flex: none; }
-.worktreeBranchName, .worktreeBranchChip > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.worktreeBranchChip > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
-.drawerScopeGroup {
+.diffScopeBtn {
+  appearance: none;
+  box-shadow: none;
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: var(--space-0_5);
-}
-
-.drawerScopeBtn {
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--control-h-xs);
-  padding: 0 var(--space-1_5);
+  gap: var(--space-1);
+  min-height: 26px;
+  padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
-  box-shadow: none;
   background: transparent;
   color: var(--text-2);
   font: inherit;
@@ -1005,12 +1001,11 @@
   cursor: pointer;
 }
 
-.drawerScopeBtn:hover:not(:disabled) { color: var(--text); background: var(--row-hover); box-shadow: none; }
-.drawerScopeBtn[data-active] { background: var(--selected); color: var(--text); font-weight: var(--fw-semibold); }
-.drawerScopeBtn:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+.diffScopeBtn:hover:not(:disabled), .diffScopeBtn[aria-expanded='true'] { background: var(--row-hover); color: var(--text); box-shadow: none; }
+.diffScopeBtn:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 
-/* File identity and the close button stay on the same line at every width.
-   A narrow drawer gives the scope and file navigation a line of their own. */
+/* One line at every width: the open file, its lines, the files beside it, the scope, More
+   and close. A narrow drawer drops the notes, then the folder and the counter. */
 .diffToolbar {
   position: relative;
   display: flex;
@@ -1053,111 +1048,23 @@
 .diffToolbarChip[data-change='add'] { color: var(--success); }
 .diffToolbarChip[data-change='delete'] { color: var(--danger); }
 .diffToolbarChip[data-change='modify'] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.diffToolbarBranch { flex: 0 2 auto; max-width: 160px; overflow: hidden; }
-@media (hover: hover) {
-  .diffToolbarStart:not(:hover, :focus-within) .diffCopyPath:not([data-copy-result]) { opacity: 0; }
-}
+.diffToolbarNote { flex: none; }
 
 @container acp-review (width < 1200px) {
-  .diffBackLabel, .diffToolbarEnd > [data-acp-diff-drawer-locate] > span,
-  .diffToolbarEnd > [data-acp-diff-drawer-open-external] > span { display: none; }
+  .diffBackLabel { display: none; }
   .diffBackBtn { padding-inline: var(--space-1_5); }
-  .diffToolbarEnd > :is([data-acp-diff-drawer-locate], [data-acp-diff-drawer-open-external]) {
-    width: 26px;
-    height: 26px;
-    justify-content: center;
-    padding: 0;
-  }
 }
-@container acp-review (width < 880px) {
-  .diffToolbar { --diff-compact: 1; }
-  .diffToolbarStats, .diffToolbarBranch,
-  .diffToolbarEnd > [data-acp-diff-drawer-open-external] { display: none; }
-  .diffToolbar[data-multiple], .diffToolbar:has(.drawerScopeGroup > :nth-child(3)) {
-    display: grid;
-    grid-template-columns: minmax(140px, 1fr) auto;
-    row-gap: var(--space-1);
-  }
-  .diffToolbarCenter {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    justify-content: space-between;
-    flex-wrap: wrap;
-  }
-  .diffToolbarEnd { grid-column: 2; grid-row: 1; }
-}
-@container acp-review (max-width: 620px) {
-  .diffToolbar {
-    display: grid;
-    grid-template-columns: minmax(140px, 1fr) auto;
-    gap: var(--space-1);
-    padding-inline: var(--space-2);
-  }
-  .diffToolbarStart { gap: var(--space-1); }
+@container acp-review (width < 620px) {
+  .diffToolbar { gap: var(--space-1); padding-inline: var(--space-2); }
+  .diffToolbarNote { display: none; }
   .diffToolbarPath { min-width: 0; }
-}
-@container acp-review (max-width: 520px) {
-  .diffToolbarEnd { gap: var(--space-0_5); }
   .diffToolbarChip { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
-
-.diffMoreWrap {
-  position: relative;
-  display: inline-flex;
-  flex: none;
-}
-
-.diffMoreMenu {
-  position: absolute;
-  top: calc(100% + var(--space-1));
-  right: 0;
-  z-index: 30;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 180px;
-  padding: var(--space-1);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--acp-surface, var(--surface));
-  box-shadow: var(--shadow-md);
-}
-
-.diffMoreItem {
-  appearance: none;
-  box-shadow: none;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  width: 100%;
-  gap: var(--space-2);
-  min-height: 28px;
-  padding: 0 var(--space-2);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: var(--fs-micro);
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.diffMoreItem:hover:not(:disabled),
-.diffMoreItem:focus-visible {
-  background: var(--row-hover);
-  box-shadow: none;
-  outline: none;
-}
-
-.diffMoreItem:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.diffMoreItem[data-tone='danger'] {
-  color: var(--danger);
+@container acp-review (width < 440px) {
+  .diffToolbarStart { gap: var(--space-1); }
+  .diffToolbar [data-acp-diff-drawer-counter] { display: none; }
+  .diffToolbarEnd, .diffToolbarCenter { gap: var(--space-0_5); }
+  .diffScopeBtn { padding-inline: var(--space-1); }
 }
 
 .diffStatusMark {
@@ -1257,8 +1164,7 @@
   .fileRow,
   .diffBackBtn,
   .diffFilePill,
-  .diffHunkBtn,
-  .drawerScopeBtn {
+  .diffHunkBtn {
     transition: none;
   }
 }

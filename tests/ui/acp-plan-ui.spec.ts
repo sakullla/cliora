@@ -85,6 +85,43 @@ test('live streaming plan + item(kind: plan) renders at single fixed anchor, sta
   await expect(body.locator('[data-acp-plan-anchor]')).toHaveCount(0);
 });
 
+test('a finished plan leaves the conversation and opens from the More menu; a failed step keeps its line', async ({ page }) => {
+  const finished = FIVE_STEP_PLAN.map((entry, index) => ({ ...entry, status: index === 4 ? 'skipped' as const : 'completed' as const }));
+  await installAcpMock(page, {
+    conversations: [snapshot({ id: 'a1', plan: finished, timeline: [agentMessage('m1', '全部完成。')] })],
+  });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  await expect(body).toContainText('全部完成。');
+  await expect(body.locator('[data-acp-plan-anchor]')).toHaveCount(0);
+
+  // One click on More shows the entry with the progress; it opens the plan with every step.
+  await page.locator('[data-tool="more"]').click();
+  const entry = page.locator('[data-workbench-menu="root"] [data-acp-menu-plan]');
+  await expect(entry).toContainText('4/5');
+  await entry.click();
+  const plan = body.locator('[data-acp-plan-anchor] > [data-acp-plan]');
+  await expect(plan).toHaveJSProperty('open', true);
+  await expect(plan.locator('ol > li')).toHaveCount(5);
+  await expect(plan.locator('summary')).toBeFocused();
+  // Folding it gives the line back.
+  await plan.locator('summary').press('Enter');
+  await expect(body.locator('[data-acp-plan-anchor]')).toHaveCount(0);
+
+  // A new step, then a failed one: both show the line again, and the menu drops its entry.
+  for (const status of ['in_progress', 'failed']) {
+    await page.evaluate(({ entries, seq }) => {
+      (window as any).__acpEvent({ sessionId: 'a1', seq, kind: 'plan', entries });
+    }, { entries: finished.map((item, index) => (index === 4 ? { ...item, status } : item)), seq: status === 'failed' ? 3 : 2 });
+    await expect(plan).toBeVisible();
+    await expect(plan).toHaveJSProperty('open', false);
+  }
+  await expect(plan.locator('[data-acp-plan-failed]')).toBeVisible();
+  await page.locator('[data-tool="more"]').click();
+  await expect(page.locator('[data-workbench-menu="root"]')).toBeVisible();
+  await expect(page.locator('[data-acp-menu-plan]')).toHaveCount(0);
+});
+
 test('main plan stays isolated at fixed anchor while subagent plan lives inside AcpSubagentInspector', async ({ page }) => {
   const mainPlan = [
     { content: 'Main session step 1', priority: 'high' as const, status: 'completed' as const },

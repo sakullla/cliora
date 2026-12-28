@@ -54,8 +54,158 @@ test('permission card supports 1/2/3 shortcuts outside inputs, Escape minimizes 
   // Re-expand and press "1" outside inputs to approve once.
   await page.locator('[data-acp-ask-expand]').click();
   await expect(dock).toBeVisible();
+
+  // The rest of the card is one click away. A digit inside the menu answers nothing, Esc closes only the menu.
+  await expect(dock.getByText('暂不处理')).toHaveCount(0);
+  const more = dock.locator('[data-permission-more]');
+  await more.click();
+  const menu = page.locator('[data-workbench-menu="root"]');
+  await expect(menu.locator('[data-acp-ask-context]')).toBeFocused();
+  await expect(menu.locator('[data-permission-dismiss]')).toBeVisible();
+  await expect(menu.locator('[data-permission-always-rule]')).toContainText('git status');
+  await page.keyboard.press('1');
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(more).toBeFocused();
+  await expect(dock).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__acpTest.answers)).toEqual([]);
   await page.keyboard.press('1');
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.answers)).toEqual([['a1', 'perm-1', 'allow-once']]);
+});
+
+test('the approval menu saves the offered rule only when its own entry is chosen', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1', state: 'waiting_permission', pending: ['perm-1'],
+      timeline: [toolItem('call-1', {
+        title: 'git status --short', toolKind: 'execute', status: 'pending',
+        permission: {
+          requestId: 'perm-1', subject: null, description: null, outcome: null,
+          options: [{ optionId: 'allow-once', name: '允许一次', kind: 'allow_once' }],
+          ruleCandidate: { toolKind: 'execute', commandPrefix: 'git status', label: 'git status' },
+        },
+      })],
+    })],
+  });
+  await openWorkbench(page);
+  const more = page.locator('[data-permission-more]');
+  await more.click();
+  // Viewing the step answers nothing and saves nothing.
+  await page.locator('[data-workbench-menu="root"] [data-acp-ask-context]').click();
+  expect(await page.evaluate(() => [(window as any).__acpTest.answers, (window as any).__acpTest.ruleAdds])).toEqual([[], []]);
+  await more.click();
+  await page.locator('[data-permission-always-rule]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.ruleAdds)).toEqual([['a1', 'perm-1']]);
+});
+
+test('numbered labels are the one way between approvals, and "not now" leaves only the shown request', async ({ page }) => {
+  const ask = (id: string) => toolItem(`call-${id}`, {
+    title: `运行 ${id}`, toolKind: 'execute', status: 'pending',
+    permission: {
+      requestId: id, subject: `npm run ${id}`, description: null, outcome: null,
+      options: [
+        { optionId: 'allow-once', name: '允许一次', kind: 'allow_once' },
+        { optionId: 'allow-always', name: '总是允许', kind: 'allow_always' },
+        { optionId: 'reject-once', name: '拒绝', kind: 'reject_once' },
+      ],
+    },
+  });
+  await installAcpMock(page, {
+    conversations: [snapshot({ id: 'a1', state: 'waiting_permission', pending: ['p1', 'p2', 'p3'], timeline: [ask('p1'), ask('p2'), ask('p3')] })],
+  });
+  await openWorkbench(page);
+  const dock = page.locator('[data-acp-ask-dock="expanded"]');
+  const tab = (id: string) => dock.locator(`[data-ask-tab="${id}"]`);
+  await expect(dock.locator('[data-acp-ask-prev], [data-acp-ask-next], [data-acp-ask-index]')).toHaveCount(0);
+
+  await tab('p1').focus();
+  for (const [key, id] of [['ArrowRight', 'p2'], ['End', 'p3'], ['ArrowRight', 'p1'], ['ArrowLeft', 'p3'], ['Home', 'p1'], ['ArrowDown', 'p2']]) {
+    await page.keyboard.press(key);
+    await expect(tab(id)).toBeFocused();
+    await expect(tab(id)).toHaveAttribute('aria-selected', 'true');
+    await expect(dock).toHaveAttribute('data-active-request-id', id);
+  }
+  // Every option with a digit keeps its button; a lasting one is only focused by its digit.
+  await expect(dock.locator('[data-shortcut]')).toHaveCount(3);
+  await page.keyboard.press('2');
+  await expect(dock.locator('[data-option-kind="allow_always"]')).toBeFocused();
+  expect(await page.evaluate(() => (window as any).__acpTest.answers)).toEqual([]);
+
+  // The arrows reach the menu after the last option.
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await expect(dock.locator('[data-permission-more]')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.locator('[data-permission-dismiss]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.answers)).toEqual([['a1', 'p2', null]]);
+});
+
+test('login keeps one main action; the other ways, the terminal and the sign-out sit in one menu', async ({ page }) => {
+  const agent = snapshot({ id: 'template' }).agent!;
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1', state: 'auth_required', nativeSessionId: null,
+      agent: {
+        ...agent, logout: true,
+        authMethods: [
+          { id: 'chatgpt', name: 'ChatGPT', description: '在浏览器中完成授权', type: 'agent' },
+          { id: 'sso', name: '企业账号', description: '由公司登录页完成', type: 'agent' },
+          { id: 'key', name: 'API 密钥', description: '设置 OPENAI_API_KEY', type: 'env_var' },
+        ],
+      } as typeof agent,
+    })],
+  });
+  await openWorkbench(page);
+  const card = page.locator('[data-acp-auth]');
+  await expect(card.locator('button')).toHaveCount(2);
+  await expect(card.locator('[data-variant="primary"]')).toHaveText(/ChatGPT/);
+
+  const more = card.locator('[data-acp-auth-more]');
+  await more.click();
+  const menu = page.locator('[data-workbench-menu="root"]');
+  await expect(menu.locator('[data-acp-login-method="sso"]')).toContainText('由公司登录页完成');
+  await expect(menu.locator('[data-acp-login-terminal]')).toBeVisible();
+  await expect(menu.locator('[data-acp-login-other="key"]')).toContainText('OPENAI_API_KEY');
+
+  // Signing out and the terminal login still ask first; refusing runs neither.
+  await menu.locator('[data-acp-logout]').click();
+  const confirmation = page.locator('dialog[open]').filter({ has: page.locator('#confirmation-message') });
+  await expect(confirmation).toContainText('C:/work');
+  await page.keyboard.press('Escape');
+  await expect(card.locator('[data-acp-auth-outcome]')).toBeVisible();
+  await more.click();
+  await menu.locator('[data-acp-login-terminal]').click();
+  await expect(confirmation).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(confirmation).toHaveCount(0);
+  expect(await page.evaluate(() => [(window as any).__acpTest.logouts, (window as any).__acpTest.launches])).toEqual([[], []]);
+
+  await more.click();
+  await menu.locator('[data-acp-login-method="sso"]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.authentications)).toEqual([['a1', 'sso']]);
+});
+
+test('a failed turn offers retry, with editing and the error text in its menu', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1', lastTurnReason: 'failed',
+      timeline: [
+        { kind: 'message', id: 'u1', role: 'user', text: '检查构建', truncated: false, turnId: 'turn-1', subagent: null },
+        { kind: 'notice', id: 'n1', level: 'error', code: 'prompt_failed', text: 'agent 未能完成本轮：连接中断', turnId: 'turn-1', subagent: null },
+        { kind: 'turn', id: 't1', turnId: 'turn-1', reason: 'failed', subagent: null } as any,
+      ],
+    })],
+  });
+  await openWorkbench(page);
+  const actions = page.locator('[data-acp-turn-retry]');
+  await expect(actions.locator('button')).toHaveCount(2);
+  await expect(actions.locator('[data-acp-retry="send"]')).toBeVisible();
+  await actions.locator('[data-acp-retry-more]').click();
+  const menu = page.locator('[data-workbench-menu="root"]');
+  await expect(menu.getByRole('menuitem')).toHaveCount(2);
+  await menu.locator('[data-acp-retry="edit"]').click();
+  await expect(page.locator('[data-acp-input-wrap] textarea')).toHaveValue('检查构建');
+  expect(await page.evaluate(() => (window as any).__acpTest.prompts.length)).toBe(0);
 });
 
 test('multiple concurrent ordinary permissions expose batch approval and resolve serially', async ({ page }) => {
@@ -249,11 +399,16 @@ test('ended session shows recovery bar with Resume/New/Export and endpoint recon
   const ended = page.locator('[data-acp-body="a1"] [data-acp-ended]');
   await expect(ended).toBeVisible();
   await expect(ended.locator('[data-acp-ended-resume]')).toBeVisible();
-  await expect(ended.locator('[data-acp-ended-new]')).toBeVisible();
-  await expect(ended.locator('[data-acp-ended-export]')).toBeVisible();
+  // One main action; everything else shows after one click.
+  await expect(ended.locator('[data-acp-ended-resume][data-variant="primary"]')).toHaveCount(1);
+  await expect(ended.locator('button')).toHaveCount(2);
+  const more = ended.locator('[data-acp-ended-more]');
+  const menu = page.locator('[data-workbench-menu="root"]');
+  await more.click();
+  for (const id of ['new', 'terminal', 'export', 'diagnostics']) await expect(menu.locator(`[data-acp-ended-${id}]`)).toBeVisible();
 
   // Export Markdown dialog opens cleanly from ended bar.
-  await ended.locator('[data-acp-ended-export]').click();
+  await menu.locator('[data-acp-ended-export]').click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.keyboard.press('Escape');
 
@@ -263,7 +418,8 @@ test('ended session shows recovery bar with Resume/New/Export and endpoint recon
 
   // Switch back to ended a1 and verify New conversation launches cleanly.
   await endedTab.click();
-  await ended.locator('[data-acp-ended-new]').click();
+  await more.click();
+  await menu.locator('[data-acp-ended-new]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.launches.length)).toBe(2);
 });
 

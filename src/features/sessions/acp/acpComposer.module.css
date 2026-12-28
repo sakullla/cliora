@@ -963,7 +963,7 @@
 .auth { border-color: var(--acp-approval-border); }
 .auth > *, .endedBar > .endedMain { flex: none; min-width: 0; }
 .auth .button, .endedActions .button { white-space: normal; overflow-wrap: anywhere; }
-.authHead, .authMethod, .authTerminal {
+.authHead {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2_5); min-width: 0;
 }
 .authTitle {
@@ -971,13 +971,10 @@
   font-size: var(--fs-control); font-weight: var(--fw-semibold); overflow-wrap: anywhere;
 }
 .authTitle > svg { flex: none; color: var(--warning); }
-.authHint, .authDetail, .authOthers {
+.authHint, .authDetail {
   margin: 0; min-width: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.5; overflow-wrap: anywhere;
 }
-.authMethods { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
-.authDetail { flex: 1 1 12em; }
-.authOthers { padding: 0; list-style: none; }
-.authTerminal .button[data-variant='quiet'] { padding-inline: var(--space-1); color: var(--text); }
+.authActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .auth .error, .endedBar > .error { flex: none; max-height: 5lh; overflow: auto; scrollbar-width: thin; }
 
 .endedMain { display: flex; flex-direction: column; gap: var(--space-2); }
@@ -990,7 +987,7 @@
 .endedTurn { color: var(--warning); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
 .endedBar[data-failed] :is(.endedTurn, .endedGlyph) { color: var(--danger); }
 .endedActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; }
-.endedTool { padding-inline: var(--space-2); }
+.endedWorking { color: var(--text-2); font-size: var(--fs-caption); }
 .endedExtras {
   display: flex; flex-direction: column; gap: var(--space-2);
   min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
@@ -1278,8 +1275,6 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--text-2); font-size: var(--fs-caption); line-height: 1.6;
 }
-.askPager { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); }
-.askPagerIndex { color: var(--text-2); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .askHeadAction, .askExpandButton {
   appearance: none; box-shadow: none;
   display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
@@ -1573,10 +1568,6 @@ button.historyMain:focus-visible::before { outline: var(--focus-ring); outline-o
 .skeletonTitle { width: min(22em, 60%); }
 .skeletonButton { display: block; width: 56px; height: 22px; margin: var(--space-1) 0 var(--space-1) auto; border-radius: var(--radius-sm); background: var(--surface-2); }
 
-@container acp-body (max-width: 900px) {
-  .endedTool > span { display: none; }
-  .endedActions .endedTool { width: var(--control-h-sm); padding: 0; }
-}
 @container acp-body (max-width: 680px) {
   .askShortcutHint { display: none; }
 }
@@ -1584,9 +1575,6 @@ button.historyMain:focus-visible::before { outline: var(--focus-ring); outline-o
 @container acp-body (max-width: 560px) {
   .settingsSummary { max-width: 10ch; }
   .auth, .endedBar { padding: var(--space-2_5); }
-  .authDetail { flex-basis: 9em; }
-  .endedActions { gap: var(--space-1); }
-  .endedActions .button:not(.endedTool) { padding-inline: var(--space-2); }
   .endedExtras { gap: var(--space-1); }
 }
 

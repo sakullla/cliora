@@ -2,6 +2,7 @@ import { reviewStatus } from './diffCommentsModel';
 import {
   Fragment,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MutableRefObject,
   type ReactNode,
   useCallback,
   useContext,
@@ -75,6 +76,14 @@ const SKIP_EXPAND_STEP = 20;
 /** Syntax highlighting safety bounds for Diff views (R8, ADR-6). */
 const DIFF_HIGHLIGHT_MAX_ROWS = 800;
 const DIFF_HIGHLIGHT_MAX_SIDE_CHARS = 24_000;
+
+/** How a toolbar outside the diff steps between its changes. */
+export type AcpDiffHunkNav = {
+  count: number;
+  /** Some change is not kept yet, so "next" skips the kept ones. */
+  unreviewed: boolean;
+  step: (delta: -1 | 1) => void;
+};
 
 type DisplaySkipRow = NumberedDiffSkipRow & { skipKey: string };
 type DisplayRow = DisplaySkipRow | NumberedDiffLineRow;
@@ -380,6 +389,7 @@ export function AcpDiff({
   hideStats = false,
   hidePath = false,
   embeddedActions,
+  toolbar,
   forceOpen = false,
   directory,
   onOpenPath,
@@ -417,6 +427,9 @@ export function AcpDiff({
   hidePath?: boolean;
   /** Optional inline actions placed in the slim embedded header (e.g. locate step). */
   embeddedActions?: ReactNode;
+  /** The surrounding toolbar owns the view tools: the diff follows its wrapping, keeps a
+   *  heading only for a labelled piece, and hands over how to step between changes. */
+  toolbar?: { wrap: boolean; navRef?: MutableRefObject<AcpDiffHunkNav | null> };
   /** Forces the diff open when search or navigation lands inside it. */
   forceOpen?: boolean;
   /** Session working directory; enables direct file opening when `path` lies inside. */
@@ -461,7 +474,8 @@ export function AcpDiff({
   const [highlightedHunkIndex, setHighlightedHunkIndex] = useState<number | null>(null);
   const [pendingScrollHunk, setPendingScrollHunk] = useState<{ index: number; nonce: number } | null>(null);
   const lastScrolledNonceRef = useRef(-1);
-  const [wrap, setWrap] = useViewMemory(memoryKey && `${memoryKey}:wrap`, true);
+  const [ownWrap, setWrap] = useViewMemory(memoryKey && `${memoryKey}:wrap`, true);
+  const wrap = toolbar?.wrap ?? ownWrap;
   const [revealedKept, setRevealedKept] = useState<ReadonlySet<string>>(() => new Set());
   const [draftTarget, setDraftTarget] = useState<CommentDraftTarget | null>(null);
   const [draftBody, setDraftBody] = useState('');
@@ -792,6 +806,14 @@ export function AcpDiff({
     if (next >= 0) jumpToHunk(next);
   }, [hunks.length, safeActiveHunkIndex, jumpToHunk, hasUnreviewed, hunkRanges, hunkReview]);
 
+  const navRef = toolbar?.navRef;
+  useEffect(() => {
+    if (!navRef) return undefined;
+    const nav: AcpDiffHunkNav = { count: hunks.length, unreviewed: !!hasUnreviewed, step: stepHunk };
+    navRef.current = nav;
+    return () => { if (navRef.current === nav) navRef.current = null; };
+  }, [navRef, hunks.length, hasUnreviewed, stepHunk]);
+
   useEffect(() => {
     if (!pendingScrollHunk || !expanded) return;
     if (pendingScrollHunk.nonce === lastScrolledNonceRef.current) return;
@@ -900,7 +922,7 @@ export function AcpDiff({
     }
   }
 
-  const hunkNav = canNavigateHunks && hunks.length > 1 ? <span
+  const hunkNav = canNavigateHunks && hunks.length > 1 && !navRef ? <span
     className={inspectorStyles.diffHunkNav}
     role="group"
     aria-label={isZh ? '改动块导航' : 'Diff hunk navigation'}
@@ -937,7 +959,7 @@ export function AcpDiff({
     </button>
   </span> : null;
 
-  const viewModeToggle = canWrapToggle ? <span
+  const viewModeToggle = canWrapToggle && !toolbar ? <span
     className={styles.diffViewModeGroup}
     role="group"
     aria-label={isZh ? 'Diff 视图模式' : 'Diff view mode'}
@@ -965,7 +987,7 @@ export function AcpDiff({
     </button>
   </span> : null;
 
-  const wrapButton = canWrapToggle ? <button
+  const wrapButton = canWrapToggle && !toolbar ? <button
     type="button"
     className={styles.codeToggle}
     data-diff-wrap=""
@@ -981,7 +1003,7 @@ export function AcpDiff({
     : patchResult === 'failed'
       ? t('sessions.acpCopyFailed')
       : t('sessions.acpDiffCopyPatch');
-  const copyPatchButton = canWrapToggle ? <button
+  const copyPatchButton = canWrapToggle && !toolbar ? <button
     type="button"
     className={styles.codeToggle}
     data-diff-copy-patch=""
@@ -1524,28 +1546,6 @@ export function AcpDiff({
     return out;
   }
 
-  const keptCount = hunkReview ? hunkRanges.filter((range) => hunkReview.kept.has(range.hash)).length : 0;
-  const reviewedChip = hunkReview && expanded && hunkRanges.length > 1 ? <span
-    className={styles.diffReviewedChip}
-    data-diff-reviewed={`${keptCount}/${hunkRanges.length}`}
-    data-complete={keptCount === hunkRanges.length || undefined}
-    title={t('sessions.acpDiffReviewedHint', { kept: keptCount, total: hunkRanges.length })}
-  >
-    {keptCount === hunkRanges.length && <Icon name="check" size={10} />}
-    <span>{t('sessions.acpDiffReviewedCount', { kept: keptCount, total: hunkRanges.length })}</span>
-  </span> : null;
-  const fileCommentChip = canComment && fileComments.length > 0 && fileComments.length !== allComments?.length ? <span
-    className={styles.diffCommentBadge}
-    data-diff-file-comment-count={fileComments.length}
-    title={t('sessions.acpDiffFileCommentCount', { count: fileComments.length })}
-    // A bare span cannot carry an aria-label; the icon-plus-count badge is one labelled image.
-    role="img"
-    aria-label={t('sessions.acpDiffFileCommentCount', { count: fileComments.length })}
-  >
-    <Icon name="chat" size={10} />
-    <span aria-hidden="true">{fileComments.length}</span>
-  </span> : null;
-
   function renderUnifiedBody(): ReactNode[] {
     return renderGroupedRows(shown, unifiedHunkLookup, renderUnifiedRow, 'unified');
   }
@@ -1576,7 +1576,7 @@ export function AcpDiff({
         }}>{t('sessions.acpDiffCommentDelete')}</button>
       </div>
     </div>}
-    {embedded
+    {toolbar && !label ? null : embedded
       ? <div
         className={styles.diffHeadEmbedded}
         data-compact-head={(!label && hidePath) || undefined}
@@ -1589,8 +1589,6 @@ export function AcpDiff({
             {diff.added > 0 && <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: diff.added })}</span>}
             {diff.removed > 0 && <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: diff.removed })}</span>}
           </span>}
-          {reviewedChip}
-          {fileCommentChip}
           {hunkNav}
         </span>
         <span className={styles.diffHeadTools}>

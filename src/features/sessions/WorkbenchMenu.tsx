@@ -4,9 +4,11 @@ import { Icon } from '../../components/Icon';
 import rowMenuStyles from '../../components/RowMenu.module.css';
 import styles from './SessionWorkbench.module.css';
 import {
+  computeAnchoredMenuPosition,
   computeRootMenuPosition,
   computeSubmenuPosition,
   type MenuPoint,
+  type MenuRect,
   type SubmenuPosition,
   type WorkbenchMenuAction,
   type WorkbenchMenuNode,
@@ -23,6 +25,8 @@ export type WorkbenchMenuProps = {
   menuKey: string;
   nodes: readonly WorkbenchMenuNode[];
   anchor: { x: number; y: number };
+  /** The button the menu belongs to; the menu then never covers it. */
+  anchorRect?: MenuRect;
   ariaLabel: string;
   trigger: HTMLElement | null;
   fallbackFocusSelector?: string;
@@ -39,6 +43,7 @@ export function WorkbenchMenu({
   menuKey,
   nodes,
   anchor,
+  anchorRect,
   ariaLabel,
   trigger,
   fallbackFocusSelector,
@@ -140,17 +145,17 @@ export function WorkbenchMenu({
     }
     const node = rootRef.current;
     if (!node) return;
-    const next = computeRootMenuPosition(
-      anchor,
-      { width: node.offsetWidth, height: node.offsetHeight },
-      { width: window.innerWidth, height: window.innerHeight },
-    );
+    const size = { width: node.offsetWidth, height: node.offsetHeight };
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const next = anchorRect
+      ? computeAnchoredMenuPosition(anchorRect, size, viewport)
+      : computeRootMenuPosition(anchor, size, viewport);
     setRootBox((prev) => (prev && prev.left === next.left && prev.top === next.top ? prev : next));
     const active = document.activeElement;
     if (keyChanged || !active || (!node.contains(active) && !submenuRef.current?.contains(active))) {
       enabledMenuItems(node)[0]?.focus({ preventScroll: true });
     }
-  }, [menuKey, anchor.x, anchor.y, nodes, clearHoverTimer]);
+  }, [menuKey, anchor.x, anchor.y, anchorRect, nodes, clearHoverTimer]);
 
   // Measure and clamp submenu portal position, flipping left when right edge is tight.
   useLayoutEffect(() => {
@@ -374,7 +379,9 @@ export function WorkbenchMenu({
       }}
     >
       <Icon name={node.icon} size={14} />
-      <span className={node.ellipsis ? styles.menuEllipsis : undefined}>{node.label}</span>
+      {node.detail
+        ? <span className={styles.menuText}><span>{node.label}</span><small>{node.detail}</small></span>
+        : <span className={node.ellipsis ? styles.menuEllipsis : undefined}>{node.label}</span>}
       {node.badge !== undefined && (
         <span className={styles.menuCount} data-tone={node.badgeTone && node.badgeTone !== 'default' ? node.badgeTone : undefined}>
           {node.badge}

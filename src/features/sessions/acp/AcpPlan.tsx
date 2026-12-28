@@ -2,6 +2,7 @@ import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'reac
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpPlanEntry } from '../../../types/acp';
+import { planProgress } from './timelineModel';
 import { normalizePlanStatus, planPriorityKey, planStatusIcon, planStatusKey, visibleControls } from './acpView';
 import styles from './acp.module.css';
 
@@ -13,10 +14,16 @@ export function AcpPlan({
   markdown = null,
   planId,
   onOpenExternal,
+  defaultOpen = false,
+  onCollapse,
 }: {
   entries: AcpPlanEntry[];
   markdown?: string | null;
   planId?: string;
+  /** Opened on request, e.g. a finished plan read from the More menu. */
+  defaultOpen?: boolean;
+  /** The reader folded the plan. */
+  onCollapse?: () => void;
   onOpenExternal?: (url: string) => Promise<void>;
 }) {
   const { t } = useTranslation();
@@ -24,13 +31,10 @@ export function AcpPlan({
     () => entries.map((entry) => ({ ...entry, status: normalizePlanStatus(entry.status) })),
     [entries],
   );
-  const done = normalized.filter((entry) => entry.status === 'completed').length;
-  const skipped = normalized.filter((entry) => entry.status === 'skipped').length;
-  const failed = normalized.filter((entry) => entry.status === 'failed').length;
+  const { done, skipped, failed, finished } = planProgress(normalized);
   const settled = done + skipped;
-  const finished = normalized.length > 0 && failed === 0 && settled === normalized.length;
   const current = normalized.find((entry) => entry.status === 'in_progress') ?? null;
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const prevFinishedRef = useRef(finished);
   const signature = useMemo(() => JSON.stringify(normalized.map((entry) => [entry.status, entry.content])), [normalized]);
@@ -79,7 +83,9 @@ export function AcpPlan({
     data-finished={finished || undefined}
     data-failed={failed > 0 || undefined}
     onToggle={(event) => {
-      setOpen(event.currentTarget.open);
+      const next = event.currentTarget.open;
+      setOpen(next);
+      if (open && !next) onCollapse?.();
     }}
   >
     <summary className={styles.planHead}>

@@ -13,7 +13,8 @@ import { AcpDetailContext } from './acpDetailContext';
 import { TimelineFollowContext, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { computeFoldAnchorScrollTop, toolKindView, visibleControls } from './acpView';
-import { CHANGED_FILES_PAGE, CHANGED_FILES_PREVIEW, extractChangedFiles, summarizeChangedFiles, type ChangedFileEntry } from './changedFilesModel';
+import { CHANGED_FILES_PAGE, CHANGED_FILES_PREVIEW, changedFileSet, extractChangedFiles, summarizeChangedFiles, type ChangedFileEntry } from './changedFilesModel';
+import { AcpSessionChangesContext } from './repositoryPath';
 import { buildSubagentList } from './subagentGroupModel';
 import { collectSubagentSubtreeItems, processItemKind, processRichEntries, type ProcessRichEntry, type SubagentSegment, type TimelineSegment } from './timelineModel';
 import { runningCall, toolTitleText } from './toolTitle';
@@ -263,6 +264,14 @@ export const AcpProcess = memo(function AcpProcess({
     return extractChangedFiles(allItems);
   }, [entries]);
   const changedSummary = useMemo(() => summarizeChangedFiles(changedFiles), [changedFiles]);
+  // The title bar already counts these very files; only the lines are new here.
+  const sessionChanges = useContext(AcpSessionChangesContext);
+  const hasLineStats = changedSummary.added > 0 || changedSummary.removed > 0;
+  const linesOnly = useMemo(
+    () => hasLineStats && changedFileSet(snapshot.directory, changedFiles).key === sessionChanges,
+    [hasLineStats, changedFiles, snapshot.directory, sessionChanges],
+  );
+  const filesHint = t('sessions.acpProcessFilesLinkHint', { count: changedFiles.length });
 
   const showKindFilters = (summary.kinds.length > 1 && entries.length > KIND_JUMP_MIN_STEPS)
     || (summary.failed > 0 && entries.length > 2);
@@ -624,7 +633,9 @@ export const AcpProcess = memo(function AcpProcess({
         data-acp-changed-files={segment.id}
         data-acp-changed-files-review=""
         data-acp-process-files-link=""
-        title={t('sessions.acpProcessFilesLinkHint', { count: changedFiles.length })}
+        data-lines-only={linesOnly || undefined}
+        title={filesHint}
+        aria-label={linesOnly ? filesHint : undefined}
         onClick={() => {
           if (onOpenDiff) {
             onOpenDiff(changedFiles, changedFiles[0].path, segment.id);
@@ -633,8 +644,8 @@ export const AcpProcess = memo(function AcpProcess({
           }
         }}
       >
-        <span>{t('sessions.acpProcessFiles', { count: changedSummary.files })}</span>
-        {(changedSummary.added > 0 || changedSummary.removed > 0) && <span className={styles.changedFilesStats}>
+        {!linesOnly && <span>{t('sessions.acpProcessFiles', { count: changedSummary.files })}</span>}
+        {hasLineStats && <span className={styles.changedFilesStats}>
           {changedSummary.added > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: changedSummary.added })}</span>}
           {changedSummary.removed > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: changedSummary.removed })}</span>}
         </span>}

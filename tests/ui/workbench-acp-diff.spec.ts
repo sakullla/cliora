@@ -72,13 +72,8 @@ test('focused Changes & Diff drawer opens without the legacy Activity tab and sw
   await expect(drawer).toContainText('math.ts');
 
   // External open triggers host path opener.
-  const extBtn = drawer.locator('[data-acp-diff-drawer-open-external]');
-  if (await extBtn.count()) {
-    await extBtn.click();
-  } else {
-    await drawer.locator('[data-acp-diff-drawer-more]').click();
-    await drawer.locator('[data-acp-diff-more-item="open-external"]').click();
-  }
+  await drawer.locator('[data-acp-diff-drawer-more]').click();
+  await page.locator('[data-acp-diff-more-item="open-external"]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.opens)).toEqual([['a1', 'C:/work/src/math.ts']]);
 });
 
@@ -258,7 +253,7 @@ test('line comments can be added with Ctrl+Enter, edited and deleted, and "send 
   await expect(drawer.locator('[data-diff-comment-card]')).toHaveCount(0);
 });
 
-test('AcpDiffDrawer promotes Twiglane to a primary toolbar action even in narrow widths and exposes Companion Terminal fallback without Open in IDE on failure', async ({ page }) => {
+test('AcpDiffDrawer opens Twiglane from its More menu and exposes Companion Terminal fallback without Open in IDE on failure', async ({ page }) => {
   await installAcpMock(page, {
     conversations: [diffSnapshot()],
     failTwiglane: 'Twiglane 未安装或未响应',
@@ -274,10 +269,8 @@ test('AcpDiffDrawer promotes Twiglane to a primary toolbar action even in narrow
   const drawer = page.locator('[data-acp-diff-drawer]');
   await expect(drawer).toBeVisible();
 
-  // Even in narrow width, Twiglane stays promoted directly in the toolbar (never buried in ⋯).
-  const twiglaneBtn = drawer.locator('[data-acp-diff-drawer-twiglane][data-primary="true"]');
-  await expect(twiglaneBtn).toBeVisible();
-  await twiglaneBtn.click();
+  await drawer.locator('[data-acp-diff-drawer-more]').click();
+  await page.locator('[data-acp-diff-drawer-twiglane]').click();
 
   // Failure surfaces inline error plus Companion Terminal fallback (no Open in IDE button).
   const errorBanner = drawer.locator('[data-acp-diff-drawer-error][data-error-kind="twiglane"]');
@@ -290,3 +283,103 @@ test('AcpDiffDrawer promotes Twiglane to a primary toolbar action even in narrow
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.companionTerminalOpens)).toEqual(['a1']);
 });
 
+test('the diff has one toolbar row at every width, its view tools in one menu, and the same keys', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as any).__copied = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { (window as any).__copied.push(text); } } });
+  });
+  await installAcpMock(page, {
+    ...REVIEW_MOCK,
+    worktreeChanges: {
+      available: true, branch: 'feat/values',
+      files: [
+        { path: 'C:/work/src/values.ts', change: 'modify', added: 2, removed: 1, untracked: false },
+        { path: 'C:/work/src/a-second-file-with-a-long-name.ts', change: 'add', added: 1, removed: 0, untracked: true },
+      ],
+    },
+  });
+  await openWorkbench(page);
+  const drawer = await openFileDrawer(page, 'C:/work/src/values.ts');
+  const toolbar = drawer.locator('[data-acp-diff-toolbar]');
+  const menu = page.locator('[data-workbench-menu="root"]');
+  const openMore = () => drawer.locator('[data-acp-diff-drawer-more]').click();
+  await expect(drawer.locator('[data-diff-hunk-group="1"]')).toBeVisible();
+  await expect(drawer.locator('[data-diff-view-toggle], [data-diff-wrap], [data-diff-copy-patch]')).toHaveCount(0);
+  await expect(drawer.locator('[data-acp-diff-drawer-stats]')).toContainText('+2');
+  await expect(drawer.locator('[data-diff-reviewed="0/2"]')).toBeVisible();
+
+  // Both changes answer to the keys, and keeping one stays on its own bar.
+  await drawer.focus();
+  const activeHunk = drawer.locator('[data-diff-hunk-start]');
+  await page.keyboard.press(']');
+  await expect(activeHunk).toHaveAttribute('data-diff-hunk-index', '1');
+  await page.keyboard.press('Shift+F7');
+  await expect(activeHunk).toHaveAttribute('data-diff-hunk-index', '0');
+  await drawer.locator('[data-diff-hunk-group="0"] [data-diff-hunk-keep]').click();
+  await expect(drawer.locator('[data-diff-reviewed="1/2"]')).toBeVisible();
+
+  await openMore();
+  for (const id of ['hunk-next', 'hunk-prev', 'split-view', 'wrap', 'copy-patch', 'copy-new', 'copy-path', 'twiglane', 'open-external', 'locate']) {
+    await expect(menu.locator(`[data-acp-diff-more-item="${id}"]`)).toBeVisible();
+  }
+  // Arrows inside the menu never change the file behind it; Esc closes only the menu.
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(drawer).toBeVisible();
+
+  await openMore();
+  await menu.locator('[data-acp-diff-more-item="split-view"]').click();
+  await expect(drawer.locator('[data-content="diff"]')).toHaveAttribute('data-view-mode', 'split');
+  await openMore();
+  await expect(menu.locator('[data-acp-diff-more-item="split-view"]')).toHaveAttribute('aria-pressed', 'true');
+  await menu.locator('[data-acp-diff-more-item="split-view"]').click();
+  await openMore();
+  await menu.locator('[data-acp-diff-more-item="wrap"]').click();
+  await expect(drawer.locator('[role="table"][data-nowrap]').first()).toBeVisible();
+  await openMore();
+  await menu.locator('[data-acp-diff-more-item="copy-patch"]').click();
+  await expect(drawer.locator('[data-acp-diff-drawer-more]')).toHaveAttribute('data-copy-result', 'copied');
+  expect(await page.evaluate(() => (window as any).__copied[0])).toContain('+export const v2 = 20;');
+
+  // The scope is one choice; the worktree adds the file switcher to the same row.
+  await drawer.locator('[data-acp-diff-scope]').click();
+  await expect(menu.locator('[data-acp-diff-drawer-scope="worktree"]')).toContainText('feat/values');
+  await menu.locator('[data-acp-diff-drawer-scope="worktree"]').click();
+  await expect(drawer.locator('[data-acp-diff-drawer-counter]')).toHaveText(/\/ 2/);
+  await drawer.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(toolbar).toContainText('a-second-file-with-a-long-name.ts');
+  for (const width of [1360, 900, 720]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect.poll(() => toolbar.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      const controls = [...node.querySelectorAll<HTMLElement>('button')].filter((item) => item.offsetParent !== null).map((item) => item.getBoundingClientRect());
+      const middles = controls.map((item) => item.top + item.height / 2);
+      return {
+        oneRow: Math.max(...middles) - Math.min(...middles) <= 2,
+        inside: controls.every((item) => item.left >= box.left && item.right <= box.right + 0.5),
+        fits: node.scrollWidth <= node.clientWidth + 1,
+      };
+    }), { message: `toolbar at ${width}px` }).toEqual({ oneRow: true, inside: true, fits: true });
+  }
+});
+
+test('the process line names only its lines when the title bar counts the same files', async ({ page }) => {
+  await installAcpMock(page, { conversations: [diffSnapshot()] });
+  await openWorkbench(page);
+  const link = page.locator('[data-acp-process-files-link]');
+  await expect(link).toHaveText('+2−1');
+  await expect(link).toHaveAttribute('aria-label', /1 个改动文件/);
+  await expect(page.locator('[data-tool="inspector"]')).toContainText('1');
+});
+
+test('the process line keeps its count when the session changed other files too', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [diffSnapshot()],
+    worktreeChanges: { available: true, branch: 'main', files: [{ path: 'C:/work/src/other.ts', change: 'add', added: 5, removed: 0, untracked: true }] },
+  });
+  await openWorkbench(page);
+  await expect(page.locator('[data-tool="inspector"]')).toContainText('2');
+  await expect(page.locator('[data-acp-process-files-link]')).toContainText('改动 1 个文件');
+});
