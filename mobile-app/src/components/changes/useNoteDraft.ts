@@ -44,7 +44,7 @@ function sanitizeLine(raw: unknown): Line | null {
   const lineKind: Line['lineKind'] = rec.lineKind === 'add' || rec.lineKind === 'delete'
     ? rec.lineKind
     : 'context';
-  const codeExcerpt = typeof rec.codeExcerpt === 'string' ? rec.codeExcerpt.slice(0, 240) : '';
+  const codeExcerpt = typeof rec.codeExcerpt === 'string' ? rec.codeExcerpt : '';
   return { side, line: Math.floor(rec.line), lineKind, codeExcerpt };
 }
 
@@ -70,8 +70,12 @@ function sanitizeRecord(raw: unknown): UnsavedNoteRecord | null {
   return { target, text: rec.text, saved, updatedAt };
 }
 
+function targetSize(target: NoteTarget): number {
+  return 'id' in target ? target.id.length : target.line.codeExcerpt.length;
+}
+
 function entrySize(key: string, record: UnsavedNoteRecord): number {
-  return key.length + record.text.length + record.saved.length;
+  return key.length + targetSize(record.target) + record.text.length + record.saved.length;
 }
 
 function trimToLruBounds(): void {

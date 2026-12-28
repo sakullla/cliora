@@ -30,6 +30,7 @@ import {
   clearSessionNoteDrafts,
   clearUnsavedNote,
   hasUnsavedNote,
+  MOBILE_NOTE_DRAFTS_MAX_CHARS,
   MOBILE_NOTE_DRAFTS_MAX_ENTRIES,
   MOBILE_NOTE_DRAFTS_STORAGE_KEY,
   purgeHostNoteDrafts,
@@ -43,6 +44,7 @@ import {
   LAUNCHER_MRU_STORAGE_PREFIX,
   MOBILE_ACP_CONFIG_CATALOG_PREFIX,
 } from '../../mobile-app/src/models/launcherModels.ts';
+import { pushOwner, setPushOwner } from '../../mobile-app/src/lib/notificationPreferences.ts';
 import { purgeHostLocalData } from '../../mobile-app/src/lib/hostLocalCleanup.ts';
 import {
   clampTerminalFontSize,
@@ -330,6 +332,45 @@ test('R6: unsaved diff notes persist across reload, enforce LRU bounds, and clea
   });
 });
 
+test('R6: unsaved diff notes preserve long >240 char codeExcerpt on reload and count it toward 64 KiB budget', () => {
+  withMockLocalStorage(() => {
+    const longCode = `const payload = "${'a'.repeat(420)}";`;
+    assert.ok(longCode.length > 240);
+    const longLine = { side: 'new', line: 77, lineKind: 'add', codeExcerpt: longCode };
+    saveUnsavedNote('host-a::sess-long', 'src/long.ts', {
+      target: { line: longLine },
+      text: 'Split this long literal',
+      saved: '',
+    });
+
+    // Simulate reload: DiffPage matches openRow via exact codeExcerpt equality
+    reloadNoteDraftsFromStorage();
+    const restored = readUnsavedNote('host-a::sess-long', 'src/long.ts');
+    assert.ok(restored);
+    assert.ok('line' in restored.target);
+    assert.equal(restored.target.line.codeExcerpt, longCode);
+
+    // Character budget includes codeExcerpt length so large lines evict older entries
+    const halfCapLine = 'x'.repeat(Math.floor(MOBILE_NOTE_DRAFTS_MAX_CHARS * 0.6));
+    saveUnsavedNote('host-a::sess-budget', 'a.ts', {
+      target: { line: { side: 'new', line: 1, lineKind: 'add', codeExcerpt: halfCapLine } },
+      text: 'n1',
+      saved: '',
+    });
+    saveUnsavedNote('host-a::sess-budget', 'b.ts', {
+      target: { line: { side: 'new', line: 2, lineKind: 'add', codeExcerpt: halfCapLine } },
+      text: 'n2',
+      saved: '',
+    });
+    reloadNoteDraftsFromStorage();
+    assert.equal(hasUnsavedNote('host-a::sess-long', 'src/long.ts'), false);
+    assert.equal(hasUnsavedNote('host-a::sess-budget', 'a.ts'), false);
+    const latest = readUnsavedNote('host-a::sess-budget', 'b.ts');
+    assert.ok(latest && 'line' in latest.target);
+    assert.equal(latest.target.line.codeExcerpt, halfCapLine);
+  });
+});
+
 test('R6: purgeHostLocalData removes all drafts, notes, comments, launcher & notif prefs for one host only', () => {
   withMockLocalStorage((storage) => {
     // 1. Composer drafts (both in-memory store, indexed text, legacy unindexed text, and draftState)
@@ -364,7 +405,7 @@ test('R6: purgeHostLocalData removes all drafts, notes, comments, launcher & not
       body: 'Saved comment B',
     });
 
-    // 3. Launcher keys + notification prefs + unrelated overview cache key
+    // 3. Launcher keys + notification prefs + browser-global pushOwner + unrelated overview cache key
     storage.setItem(`${LAUNCH_DRAFT_STORAGE_PREFIX}.host-a`, '{"text":"hi"}');
     storage.setItem(`${LAUNCHER_MRU_STORAGE_PREFIX}.host-a`, '{"toolId":"codex"}');
     storage.setItem(`${MOBILE_ACP_CONFIG_CATALOG_PREFIX}.host-a`, '[]');
@@ -372,13 +413,15 @@ test('R6: purgeHostLocalData removes all drafts, notes, comments, launcher & not
     storage.setItem('cliora.mobile.notifications.' + JSON.stringify(['host-a', 'approval']), 'off');
     storage.setItem('cliora.mobile.notifications.' + JSON.stringify(['host-b', 'approval']), 'off');
     storage.setItem('cliora.mobile.overview.host-a', '{"cached":true}');
+    const waitingOwner = { hostId: 'host-a', hostName: 'Host A', endpoint: null };
+    setPushOwner(waitingOwner);
 
     const result = purgeHostLocalData('host-a');
     assert.ok(result.composerDrafts >= 2);
     assert.equal(result.unsavedDiffNotes, 1);
     assert.equal(result.savedDiffCommentSessions, 1);
     assert.equal(result.launcherKeys, 3);
-    assert.ok(result.notificationKeys >= 1);
+    assert.equal(result.notificationKeys, 1);
 
     // Verify host-a is completely cleaned (both storage and memory)
     assert.equal(loadSessionDraft('host-a', 's1'), '');
@@ -389,6 +432,18 @@ test('R6: purgeHostLocalData removes all drafts, notes, comments, launcher & not
     assert.equal(readDiffComments('host-a::s1').length, 0);
     assert.equal(storage.getItem(`${LAUNCH_DRAFT_STORAGE_PREFIX}.host-a`), null);
     assert.equal(storage.getItem('cliora.mobile.notifications.' + JSON.stringify(['host-a', 'approval'])), null);
+
+    // Browser-global pushOwner must remain untouched (both silenced waiting-to-resume and active endpoint)
+    assert.deepEqual(pushOwner(), waitingOwner);
+    const activeOwner = {
+      hostId: 'host-a',
+      hostName: 'Host A',
+      endpoint: 'https://push.example/sub-a',
+      confirmed: true,
+    };
+    setPushOwner(activeOwner);
+    purgeHostLocalData('host-a');
+    assert.deepEqual(pushOwner(), activeOwner);
 
     // Verify host-b and overview cache are untouched
     assert.equal(loadSessionDraft('host-b', 's1'), 'Keep host B draft');

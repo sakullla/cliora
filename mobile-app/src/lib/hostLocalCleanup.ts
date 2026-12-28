@@ -14,7 +14,7 @@ import {
   LAUNCHER_MRU_STORAGE_PREFIX,
   MOBILE_ACP_CONFIG_CATALOG_PREFIX,
 } from '../models/launcherModels.ts';
-import { notificationKinds, pushOwner, setPushOwner } from './notificationPreferences.ts';
+import { notificationKinds } from './notificationPreferences.ts';
 
 export type PurgeHostLocalDataOptions = {
   /** Clear composer text drafts and attachment metadata for this host. Default: true. */
@@ -23,7 +23,7 @@ export type PurgeHostLocalDataOptions = {
   diffNotes?: boolean;
   /** Clear launcher draft, MRU, and observed ACP config catalog for this host. Default: true. */
   launcher?: boolean;
-  /** Clear per-host notification preferences and push ownership if owned by this host. Default: true. */
+  /** Clear per-host notification kind preferences (leaves browser-global pushOwner to webPush lifecycle). Default: true. */
   notifications?: boolean;
   /** Optional storage override (for unit tests). */
   storage?: DraftStorageLike | null;
@@ -101,13 +101,6 @@ export function purgeHostLocalData(
       for (const kind of notificationKinds) {
         const key = 'cliora.mobile.notifications.' + JSON.stringify([hid, kind]);
         notificationKeys += removeKeyIfPresent(store, key);
-      }
-    }
-    if (options.storage === undefined) {
-      const owner = pushOwner();
-      if (owner && (owner.hostId === rawHost || owner.hostId === hostKey)) {
-        setPushOwner(null);
-        notificationKeys += 1;
       }
     }
   }
