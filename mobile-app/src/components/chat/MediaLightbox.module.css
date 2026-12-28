@@ -1,0 +1,27 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: grid;
+  place-items: center;
+  background: var(--toast-bg);
+}
+
+.image {
+  max-width: 100vw;
+  max-height: 100dvh;
+  object-fit: contain;
+}
+
+.close {
+  position: absolute;
+  top: calc(var(--safe-top) + var(--space-1));
+  right: calc(var(--safe-right) + var(--space-1));
+  width: var(--touch-min);
+  height: var(--touch-min);
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--toast-bg);
+  color: var(--toast-ink);
+}

@@ -1,977 +1,520 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { collectBatchablePermissions } from '@cliora/features/sessions/acp/acpBatchApproval';
+import { runBatchAskUserSubmit } from '@cliora/features/sessions/acp/askUserModel';
 import {
-  collectBatchablePermissions,
-  type BatchApprovalPlanItem,
-} from '@cliora/features/sessions/acp/acpBatchApproval';
-import {
-  buildAskUserSteps,
-  computeAskUserProgress,
-  runBatchAskUserSubmit,
-  validateAskUserSteps,
-  type AskUserQuestionItem,
-  type AskUserQuestionStep,
-} from '@cliora/features/sessions/acp/askUserModel';
-import type {
-  AcpAccess,
-  AcpElicitation,
-  AcpSessionSnapshot,
-  AcpToolCall,
-} from '@cliora/types/acp';
+  initialFormValues,
+  validateForm,
+  type FormErrors,
+  type FormValue,
+} from '@cliora/features/sessions/acp/composerModel';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import {
-  buildEffectiveElicitationContent,
-  isPersistentPermissionOptionKind,
-  type CapabilitySet,
-} from '../models/companionModels';
+  commandOf,
+  followingRequest,
+  permissionChoices,
+  reconcileBatch,
+  tapTooSoon,
+  type BatchItem,
+  type BatchMode,
+  type BatchOutcome,
+  type PendingEntry,
+} from '../models/approvalModel';
+import type { CapabilitySet } from '../models/companionModels';
 import type {
-  AccessDecision,
+  AcpSessionSnapshot,
+  ActionAckPayload,
   ElicitationAction,
   SecretApprovalReadonlyNotice,
 } from '../types/companion';
-import {
-  IconCheck,
-  IconChevronLeft,
-  IconChevronRight,
-  IconLock,
-  IconShield,
-  IconSparkles,
-  IconX,
-} from './Icons';
+import { BatchSheet } from './chat/BatchSheet';
+import { AccessRequest, ElicitationRequest, PermissionRequest, QuestionRequest } from './chat/Requests';
+import type { InspectedStep } from './chat/StepDetail';
+import { IconChevronLeft, IconChevronRight } from './Icons';
 import { SecretExpiryCountdown } from './LiveTimers';
+import { Button, IconButton, MoreMenu, type MenuAction } from './ui';
 import styles from './ApprovalDock.module.css';
-
-type PendingEntry =
-  | { kind: 'permission'; requestId: string; tool: AcpToolCall }
-  | { kind: 'question'; requestId: string; item: AskUserQuestionItem }
-  | { kind: 'access'; requestId: string; item: AcpAccess }
-  | { kind: 'elicitation'; requestId: string; item: AcpElicitation };
-
-type BatchPreviewItem = BatchApprovalPlanItem & {
-  scope?: string;
-};
-
-type BatchPreviewState = {
-  mode: 'allow' | 'reject';
-  items: BatchPreviewItem[];
-};
-
-type BatchResultState = {
-  mode: 'allow' | 'reject';
-  settled: Array<{ requestId: string; title: string }>;
-  alreadySettled: Array<{ requestId: string; title: string }>;
-  failed: Array<BatchPreviewItem & { error?: string | null }>;
-};
 
 type ApprovalDockProps = {
   hostId: string | null;
   snapshot: AcpSessionSnapshot;
+  /** The open requests that this phone has not answered yet. */
+  entries: readonly PendingEntry[];
   secretNotices: readonly SecretApprovalReadonlyNotice[];
   capabilities: CapabilitySet;
-  onSettled: () => Promise<void>;
+  /** The person writes a message; the requests are one line until they come back. */
+  writing: boolean;
+  onWritingChange: (writing: boolean) => void;
+  onAnswered: (requestIds: readonly string[]) => void;
+  onSettled: () => Promise<unknown>;
+  onInspect: (step: InspectedStep) => void;
   onToast: (message: string) => void;
 };
 
 /**
- * One-tap Approval & Question Bottom Dock rendered directly in the Chat screen:
- * zero extra tap through collapsed warning bars or nested modal sheets.
- * Enforces Prompt Secrets security redline (read-only desktop notice only, zero approve/read buttons)
- * and R1 batch approval preview + per-item partial result reconciliation.
+ * The area at the bottom that asks for a decision: what the CLI wants, the content that matters, the buttons.
+ * It takes the place of the message box. A Prompt Secret is only ever a line of text here: it can be neither
+ * approved nor read on a phone.
  */
 export function ApprovalDock({
   hostId,
   snapshot,
+  entries,
   secretNotices,
   capabilities,
+  writing,
+  onWritingChange,
+  onAnswered,
   onSettled,
+  onInspect,
   onToast,
 }: ApprovalDockProps) {
   const { t } = useMobileI18n();
-  const [activeIdx, setActiveIdx] = useState(0);
+  const canAnswer = capabilities.canApproveStandard;
+
+  const [currentId, setCurrentId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [questionDrafts, setQuestionDrafts] = useState<Record<string, string>>({});
-  const [formValues, setFormValues] = useState<Record<string, Record<string, unknown>>>({});
-  const [batchPreview, setBatchPreview] = useState<BatchPreviewState | null>(null);
-  const [batchResult, setBatchResult] = useState<BatchResultState | null>(null);
+  const [problem, setProblem] = useState<{ requestId: string | null; text: string } | null>(null);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [forms, setForms] = useState<Record<string, Record<string, FormValue>>>({});
+  const [formErrors, setFormErrors] = useState<{ requestId: string; errors: FormErrors } | null>(null);
+  const [batch, setBatch] = useState<{ mode: BatchMode; items: BatchItem[] } | null>(null);
+  const [outcome, setOutcome] = useState<{ mode: BatchMode; result: BatchOutcome } | null>(null);
 
-  // Clear ephemeral batch states when switching host or session
-  useEffect(() => {
-    setBatchPreview(null);
-    setBatchResult(null);
-    setError(null);
-  }, [hostId, snapshot.id]);
+  const ids = useMemo(() => entries.map((entry) => entry.requestId), [entries]);
+  const orderRef = useRef<readonly string[]>([]);
+  const shownId = followingRequest(orderRef.current, currentId, ids);
+  const index = Math.max(0, ids.indexOf(shownId ?? ''));
+  const current = entries[index] ?? null;
 
-  // Clear pending batch preview if device loses control/connection
+  const liveIds = useRef<readonly string[]>(ids);
+  liveIds.current = ids;
+  const busyRef = useRef(false);
+  const shownAt = useRef(0);
+  const areaRef = useRef<HTMLElement | null>(null);
+  const focusInside = useRef(false);
+  /** Requests answered here: when one of the others goes away, somebody else took care of it. */
+  const ownAnswers = useRef(new Set<string>());
+
   useEffect(() => {
-    if (!capabilities.canApproveStandard) {
-      setBatchPreview(null);
+    if (currentId && currentId !== shownId && !ids.includes(currentId) && !ownAnswers.current.has(currentId)) {
+      onToast(t('acp.alreadySettled'));
     }
-  }, [capabilities.canApproveStandard]);
+    orderRef.current = ids;
+    if (currentId !== shownId) setCurrentId(shownId);
+  }, [ids, currentId, shownId, onToast, t]);
 
-  const pendingSet = useMemo(() => new Set(snapshot.pending ?? []), [snapshot.pending]);
+  // A finger that is still tapping must not answer the request that has just taken the place of the last one.
+  useLayoutEffect(() => {
+    shownAt.current = performance.now();
+    // The button that was used is gone with its request; the keyboard stays in the area, on no button.
+    if (focusInside.current && document.activeElement === document.body) areaRef.current?.focus({ preventScroll: true });
+  }, [shownId, writing]);
 
-  const entries = useMemo<PendingEntry[]>(() => {
-    if (pendingSet.size === 0) return [];
-    const list: PendingEntry[] = [];
-    const seen = new Set<string>();
-    for (const item of snapshot.timeline ?? []) {
-      if (item.kind === 'tool' && item.permission?.requestId) {
-        const reqId = item.permission.requestId;
-        if (!pendingSet.has(reqId) || seen.has(reqId)) continue;
-        seen.add(reqId);
-        if (item.permission.userQuestion) {
-          list.push({ kind: 'question', requestId: reqId, item: item as AskUserQuestionItem });
-        } else {
-          list.push({ kind: 'permission', requestId: reqId, tool: item });
-        }
-      } else if (item.kind === 'access' && item.requestId && pendingSet.has(item.requestId) && !seen.has(item.requestId)) {
-        seen.add(item.requestId);
-        list.push({ kind: 'access', requestId: item.requestId, item });
-      } else if (item.kind === 'elicitation' && item.requestId && pendingSet.has(item.requestId) && !seen.has(item.requestId)) {
-        seen.add(item.requestId);
-        list.push({ kind: 'elicitation', requestId: item.requestId, item });
+  const settle = useCallback(async () => {
+    try {
+      await onSettled();
+    } catch {
+      // The next event of the conversation brings the state.
+    }
+  }, [onSettled]);
+
+  const answered = (requestIds: readonly string[]) => {
+    for (const id of requestIds) ownAnswers.current.add(id);
+    onAnswered(requestIds);
+  };
+
+  /** Runs one decision at a time, only for a request that is on screen and still open. */
+  const decide = async (requestId: string, send: () => Promise<ActionAckPayload | null>) => {
+    if (!canAnswer || busyRef.current || tapTooSoon(shownAt.current, performance.now())) return;
+    if (!liveIds.current.includes(requestId)) return;
+    busyRef.current = true;
+    setBusy(true);
+    setProblem(null);
+    try {
+      const ack = await send();
+      if (ack && !ack.settled && !ack.already_settled) setProblem({ requestId, text: t('acp.review.uncertain') });
+      else if (ack) {
+        if (ack.already_settled) onToast(t('acp.alreadySettled'));
+        answered([requestId]);
       }
+    } catch (failure) {
+      setProblem({ requestId, text: normalizeCommandError(failure).message });
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
-    return list;
-  }, [snapshot.timeline, pendingSet]);
+    void settle();
+  };
 
-  const livePendingTimeline = useMemo(
-    () =>
-      (snapshot.timeline ?? []).filter((item) => {
-        if (item.kind === 'tool' && item.permission?.requestId) {
-          return pendingSet.has(item.permission.requestId);
-        }
-        return false;
-      }),
-    [snapshot.timeline, pendingSet],
-  );
+  const respondPermission = (requestId: string, optionId: string | null) =>
+    void decide(requestId, () => remoteRpc.acpRespondPermission(snapshot.id, requestId, optionId, optionId === null, hostId));
 
-  const scopeByRequestId = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const item of livePendingTimeline) {
-      if (item.kind === 'tool' && item.permission?.requestId) {
-        const scope = item.permission.subject || item.permission.description || '';
-        if (scope) map.set(item.permission.requestId, scope);
+  const respondElicitation = (entry: Extract<PendingEntry, { kind: 'elicitation' }>, action: ElicitationAction) => {
+    let content: Record<string, unknown> | null = null;
+    if (action === 'accept') {
+      const schema = entry.item.requestedSchema ?? { properties: {} };
+      const checked = validateForm(schema, forms[entry.requestId] ?? initialFormValues(schema));
+      setFormErrors({ requestId: entry.requestId, errors: checked.errors });
+      if (!checked.content) return;
+      content = checked.content;
+    }
+    void decide(entry.requestId, () =>
+      remoteRpc.acpRespondElicitation(snapshot.id, entry.requestId, action, content, hostId));
+  };
+
+  const addRule = (requestId: string) => {
+    if (!capabilities.canManagePersistentRules) return;
+    void decide(requestId, async () => {
+      await remoteRpc.acpAddPermissionRule(snapshot.id, requestId, hostId);
+      onToast(t('chat.persistentRuleAdded'));
+      return null;
+    });
+  };
+
+  /* ---------- Several questions: answered one after another, sent together ---------- */
+
+  const questions = entries.filter((entry) => entry.kind === 'question');
+  const unanswered = questions.filter((entry) => !answers[entry.requestId]);
+
+  const submitAnswers = (requestId: string) =>
+    void decide(requestId, async () => {
+      const result = await runBatchAskUserSubmit(
+        questions.map((entry) => ({
+          kind: 'question' as const,
+          requestId: entry.requestId,
+          itemId: entry.item.id,
+          optionId: answers[entry.requestId],
+        })),
+        {
+          isStillPending: (id) => liveIds.current.includes(id),
+          respondElicitation: async () => {},
+          answerQuestion: async (id, optionId) => {
+            const ack = await remoteRpc.acpRespondPermission(snapshot.id, id, optionId, false, hostId);
+            if (!ack.settled && !ack.already_settled) throw new Error(t('acp.review.uncertain'));
+          },
+        },
+      );
+      answered(result.succeededIds);
+      if (result.failed > 0) {
+        setCurrentId(result.failedIds[0]);
+        setProblem({ requestId: result.failedIds[0], text: result.failedErrors[0] ?? t('acp.review.uncertain') });
       }
-    }
-    return map;
-  }, [livePendingTimeline]);
+      return null;
+    });
 
-  const batchPlan = useMemo(
-    () => collectBatchablePermissions(livePendingTimeline),
-    [livePendingTimeline],
-  );
+  /* ---------- Several permissions at once: the list first, then the decision ---------- */
 
-  const sessionSecrets = useMemo(
-    () => secretNotices.filter((n) => !n.session_id || n.session_id === snapshot.id),
-    [secretNotices, snapshot.id],
-  );
-
-  useEffect(() => {
-    if (activeIdx >= entries.length) {
-      setActiveIdx(Math.max(0, entries.length - 1));
-    }
-  }, [entries.length, activeIdx]);
-
-  const questionItems = useMemo(
-    () =>
-      entries
-        .filter((e): e is Extract<PendingEntry, { kind: 'question' }> => e.kind === 'question')
-        .map((e) => e.item),
+  const plan = useMemo(
+    () => collectBatchablePermissions(
+      entries.flatMap((entry) => (entry.kind === 'permission' ? [{ ...entry.tool, kind: 'tool' as const }] : [])),
+    ),
     [entries],
   );
 
-  const askSteps = useMemo(
-    () =>
-      buildAskUserSteps(questionItems).filter(
-        (s): s is AskUserQuestionStep => s.kind === 'question',
-      ),
-    [questionItems],
-  );
+  const openBatch = (mode: BatchMode) => {
+    const scopes = new Map(entries.flatMap((entry) =>
+      entry.kind === 'permission'
+        ? [[entry.requestId, commandOf(entry.tool) ?? entry.tool.permission.subject ?? entry.tool.permission.description]]
+        : []));
+    setOutcome(null);
+    setBatch({
+      mode,
+      items: (mode === 'allow' ? plan.allowOnce : plan.rejectOnce)
+        .map((item) => ({ ...item, scope: scopes.get(item.requestId) })),
+    });
+  };
 
-  const liveBatchPreviewItems = useMemo(
-    () => (batchPreview ? batchPreview.items.filter((i) => pendingSet.has(i.requestId)) : []),
-    [batchPreview, pendingSet],
-  );
+  const batchItems = batch?.items.filter((item) => ids.includes(item.requestId)) ?? [];
 
-  const retryableFailedItems = useMemo(
-    () => (batchResult ? batchResult.failed.filter((i) => pendingSet.has(i.requestId)) : []),
-    [batchResult, pendingSet],
-  );
+  // The second tap of a double tap must not confirm a list nobody has read.
+  const listedAt = useRef(0);
+  useLayoutEffect(() => {
+    listedAt.current = performance.now();
+  }, [batch]);
 
-  if (entries.length === 0 && sessionSecrets.length === 0 && !batchResult) return null;
-
-  const current = entries[activeIdx] ?? entries[0] ?? null;
-
-  const respondPermission = async (requestId: string, optionId: string | null, cancelled = false) => {
-    if (!capabilities.canApproveStandard || busy) return;
+  const submitBatch = async () => {
+    if (!canAnswer || busyRef.current || !batch || batchItems.length === 0) return;
+    if (tapTooSoon(listedAt.current, performance.now())) return;
+    busyRef.current = true;
     setBusy(true);
-    setError(null);
+    setProblem(null);
     try {
-      const ack = await remoteRpc.acpRespondPermission(
+      const ack = await remoteRpc.acpRespondBatchPermission(
         snapshot.id,
-        requestId,
-        optionId,
-        cancelled,
+        batchItems.map((item) => ({ request_id: item.requestId, option_id: item.optionId, cancelled: false })),
         hostId,
       );
-      if (ack.already_settled) onToast(t('acp.alreadySettled'));
-      await onSettled();
-    } catch (err) {
-      setError(normalizeCommandError(err).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const addPersistentRule = async (requestId: string) => {
-    if (!capabilities.canManagePersistentRules || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await remoteRpc.acpAddPermissionRule(snapshot.id, requestId, hostId);
-      onToast(t('chat.persistentRuleAdded'));
-      await onSettled();
-    } catch (err) {
-      setError(normalizeCommandError(err).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const openBatchPreview = (mode: 'allow' | 'reject', customItems?: BatchPreviewItem[]) => {
-    if (!capabilities.canApproveStandard || busy) return;
-    const rawItems =
-      customItems ??
-      (mode === 'allow' ? batchPlan.allowOnce : batchPlan.rejectOnce).map((item) => ({
-        ...item,
-        scope: scopeByRequestId.get(item.requestId),
-      }));
-    const valid = rawItems.filter((item) => pendingSet.has(item.requestId));
-    if (valid.length === 0) return;
-    setError(null);
-    setBatchPreview({ mode, items: valid });
-  };
-
-  const confirmBatchSubmit = async () => {
-    if (!capabilities.canApproveStandard || busy || !batchPreview) return;
-    const items = liveBatchPreviewItems;
-    if (items.length === 0) {
-      setBatchPreview(null);
-      return;
-    }
-    const mode = batchPreview.mode;
-    const byReqId = new Map(items.map((item) => [item.requestId, item]));
-    const decisions = items.map((entry) => ({
-      request_id: entry.requestId,
-      option_id: entry.optionId,
-      cancelled: false,
-    }));
-    setBusy(true);
-    setError(null);
-    try {
-      const ack = await remoteRpc.acpRespondBatchPermission(snapshot.id, decisions, hostId);
-      setBatchPreview(null);
-      const results = ack.batch_results;
-      if (Array.isArray(results) && results.length > 0) {
-        const settled: BatchResultState['settled'] = [];
-        const alreadySettled: BatchResultState['alreadySettled'] = [];
-        const failed: BatchResultState['failed'] = [];
-        for (const res of results) {
-          const orig = byReqId.get(res.request_id);
-          const title = orig?.title || res.request_id;
-          if (res.status === 'settled') {
-            settled.push({ requestId: res.request_id, title });
-          } else if (res.status === 'already_settled') {
-            alreadySettled.push({ requestId: res.request_id, title });
-          } else {
-            failed.push({
-              itemId: orig?.itemId ?? res.request_id,
-              requestId: res.request_id,
-              optionId: orig?.optionId ?? '',
-              title,
-              scope: orig?.scope,
-              error: res.error ?? null,
-            });
-          }
-        }
-        if (failed.length > 0 || alreadySettled.length > 0) {
-          setBatchResult({ mode, settled, alreadySettled, failed });
-        } else {
-          setBatchResult(null);
-        }
-      } else {
-        setBatchResult(null);
+      if (ack.batch_results?.length) {
+        const result = reconcileBatch(batchItems, ack.batch_results);
+        answered([...result.settled, ...result.elsewhere].map((item) => item.requestId));
+        setOutcome(result.failed.length + result.elsewhere.length > 0 ? { mode: batch.mode, result } : null);
+      } else if (ack.settled || ack.already_settled) {
+        answered(batchItems.map((item) => item.requestId));
         if (ack.already_settled) onToast(t('acp.alreadySettled'));
+      } else {
+        setProblem({ requestId: shownId, text: t('acp.review.uncertain') });
       }
-      await onSettled();
-    } catch (err) {
-      setBatchPreview(null);
-      setError(normalizeCommandError(err).message);
-      await onSettled();
+    } catch (failure) {
+      setProblem({ requestId: shownId, text: normalizeCommandError(failure).message });
     } finally {
+      setBatch(null);
+      busyRef.current = false;
       setBusy(false);
     }
+    void settle();
   };
 
-  const respondAccess = async (requestId: string, decision: AccessDecision) => {
-    if (!capabilities.canApproveStandard || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const ack = await remoteRpc.acpRespondAccess(snapshot.id, requestId, decision, hostId);
-      if (ack.already_settled) onToast(t('acp.alreadySettled'));
-      await onSettled();
-    } catch (err) {
-      setError(normalizeCommandError(err).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  // Losing the connection or the right to decide takes the open decision away.
+  useEffect(() => {
+    if (!canAnswer) setBatch(null);
+  }, [canAnswer]);
 
-  const respondElicitation = async (item: AcpElicitation, action: ElicitationAction) => {
-    if (!capabilities.canApproveStandard || busy || !item.requestId) return;
-    const reqId = item.requestId;
-    setBusy(true);
-    setError(null);
-    try {
-      const content =
-        action === 'accept'
-          ? buildEffectiveElicitationContent(item.requestedSchema?.properties ?? {}, formValues[reqId] ?? {})
-          : null;
-      const ack = await remoteRpc.acpRespondElicitation(
-        snapshot.id,
-        reqId,
-        action,
-        content,
-        hostId,
-      );
-      if (ack.already_settled) onToast(t('acp.alreadySettled'));
-      await onSettled();
-    } catch (err) {
-      setError(normalizeCommandError(err).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const secrets = secretNotices.filter((notice) => !notice.session_id || notice.session_id === snapshot.id);
 
-  const submitAskUser = async () => {
-    if (!capabilities.canApproveStandard || busy || askSteps.length === 0) return;
-    const validation = validateAskUserSteps(askSteps, {}, questionDrafts);
-    if (!validation.valid) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await runBatchAskUserSubmit(validation.plan, {
-        isCancelled: () => false,
-        isStillPending: (reqId) => pendingSet.has(reqId),
-        onSubmitFailed: () => {},
-        respondElicitation: async () => {},
-        answerQuestion: async (reqId, optionId) => {
-          const ack = await remoteRpc.acpRespondPermission(
-            snapshot.id,
-            reqId,
-            optionId,
-            false,
-            hostId,
-          );
-          if (!ack.settled && !ack.already_settled) {
-            throw new Error(t('acp.review.uncertain'));
-          }
+  /* ---------- "More options" of the request on screen ---------- */
+
+  const choices = current?.kind === 'permission' ? permissionChoices(current.tool.permission.options ?? []) : null;
+  const once: MenuAction[] = [];
+  const lasting: MenuAction[] = [];
+  if (current?.kind === 'permission' && choices) {
+    const { requestId, tool } = current;
+    const locked = !capabilities.canManagePersistentRules;
+    for (const { option, persistent } of choices.others) {
+      (persistent ? lasting : once).push({
+        id: option.kind === 'allow_always' ? 'always' : option.optionId,
+        label: option.kind === 'allow_always' ? t('chat.approveAlways') : option.name,
+        disabled: persistent && locked,
+        onSelect: () => {
+          if (!persistent || capabilities.canManagePersistentRules) respondPermission(requestId, option.optionId);
         },
       });
-      if (result.succeededIds.length > 0) {
-        setQuestionDrafts((prev) => {
-          const next = { ...prev };
-          for (const id of result.succeededIds) delete next[id];
-          return next;
-        });
-      }
-      if (result.failed > 0 && result.failedErrors.length > 0) {
-        setError(result.failedErrors[0]);
-      }
-      await onSettled();
-    } catch (err) {
-      setError(normalizeCommandError(err).message);
-    } finally {
-      setBusy(false);
     }
-  };
+    if (tool.permission.ruleCandidate) {
+      lasting.push({
+        id: 'rule',
+        label: t('chat.addPersistentRule'),
+        note: tool.permission.ruleCandidate.label,
+        disabled: locked,
+        onSelect: () => addRule(requestId),
+      });
+    }
+  } else if (current?.kind === 'access') {
+    once.push({
+      id: 'session',
+      label: t('chat.accessAllowSession'),
+      onSelect: () => void decide(current.requestId, () =>
+        remoteRpc.acpRespondAccess(snapshot.id, current.requestId, 'session', hostId)),
+    });
+  }
+  const together: MenuAction[] = [];
+  if (current?.kind === 'permission' && plan.canBatchAllow) {
+    together.push({ id: 'allow-all', label: t('chat.approveAll', { count: plan.allowOnce.length }), onSelect: () => openBatch('allow') });
+  }
+  if (current?.kind === 'permission' && plan.canBatchReject) {
+    together.push({ id: 'reject-all', label: t('chat.rejectAll', { count: plan.rejectOnce.length }), onSelect: () => openBatch('reject') });
+  }
+  const inspect: MenuAction[] = current?.kind === 'permission'
+    ? [{ id: 'details', label: t('approval.details'), onSelect: () => onInspect({ kind: 'tool', item: current.tool }) }]
+    : [];
+  const groups = canAnswer
+    ? [
+        { actions: once },
+        { title: lasting.some((action) => action.disabled) ? t('chat.persistentRuleLocked') : undefined, actions: lasting },
+        { actions: together },
+        { actions: inspect },
+      ]
+    : [{ actions: inspect }];
+  const more = groups.some((group) => group.actions.length > 0)
+    ? <MoreMenu groups={groups} label={t('approval.more')} testId="approval-more" />
+    : null;
 
+  /* ---------- Buttons ---------- */
+
+  let buttons: React.ReactNode = null;
+  if (current && canAnswer) {
+    const { requestId } = current;
+    if (current.kind === 'permission' && choices) {
+      const { allow, reject } = choices;
+      buttons = (
+        <>
+          <Button disabled={busy} onClick={() => respondPermission(requestId, reject?.optionId ?? null)} data-testid={`reject-once-${requestId}`}>
+            {t('chat.reject')}
+          </Button>
+          <Button
+            variant="primary"
+            disabled={busy || !allow}
+            onClick={() => allow && respondPermission(requestId, allow.optionId)}
+            data-testid={`approve-once-${requestId}`}
+          >
+            {!allow || allow.kind === 'allow_once' ? t('chat.approveOnce') : allow.name}
+          </Button>
+        </>
+      );
+    } else if (current.kind === 'access') {
+      buttons = (
+        <>
+          <Button
+            disabled={busy}
+            onClick={() => void decide(requestId, () => remoteRpc.acpRespondAccess(snapshot.id, requestId, 'deny', hostId))}
+            data-testid={`access-deny-${requestId}`}
+          >
+            {t('chat.accessDeny')}
+          </Button>
+          <Button
+            variant="primary"
+            disabled={busy}
+            onClick={() => void decide(requestId, () => remoteRpc.acpRespondAccess(snapshot.id, requestId, 'once', hostId))}
+            data-testid={`access-allow-once-${requestId}`}
+          >
+            {t('chat.accessAllowOnce')}
+          </Button>
+        </>
+      );
+    } else if (current.kind === 'elicitation') {
+      buttons = (
+        <>
+          <Button disabled={busy} onClick={() => respondElicitation(current, 'decline')} data-testid={`elicitation-decline-${requestId}`}>
+            {t('chat.elicitationDecline')}
+          </Button>
+          <Button variant="primary" disabled={busy} onClick={() => respondElicitation(current, 'accept')} data-testid={`elicitation-submit-${requestId}`}>
+            {current.item.mode === 'url' ? t('approval.openOnComputer') : t('chat.elicitationSubmit')}
+          </Button>
+        </>
+      );
+    } else if (current.kind === 'question') {
+      const next = unanswered.find((entry) => entry.requestId !== requestId);
+      buttons = (
+        <>
+          <Button disabled={busy} onClick={() => respondPermission(requestId, null)} data-testid="ask-user-cancel-btn">
+            {t('approval.skipQuestion')}
+          </Button>
+          {next && answers[requestId] ? (
+            <Button variant="primary" disabled={busy} onClick={() => setCurrentId(next.requestId)} data-testid="ask-user-next-btn">
+              {t('approval.nextQuestion')}
+            </Button>
+          ) : (
+            <Button variant="primary" disabled={busy || unanswered.length > 0} onClick={() => submitAnswers(requestId)} data-testid="ask-user-submit-btn">
+              {questions.length > 1 ? t('acp.askUser.submitAll', { count: questions.length }) : t('acp.askUser.submit')}
+            </Button>
+          )}
+        </>
+      );
+    }
+  }
+
+  const waiting = t('approval.waiting', { count: entries.length });
   return (
-    <div className={styles.dockWrap} data-testid="chat-approval-dock">
-      {/* Prompt Secrets Redline: Read-only desktop notice ONLY (NEVER approve/read on mobile) */}
-      {sessionSecrets.map((notice, idx) => (
-        <div
-          key={`${notice.source}-${notice.expires_at}-${idx}`}
-          className={styles.secretCard}
-          data-testid="chat-secret-readonly-notice"
+    <>
+      {(secrets.length > 0 || current) && (
+        <section
+          ref={areaRef}
+          tabIndex={-1}
+          onFocus={() => {
+            focusInside.current = true;
+          }}
+          onBlur={() => {
+            focusInside.current = false;
+          }}
+          className={current && !writing ? styles.dock : styles.lines}
+          aria-label={current ? waiting : undefined}
+          data-testid="chat-approval-dock"
         >
-          <span className={styles.secretIcon}>
-            <IconLock size={15} />
-          </span>
-          <div className={styles.secretBody}>
-            <div className={styles.secretTitle}>
-              {notice.source || 'Prompt Secrets'} · {t('home.secretDesktopOnlyTag')}
-            </div>
-            <div className={styles.secretDesc}>
-              {t('wb.secretCardNotice')}
-              {notice.aliases.length > 0 && (
-                <>
-                  {' '}
-                  ({notice.aliases.join(', ')})
-                </>
-              )}
-              {' · '}
+          {secrets.map((notice, place) => (
+            <p key={`${notice.source}-${notice.expires_at}-${place}`} className={styles.secret} data-testid="chat-secret-readonly-notice">
+              {[t('approval.secret'), ...notice.aliases].join(' · ')}
               <SecretExpiryCountdown
                 expiresAt={notice.expires_at}
-                formatLabel={(rem) => t('wb.secretExpires', { time: rem })}
+                formatLabel={(time) => ` · ${t('wb.secretExpires', { time })}`}
+                className={styles.expires}
               />
-            </div>
-          </div>
-        </div>
-      ))}
+            </p>
+          ))}
 
-      {/* R1 Batch Result Panel: per-item settled / already_settled / failed breakdown */}
-      {batchResult && (
-        <div className={styles.batchResultCard} data-testid="batch-result-panel" role="status">
-          <div className={styles.batchResultHead}>
-            <span className={styles.batchResultTitle}>{t('chat.batchResultTitle')}</span>
-            <button
-              type="button"
-              className={styles.dismissIconBtn}
-              onClick={() => setBatchResult(null)}
-              aria-label={t('common.close')}
-              data-testid="batch-result-dismiss-btn"
-            >
-              <IconX size={14} />
+          {current && writing && (
+            <button type="button" className={styles.back} onClick={() => onWritingChange(false)} data-testid="approval-return-btn">
+              <span className={styles.dot} aria-hidden="true" />
+              {waiting}
             </button>
-          </div>
-
-          {batchResult.settled.length > 0 && (
-            <div className={styles.batchGroup} data-testid="batch-result-settled">
-              <div className={`${styles.batchGroupLabel} ${styles.batchGroupOk}`}>
-                <IconCheck size={12} />
-                <span>{t('chat.batchSettled', { count: batchResult.settled.length })}</span>
-              </div>
-              <ul className={styles.batchItemList}>
-                {batchResult.settled.map((item) => (
-                  <li key={item.requestId} className={styles.batchItemRow}>
-                    <span className={styles.batchItemTitle}>{item.title}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
           )}
 
-          {batchResult.alreadySettled.length > 0 && (
-            <div className={styles.batchGroup} data-testid="batch-result-already-settled">
-              <div className={styles.batchGroupLabel}>
-                <span>{t('chat.batchAlreadySettled', { count: batchResult.alreadySettled.length })}</span>
+          {current && !writing && (
+            <div
+              key={current.requestId}
+              className={styles.request}
+              data-testid="approval-dock-card"
+              data-request-id={current.requestId}
+              data-kind={current.kind}
+            >
+              <div className={styles.content}>
+                {current.kind === 'permission' && (
+                  <PermissionRequest tool={current.tool} directory={snapshot.directory} more={more} onToast={onToast} />
+                )}
+                {current.kind === 'access' && <AccessRequest item={current.item} more={more} />}
+                {current.kind === 'question' && (
+                  <QuestionRequest
+                    item={current.item}
+                    selected={answers[current.requestId] ?? ''}
+                    disabled={busy || !canAnswer}
+                    onSelect={(optionId) => setAnswers((all) => ({ ...all, [current.requestId]: optionId }))}
+                  />
+                )}
+                {current.kind === 'elicitation' && (
+                  <ElicitationRequest
+                    item={current.item}
+                    values={forms[current.requestId]}
+                    errors={formErrors?.requestId === current.requestId ? formErrors.errors : {}}
+                    disabled={busy || !canAnswer}
+                    onChange={(values) => setForms((all) => ({ ...all, [current.requestId]: values }))}
+                  />
+                )}
               </div>
-              <ul className={styles.batchItemList}>
-                {batchResult.alreadySettled.map((item) => (
-                  <li key={item.requestId} className={styles.batchItemRow}>
-                    <span className={styles.batchItemTitleMuted}>{item.title}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {batchResult.failed.length > 0 && (
-            <div className={styles.batchGroup} data-testid="batch-result-failed">
-              <div className={`${styles.batchGroupLabel} ${styles.batchGroupFail}`}>
-                <span>{t('chat.batchFailed', { count: batchResult.failed.length })}</span>
-              </div>
-              <ul className={styles.batchItemList}>
-                {batchResult.failed.map((item) => (
-                  <li key={item.requestId} className={styles.batchItemRow}>
-                    <span className={styles.batchItemTitle}>{item.title}</span>
-                    {item.error && <span className={styles.batchItemErr}>{item.error}</span>}
-                  </li>
-                ))}
-              </ul>
-              {capabilities.canApproveStandard && retryableFailedItems.length > 0 && (
-                <button
-                  type="button"
-                  className={styles.batchRetryBtn}
-                  disabled={busy}
-                  onClick={() => openBatchPreview(batchResult.mode, retryableFailedItems)}
-                  data-testid="batch-retry-failed-btn"
-                >
-                  {t('chat.batchRetryFailed', { count: retryableFailedItems.length })}
-                </button>
+              {problem?.requestId === current.requestId && (
+                <p className={styles.error} role="alert" data-testid="approval-error">{problem.text}</p>
               )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* R1 Batch Preview Confirmation (dock-level so Retry Failed works even on mixed pending queues) */}
-      {capabilities.canApproveStandard && batchPreview && liveBatchPreviewItems.length > 0 && (
-        <div className={styles.batchPreview} data-testid="batch-preview-panel">
-          <div className={styles.batchPreviewTitle}>
-            {t('chat.batchPreviewTitle', { count: liveBatchPreviewItems.length })}
-          </div>
-          <div className={styles.batchPreviewDesc}>
-            {batchPreview.mode === 'allow'
-              ? t('chat.batchPreviewAllowDesc', { count: liveBatchPreviewItems.length })
-              : t('chat.batchPreviewRejectDesc', { count: liveBatchPreviewItems.length })}
-          </div>
-          <ul className={styles.batchPreviewList}>
-            {liveBatchPreviewItems.map((item) => (
-              <li
-                key={item.requestId}
-                className={styles.batchPreviewItem}
-                data-testid={`batch-preview-item-${item.requestId}`}
-              >
-                <span className={styles.batchItemTitle}>{item.title}</span>
-                {item.scope && (
-                  <span className={styles.batchPreviewScope}>{item.scope}</span>
-                )}
-              </li>
-            ))}
-          </ul>
-          <div className={styles.batchPreviewActions}>
-            <button
-              type="button"
-              className={styles.batchCancelBtn}
-              disabled={busy}
-              onClick={() => setBatchPreview(null)}
-              data-testid="batch-preview-cancel-btn"
-            >
-              {t('common.cancel')}
-            </button>
-            <button
-              type="button"
-              className={
-                batchPreview.mode === 'allow'
-                  ? styles.batchConfirmAllowBtn
-                  : styles.batchConfirmRejectBtn
-              }
-              disabled={busy}
-              onClick={() => void confirmBatchSubmit()}
-              data-testid="batch-preview-confirm-btn"
-            >
-              {t('chat.batchPreviewConfirm')}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {current && (
-        <div
-          className={styles.card}
-          data-testid="approval-dock-card"
-          data-request-id={current.requestId}
-          data-kind={current.kind}
-        >
-          <div className={styles.cardHead}>
-            <span className={styles.kindChip}>
-              {current.kind === 'question' ? (
-                <IconSparkles size={13} />
-              ) : (
-                <IconShield size={13} />
+              {buttons ? <div className={styles.buttons}>{buttons}</div> : (
+                <p className={styles.readonly} data-testid="approval-readonly-note">
+                  {capabilities.isReadOnly ? t('chat.readonlyApproval') : t('approval.offline')}
+                </p>
               )}
-              <span>
-                {current.kind === 'question'
-                  ? t('acp.askUser.title')
-                  : current.kind === 'elicitation'
-                    ? t('wb.attn.answer')
-                    : t('wb.attn.approval')}
-              </span>
-            </span>
-
-            {entries.length > 1 && (
-              <div className={styles.stepper}>
-                <button
-                  type="button"
-                  className={styles.stepNavBtn}
-                  disabled={activeIdx === 0}
-                  onClick={() => setActiveIdx((i) => Math.max(0, i - 1))}
-                  aria-label="Previous"
-                >
-                  <IconChevronLeft size={14} />
-                </button>
-                <span className={styles.stepText}>
-                  {t('chat.pendingStep', { current: activeIdx + 1, total: entries.length })}
-                </span>
-                <button
-                  type="button"
-                  className={styles.stepNavBtn}
-                  disabled={activeIdx >= entries.length - 1}
-                  onClick={() => setActiveIdx((i) => Math.min(entries.length - 1, i + 1))}
-                  aria-label="Next"
-                >
-                  <IconChevronRight size={14} />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* 1. Standard Tool Permission */}
-          {current.kind === 'permission' && (() => {
-            const perm = current.tool.permission!;
-            const options = perm.options ?? [];
-            const allowOnce =
-              options.find((o) => o.kind === 'allow_once') ??
-              options.find((o) => !isPersistentPermissionOptionKind(o.kind) && !o.kind.includes('reject'));
-            const allowAlways = capabilities.canManagePersistentRules
-              ? options.find((o) => o.kind === 'allow_always')
-              : null;
-            const rejectOnce =
-              options.find((o) => o.kind === 'reject_once') ??
-              options.find((o) => o.kind.includes('reject'));
-
-            return (
-              <>
-                <div className={styles.title}>{current.tool.title || perm.description || 'Permission'}</div>
-                {(perm.subject || perm.description) && (
-                  <div className={styles.subject}>
-                    {perm.subject || perm.description}
-                  </div>
-                )}
-
-                {capabilities.canApproveStandard ? (
-                  <div className={styles.actions}>
-                    <button
-                      type="button"
-                      className={styles.primaryBtn}
-                      disabled={busy || !allowOnce}
-                      onClick={() => allowOnce && void respondPermission(perm.requestId, allowOnce.optionId)}
-                      data-testid={`approve-once-${perm.requestId}`}
-                    >
-                      {t('chat.approveOnce')}
+              {(canAnswer || entries.length > 1) && (
+                <div className={styles.foot}>
+                  {canAnswer && (
+                    <button type="button" className={styles.write} onClick={() => onWritingChange(true)} data-testid="approval-write-btn">
+                      {t('approval.write')}
                     </button>
-                    <button
-                      type="button"
-                      className={styles.secondaryBtn}
-                      disabled={busy}
-                      onClick={() =>
-                        void respondPermission(
-                          perm.requestId,
-                          rejectOnce?.optionId ?? null,
-                          !rejectOnce,
-                        )
-                      }
-                      data-testid={`reject-once-${perm.requestId}`}
-                    >
-                      {t('chat.reject')}
-                    </button>
-                    {allowAlways && (
-                      <button
-                        type="button"
-                        className={styles.ghostBtn}
-                        disabled={busy}
-                        onClick={() => void respondPermission(perm.requestId, allowAlways.optionId)}
-                        data-testid={`approve-always-${perm.requestId}`}
-                      >
-                        {t('chat.approveAlways')}
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className={styles.readonlyNote} data-testid="approval-readonly-note">
-                    <IconLock size={13} />
-                    <span>{t('chat.readonlyApproval')}</span>
-                  </div>
-                )}
-
-                {/* Secondary gated persistent rule action (separated from primary buttons) */}
-                {capabilities.canApproveStandard && perm.ruleCandidate && (
-                  <div className={styles.ruleRow}>
-                    {capabilities.canManagePersistentRules ? (
-                      <button
-                        type="button"
-                        className={styles.ruleBtn}
-                        disabled={busy}
-                        onClick={() => void addPersistentRule(perm.requestId)}
-                        data-testid={`add-permission-rule-${perm.requestId}`}
-                      >
-                        <IconShield size={13} />
-                        <span>{t('chat.addPersistentRule')}</span>
-                        <span className={styles.ruleBadge}>{perm.ruleCandidate.label}</span>
-                      </button>
-                    ) : (
-                      <div
-                        className={styles.ruleLockedHint}
-                        data-testid={`add-permission-rule-locked-${perm.requestId}`}
-                      >
-                        <IconLock size={12} />
-                        <span>{t('chat.persistentRuleLocked')}</span>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Batch Trigger Buttons (hidden while batch preview confirmation is open) */}
-                {capabilities.canApproveStandard &&
-                  !(batchPreview && liveBatchPreviewItems.length > 0) &&
-                  batchPlan.hasBatchActions && (
-                    <div className={styles.batchRow}>
-                      {batchPlan.canBatchAllow && (
-                        <button
-                          type="button"
-                          className={styles.batchAllowBtn}
-                          disabled={busy}
-                          onClick={() => openBatchPreview('allow')}
-                          data-testid="approve-all-batch-btn"
-                        >
-                          {t('chat.approveAll', { count: batchPlan.allowOnce.length })}
-                        </button>
-                      )}
-                      {batchPlan.canBatchReject && (
-                        <button
-                          type="button"
-                          className={styles.batchRejectBtn}
-                          disabled={busy}
-                          onClick={() => openBatchPreview('reject')}
-                          data-testid="reject-all-batch-btn"
-                        >
-                          {t('chat.rejectAll')}
-                        </button>
-                      )}
+                  )}
+                  {entries.length > 1 && (
+                    <div className={styles.pager}>
+                      <IconButton label={t('approval.previous')} disabled={index === 0} onClick={() => setCurrentId(ids[index - 1])} testId="approval-previous">
+                        <IconChevronLeft size={20} />
+                      </IconButton>
+                      <span data-testid="approval-remaining">{t('approval.remaining', { count: entries.length - 1 })}</span>
+                      <IconButton label={t('approval.next')} disabled={index === entries.length - 1} onClick={() => setCurrentId(ids[index + 1])} testId="approval-next">
+                        <IconChevronRight size={20} />
+                      </IconButton>
                     </div>
                   )}
-              </>
-            );
-          })()}
-
-          {/* 2. AskUserQuestion */}
-          {current.kind === 'question' && (() => {
-            const step = askSteps.find((s) => s.requestId === current.requestId) ?? askSteps[0];
-            if (!step) return null;
-            const selected = questionDrafts[step.requestId] ?? '';
-            const options = step.item.permission.options ?? [];
-            const progress = computeAskUserProgress(
-              askSteps,
-              step.stepKey,
-              {},
-              questionDrafts,
-              {},
-              new Set(),
-            );
-
-            return (
-              <>
-                <div className={styles.title}>{step.title}</div>
-                {step.promptMessage && <div className={styles.desc}>{step.promptMessage}</div>}
-                <div className={styles.optionList} role="radiogroup" aria-label={step.title}>
-                  {options.map((opt) => {
-                    const checked = selected === opt.optionId;
-                    return (
-                      <button
-                        key={opt.optionId}
-                        type="button"
-                        role="radio"
-                        aria-checked={checked}
-                        disabled={busy || !capabilities.canApproveStandard}
-                        className={`${styles.optionBtn} ${checked ? styles.optionSelected : ''}`}
-                        onClick={() =>
-                          setQuestionDrafts((prev) => ({
-                            ...prev,
-                            [step.requestId]: opt.optionId,
-                          }))
-                        }
-                        data-testid={`ask-opt-${step.requestId}-${opt.optionId}`}
-                      >
-                        <span className={`${styles.radio} ${checked ? styles.radioChecked : ''}`} />
-                        <span className={styles.optionLabel}>{opt.name}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                {capabilities.canApproveStandard ? (
-                  <div className={styles.actions}>
-                    <button
-                      type="button"
-                      className={styles.primaryBtn}
-                      disabled={busy || !progress.allAnswered}
-                      onClick={() => void submitAskUser()}
-                      data-testid="ask-user-submit-btn"
-                    >
-                      {askSteps.length > 1
-                        ? t('acp.askUser.submitAll', { count: askSteps.length })
-                        : t('acp.askUser.submit')}
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.secondaryBtn}
-                      disabled={busy}
-                      onClick={() => void respondPermission(step.requestId, null, true)}
-                      data-testid="ask-user-cancel-btn"
-                    >
-                      {t('common.cancel')}
-                    </button>
-                  </div>
-                ) : (
-                  <div className={styles.readonlyNote} data-testid="approval-readonly-note">
-                    <IconLock size={13} />
-                    <span>{t('chat.readonlyApproval')}</span>
-                  </div>
-                )}
-              </>
-            );
-          })()}
-
-          {/* 3. Outside-directory Access */}
-          {current.kind === 'access' && (
-            <>
-              <div className={styles.title}>
-                {current.item.accessKind.toUpperCase()} · {current.item.path}
-              </div>
-              {current.item.detail && <div className={styles.desc}>{current.item.detail}</div>}
-              {capabilities.canApproveStandard ? (
-                <div className={styles.actions}>
-                  <button
-                    type="button"
-                    className={styles.primaryBtn}
-                    disabled={busy}
-                    onClick={() => void respondAccess(current.requestId, 'once')}
-                    data-testid={`access-allow-once-${current.requestId}`}
-                  >
-                    {t('chat.accessAllowOnce')}
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.secondaryBtn}
-                    disabled={busy}
-                    onClick={() => void respondAccess(current.requestId, 'deny')}
-                    data-testid={`access-deny-${current.requestId}`}
-                  >
-                    {t('chat.accessDeny')}
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.ghostBtn}
-                    disabled={busy}
-                    onClick={() => void respondAccess(current.requestId, 'session')}
-                  >
-                    {t('chat.accessAllowSession')}
-                  </button>
-                </div>
-              ) : (
-                <div className={styles.readonlyNote} data-testid="approval-readonly-note">
-                  <IconLock size={13} />
-                  <span>{t('chat.readonlyApproval')}</span>
                 </div>
               )}
-            </>
-          )}
-
-          {/* 4. Elicitation Form */}
-          {current.kind === 'elicitation' && (() => {
-            const props = current.item.requestedSchema?.properties ?? {};
-            const vals = formValues[current.requestId] ?? {};
-            const fieldEntries = Object.entries(props);
-
-            return (
-              <>
-                <div className={styles.title}>{current.item.message}</div>
-                {fieldEntries.length > 0 && (
-                  <div className={styles.formFields}>
-                    {fieldEntries.map(([fieldKey, def]) => {
-                      const label = String(def.title || fieldKey);
-                      const enumVals = Array.isArray(def.enum) ? def.enum : null;
-                      const isBool = def.type === 'boolean';
-                      return (
-                        <label key={fieldKey} className={styles.fieldRow}>
-                          <span className={styles.fieldLabel}>{label}</span>
-                          {enumVals ? (
-                            <select
-                              className={styles.fieldInput}
-                              value={String(vals[fieldKey] ?? enumVals[0] ?? '')}
-                              disabled={busy || !capabilities.canApproveStandard}
-                              onChange={(e) =>
-                                setFormValues((prev) => ({
-                                  ...prev,
-                                  [current.requestId]: { ...vals, [fieldKey]: e.target.value },
-                                }))
-                              }
-                            >
-                              {enumVals.map((opt) => (
-                                <option key={String(opt)} value={String(opt)}>
-                                  {String(opt)}
-                                </option>
-                              ))}
-                            </select>
-                          ) : isBool ? (
-                            <input
-                              type="checkbox"
-                              checked={Boolean(vals[fieldKey])}
-                              disabled={busy || !capabilities.canApproveStandard}
-                              onChange={(e) =>
-                                setFormValues((prev) => ({
-                                  ...prev,
-                                  [current.requestId]: { ...vals, [fieldKey]: e.target.checked },
-                                }))
-                              }
-                            />
-                          ) : (
-                            <input
-                              type={def.type === 'number' || def.type === 'integer' ? 'number' : 'text'}
-                              className={styles.fieldInput}
-                              value={String(vals[fieldKey] ?? '')}
-                              disabled={busy || !capabilities.canApproveStandard}
-                              onChange={(e) =>
-                                setFormValues((prev) => ({
-                                  ...prev,
-                                  [current.requestId]: {
-                                    ...vals,
-                                    [fieldKey]:
-                                      def.type === 'number' || def.type === 'integer'
-                                        ? Number(e.target.value)
-                                        : e.target.value,
-                                  },
-                                }))
-                              }
-                            />
-                          )}
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-                {capabilities.canApproveStandard ? (
-                  <div className={styles.actions}>
-                    <button
-                      type="button"
-                      className={styles.primaryBtn}
-                      disabled={busy}
-                      onClick={() => void respondElicitation(current.item, 'accept')}
-                      data-testid={`elicitation-submit-${current.requestId}`}
-                    >
-                      {t('chat.elicitationSubmit')}
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.secondaryBtn}
-                      disabled={busy}
-                      onClick={() => void respondElicitation(current.item, 'decline')}
-                      data-testid={`elicitation-decline-${current.requestId}`}
-                    >
-                      {t('chat.elicitationDecline')}
-                    </button>
-                  </div>
-                ) : (
-                  <div className={styles.readonlyNote} data-testid="approval-readonly-note">
-                    <IconLock size={13} />
-                    <span>{t('chat.readonlyApproval')}</span>
-                  </div>
-                )}
-              </>
-            );
-          })()}
-
-          {error && (
-            <div className={styles.error} role="alert">
-              {error}
             </div>
           )}
-        </div>
+        </section>
       )}
-    </div>
+      <BatchSheet
+        preview={batch && batchItems.length > 0 ? { mode: batch.mode, items: batchItems } : null}
+        outcome={outcome?.result ?? null}
+        retryable={outcome?.result.failed.filter((item) => ids.includes(item.requestId)) ?? []}
+        canAnswer={canAnswer}
+        busy={busy}
+        onConfirm={() => void submitBatch()}
+        onRetry={(items) => outcome && setBatch({ mode: outcome.mode, items: [...items] })}
+        onCancel={() => setBatch(null)}
+        onClose={() => {
+          setBatch(null);
+          setOutcome(null);
+        }}
+      />
+    </>
   );
 }

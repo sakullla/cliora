@@ -1,0 +1,40 @@
+.list {
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-2) 0;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  overflow-wrap: anywhere;
+}
+
+.scope,
+.error,
+.note {
+  font-size: var(--fs-control);
+  font-weight: var(--fw-regular);
+  color: var(--text-3);
+}
+
+.scope {
+  white-space: pre-wrap;
+}
+
+.error {
+  color: var(--danger);
+}
+
+.note {
+  padding-top: var(--space-2);
+}
+
+.buttons {
+  position: sticky;
+  bottom: calc(var(--space-2) * -1);
+  padding: var(--space-4) 0 var(--space-1);
+  background: var(--surface);
+}

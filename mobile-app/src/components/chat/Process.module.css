@@ -1,0 +1,62 @@
+.line {
+  max-width: 100%;
+  min-height: var(--touch-min);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: left;
+  font-size: var(--fs-control);
+  color: var(--text-3);
+}
+
+button.line:active {
+  color: var(--text);
+}
+
+.label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--live);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+.failed,
+.waiting {
+  flex: none;
+  color: var(--danger);
+}
+
+.waiting {
+  color: var(--warning);
+}
+
+.caret,
+.caretOpen {
+  flex: none;
+  transition: transform var(--fast) var(--ease);
+}
+
+.caretOpen {
+  transform: rotate(180deg);
+}
+
+.steps {
+  padding-left: var(--space-4);
+}
+
+.steps .line {
+  width: 100%;
+}
+
+@keyframes pulse {
+  50% { opacity: 0.35; }
+}

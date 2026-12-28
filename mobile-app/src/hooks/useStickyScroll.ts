@@ -1,212 +1,181 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 const PIN_THRESHOLD_PX = 40;
+/** Rows are measured over a few frames after one of them is opened. */
+const HOLD_MS = 250;
+
+export type StickyScrollOptions = {
+  sessionId: string;
+  /** Changes with every update of the conversation. */
+  contentVersion: string | number;
+  /** The first row. A new one after `keepPlaceForOlder` means that older content arrived above. */
+  headKey: string;
+  /** While someone searches or selects text, new content does not move the view. */
+  frozen?: boolean;
+  initialScrollTop?: number | null;
+  onScrollPositionChange?: (scrollTop: number) => void;
+};
 
 export type StickyScrollResult = {
   scrollRef: React.RefObject<HTMLDivElement | null>;
   pinnedToBottom: boolean;
-  showJumpPill: boolean;
   scrollToBottom: (behavior?: ScrollBehavior) => void;
-  /** Call before prepending older history so the current viewport position is preserved. */
-  capturePrependAnchor: () => void;
+  /** Call before older content is requested: the text being read stays where it is. */
+  keepPlaceForOlder: () => void;
+  /** Call before a row opens or closes: the view stays, even at the end of the conversation. */
+  holdPlace: () => void;
 };
 
 /**
- * Rock-solid sticky-bottom scroll engine for mobile chat timelines:
- * - Auto-follows new streaming content ONLY while `pinnedToBottom` is true.
- * - Any upward wheel, touch drag, or scroll away from bottom unlocks immediately.
- * - Expanding/collapsing folded process capsules or opening/closing the virtual keyboard
- *   (`visualViewport` resize) never jumps the reading position when unlocked, and stays
- *   smoothly anchored at the bottom when locked.
+ * Follows new content while the view is at the end, and never moves it otherwise. Scrolling up in any way
+ * stops following at once. The first child of the scroller is the content whose growth is followed.
  */
-export function useStickyScroll(
-  sessionId: string,
-  contentVersion: string | number,
-  initialScrollTop?: number | null,
-  onScrollPositionChange?: (scrollTop: number) => void,
-): StickyScrollResult {
+export function useStickyScroll({
+  sessionId,
+  contentVersion,
+  headKey,
+  frozen = false,
+  initialScrollTop,
+  onScrollPositionChange,
+}: StickyScrollOptions): StickyScrollResult {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const pinnedRef = useRef<boolean>(initialScrollTop == null);
-  const [pinnedToBottom, setPinnedToBottom] = useState<boolean>(initialScrollTop == null);
-  const lastScrollTopRef = useRef<number>(0);
-  const programScrollRef = useRef<boolean>(false);
+  const pinnedRef = useRef(initialScrollTop == null);
+  const [pinnedToBottom, setPinnedToBottom] = useState(initialScrollTop == null);
+  const lastTopRef = useRef(0);
+  const heightRef = useRef(0);
+  const ownScrollRef = useRef(false);
   const touchStartYRef = useRef<number | null>(null);
-  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
-  const onPosRef = useRef(onScrollPositionChange);
-  onPosRef.current = onScrollPositionChange;
+  const olderThanRef = useRef<string | null>(null);
+  const holdRef = useRef(0);
+  const headKeyRef = useRef(headKey);
+  headKeyRef.current = headKey;
+  const frozenRef = useRef(frozen);
+  frozenRef.current = frozen;
+  const onPositionRef = useRef(onScrollPositionChange);
+  onPositionRef.current = onScrollPositionChange;
 
   const setPinned = useCallback((next: boolean) => {
-    if (pinnedRef.current !== next) {
-      pinnedRef.current = next;
-      setPinnedToBottom(next);
-    }
+    if (pinnedRef.current === next) return;
+    pinnedRef.current = next;
+    setPinnedToBottom(next);
   }, []);
 
-  const scrollToBottom = useCallback(
-    (behavior: ScrollBehavior = 'auto') => {
-      const el = scrollRef.current;
-      if (!el) return;
-      programScrollRef.current = true;
-      setPinned(true);
-      const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
-      if (behavior === 'smooth' && typeof el.scrollTo === 'function') {
-        el.scrollTo({ top: targetTop, behavior: 'smooth' });
-      } else {
-        el.scrollTop = targetTop;
-      }
-      lastScrollTopRef.current = el.scrollTop;
-      requestAnimationFrame(() => {
-        programScrollRef.current = false;
-      });
-    },
-    [setPinned],
-  );
+  const moveTo = useCallback((el: HTMLElement, top: number) => {
+    ownScrollRef.current = true;
+    el.scrollTop = top;
+    lastTopRef.current = el.scrollTop;
+    requestAnimationFrame(() => {
+      ownScrollRef.current = false;
+    });
+  }, []);
 
-  const capturePrependAnchor = useCallback(() => {
+  const follow = useCallback((el: HTMLElement) => {
+    if (pinnedRef.current && !frozenRef.current && !holdRef.current) moveTo(el, el.scrollHeight);
+  }, [moveTo]);
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
     const el = scrollRef.current;
     if (!el) return;
-    prependAnchorRef.current = {
-      scrollHeight: el.scrollHeight,
-      scrollTop: el.scrollTop,
-    };
+    window.clearTimeout(holdRef.current);
+    holdRef.current = 0;
+    setPinned(true);
+    if (behavior === 'smooth') el.scrollTo({ top: el.scrollHeight, behavior });
+    else moveTo(el, el.scrollHeight);
+  }, [moveTo, setPinned]);
+
+  const keepPlaceForOlder = useCallback(() => {
+    olderThanRef.current = headKeyRef.current;
   }, []);
 
-  // Reset on session change
+  const holdPlace = useCallback(() => {
+    window.clearTimeout(holdRef.current);
+    holdRef.current = window.setTimeout(() => {
+      holdRef.current = 0;
+      const el = scrollRef.current;
+      if (el && pinnedRef.current) setPinned(el.scrollHeight - el.clientHeight - el.scrollTop <= PIN_THRESHOLD_PX);
+    }, HOLD_MS);
+  }, [setPinned]);
+
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    prependAnchorRef.current = null;
+    olderThanRef.current = null;
     if (!el) return;
+    heightRef.current = el.scrollHeight;
     if (initialScrollTop != null && initialScrollTop >= 0) {
-      programScrollRef.current = true;
-      el.scrollTop = initialScrollTop;
-      const dist = el.scrollHeight - el.clientHeight - el.scrollTop;
-      const nearBottom = dist <= PIN_THRESHOLD_PX;
-      setPinned(nearBottom);
-      lastScrollTopRef.current = el.scrollTop;
-      requestAnimationFrame(() => {
-        programScrollRef.current = false;
-      });
+      moveTo(el, initialScrollTop);
+      setPinned(el.scrollHeight - el.clientHeight - el.scrollTop <= PIN_THRESHOLD_PX);
     } else {
       scrollToBottom('auto');
     }
+    // Only a change of the session starts over.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId]);
 
-  // Follow streaming updates or preserve prepend anchor
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    if (prependAnchorRef.current) {
-      const { scrollHeight: prevHeight, scrollTop: prevTop } = prependAnchorRef.current;
-      const delta = el.scrollHeight - prevHeight;
-      prependAnchorRef.current = null;
-      if (delta > 0) {
-        programScrollRef.current = true;
-        el.scrollTop = prevTop + delta;
-        lastScrollTopRef.current = el.scrollTop;
-        requestAnimationFrame(() => {
-          programScrollRef.current = false;
-        });
-        return;
-      }
+    const added = el.scrollHeight - heightRef.current;
+    heightRef.current = el.scrollHeight;
+    if (olderThanRef.current !== null && olderThanRef.current !== headKey) {
+      olderThanRef.current = null;
+      if (added > 0) moveTo(el, el.scrollTop + added);
+      return;
     }
-    if (pinnedRef.current) {
-      programScrollRef.current = true;
-      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
-      lastScrollTopRef.current = el.scrollTop;
-      requestAnimationFrame(() => {
-        programScrollRef.current = false;
-      });
-    }
-  }, [contentVersion]);
+    follow(el);
+  }, [contentVersion, headKey, frozen, follow, moveTo]);
 
-  // Attach user-intent listeners + ResizeObserver for keyboard/composer height changes
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
 
-    const handleScroll = () => {
-      const currentTop = el.scrollTop;
-      const distFromBottom = el.scrollHeight - el.clientHeight - currentTop;
-      onPosRef.current?.(currentTop);
-
-      if (programScrollRef.current) {
-        lastScrollTopRef.current = currentTop;
-        return;
+    const onScroll = () => {
+      const top = el.scrollTop;
+      const fromEnd = el.scrollHeight - el.clientHeight - top;
+      onPositionRef.current?.(top);
+      if (!ownScrollRef.current) {
+        if (fromEnd <= PIN_THRESHOLD_PX) setPinned(true);
+        else if (top < lastTopRef.current - 2) setPinned(false);
       }
-
-      if (currentTop < lastScrollTopRef.current - 2 && distFromBottom > PIN_THRESHOLD_PX) {
-        setPinned(false);
-      } else if (distFromBottom <= PIN_THRESHOLD_PX) {
-        setPinned(true);
-      }
-      lastScrollTopRef.current = currentTop;
+      lastTopRef.current = top;
     };
-
-    const handleWheel = (event: WheelEvent) => {
-      if (event.deltaY < -2) {
-        const dist = el.scrollHeight - el.clientHeight - el.scrollTop;
-        if (dist > 4 || el.scrollTop > 0) {
-          setPinned(false);
-        }
-      }
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < -2 && el.scrollTop > 0) setPinned(false);
     };
-
-    const handleTouchStart = (event: TouchEvent) => {
-      if (event.touches.length === 1) {
-        touchStartYRef.current = event.touches[0].clientY;
-      }
+    const onTouchStart = (event: TouchEvent) => {
+      touchStartYRef.current = event.touches.length === 1 ? event.touches[0].clientY : null;
     };
-
-    const handleTouchMove = (event: TouchEvent) => {
+    const onTouchMove = (event: TouchEvent) => {
       if (event.touches.length !== 1 || touchStartYRef.current === null) return;
-      const dy = event.touches[0].clientY - touchStartYRef.current;
-      // Finger dragging downward means scrolling UP toward earlier messages
-      if (dy > 8 && el.scrollTop > 0) {
-        setPinned(false);
-      }
+      if (event.touches[0].clientY - touchStartYRef.current > 8 && el.scrollTop > 0) setPinned(false);
     };
-
-    const handleTouchEnd = () => {
+    const onTouchEnd = () => {
       touchStartYRef.current = null;
     };
 
-    el.addEventListener('scroll', handleScroll, { passive: true });
-    el.addEventListener('wheel', handleWheel, { passive: true });
-    el.addEventListener('touchstart', handleTouchStart, { passive: true });
-    el.addEventListener('touchmove', handleTouchMove, { passive: true });
-    el.addEventListener('touchend', handleTouchEnd, { passive: true });
+    el.addEventListener('scroll', onScroll, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: true });
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: true });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
 
-    let resizeObserver: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(() => {
-        if (pinnedRef.current) {
-          programScrollRef.current = true;
-          el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
-          lastScrollTopRef.current = el.scrollTop;
-          requestAnimationFrame(() => {
-            programScrollRef.current = false;
-          });
-        }
-      });
-      resizeObserver.observe(el);
-    }
+    // The scroller changes with the keyboard and the area below it, its content with images and measured rows.
+    const observer = new ResizeObserver(() => {
+      heightRef.current = el.scrollHeight;
+      follow(el);
+    });
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
 
     return () => {
-      el.removeEventListener('scroll', handleScroll);
-      el.removeEventListener('wheel', handleWheel);
-      el.removeEventListener('touchstart', handleTouchStart);
-      el.removeEventListener('touchmove', handleTouchMove);
-      el.removeEventListener('touchend', handleTouchEnd);
-      resizeObserver?.disconnect();
+      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      observer.disconnect();
+      window.clearTimeout(holdRef.current);
     };
-  }, [setPinned]);
+  }, [follow, setPinned]);
 
-  return {
-    scrollRef,
-    pinnedToBottom,
-    showJumpPill: !pinnedToBottom,
-    scrollToBottom,
-    capturePrependAnchor,
-  };
+  return { scrollRef, pinnedToBottom, scrollToBottom, keepPlaceForOlder, holdPlace };
 }

@@ -1,0 +1,78 @@
+.own,
+.agent {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.own {
+  align-items: flex-end;
+}
+
+.agent > div:first-child {
+  width: 100%;
+  min-width: 0;
+}
+
+.bubble {
+  max-width: 85%;
+  padding: var(--space-2_5) var(--space-3_5);
+  border-radius: var(--acp-bubble-radius);
+  background: var(--acp-user-bg);
+}
+
+.text {
+  font-size: var(--acp-fs-prose);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+}
+
+.file {
+  font-size: var(--fs-control);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.mark {
+  border-radius: var(--radius-2xs);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.actions {
+  display: flex;
+  gap: var(--space-5);
+}
+
+.action {
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  color: var(--accent-ink);
+}
+
+/* Clipped, not hidden: Tab and assistive technology reach it, a finger taps the message instead. */
+.reveal {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-base);
+  min-height: var(--touch-min);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--surface-3);
+  font-size: var(--fs-control);
+}
+
+.reveal:not(:focus-visible) {
+  clip-path: inset(50%);
+}

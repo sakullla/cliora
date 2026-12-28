@@ -136,18 +136,15 @@ function CodeBlock({
 
   return (
     <div className={styles.codeBlock} data-swipe-back-ignore="true">
-      <div className={styles.codeHead}>
-        <span className={styles.codeLang}>{language || 'text'}</span>
-        <button
-          type="button"
-          className={styles.copyBtn}
-          onClick={() => void handleCopy()}
-          aria-label={t('common.copy')}
-        >
-          {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
-          <span>{copied ? t('common.copied') : t('common.copy')}</span>
-        </button>
-      </div>
+      {language && <div className={styles.codeLang}>{language}</div>}
+      <button
+        type="button"
+        className={styles.copyBtn}
+        onClick={() => void handleCopy()}
+        aria-label={copied ? t('common.copied') : t('common.copy')}
+      >
+        {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
+      </button>
       <pre className={styles.codePre}>
         <code>{code}</code>
       </pre>

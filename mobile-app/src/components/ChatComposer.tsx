@@ -1,48 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   acpSettings,
   insertMention,
   matchCommands,
   mentionQuery,
-  settingInlineLabel,
   slashQuery,
+  type AcpSetting,
 } from '@cliora/features/sessions/acp/composerModel';
-import {
-  forceStopAvailable,
-  runningAlternative,
-  turnAction,
-  type TurnAction,
-} from '@cliora/lib/acpSendPolicy';
+import { forceStopAvailable, runningAlternative, turnAction, type TurnAction } from '@cliora/lib/acpSendPolicy';
 import { ACP_LEGACY_MODEL_CONFIG, type AcpAvailableCommand, type AcpSessionSnapshot } from '@cliora/types/acp';
 import { useMobileI18n } from '../i18n/mobileI18n';
-import {
-  isUnsupportedHostMethodError,
-  normalizeCommandError,
-  remoteRpc,
-} from '../lib/mobileClient';
-import {
-  formatCompactImageSize,
-  processImageAttachmentFile,
-} from '../lib/imageAttachmentCompressor';
-import {
-  MAX_IMAGE_ATTACHMENTS,
-  type CapabilitySet,
-} from '../models/companionModels';
-import type { RemoteAcpAttachment, RemotePromptSummary } from '../types/companion';
+import { formatCompactImageSize, processImageAttachmentFile } from '../lib/imageAttachmentCompressor';
+import { remoteRpc } from '../lib/mobileClient';
+import { MAX_IMAGE_ATTACHMENTS, type CapabilitySet } from '../models/companionModels';
+import type { RemoteAcpAttachment } from '../types/companion';
 import { BottomSheet } from './BottomSheet';
-import {
-  IconArrowUp,
-  IconBookOpen,
-  IconFile,
-  IconImage,
-  IconLock,
-  IconMic,
-  IconMicOff,
-  IconSliders,
-  IconStar,
-  IconStopCircle,
-  IconX,
-} from './Icons';
+import { PromptSheet } from './chat/PromptSheet';
+import { SessionSettings } from './chat/SettingRow';
+import { useVoiceDictation } from './chat/useVoiceDictation';
+import { IconArrowUp, IconMic, IconPlus, IconX } from './Icons';
+import { IconButton, ListGroup, ListRow } from './ui';
 import styles from './ChatComposer.module.css';
 
 export type DraftImageItem = {
@@ -53,89 +30,47 @@ export type DraftImageItem = {
   size: number;
 };
 
-type SpeechRecognitionAlternativeLike = {
-  transcript?: string;
-};
-
-type SpeechRecognitionResultLike = {
-  isFinal?: boolean;
-  length: number;
-  [index: number]: SpeechRecognitionAlternativeLike | undefined;
-};
-
-type SpeechRecognitionEventLike = {
-  resultIndex?: number;
-  results: {
-    length: number;
-    [index: number]: SpeechRecognitionResultLike | undefined;
-  };
-};
-
-type SpeechRecognitionErrorEventLike = {
-  error?: string;
-};
-
-type SpeechRecognitionInstanceLike = {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((ev: SpeechRecognitionErrorEventLike) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-};
-
-type SpeechRecognitionCtorLike = new () => SpeechRecognitionInstanceLike;
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtorLike | null {
-  if (typeof window === 'undefined') return null;
-  const win = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtorLike;
-    webkitSpeechRecognition?: SpeechRecognitionCtorLike;
-  };
-  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
-}
-
 type ChatComposerProps = {
-  hostId?: string | null;
+  hostId: string | null;
   snapshot: AcpSessionSnapshot;
+  /** A turn runs or waits: a message joins the queue and the turn can be stopped. */
   turnActive: boolean;
   capabilities: CapabilitySet;
   draftText: string;
   draftImages: readonly DraftImageItem[];
   sending: boolean;
-  submissionLocked?: boolean;
+  /** The result of the last send is not known yet. */
+  submissionLocked: boolean;
   stoppingSince: number | null;
+  /** Put the caret in the input right away: the person has just asked to write. */
+  autoFocus: boolean;
   onDraftTextChange: (next: string) => void;
   onAddImages: (items: DraftImageItem[]) => void;
   onRemoveImage: (id: string) => void;
   onSend: (text: string, attachments: RemoteAcpAttachment[]) => Promise<void>;
-  onQueueOrSteer: (
-    text: string,
-    attachments: RemoteAcpAttachment[],
-    action?: TurnAction,
-  ) => Promise<void>;
+  onQueueOrSteer: (text: string, attachments: RemoteAcpAttachment[], action?: TurnAction) => Promise<void>;
   onStop: () => Promise<void>;
   onForceStop: () => Promise<void>;
-  onOpenConfigSheet: () => void;
-  onOpenQueueSheet: () => void;
+  onChangeSetting: (target: AcpSetting['target'], value: string | boolean) => void;
+  onOpenQueue: () => void;
   onToast: (message: string) => void;
 };
 
 const FORCE_STOP_GRACE_MS = 3000;
+const MAX_INPUT_PX = 132;
 
+/** One line: add, write, send. Everything that is not needed for that is behind "add" or appears when it applies. */
 export function ChatComposer({
-  hostId = null,
+  hostId,
   snapshot,
   turnActive,
   capabilities,
   draftText,
   draftImages,
   sending,
-  submissionLocked = false,
+  submissionLocked,
   stoppingSince,
+  autoFocus,
   onDraftTextChange,
   onAddImages,
   onRemoveImage,
@@ -143,794 +78,390 @@ export function ChatComposer({
   onQueueOrSteer,
   onStop,
   onForceStop,
-  onOpenConfigSheet,
-  onOpenQueueSheet,
+  onChangeSetting,
+  onOpenQueue,
   onToast,
 }: ChatComposerProps) {
-  const { t, locale } = useMobileI18n();
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const { t } = useMobileI18n();
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
   const composingRef = useRef(false);
-  const draftTextRef = useRef(draftText);
-  draftTextRef.current = draftText;
-  const onDraftTextChangeRef = useRef(onDraftTextChange);
-  onDraftTextChangeRef.current = onDraftTextChange;
+  const draftRef = useRef(draftText);
+  draftRef.current = draftText;
 
-  const [caretPos, setCaretPos] = useState(0);
-  const caretPosRef = useRef(0);
-  caretPosRef.current = caretPos;
-  const [dismissedToken, setDismissedToken] = useState<string | null>(null);
-  const [mentionFiles, setMentionFiles] = useState<string[]>([]);
-  const [mentionLoading, setMentionLoading] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const [sendMode, setSendMode] = useState<'queue' | 'steer'>('queue');
+  const [caret, setCaret] = useState(draftText.length);
+  const caretRef = useRef(caret);
+  caretRef.current = caret;
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const [files, setFiles] = useState<string[]>([]);
+  const [sheet, setSheet] = useState<'add' | 'prompts' | null>(null);
+  const [steerChosen, setSteerChosen] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
 
-  // Prompt template picker sheet state
-  const [promptSheetOpen, setPromptSheetOpen] = useState(false);
-  const [promptQuery, setPromptQuery] = useState('');
-  const [promptItems, setPromptItems] = useState<RemotePromptSummary[]>([]);
-  const [promptLoading, setPromptLoading] = useState(false);
-  const [promptError, setPromptError] = useState<string | null>(null);
-  const [promptInsertingId, setPromptInsertingId] = useState<string | null>(null);
+  const writable = capabilities.canWriteSession;
 
-  // Voice dictation state (native Web SpeechRecognition — draft only, NEVER auto-send)
-  const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
-  const interimRef = useRef('');
-  const voiceErroredRef = useRef(false);
-  const [voiceListening, setVoiceListening] = useState(false);
-  const [voiceInterim, setVoiceInterim] = useState('');
-  const speechCtor = getSpeechRecognitionCtor();
-  const voiceSupported = Boolean(speechCtor);
+  /* ---------- Draft ---------- */
 
-  const stopVoiceDictation = useCallback((abort = false) => {
-    const rec = recognitionRef.current;
-    if (!rec) return;
-    if (abort) {
-      voiceErroredRef.current = true;
-      interimRef.current = '';
-      setVoiceInterim('');
-      setVoiceListening(false);
-      recognitionRef.current = null;
-      rec.onresult = null;
-      rec.onerror = null;
-      rec.onend = null;
-    }
-    try {
-      if (abort) rec.abort();
-      else rec.stop();
-    } catch {
-      // Ignore already-stopped recognition errors
-    }
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      stopVoiceDictation(true);
-    };
-  }, [stopVoiceDictation]);
-
-  // Abort active voice dictation and reset transient composer overlays on in-place session/host switch
-  useEffect(() => {
-    stopVoiceDictation(true);
-    setPromptSheetOpen(false);
-    setCaretPos(draftTextRef.current.length);
-  }, [hostId, snapshot.id, stopVoiceDictation]);
-
-  useEffect(() => {
-    if (!capabilities.canWriteSession && voiceListening) {
-      stopVoiceDictation(true);
-    }
-  }, [capabilities.canWriteSession, voiceListening, stopVoiceDictation]);
-
-  const appendTextToDraft = useCallback((snippet: string) => {
-    const cleaned = snippet.trim();
-    if (!cleaned) return;
-    const current = draftTextRef.current;
-    const el = textareaRef.current;
-    const isFocused = typeof document !== 'undefined' && el !== null && document.activeElement === el;
-    const pos = isFocused
-      ? Math.max(0, Math.min(el.selectionStart ?? caretPosRef.current, current.length))
-      : current.length;
-    const before = current.slice(0, pos);
-    const after = current.slice(pos);
-    const needLeadingSpace = before.length > 0 && !/[\s\n]$/.test(before);
-    const needTrailingSpace = after.length > 0 && !/^[\s\n]/.test(after);
-    const inserted = `${needLeadingSpace ? ' ' : ''}${cleaned}${needTrailingSpace ? ' ' : ''}`;
-    const next = `${before}${inserted}${after}`;
-    const nextCaret = before.length + inserted.length;
-    draftTextRef.current = next;
-    caretPosRef.current = nextCaret;
-    onDraftTextChangeRef.current(next);
-    setCaretPos(nextCaret);
+  const setDraft = useCallback((text: string, at: number, focus: boolean) => {
+    draftRef.current = text;
+    caretRef.current = at;
+    onDraftTextChange(text);
+    setCaret(at);
     requestAnimationFrame(() => {
-      const ta = textareaRef.current;
-      if (ta && document.activeElement === ta) {
-        ta.setSelectionRange(nextCaret, nextCaret);
-      }
+      const input = inputRef.current;
+      if (!input) return;
+      if (focus) input.focus();
+      if (document.activeElement === input) input.setSelectionRange(at, at);
     });
-  }, []);
+  }, [onDraftTextChange]);
 
-  const handleToggleVoice = () => {
-    if (!capabilities.canWriteSession) return;
-    if (voiceListening) {
-      stopVoiceDictation(false);
-      return;
-    }
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      onToast(t('chat.voiceUnsupported'));
-      return;
-    }
-    try {
-      const rec = new Ctor();
-      rec.lang = locale === 'zh' ? 'zh-CN' : 'en-US';
-      rec.continuous = true;
-      rec.interimResults = true;
-      voiceErroredRef.current = false;
-      interimRef.current = '';
-      setVoiceInterim('');
+  /** Puts text where the caret is, or at the end when the input is not in use. */
+  const insert = useCallback((text: string, separator: ' ' | '\n', focus = false) => {
+    const draft = draftRef.current;
+    const at = document.activeElement === inputRef.current ? Math.min(caretRef.current, draft.length) : draft.length;
+    const before = draft.slice(0, at);
+    const after = draft.slice(at);
+    const lead = before && !/\s$/.test(before) ? separator : '';
+    const trail = after && !/^\s/.test(after) ? separator : '';
+    setDraft(`${before}${lead}${text}${trail}${after}`, before.length + lead.length + text.length, focus);
+  }, [setDraft]);
 
-      rec.onresult = (event) => {
-        let finalChunk = '';
-        let interimChunk = '';
-        const startIdx = typeof event.resultIndex === 'number' ? event.resultIndex : 0;
-        for (let i = startIdx; i < event.results.length; i += 1) {
-          const res = event.results[i];
-          const transcript = res?.[0]?.transcript ?? '';
-          if (!transcript) continue;
-          if (res?.isFinal) finalChunk += transcript;
-          else interimChunk += transcript;
-        }
-        if (finalChunk.trim()) {
-          appendTextToDraft(finalChunk);
-        }
-        interimRef.current = interimChunk;
-        setVoiceInterim(interimChunk);
-      };
-
-      rec.onerror = (event) => {
-        voiceErroredRef.current = true;
-        interimRef.current = '';
-        setVoiceInterim('');
-        setVoiceListening(false);
-        recognitionRef.current = null;
-        const code = event?.error ?? '';
-        if (code === 'not-allowed' || code === 'service-not-allowed') {
-          onToast(t('chat.voiceDenied'));
-        } else if (code !== 'aborted' && code !== 'no-speech') {
-          onToast(t('acp.voice.error'));
-        }
-      };
-
-      rec.onend = () => {
-        if (!voiceErroredRef.current && interimRef.current.trim()) {
-          appendTextToDraft(interimRef.current);
-        }
-        interimRef.current = '';
-        setVoiceInterim('');
-        setVoiceListening(false);
-        recognitionRef.current = null;
-      };
-
-      recognitionRef.current = rec;
-      setVoiceListening(true);
-      rec.start();
-    } catch {
-      recognitionRef.current = null;
-      setVoiceListening(false);
-      onToast(t('acp.voice.error'));
-    }
-  };
-
-  // Load prompt templates when sheet is open
-  useEffect(() => {
-    if (!promptSheetOpen) return;
-    if (!capabilities.isConnected) {
-      setPromptItems([]);
-      setPromptError(t('prompt.offlineHint'));
-      setPromptLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setPromptLoading(true);
-    setPromptError(null);
-    const timer = window.setTimeout(() => {
-      remoteRpc
-        .promptsList({ query: promptQuery.trim() || null, limit: 30, hostId })
-        .then((res) => {
-          if (!cancelled) setPromptItems(res.items ?? []);
-        })
-        .catch((err) => {
-          if (cancelled) return;
-          if (isUnsupportedHostMethodError(err)) {
-            setPromptError(t('prompt.unsupportedHost'));
-          } else {
-            setPromptError(normalizeCommandError(err).message);
-          }
-          setPromptItems([]);
-        })
-        .finally(() => {
-          if (!cancelled) setPromptLoading(false);
-        });
-    }, 120);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [promptSheetOpen, promptQuery, capabilities.isConnected, hostId, t]);
-
-  const handleInsertPrompt = async (id: string) => {
-    if (promptInsertingId) return;
-    setPromptInsertingId(id);
-    try {
-      const doc = await remoteRpc.promptsGet(id, hostId);
-      const rawBody = doc.body ?? '';
-      if (rawBody) {
-        const current = draftTextRef.current;
-        const el = textareaRef.current;
-        const isFocused = typeof document !== 'undefined' && el !== null && document.activeElement === el;
-        const pos = isFocused
-          ? Math.max(0, Math.min(el.selectionStart ?? caretPosRef.current, current.length))
-          : current.length;
-        const before = current.slice(0, pos);
-        const after = current.slice(pos);
-        const sepBefore = before.length > 0 && !before.endsWith('\n') ? '\n' : '';
-        const sepAfter = after.length > 0 && !after.startsWith('\n') ? '\n' : '';
-        const next = `${before}${sepBefore}${rawBody}${sepAfter}${after}`;
-        const nextCaret = before.length + sepBefore.length + rawBody.length;
-        draftTextRef.current = next;
-        caretPosRef.current = nextCaret;
-        onDraftTextChangeRef.current(next);
-        setCaretPos(nextCaret);
-      }
-      setPromptSheetOpen(false);
-      onToast(t('acp.composer.promptInserted'));
-    } catch (err) {
-      onToast(normalizeCommandError(err).message);
-    } finally {
-      setPromptInsertingId(null);
-    }
-  };
-
-  // Force-stop grace timer
-  useEffect(() => {
-    if (!stoppingSince) return;
-    setNowMs(Date.now());
-    const id = window.setInterval(() => setNowMs(Date.now()), 500);
-    return () => window.clearInterval(id);
-  }, [stoppingSince]);
-
-  const canForceStop =
-    snapshot.state === 'stopping' &&
-    forceStopAvailable(stoppingSince, nowMs, FORCE_STOP_GRACE_MS);
-
-  // Auto-resize textarea smoothly (1 to 5 lines)
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(120, Math.max(24, el.scrollHeight))}px`;
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.style.height = 'auto';
+    input.style.height = `${Math.min(MAX_INPUT_PX, input.scrollHeight)}px`;
   }, [draftText]);
 
-  // Slash & @ Mention query detection
-  const activeSlash = useMemo(() => {
-    const q = slashQuery(draftText, caretPos);
-    if (q === null) return null;
-    if (dismissedToken === `/${q}`) return null;
-    return q;
-  }, [draftText, caretPos, dismissedToken]);
+  useEffect(() => {
+    setCaret(draftRef.current.length);
+    setSheet(null);
+    setSteerChosen(false);
+  }, [hostId, snapshot.id]);
 
-  const matchedCommands = useMemo<AcpAvailableCommand[]>(() => {
-    if (activeSlash === null) return [];
-    return matchCommands(snapshot.commands ?? [], activeSlash).slice(0, 8);
-  }, [snapshot.commands, activeSlash]);
+  const voice = useVoiceDictation({
+    owner: `${hostId}\0${snapshot.id}`,
+    allowed: writable,
+    onText: (text) => insert(text.trim(), ' '),
+    onToast,
+  });
 
-  const activeMention = useMemo(() => {
-    const m = mentionQuery(draftText, caretPos);
-    if (!m) return null;
-    if (dismissedToken === `@${m.query}`) return null;
-    return m;
-  }, [draftText, caretPos, dismissedToken]);
+  /* ---------- "/" and "@" while typing ---------- */
+
+  const slash = slashQuery(draftText, caret);
+  const mention = mentionQuery(draftText, caret);
+  const mentionText = mention && dismissed !== `@${mention.query}` ? mention.query : null;
+  const commands = slash !== null && dismissed !== `/${slash}` ? matchCommands(snapshot.commands ?? [], slash).slice(0, 8) : [];
 
   useEffect(() => {
-    if (!activeMention || !capabilities.isConnected) {
-      setMentionFiles([]);
-      setMentionLoading(false);
-      return;
+    if (mentionText === null || !capabilities.isConnected) {
+      setFiles([]);
+      return undefined;
     }
     let cancelled = false;
-    setMentionLoading(true);
     const timer = window.setTimeout(() => {
-      remoteRpc
-        .acpListFiles(snapshot.id, activeMention.query || null, 12, hostId)
-        .then((res) => {
-          if (!cancelled) setMentionFiles(res.files ?? []);
-        })
-        .catch(() => {
-          if (!cancelled) setMentionFiles([]);
-        })
-        .finally(() => {
-          if (!cancelled) setMentionLoading(false);
-        });
+      remoteRpc.acpListFiles(snapshot.id, mentionText || null, 12, hostId).then(
+        (result) => {
+          if (!cancelled) setFiles(result.files ?? []);
+        },
+        () => {
+          if (!cancelled) setFiles([]);
+        },
+      );
     }, 150);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [activeMention, capabilities.isConnected, snapshot.id, hostId]);
+  }, [mentionText, capabilities.isConnected, snapshot.id, hostId]);
 
-  // Reset dismissed token once text changes away
   useEffect(() => {
-    if (!dismissedToken) return;
-    if (!draftText.includes(dismissedToken)) setDismissedToken(null);
-  }, [draftText, dismissedToken]);
+    if (dismissed && !draftText.includes(dismissed)) setDismissed(null);
+  }, [draftText, dismissed]);
 
-  const settingsList = useMemo(
-    () =>
-      acpSettings(snapshot.config, ACP_LEGACY_MODEL_CONFIG, {
-        mode: 'Mode',
-        model: 'Model',
-        thought: 'Thought',
-      }),
-    [snapshot.config],
-  );
-  const configSummary = useMemo(() => {
-    const parts = settingsList
-      .slice(0, 2)
-      .map((s) => settingInlineLabel(s, s.value).text)
-      .filter(Boolean);
-    return parts.join(' · ') || t('chat.modelSettings');
-  }, [settingsList, t]);
-
-  const imageSupported = snapshot.agent?.promptCapabilities?.image !== false;
-  const altMode = runningAlternative(snapshot, capabilities.canWriteSession);
-  const supportsSteer = altMode === 'guide';
-
-  const queueCount = snapshot.queue?.items?.length ?? 0;
-
-  const buildAttachments = useCallback((): RemoteAcpAttachment[] => {
-    return draftImages.map((img) => ({
-      type: 'image' as const,
-      mime_type: img.mimeType,
-      data_base64: img.dataBase64,
-    }));
-  }, [draftImages]);
-
-  const handleSelectCommand = (cmd: AcpAvailableCommand) => {
-    const next = `/${cmd.name} `;
-    onDraftTextChange(next);
-    setCaretPos(next.length);
-    setDismissedToken(null);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(next.length, next.length);
-      }
-    });
+  const chooseCommand = (command: AcpAvailableCommand) => {
+    const start = `/${command.name} `;
+    // Text after the command stays: it may have been there first.
+    setDraft(start + draftText.slice(caret).trimStart(), start.length, true);
   };
 
-  const handleSelectFile = (filePath: string) => {
-    if (!activeMention) return;
-    const inserted = insertMention(draftText, activeMention.start, caretPos, filePath);
-    onDraftTextChange(inserted.text);
-    setCaretPos(inserted.caret);
-    setDismissedToken(null);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(inserted.caret, inserted.caret);
-      }
-    });
+  const chooseFile = (path: string) => {
+    if (!mention) return;
+    const next = insertMention(draftText, mention.start, caret, path);
+    setDraft(next.text, next.caret, true);
   };
 
-  const handleFilesChosen = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
-    const remainingSlots = MAX_IMAGE_ATTACHMENTS - draftImages.length;
-    if (remainingSlots <= 0) {
-      onToast(t('acp.attachError.too_many'));
-      return;
-    }
-    const existingEncoded = draftImages.reduce((acc, i) => acc + i.dataBase64.length, 0);
-    let runningEncoded = existingEncoded;
+  /* ---------- Pictures ---------- */
+
+  const addPictures = async (list: FileList | null) => {
+    const picked = Array.from(list ?? []);
+    if (fileRef.current) fileRef.current.value = '';
+    const room = MAX_IMAGE_ATTACHMENTS - draftImages.length;
+    if (picked.length > room) onToast(t('acp.attachError.too_many'));
+    let encoded = draftImages.reduce((sum, image) => sum + image.dataBase64.length, 0);
     const added: DraftImageItem[] = [];
-
-    for (const file of Array.from(fileList).slice(0, remainingSlots)) {
-      const res = await processImageAttachmentFile(file, runningEncoded);
-      if (!res.ok) {
-        if (res.code === 'heic_unsupported') {
-          onToast(t('acp.attachError.heic_unsupported'));
-        } else if (res.code === 'aggregate_too_large') {
-          onToast(t('acp.attachError.aggregate_too_large'));
-        } else {
-          onToast(t('acp.attachError.unsupported_mime'));
-        }
+    for (const file of picked.slice(0, Math.max(0, room))) {
+      const image = await processImageAttachmentFile(file, encoded);
+      if (!image.ok) {
+        onToast(t(image.code === 'heic_unsupported' || image.code === 'aggregate_too_large'
+          ? `acp.attachError.${image.code}` : 'acp.attachError.unsupported_mime'));
         continue;
       }
-      runningEncoded += res.dataBase64.length;
+      encoded += image.dataBase64.length;
       added.push({
         id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         name: file.name || 'photo.jpg',
-        mimeType: res.mimeType,
-        dataBase64: res.dataBase64,
-        size: res.compressedSize,
+        mimeType: image.mimeType,
+        dataBase64: image.dataBase64,
+        size: image.compressedSize,
       });
-      if (res.compressed) {
-        onToast(t('chat.imageCompressed', { size: formatCompactImageSize(res.compressedSize) }));
-      }
+      if (image.compressed) onToast(t('chat.imageCompressed', { size: formatCompactImageSize(image.compressedSize) }));
     }
     if (added.length > 0) onAddImages(added);
-    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
+  /* ---------- Send and stop ---------- */
+
+  const steerable = runningAlternative(snapshot, writable) === 'guide';
+  const steer = steerable && steerChosen;
   const hasContent = draftText.trim().length > 0 || draftImages.length > 0;
-  const canSubmit = capabilities.canWriteSession && hasContent && !sending && !submissionLocked;
+  const canSend = writable && hasContent && !sending && !submissionLocked;
 
-  const handlePrimaryAction = async () => {
-    if (!canSubmit) return;
-    const attachments = buildAttachments();
-    if (turnActive) {
-      let action: TurnAction | undefined;
-      if (supportsSteer && sendMode === 'steer') {
-        const resolved = turnAction(
-          snapshot,
-          capabilities.canWriteSession,
-          'guide',
-          snapshot.foreground?.actionTurnId,
-          false,
-        );
-        if (resolved) action = resolved;
-      }
-      await onQueueOrSteer(draftText, attachments, action);
-    } else {
-      await onSend(draftText, attachments);
-    }
+  const send = async () => {
+    if (!canSend) return;
+    const attachments = draftImages.map((image) => ({
+      type: 'image' as const,
+      mime_type: image.mimeType,
+      data_base64: image.dataBase64,
+    }));
+    if (!turnActive) return onSend(draftText, attachments);
+    const action = steer
+      ? turnAction(snapshot, writable, 'guide', snapshot.foreground?.actionTurnId, false) ?? undefined
+      : undefined;
+    return onQueueOrSteer(draftText, attachments, action);
   };
 
-  const placeholder = capabilities.isReadOnly
-    ? t('chat.composerReadonly')
-    : !capabilities.isConnected
-      ? t('chat.composerOffline')
-      : !capabilities.canWriteSession
-        ? t('chat.composerEnded')
-        : t('chat.composerPlaceholder');
+  useEffect(() => {
+    if (!stoppingSince) return undefined;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [stoppingSince]);
+  const stopping = snapshot.state === 'stopping';
+  const canForce = stopping && forceStopAvailable(stoppingSince, now, FORCE_STOP_GRACE_MS);
 
-  const showSlashOverlay = activeSlash !== null && matchedCommands.length > 0;
-  const showMentionOverlay = activeMention !== null && (mentionLoading || mentionFiles.length > 0);
+  /* ---------- What "add" offers ---------- */
+
+  const settings = useMemo(
+    () => acpSettings(snapshot.config, ACP_LEGACY_MODEL_CONFIG, {
+      mode: t('acp.settings.mode'),
+      model: t('acp.settings.model'),
+      thought: t('acp.settings.thought'),
+    }),
+    [snapshot.config, t],
+  );
+  const pictures = snapshot.agent?.promptCapabilities?.image !== false;
+  const addThen = (action: () => void) => () => {
+    setSheet(null);
+    action();
+  };
+
+  const queued = snapshot.queue?.items?.length ?? 0;
+  const placeholder = !capabilities.isConnected ? t('chat.composerOffline') : t('chat.composerPlaceholder');
+  const stopButton = (
+    <button
+      type="button"
+      className={styles.round}
+      disabled={!writable || stopping}
+      aria-label={t('chat.stop')}
+      title={t('chat.stop')}
+      onClick={() => void onStop()}
+      data-testid="composer-stop-btn"
+    >
+      <span className={styles.stop}><span className={styles.square} /></span>
+    </button>
+  );
 
   return (
     <div className={styles.wrap} data-testid="chat-composer">
-      {/* Compact '/' Slash Command Overlay (sits cleanly above virtual keyboard) */}
-      {showSlashOverlay && (
-        <div className={styles.overlayMenu} role="listbox" data-testid="slash-menu">
-          {matchedCommands.map((cmd) => (
+      {commands.length > 0 && (
+        <div className={styles.menu} role="listbox" aria-label={t('chat.add.command')} data-testid="slash-menu">
+          {commands.map((command) => (
             <button
-              key={cmd.name}
+              key={command.name}
               type="button"
               role="option"
-              className={styles.overlayItem}
-              onClick={() => handleSelectCommand(cmd)}
-              data-testid={`slash-cmd-${cmd.name}`}
+              aria-selected={false}
+              className={styles.option}
+              onClick={() => chooseCommand(command)}
+              data-testid={`slash-cmd-${command.name}`}
             >
-              <span className={styles.cmdName}>/{cmd.name}</span>
-              {cmd.description && <span className={styles.cmdDesc}>{cmd.description}</span>}
+              <span>/{command.name}</span>
+              {command.description && <span className={styles.optionNote}>{command.description}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      {commands.length === 0 && files.length > 0 && mentionText !== null && (
+        <div className={styles.menu} role="listbox" aria-label={t('chat.add.file')} data-testid="mention-menu">
+          {files.map((path) => (
+            <button
+              key={path}
+              type="button"
+              role="option"
+              aria-selected={false}
+              className={styles.option}
+              onClick={() => chooseFile(path)}
+              data-testid={`mention-file-${path}`}
+            >
+              <span className={styles.file}>{path}</span>
             </button>
           ))}
         </div>
       )}
 
-      {/* Compact '@' File Mention Overlay (sits cleanly above virtual keyboard) */}
-      {!showSlashOverlay && showMentionOverlay && (
-        <div className={styles.overlayMenu} role="listbox" data-testid="mention-menu">
-          {mentionLoading && mentionFiles.length === 0 ? (
-            <div className={styles.overlayHint}>{t('common.loading')}</div>
-          ) : (
-            mentionFiles.map((filePath) => (
-              <button
-                key={filePath}
-                type="button"
-                role="option"
-                className={styles.overlayItem}
-                onClick={() => handleSelectFile(filePath)}
-                data-testid={`mention-file-${filePath}`}
-              >
-                <IconFile size={14} className={styles.fileIcon} />
-                <span className={styles.filePath}>{filePath}</span>
-              </button>
-            ))
-          )}
-        </div>
-      )}
-
-      {/* Voice Listening Banner (draft-only dictation, NEVER auto-sends) */}
-      {voiceListening && (
-        <div className={styles.voiceStrip} data-testid="voice-listening-strip" role="status">
-          <span className={styles.voicePulse} aria-hidden="true" />
-          <div className={styles.voiceBody}>
-            <span className={styles.voiceLabel}>{t('chat.voiceListening')}</span>
-            {voiceInterim && (
-              <span className={styles.voiceInterim} data-testid="voice-interim-text">
-                {voiceInterim}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            className={styles.voiceStopBtn}
-            onClick={() => stopVoiceDictation(false)}
-            data-testid="voice-stop-btn"
-          >
+      {voice.listening && (
+        <div className={styles.state} role="status" data-testid="voice-listening-strip">
+          <span className={styles.heard} data-testid="voice-interim-text">{voice.interim || t('chat.listening')}</span>
+          <button type="button" className={styles.stateAction} onClick={voice.stop} data-testid="voice-stop-btn">
             {t('chat.voiceStop')}
           </button>
         </div>
       )}
-
-      {/* Quiet Queue Strip if items are queued */}
-      {queueCount > 0 && (
-        <button
-          type="button"
-          className={styles.queueStrip}
-          onClick={onOpenQueueSheet}
-          data-testid="composer-queue-strip"
-        >
-          <span className={styles.queueDot} />
-          <span className={styles.queueText}>
-            {t('acp.layer2.queued', { count: queueCount })}
-          </span>
-          <span className={styles.queuePeek}>
-            {snapshot.queue?.items?.[0]?.text ?? ''}
-          </span>
+      {stopping && (
+        <div className={styles.state} role="status">
+          <span>{t('acp.layer2.stopping')}</span>
+          {canForce && (
+            <button type="button" className={styles.force} disabled={!writable} onClick={() => void onForceStop()} data-testid="composer-force-stop-btn">
+              {t('chat.forceStop')}
+            </button>
+          )}
+        </div>
+      )}
+      {queued > 0 && (
+        <button type="button" className={styles.queue} onClick={onOpenQueue} data-testid="composer-queue-strip">
+          {snapshot.queue?.paused ? t('chat.queuedPaused', { count: queued }) : t('chat.queued', { count: queued })}
         </button>
       )}
+      {turnActive && hasContent && steerable && (
+        <div className={styles.modes} role="radiogroup" aria-label={t('chat.sendAs')}>
+          <button type="button" role="radio" aria-checked={!steer} className={styles.mode} onClick={() => setSteerChosen(false)} data-testid="composer-mode-queue">
+            {t('chat.queue')}
+          </button>
+          <button type="button" role="radio" aria-checked={steer} className={styles.mode} onClick={() => setSteerChosen(true)} data-testid="composer-steer-toggle">
+            {t('chat.steer')}
+          </button>
+        </div>
+      )}
 
-      {/* Main Input Capsule */}
-      <div className={styles.capsule}>
+      <div className={styles.box}>
         {draftImages.length > 0 && (
-          <div className={styles.imageStrip} data-testid="composer-image-strip">
-            {draftImages.map((img) => (
-              <div key={img.id} className={styles.imageThumb}>
-                <img
-                  src={`data:${img.mimeType};base64,${img.dataBase64}`}
-                  alt={img.name}
-                  className={styles.thumbImg}
-                />
+          <div className={styles.pictures} data-testid="composer-image-strip">
+            {draftImages.map((image) => (
+              <div key={image.id} className={styles.picture}>
+                <img src={`data:${image.mimeType};base64,${image.dataBase64}`} alt={image.name} />
                 <button
                   type="button"
-                  className={styles.thumbRemove}
-                  onClick={() => onRemoveImage(img.id)}
-                  aria-label={t('common.delete')}
+                  className={styles.remove}
+                  onClick={() => onRemoveImage(image.id)}
+                  aria-label={t('chat.removeImage', { name: image.name })}
                 >
-                  <IconX size={12} />
+                  <span><IconX size={12} /></span>
                 </button>
               </div>
             ))}
           </div>
         )}
-
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          className={styles.textarea}
-          value={draftText}
-          disabled={!capabilities.canWriteSession}
-          placeholder={placeholder}
-          onCompositionStart={() => {
-            composingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            composingRef.current = false;
-          }}
-          onChange={(e) => {
-            onDraftTextChange(e.target.value);
-            setCaretPos(e.target.selectionStart ?? e.target.value.length);
-          }}
-          onSelect={(e) => {
-            const target = e.currentTarget;
-            setCaretPos(target.selectionStart ?? target.value.length);
-          }}
-          onKeyDown={(e) => {
-            if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
-            if (e.key === 'Escape' && (showSlashOverlay || showMentionOverlay)) {
-              e.preventDefault();
-              if (activeSlash !== null) setDismissedToken(`/${activeSlash}`);
-              else if (activeMention) setDismissedToken(`@${activeMention.query}`);
-              return;
-            }
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && canSubmit) {
-              e.preventDefault();
-              void handlePrimaryAction();
-            }
-          }}
-          data-testid="chat-composer-input"
-        />
-
-        <div className={styles.toolbar}>
-          <div className={styles.leftTools}>
-            {imageSupported && (
-              <>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  className={styles.hiddenInput}
-                  onChange={(e) => void handleFilesChosen(e.target.files)}
-                  data-testid="composer-image-input"
-                />
-                <button
-                  type="button"
-                  className={styles.toolBtn}
-                  disabled={!capabilities.canWriteSession}
-                  onClick={() => fileInputRef.current?.click()}
-                  aria-label={t('chat.attachImage')}
-                  data-testid="composer-attach-btn"
-                >
-                  <IconImage size={18} />
-                </button>
-              </>
-            )}
-
+        <div className={styles.line}>
+          <IconButton label={t('chat.add')} disabled={!writable} onClick={() => setSheet('add')} testId="composer-add-btn">
+            <IconPlus size={22} />
+          </IconButton>
+          <textarea
+            ref={inputRef}
+            rows={1}
+            className={styles.input}
+            value={draftText}
+            disabled={!writable}
+            autoFocus={autoFocus}
+            placeholder={placeholder}
+            aria-label={t('chat.composerPlaceholder')}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
+            onChange={(event) => {
+              onDraftTextChange(event.target.value);
+              setCaret(event.target.selectionStart ?? event.target.value.length);
+            }}
+            onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
+            onKeyDown={(event) => {
+              if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === 'Escape' && (commands.length > 0 || files.length > 0)) {
+                event.preventDefault();
+                setDismissed(commands.length > 0 ? `/${slash}` : `@${mentionText}`);
+              } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                void send();
+              }
+            }}
+            data-testid="chat-composer-input"
+          />
+          {turnActive && stopButton}
+          {!turnActive && !hasContent && voice.supported ? (
+            <IconButton label={t('chat.voiceStart')} disabled={!writable || voice.listening} onClick={voice.start} testId="composer-voice-btn">
+              <IconMic size={22} />
+            </IconButton>
+          ) : (!turnActive || hasContent) && (
             <button
               type="button"
-              className={styles.toolBtn}
-              disabled={!capabilities.canWriteSession}
-              onClick={() => setPromptSheetOpen(true)}
-              aria-label={t('chat.promptsTitle')}
-              data-testid="composer-prompts-btn"
+              className={styles.round}
+              disabled={!canSend}
+              aria-label={!turnActive ? t('chat.send') : steer ? t('chat.steer') : t('chat.queue')}
+              title={!turnActive ? t('chat.send') : steer ? t('chat.steer') : t('chat.queue')}
+              onClick={() => void send()}
+              data-testid={turnActive ? 'composer-queue-btn' : 'composer-send-btn'}
             >
-              <IconBookOpen size={17} />
+              <span className={styles.send}><IconArrowUp size={20} /></span>
             </button>
-
-            {voiceSupported && (
-              <button
-                type="button"
-                className={`${styles.toolBtn} ${voiceListening ? styles.toolBtnVoiceActive : ''}`}
-                disabled={!capabilities.canWriteSession}
-                aria-pressed={voiceListening}
-                aria-label={voiceListening ? t('chat.voiceStop') : t('chat.voiceStart')}
-                onClick={handleToggleVoice}
-                data-testid="composer-voice-btn"
-              >
-                {voiceListening ? <IconMicOff size={17} /> : <IconMic size={17} />}
-              </button>
-            )}
-
-            {settingsList.length > 0 && (
-              <button
-                type="button"
-                className={styles.configChip}
-                disabled={!capabilities.canControl}
-                onClick={onOpenConfigSheet}
-                data-testid="composer-config-chip"
-              >
-                <IconSliders size={14} />
-                <span className={styles.configLabel}>{configSummary}</span>
-              </button>
-            )}
-          </div>
-
-          <div className={styles.rightActions}>
-            {turnActive && (
-              <>
-                {hasContent && supportsSteer && (
-                  <button
-                    type="button"
-                    className={styles.modeToggleBtn}
-                    onClick={() => setSendMode((m) => (m === 'queue' ? 'steer' : 'queue'))}
-                    data-testid="composer-steer-toggle"
-                  >
-                    {sendMode === 'steer' ? t('chat.steer') : t('chat.queue')}
-                  </button>
-                )}
-
-                {hasContent && (
-                  <button
-                    type="button"
-                    className={styles.queueBtn}
-                    disabled={!canSubmit}
-                    onClick={() => void handlePrimaryAction()}
-                    data-testid="composer-queue-btn"
-                  >
-                    {supportsSteer && sendMode === 'steer' ? t('chat.steer') : t('chat.queue')}
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  className={`${styles.stopBtn} ${canForceStop ? styles.forceStopBtn : ''}`}
-                  disabled={!capabilities.canWriteSession}
-                  onClick={() => void (canForceStop ? onForceStop() : onStop())}
-                  data-testid={canForceStop ? 'composer-force-stop-btn' : 'composer-stop-btn'}
-                >
-                  <IconStopCircle size={15} />
-                  <span>{canForceStop ? t('chat.forceStop') : t('chat.stop')}</span>
-                </button>
-              </>
-            )}
-
-            {!turnActive && (
-              <>
-                <span className={styles.shortcutHint}>{t('chat.shortcutSendHint')}</span>
-                <button
-                  type="button"
-                  className={styles.sendBtn}
-                  disabled={!canSubmit}
-                  onClick={() => void handlePrimaryAction()}
-                  data-testid="composer-send-btn"
-                >
-                  <IconArrowUp size={16} />
-                  <span>{t('chat.send')}</span>
-                </button>
-              </>
-            )}
-          </div>
+          )}
         </div>
       </div>
 
-      {/* Read-only Prompt Template Picker Sheet (preserves {{cliora-secret:...}} placeholders verbatim) */}
-      <BottomSheet
-        open={promptSheetOpen}
-        onClose={() => setPromptSheetOpen(false)}
-        title={t('chat.promptsTitle')}
-        testId="prompt-picker-sheet"
-      >
-        <div className={styles.promptSheetStack}>
-          <input
-            type="search"
-            className={styles.promptSearchInput}
-            value={promptQuery}
-            onChange={(e) => setPromptQuery(e.target.value)}
-            placeholder={t('prompt.searchPlaceholder')}
-            data-testid="prompt-search-input"
-          />
-
-          <div className={styles.promptNotice}>
-            <IconLock size={12} />
-            <span>{t('chat.promptsSecretNotice')}</span>
-          </div>
-
-          {promptLoading ? (
-            <div className={styles.promptEmpty}>{t('prompt.loading')}</div>
-          ) : promptError ? (
-            <div className={styles.promptError} role="alert">
-              {promptError}
-            </div>
-          ) : promptItems.length === 0 ? (
-            <div className={styles.promptEmpty}>{t('chat.promptsEmpty')}</div>
-          ) : (
-            <div className={styles.promptList}>
-              {promptItems.map((item) => (
-                <div key={item.id} className={styles.promptCard} data-testid={`prompt-item-${item.id}`}>
-                  <div className={styles.promptCardBody}>
-                    <div className={styles.promptCardTitleRow}>
-                      {item.favorite && <IconStar size={12} className={styles.promptStar} />}
-                      <span className={styles.promptCardTitle}>{item.title}</span>
-                      {item.has_secret_refs && (
-                        <span className={styles.promptSecretBadge}>
-                          {t('prompt.secretRefsBadge')}
-                        </span>
-                      )}
-                    </div>
-                    {item.preview && (
-                      <div className={styles.promptCardPreview}>{item.preview}</div>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    className={styles.promptInsertBtn}
-                    disabled={promptInsertingId !== null}
-                    onClick={() => void handleInsertPrompt(item.id)}
-                    data-testid={`prompt-insert-${item.id}`}
-                  >
-                    {promptInsertingId === item.id ? t('prompt.inserting') : t('prompt.insertBtn')}
-                  </button>
-                </div>
-              ))}
-            </div>
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/*"
+        multiple
+        hidden
+        onChange={(event) => void addPictures(event.target.files)}
+        data-testid="composer-image-input"
+      />
+      <BottomSheet open={sheet === 'add'} onClose={() => setSheet(null)} title={t('chat.add')} testId="composer-add-sheet">
+        <ListGroup>
+          {pictures && <ListRow title={t('chat.add.image')} onClick={addThen(() => fileRef.current?.click())} testId="composer-attach-btn" />}
+          <ListRow title={t('chat.add.prompt')} onClick={() => setSheet('prompts')} testId="composer-prompts-btn" />
+          {(snapshot.commands?.length ?? 0) > 0 && (
+            <ListRow title={t('chat.add.command')} end="/" onClick={addThen(() => setDraft(`/${draftText}`, 1, true))} testId="composer-command-btn" />
           )}
-        </div>
+          {snapshot.services?.files !== false && (
+            <ListRow title={t('chat.add.file')} end="@" onClick={addThen(() => insert('@', ' ', true))} testId="composer-mention-btn" />
+          )}
+          {voice.supported && (turnActive || hasContent) && (
+            <ListRow title={t('chat.voiceStart')} onClick={addThen(voice.start)} testId="composer-add-voice-btn" />
+          )}
+        </ListGroup>
+        <SessionSettings settings={settings} disabled={!capabilities.canControl} onChange={onChangeSetting} />
       </BottomSheet>
+      <PromptSheet
+        open={sheet === 'prompts'}
+        hostId={hostId}
+        connected={capabilities.isConnected}
+        onInsert={(body) => insert(body, '\n')}
+        onClose={() => setSheet(null)}
+        onToast={onToast}
+      />
     </div>
   );
 }

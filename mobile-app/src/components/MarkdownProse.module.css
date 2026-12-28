@@ -15,14 +15,14 @@
 }
 
 .h1 {
-  font-size: 18px;
+  font-size: var(--fs-heading);
   font-weight: var(--fw-semibold);
   line-height: 1.35;
   letter-spacing: -0.015em;
 }
 
 .h2 {
-  font-size: 16px;
+  font-size: var(--fs-title);
   font-weight: var(--fw-semibold);
   line-height: 1.38;
   letter-spacing: -0.01em;
@@ -52,7 +52,7 @@
 .taskCheck {
   width: 16px;
   height: 16px;
-  margin-top: 4px;
+  margin-top: var(--space-1);
   border-radius: var(--radius-xs);
   border: 1px solid var(--control-line);
   display: inline-flex;
@@ -70,17 +70,16 @@
 
 .blockquote {
   padding: var(--space-1) var(--space-3_5);
-  border-left: 2.5px solid var(--line-strong);
+  border-left: 2px solid var(--line-strong);
   color: var(--text-2);
 }
 
 .inlineCode {
   font-family: var(--font-mono);
   font-size: 0.88em;
-  padding: 1px 5px;
+  padding: 1px var(--space-1);
   border-radius: var(--radius-xs);
   background: var(--acp-code-bg);
-  border: 1px solid var(--line-subtle);
 }
 
 .link {
@@ -90,47 +89,37 @@
 }
 
 .codeBlock {
+  position: relative;
   border-radius: var(--radius-lg);
-  border: 1px solid var(--line);
   background: var(--acp-code-bg);
-  overflow: hidden;
-}
-
-.codeHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: var(--space-1_5) var(--space-3);
-  background: var(--acp-code-head);
-  border-bottom: 1px solid var(--line-subtle);
 }
 
 .codeLang {
-  font-family: var(--font-mono);
+  padding: var(--space-2_5) var(--space-12) 0 var(--space-3);
   font-size: var(--fs-micro);
   color: var(--text-3);
-  text-transform: lowercase;
 }
 
 .copyBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-caption);
-  color: var(--text-2);
-  transition: background var(--fast) var(--ease);
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: var(--touch-min);
+  height: var(--touch-min);
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-lg);
+  background: var(--acp-code-bg);
+  color: var(--text-3);
 }
 
 .copyBtn:active {
-  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .codePre {
   overflow-x: auto;
-  padding: var(--space-3);
+  padding: var(--space-3) var(--space-12) var(--space-3) var(--space-3);
   font-family: var(--font-mono);
   font-size: var(--acp-fs-code);
   line-height: 1.55;
@@ -140,8 +129,6 @@
 
 .tableWrap {
   overflow-x: auto;
-  border-radius: var(--radius);
-  border: 1px solid var(--line);
 }
 
 .table {
@@ -160,17 +147,11 @@
 
 .table th {
   font-weight: var(--fw-semibold);
-  background: var(--acp-surface-subtle);
   color: var(--text-2);
 }
 
 .table tr:last-child td {
   border-bottom: 0;
-}
-
-.hr {
-  border: 0;
-  border-top: 1px solid var(--line);
 }
 
 .mathInline {

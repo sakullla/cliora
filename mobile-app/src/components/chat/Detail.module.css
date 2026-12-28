@@ -1,0 +1,163 @@
+/* What a tool did or wants to do: files, code, output. Used by the step sheet and the approval area. */
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.heading {
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  color: var(--text-3);
+  padding-bottom: var(--space-1);
+}
+
+.headingRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.name {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.meta {
+  white-space: pre-line;
+  font-size: var(--fs-control);
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+.failed {
+  color: var(--danger);
+}
+
+.prose {
+  font-size: var(--fs-body);
+  line-height: 1.6;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.fileHead {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding-bottom: var(--space-1_5);
+  font-size: var(--fs-control);
+  color: var(--text-3);
+}
+
+.filePath {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+}
+
+.counts {
+  display: inline-flex;
+  gap: var(--space-1_5);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.added {
+  color: var(--acp-diff-add-ink);
+}
+
+.removed {
+  color: var(--acp-diff-del-ink);
+}
+
+.code {
+  overflow: auto;
+  overscroll-behavior-x: contain;
+  max-height: var(--detail-max-h, 60vh);
+  padding: var(--space-2) 0;
+  border-radius: var(--radius-lg);
+  background: var(--acp-code-bg);
+  font-family: var(--font-mono);
+  font-size: var(--acp-fs-code);
+  line-height: 1.55;
+}
+
+.lines {
+  min-width: 100%;
+  width: max-content;
+}
+
+.line,
+.lineAdded,
+.lineRemoved,
+.skip {
+  padding: 0 var(--space-3);
+  white-space: pre;
+  color: var(--text-2);
+}
+
+.lineAdded {
+  background: var(--acp-diff-add-bg);
+  color: var(--acp-diff-add-ink);
+}
+
+.lineRemoved {
+  background: var(--acp-diff-del-bg);
+  color: var(--acp-diff-del-ink);
+}
+
+.skip {
+  color: var(--text-3);
+}
+
+.sign {
+  display: inline-block;
+  width: 2ch;
+  user-select: none;
+}
+
+.output {
+  max-height: var(--detail-max-h, 40vh);
+  overflow: auto;
+  padding: var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--acp-code-bg);
+  font-family: var(--font-mono);
+  font-size: var(--acp-fs-code);
+  line-height: 1.55;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.note {
+  padding-top: var(--space-1_5);
+  font-size: var(--fs-control);
+  color: var(--text-3);
+}
+
+.textButton {
+  min-height: var(--touch-min);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  color: var(--accent-ink);
+}
+
+.textButton:disabled {
+  opacity: 0.45;
+}
+
+.entry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
+}
+
+.entry + .entry {
+  margin-top: var(--space-4);
+}
