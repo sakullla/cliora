@@ -1064,8 +1064,8 @@ async fn open_direct_ws(
         let mut close_reason: Option<String> = None;
         loop {
             tokio::select! {
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
+                res = shutdown_rx.changed() => {
+                    if res.is_err() || *shutdown_rx.borrow() {
                         let _ = ws_sink.send(Message::Close(None)).await;
                         break;
                     }
@@ -1279,8 +1279,8 @@ async fn open_relay_ws(
 
         loop {
             tokio::select! {
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
+                res = shutdown_rx.changed() => {
+                    if res.is_err() || *shutdown_rx.borrow() {
                         let _ = tokio::time::timeout(
                             Duration::from_millis(250),
                             ws_sink.send(Message::Close(None)),

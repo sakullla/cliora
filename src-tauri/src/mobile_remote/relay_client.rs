@@ -366,6 +366,12 @@ impl RelayBridgeHandle {
     }
 }
 
+impl Drop for RelayBridgeHandle {
+    fn drop(&mut self) {
+        self.stop_nonblocking();
+    }
+}
+
 /// Spawn the persistent outbound relay bridge with jittered exponential backoff reconnect.
 pub fn start_relay_bridge(
     relay_ws_url: String,
@@ -469,12 +475,15 @@ fn start_relay_bridge_with_timing(
 
                     if let Some(sleep_dur) = wait {
                         tokio::select! {
-                            _ = shutdown_rx.changed() => {
-                                if *shutdown_rx.borrow() {
+                            res = shutdown_rx.changed() => {
+                                if res.is_err() || *shutdown_rx.borrow() {
                                     break;
                                 }
                             }
-                            _ = reconnect_rx.changed() => {
+                            res = reconnect_rx.changed() => {
+                                if res.is_err() {
+                                    break;
+                                }
                                 manual_retry = true;
                             }
                             _ = wake_retry_signal.notified() => {
@@ -486,12 +495,15 @@ fn start_relay_bridge_with_timing(
                         // Parked on repeated AuthFailed / ProtocolVersionMismatch / HostReplaced:
                         // wait solely for shutdown or explicit user reconnect.
                         tokio::select! {
-                            _ = shutdown_rx.changed() => {
-                                if *shutdown_rx.borrow() {
+                            res = shutdown_rx.changed() => {
+                                if res.is_err() || *shutdown_rx.borrow() {
                                     break;
                                 }
                             }
-                            _ = reconnect_rx.changed() => {
+                            res = reconnect_rx.changed() => {
+                                if res.is_err() {
+                                    break;
+                                }
                                 manual_retry = true;
                             }
                         }
@@ -566,13 +578,18 @@ async fn run_relay_connection(
 
     let ws_stream = tokio::select! {
         biased;
-        _ = shutdown_rx.changed() => {
-            if *shutdown_rx.borrow() {
+        res = shutdown_rx.changed() => {
+            if res.is_err() || *shutdown_rx.borrow() {
                 return Ok(ConnectionExit::Shutdown);
             }
             return Ok(ConnectionExit::Reconnect);
         }
-        _ = reconnect_rx.changed() => return Ok(ConnectionExit::Reconnect),
+        res = reconnect_rx.changed() => {
+            if res.is_err() {
+                return Ok(ConnectionExit::Shutdown);
+            }
+            return Ok(ConnectionExit::Reconnect);
+        }
         result = connect_ws_with_system_proxy(relay_ws_url, ws_config, timing.io_timeout) => {
             result.map_err(str::to_owned)?
         }
@@ -601,13 +618,18 @@ async fn run_relay_connection(
 
     let send_res = tokio::select! {
         biased;
-        _ = shutdown_rx.changed() => {
-            if *shutdown_rx.borrow() {
+        res = shutdown_rx.changed() => {
+            if res.is_err() || *shutdown_rx.borrow() {
                 return Ok(ConnectionExit::Shutdown);
             }
             return Ok(ConnectionExit::Reconnect);
         }
-        _ = reconnect_rx.changed() => return Ok(ConnectionExit::Reconnect),
+        res = reconnect_rx.changed() => {
+            if res.is_err() {
+                return Ok(ConnectionExit::Shutdown);
+            }
+            return Ok(ConnectionExit::Reconnect);
+        }
         res = timeout(timing.io_timeout, ws_sink.send(Message::Binary(register_bytes.into()))) => res,
     };
     send_res
@@ -620,13 +642,18 @@ async fn run_relay_connection(
     let reg_frame = loop {
         let next_msg = tokio::select! {
             biased;
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
+            res = shutdown_rx.changed() => {
+                if res.is_err() || *shutdown_rx.borrow() {
                     return Ok(ConnectionExit::Shutdown);
                 }
                 return Ok(ConnectionExit::Reconnect);
             }
-            _ = reconnect_rx.changed() => return Ok(ConnectionExit::Reconnect),
+            res = reconnect_rx.changed() => {
+                if res.is_err() {
+                    return Ok(ConnectionExit::Shutdown);
+                }
+                return Ok(ConnectionExit::Reconnect);
+            }
             msg = tokio::time::timeout_at(reg_deadline, ws_source.next()) => {
                 msg.map_err(|_| "relay_timeout".to_owned())?
             }
@@ -721,14 +748,17 @@ async fn run_relay_connection(
 
         tokio::select! {
             biased;
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
+            res = shutdown_rx.changed() => {
+                if res.is_err() || *shutdown_rx.borrow() {
                     let _ = ctrl_out_tx.try_send(Message::Close(None));
                     break Ok(ConnectionExit::Shutdown);
                 }
             }
-            _ = reconnect_rx.changed() => {
+            res = reconnect_rx.changed() => {
                 let _ = ctrl_out_tx.try_send(Message::Close(None));
+                if res.is_err() {
+                    break Ok(ConnectionExit::Shutdown);
+                }
                 break Ok(ConnectionExit::Reconnect);
             }
             err_res = &mut writer_err_rx => {
@@ -1980,6 +2010,180 @@ mod tests {
         wait_for_status(&handle, Duration::from_secs(2), |s| s.state == "connected").await;
 
         handle.shutdown().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
+    }
+
+    #[tokio::test]
+    async fn closed_watch_channels_and_handle_drop_exit_cleanly_without_spinning() {
+        let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .expect("bind mock relay");
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/ws");
+        let room_id = "room-r1-closed-watch";
+
+        // 4 scenarios for `run_relay_connection`:
+        // 1: drop shutdown_tx during register wait
+        // 2: drop reconnect_tx during register wait
+        // 3: drop shutdown_tx during active connected loop
+        // 4: drop reconnect_tx during active connected loop
+        // 5: drop RelayBridgeHandle directly without calling shutdown()
+        let (active_ready_tx3, active_ready_rx3) = oneshot::channel::<()>();
+        let (active_ready_tx4, active_ready_rx4) = oneshot::channel::<()>();
+        let (drop_closed_tx5, drop_closed_rx5) = oneshot::channel::<()>();
+
+        let server_task = tokio::spawn(async move {
+            let mut active_ready_tx3 = Some(active_ready_tx3);
+            let mut active_ready_tx4 = Some(active_ready_tx4);
+            let mut drop_closed_tx5 = Some(drop_closed_tx5);
+
+            for idx in 1..=5usize {
+                let (stream, _) = listener.accept().await.expect("accept");
+                let mut ws = tokio_tungstenite::accept_async(stream).await.expect("ws");
+                let _ = ws.next().await; // consume Register
+                if idx <= 2 {
+                    // Hold in registration wait until client closes.
+                    let _ = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+                } else {
+                    let ack = RelayFrame::Registered(mobile_protocol::RelayRegistered {
+                        room_id: room_id.to_owned(),
+                        role: RelayRole::Host,
+                        conn_id: format!("host-cw-{idx}"),
+                        host_online: true,
+                    });
+                    ws.send(Message::Binary(ack.encode().unwrap().into()))
+                        .await
+                        .unwrap();
+                    if idx == 3 {
+                        if let Some(tx) = active_ready_tx3.take() {
+                            let _ = tx.send(());
+                        }
+                    } else if idx == 4 {
+                        if let Some(tx) = active_ready_tx4.take() {
+                            let _ = tx.send(());
+                        }
+                    }
+                    let _ = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+                    if idx == 5 {
+                        if let Some(tx) = drop_closed_tx5.take() {
+                            let _ = tx.send(());
+                        }
+                    }
+                }
+            }
+        });
+
+        let timing = RelayTiming {
+            initial_backoff: Duration::from_millis(30),
+            max_backoff: Duration::from_millis(120),
+            io_timeout: Duration::from_secs(5),
+            heartbeat: Duration::from_secs(5),
+            response_timeout: Duration::from_secs(10),
+            wake_ping_timeout: Duration::from_secs(1),
+        };
+        let token = b"secret-token-closed-watch".to_vec();
+
+        // Scenarios 1 & 2: drop shutdown_tx / reconnect_tx during register wait.
+        for drop_shutdown in [true, false] {
+            let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+            let (reconnect_tx, mut reconnect_rx) = watch::channel(0u64);
+            let status = Arc::new(Mutex::new(RelayBridgeStatus::default()));
+            let wake_probe = Arc::new(Notify::new());
+            let shared = make_test_shared();
+            let url_clone = ws_url.clone();
+            let token_clone = token.clone();
+            let conn_task = tokio::spawn(async move {
+                let mut connected_once = false;
+                let mut stable = false;
+                run_relay_connection(
+                    &url_clone,
+                    room_id,
+                    &token_clone,
+                    &shared,
+                    &status,
+                    &mut shutdown_rx,
+                    &mut reconnect_rx,
+                    &wake_probe,
+                    timing,
+                    &mut connected_once,
+                    &mut stable,
+                )
+                .await
+            });
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            if drop_shutdown {
+                drop(shutdown_tx);
+            } else {
+                drop(reconnect_tx);
+            }
+            let exit = tokio::time::timeout(Duration::from_secs(2), conn_task)
+                .await
+                .expect("run_relay_connection must exit promptly on closed watch channel")
+                .expect("task join ok")
+                .expect("must return Ok(Shutdown)");
+            assert!(matches!(exit, ConnectionExit::Shutdown));
+        }
+
+        // Scenarios 3 & 4: drop shutdown_tx / reconnect_tx during active connected loop.
+        for (drop_shutdown, ready_rx) in [(true, active_ready_rx3), (false, active_ready_rx4)] {
+            let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+            let (reconnect_tx, mut reconnect_rx) = watch::channel(0u64);
+            let status = Arc::new(Mutex::new(RelayBridgeStatus::default()));
+            let wake_probe = Arc::new(Notify::new());
+            let shared = make_test_shared();
+            let url_clone = ws_url.clone();
+            let token_clone = token.clone();
+            let conn_task = tokio::spawn(async move {
+                let mut connected_once = false;
+                let mut stable = false;
+                run_relay_connection(
+                    &url_clone,
+                    room_id,
+                    &token_clone,
+                    &shared,
+                    &status,
+                    &mut shutdown_rx,
+                    &mut reconnect_rx,
+                    &wake_probe,
+                    timing,
+                    &mut connected_once,
+                    &mut stable,
+                )
+                .await
+            });
+            tokio::time::timeout(Duration::from_secs(2), ready_rx)
+                .await
+                .expect("active connection ready")
+                .expect("ready signal");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if drop_shutdown {
+                drop(shutdown_tx);
+            } else {
+                drop(reconnect_tx);
+            }
+            let exit = tokio::time::timeout(Duration::from_secs(2), conn_task)
+                .await
+                .expect("active relay loop must exit promptly on closed watch channel")
+                .expect("task join ok")
+                .expect("must return Ok(Shutdown)");
+            assert!(matches!(exit, ConnectionExit::Shutdown));
+        }
+
+        // Scenario 5: dropping RelayBridgeHandle directly shuts down background task via Drop.
+        let handle = start_relay_bridge_with_timing(
+            ws_url,
+            room_id.to_owned(),
+            Zeroizing::new(token),
+            make_test_shared(),
+            timing,
+        );
+        wait_for_status(&handle, Duration::from_secs(2), |s| s.state == "connected").await;
+        drop(handle);
+        tokio::time::timeout(Duration::from_secs(2), drop_closed_rx5)
+            .await
+            .expect("dropping RelayBridgeHandle must abort/close background task promptly")
+            .expect("close signal");
+
         let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
     }
 }

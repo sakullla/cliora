@@ -176,6 +176,8 @@ impl ActiveWsTracker {
     async fn wait_until_zero(&self) {
         loop {
             let notified = self.zero_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.count.load(Ordering::Acquire) == 0 {
                 return;
             }
@@ -286,8 +288,8 @@ async fn accept_loop(
         tokio::select! {
             biased;
 
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
+            res = shutdown_rx.changed() => {
+                if res.is_err() || *shutdown_rx.borrow() {
                     break;
                 }
             }
@@ -340,8 +342,8 @@ async fn metrics_accept_loop(
         tokio::select! {
             biased;
 
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
+            res = shutdown_rx.changed() => {
+                if res.is_err() || *shutdown_rx.borrow() {
                     break;
                 }
             }
@@ -788,8 +790,8 @@ async fn handle_tcp_connection(
         };
 
         let sep = tokio::select! {
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
+            res = shutdown_rx.changed() => {
+                if res.is_err() || *shutdown_rx.borrow() {
                     return;
                 }
                 continue;
@@ -1224,8 +1226,8 @@ async fn handle_ws_connection(
     // Phase 1: Wait for the initial authenticated `RelayFrame::Register`.
     let register_result = tokio::select! {
         biased;
-        _ = shutdown_rx.changed() => {
-            if *shutdown_rx.borrow() {
+        res = shutdown_rx.changed() => {
+            if res.is_err() || *shutdown_rx.borrow() {
                 send_close_only(&mut ws, CloseCode::Away, "relay_shutting_down").await;
                 return;
             }
@@ -1411,8 +1413,8 @@ async fn handle_ws_connection(
         tokio::select! {
             biased;
 
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
+            res = shutdown_rx.changed() => {
+                if res.is_err() || *shutdown_rx.borrow() {
                     guard.reason = "relay_shutting_down";
                     flush_final = tokio::time::timeout(
                         Duration::from_millis(200),
@@ -2437,5 +2439,29 @@ mod tests {
             .await
             .expect("server shutdown timed out")
             .expect("server shutdown task panicked");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn active_ws_tracker_wait_until_zero_does_not_lose_wakeup() {
+        let tracker = ActiveWsTracker::default();
+        // Immediate return when count is already 0.
+        tokio::time::timeout(Duration::from_millis(100), tracker.wait_until_zero())
+            .await
+            .expect("wait_until_zero should resolve immediately when already zero");
+
+        // Stress-test concurrent drop vs wait_until_zero across tight iterations so any
+        // lost-wakeup race between `notified()` and `count.load()` would stall.
+        for _ in 0..200 {
+            let guard = tracker.enter();
+            let waiter = tracker.clone();
+            let wait_task = tokio::spawn(async move {
+                waiter.wait_until_zero().await;
+            });
+            drop(guard);
+            tokio::time::timeout(Duration::from_millis(500), wait_task)
+                .await
+                .expect("wait_until_zero lost a wakeup")
+                .expect("wait_task panicked");
+        }
     }
 }

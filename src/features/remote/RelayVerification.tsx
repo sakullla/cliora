@@ -40,13 +40,16 @@ export function RelayVerification({
     const current = ++generation.current;
     setCopied(null);
     if (steps.length > 1) setResults({});
-    if (retry) {
+    let pendingRetry = retry;
+    if (pendingRetry) {
       setRunning(steps[0] ?? 'relay_host');
       try {
         const next = await mobileRemote.reconnectRelay();
         if (generation.current !== current) return;
         onStatusChange?.(next);
+        pendingRetry = false;
       } catch {
+        if (generation.current !== current) return;
         // Fall back to `diagnose(..., true)` if reconnect command is unavailable.
       }
     }
@@ -54,7 +57,9 @@ export function RelayVerification({
       setRunning(stage);
       let result: Result;
       try {
-        const { checks, checkedAt } = await mobileRemote.diagnose(stage, retry);
+        const retryStage = pendingRetry;
+        pendingRetry = false;
+        const { checks, checkedAt } = await mobileRemote.diagnose(stage, retryStage);
         const check = checks[0];
         // Older hosts ignore stage and return all paths. Only display scoped evidence.
         if (checks.length !== 1 || !check) throw new Error();
