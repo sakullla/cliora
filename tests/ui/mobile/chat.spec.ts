@@ -374,3 +374,184 @@ test('a picture and the text of a draft stay while a request is answered', async
   await expect(page.getByTestId('chat-composer-input')).toHaveValue('After this, update the notes');
   await expect(page.getByTestId('composer-image-strip').locator('img')).toHaveCount(1);
 });
+
+/** Keeps back the answers of a method until `release`; the desktop has done its part by then. */
+async function holdAnswers(page: Page) {
+  await page.addInitScript(() => {
+    const bridge = (window as any).__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    const held = new Map<string, Array<() => void>>();
+    (window as any).__HOLD__ = {
+      start: (call: string) => held.set(call, []),
+      count: (call: string) => held.get(call)?.length ?? 0,
+      release: (call: string) => {
+        held.get(call)?.forEach((go) => go());
+        held.delete(call);
+      },
+    };
+    bridge.invoke = async (cmd: string, args: any) => {
+      const { method, params } = args?.request ?? {};
+      const waiting = held.get(method) ?? held.get(`${method}:${params?.session_id}`);
+      const result = await invoke(cmd, args);
+      if (waiting) await new Promise<void>((go) => waiting.push(go));
+      return result;
+    };
+  });
+}
+const hold = (page: Page, call: string) => page.evaluate((name) => (window as any).__HOLD__.start(name), call);
+const heldBack = (page: Page, call: string) => expect.poll(
+  () => page.evaluate((name) => (window as any).__HOLD__.count(name), call),
+).toBeGreaterThan(0);
+const release = (page: Page, call: string) => page.evaluate((name) => (window as any).__HOLD__.release(name), call);
+
+/** Two conversations beside the list of a wide window. */
+async function openWide(page: Page, options: HarnessOptions = {}) {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installBridge(page, { pendingMode: 'none', sessionState: 'ready', extraSessions: 1, ...options });
+  await holdAnswers(page);
+  await page.goto(baseUrl);
+  await switchTo(page, 'acp-main');
+}
+/** Also while a sheet is open: a notification leads to another conversation at any time. */
+async function switchTo(page: Page, id: string) {
+  await page.getByTestId(`conversation-row-${id}`).dispatchEvent('click');
+  await expect(page.getByTestId('chat-title')).toContainText(id === 'acp-main' ? 'Authz Refactor' : 'Fix the flaky upload test');
+}
+
+test('a prompt that arrives after another conversation was opened goes into the draft it was chosen for', async ({ page }) => {
+  await openWide(page);
+  const input = page.getByTestId('chat-composer-input');
+  await input.fill('First draft');
+  await page.getByTestId('composer-add-btn').click();
+  await page.getByTestId('composer-prompts-btn').click();
+  await hold(page, 'prompts_get');
+  await page.getByTestId('prompt-insert-tpl-sec').click();
+  await heldBack(page, 'prompts_get');
+  await switchTo(page, 'acp-extra-1');
+  await expect(page.getByTestId('prompt-picker-sheet')).toHaveCount(0);
+  await input.fill('Second draft');
+  await release(page, 'prompts_get');
+  await switchTo(page, 'acp-main');
+  await expect(input).toHaveValue(/^First draft\nRun deploy with token/);
+  await switchTo(page, 'acp-extra-1');
+  await expect(input).toHaveValue('Second draft');
+});
+
+test('the result of a delivery check stays in its conversation', async ({ page }) => {
+  await openWide(page, { rpcErrors: { acp_send_prompt: { code: 'timeout', message: 'Request timed out' } } });
+  const sendUnknown = async (text: string) => {
+    await page.getByTestId('chat-composer-input').fill(text);
+    await page.getByTestId('composer-send-btn').click();
+    await expect(page.getByTestId('send-pending-bar')).toBeVisible();
+  };
+  await sendUnknown('First message');
+  await switchTo(page, 'acp-extra-1');
+  await sendUnknown('Second message');
+  await switchTo(page, 'acp-main');
+  await hold(page, 'acp_get_snapshot:acp-main');
+  await page.getByTestId('send-pending-check-btn').click();
+  await heldBack(page, 'acp_get_snapshot:acp-main');
+  await switchTo(page, 'acp-extra-1');
+  await expect(page.getByTestId('send-pending-check-btn')).toBeEnabled();
+  const untold = await page.getByTestId('send-pending-status').textContent();
+  await release(page, 'acp_get_snapshot:acp-main');
+  // A result would show within a few frames.
+  await page.waitForTimeout(200);
+  await expect(page.getByTestId('send-pending-bar')).toBeVisible();
+  await expect(page.getByTestId('send-pending-status')).toHaveText(untold!);
+});
+
+test('draft, picture, queue, reading place and the changes beside it are there again after another conversation', async ({ page }) => {
+  await openWide(page, { longTimelineCount: 120, sessionState: 'running', initialQueue: [{ id: 'q-1', text: 'Queued here' }] });
+  const input = page.getByTestId('chat-composer-input');
+  await input.fill('Unsent words');
+  await page.getByTestId('composer-image-input').setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: PNG });
+  await expect(page.getByTestId('composer-image-strip').locator('img')).toHaveCount(1);
+  await page.getByTestId('chat-changes-btn').click();
+  await expect(page.getByTestId('chat-changes-pane')).toBeVisible();
+  await page.getByTestId('chat-scroll-container').hover();
+  // Rows are measured on the way up, so their real heights differ from the estimate.
+  for (let i = 0; i < 6; i += 1) {
+    await page.mouse.wheel(0, -500);
+    await page.waitForTimeout(60);
+  }
+  const place = () => page.getByTestId('chat-scroll-container').evaluate((el) => {
+    const top = el.getBoundingClientRect().top;
+    const row = [...el.querySelectorAll('[data-index]')].find((one) => one.getBoundingClientRect().bottom > top)!;
+    return { index: Number(row.getAttribute('data-index')), y: Math.round(row.getBoundingClientRect().top - top) };
+  });
+  const before = await place();
+  expect(before.index).toBeGreaterThan(5);
+
+  await switchTo(page, 'acp-extra-1');
+  await expect(page.getByTestId('chat-changes-pane')).toBeVisible();
+  await expect(input).toHaveValue('');
+  await expect(page.getByTestId('composer-image-strip')).toHaveCount(0);
+  await input.fill('Other words');
+
+  await switchTo(page, 'acp-main');
+  await expect(input).toHaveValue('Unsent words');
+  await expect(page.getByTestId('composer-image-strip').locator('img')).toHaveCount(1);
+  await expect(page.getByTestId('composer-queue-strip')).toBeVisible();
+  await expect.poll(async () => (await place()).index).toBe(before.index);
+  await expect.poll(async () => Math.abs((await place()).y - before.y)).toBeLessThanOrEqual(2);
+
+  // The same after a visit to the home page.
+  await page.getByTestId('chat-back-btn').click();
+  await expect(page.getByTestId('chat-screen')).toHaveCount(0);
+  await switchTo(page, 'acp-main');
+  await expect.poll(async () => (await place()).index).toBe(before.index);
+  await expect.poll(async () => Math.abs((await place()).y - before.y)).toBeLessThanOrEqual(2);
+});
+
+/** Speech recognition that hears what the test says. */
+const installSpeech = (page: Page) => page.addInitScript(() => {
+  (window as any).SpeechRecognition = class {
+    onresult: any; onerror: any; onend: any;
+    start() { (window as any).__SPEECH__ = this; }
+    stop() { this.onend?.(); }
+    abort() {}
+  };
+  (window as any).__HEAR__ = (transcript: string, isFinal: boolean) => (window as any).__SPEECH__
+    .onresult?.({ resultIndex: 0, results: [Object.assign([{ transcript }], { isFinal })] });
+});
+const hear = (page: Page, text: string, final = false) =>
+  page.evaluate(([words, isFinal]) => (window as any).__HEAR__(words, isFinal), [text, final] as const);
+
+test('a request that comes while speech is heard waits as one line, and no word is lost', async ({ page }) => {
+  await installSpeech(page);
+  await openChat(page, { sessionState: 'running' });
+  await page.getByTestId('composer-add-btn').click();
+  await page.getByTestId('composer-add-voice-btn').click();
+  await hear(page, 'please also check');
+  await expect(page.getByTestId('voice-interim-text')).toHaveText('please also check');
+
+  await emit(page, 20, { kind: 'tool', call: {
+    kind: 'tool', id: 'tool-late', callId: 'tool-late', title: 'Run', toolKind: 'execute', status: 'pending', content: [],
+    locations: [], rawInput: '{"command":"npm test"}', output: null, capabilities: [], turnId: 'turn-1', subagent: null,
+    permission: { requestId: 'late', turnId: 'turn-1', options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] },
+  } });
+  await emit(page, 21, { kind: 'pending', pending: ['late'] });
+  await expect(page.getByTestId('approval-return-btn')).toBeVisible();
+  await expect(page.getByTestId('voice-interim-text')).toHaveText('please also check');
+  await hear(page, 'please also check the notes', true);
+  await expect(page.getByTestId('chat-composer-input')).toHaveValue('please also check the notes');
+
+  // The request is opened in the middle of the next words.
+  await hear(page, 'and the tests');
+  await page.getByTestId('approval-return-btn').click();
+  await expect(page.getByTestId('approval-dock-card')).toBeVisible();
+  await page.getByTestId('approval-write-btn').click();
+  await expect(page.getByTestId('chat-composer-input')).toHaveValue('please also check the notes and the tests');
+});
+
+test('words that were heard stay in the draft when the conversation is left', async ({ page }) => {
+  await installSpeech(page);
+  await openChat(page);
+  await page.getByTestId('composer-voice-btn').click();
+  await hear(page, 'remember this');
+  await expect(page.getByTestId('voice-interim-text')).toHaveText('remember this');
+  await page.getByTestId('chat-back-btn').click();
+  await page.getByTestId('conversation-row-acp-main').click();
+  await expect(page.getByTestId('chat-composer-input')).toHaveValue('remember this');
+});

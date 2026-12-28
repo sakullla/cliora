@@ -1,9 +1,10 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { displayPath } from '@cliora/features/sessions/acp/acpView';
 import { buildQuestionStep } from '@cliora/features/sessions/acp/askUserModel';
 import { fieldChoices, initialFormValues, type FormErrors, type FormValue } from '@cliora/features/sessions/acp/composerModel';
 import type { AcpAccess, AcpElicitation, AcpElicitationField } from '@cliora/types/acp';
 import { useMobileI18n } from '../../i18n/mobileI18n';
-import { describePermission, type DiffFile, type PendingEntry } from '../../models/approvalModel';
+import { describePermission, type PendingEntry } from '../../models/approvalModel';
 import { IconCheck } from '../Icons';
 import { MarkdownProse } from '../MarkdownProse';
 import { Select, SwitchRow } from '../ui';
@@ -57,15 +58,17 @@ export function PermissionRequest({
   const { t } = useMobileI18n();
   const detail = useMemo(() => describePermission(tool, directory), [tool, directory]);
   const title = detail.title ?? t('approval.runCommand');
-  const told = (path: string, file: DiffFile) => title.includes(path) && (!file.oldPath || file.oldPath === file.path);
+  const severalFiles = new Set(detail.diffs.map((file) => file.path)).size > 1;
   const paths = detail.diffs.length > 0 ? [] : detail.paths.filter((path) => !title.includes(path));
   return (
     <>
       <Heading more={more}>{title}</Heading>
       {detail.description && <p className={styles.text}>{detail.description}</p>}
       {detail.command && <Command text={detail.command} />}
-      {detail.commandCut && <p className={styles.note}>{t('approval.commandCut')}</p>}
+      {detail.commandCut && <p className={styles.note} data-testid="approval-command-cut">{t('approval.commandCut')}</p>}
       {paths.map((path) => <p key={path} className={styles.path}>{path}</p>)}
+      {/* Before the content: its end can be far below what is on screen. */}
+      {detail.contentCut && <p className={styles.cut} data-testid="approval-content-cut">{t('approval.contentCut')}</p>}
       {detail.text && <div className={styles.block}><MarkdownProse text={detail.text} onToast={onToast} /></div>}
       {detail.input.length > 0 && (
         <dl className={styles.input}>
@@ -77,11 +80,15 @@ export function PermissionRequest({
           ))}
         </dl>
       )}
-      {detail.diffs.map((file, index) => (
-        <div key={index} className={styles.block} data-testid="approval-diff">
-          <DiffBlock file={file} path={told(detail.paths[index] ?? file.path, file) ? null : detail.paths[index] ?? file.path} />
-        </div>
-      ))}
+      {detail.diffs.map((file, index) => {
+        const path = displayPath(directory, file.path);
+        const told = !severalFiles && title.includes(path) && (!file.oldPath || file.oldPath === file.path);
+        return (
+          <div key={index} className={styles.block} data-testid="approval-diff">
+            <DiffBlock file={file} path={told ? null : path} />
+          </div>
+        );
+      })}
       {detail.diffMissing && <p className={styles.note} data-testid="approval-diff-missing">{t('approval.noDiff')}</p>}
     </>
   );

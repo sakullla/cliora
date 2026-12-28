@@ -5,7 +5,7 @@ import type { SubagentSegment } from '@cliora/features/sessions/acp/timelineMode
 import type { AcpSessionSnapshot, AcpSubagentHistory, AcpToolCall } from '@cliora/types/acp';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import { isUnsupportedHostMethodError, normalizeCommandError, remoteRpc } from '../../lib/mobileClient';
-import { commandOf } from '../../models/approvalModel';
+import { commandOf, inputCut } from '../../models/approvalModel';
 import { MarkdownProse } from '../MarkdownProse';
 import { DiffBlock } from './DiffBlock';
 import { LazyMediaImage, type MediaPreviewPayload } from './LazyMediaImage';
@@ -68,7 +68,12 @@ function ToolDetail({
       {(tool.content ?? []).map((part, index) => {
         switch (part.type) {
           case 'text':
-            return <pre key={index} className={styles.output}>{part.text}</pre>;
+            return (
+              <div key={index}>
+                <pre className={styles.output}>{part.text}</pre>
+                {part.truncated && <p className={styles.note}>{t('approval.contentCut')}</p>}
+              </div>
+            );
           case 'diff':
             return <DiffBlock key={index} file={part} path={displayPath(snapshot.directory, part.path)} />;
           case 'terminal': {
@@ -110,7 +115,10 @@ function ToolDetail({
         <pre className={`${styles.output} ${tool.output.error ? styles.failed : ''}`}>{tool.output.text}</pre>
       )}
       {tool.rawInput && (raw ? (
-        <pre className={styles.output} data-testid="step-raw-input">{prettyJson(tool.rawInput)}</pre>
+        <div>
+          <pre className={styles.output} data-testid="step-raw-input">{prettyJson(tool.rawInput)}</pre>
+          {inputCut(tool.rawInput) && <p className={styles.note}>{t('approval.contentCut')}</p>}
+        </div>
       ) : (
         <div>
           <button type="button" className={styles.textButton} onClick={() => setRaw(true)} data-testid="step-raw-toggle">

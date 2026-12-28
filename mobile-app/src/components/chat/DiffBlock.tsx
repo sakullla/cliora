@@ -22,9 +22,9 @@ export function DiffBlock({ file, path }: { file: DiffFile; path: string | null 
           : null;
   const note =
     file.isBinary ? t('chat.diff.binary')
-      : diff?.tooLarge ? t('chat.diff.tooLarge')
-        : rows.length === 0 ? t('chat.diff.empty')
-          : file.truncated ? t('chat.diff.truncated')
+      : file.truncated ? t(rows.length > 0 ? 'chat.diff.truncated' : 'chat.diff.truncatedAway')
+        : diff?.tooLarge ? t('chat.diff.tooLarge')
+          : rows.length === 0 ? t('chat.diff.empty')
             : null;
   return (
     <div data-testid="tool-detail-diff">
@@ -42,6 +42,7 @@ export function DiffBlock({ file, path }: { file: DiffFile; path: string | null 
           </span>
         )}
       </div>
+      {note && <p className={styles.fileNote} data-testid="diff-note">{note}</p>}
       {rows.length > 0 && (
         <div className={styles.code} data-swipe-back-ignore="true">
           <div className={styles.lines}>
@@ -66,7 +67,6 @@ export function DiffBlock({ file, path }: { file: DiffFile; path: string | null 
           {t('chat.diff.showAll', { count: rows.length })}
         </button>
       )}
-      {note && <p className={styles.note} data-testid="diff-note">{note}</p>}
     </div>
   );
 }

@@ -222,3 +222,190 @@ test('a read-only connection shows the request without any way to decide or writ
   await expect(page.getByTestId('approval-more-details')).toBeVisible();
   await expect(page.locator('[data-testid="approval-more-allow-all"], [data-testid="approval-more-reject-all"], [data-testid="approval-more-always"], [data-testid="approval-more-rule"]')).toHaveCount(0);
 });
+
+/** Keeps back the answers of a method until `release`; the desktop has done its part by then. */
+async function holdAnswers(page: Page) {
+  await page.addInitScript(() => {
+    const bridge = (window as any).__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    const held = new Map<string, Array<() => void>>();
+    (window as any).__HOLD__ = {
+      start: (call: string) => held.set(call, []),
+      count: (call: string) => held.get(call)?.length ?? 0,
+      release: (call: string) => {
+        held.get(call)?.forEach((go) => go());
+        held.delete(call);
+      },
+    };
+    bridge.invoke = async (cmd: string, args: any) => {
+      const { method, params } = args?.request ?? {};
+      const waiting = held.get(method) ?? held.get(`${method}:${params?.session_id}`);
+      const result = await invoke(cmd, args);
+      if (waiting) await new Promise<void>((go) => waiting.push(go));
+      return result;
+    };
+  });
+}
+const hold = (page: Page, call: string) => page.evaluate((name) => (window as any).__HOLD__.start(name), call);
+const heldBack = (page: Page, call: string) => expect.poll(
+  () => page.evaluate((name) => (window as any).__HOLD__.count(name), call),
+).toBeGreaterThan(0);
+const release = (page: Page, call: string) => page.evaluate((name) => (window as any).__HOLD__.release(name), call);
+
+/** An event of the main session as the desktop sends it. */
+const emit = (page: Page, seq: number, event: Record<string, unknown>) => page.evaluate(
+  ([at, data]) => (window as any).__MOBILE_TEST__.emitEvent({
+    kind: 'remote_event',
+    payload: { host_id: 'host-studio', seq: at, event: { event: 'acp_event', data: {
+      session_id: 'acp-main', seq: at, payload: { sessionId: 'acp-main', seq: at, ...data },
+    } } },
+  }),
+  [seq, event] as const,
+);
+
+const command = (id: string, requestId: string, text: string) => ({
+  ...editRequest(requestId, []), id, callId: id, title: 'Run', toolKind: 'execute', locations: [], rawInput: JSON.stringify({ command: text }),
+});
+
+async function openCommand(page: Page, requestId: string, options: HarnessOptions = {}) {
+  await installBridge(page, {
+    pendingMode: 'none', sessionState: 'waiting_permission',
+    snapshot: { pending: [requestId] }, timeline: [command('tool-first', requestId, 'npm run first')], ...options,
+  });
+  await holdAnswers(page);
+  await page.goto(baseUrl);
+  await page.getByTestId('conversation-row-acp-main').click();
+  await expect(page.getByTestId('approval-command')).toContainText('npm run first');
+  await page.waitForTimeout(TAP_GUARD_PASSED);
+}
+
+test('a later request with the id of an answered one is shown and can be answered', async ({ page }) => {
+  await openCommand(page, '0');
+  await page.getByTestId('approve-once-0').click();
+  await expect(page.getByTestId('approval-dock-card')).toHaveCount(0);
+
+  await emit(page, 20, { kind: 'tool', call: command('tool-second', '0', 'npm run second') });
+  await emit(page, 21, { kind: 'pending', pending: ['0'] });
+  await expect(page.getByTestId('approval-command')).toContainText('npm run second');
+  await page.waitForTimeout(TAP_GUARD_PASSED);
+  await page.getByTestId('approve-once-0').click();
+  await expect.poll(async () => (await calls(page, 'acp_respond_permission')).length).toBe(2);
+});
+
+test('a receipt that comes after the next request with the same id does not hide it', async ({ page }) => {
+  await openCommand(page, '0');
+  await hold(page, 'acp_respond_permission');
+  await page.getByTestId('approve-once-0').click();
+  await heldBack(page, 'acp_respond_permission');
+  await emit(page, 20, { kind: 'pending', pending: [] });
+  await expect(page.getByTestId('approval-dock-card')).toHaveCount(0);
+  await expect(page.getByText('这一项已在别处处理或已失效')).toHaveCount(0);
+  await emit(page, 21, { kind: 'pending', pending: ['0'] });
+  await expect(page.getByTestId('approval-dock-card')).toBeVisible();
+  // The desktop keeps the request open from now on, whoever asks.
+  await hold(page, 'acp_get_snapshot');
+  await release(page, 'acp_respond_permission');
+  await expect(page.getByTestId('approve-once-0')).toBeEnabled();
+});
+
+test('a request that is being answered cannot be answered again after leaving and coming back', async ({ page }) => {
+  await openCommand(page, 'req-one');
+  const reopen = async () => {
+    await page.getByTestId('chat-back-btn').click();
+    await page.getByTestId('conversation-row-acp-main').click();
+    await expect(page.getByTestId('chat-screen')).toBeVisible();
+  };
+  // Nothing newer than the open request reaches the phone.
+  await hold(page, 'acp_get_snapshot');
+  await hold(page, 'workbench_summary');
+  await hold(page, 'acp_respond_permission');
+  await page.getByTestId('approve-once-req-one').click();
+  await heldBack(page, 'acp_respond_permission');
+  await reopen();
+  await expect(page.getByTestId('approve-once-req-one')).toBeDisabled();
+  await expect(page.getByTestId('reject-once-req-one')).toBeDisabled();
+
+  await release(page, 'acp_respond_permission');
+  await expect(page.getByTestId('approval-dock-card')).toHaveCount(0);
+  await reopen();
+  await expect(page.getByTestId('chat-composer')).toBeVisible();
+  await expect(page.getByTestId('approval-dock-card')).toHaveCount(0);
+  expect(await calls(page, 'acp_respond_permission')).toHaveLength(1);
+});
+
+test('an answer that arrives in another conversation leaves a request with the same id there', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openCommand(page, 'req-acp-extra-1', { extraSessions: 1, extraWaiting: 1 });
+  await hold(page, 'acp_respond_permission');
+  await page.getByTestId('approve-once-req-acp-extra-1').click();
+  await heldBack(page, 'acp_respond_permission');
+  await page.locator('[data-testid="wide-left-rail"]').getByText('Fix the flaky upload test').first().click();
+  await expect(page.getByTestId('approval-command')).toContainText('npm run build');
+  await expect(page.getByTestId('approve-once-req-acp-extra-1')).toBeEnabled();
+  const read = (await calls(page, 'acp_get_snapshot')).length;
+  await release(page, 'acp_respond_permission');
+  await expect.poll(async () => (await calls(page, 'acp_get_snapshot')).length).toBeGreaterThan(read);
+  await expect(page.getByTestId('approval-command')).toContainText('npm run build');
+  await expect(page.getByTestId('approve-once-req-acp-extra-1')).toBeEnabled();
+});
+
+test('every change is named by its own file, also when one file has several', async ({ page }) => {
+  const at = (name: string, word: string) => diff({ path: `/srv/project/cliora/src/${name}`, newText: `fn check() {\n  ${word}()\n}\n` });
+  await openEdit(page, [at('a.ts', 'one'), at('a.ts', 'two'), at('b.ts', 'three')]);
+  const changes = page.getByTestId('approval-diff');
+  await expect(changes).toHaveCount(3);
+  for (const [index, name, word] of [[0, 'src/a.ts', 'one'], [1, 'src/a.ts', 'two'], [2, 'src/b.ts', 'three']] as const) {
+    await expect(changes.nth(index)).toContainText(word);
+    await expect(changes.nth(index).getByText(name, { exact: true })).toHaveCount(1);
+  }
+});
+
+test('content that was cut is called cut, not unchanged or too large', async ({ page }) => {
+  const note = page.getByTestId('diff-note');
+  await openEdit(page, [diff({ truncated: true, oldText: 'same', newText: 'same' })]);
+  await expect(note).toContainText('只收到一部分');
+  const lines = (word: string) => Array.from({ length: 9000 }, (_, i) => `${word} ${i}`).join('\n');
+  await openEdit(page, [diff({ truncated: true, oldText: lines('old'), newText: lines('new') })]);
+  await expect(note).toContainText('一部分');
+  await expect(note).not.toContainText('改动过大');
+  await openEdit(page, [diff({ oldText: 'same', newText: 'same' })]);
+  await expect(note).toContainText('没有可显示的内容变化');
+});
+
+test('a cut input or text is told in the request, its full view and the list of several requests', async ({ page }) => {
+  const other = (id: string, extra: Record<string, unknown>) => ({
+    ...editRequest(id, []), title: `Send ${id}`, toolKind: 'other', locations: [], ...extra,
+  });
+  const cutInput = `{"body":"${'word '.repeat(790)}…`;
+  await installBridge(page, {
+    pendingMode: 'none', sessionState: 'waiting_permission', snapshot: { pending: ['r-input', 'r-text', 'r-full'] },
+    timeline: [
+      other('r-input', { rawInput: cutInput }),
+      other('r-text', { content: [{ type: 'text', text: 'A plan to agree to', truncated: true }] }),
+      other('r-full', { rawInput: '{"body":"short"}' }),
+    ],
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('conversation-row-acp-main').click();
+  const cut = page.getByTestId('approval-content-cut');
+  await expect(cut).toContainText('只有一部分');
+  await expect(cut).toBeInViewport({ ratio: 1 });
+  await page.getByTestId('approval-more').click();
+  await page.getByTestId('approval-more-details').click();
+  await page.getByTestId('step-raw-toggle').click();
+  await expect(page.getByTestId('step-detail-sheet')).toContainText('只有一部分');
+  await closeSheet(page, 'step-detail-sheet');
+
+  await page.getByTestId('approval-more').click();
+  await page.getByTestId('approval-more-allow-all').click();
+  await expect(page.getByTestId('batch-preview-item-r-input')).toContainText('只有一部分');
+  await expect(page.getByTestId('batch-preview-item-r-text')).toContainText('只有一部分');
+  await expect(page.getByTestId('batch-preview-item-r-full')).not.toContainText('只有一部分');
+  await closeSheet(page, 'batch-preview-panel');
+
+  await page.getByTestId('approval-next').click();
+  await expect(cut).toBeVisible();
+  await page.getByTestId('approval-next').click();
+  await expect(page.getByTestId('approval-dock-card')).toContainText('short');
+  await expect(cut).toHaveCount(0);
+});

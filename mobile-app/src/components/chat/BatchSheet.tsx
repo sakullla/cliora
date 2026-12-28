@@ -71,12 +71,14 @@ export function BatchSheet({
 }
 
 function ItemList({ items, testId }: { items: readonly BatchItem[]; testId?: string }) {
+  const { t } = useMobileI18n();
   return (
     <ul className={styles.list}>
       {items.map((item) => (
         <li key={item.requestId} className={styles.item} data-testid={testId && `${testId}-${item.requestId}`}>
           <span>{item.title}</span>
           {item.scope && item.scope !== item.title && <span className={styles.scope}>{item.scope}</span>}
+          {item.cut && <span className={styles.note}>{t('approval.contentCut')}</span>}
           {item.error && <span className={styles.error}>{item.error}</span>}
         </li>
       ))}

@@ -68,6 +68,12 @@
   color: var(--text-3);
 }
 
+.cut {
+  padding-bottom: var(--space-2);
+  font-size: var(--fs-control);
+  color: var(--text-3);
+}
+
 .input dt {
   font-size: var(--fs-control);
   color: var(--text-3);

@@ -11,6 +11,7 @@ import { useMobileI18n } from '../i18n/mobileI18n';
 import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import {
   commandOf,
+  describePermission,
   followingRequest,
   permissionChoices,
   reconcileBatch,
@@ -45,7 +46,8 @@ type ApprovalDockProps = {
   /** The person writes a message; the requests are one line until they come back. */
   writing: boolean;
   onWritingChange: (writing: boolean) => void;
-  onAnswered: (requestIds: readonly string[]) => void;
+  /** Marks requests as being answered. The returned function takes the keys that were settled. */
+  onAnswering: (requests: readonly PendingEntry[]) => (settled: readonly string[]) => void;
   onSettled: () => Promise<unknown>;
   onInspect: (step: InspectedStep) => void;
   onToast: (message: string) => void;
@@ -64,7 +66,7 @@ export function ApprovalDock({
   capabilities,
   writing,
   onWritingChange,
-  onAnswered,
+  onAnswering,
   onSettled,
   onInspect,
   onToast,
@@ -72,23 +74,27 @@ export function ApprovalDock({
   const { t } = useMobileI18n();
   const canAnswer = capabilities.canApproveStandard;
 
-  const [currentId, setCurrentId] = useState<string | null>(null);
+  // Requests are told apart by their key; an id can come back with another request.
+  const [currentKey, setCurrentKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<{ requestId: string | null; text: string } | null>(null);
+  const [problem, setProblem] = useState<{ key: string | null; text: string } | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [forms, setForms] = useState<Record<string, Record<string, FormValue>>>({});
-  const [formErrors, setFormErrors] = useState<{ requestId: string; errors: FormErrors } | null>(null);
+  const [formErrors, setFormErrors] = useState<{ key: string; errors: FormErrors } | null>(null);
   const [batch, setBatch] = useState<{ mode: BatchMode; items: BatchItem[] } | null>(null);
   const [outcome, setOutcome] = useState<{ mode: BatchMode; result: BatchOutcome } | null>(null);
 
-  const ids = useMemo(() => entries.map((entry) => entry.requestId), [entries]);
+  const keys = useMemo(() => entries.map((entry) => entry.key), [entries]);
   const orderRef = useRef<readonly string[]>([]);
-  const shownId = followingRequest(orderRef.current, currentId, ids);
-  const index = Math.max(0, ids.indexOf(shownId ?? ''));
+  const shownKey = followingRequest(orderRef.current, currentKey, keys);
+  const index = Math.max(0, keys.indexOf(shownKey ?? ''));
   const current = entries[index] ?? null;
+  // An answer that was sent before this page was left and opened again counts as well.
+  const locked = busy || Boolean(current?.sending);
 
-  const liveIds = useRef<readonly string[]>(ids);
-  liveIds.current = ids;
+  const liveEntries = useRef(entries);
+  liveEntries.current = entries;
+  const isOpen = (key: string) => liveEntries.current.some((entry) => entry.key === key);
   const busyRef = useRef(false);
   const shownAt = useRef(0);
   const areaRef = useRef<HTMLElement | null>(null);
@@ -97,19 +103,20 @@ export function ApprovalDock({
   const ownAnswers = useRef(new Set<string>());
 
   useEffect(() => {
-    if (currentId && currentId !== shownId && !ids.includes(currentId) && !ownAnswers.current.has(currentId)) {
+    for (const entry of entries) if (entry.sending) ownAnswers.current.add(entry.key);
+    if (currentKey && currentKey !== shownKey && !keys.includes(currentKey) && !ownAnswers.current.has(currentKey)) {
       onToast(t('acp.alreadySettled'));
     }
-    orderRef.current = ids;
-    if (currentId !== shownId) setCurrentId(shownId);
-  }, [ids, currentId, shownId, onToast, t]);
+    orderRef.current = keys;
+    if (currentKey !== shownKey) setCurrentKey(shownKey);
+  }, [entries, keys, currentKey, shownKey, onToast, t]);
 
   // A finger that is still tapping must not answer the request that has just taken the place of the last one.
   useLayoutEffect(() => {
     shownAt.current = performance.now();
     // The button that was used is gone with its request; the keyboard stays in the area, on no button.
     if (focusInside.current && document.activeElement === document.body) areaRef.current?.focus({ preventScroll: true });
-  }, [shownId, writing]);
+  }, [shownKey, writing]);
 
   const settle = useCallback(async () => {
     try {
@@ -119,54 +126,73 @@ export function ApprovalDock({
     }
   }, [onSettled]);
 
-  const answered = (requestIds: readonly string[]) => {
-    for (const id of requestIds) ownAnswers.current.add(id);
-    onAnswered(requestIds);
+  /** Before answers are sent. What was not settled in the end can be answered again. */
+  const answering = (requests: readonly PendingEntry[]) => {
+    const finish = onAnswering(requests);
+    for (const { key } of requests) ownAnswers.current.add(key);
+    return (settled: readonly string[]) => {
+      for (const { key } of requests) if (!settled.includes(key)) ownAnswers.current.delete(key);
+      finish(settled);
+    };
   };
 
-  /** Runs one decision at a time, only for a request that is on screen and still open. */
-  const decide = async (requestId: string, send: () => Promise<ActionAckPayload | null>) => {
+  /**
+   * Runs one decision at a time, only for a request that is on screen and still open. `send` returns the keys
+   * that were settled when it answered several requests.
+   */
+  const decide = async (
+    entry: PendingEntry,
+    send: () => Promise<ActionAckPayload | readonly string[] | null>,
+    requests: readonly PendingEntry[] = [entry],
+  ) => {
     if (!canAnswer || busyRef.current || tapTooSoon(shownAt.current, performance.now())) return;
-    if (!liveIds.current.includes(requestId)) return;
+    if (!isOpen(entry.key) || requests.some((request) => request.sending)) return;
+    const { key } = entry;
     busyRef.current = true;
     setBusy(true);
     setProblem(null);
+    const finish = answering(requests);
+    let settled: readonly string[] = [];
     try {
       const ack = await send();
-      if (ack && !ack.settled && !ack.already_settled) setProblem({ requestId, text: t('acp.review.uncertain') });
-      else if (ack) {
+      if (ack && 'settled' in ack) {
+        if (ack.settled || ack.already_settled) settled = [key];
+        else setProblem({ key, text: t('acp.review.uncertain') });
         if (ack.already_settled) onToast(t('acp.alreadySettled'));
-        answered([requestId]);
-      }
+      } else if (ack) settled = ack;
     } catch (failure) {
-      setProblem({ requestId, text: normalizeCommandError(failure).message });
+      const text = normalizeCommandError(failure).message;
+      if (isOpen(key)) setProblem({ key, text });
+      else onToast(text);
     } finally {
+      finish(settled);
       busyRef.current = false;
       setBusy(false);
     }
     void settle();
   };
 
-  const respondPermission = (requestId: string, optionId: string | null) =>
-    void decide(requestId, () => remoteRpc.acpRespondPermission(snapshot.id, requestId, optionId, optionId === null, hostId));
+  const respondPermission = (entry: PendingEntry, optionId: string | null) =>
+    void decide(entry, () =>
+      remoteRpc.acpRespondPermission(snapshot.id, entry.requestId, optionId, optionId === null, hostId));
 
   const respondElicitation = (entry: Extract<PendingEntry, { kind: 'elicitation' }>, action: ElicitationAction) => {
     let content: Record<string, unknown> | null = null;
     if (action === 'accept') {
       const schema = entry.item.requestedSchema ?? { properties: {} };
-      const checked = validateForm(schema, forms[entry.requestId] ?? initialFormValues(schema));
-      setFormErrors({ requestId: entry.requestId, errors: checked.errors });
+      const checked = validateForm(schema, forms[entry.key] ?? initialFormValues(schema));
+      setFormErrors({ key: entry.key, errors: checked.errors });
       if (!checked.content) return;
       content = checked.content;
     }
-    void decide(entry.requestId, () =>
+    void decide(entry, () =>
       remoteRpc.acpRespondElicitation(snapshot.id, entry.requestId, action, content, hostId));
   };
 
-  const addRule = (requestId: string) => {
+  const addRule = (entry: PendingEntry) => {
     if (!capabilities.canManagePersistentRules) return;
-    void decide(requestId, async () => {
-      await remoteRpc.acpAddPermissionRule(snapshot.id, requestId, hostId);
+    void decide(entry, async () => {
+      await remoteRpc.acpAddPermissionRule(snapshot.id, entry.requestId, hostId);
       onToast(t('chat.persistentRuleAdded'));
       return null;
     });
@@ -175,19 +201,20 @@ export function ApprovalDock({
   /* ---------- Several questions: answered one after another, sent together ---------- */
 
   const questions = entries.filter((entry) => entry.kind === 'question');
-  const unanswered = questions.filter((entry) => !answers[entry.requestId]);
+  const unanswered = questions.filter((entry) => !answers[entry.key]);
 
-  const submitAnswers = (requestId: string) =>
-    void decide(requestId, async () => {
+  const submitAnswers = (shown: PendingEntry) =>
+    void decide(shown, async () => {
+      const keyOf = (id: string) => questions.find((entry) => entry.requestId === id)?.key ?? '';
       const result = await runBatchAskUserSubmit(
         questions.map((entry) => ({
           kind: 'question' as const,
           requestId: entry.requestId,
           itemId: entry.item.id,
-          optionId: answers[entry.requestId],
+          optionId: answers[entry.key],
         })),
         {
-          isStillPending: (id) => liveIds.current.includes(id),
+          isStillPending: (id) => isOpen(keyOf(id)),
           respondElicitation: async () => {},
           answerQuestion: async (id, optionId) => {
             const ack = await remoteRpc.acpRespondPermission(snapshot.id, id, optionId, false, hostId);
@@ -195,37 +222,45 @@ export function ApprovalDock({
           },
         },
       );
-      answered(result.succeededIds);
       if (result.failed > 0) {
-        setCurrentId(result.failedIds[0]);
-        setProblem({ requestId: result.failedIds[0], text: result.failedErrors[0] ?? t('acp.review.uncertain') });
+        const failed = keyOf(result.failedIds[0]);
+        setCurrentKey(failed);
+        setProblem({ key: failed, text: result.failedErrors[0] ?? t('acp.review.uncertain') });
       }
-      return null;
-    });
+      return result.succeededIds.map(keyOf);
+    }, questions);
 
   /* ---------- Several permissions at once: the list first, then the decision ---------- */
 
   const plan = useMemo(
     () => collectBatchablePermissions(
-      entries.flatMap((entry) => (entry.kind === 'permission' ? [{ ...entry.tool, kind: 'tool' as const }] : [])),
+      entries.flatMap((entry) => (entry.kind === 'permission' && !entry.sending ? [{ ...entry.tool, kind: 'tool' as const }] : [])),
     ),
     [entries],
   );
 
   const openBatch = (mode: BatchMode) => {
-    const scopes = new Map(entries.flatMap((entry) =>
-      entry.kind === 'permission'
-        ? [[entry.requestId, commandOf(entry.tool) ?? entry.tool.permission.subject ?? entry.tool.permission.description]]
-        : []));
+    const listed = new Map(entries.flatMap((entry) => {
+      if (entry.kind !== 'permission' || entry.sending) return [];
+      const { commandCut, contentCut } = describePermission(entry.tool, snapshot.directory);
+      return [[entry.requestId, {
+        key: entry.key,
+        scope: commandOf(entry.tool) ?? entry.tool.permission.subject ?? entry.tool.permission.description,
+        cut: commandCut || contentCut,
+      }] as const];
+    }));
     setOutcome(null);
     setBatch({
       mode,
       items: (mode === 'allow' ? plan.allowOnce : plan.rejectOnce)
-        .map((item) => ({ ...item, scope: scopes.get(item.requestId) })),
+        .flatMap((item) => {
+          const more = listed.get(item.requestId);
+          return more ? [{ ...item, ...more }] : [];
+        }),
     });
   };
 
-  const batchItems = batch?.items.filter((item) => ids.includes(item.requestId)) ?? [];
+  const batchItems = batch?.items.filter((item) => keys.includes(item.key)) ?? [];
 
   // The second tap of a double tap must not confirm a list nobody has read.
   const listedAt = useRef(0);
@@ -239,6 +274,9 @@ export function ApprovalDock({
     busyRef.current = true;
     setBusy(true);
     setProblem(null);
+    const batchKeys = batchItems.map((item) => item.key);
+    const finish = answering(entries.filter((entry) => batchKeys.includes(entry.key)));
+    let done: readonly string[] = [];
     try {
       const ack = await remoteRpc.acpRespondBatchPermission(
         snapshot.id,
@@ -247,17 +285,18 @@ export function ApprovalDock({
       );
       if (ack.batch_results?.length) {
         const result = reconcileBatch(batchItems, ack.batch_results);
-        answered([...result.settled, ...result.elsewhere].map((item) => item.requestId));
+        done = [...result.settled, ...result.elsewhere].map((item) => item.key);
         setOutcome(result.failed.length + result.elsewhere.length > 0 ? { mode: batch.mode, result } : null);
       } else if (ack.settled || ack.already_settled) {
-        answered(batchItems.map((item) => item.requestId));
+        done = batchKeys;
         if (ack.already_settled) onToast(t('acp.alreadySettled'));
       } else {
-        setProblem({ requestId: shownId, text: t('acp.review.uncertain') });
+        setProblem({ key: shownKey, text: t('acp.review.uncertain') });
       }
     } catch (failure) {
-      setProblem({ requestId: shownId, text: normalizeCommandError(failure).message });
+      setProblem({ key: shownKey, text: normalizeCommandError(failure).message });
     } finally {
+      finish(done);
       setBatch(null);
       busyRef.current = false;
       setBusy(false);
@@ -278,15 +317,15 @@ export function ApprovalDock({
   const once: MenuAction[] = [];
   const lasting: MenuAction[] = [];
   if (current?.kind === 'permission' && choices) {
-    const { requestId, tool } = current;
-    const locked = !capabilities.canManagePersistentRules;
+    const { tool } = current;
+    const noRules = !capabilities.canManagePersistentRules;
     for (const { option, persistent } of choices.others) {
       (persistent ? lasting : once).push({
         id: option.kind === 'allow_always' ? 'always' : option.optionId,
         label: option.kind === 'allow_always' ? t('chat.approveAlways') : option.name,
-        disabled: persistent && locked,
+        disabled: locked || (persistent && noRules),
         onSelect: () => {
-          if (!persistent || capabilities.canManagePersistentRules) respondPermission(requestId, option.optionId);
+          if (!persistent || capabilities.canManagePersistentRules) respondPermission(current, option.optionId);
         },
       });
     }
@@ -295,15 +334,16 @@ export function ApprovalDock({
         id: 'rule',
         label: t('chat.addPersistentRule'),
         note: tool.permission.ruleCandidate.label,
-        disabled: locked,
-        onSelect: () => addRule(requestId),
+        disabled: locked || noRules,
+        onSelect: () => addRule(current),
       });
     }
   } else if (current?.kind === 'access') {
     once.push({
       id: 'session',
       label: t('chat.accessAllowSession'),
-      onSelect: () => void decide(current.requestId, () =>
+      disabled: locked,
+      onSelect: () => void decide(current, () =>
         remoteRpc.acpRespondAccess(snapshot.id, current.requestId, 'session', hostId)),
     });
   }
@@ -320,7 +360,7 @@ export function ApprovalDock({
   const groups = canAnswer
     ? [
         { actions: once },
-        { title: lasting.some((action) => action.disabled) ? t('chat.persistentRuleLocked') : undefined, actions: lasting },
+        { title: lasting.length > 0 && !capabilities.canManagePersistentRules ? t('chat.persistentRuleLocked') : undefined, actions: lasting },
         { actions: together },
         { actions: inspect },
       ]
@@ -338,13 +378,13 @@ export function ApprovalDock({
       const { allow, reject } = choices;
       buttons = (
         <>
-          <Button disabled={busy} onClick={() => respondPermission(requestId, reject?.optionId ?? null)} data-testid={`reject-once-${requestId}`}>
+          <Button disabled={locked} onClick={() => respondPermission(current, reject?.optionId ?? null)} data-testid={`reject-once-${requestId}`}>
             {t('chat.reject')}
           </Button>
           <Button
             variant="primary"
-            disabled={busy || !allow}
-            onClick={() => allow && respondPermission(requestId, allow.optionId)}
+            disabled={locked || !allow}
+            onClick={() => allow && respondPermission(current, allow.optionId)}
             data-testid={`approve-once-${requestId}`}
           >
             {!allow || allow.kind === 'allow_once' ? t('chat.approveOnce') : allow.name}
@@ -355,16 +395,16 @@ export function ApprovalDock({
       buttons = (
         <>
           <Button
-            disabled={busy}
-            onClick={() => void decide(requestId, () => remoteRpc.acpRespondAccess(snapshot.id, requestId, 'deny', hostId))}
+            disabled={locked}
+            onClick={() => void decide(current, () => remoteRpc.acpRespondAccess(snapshot.id, requestId, 'deny', hostId))}
             data-testid={`access-deny-${requestId}`}
           >
             {t('chat.accessDeny')}
           </Button>
           <Button
             variant="primary"
-            disabled={busy}
-            onClick={() => void decide(requestId, () => remoteRpc.acpRespondAccess(snapshot.id, requestId, 'once', hostId))}
+            disabled={locked}
+            onClick={() => void decide(current, () => remoteRpc.acpRespondAccess(snapshot.id, requestId, 'once', hostId))}
             data-testid={`access-allow-once-${requestId}`}
           >
             {t('chat.accessAllowOnce')}
@@ -374,27 +414,27 @@ export function ApprovalDock({
     } else if (current.kind === 'elicitation') {
       buttons = (
         <>
-          <Button disabled={busy} onClick={() => respondElicitation(current, 'decline')} data-testid={`elicitation-decline-${requestId}`}>
+          <Button disabled={locked} onClick={() => respondElicitation(current, 'decline')} data-testid={`elicitation-decline-${requestId}`}>
             {t('chat.elicitationDecline')}
           </Button>
-          <Button variant="primary" disabled={busy} onClick={() => respondElicitation(current, 'accept')} data-testid={`elicitation-submit-${requestId}`}>
+          <Button variant="primary" disabled={locked} onClick={() => respondElicitation(current, 'accept')} data-testid={`elicitation-submit-${requestId}`}>
             {current.item.mode === 'url' ? t('approval.openOnComputer') : t('chat.elicitationSubmit')}
           </Button>
         </>
       );
     } else if (current.kind === 'question') {
-      const next = unanswered.find((entry) => entry.requestId !== requestId);
+      const next = unanswered.find((entry) => entry.key !== current.key);
       buttons = (
         <>
-          <Button disabled={busy} onClick={() => respondPermission(requestId, null)} data-testid="ask-user-cancel-btn">
+          <Button disabled={locked} onClick={() => respondPermission(current, null)} data-testid="ask-user-cancel-btn">
             {t('approval.skipQuestion')}
           </Button>
-          {next && answers[requestId] ? (
-            <Button variant="primary" disabled={busy} onClick={() => setCurrentId(next.requestId)} data-testid="ask-user-next-btn">
+          {next && answers[current.key] ? (
+            <Button variant="primary" disabled={locked} onClick={() => setCurrentKey(next.key)} data-testid="ask-user-next-btn">
               {t('approval.nextQuestion')}
             </Button>
           ) : (
-            <Button variant="primary" disabled={busy || unanswered.length > 0} onClick={() => submitAnswers(requestId)} data-testid="ask-user-submit-btn">
+            <Button variant="primary" disabled={locked || unanswered.length > 0} onClick={() => submitAnswers(current)} data-testid="ask-user-submit-btn">
               {questions.length > 1 ? t('acp.askUser.submitAll', { count: questions.length }) : t('acp.askUser.submit')}
             </Button>
           )}
@@ -440,7 +480,7 @@ export function ApprovalDock({
 
           {current && !writing && (
             <div
-              key={current.requestId}
+              key={current.key}
               className={styles.request}
               data-testid="approval-dock-card"
               data-request-id={current.requestId}
@@ -454,22 +494,22 @@ export function ApprovalDock({
                 {current.kind === 'question' && (
                   <QuestionRequest
                     item={current.item}
-                    selected={answers[current.requestId] ?? ''}
-                    disabled={busy || !canAnswer}
-                    onSelect={(optionId) => setAnswers((all) => ({ ...all, [current.requestId]: optionId }))}
+                    selected={answers[current.key] ?? ''}
+                    disabled={locked || !canAnswer}
+                    onSelect={(optionId) => setAnswers((all) => ({ ...all, [current.key]: optionId }))}
                   />
                 )}
                 {current.kind === 'elicitation' && (
                   <ElicitationRequest
                     item={current.item}
-                    values={forms[current.requestId]}
-                    errors={formErrors?.requestId === current.requestId ? formErrors.errors : {}}
-                    disabled={busy || !canAnswer}
-                    onChange={(values) => setForms((all) => ({ ...all, [current.requestId]: values }))}
+                    values={forms[current.key]}
+                    errors={formErrors?.key === current.key ? formErrors.errors : {}}
+                    disabled={locked || !canAnswer}
+                    onChange={(values) => setForms((all) => ({ ...all, [current.key]: values }))}
                   />
                 )}
               </div>
-              {problem?.requestId === current.requestId && (
+              {problem?.key === current.key && (
                 <p className={styles.error} role="alert" data-testid="approval-error">{problem.text}</p>
               )}
               {buttons ? <div className={styles.buttons}>{buttons}</div> : (
@@ -486,11 +526,11 @@ export function ApprovalDock({
                   )}
                   {entries.length > 1 && (
                     <div className={styles.pager}>
-                      <IconButton label={t('approval.previous')} disabled={index === 0} onClick={() => setCurrentId(ids[index - 1])} testId="approval-previous">
+                      <IconButton label={t('approval.previous')} disabled={index === 0} onClick={() => setCurrentKey(keys[index - 1])} testId="approval-previous">
                         <IconChevronLeft size={20} />
                       </IconButton>
                       <span data-testid="approval-remaining">{t('approval.remaining', { count: entries.length - 1 })}</span>
-                      <IconButton label={t('approval.next')} disabled={index === entries.length - 1} onClick={() => setCurrentId(ids[index + 1])} testId="approval-next">
+                      <IconButton label={t('approval.next')} disabled={index === entries.length - 1} onClick={() => setCurrentKey(keys[index + 1])} testId="approval-next">
                         <IconChevronRight size={20} />
                       </IconButton>
                     </div>
@@ -504,7 +544,7 @@ export function ApprovalDock({
       <BatchSheet
         preview={batch && batchItems.length > 0 ? { mode: batch.mode, items: batchItems } : null}
         outcome={outcome?.result ?? null}
-        retryable={outcome?.result.failed.filter((item) => ids.includes(item.requestId)) ?? []}
+        retryable={outcome?.result.failed.filter((item) => keys.includes(item.key)) ?? []}
         canAnswer={canAnswer}
         busy={busy}
         onConfirm={() => void submitBatch()}

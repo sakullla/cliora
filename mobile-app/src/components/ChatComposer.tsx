@@ -44,7 +44,9 @@ type ChatComposerProps = {
   stoppingSince: number | null;
   /** Put the caret in the input right away: the person has just asked to write. */
   autoFocus: boolean;
-  onDraftTextChange: (next: string) => void;
+  /** True while speech is being heard. */
+  dictatingRef: React.RefObject<boolean>;
+  onDraftTextChange: (next: string | ((draft: string) => string)) => void;
   onAddImages: (items: DraftImageItem[]) => void;
   onRemoveImage: (id: string) => void;
   onSend: (text: string, attachments: RemoteAcpAttachment[]) => Promise<void>;
@@ -71,6 +73,7 @@ export function ChatComposer({
   submissionLocked,
   stoppingSince,
   autoFocus,
+  dictatingRef,
   onDraftTextChange,
   onAddImages,
   onRemoveImage,
@@ -86,8 +89,6 @@ export function ChatComposer({
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const composingRef = useRef(false);
-  const draftRef = useRef(draftText);
-  draftRef.current = draftText;
 
   const [caret, setCaret] = useState(draftText.length);
   const caretRef = useRef(caret);
@@ -102,10 +103,8 @@ export function ChatComposer({
 
   /* ---------- Draft ---------- */
 
-  const setDraft = useCallback((text: string, at: number, focus: boolean) => {
-    draftRef.current = text;
+  const placeCaret = useCallback((at: number, focus: boolean) => {
     caretRef.current = at;
-    onDraftTextChange(text);
     setCaret(at);
     requestAnimationFrame(() => {
       const input = inputRef.current;
@@ -113,18 +112,29 @@ export function ChatComposer({
       if (focus) input.focus();
       if (document.activeElement === input) input.setSelectionRange(at, at);
     });
-  }, [onDraftTextChange]);
+  }, []);
+  const setDraft = useCallback((text: string, at: number, focus: boolean) => {
+    onDraftTextChange(text);
+    placeCaret(at, focus);
+  }, [onDraftTextChange, placeCaret]);
 
-  /** Puts text where the caret is, or at the end when the input is not in use. */
+  /**
+   * Puts text where the caret is, or at the end when the input is not in use. The draft is read when the text
+   * arrives, which can be after this input has gone.
+   */
   const insert = useCallback((text: string, separator: ' ' | '\n', focus = false) => {
-    const draft = draftRef.current;
-    const at = document.activeElement === inputRef.current ? Math.min(caretRef.current, draft.length) : draft.length;
-    const before = draft.slice(0, at);
-    const after = draft.slice(at);
-    const lead = before && !/\s$/.test(before) ? separator : '';
-    const trail = after && !/^\s/.test(after) ? separator : '';
-    setDraft(`${before}${lead}${text}${trail}${after}`, before.length + lead.length + text.length, focus);
-  }, [setDraft]);
+    let caretAfter = 0;
+    onDraftTextChange((draft) => {
+      const at = document.activeElement === inputRef.current ? Math.min(caretRef.current, draft.length) : draft.length;
+      const before = draft.slice(0, at);
+      const after = draft.slice(at);
+      const lead = before && !/\s$/.test(before) ? separator : '';
+      const trail = after && !/^\s/.test(after) ? separator : '';
+      caretAfter = before.length + lead.length + text.length;
+      return `${before}${lead}${text}${trail}${after}`;
+    });
+    placeCaret(caretAfter, focus);
+  }, [onDraftTextChange, placeCaret]);
 
   useLayoutEffect(() => {
     const input = inputRef.current;
@@ -133,18 +143,17 @@ export function ChatComposer({
     input.style.height = `${Math.min(MAX_INPUT_PX, input.scrollHeight)}px`;
   }, [draftText]);
 
-  useEffect(() => {
-    setCaret(draftRef.current.length);
-    setSheet(null);
-    setSteerChosen(false);
-  }, [hostId, snapshot.id]);
-
   const voice = useVoiceDictation({
-    owner: `${hostId}\0${snapshot.id}`,
     allowed: writable,
     onText: (text) => insert(text.trim(), ' '),
     onToast,
   });
+  useLayoutEffect(() => {
+    dictatingRef.current = voice.listening;
+    return () => {
+      dictatingRef.current = false;
+    };
+  }, [dictatingRef, voice.listening]);
 
   /* ---------- "/" and "@" while typing ---------- */
 

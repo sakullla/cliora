@@ -48,15 +48,13 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtorLike | null {
 
 /**
  * Speech to text with the recognition of the browser. The words go to `onText` for the draft; nothing is ever
- * sent. A change of `owner` (the conversation) or losing `allowed` stops it without a result.
+ * sent. Leaving the conversation, losing `allowed` or an error stops it; what was heard until then is kept.
  */
 export function useVoiceDictation({
-  owner,
   allowed,
   onText,
   onToast,
 }: {
-  owner: string;
   allowed: boolean;
   onText: (text: string) => void;
   onToast: (message: string) => void;
@@ -74,11 +72,14 @@ export function useVoiceDictation({
     setInterim(text);
   };
 
+  /** Words that were heard but not final yet go to the draft as well. */
   const finish = useCallback(() => {
+    const rest = interimRef.current;
     recognitionRef.current = null;
     interimRef.current = '';
     setInterim('');
     setListening(false);
+    if (rest.trim()) onTextRef.current(rest);
   }, []);
 
   const abort = useCallback(() => {
@@ -95,7 +96,7 @@ export function useVoiceDictation({
     }
   }, [finish]);
 
-  useEffect(() => abort, [owner, abort]);
+  useEffect(() => abort, [abort]);
   useEffect(() => {
     if (!allowed) abort();
   }, [allowed, abort]);
@@ -139,10 +140,7 @@ export function useVoiceDictation({
         else if (event?.error !== 'aborted' && event?.error !== 'no-speech') onToast(t('acp.voice.error'));
       };
       recognition.onend = () => {
-        if (recognitionRef.current !== recognition) return;
-        const rest = interimRef.current;
-        finish();
-        if (rest.trim()) onTextRef.current(rest);
+        if (recognitionRef.current === recognition) finish();
       };
       recognitionRef.current = recognition;
       setListening(true);

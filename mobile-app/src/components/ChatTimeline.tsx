@@ -1,5 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual';
 import { visibleMessageText } from '@cliora/features/sessions/acp/acpView';
 import { buildSegments, segmentOptions, type TimelineSegment } from '@cliora/features/sessions/acp/timelineModel';
 import type { AcpMediaRecord, AcpSessionSnapshot, AcpTimelineItem } from '@cliora/types/acp';
@@ -16,6 +16,10 @@ import styles from './ChatTimeline.module.css';
 
 const VIRTUALIZE_THRESHOLD = 30;
 const ROW_GAP = 16;
+
+// The measured rows of the conversations read last. A reading place means the same text again only with them.
+const MAX_MEASURED = 12;
+const measuredBySession = new Map<string, VirtualItem[]>();
 
 /** Turns that did not simply end are worth a line. */
 const TURN_NOTES = {
@@ -64,6 +68,8 @@ type ChatTimelineProps = {
   snapshot: AcpSessionSnapshot;
   segments: readonly TimelineSegment[];
   scrollElementRef: React.RefObject<HTMLDivElement | null>;
+  /** Where reading goes on. The list would start at its top otherwise and take the scroller there. */
+  initialOffset: number;
   historyPagination?: AcpHistoryPagination;
   loadingEarlier: boolean;
   canQuote: boolean;
@@ -84,6 +90,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   snapshot,
   segments,
   scrollElementRef,
+  initialOffset,
   historyPagination,
   loadingEarlier,
   canQuote,
@@ -120,7 +127,16 @@ export const ChatTimeline = memo(function ChatTimeline({
     estimateSize: () => 96,
     overscan: 8,
     gap: ROW_GAP,
+    initialOffset,
+    initialMeasurementsCache: measuredBySession.get(memoryKey) ?? [],
   });
+  useLayoutEffect(() => () => {
+    const rows = virtualizer.takeSnapshot();
+    if (rows.length === 0) return;
+    measuredBySession.delete(memoryKey);
+    measuredBySession.set(memoryKey, rows);
+    if (measuredBySession.size > MAX_MEASURED) measuredBySession.delete(measuredBySession.keys().next().value!);
+  }, [memoryKey, virtualizer]);
 
   useEffect(() => {
     if (activeMatch == null || activeMatch >= segments.length) return;

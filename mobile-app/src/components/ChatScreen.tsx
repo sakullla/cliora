@@ -7,7 +7,7 @@ import { useMobileI18n } from '../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
 import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import type { AcpHistoryPagination } from '../lib/mobileSessionStore';
-import { collectPendingEntries } from '../models/approvalModel';
+import { collectPendingEntries, requestMarks } from '../models/approvalModel';
 import {
   extractDirectoryBasename,
   formatShortSessionId,
@@ -83,8 +83,35 @@ type ChatScreenProps = {
 
 type ActiveSheet = null | 'menu' | 'queue' | 'plan';
 
+type ChangesPane = { open: boolean; expanded: boolean };
+
+/**
+ * Every conversation of every host has a page of its own: nothing that is open, typed or on its way in one can
+ * reach another. What has to survive (draft, pictures, answers, reading place) is kept by host and session.
+ */
+export function ChatScreen(props: ChatScreenProps) {
+  const { hostId, snapshot } = props;
+  const shownHost = useRef<string | null | undefined>(hostId);
+  useLayoutEffect(() => {
+    shownHost.current = hostId;
+    return () => {
+      shownHost.current = undefined;
+    };
+  }, [hostId]);
+  // The changes beside a wide conversation are a part of the layout and stay for the next one.
+  const changesPane = useRef<ChangesPane>({ open: false, expanded: false });
+  return (
+    <Conversation
+      key={`${hostId || 'default'}\0${snapshot.id}`}
+      {...props}
+      shownHost={shownHost}
+      changesPane={changesPane}
+    />
+  );
+}
+
 /** A conversation: title, what was said, and one place at the bottom to answer or to write. */
-export function ChatScreen({
+function Conversation({
   hostId,
   snapshot,
   connectionStatus,
@@ -104,16 +131,43 @@ export function ChatScreen({
   onSessionClosed,
   onRetryConnect,
   onBack,
-  onToast,
-}: ChatScreenProps) {
+  onToast: showToast,
+  shownHost,
+  changesPane,
+}: ChatScreenProps & {
+  /** The host the app shows now, which can be another one when an answer arrives. */
+  shownHost: React.RefObject<string | null | undefined>;
+  changesPane: React.RefObject<ChangesPane>;
+}) {
   const { t } = useMobileI18n();
   const hostKey = hostId || 'default';
   const readingKey = `${hostKey}\0${snapshot.id}`;
   const live = acpIsLive(snapshot);
   const turnActive = acpTurnActive(snapshot) || snapshot.state === 'waiting_permission';
 
-  const [changesOpen, setChangesOpen] = useState(false);
-  const [changesExpanded, setChangesExpanded] = useState(false);
+  const toolName = formatToolDisplayName(snapshot.toolId, adapterCatalog) || snapshot.toolId;
+  const project = extractDirectoryBasename(snapshot.directory, formatShortSessionId(snapshot.id) || snapshot.id);
+  const title = snapshot.customTitle || snapshot.info?.title || project;
+
+  // A message that comes after this page was left names the conversation it belongs to.
+  const shownRef = useRef(true);
+  const titleRef = useRef(title);
+  titleRef.current = title;
+  useEffect(() => {
+    shownRef.current = true;
+    return () => {
+      shownRef.current = false;
+    };
+  }, []);
+  const onToast = useCallback((message: string) => {
+    showToast(shownRef.current ? message : `${titleRef.current} · ${message}`);
+  }, [showToast]);
+
+  const [changesOpen, setChangesOpen] = useState(wideSplit && changesPane.current.open);
+  const [changesExpanded, setChangesExpanded] = useState(wideSplit && changesPane.current.expanded);
+  useEffect(() => {
+    changesPane.current = { open: changesOpen, expanded: changesExpanded };
+  }, [changesPane, changesOpen, changesExpanded]);
   const changesBtnRef = useRef<HTMLButtonElement | null>(null);
   const changesTriggerRef = useRef<HTMLElement | null>(null);
   const splitChangesExpandBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -140,35 +194,24 @@ export function ChatScreen({
 
   /* ---------- Open requests take the place of the message box ---------- */
 
-  const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
+  const marks = requestMarks(hostKey, snapshot.id);
+  const marked = useSyncExternalStore(marks.subscribe, marks.read);
   const { entries, missing } = useMemo(
-    () => (live ? collectPendingEntries(snapshot, answered) : { entries: [], missing: 0 }),
-    [live, snapshot, answered],
+    () => (live ? collectPendingEntries(snapshot, marked) : { entries: [], missing: 0 }),
+    [live, snapshot, marked],
   );
+  useLayoutEffect(() => marks.keepOpen(snapshot.pending ?? []), [marks, snapshot.pending]);
   const asked = entries.length > 0;
   const [wasAsked, setWasAsked] = useState(asked);
   const [writing, setWriting] = useState<'no' | 'typing' | 'asked'>('no');
+  const dictatingRef = useRef(false);
   if (asked !== wasAsked) {
     setWasAsked(asked);
     // A request that arrives in the middle of a sentence waits as one line; it must not land under the thumbs.
-    const typing = document.activeElement?.getAttribute('data-testid') === 'chat-composer-input' && draft.text.trim() !== '';
+    const typing = dictatingRef.current
+      || (document.activeElement?.getAttribute('data-testid') === 'chat-composer-input' && draft.text.trim() !== '');
     setWriting(asked && typing ? 'typing' : 'no');
   }
-  const markAnswered = useCallback((ids: readonly string[]) => {
-    setAnswered((before) => new Set([...before, ...ids]));
-  }, []);
-
-  // Start over in another conversation.
-  useEffect(() => {
-    setDeliveryResult(null);
-    setSearchOpen(false);
-    setSearchQuery('');
-    setPreviewMedia(null);
-    setInspectedStep(null);
-    setAnswered(new Set());
-    setWriting('no');
-    pendingChangesFocusRestoreRef.current = false;
-  }, [hostKey, snapshot.id]);
 
   useEffect(() => {
     if (!draft.submission) setDeliveryResult(null);
@@ -309,12 +352,13 @@ export function ChatScreen({
 
   const lastItem = snapshot.timeline?.at(-1);
   const contentVersion = `${snapshot.seq}:${snapshot.timeline?.length ?? 0}:${lastItem?.kind === 'message' ? lastItem.text.length : 0}`;
+  const [firstPlace] = useState(() => readingPositions.get(readingKey) ?? null);
   const { scrollRef, pinnedToBottom, scrollToBottom, keepPlaceForOlder, holdPlace } = useStickyScroll({
     sessionId: snapshot.id,
     contentVersion,
     headKey: segmentKey(segments[0]),
     frozen: searchOpen || textSelected,
-    initialScrollTop: readingPositions.get(readingKey) ?? null,
+    initialScrollTop: firstPlace,
     onScrollPositionChange: (top) => {
       if (!chatPaneHiddenRef.current) readingPositions.set(readingKey, top);
     },
@@ -412,16 +456,22 @@ export function ChatScreen({
     if (!submission && !text.trim()) setWriting('no');
   };
 
+  // The app reads and stores for the host it shows. A snapshot that belongs to another one stays out of it.
+  const refreshSnapshot = useCallback(
+    async (requireFresh: boolean) => (shownHost.current === hostId ? onRefreshSnapshot(snapshot.id, requireFresh) : null),
+    [shownHost, hostId, onRefreshSnapshot, snapshot.id],
+  );
+
   // Compares the last send with a fresh snapshot. It never sends again.
   const checkDelivery = async () => {
     const submission = draft.submission;
     if (!submission || checkingDelivery) return;
     setCheckingDelivery(true);
     try {
-      const fresh = await onRefreshSnapshot(snapshot.id, true);
-      setDeliveryResult(fresh ? checkSubmission(submission, fresh) : 'stale');
-    } catch {
-      setDeliveryResult('stale');
+      const fresh = await refreshSnapshot(true).catch(() => null);
+      if (draftStore.read().submission === submission) {
+        setDeliveryResult(fresh ? checkSubmission(submission, fresh) : 'stale');
+      }
     } finally {
       setCheckingDelivery(false);
     }
@@ -444,7 +494,7 @@ export function ChatScreen({
 
   /* ---------- Actions on the session ---------- */
 
-  const refresh = useCallback(() => onRefreshSnapshot(snapshot.id, false), [onRefreshSnapshot, snapshot.id]);
+  const refresh = useCallback(() => refreshSnapshot(false), [refreshSnapshot]);
 
   /** Runs one action and reads the state again; the reason of a failure is told. True when it worked. */
   const act = async (action: () => Promise<unknown>, done?: string): Promise<boolean> => {
@@ -485,9 +535,10 @@ export function ChatScreen({
     if (busy) return;
     setBusy(true);
     try {
-      onApplySnapshot(how === 'resume'
+      const next = how === 'resume'
         ? await remoteRpc.acpResumeSession(snapshot.id, hostId)
-        : await remoteRpc.acpReconnect(snapshot.id, hostId));
+        : await remoteRpc.acpReconnect(snapshot.id, hostId);
+      if (shownHost.current === hostId) onApplySnapshot(next);
     } catch (failure) {
       onToast(normalizeCommandError(failure).message);
     } finally {
@@ -500,7 +551,8 @@ export function ChatScreen({
     try {
       await remoteRpc.acpClose(snapshot.id, hostId);
       setActiveSheet(null);
-      onSessionClosed(snapshot.id);
+      // This leads back to the home page, which must not happen to somebody who reads another conversation.
+      if (shownRef.current) onSessionClosed(snapshot.id);
     } catch (failure) {
       onToast(normalizeCommandError(failure).message);
     } finally {
@@ -544,7 +596,7 @@ export function ChatScreen({
       embedded,
       onInsertReviewDraft: insertReview,
       onRewindComplete: async () => {
-        await onRefreshSnapshot(snapshot.id, true);
+        await refreshSnapshot(true);
       },
       onBack: () => {
         pendingChangesFocusRestoreRef.current = true;
@@ -558,9 +610,6 @@ export function ChatScreen({
 
   /* ---------- Page ---------- */
 
-  const toolName = formatToolDisplayName(snapshot.toolId, adapterCatalog) || snapshot.toolId;
-  const project = extractDirectoryBasename(snapshot.directory, formatShortSessionId(snapshot.id) || snapshot.id);
-  const title = snapshot.customTitle || snapshot.info?.title || project;
   const connection = connectionStatus.state;
   const readOnly = capabilities.isReadOnly && capabilities.isConnected;
   const resumable = Boolean(snapshot.agent?.sessionCapabilities?.resume);
@@ -634,6 +683,7 @@ export function ChatScreen({
             snapshot={snapshot}
             segments={segments}
             scrollElementRef={scrollRef}
+            initialOffset={firstPlace ?? 0}
             historyPagination={historyPagination}
             loadingEarlier={loadingEarlier}
             canQuote={live && capabilities.canWriteSession}
@@ -680,7 +730,6 @@ export function ChatScreen({
       )}
 
       <ApprovalDock
-        key={readingKey}
         hostId={hostId}
         snapshot={snapshot}
         entries={entries}
@@ -688,7 +737,7 @@ export function ChatScreen({
         capabilities={capabilities}
         writing={writing !== 'no'}
         onWritingChange={(next) => setWriting(next ? 'asked' : 'no')}
-        onAnswered={markAnswered}
+        onAnswering={marks.begin}
         onSettled={refresh}
         onInspect={setInspectedStep}
         onToast={onToast}
@@ -745,6 +794,7 @@ export function ChatScreen({
           submissionLocked={Boolean(draft.submission)}
           stoppingSince={stoppingSince}
           autoFocus={writing === 'asked'}
+          dictatingRef={dictatingRef}
           onDraftTextChange={draftStore.setDraftText}
           onAddImages={(added) => draftStore.setDraftImages((images) => [...images, ...added])}
           onRemoveImage={(id) => draftStore.setDraftImages((images) => images.filter((image) => image.id !== id))}
