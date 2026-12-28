@@ -2,6 +2,7 @@ import { useMobileI18n } from '../i18n/mobileI18n';
 import type { ConnectionStatus, HostProfileSummary } from '../types/companion';
 import { BottomSheet } from './BottomSheet';
 import { IconCheck, IconPlus } from './Icons';
+import { ListGroup, ListRow } from './ui';
 import styles from './HostSwitcherSheet.module.css';
 
 type HostSwitcherSheetProps = {
@@ -16,6 +17,7 @@ type HostSwitcherSheetProps = {
   onClose: () => void;
 };
 
+/** Switches the desktop or adds one. Everything else about a desktop is in the settings. */
 export function HostSwitcherSheet({
   open,
   hosts,
@@ -30,85 +32,55 @@ export function HostSwitcherSheet({
   const { t } = useMobileI18n();
 
   return (
-    <BottomSheet
-      open={open}
-      onClose={onClose}
-      title={t('home.switchHostTitle')}
-      testId="host-switcher-sheet"
-    >
-      <div className={styles.list}>
+    <BottomSheet open={open} onClose={onClose} title={t('home.switchHostTitle')} testId="host-switcher-sheet">
+      <ListGroup>
         {hosts.map((host) => {
           const active = host.hostId === activeHostId;
-          const st =
-            connectionStatusByHost[host.hostId] ??
-            (active ? connectionStatus : null);
-          const state = host.enabled === false ? 'disabled' : st?.state ?? 'host_offline';
-          const attn = attentionCountByHost[host.hostId] ?? 0;
-
-          const statusLabel =
-            state === 'connected'
-              ? t('wb.hostStatus.connected')
-              : state === 'reconnecting'
-                ? t('wb.hostStatus.reconnecting')
-                : state === 'disabled'
-                  ? t('wb.hostStatus.disabled')
-                  : t('wb.hostStatus.host_offline');
-
+          const status = connectionStatusByHost[host.hostId] ?? (active ? connectionStatus : null);
+          const state = host.enabled === false ? 'disabled' : status?.state ?? 'host_offline';
+          const waiting = attentionCountByHost[host.hostId] ?? 0;
+          // A desktop that is online and can be controlled needs no words.
+          const note = [
+            state === 'reconnecting' ? t('wb.hostStatus.reconnecting')
+              : state === 'disabled' ? t('wb.hostStatus.disabled')
+                : state === 'host_offline' ? t('wb.hostStatus.host_offline') : '',
+            host.permission === 'readonly' ? t('home.readonlyShort') : '',
+          ].filter(Boolean).join(' · ');
           return (
-            <button
+            <ListRow
               key={host.hostId}
-              type="button"
-              className={`${styles.row} ${active ? styles.rowActive : ''}`}
+              icon={<span className={styles.dot} data-conn-state={state} />}
+              title={host.hostName}
+              note={note || undefined}
+              current={active}
+              end={(waiting > 0 || active) && (
+                <span className={styles.end}>
+                  {waiting > 0 && (
+                    <span data-testid={`host-switch-attn-${host.hostId}`}>
+                      {t('home.waitingCount', { count: waiting })}
+                    </span>
+                  )}
+                  {active && <IconCheck size={20} />}
+                </span>
+              )}
               onClick={() => {
                 onClose();
                 if (!active) onSelectHost(host.hostId);
               }}
-              data-testid={`host-switch-${host.hostId}`}
-            >
-              <span
-                className={`${styles.dot} ${
-                  state === 'connected'
-                    ? styles.dotOnline
-                    : state === 'reconnecting'
-                      ? styles.dotReconnecting
-                      : styles.dotOffline
-                }`}
-                aria-hidden="true"
-              />
-              <span className={styles.meta}>
-                <span className={styles.name}>{host.hostName}</span>
-                <span className={styles.sub}>
-                  {statusLabel}
-                  {host.permission === 'readonly' ? ` · ${t('perm.readonly')}` : ''}
-                </span>
-              </span>
-              {attn > 0 && (
-                <span className={styles.badge} data-testid={`host-switch-attn-${host.hostId}`}>
-                  {attn}
-                </span>
-              )}
-              {active && (
-                <span className={styles.check} aria-hidden="true">
-                  <IconCheck size={16} />
-                </span>
-              )}
-            </button>
+              testId={`host-switch-${host.hostId}`}
+            />
           );
         })}
-      </div>
-
-      <button
-        type="button"
-        className={styles.addBtn}
-        onClick={() => {
-          onClose();
-          onAddHost();
-        }}
-        data-testid="host-switcher-add-btn"
-      >
-        <IconPlus size={16} />
-        <span>{t('home.addHost')}</span>
-      </button>
+        <ListRow
+          icon={<span className={styles.add}><IconPlus size={18} /></span>}
+          title={t('home.addHost')}
+          onClick={() => {
+            onClose();
+            onAddHost();
+          }}
+          testId="host-switcher-add-btn"
+        />
+      </ListGroup>
     </BottomSheet>
   );
 }

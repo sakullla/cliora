@@ -3,898 +3,326 @@ import { useMobileI18n } from '../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
 import { mobileApi, normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import {
-  classifyQuotaItem,
   classifyQuotaProgressTone,
   evaluateOfflineCacheFreshness,
-  extractDirectoryBasename,
-  filterHistoryItems,
-  type CapabilitySet,
+  formatCompactCount,
+  formatCompactTokens,
+  formatCurrencyAmount,
 } from '../models/companionModels';
-import type {
-  ConnectionStatus,
-  HistoryDetail,
-  HistorySession,
-  OverviewSnapshotPayload,
-  QuotaOverviewItem,
-  UsageMetric,
-  UsageReport,
-} from '../types/companion';
+import { buildQuotaList, formatListTime, metricUsedPercent, type QuotaRow } from '../models/homeModel';
+import type { ConnectionStatus, OverviewSnapshotPayload, QuotaOverviewItem, UsageMetric } from '../types/companion';
 import { BottomSheet } from './BottomSheet';
-import {
-  IconAlertTriangle,
-  IconChart,
-  IconChevronLeft,
-  IconChevronRight,
-  IconRefresh,
-  IconSearch,
-} from './Icons';
+import { IconRefresh } from './Icons';
+import { ToolIcon } from './ToolIcon';
+import { Button, IconButton, ListGroup, ListRow, Page, PageHeader, Select } from './ui';
 import styles from './OverviewScreen.module.css';
 
-export type OverviewScreenProps = {
+type OverviewScreenProps = {
   hostId: string | null;
-  hostName: string;
-  capabilities: CapabilitySet;
   connectionStatus: ConnectionStatus;
-  adapterCatalog?: Record<string, unknown> | null;
   onBack: () => void;
-  onResumeHistory?: (item: HistorySession) => void;
-  onToast?: (message: string) => void;
+  onToast: (message: string) => void;
 };
 
-type OverviewTab = 'quota' | 'usage' | 'history';
-type UsageDays = 7 | 30;
+type Days = '7' | '30';
 
-function formatSyncTime(unixSecs: number | null | undefined, locale: string): string {
-  if (!unixSecs || !Number.isFinite(unixSecs)) return '—';
-  const ms = unixSecs > 1e12 ? unixSecs : unixSecs * 1000;
-  try {
-    return new Date(ms).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US', {
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return '—';
-  }
+/** The usage a report covers is named with it: a failed switch keeps the old numbers and their period. */
+type State = { snapshot: OverviewSnapshotPayload; fromCache: boolean; syncedAt: number; days: Days };
+
+const ALL = '*';
+
+function formatAmount(value: number | null, metric: UsageMetric): string {
+  if (metric.unit.kind === 'currency') return formatCurrencyAmount(value, metric.unit.code);
+  const amount = formatCompactTokens(value);
+  return metric.unit.kind === 'custom' ? `${amount} ${metric.unit.label}` : amount;
 }
 
-function formatResetTime(iso: string | null | undefined, locale: string): string | null {
-  if (!iso) return null;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return null;
-  try {
-    return date.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US', {
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return null;
-  }
-}
-
-function formatCompactCount(val: number | null | undefined): string {
-  if (val == null || !Number.isFinite(val)) return '—';
-  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(2)}M`;
-  if (val >= 1_000) return `${(val / 1_000).toFixed(1)}K`;
-  return String(Math.round(val));
-}
-
-function formatCurrency(val: number | null | undefined, currency?: string | null): string {
-  if (val == null || !Number.isFinite(val)) return '—';
-  const code = (currency || 'USD').toUpperCase();
-  const prefix = code === 'USD' ? '$' : code === 'CNY' ? '¥' : `${code} `;
-  return `${prefix}${val.toFixed(2)}`;
-}
-
-function formatMetricValue(val: number | null | undefined, metric: UsageMetric): string {
-  if (val == null || !Number.isFinite(val)) return '—';
-  if (metric.unit.kind === 'currency') {
-    return formatCurrency(val, metric.unit.code);
-  }
-  if (metric.unit.kind === 'custom') {
-    return `${formatCompactCount(val)} ${metric.unit.label}`;
-  }
-  return formatCompactCount(val);
-}
-
-function computeMetricUsedPercent(metric: UsageMetric): number | null {
-  if (metric.unlimited) return null;
-  if (metric.sourcePercent != null && Number.isFinite(metric.sourcePercent)) {
-    return Math.max(0, Math.min(100, metric.sourcePercent));
-  }
-  if (
-    metric.total != null &&
-    metric.total > 0 &&
-    metric.used != null &&
-    Number.isFinite(metric.used)
-  ) {
-    return Math.max(0, Math.min(100, (metric.used / metric.total) * 100));
-  }
-  if (
-    metric.total != null &&
-    metric.total > 0 &&
-    metric.remaining != null &&
-    Number.isFinite(metric.remaining)
-  ) {
-    return Math.max(0, Math.min(100, ((metric.total - metric.remaining) / metric.total) * 100));
-  }
-  return null;
-}
-
-/**
- * R6 Read-Only Overview Panel: CLI Quotas, 7d/30d Usage Stats, History Search & Detail,
- * with strict per-host offline cache isolation and one-click session resume.
- */
-export function OverviewScreen({
-  hostId,
-  hostName,
-  capabilities,
-  connectionStatus,
-  adapterCatalog = null,
-  onBack,
-  onResumeHistory,
-  onToast,
-}: OverviewScreenProps) {
+/** Quota and usage of one desktop, on one page. */
+export function OverviewScreen({ hostId, connectionStatus, onBack, onToast }: OverviewScreenProps) {
   const { t, locale } = useMobileI18n();
-  const isOnline = connectionStatus.state === 'connected';
-
-  const [activeTab, setActiveTab] = useState<OverviewTab>('quota');
+  const online = connectionStatus.state === 'connected';
+  const [state, setState] = useState<State | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
-  const [snapshot, setSnapshot] = useState<OverviewSnapshotPayload | null>(null);
-  const [fromCache, setFromCache] = useState(false);
-  const [cachedAt, setCachedAt] = useState<number | null>(null);
-
-  // Quota refresh state
-  const [refreshingQuotaKey, setRefreshingQuotaKey] = useState<string | null>(null);
-
-  // Usage period state
-  const [usageDays, setUsageDays] = useState<UsageDays>(7);
-  const [usageReport, setUsageReport] = useState<UsageReport | null>(null);
+  const [refreshing, setRefreshing] = useState<string | null>(null);
   const [usageLoading, setUsageLoading] = useState(false);
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const requestRef = useRef(0);
+  const hostRef = useRef(hostId);
+  hostRef.current = hostId;
 
-  // History search & detail state
-  const [historyQuery, setHistoryQuery] = useState('');
-  const [historyToolFilter, setHistoryToolFilter] = useState('all');
-  const [historyItems, setHistoryItems] = useState<HistorySession[]>([]);
-  const [historyLoading, setHistoryLoading] = useState(false);
-  const [selectedHistory, setSelectedHistory] = useState<HistorySession | null>(null);
-  const [historyDetail, setHistoryDetail] = useState<HistoryDetail | null>(null);
-  const [historyDetailLoading, setHistoryDetailLoading] = useState(false);
-  const [historyDetailError, setHistoryDetailError] = useState<string | null>(null);
+  useBackHandler(BACK_PRIORITY.SESSION_SUBVIEW, true, () => {
+    onBack();
+    return true;
+  }, { swipeBack: true, id: 'overview-screen' });
 
-  const requestSeqRef = useRef(0);
-  const historyDetailSeqRef = useRef(0);
-  const hostIdRef = useRef(hostId);
-  hostIdRef.current = hostId;
-
-  useBackHandler(
-    BACK_PRIORITY.SESSION_SUBVIEW,
-    true,
-    () => {
-      if (selectedHistory) {
-        ++historyDetailSeqRef.current;
-        setSelectedHistory(null);
-        return true;
-      }
-      onBack();
-      return true;
-    },
-    { swipeBack: true, id: 'overview-screen' },
-  );
-
-  // Strictly reset all host-scoped state when switching hosts (R6 zero cross-host leakage)
+  // Nothing of one desktop may show under another.
   useEffect(() => {
-    ++requestSeqRef.current;
-    ++historyDetailSeqRef.current;
-    setSnapshot(null);
-    setFromCache(false);
-    setCachedAt(null);
-    setUsageReport(null);
-    setHistoryItems([]);
-    setSelectedHistory(null);
-    setHistoryDetail(null);
-    setHistoryDetailLoading(false);
-    setHistoryDetailError(null);
-    setHistoryQuery('');
-    setHistoryToolFilter('all');
-    setError(null);
+    setState(null);
+    setOpenKey(null);
+    setRefreshing(null);
+    setUsageLoading(false);
   }, [hostId]);
 
-  const loadOverview = useCallback(async () => {
-    const targetHostId = hostId;
-    if (!targetHostId) {
+  const load = useCallback(async () => {
+    const request = ++requestRef.current;
+    const current = () => request === requestRef.current && hostRef.current === hostId;
+    setError(null);
+    if (!hostId) {
       setLoading(false);
-      setSnapshot(null);
       return;
     }
-    const seq = ++requestSeqRef.current;
     setLoading(true);
-    setError(null);
-    try {
-      if (isOnline) {
-        const res = await mobileApi.getOverview(targetHostId, false);
-        if (seq !== requestSeqRef.current || hostIdRef.current !== targetHostId) return;
-        if (res.hostId && res.hostId !== targetHostId) return;
-        setSnapshot(res.snapshot);
-        setFromCache(res.fromCache);
-        setCachedAt(res.cachedAt || res.snapshot.synced_at);
-        setUsageReport(res.snapshot.usage_report ?? null);
-        setHistoryItems(res.snapshot.recent_history ?? []);
-      } else {
-        const cached = await mobileApi.getCachedOverview(targetHostId);
-        if (seq !== requestSeqRef.current || hostIdRef.current !== targetHostId) return;
-        if (cached && cached.host_id === targetHostId) {
-          setSnapshot(cached.snapshot);
-          setFromCache(true);
-          setCachedAt(cached.cached_at || cached.snapshot.synced_at);
-          setUsageReport(cached.snapshot.usage_report ?? null);
-          setHistoryItems(cached.snapshot.recent_history ?? []);
-        } else {
-          setSnapshot(null);
-          setFromCache(true);
-          setCachedAt(null);
-          setUsageReport(null);
-          setHistoryItems([]);
+    let failure: string | null = null;
+    if (online) {
+      try {
+        const result = await mobileApi.getOverview(hostId, false);
+        if (!current()) return;
+        if (!result.hostId || result.hostId === hostId) {
+          setState({
+            snapshot: result.snapshot, fromCache: result.fromCache,
+            syncedAt: result.cachedAt || result.snapshot.synced_at, days: '7',
+          });
         }
-      }
-    } catch (err) {
-      if (seq !== requestSeqRef.current || hostIdRef.current !== targetHostId) return;
-      // Fallback to host-isolated cache on transient error
-      const cached = await mobileApi.getCachedOverview(targetHostId).catch(() => null);
-      if (seq !== requestSeqRef.current || hostIdRef.current !== targetHostId) return;
-      if (cached && cached.host_id === targetHostId) {
-        setSnapshot(cached.snapshot);
-        setFromCache(true);
-        setCachedAt(cached.cached_at || cached.snapshot.synced_at);
-        setUsageReport(cached.snapshot.usage_report ?? null);
-        setHistoryItems(cached.snapshot.recent_history ?? []);
-      } else {
-        setError(normalizeCommandError(err).message);
-      }
-    } finally {
-      if (seq === requestSeqRef.current && hostIdRef.current === targetHostId) {
         setLoading(false);
+        return;
+      } catch (err) {
+        failure = normalizeCommandError(err).message;
       }
     }
-  }, [hostId, isOnline]);
+    const cached = await mobileApi.getCachedOverview(hostId).catch(() => null);
+    if (!current()) return;
+    if (cached?.host_id === hostId) {
+      setState({ snapshot: cached.snapshot, fromCache: true, syncedAt: cached.cached_at || cached.snapshot.synced_at, days: '7' });
+    }
+    setError(failure);
+    setLoading(false);
+  }, [hostId, online]);
 
   useEffect(() => {
-    void loadOverview();
-  }, [loadOverview]);
+    void load();
+  }, [load]);
 
-  const handleRefreshQuota = async (toolId?: string | null) => {
-    if (!hostId || !isOnline || refreshingQuotaKey) return;
-    const key = toolId || '__all__';
-    setRefreshingQuotaKey(key);
+  const refreshQuota = async (toolId: string | null) => {
+    if (!hostId || !online || refreshing) return;
+    setRefreshing(toolId ?? ALL);
     try {
-      const res = await remoteRpc.overviewRefreshQuota(toolId ?? null, hostId);
-      if (hostIdRef.current !== hostId) return;
-      setSnapshot((prev) =>
-        prev
-          ? { ...prev, quota_items: res.items, synced_at: res.synced_at || prev.synced_at }
-          : prev,
-      );
-      setFromCache(false);
-      if (res.synced_at) setCachedAt(res.synced_at);
+      const result = await remoteRpc.overviewRefreshQuota(toolId, hostId);
+      if (hostRef.current !== hostId) return;
+      setState((prev) => prev && {
+        ...prev, fromCache: false, syncedAt: result.synced_at || prev.syncedAt,
+        snapshot: { ...prev.snapshot, quota_items: result.items },
+      });
     } catch (err) {
-      onToast?.(normalizeCommandError(err).message);
+      if (hostRef.current === hostId) onToast(normalizeCommandError(err).message);
     } finally {
-      setRefreshingQuotaKey(null);
+      if (hostRef.current === hostId) setRefreshing(null);
     }
   };
 
-  const handleSelectUsageDays = async (days: UsageDays) => {
-    setUsageDays(days);
-    if (!hostId || !isOnline) return;
+  const selectDays = async (days: Days) => {
+    if (!hostId || !online) return;
     setUsageLoading(true);
     try {
-      const res = await remoteRpc.overviewUsageReport(days, hostId);
-      if (hostIdRef.current !== hostId) return;
-      setUsageReport(res.report);
-      setFromCache(false);
-      if (res.synced_at) setCachedAt(res.synced_at);
+      const result = await remoteRpc.overviewUsageReport(Number(days), hostId);
+      if (hostRef.current !== hostId) return;
+      setState((prev) => prev && { ...prev, days, snapshot: { ...prev.snapshot, usage_report: result.report } });
     } catch (err) {
-      onToast?.(normalizeCommandError(err).message);
+      if (hostRef.current === hostId) onToast(normalizeCommandError(err).message);
     } finally {
-      setUsageLoading(false);
+      if (hostRef.current === hostId) setUsageLoading(false);
     }
   };
 
-  // Remote history search when online; cached filtering when offline
-  useEffect(() => {
-    if (activeTab !== 'history' || !hostId || !isOnline) return;
-    let active = true;
-    const timer = window.setTimeout(() => {
-      setHistoryLoading(true);
-      void remoteRpc
-        .overviewHistoryList(
-          {
-            query: historyQuery.trim() || null,
-            toolId: historyToolFilter === 'all' ? null : historyToolFilter,
-            limit: 50,
-            offset: 0,
-          },
-          hostId,
-        )
-        .then((res) => {
-          if (!active || hostIdRef.current !== hostId) return;
-          setHistoryItems(res.items ?? []);
-        })
-        .catch(() => {
-          // Retain cached list on transient error
-        })
-        .finally(() => {
-          if (active && hostIdRef.current === hostId) setHistoryLoading(false);
-        });
-    }, 180);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [activeTab, hostId, isOnline, historyQuery, historyToolFilter]);
+  const snapshot = state?.snapshot ?? null;
+  const quota = useMemo(() => buildQuotaList<QuotaOverviewItem>(snapshot?.quota_items ?? []), [snapshot]);
+  const opened = [...quota.attention, ...quota.rest].find((row) => row.key === openKey) ?? null;
+  const usage = snapshot?.usage_report ?? null;
 
-  const openHistoryDetail = async (item: HistorySession) => {
-    const targetHostId = hostId;
-    const detailSeq = ++historyDetailSeqRef.current;
-    setSelectedHistory(item);
-    setHistoryDetail(null);
-    setHistoryDetailError(null);
-    if (!targetHostId || !isOnline) {
-      setHistoryDetailLoading(false);
-      return;
-    }
-    setHistoryDetailLoading(true);
-    try {
-      // Desktop handle_overview_history_detail treats non-empty source != "local" as SSH target_id;
-      // overview history entries come from the desktop local history DB, so pass source = null.
-      const detail = await remoteRpc.overviewHistoryDetail(item.id, null, targetHostId);
-      if (detailSeq !== historyDetailSeqRef.current || hostIdRef.current !== targetHostId) return;
-      setHistoryDetail(detail);
-    } catch (err) {
-      if (detailSeq !== historyDetailSeqRef.current || hostIdRef.current !== targetHostId) return;
-      setHistoryDetailError(normalizeCommandError(err).message);
-    } finally {
-      if (detailSeq === historyDetailSeqRef.current && hostIdRef.current === targetHostId) {
-        setHistoryDetailLoading(false);
-      }
-    }
+  const amountOf = (metric: UsageMetric) => {
+    if (metric.unlimited) return t('overview.quota.unlimited');
+    const percent = metricUsedPercent(metric);
+    if (percent != null) return t('overview.quota.remaining', { value: `${Math.round(100 - percent)}%` });
+    if (metric.remaining != null) return t('overview.quota.remaining', { value: formatAmount(metric.remaining, metric) });
+    return metric.used != null ? t('overview.quota.used', { value: formatAmount(metric.used, metric) }) : '';
+  };
+  const resetOf = (metric: UsageMetric | null) => {
+    const ms = metric?.window?.resetsAt ? Date.parse(metric.window.resetsAt) : NaN;
+    if (!Number.isFinite(ms)) return '';
+    return t('overview.quota.resets', {
+      time: new Date(ms).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US', {
+        month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+      }),
+    });
   };
 
-  const quotaItems: QuotaOverviewItem[] = snapshot?.quota_items ?? [];
-  const effectiveUsageReport = usageReport ?? snapshot?.usage_report ?? null;
+  const quotaRow = (row: QuotaRow<QuotaOverviewItem>) => {
+    const { item, tightest, error: failure } = row;
+    const id = item.toolId || item.name;
+    const busy = refreshing === ALL || refreshing === (item.toolId ?? ALL);
+    const idle = row.status === 'unconfigured' ? t('overview.quota.unconfigured')
+      : item.reason || t(row.status === 'ok' ? 'overview.quota.noDetails' : 'overview.quota.idle');
+    return (
+      <div key={row.key} data-testid={`overview-quota-card-${id}`} data-quota-status={row.status}>
+        <ListRow
+          icon={<ToolIcon toolId={item.toolId ?? ''} size={32} />}
+          title={item.name}
+          note={failure
+            ? <span className={styles.danger}>{failure}</span>
+            : tightest ? [tightest.label, resetOf(tightest)].filter(Boolean).join(' · ') : idle}
+          wrapNote={Boolean(failure)}
+          end={failure
+            ? online && <span className={styles.action}>{busy ? t('common.refreshing') : t('common.retry')}</span>
+            : tightest && <span className={styles[row.tone]}>{amountOf(tightest)}</span>}
+          disabled={Boolean(failure) && (!online || refreshing !== null)}
+          onClick={failure ? () => void refreshQuota(item.toolId ?? null)
+            : row.metrics.length > 0 ? () => setOpenKey(row.key) : undefined}
+          testId={failure ? `overview-quota-retry-${id}` : `overview-quota-row-${id}`}
+        />
+      </div>
+    );
+  };
 
-  const availableTools = useMemo(() => {
-    const tools = new Set<string>();
-    for (const item of snapshot?.recent_history ?? []) {
-      if (item.toolId) tools.add(item.toolId);
-    }
-    for (const item of historyItems) {
-      if (item.toolId) tools.add(item.toolId);
-    }
-    const cat = adapterCatalog ?? snapshot?.adapter_catalog;
-    if (cat && typeof cat === 'object') {
-      for (const key of Object.keys(cat)) {
-        if (key) tools.add(key);
-      }
-    }
-    return Array.from(tools).sort();
-  }, [snapshot, historyItems, adapterCatalog]);
-
-  const filteredHistory = useMemo(
-    () => filterHistoryItems(historyItems, historyQuery, historyToolFilter),
-    [historyItems, historyQuery, historyToolFilter],
-  );
-
-  const isOfflineView = !isOnline || fromCache;
-  const freshness = useMemo(
-    () =>
-      evaluateOfflineCacheFreshness(
-        cachedAt,
-        isOfflineView,
-        Math.floor(Date.now() / 1000),
-      ),
-    [cachedAt, isOfflineView],
-  );
-
-  const canRestoreSelected = Boolean(
-    selectedHistory &&
-      selectedHistory.nativeId &&
-      isOnline &&
-      capabilities.canControl &&
-      onResumeHistory,
-  );
-
-  const maxToolTokens = useMemo(() => {
-    const groups = effectiveUsageReport?.byTool ?? [];
-    return Math.max(1, ...groups.map((g) => g.totals.total || 0));
-  }, [effectiveUsageReport]);
+  const syncedAt = state && formatListTime(
+    state.syncedAt < 1e12 ? state.syncedAt * 1000 : state.syncedAt, Date.now(), locale, t('home.yesterday'));
+  const cacheAge = state && evaluateOfflineCacheFreshness(state.syncedAt, true, Math.floor(Date.now() / 1000)).freshness;
 
   return (
-    <div className={styles.page} data-testid="overview-screen">
-      <header className={styles.header}>
-        <button
-          type="button"
-          className={styles.backBtn}
-          onClick={onBack}
-          aria-label={t('common.back')}
-          data-testid="overview-back-btn"
-        >
-          <IconChevronLeft size={22} />
-        </button>
-        <div className={styles.headerTitleWrap}>
-          <div className={styles.headerTitle}>{t('overview.title')}</div>
-          <div className={styles.headerSub}>
-            {hostName}
-            {!isOfflineView && cachedAt
-              ? ` · ${t('overview.liveSynced', { time: formatSyncTime(cachedAt, locale) })}`
-              : ''}
-          </div>
-        </div>
-        <button
-          type="button"
-          className={styles.iconBtn}
-          disabled={!isOnline || loading}
-          onClick={() => void loadOverview()}
-          aria-label={t('common.refresh')}
-          data-testid="overview-refresh-btn"
-        >
-          <IconRefresh size={18} />
-        </button>
-      </header>
-
-      {isOfflineView && snapshot && (
-        <div className={styles.offlineBanner} role="status" data-testid="overview-offline-banner">
-          <IconAlertTriangle size={15} />
-          <span className={styles.offlineBannerText}>
-            {t('overview.offlineCacheBanner', {
-              time: formatSyncTime(cachedAt ?? snapshot.synced_at, locale),
-            })}
-          </span>
-          {freshness.freshness !== 'live' && (
-            <span className={styles.freshnessBadge}>
-              {t(`overview.freshness.${freshness.freshness}`)}
-            </span>
-          )}
-        </div>
-      )}
-
-      <div className={styles.tabBar} role="tablist">
-        {(['quota', 'usage', 'history'] as const).map((tab) => (
-          <button
-            key={tab}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tab}
-            className={`${styles.tabBtn} ${activeTab === tab ? styles.tabBtnActive : ''}`}
-            onClick={() => setActiveTab(tab)}
-            data-testid={`overview-tab-${tab}`}
-          >
-            {t(`overview.tab.${tab}`)}
-          </button>
-        ))}
-      </div>
-
-      <main className={styles.body}>
-        {loading && !snapshot ? (
-          <div className={styles.stateBox}>{t('common.loading')}</div>
-        ) : !snapshot && !isOnline ? (
-          <div className={styles.stateBox} data-testid="overview-offline-empty">
-            <IconChart size={28} />
-            <div className={styles.emptyTitle}>{t('overview.noCacheOffline')}</div>
-          </div>
-        ) : error && !snapshot ? (
-          <div className={styles.stateBox} data-testid="overview-error">
-            <div className={styles.errorTitle}>{t('common.refreshFailed')}</div>
-            <div className={styles.errorDetail}>{error}</div>
-            <button
-              type="button"
-              className={styles.retryBtn}
-              disabled={!isOnline}
-              onClick={() => void loadOverview()}
+    <Page
+      header={(
+        <PageHeader
+          title={t('overview.title')}
+          onBack={onBack}
+          backTestId="overview-back-btn"
+          actions={(
+            <IconButton
+              label={t('common.refresh')}
+              disabled={!online || loading || refreshing !== null}
+              onClick={() => {
+                if (state) {
+                  void refreshQuota(null);
+                  void selectDays(state.days);
+                }
+                else void load();
+              }}
+              testId="overview-refresh-btn"
             >
-              {t('common.retry')}
-            </button>
-          </div>
-        ) : activeTab === 'quota' ? (
-          <section className={styles.sectionStack} data-testid="overview-quota-panel">
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>{t('overview.tab.quota')}</h2>
-              <button
-                type="button"
-                className={styles.actionChip}
-                disabled={!isOnline || Boolean(refreshingQuotaKey)}
-                onClick={() => void handleRefreshQuota(null)}
-                data-testid="overview-quota-refresh-btn"
-              >
-                <IconRefresh size={13} />
-                <span>{t('overview.quotaRefresh')}</span>
-              </button>
+              <IconRefresh size={20} />
+            </IconButton>
+          )}
+        />
+      )}
+      testId="overview-screen"
+    >
+      {state && (state.fromCache || !online) && (
+        <p className={styles.note} role="status" data-testid="overview-offline-banner">
+          {t(cacheAge === 'fresh' ? 'overview.cached' : 'overview.cachedStale', { time: syncedAt ?? '' })}
+        </p>
+      )}
+      {!snapshot ? (
+        loading ? <p className={styles.empty} role="status">{t('common.loading')}</p>
+          : error ? (
+            <div className={styles.empty} role="alert" data-testid="overview-error">
+              <p>{error}</p>
+              <Button disabled={!online} onClick={() => void load()}>{t('common.retry')}</Button>
             </div>
-
-            {quotaItems.length === 0 ? (
-              <div className={styles.stateBox}>{t('overview.quotaEmpty')}</div>
-            ) : (
-              quotaItems.map((item, index) => {
-                const classified = classifyQuotaItem(item);
-                const metrics = item.cache?.success?.result?.metrics ?? [];
-                const itemKey = item.queryId || item.toolId || `${item.name}-${index}`;
-
-                return (
-                  <article
-                    key={itemKey}
-                    className={styles.card}
-                    data-testid={`overview-quota-card-${item.toolId || item.name}`}
-                    data-quota-status={classified.status}
-                  >
-                    <div className={styles.cardTopRow}>
-                      <div className={styles.cardTitleWrap}>
-                        <span className={styles.cardTitle}>{item.name}</span>
-                        {item.site && <span className={styles.cardSub}>{item.site}</span>}
-                      </div>
-                      <span
-                        className={`${styles.statusPill} ${
-                          classified.status === 'ok'
-                            ? styles.pillOk
-                            : classified.status === 'error'
-                              ? styles.pillDanger
-                              : styles.pillMuted
-                        }`}
-                      >
-                        {t(`overview.quota.${classified.status}`)}
-                      </span>
-                    </div>
-
-                    {classified.status === 'unsupported' || classified.status === 'unconfigured' ? (
-                      <div className={styles.mutedLine}>
-                        {item.reason || t('overview.quotaUnsupported')}
-                      </div>
-                    ) : classified.status === 'error' ? (
-                      <div className={styles.errorBox}>
-                        <div className={styles.errorText}>
-                          {classified.errorMessages.join(' · ')}
-                        </div>
-                        <button
-                          type="button"
-                          className={styles.actionChip}
-                          disabled={!isOnline || Boolean(refreshingQuotaKey)}
-                          onClick={() => void handleRefreshQuota(item.toolId ?? null)}
-                          data-testid={`overview-quota-retry-${item.toolId || item.name}`}
-                        >
-                          {t('overview.quotaFailedRetry')}
-                        </button>
-                      </div>
-                    ) : metrics.length > 0 ? (
-                      <div className={styles.metricsList}>
-                        {metrics.map((metric) => {
-                          const pct = computeMetricUsedPercent(metric);
-                          const tone = classifyQuotaProgressTone(pct);
-                          const resetStr = formatResetTime(metric.window?.resetsAt, locale);
-
-                          return (
-                            <div key={metric.id} className={styles.metricRow}>
-                              <div className={styles.metricHead}>
-                                <span className={styles.metricLabel}>{metric.label}</span>
-                                <span className={styles.metricValue}>
-                                  {metric.unlimited
-                                    ? t('overview.quota.unlimited')
-                                    : metric.remaining != null
-                                      ? t('overview.quota.remaining', {
-                                          value: formatMetricValue(metric.remaining, metric),
-                                        })
-                                      : t('overview.quota.used', {
-                                          value: formatMetricValue(metric.used, metric),
-                                        })}
-                                </span>
-                              </div>
-                              {pct != null && (
-                                <div className={styles.progressTrack} aria-hidden="true">
-                                  <div
-                                    className={`${styles.progressFill} ${
-                                      tone === 'danger'
-                                        ? styles.fillDanger
-                                        : tone === 'warning'
-                                          ? styles.fillWarning
-                                          : styles.fillOk
-                                    }`}
-                                    style={{ width: `${Math.round(pct)}%` }}
-                                  />
-                                </div>
-                              )}
-                              {resetStr && (
-                                <div className={styles.metricMeta}>
-                                  {resetStr}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div className={styles.mutedLine}>
-                        {item.reason || t(`overview.quota.${classified.status}`)}
-                      </div>
-                    )}
-                  </article>
-                );
-              })
+          ) : <p className={styles.empty} data-testid="overview-offline-empty">{t('overview.noCacheOffline')}</p>
+      ) : (
+        <>
+          {quota.attention.length > 0 && (
+            <ListGroup title={t('overview.attention')} testId="overview-quota-attention">
+              {quota.attention.map(quotaRow)}
+            </ListGroup>
+          )}
+          <ListGroup
+            title={t(quota.attention.length > 0 ? 'overview.quotaRest' : 'overview.quota')}
+            note={quota.unsupported.length > 0
+              && t('overview.quotaUnsupported', { tools: quota.unsupported.join(t('overview.listSeparator')) })}
+            testId="overview-quota-panel"
+          >
+            {quota.rest.map(quotaRow)}
+            {quota.rest.length + quota.attention.length + quota.unsupported.length === 0 && (
+              <p className={styles.none}>{t('overview.quotaEmpty')}</p>
             )}
-          </section>
-        ) : activeTab === 'usage' ? (
-          <section className={styles.sectionStack} data-testid="overview-usage-panel">
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>{t('overview.tab.usage')}</h2>
-              <div className={styles.periodRow} role="group">
-                {([7, 30] as const).map((days) => (
-                  <button
-                    key={days}
-                    type="button"
-                    aria-pressed={usageDays === days}
-                    disabled={!isOnline && usageDays !== days}
-                    className={`${styles.periodChip} ${
-                      usageDays === days ? styles.periodChipActive : ''
-                    }`}
-                    onClick={() => void handleSelectUsageDays(days)}
-                    data-testid={`overview-usage-${days}d`}
-                  >
-                    {t(days === 7 ? 'overview.usagePeriod7d' : 'overview.usagePeriod30d')}
-                  </button>
-                ))}
-              </div>
+          </ListGroup>
+
+          <section className={styles.usage} data-testid="overview-usage-panel" aria-busy={usageLoading}>
+            <div className={styles.usageHead}>
+              <h2>{t('overview.usage')}</h2>
+              <Select<Days>
+                label={t('overview.period')}
+                value={state!.days}
+                options={[
+                  { value: '7', label: t('overview.usagePeriod7d') },
+                  { value: '30', label: t('overview.usagePeriod30d') },
+                ]}
+                onChange={(days) => void selectDays(days)}
+                disabled={!online || usageLoading}
+                testId="overview-usage-period"
+              />
             </div>
-
-            {usageLoading ? (
-              <div className={styles.stateBox}>{t('common.loading')}</div>
-            ) : !effectiveUsageReport ? (
-              <div className={styles.stateBox}>{t('overview.usageEmpty')}</div>
-            ) : (
+            {!usage ? <p className={styles.none}>{t('overview.usageEmpty')}</p> : (
               <>
-                <div className={styles.kpiGrid} data-testid="overview-usage-kpis">
-                  <div className={styles.kpiCard}>
-                    <span className={styles.kpiLabel}>{t('overview.usage.tokens')}</span>
-                    <span className={styles.kpiValue}>
-                      {formatCompactCount(effectiveUsageReport.totals.total)}
-                    </span>
-                  </div>
-                  <div className={styles.kpiCard}>
-                    <span className={styles.kpiLabel}>{t('overview.usage.requests')}</span>
-                    <span className={styles.kpiValue}>
-                      {formatCompactCount(effectiveUsageReport.totals.requests)}
-                    </span>
-                  </div>
-                  <div className={styles.kpiCard}>
-                    <span className={styles.kpiLabel}>{t('overview.usage.sessions')}</span>
-                    <span className={styles.kpiValue}>
-                      {formatCompactCount(effectiveUsageReport.totals.sessions)}
-                    </span>
-                  </div>
-                  <div className={styles.kpiCard}>
-                    <span className={styles.kpiLabel}>{t('overview.usage.cost')}</span>
-                    <span className={styles.kpiValue}>
-                      {formatCurrency(
-                        effectiveUsageReport.totals.cost,
-                        effectiveUsageReport.currency,
-                      )}
-                    </span>
-                  </div>
+                <div className={styles.total} data-testid="overview-usage-kpis">
+                  <strong>{formatCompactTokens(usage.totals.total)} <small>{t('overview.usage.tokens')}</small></strong>
+                  <span>
+                    {[
+                      t('overview.usage.requests', { count: formatCompactCount(usage.totals.requests) }),
+                      t('overview.usage.sessions', { count: formatCompactCount(usage.totals.sessions) }),
+                      usage.totals.cost != null
+                        && t('overview.usage.cost', { value: formatCurrencyAmount(usage.totals.cost, usage.currency) }),
+                    ].filter(Boolean).join(' · ')}
+                  </span>
                 </div>
-
-                {effectiveUsageReport.byTool.length > 0 && (
-                  <div className={styles.card}>
-                    <h3 className={styles.cardTitle}>{t('overview.usage.byTool')}</h3>
-                    <div className={styles.breakdownList}>
-                      {effectiveUsageReport.byTool.map((group) => {
-                        const pct = Math.round(((group.totals.total || 0) / maxToolTokens) * 100);
-                        return (
-                          <div key={group.key} className={styles.breakdownRow}>
-                            <div className={styles.metricHead}>
-                              <span className={styles.metricLabel}>{group.label}</span>
-                              <span className={styles.metricValue}>
-                                {formatCompactCount(group.totals.total)} ·{' '}
-                                {t('overview.usage.reqCount', { count: group.totals.requests })}
-                              </span>
-                            </div>
-                            <div className={styles.progressTrack} aria-hidden="true">
-                              <div
-                                className={`${styles.progressFill} ${styles.fillOk}`}
-                                style={{ width: `${Math.max(4, pct)}%` }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {effectiveUsageReport.byModel.length > 0 && (
-                  <div className={styles.card}>
-                    <h3 className={styles.cardTitle}>{t('overview.usage.byModel')}</h3>
-                    <div className={styles.breakdownList}>
-                      {effectiveUsageReport.byModel.slice(0, 6).map((group) => (
-                        <div key={group.key} className={styles.modelRow}>
-                          <span className={styles.modelName}>{group.label}</span>
-                          <span className={styles.metricValue}>
-                            {formatCompactCount(group.totals.total)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                <ListGroup>
+                  {usage.byTool.map((group) => (
+                    <ListRow
+                      key={group.key}
+                      icon={<ToolIcon toolId={group.toolId ?? group.key} size={32} />}
+                      title={group.label}
+                      note={t('overview.usage.requests', { count: formatCompactCount(group.totals.requests) })}
+                      end={formatCompactTokens(group.totals.total)}
+                    />
+                  ))}
+                </ListGroup>
+                {usage.byModel.length > 0 && (
+                  <ListGroup title={t('overview.usage.byModel')}>
+                    {usage.byModel.slice(0, 6).map((group) => (
+                      <ListRow key={group.key} title={group.label} end={formatCompactTokens(group.totals.total)} />
+                    ))}
+                  </ListGroup>
                 )}
               </>
             )}
           </section>
-        ) : (
-          <section className={styles.sectionStack} data-testid="overview-history-panel">
-            <div className={styles.searchWrap}>
-              <IconSearch size={16} className={styles.searchIcon} />
-              <input
-                type="search"
-                className={styles.searchInput}
-                value={historyQuery}
-                onChange={(e) => setHistoryQuery(e.target.value)}
-                placeholder={t('overview.historySearchPlaceholder')}
-                data-testid="overview-history-search"
-              />
-            </div>
-
-            {availableTools.length > 0 && (
-              <div className={styles.filterRow}>
-                <button
-                  type="button"
-                  aria-pressed={historyToolFilter === 'all'}
-                  className={`${styles.periodChip} ${
-                    historyToolFilter === 'all' ? styles.periodChipActive : ''
-                  }`}
-                  onClick={() => setHistoryToolFilter('all')}
-                  data-testid="overview-history-tool-all"
-                >
-                  {t('common.all')}
-                </button>
-                {availableTools.map((toolId) => (
-                  <button
-                    key={toolId}
-                    type="button"
-                    aria-pressed={historyToolFilter === toolId}
-                    className={`${styles.periodChip} ${
-                      historyToolFilter === toolId ? styles.periodChipActive : ''
-                    }`}
-                    onClick={() => setHistoryToolFilter(toolId)}
-                    data-testid={`overview-history-tool-${toolId}`}
-                  >
-                    {toolId}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {historyLoading && filteredHistory.length === 0 ? (
-              <div className={styles.stateBox}>{t('common.loading')}</div>
-            ) : filteredHistory.length === 0 ? (
-              <div className={styles.stateBox} data-testid="overview-history-empty">
-                {t('overview.historyEmpty')}
-              </div>
-            ) : (
-              <div className={styles.listCard}>
-                {filteredHistory.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={styles.historyRow}
-                    onClick={() => void openHistoryDetail(item)}
-                    data-testid={`overview-history-item-${item.id}`}
-                  >
-                    <div className={styles.historyMeta}>
-                      <div className={styles.historyTitle}>
-                        {item.title || item.nativeId || item.id}
-                      </div>
-                      <div className={styles.historySub}>
-                        <span className={styles.toolTag}>{item.toolId}</span>
-                        {item.cwd && <span>{extractDirectoryBasename(item.cwd)}</span>}
-                        <span>
-                          {t('overview.historyMessages', { count: item.messageCount })}
-                        </span>
-                        {item.updatedAt && (
-                          <span>{formatSyncTime(item.updatedAt, locale)}</span>
-                        )}
-                      </div>
-                    </div>
-                    <IconChevronRight size={16} className={styles.chevron} />
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
-      </main>
+        </>
+      )}
 
       <BottomSheet
-        open={Boolean(selectedHistory)}
-        onClose={() => {
-          ++historyDetailSeqRef.current;
-          setSelectedHistory(null);
-        }}
-        title={selectedHistory?.title || t('overview.historyDetailTitle')}
-        subtitle={
-          selectedHistory
-            ? `${selectedHistory.toolId}${
-                selectedHistory.cwd ? ` · ${selectedHistory.cwd}` : ''
-              }`
-            : undefined
-        }
-        tall
-        testId="overview-history-detail-sheet"
+        open={opened !== null}
+        onClose={() => setOpenKey(null)}
+        title={opened?.item.name}
+        subtitle={opened?.item.site ?? undefined}
+        testId="overview-quota-sheet"
       >
-        {selectedHistory && (
-          <div className={styles.detailStack}>
-            <div className={styles.detailActionBar}>
-              <button
-                type="button"
-                className={styles.restoreBtn}
-                disabled={!canRestoreSelected}
-                onClick={() => {
-                  if (!canRestoreSelected || !onResumeHistory) return;
-                  const target = selectedHistory;
-                  setSelectedHistory(null);
-                  onResumeHistory(target);
-                }}
-                data-testid="overview-history-restore-btn"
-              >
-                {t('overview.restoreSession')}
-              </button>
-              {!isOnline && (
-                <div className={styles.mutedLine}>{t('launch.resumeOfflineHint')}</div>
-              )}
-              {isOnline && capabilities.isReadOnly && (
-                <div className={styles.mutedLine}>{t('launch.readonlyDenied')}</div>
-              )}
-              {!selectedHistory.nativeId && (
-                <div className={styles.mutedLine}>{t('launch.resumeNoNativeId')}</div>
-              )}
-            </div>
-
-            {!isOnline ? (
-              <div className={styles.mutedLine}>
-                {t('overview.offlineCacheBanner', {
-                  time: formatSyncTime(cachedAt ?? snapshot?.synced_at, locale),
-                })}
+        <div className={styles.metrics}>
+          {opened?.metrics.map((metric) => {
+            const percent = metricUsedPercent(metric);
+            return (
+              <div key={metric.id} className={styles.metric}>
+                <span>{metric.label}</span>
+                <span>{amountOf(metric)}</span>
+                {percent != null && (
+                  <div className={styles.track} aria-hidden="true">
+                    <div className={styles[classifyQuotaProgressTone(percent)]} style={{ width: `${percent}%` }} />
+                  </div>
+                )}
+                {resetOf(metric) && <small>{resetOf(metric)}</small>}
               </div>
-            ) : historyDetailLoading ? (
-              <div className={styles.stateBox}>{t('common.loading')}</div>
-            ) : historyDetailError ? (
-              <div className={styles.errorBox}>
-                <div className={styles.errorText}>{historyDetailError}</div>
-              </div>
-            ) : historyDetail && historyDetail.messages.length > 0 ? (
-              <div className={styles.messagesList} data-testid="overview-history-messages">
-                {historyDetail.messages.map((msg) => {
-                  const roleKey =
-                    msg.role === 'user'
-                      ? 'overview.role.user'
-                      : msg.role === 'assistant'
-                        ? 'overview.role.assistant'
-                        : msg.role === 'tool'
-                          ? 'overview.role.tool'
-                          : 'overview.role.system';
-                  return (
-                    <div key={msg.id} className={styles.messageBubble}>
-                      <div className={styles.messageRole}>{t(roleKey)}</div>
-                      <div className={styles.messageText}>{msg.text}</div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className={styles.mutedLine}>{t('overview.historyEmpty')}</div>
-            )}
-          </div>
-        )}
+            );
+          })}
+        </div>
       </BottomSheet>
-    </div>
+    </Page>
   );
 }

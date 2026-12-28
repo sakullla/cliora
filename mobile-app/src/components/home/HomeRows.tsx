@@ -1,0 +1,88 @@
+import { useMobileI18n } from '../../i18n/mobileI18n';
+import { formatToolDisplayName, type AdapterCatalogLookupInput } from '../../models/companionModels';
+import { formatListTime, type HomeRow, type HomeSecret } from '../../models/homeModel';
+import { IconLock } from '../Icons';
+import { SecretExpiryCountdown } from '../LiveTimers';
+import { ToolIcon } from '../ToolIcon';
+import { ListRow } from '../ui';
+import styles from './HomeRows.module.css';
+
+const NEED_TEXT = {
+  approval: ['home.need.approval', 'home.need.approvals'],
+  answer: ['home.need.answer', 'home.need.answers'],
+  auth: ['home.need.auth', 'home.need.auth'],
+  failure: ['home.need.failure', 'home.need.failure'],
+} as const;
+
+type SessionRowProps = {
+  row: HomeRow;
+  /** The command or question it waits with. */
+  detail?: string;
+  adapterCatalog?: AdapterCatalogLookupInput;
+  current?: boolean;
+  onOpen: (row: HomeRow) => void;
+};
+
+/** One session, in the home list, the archive and the search. */
+export function SessionRow({ row, detail, adapterCatalog, current, onOpen }: SessionRowProps) {
+  const { t, locale } = useMobileI18n();
+  const tool = formatToolDisplayName(row.toolId, adapterCatalog) || row.toolId;
+  const title = row.title ?? tool;
+  const place = [
+    row.kind === 'pty' && t('newChat.terminal'),
+    // A session without a title is named after its folder; the CLI then says more than the folder again.
+    row.project && row.project !== title ? row.project : row.kind === 'acp' && tool,
+  ].filter(Boolean).join(' · ');
+
+  let note = <>{place}</>;
+  if (row.need) {
+    const words = t(NEED_TEXT[row.need][row.count > 1 ? 1 : 0], { count: row.count });
+    note = (
+      <>
+        {row.otherHost && `${row.otherHost.hostName} · `}
+        <span className={row.need === 'failure' ? styles.failed : styles.waiting}>{words}</span>
+        {detail ? `${t('home.need.colon')}${detail}` : place && ` · ${place}`}
+      </>
+    );
+  } else if (row.running) {
+    note = <><span className={styles.live} aria-hidden="true" />{t('wb.state.running')}{place && ` · ${place}`}</>;
+  } else if (row.ended) {
+    note = <>{t('wb.state.closed')}{place && ` · ${place}`}</>;
+  }
+
+  const button = (
+    <ListRow
+      icon={<ToolIcon toolId={row.toolId} size={32} />}
+      title={title}
+      note={note}
+      end={formatListTime(row.time, Date.now(), locale, t('home.yesterday')) || undefined}
+      current={current}
+      onClick={() => onOpen(row)}
+      testId={row.otherHost
+        ? `pending-cross-host-${row.otherHost.hostId}-${row.attentionId}`
+        : `${row.kind === 'pty' ? 'terminal' : 'conversation'}-row-${row.sessionId}`}
+    />
+  );
+  return row.need && !row.otherHost && row.attentionId
+    ? <div data-testid={`pending-item-${row.attentionId}`}>{button}</div>
+    : button;
+}
+
+/** A Prompt Secret can only be approved on the desktop: words, nothing to tap. */
+export function SecretRow({ secret }: { secret: HomeSecret }) {
+  const { t } = useMobileI18n();
+  return (
+    <ListRow
+      icon={<span className={styles.lock}><IconLock size={18} /></span>}
+      title={secret.aliases.join(', ') || secret.source}
+      note={[secret.hostName, t('home.need.secret')].filter(Boolean).join(' · ')}
+      end={secret.expiresAt != null && (
+        <SecretExpiryCountdown
+          expiresAt={secret.expiresAt}
+          formatLabel={(time) => t('wb.secretExpires', { time })}
+        />
+      )}
+      testId="secret-readonly-notice"
+    />
+  );
+}

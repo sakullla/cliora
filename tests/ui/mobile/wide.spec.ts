@@ -125,3 +125,20 @@ test('R7: adaptive layout across 360/390/768/1024/1280 viewports with live resiz
   await expect(page.getByTestId('chat-composer-input')).toHaveValue('Preserve across resize');
   await assertNoHorizontalOverflow(page, 'chat-390-after-resize');
 });
+
+test('the wide list is the same list, marks the open session and leaves one primary button', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await installBridge(page, { extraSessions: 6, extraWaiting: 1 });
+  await page.goto(baseUrl);
+  const rail = page.getByTestId('wide-left-rail');
+  await expect(rail.getByTestId('conversation-row-acp-extra-1')).toContainText('npm run build');
+  await expect(page.getByTestId('wide-empty-canvas').locator('button')).toHaveCount(0);
+  await expect(page.getByTestId('home-new-chat-fab')).toHaveCount(1);
+  await page.getByTestId('home-more-btn').click();
+  await page.getByTestId('home-more-btn-search').click();
+  await expect(page.getByTestId('main-canvas').getByTestId('search-screen')).toBeVisible();
+  await expect(rail).toBeVisible();
+  await rail.getByTestId('conversation-row-acp-extra-2').click();
+  await expect(rail.getByTestId('conversation-row-acp-extra-2')).toHaveAttribute('aria-current', 'page');
+  await assertNoHorizontalOverflow(page, 'home-1024');
+});

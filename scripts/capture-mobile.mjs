@@ -39,9 +39,86 @@ const CLI = { toolId: 'claude_code' };
 const quiet = { ...CLI, pendingMode: 'none' };
 const busyHome = { ...CLI, extraSessions: 19, extraWaiting: 1 };
 const launcher = { ...quiet, includeRemoteAndWorktree: true, allowPersistentRules: true };
+const manyProjects = {
+  launch_catalog: { kind: 'launch_catalog', payload: {
+    generated_at: NOW / 1000,
+    projects: ['atlas-web', 'notes-api', 'pixel-tools', 'home-server', 'notes-api', 'field-guide', 'tiny-parser', 'photo-index',
+      'weather-station', 'recipe-book', 'map-tiles', 'chess-clock'].map((name, i) => ({
+      id: `p-${i}`, name, path: i === 4 ? '/srv/archive/2024/customers/notes-api' : `/srv/project/${name}`,
+      available: name !== 'map-tiles', preferredTool: null, lastOpened: NOW / 1000 - i * 86400, worktrees: [],
+    })),
+    workspaces: [], presets: [], remote_targets: [], home_directory: '/srv/project',
+    adapters: [['claude_code', 'Claude Code'], ['codex', 'Codex'], ['opencode', 'OpenCode'], ['kimi_code', 'Kimi Code']]
+      .map(([id, name]) => ({ id, name, installed: true, acpSupported: true, yoloSupported: true })),
+  } },
+};
+const withArchive = { ...quiet, extraSessions: 6, snapshot: { archived: true } };
+const changedLines = Array.from({ length: 60 }, (_, i) => `    let value_${i} = compute(${i});`);
+const changedTo = changedLines.map((line, i) => (i === 4 ? '    let value_4 = compute_with_policy(4, &policy).unwrap_or_default();' : i === 40 ? '    verify_signature(&token)?;' : line));
+const changesReview = {
+  ...quiet, allowPersistentRules: true,
+  rpcResults: {
+    acp_get_worktree_diff: { kind: 'acp_worktree_diff', payload: { diff: {
+      available: true, reason: null, branch: 'feat/authz', truncated: false,
+      files: [['README.md', 'modify', 6, 2], ['docs/authorization.md', 'untracked', 48, 0], ['src/api/session.rs', 'modify', 22, 9],
+        ['src/authz.rs', 'modify', 2, 2], ['src/legacy/token_check.rs', 'delete', 0, 131],
+        ['src/policy/role_based_access_control_evaluator.rs', 'modify', 120, 45], ['src/config.rs', 'rename', 2, 2]]
+        .map(([file, status, additions, deletions]) => ({ path: file, oldPath: null, status, staged: false, unstaged: true, additions, deletions })),
+    } } },
+    acp_get_worktree_file_diff: { kind: 'acp_worktree_file_diff', payload: {
+      diff: { path: 'src/authz.rs', oldPath: null, change: 'modify', oldText: changedLines.join('\n'), newText: changedTo.join('\n'), isBinary: false, truncated: false },
+      review_diff: null,
+    } },
+  },
+};
+const openChanges = async (ui) => { await openChat(ui); await ui.tap('chat-changes-btn'); };
 const openChat = (ui) => ui.tap('conversation-row-acp-main', 'pending-item-attn-1');
+const plan = [
+  { content: 'Read the policy tests', priority: 'medium', status: 'completed' },
+  { content: 'Move the checks into one place', priority: 'medium', status: 'in_progress' },
+  { content: 'Update the notes', priority: 'low', status: 'pending' },
+];
+const editRequest = {
+  kind: 'tool', id: 'tool-edit-ask', callId: 'call-edit-ask', title: 'Edit src/authz.rs', toolKind: 'edit', status: 'pending',
+  content: [{
+    type: 'diff', path: '/srv/project/cliora/src/authz.rs', oldPath: null, change: 'modify', isBinary: false, truncated: false, partial: true,
+    oldText: 'fn check(token: &Token) -> bool {\n    token.valid\n}\n',
+    newText: 'fn check(token: &Token) -> bool {\n    if token.expired() {\n        return false;\n    }\n    token.valid && verify_signature(token)\n}\n',
+  }],
+  locations: [], rawInput: null, output: null, capabilities: [], turnId: 'turn-1', subagent: null,
+  permission: {
+    requestId: 'req-edit', turnId: 'turn-1',
+    options: [
+      { optionId: 'allow', name: '允许一次', kind: 'allow_once' },
+      { optionId: 'always', name: '总是允许', kind: 'allow_always' },
+      { optionId: 'reject', name: '拒绝', kind: 'reject_once' },
+    ],
+  },
+};
 const openTerminal = (ui) => ui.tap('terminal-row-pty-hidden');
 const openSettings = (ui) => ui.tap('home-settings-btn');
+const openSearch = async (ui) => {
+  await ui.path('home-more-btn', 'home-more-btn-search');
+  await ui.see('history-item-hist-1');
+};
+const openHostPage = async (ui) => { await openSettings(ui); await ui.path('settings-open-hosts', 'settings-host-host-studio'); };
+const settings = {
+  ...quiet, lanDiscovery: true, storageStatus: { persistent: false, backend: 'local_storage', hostCount: 2 },
+  diagnostics: {
+    activeTransport: 'relay', lastResponseAt: 1765600123, retryAt: null,
+    routeAttempts: [
+      { kind: 'lan', url: 'ws://192.168.1.20:37219/ws', outcome: 'failed', detail: 'connection refused' },
+      { kind: 'relay', url: 'wss://relay.local/ws', outcome: 'connected', detail: null },
+    ],
+  },
+  notifyChannels: {
+    always_external: false,
+    channels: [
+      { id: 'ch-ntfy', name: 'Ops ntfy', kind: 'ntfy', enabled: true, redacted_target: 'https://ntfy.sh/cliora-***', last_status: 'ok' },
+      { id: 'ch-bark', name: 'Bark', kind: 'bark', enabled: false, redacted_target: 'https://api.day.app/***' },
+    ],
+  },
+};
 
 /*
  * One entry is one picture. `open` walks from home by test id; `tap` takes several ids, the first one present
@@ -63,16 +140,25 @@ const scenes = [
       await ui.see('pair-preview-card');
     },
   },
-  { name: 'overview', options: quiet, scroll: true, open: (ui) => ui.tap('home-overview-btn') },
-  { name: 'overview-usage', options: quiet, optional: true, open: (ui) => ui.path('home-overview-btn', 'overview-tab-usage') },
-  { name: 'overview-history', options: quiet, optional: true, open: (ui) => ui.path('home-overview-btn', 'overview-tab-history') },
+  { name: 'overview', options: quiet, scroll: true, open: (ui) => ui.path('home-more-btn', 'home-more-btn-overview') },
+  { name: 'home-more', options: withArchive, open: (ui) => ui.tap('home-more-btn') },
+  { name: 'home-archived', options: withArchive, open: (ui) => ui.path('home-more-btn', 'home-more-btn-archived') },
+  { name: 'home-search', options: { ...quiet, extraSessions: 6 }, open: openSearch },
+  { name: 'home-search-detail', options: quiet, open: async (ui) => { await openSearch(ui); await ui.tap('history-item-hist-1'); await ui.see('history-messages'); } },
   { name: 'chat', options: quiet, open: openChat },
   { name: 'chat-draft', options: quiet, open: async (ui) => { await openChat(ui); await ui.type('chat-composer-input', 'Please also check\nthe error messages'); } },
   { name: 'chat-running', options: { ...quiet, sessionState: 'running', initialQueue: [{ id: 'q-1', text: 'Then update the notes' }, { id: 'q-2', text: 'Run the tests again' }] }, open: openChat },
   { name: 'chat-ended', options: { ...quiet, sessionState: 'closed' }, open: openChat },
   { name: 'chat-menu', options: quiet, scroll: true, open: async (ui) => { await openChat(ui); await ui.tap('chat-menu-btn'); } },
-  { name: 'chat-search', options: quiet, optional: true, open: async (ui) => { await openChat(ui); await ui.tap('chat-search-btn'); } },
-  { name: 'chat-model', options: quiet, optional: true, open: async (ui) => { await openChat(ui); await ui.tap('composer-config-chip'); } },
+  { name: 'chat-search', options: quiet, optional: true, open: async (ui) => { await openChat(ui); await ui.path('chat-menu-btn', 'menu-action-search'); await ui.type('chat-search-input', 'policy'); } },
+  { name: 'chat-add', options: quiet, optional: true, open: async (ui) => { await openChat(ui); await ui.tap('composer-add-btn'); } },
+  { name: 'chat-model', options: quiet, optional: true, open: async (ui) => { await openChat(ui); await ui.path('composer-add-btn', 'config-opt-config:_model'); } },
+  { name: 'chat-message', options: quiet, optional: true, open: async (ui) => { await openChat(ui); await ui.tap('msg-user-m-user-1'); } },
+  { name: 'chat-plan', options: { ...quiet, sessionState: 'running', snapshot: { plan } }, optional: true, open: openChat },
+  { name: 'chat-plan-steps', options: { ...quiet, snapshot: { plan } }, optional: true, open: async (ui) => { await openChat(ui); await ui.tap('chat-plan-line'); } },
+  { name: 'chat-running-draft', options: { ...quiet, sessionState: 'running' }, open: async (ui) => { await openChat(ui); await ui.type('chat-composer-input', 'Also check the dark theme'); } },
+  { name: 'chat-queue', options: { ...quiet, sessionState: 'running', initialQueue: [{ id: 'q-1', text: 'Then update the notes' }, { id: 'q-2', text: 'Run the tests again' }] }, optional: true, open: async (ui) => { await openChat(ui); await ui.path('composer-queue-strip', 'queue-open-q-1'); } },
+  { name: 'chat-unsent', options: { ...quiet, sendPromptTimeout: 'timeout_absent' }, optional: true, open: async (ui) => { await openChat(ui); await ui.type('chat-composer-input', 'Update the notes'); await ui.tap('composer-send-btn'); await ui.see('send-pending-bar'); } },
   {
     name: 'chat-process', options: quiet, open: async (ui) => {
       await openChat(ui);
@@ -88,18 +174,65 @@ const scenes = [
   },
   { name: 'approval', options: { ...CLI, pendingMode: 'three_permissions', allowPersistentRules: true }, open: openChat },
   { name: 'approval-secret', options: { ...CLI, includeSecretNotice: true }, open: openChat },
-  { name: 'approval-batch', options: { ...CLI, pendingMode: 'three_permissions' }, optional: true, open: async (ui) => { await openChat(ui); await ui.tap('approve-all-batch-btn'); } },
+  { name: 'approval-batch', options: { ...CLI, pendingMode: 'three_permissions' }, optional: true, open: async (ui) => { await openChat(ui); await ui.path('approval-more', 'approval-more-allow-all'); } },
+  { name: 'approval-more', options: { ...CLI, pendingMode: 'three_permissions' }, optional: true, open: async (ui) => { await openChat(ui); await ui.tap('approval-more'); } },
+  { name: 'approval-writing', options: { ...CLI, pendingMode: 'three_permissions' }, optional: true, open: async (ui) => { await openChat(ui); await ui.tap('approval-write-btn'); } },
+  { name: 'approval-diff', options: { ...quiet, sessionState: 'waiting_permission', snapshot: { pending: ['req-edit'] }, timeline: [editRequest] }, open: openChat },
   { name: 'approval-readonly', options: { ...CLI, permission: 'readonly' }, open: openChat },
   { name: 'approval-question', options: { ...CLI, pendingMode: 'question' }, open: openChat },
   { name: 'approval-access', options: { ...CLI, pendingMode: 'access' }, open: openChat },
   { name: 'approval-form', options: { ...CLI, pendingMode: 'elicitation' }, open: openChat },
   { name: 'new-chat', options: launcher, scroll: true, open: (ui) => ui.tap('home-new-chat-fab') },
   { name: 'new-chat-options', options: launcher, scroll: true, open: (ui) => ui.path('home-new-chat-fab', 'new-chat-more-options-btn') },
-  { name: 'changes', options: quiet, scroll: true, open: async (ui) => { await openChat(ui); await ui.tap('chat-changes-btn'); } },
-  { name: 'changes-diff', options: quiet, open: async (ui) => { await openChat(ui); await ui.path('chat-changes-btn', 'changes-file-src/authz.rs'); } },
-  { name: 'changes-git', options: { ...quiet, allowPersistentRules: true }, scroll: true, open: async (ui) => { await openChat(ui); await ui.path('chat-changes-btn', 'changes-tab-git'); } },
+  { name: 'new-chat-projects', options: { ...launcher, rpcResults: manyProjects }, optional: true, open: (ui) => ui.path('home-new-chat-fab', 'new-chat-project') },
+  { name: 'new-chat-tools', options: { ...launcher, rpcResults: manyProjects }, optional: true, open: (ui) => ui.path('home-new-chat-fab', 'new-chat-tool') },
+  { name: 'new-chat-folders', options: launcher, optional: true, open: (ui) => ui.path('home-new-chat-fab', 'new-chat-project', 'new-chat-browse-btn') },
+  { name: 'new-chat-resume', options: launcher, optional: true, open: (ui) => ui.path('home-new-chat-fab', 'new-chat-more-options-btn', 'new-chat-resume-open') },
+  {
+    name: 'new-chat-changed', options: { ...launcher, rpcResults: manyProjects }, optional: true, open: async (ui) => {
+      await ui.path('home-new-chat-fab', 'new-chat-more-options-btn', 'new-chat-worktree', 'new-chat-worktree-create', 'new-chat-yolo', 'new-chat-back-btn');
+      await ui.type('new-chat-prompt-input', 'Make the upload test stable.\nIt fails about once a day on the build server.');
+    },
+  },
+  {
+    name: 'new-chat-worktree', options: launcher, optional: true, open: (ui) =>
+      ui.path('home-new-chat-fab', 'new-chat-more-options-btn', 'new-chat-worktree', 'new-chat-worktree-create'),
+  },
+  { name: 'changes', options: changesReview, scroll: true, open: openChanges },
+  { name: 'changes-diff', options: changesReview, open: async (ui) => { await openChanges(ui); await ui.tap('changes-file-src/authz.rs'); } },
+  {
+    name: 'changes-note', options: changesReview, optional: true, open: async (ui) => {
+      await openChanges(ui);
+      await ui.path('changes-file-src/authz.rs', 'changes-diff-row-4');
+      await ui.see('changes-comment-input');
+    },
+  },
+  {
+    name: 'changes-rewind', options: quiet, optional: true, open: async (ui) => {
+      await openChanges(ui);
+      await ui.path('changes-more', 'changes-more-checkpoints', 'changes-checkpoint-preview-turn-1');
+      await ui.see('changes-rewind-preview-files');
+    },
+  },
+  { name: 'changes-git', options: { ...quiet, allowPersistentRules: true }, scroll: true, open: async (ui) => { await openChanges(ui); await ui.tap('changes-tab-git'); } },
+  { name: 'changes-git-locked', options: quiet, open: async (ui) => { await openChanges(ui); await ui.tap('changes-tab-git'); } },
   { name: 'terminal', options: quiet, open: openTerminal },
-  { name: 'settings', options: { ...quiet, lanDiscovery: true }, scroll: true, open: openSettings },
+  { name: 'terminal-more', options: quiet, optional: true, open: async (ui) => { await openTerminal(ui); await ui.tap('terminal-more-btn'); } },
+  { name: 'terminal-shortcuts', options: quiet, open: async (ui) => { await openTerminal(ui); await ui.tap('terminal-shortcuts-btn'); } },
+  { name: 'terminal-close', options: quiet, optional: true, open: async (ui) => { await openTerminal(ui); await ui.path('terminal-more-btn', 'terminal-close-btn'); } },
+  { name: 'terminal-readonly', options: { ...quiet, permission: 'readonly' }, open: openTerminal },
+  { name: 'settings', options: settings, scroll: true, open: openSettings },
+  { name: 'settings-hosts', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.path('settings-open-hosts', 'settings-scan-lan-btn'); await ui.see('lan-discovered-list'); } },
+  { name: 'settings-host', options: { ...settings, initialOffline: true }, optional: true, open: openHostPage },
+  { name: 'settings-host-routes', options: settings, optional: true, open: async (ui) => { await openHostPage(ui); await ui.tap('settings-host-routes'); } },
+  { name: 'settings-host-diagnostics', options: settings, optional: true, open: async (ui) => { await openHostPage(ui); await ui.tap('settings-host-diagnostics'); } },
+  { name: 'settings-host-remove', options: settings, optional: true, open: async (ui) => { await openHostPage(ui); await ui.tap('settings-host-remove'); } },
+  { name: 'settings-notifications', options: settings, optional: true, scroll: true, open: async (ui) => { await openSettings(ui); await ui.tap('settings-open-notifications'); } },
+  { name: 'settings-notifications-off', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.path('settings-open-notifications', 'settings-notif-device'); } },
+  { name: 'settings-appearance', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.tap('settings-open-appearance'); } },
+  { name: 'settings-device', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.tap('settings-open-device'); } },
+  { name: 'settings-backup', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.path('settings-open-device', 'settings-backup-export'); } },
+  { name: 'settings-restore', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.path('settings-open-device', 'settings-backup-restore'); } },
 ];
 
 const list = (value, all) => (value === 'all' ? all : value.split(',').map((item) => item.trim()).filter(Boolean));

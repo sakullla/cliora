@@ -148,7 +148,7 @@ test('relay page explains a tunnel mismatch after QR launch and never offers sho
   await expect(page.getByTestId('pairing-sheet')).not.toContainText('8 位短码');
   await input.fill('ABCD-1234');
   await expect(page.getByTestId('pair-error')).toContainText('不支持短码');
-  await expect(page.getByTestId('pair-submit-btn')).toBeDisabled();
+  await expect(page.getByTestId('pair-submit-btn')).toHaveCount(0);
   await assertNoHorizontalOverflow(page, 'relay pairing');
 });
 
@@ -159,4 +159,63 @@ test('desktop web companion still offers short codes', async ({ page }) => {
   await expect(input).toHaveAttribute('placeholder', /8 位短码/);
   await input.fill('ABCD-1234');
   await expect(page.getByTestId('pair-submit-btn')).toBeEnabled();
+});
+
+test('the desktop and its fingerprint are shown before anything is paired, for a short code too', async ({ page }) => {
+  await installBridge(page, { paired: false });
+  await page.addInitScript(() => {
+    const win = window as any;
+    const invoke = win.__CLIORA_MOBILE_BRIDGE__.invoke;
+    win.pairCalls = 0;
+    win.__CLIORA_MOBILE_BRIDGE__.invoke = (cmd: string, args: any) => {
+      if (cmd === 'mobile_pair_host') win.pairCalls += 1;
+      return invoke(cmd, args);
+    };
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('home-pair-desktop-btn').click();
+  await expect(page.getByTestId('pair-submit-btn')).toHaveCount(0);
+  await page.getByTestId('pair-uri-input').fill('ABCD-1234');
+  await page.getByTestId('pair-submit-btn').click();
+  const preview = page.getByTestId('pair-preview-card');
+  await expect(preview).toContainText('Workstation-New');
+  await expect(preview).toContainText('9988-7766');
+  expect(await page.evaluate(() => (window as any).pairCalls)).toBe(0);
+  await page.getByTestId('pair-submit-btn').click();
+  await expect(page.getByTestId('host-switcher-pill')).toContainText('Workstation-New');
+  expect(await page.evaluate(() => (window as any).pairCalls)).toBe(1);
+});
+
+for (const [code, words] of [['pairing_expired', '已过期'], ['pairing_invalid', '无效']]) {
+  test(`a code that is ${code} says so and offers another scan, never a connect button`, async ({ page }) => {
+    await installBridge(page, { paired: false });
+    await page.addInitScript((failure) => {
+      const bridge = (window as any).__CLIORA_MOBILE_BRIDGE__;
+      const invoke = bridge.invoke;
+      bridge.invoke = async (cmd: string, args: any) => {
+        if (cmd === 'mobile_inspect_pairing_uri') throw { code: failure, message: failure, retryable: false };
+        return invoke(cmd, args);
+      };
+    }, code);
+    await page.goto(baseUrl);
+    await page.getByTestId('home-pair-desktop-btn').click();
+    await page.getByTestId('pair-uri-input').fill('cliora-pair://v2/old');
+    await expect(page.getByTestId('pair-error')).toContainText(words);
+    await expect(page.getByTestId('pair-submit-btn')).toHaveCount(0);
+    await expect(page.getByTestId('pair-scan-btn')).toBeEnabled();
+  });
+}
+
+test('a refused camera explains what to do and leaves the link field usable', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'mediaDevices', { value: {
+      getUserMedia: async () => { throw new DOMException('no', 'NotAllowedError'); },
+    } });
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('home-pair-desktop-btn').click();
+  await page.getByTestId('pair-scan-btn').click();
+  await expect(page.getByTestId('pairing-sheet')).toContainText('摄像头权限被拒绝');
+  await expect(page.getByTestId('pair-scan-btn')).toBeEnabled();
+  await expect(page.getByTestId('pair-uri-input')).toBeEditable();
 });

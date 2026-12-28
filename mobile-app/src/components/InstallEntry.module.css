@@ -1,82 +1,40 @@
 .entry {
   display: flex;
-  flex: none;
   align-items: center;
-  width: 100%;
-  max-width: var(--mobile-max-w);
-  margin: var(--space-1) auto;
-  background: var(--surface);
-  border-radius: var(--radius-2xl);
-  box-shadow: var(--shadow-sm);
+  margin-inline: calc(var(--space-2) * -1);
 }
 
-.action,
-.dismiss {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: var(--touch-min);
-  color: var(--text-3);
-}
-
-.action {
+.entry > button:first-child {
   flex: 1;
   min-width: 0;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  text-align: start;
 }
 
-.action:has(+ .dismiss) {
-  padding-inline-end: 0;
-}
-
-.dismiss {
-  width: var(--touch-min);
-}
-
-.copy {
-  display: grid;
-  gap: var(--space-0_5);
-  flex: 1;
-  font-size: var(--fs-caption);
-}
-
-.copy strong {
-  color: var(--text);
-  font-size: var(--fs-body);
-  font-weight: var(--fw-semibold);
+.home {
+  margin-top: var(--space-6);
 }
 
 .steps {
   display: grid;
-  gap: var(--space-4);
+  gap: var(--space-5);
+  margin: 0;
   padding: var(--space-2) 0;
-  text-align: start;
+  list-style: none;
 }
 
 .steps li {
   display: flex;
   gap: var(--space-3);
-  align-items: center;
+  align-items: flex-start;
 }
 
-.steps svg,
-.action svg {
+.steps svg {
   flex: none;
-}
-
-.steps svg,
-.action > svg:first-child {
-  color: var(--accent-ink);
+  margin-top: var(--space-0_5);
+  color: var(--text-3);
 }
 
 .note {
-  padding: var(--space-3);
-  margin-top: var(--space-3);
-  background: var(--surface-2);
-  border-radius: var(--radius-lg);
-  color: var(--text-2);
+  padding: var(--space-3) 0;
   font-size: var(--fs-control);
-  text-align: start;
+  color: var(--text-3);
 }

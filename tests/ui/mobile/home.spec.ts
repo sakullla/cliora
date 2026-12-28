@@ -1,20 +1,44 @@
+import type { Page } from '@playwright/test';
 import { addMac, assertNoHorizontalOverflow, baseUrl, expect, installBridge, openPairedPwa, test } from './fixtures';
 
-test('pairing a second desktop clears the first desktop’s archive filter', async ({ page }) => {
+async function more(page: Page, action: string) {
+  await page.getByTestId('home-more-btn').click();
+  await page.getByTestId(`home-more-btn-${action}`).click();
+}
+
+/** Changes what the desktop answers, on top of the bridge installed before. */
+async function patchBridge(page: Page, patch: (cmd: string, args: any, answer: any, win: any) => any) {
+  await page.addInitScript(`{
+    const bridge = window.__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    const patch = ${patch.toString()};
+    bridge.invoke = async (cmd, args) => patch(cmd, args, () => invoke(cmd, args), window);
+  }`);
+}
+
+test('the archive belongs to one desktop and is out of the list', async ({ page }) => {
   const { hostId: firstId } = await openPairedPwa(page, (summary) => {
-    summary.acp_sessions.push({ ...summary.acp_sessions[0], id: 'old', archived: true });
+    summary.acp_sessions.push({ ...summary.acp_sessions[0], id: 'old', archived: true, pending_count: 0, state: 'ready' });
   });
-  await page.getByTestId('home-filter-archived').click();
-  await expect(page.getByTestId('conversation-row-old')).toBeVisible();
+  const old = page.getByTestId('conversation-row-old');
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  await expect(old).toHaveCount(0);
+  await more(page, 'archived');
+  await expect(page.getByTestId('home-archived-sheet')).toBeVisible();
+  await expect(old).toBeVisible();
+  await page.keyboard.press('Escape');
   await addMac(page, () => {});
   await expect(page.getByTestId('conversation-row-mac-session')).toBeVisible();
-  await expect(page.getByTestId('conversation-row-old')).toHaveCount(0);
+  await page.getByTestId('home-more-btn').click();
+  await expect(page.getByTestId('home-more-btn-search')).toBeVisible();
+  await expect(page.getByTestId('home-more-btn-archived')).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await page.getByTestId('host-switcher-pill').click();
   await page.getByTestId('host-switch-' + firstId).click();
-  await expect(page.getByTestId('conversation-row-old')).toBeVisible();
-  await page.getByTestId('home-filter-all').click();
-  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
   await expect(page.getByTestId('conversation-row-mac-session')).toHaveCount(0);
+  await more(page, 'archived');
+  await old.click();
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
 });
 
 test('a newly paired desktop recovers from an initially empty workbench and can refresh in place', async ({ page }) => {
@@ -32,7 +56,7 @@ test('a newly paired desktop recovers from an initially empty workbench and can 
   const row = page.getByTestId('conversation-row-mac-session');
   await expect(row).toContainText(title);
   title = 'Updated on Mac';
-  await page.getByTestId('home-refresh-sessions').click();
+  await more(page, 'refresh');
   await expect(row).toContainText(title);
 });
 
@@ -45,7 +69,7 @@ test('a second desktop returning the wrong host or a missing list shows retry, n
     if (mode === 'missing-list') delete summary.acp_sessions;
   });
   const retry = page.getByTestId('inline-retry-btn');
-  await expect(retry).toContainText('同步失败');
+  await expect(page.getByTestId('inline-retry-bar')).toContainText('同步失败');
   await expect(page.getByTestId('home-empty-sessions')).toHaveCount(0);
   await expect(page.getByTestId('conversation-list')).toHaveCount(0);
   mode = 'missing-list';
@@ -89,7 +113,8 @@ test('home refreshes an empty list on a desktop activity signal even without foc
   await installBridge(page, { emptyUntilRestored: true, pendingMode: 'none' });
   await page.clock.install();
   await page.goto(baseUrl);
-  await expect(page.getByTestId('home-empty-sessions')).toBeVisible();
+  await expect(page.getByTestId('terminal-row-pty-hidden')).toBeVisible();
+  await expect(page.getByTestId('conversation-row-acp-main')).toHaveCount(0);
   // Desktop restoration finishes after the bounded startup rechecks.
   await page.clock.runFor(5000);
   await page.evaluate(() => {
@@ -105,79 +130,355 @@ test('home refreshes an empty list on a desktop activity signal even without foc
   await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
 });
 
-test('2-level Home IA: Host Switcher pill, Settings gear, Pending Approvals strip, Prompt Secrets redline, zero bottom tabs & zero PTY', async ({
-  page,
-}) => {
+test('one list: a session with two requests has one row, and a Prompt Secret has nothing to tap', async ({ page }) => {
   await installBridge(page, { includeSecretNotice: true });
   await page.goto(baseUrl);
-
-  await expect(page.getByTestId('home-screen')).toBeVisible();
   await expect(page.getByTestId('host-switcher-pill')).toContainText('Studio-Linux');
   await expect(page.getByTestId('home-settings-btn')).toBeVisible();
-  await expect(page.getByTestId('home-new-chat-fab')).toBeVisible();
-
-  // No bottom 3-tab bar, no PTY terminal rows
   await expect(page.locator('nav[role="tablist"]')).toHaveCount(0);
-  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+
+  const strip = page.getByTestId('pending-approvals-strip');
+  const row = page.getByTestId('conversation-row-acp-main');
+  await expect(row).toHaveCount(1);
+  await expect(page.getByText('Authz Refactor')).toHaveCount(1);
+  await expect(strip.getByTestId('conversation-row-acp-main')).toContainText('等你批准 2 项：cargo test --lib');
+  await expect(page.getByTestId('terminal-row-pty-hidden')).toContainText('终端');
   await expect(page.getByTestId('conversation-row-pty-hidden')).toHaveCount(0);
 
-  // Pinned Pending Approvals strip + read-only Prompt Secrets notice (zero approve buttons!)
-  const strip = page.getByTestId('pending-approvals-strip');
-  await expect(strip).toBeVisible();
-  const secretCard = page.getByTestId('secret-readonly-notice');
-  await expect(secretCard).toBeVisible();
-  await expect(secretCard).toContainText('PROD_API_KEY');
-  await expect(secretCard.locator('button')).toHaveCount(0);
-
+  const secret = page.getByTestId('secret-readonly-notice');
+  await expect(secret).toContainText('PROD_API_KEY');
+  await expect(secret).toContainText('需在电脑上批准');
+  await expect(secret).toContainText(/剩余 [0-3]:\d\d/);
+  await expect(secret.locator('button, a, [role="button"], [tabindex]')).toHaveCount(0);
+  expect(await secret.evaluate((el) => el.closest('button, a, [role="button"]'))).toBeNull();
+  await secret.click();
+  await expect(page.getByTestId('home-screen')).toBeVisible();
   await assertNoHorizontalOverflow(page, 'home-390');
+
+  await row.click();
+  await expect(page.getByTestId('chat-screen')).toContainText('cargo test --lib');
 });
 
-test('R6: Overview panel online quota/usage/history + 1-tap restore, and host-isolated offline cache', async ({
-  page,
-}) => {
-  // Online flow
-  await installBridge(page, { pendingMode: 'none' });
+test('the first screen holds two waiting sessions, five recent ones and the button below them', async ({ page }) => {
+  await installBridge(page, { extraSessions: 19, extraWaiting: 1 });
   await page.goto(baseUrl);
-  await page.getByTestId('home-overview-btn').click();
-  await expect(page.getByTestId('overview-screen')).toBeVisible();
+  await expect(page.getByTestId('conversation-row-acp-extra-1')).toContainText('npm run build');
+  const button = (await page.getByTestId('home-new-chat-fab').boundingBox())!;
+  const visible = async (group: string) => {
+    const boxes = await page.getByTestId(group).locator('button').evaluateAll((rows) =>
+      rows.map((el) => el.getBoundingClientRect().bottom));
+    return boxes.filter((bottom) => bottom <= button.y).length;
+  };
+  expect(await visible('pending-approvals-strip')).toBe(2);
+  expect(await visible('conversation-list')).toBeGreaterThanOrEqual(5);
+  // Scrolled to the end, the last row is above the button.
+  const last = page.getByTestId('conversation-list').locator('button').last();
+  await last.scrollIntoViewIfNeeded();
+  const box = (await last.boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual(button.y);
+});
 
-  // Quota tab distinguishes ok / unsupported / error+retry
-  await expect(page.getByTestId('overview-quota-card-claude')).toBeVisible();
-  await expect(page.getByTestId('overview-quota-card-codex')).toContainText(/不支持/);
-  await expect(page.getByTestId('overview-quota-retry-gemini')).toBeVisible();
-  await page.getByTestId('overview-quota-retry-gemini').click();
-
-  // Usage tab switches 7d -> 30d
-  await page.getByTestId('overview-tab-usage').click();
-  await expect(page.getByTestId('overview-usage-kpis')).toContainText('42');
-  await page.getByTestId('overview-usage-30d').click();
-  await expect(page.getByTestId('overview-usage-kpis')).toContainText('120');
-
-  // History tab search -> detail -> 1-tap restore opens NewChatSheet with resume banner
-  await page.getByTestId('overview-tab-history').click();
-  await page.getByTestId('overview-history-search').fill('Authz');
-  await page.getByTestId('overview-history-item-hist-1').click();
-  await expect(page.getByTestId('overview-history-messages')).toContainText('Completed audit cleanly');
-  await page.getByTestId('overview-history-restore-btn').click();
-  await expect(page.getByTestId('new-chat-sheet')).toBeVisible();
-  await expect(page.getByTestId('new-chat-resume-banner')).toContainText('Authz Migration Session');
-
-  // Offline flow: hostA has cache, hostB has NO cache (strict host isolation)
-  await installBridge(page, {
-    pendingMode: 'none',
-    initialOffline: true,
-    overviewCachedHosts: ['host-studio'],
+test('request texts are read two at a time for the first screen, and a failure keeps the plain words', async ({ page }) => {
+  await installBridge(page, { extraSessions: 30, extraWaiting: 30, pendingMode: 'none' });
+  await patchBridge(page, async (cmd, args, answer, win) => {
+    if (cmd !== 'mobile_send_rpc' || args.request.method !== 'acp_get_snapshot') return answer();
+    win.loading = (win.loading ?? 0) + 1;
+    win.most = Math.max(win.most ?? 0, win.loading);
+    win.reads = [...(win.reads ?? []), args.request.params.session_id];
+    await new Promise((done) => setTimeout(done, 20));
+    win.loading -= 1;
+    if (args.request.params.session_id === 'acp-extra-1') throw { code: 'rpc_timeout', message: 'slow', retryable: true };
+    return answer();
   });
   await page.goto(baseUrl);
-  await page.getByTestId('home-overview-btn').click();
+  await expect(page.getByTestId('conversation-row-acp-extra-10')).toContainText('等你批准：npm run build');
+  const failed = page.getByTestId('conversation-row-acp-extra-1');
+  await expect(failed).toContainText('等你批准');
+  await expect(failed).not.toContainText('npm run build');
+  await expect.poll(() => page.evaluate(() => (window as any).loading)).toBe(0);
+  const { most, reads } = await page.evaluate(() => ({ most: (window as any).most, reads: (window as any).reads }));
+  expect(most).toBe(2);
+  expect(new Set(reads).size).toBe(reads.length);
+  expect(reads.length).toBeLessThanOrEqual(Math.ceil(844 / 60));
+});
+
+test('a time the desktop only filled in is not shown', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', extraSessions: 1 });
+  await patchBridge(page, async (_cmd, _args, answer) => {
+    const result = await answer();
+    if (result?.kind === 'workbench_summary') result.payload.acp_sessions[0].updated_at = result.payload.generated_at;
+    return result;
+  });
+  await page.goto(baseUrl);
+  const time = /\d{1,2}:\d{2}|昨天|月/;
+  await expect(page.getByTestId('conversation-row-acp-extra-1')).toContainText(time);
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  await expect(page.getByTestId('conversation-row-acp-main')).not.toContainText(time);
+});
+
+test('a waiting session of another desktop is in the same group with its name and opens there', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  await page.evaluate(() => (window as any).__MOBILE_TEST__.emitEvent({
+    kind: 'remote_event', payload: { host_id: 'host-macmini', seq: 9, event: { event: 'attention_updated', data: {
+      items: [{ item_id: 'far', kind: 'answer', session_id: 'acp-main', session_kind: 'acp', host_label: 'local',
+        target_id: null, title: 'Nightly build', project_name: 'atlas', tool_id: 'codex',
+        summary: '1 pending elicitation response(s)', pending_count: 1, expires_at: null, updated_at: 1765600100 }],
+      secret_notices: [],
+    } } },
+  }));
+  const row = page.getByTestId('pending-cross-host-host-macmini-far');
+  await expect(row).toContainText('Nightly build');
+  await expect(row).toContainText('MacMini-Build · 等你回答');
+  await row.click();
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+  await page.goBack();
+  await expect(page.getByTestId('host-switcher-pill')).toContainText('MacMini-Build');
+});
+
+test('offline, revoked, turned off and view-only each say why and offer the one thing to do', async ({ page }) => {
+  await installBridge(page, { initialOffline: true });
+  await patchBridge(page, async (cmd, _args, answer, win) => {
+    // Stays offline until the test lets it through, then answers like the desktop.
+    if (cmd === 'mobile_connect' && !win.reachable) return { ...(await answer()), state: 'host_offline', reason: win.why ?? 'desktop_sleeping' };
+    return answer();
+  });
+  await page.goto(baseUrl);
+  const bar = page.getByTestId('inline-retry-bar');
+  await expect(bar).toContainText('休眠');
+  await expect(page.getByTestId('pending-approvals-strip')).toHaveCount(0);
+  await expect(page.getByTestId('home-new-chat-fab')).toBeDisabled();
+  await page.evaluate(() => { (window as any).why = 'device_revoked'; });
+  await page.getByTestId('inline-retry-btn').click();
+  await expect(bar).toContainText('取消');
+  await page.getByTestId('inline-pair-again-btn').click();
+  await expect(page.getByTestId('pairing-sheet')).toBeVisible();
+
+  await installBridge(page, { pendingMode: 'none' });
+  await patchBridge(page, async (cmd, args, answer, win) => {
+    if (cmd === 'mobile_list_hosts') {
+      const list = await answer();
+      return { ...list, hosts: list.hosts.map((host: any) => host.hostId === 'host-studio' ? { ...host, enabled: Boolean(win.enabled) } : host) };
+    }
+    if (cmd === 'mobile_set_host_enabled') {
+      win.enabled = args.enabled;
+      const list = await win.__CLIORA_MOBILE_BRIDGE__.invoke('mobile_list_hosts');
+      return list.hosts[0];
+    }
+    return answer();
+  });
+  await page.goto(baseUrl);
+  await expect(bar).toContainText('已停止连接');
+  await page.getByTestId('inline-enable-host-btn').click();
+  await expect(bar).toHaveCount(0);
+
+  await installBridge(page, { permission: 'readonly' });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('home-readonly-note')).toContainText('只能查看');
+  await expect(page.getByTestId('home-new-chat-fab')).toHaveCount(0);
+  await expect(bar).toHaveCount(0);
+});
+
+test.describe('touch', () => {
+  test.use({ hasTouch: true });
+  test('pulling the list down refreshes it, scrolling it does not', async ({ page }) => {
+    await installBridge(page, { pendingMode: 'none', extraSessions: 19 });
+    await page.goto(baseUrl);
+    await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+    const loads = () => page.evaluate(() => (window as any).__MOBILE_TEST__.getRpcLog()
+      .filter((entry: any) => entry.method === 'workbench_summary').length);
+    const cdp = await page.context().newCDPSession(page);
+    const drag = async (from: number, to: number) => {
+      const at = (y: number) => [{ x: 200, y }];
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(from) });
+      for (let step = 1; step <= 8; step += 1) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(from + ((to - from) * step) / 8) });
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    };
+    const before = await loads();
+    await drag(200, 420);
+    await expect.poll(loads).toBe(before + 1);
+    await drag(600, 300);
+    await expect.poll(() => page.getByTestId('home-scroll').evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    expect(await loads()).toBe(before + 1);
+    await expect(page.getByTestId('home-screen')).toBeVisible();
+  });
+});
+
+test('remote sessions are attached from More', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await patchBridge(page, async (cmd, args, answer) => {
+    if (cmd === 'mobile_send_rpc' && args.request.method === 'attach_remote_session') {
+      return { kind: 'launch_result', payload: { result: { sessionId: 'pty-hidden', interaction: 'terminal' } } };
+    }
+    const result = await answer();
+    if (result?.kind === 'workbench_summary') {
+      result.payload.unattached_remote_sessions = [{ remoteSessionId: 'far-1', projectId: 'p', targetId: 'build-box',
+        toolId: 'codex', directory: '/srv/atlas', mode: 'normal', startedAt: 1, lastSeenAt: 1 }];
+    }
+    return result;
+  });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  await more(page, 'remote');
+  await expect(page.getByTestId('remote-row-far-1')).toContainText('atlas');
+  await page.getByTestId('remote-row-far-1').click();
+  await expect(page.getByTestId('home-screen')).toHaveCount(0);
+});
+
+test('search finds open sessions and history, filters by tool, reads and resumes', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', extraSessions: 6 });
+  await page.goto(baseUrl);
+  await more(page, 'search');
+  await expect(page.getByTestId('search-input')).toBeFocused();
+  await expect(page.getByTestId('history-item-hist-1')).toBeVisible();
+  await page.getByTestId('search-input').fill('authz');
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  await expect(page.getByTestId('conversation-row-acp-extra-1')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => (window as any).__MOBILE_TEST__.getRpcLog()
+    .filter((entry: any) => entry.method === 'overview_history_list').at(-1).params.query)).toBe('authz');
+
+  await page.getByTestId('search-tool').click();
+  await page.getByTestId('search-tool-codex').click();
+  await expect(page.getByTestId('conversation-row-acp-main')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => (window as any).__MOBILE_TEST__.getRpcLog()
+    .filter((entry: any) => entry.method === 'overview_history_list').at(-1).params.tool_id)).toBe('codex');
+  await page.getByTestId('search-tool').click();
+  await page.getByTestId('search-tool-all').click();
+
+  await page.getByTestId('conversation-row-acp-main').click();
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+  await page.goBack();
+  await expect(page.getByTestId('search-input')).toHaveValue('authz');
+
+  await page.getByTestId('history-item-hist-1').click();
+  await expect(page.getByTestId('history-messages')).toContainText('Completed audit cleanly');
+  await page.getByTestId('history-restore-btn').click();
+  await expect(page.getByTestId('new-chat-resume-banner')).toContainText('Authz Migration Session');
+});
+
+test('quota and usage are one page: what needs attention first, one retry per CLI, 7 or 30 days', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await patchBridge(page, async (cmd, _args, answer) => {
+    const result = await answer();
+    if (cmd === 'mobile_get_overview') {
+      const metric = (id: string, label: string, sourcePercent: number) => ({ id, label, subject: 'account', subjectId: null,
+        unit: { kind: 'requests' }, used: null, remaining: null, total: null, sourcePercent, unlimited: false,
+        expiresAt: null, neverExpires: true, window: { durationSeconds: 1, resetsAt: '2099-01-02T03:04:00Z', recovery: 'fixed' }, missingReason: null });
+      const quota = (name: string, metrics: unknown[]) => ({ name, toolId: name.toLowerCase(), supported: true, status: 'ok',
+        cache: { success: { result: { metrics } }, errors: [] } });
+      result.snapshot.quota_items.push(quota('Kimi', [metric('a', '5 小时', 20), metric('b', '本周', 92)]), quota('Grok', [metric('c', '本月', 10)]));
+    }
+    return result;
+  });
+  await page.goto(baseUrl);
+  await more(page, 'overview');
+  const attention = page.getByTestId('overview-quota-attention');
+  await expect(attention.locator('[data-quota-status]')).toHaveCount(2);
+  await expect(attention.locator('[data-quota-status]').first()).toContainText('Gemini CLI');
+  await expect(attention.getByTestId('overview-quota-card-kimi')).toContainText('剩余 8%');
+  await expect(page.getByTestId('overview-quota-panel').getByTestId('overview-quota-card-grok')).toContainText('剩余 90%');
+  await expect(page.getByTestId('overview-quota-panel')).toContainText('不支持查询额度：Codex CLI');
+  await expect(page.getByTestId('overview-quota-card-codex')).toHaveCount(0);
+  await page.getByTestId('overview-quota-row-kimi').click();
+  await expect(page.getByTestId('overview-quota-sheet')).toContainText('剩余 80%');
+  await page.keyboard.press('Escape');
+
+  await page.getByTestId('overview-quota-retry-gemini').click();
+  await expect(page.getByTestId('overview-quota-retry-gemini')).toHaveCount(0);
+  const refreshes = await page.evaluate(() => (window as any).__MOBILE_TEST__.getRpcLog()
+    .filter((entry: any) => entry.method === 'overview_refresh_quota').map((entry: any) => entry.params.tool_id));
+  expect(refreshes).toEqual(['gemini']);
+
+  await expect(page.getByTestId('overview-usage-kpis')).toContainText('42 次请求');
+  await page.getByTestId('overview-usage-period').click();
+  await page.getByTestId('overview-usage-period-30').click();
+  await expect(page.getByTestId('overview-usage-kpis')).toContainText('120 次请求');
+  await expect(page.getByTestId('overview-usage-period')).toContainText('30 天');
+});
+
+test('saved quota, usage and history stay with their own desktop while offline', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', initialOffline: true, overviewCachedHosts: ['host-studio'] });
+  // This desktop stays unreachable: the harness would connect on start.
+  await patchBridge(page, async (cmd, _args, answer) => {
+    const result = await answer();
+    return cmd === 'mobile_connect' ? { ...result, state: 'host_offline', reason: 'desktop_sleeping' } : result;
+  });
+  await page.goto(baseUrl);
+  await more(page, 'search');
+  await expect(page.getByTestId('history-item-hist-1')).toContainText('Cached Release Audit');
+  await page.getByTestId('history-item-hist-1').click();
+  await expect(page.getByTestId('history-restore-blocked')).toBeVisible();
+  await expect(page.getByTestId('history-restore-btn')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByTestId('search-back-btn').click();
+  await more(page, 'overview');
   await expect(page.getByTestId('overview-offline-banner')).toBeVisible();
   await expect(page.getByTestId('overview-quota-card-claude')).toBeVisible();
-
-  // Switch to host-macmini (uncached) -> shows offline empty state, zero data leaked from host-studio
   await page.getByTestId('overview-back-btn').click();
+
   await page.getByTestId('host-switcher-pill').click();
   await page.getByTestId('host-switch-host-macmini').click();
-  await page.getByTestId('home-overview-btn').click();
+  await more(page, 'overview');
   await expect(page.getByTestId('overview-offline-empty')).toBeVisible();
   await expect(page.getByTestId('overview-quota-card-claude')).toHaveCount(0);
+  await page.getByTestId('overview-back-btn').click();
+  await more(page, 'search');
+  await expect(page.getByTestId('search-empty')).toContainText('没有找到');
+  await expect(page.getByTestId('history-item-hist-1')).toHaveCount(0);
+});
+
+test('the list follows the desktop, also after a request was settled in the conversation', async ({ page }) => {
+  await installBridge(page, { extraSessions: 1 });
+  await patchBridge(page, async (_cmd, _args, answer, win) => {
+    const result = await answer();
+    if (result?.kind === 'workbench_summary' && win.settled) {
+      result.payload.attention = [];
+      Object.assign(result.payload.acp_sessions[0], { state: 'running', pending_count: 0, seq: 50 });
+    }
+    return result;
+  });
+  await page.goto(baseUrl);
+  const strip = page.getByTestId('pending-approvals-strip');
+  const settle = () => page.evaluate(() => {
+    const win = window as any;
+    win.settled = true;
+    win.__MOBILE_TEST__.emitEvent({ kind: 'remote_event', payload: { host_id: 'host-studio', seq: 9,
+      event: { event: 'attention_updated', data: { items: [], secret_notices: [] } } } });
+  });
+  await expect(strip).toBeVisible();
+  await settle();
+  await expect(strip).toHaveCount(0);
+  await expect(page.getByTestId('conversation-row-acp-main')).toContainText('运行中');
+
+  await page.reload();
+  await page.getByTestId('conversation-row-acp-main').click();
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+  await settle();
+  await page.goBack();
+  await expect(page.getByTestId('conversation-row-acp-main')).toContainText('运行中');
+  await expect(strip).toHaveCount(0);
+});
+
+test('a new web version is one line on the home page and nowhere else', async ({ page }) => {
+  await page.addInitScript(() => {
+    const target = Object.assign(new EventTarget(), {
+      controller: {},
+      ready: new Promise(() => {}),
+      register: async () => Object.assign(new EventTarget(), {
+        waiting: { postMessage: (message: { type: string }) => { document.title = message.type; } },
+      }),
+    });
+    Object.defineProperty(navigator, 'serviceWorker', { value: target });
+  });
+  await openPairedPwa(page);
+  await expect(page.getByTestId('pwa-update')).toContainText('有新版本');
+  await page.getByTestId('conversation-row-acp-main').click();
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+  await expect(page.getByTestId('pwa-update')).toHaveCount(0);
+  await page.goBack();
+  await page.getByTestId('pwa-update-btn').click();
+  await expect(page).toHaveTitle('SKIP_WAITING');
 });

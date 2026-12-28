@@ -23,17 +23,6 @@
 
 .shellWide {
   max-width: none;
-  border-left: 0;
-  border-right: 0;
-  box-shadow: none;
-}
-
-@media (min-width: 681px) and (max-width: 899px) {
-  .shell {
-    border-left: 1px solid var(--line);
-    border-right: 1px solid var(--line);
-    box-shadow: var(--shadow-sm);
-  }
 }
 
 .workspace {
@@ -68,7 +57,6 @@
   flex-shrink: 0;
   height: 100%;
   border-right: 1px solid var(--line);
-  background: var(--surface);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -91,8 +79,6 @@
   width: var(--touch-min);
   height: var(--touch-min);
   border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
-  background: var(--bg);
   color: var(--text-2);
   display: inline-flex;
   align-items: center;
@@ -101,52 +87,18 @@
 }
 
 .railExpandBtn:hover {
-  background: var(--surface-2);
+  background: var(--row-hover);
   color: var(--text);
 }
 
 .wideEmpty {
   flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
+  display: grid;
+  place-items: center;
   padding: var(--space-8);
-  gap: var(--space-3);
-  background: var(--bg);
-}
-
-.wideEmptyMark {
-  width: 64px;
-  height: 64px;
-  border-radius: var(--radius-2xl);
-  background: var(--accent-soft);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.wideEmptyTitle {
-  font-size: var(--fs-heading);
-  font-weight: var(--fw-semibold);
-  color: var(--text);
-}
-
-.wideEmptyDesc {
-  max-width: 360px;
+  text-align: center;
   font-size: var(--fs-body);
   color: var(--text-3);
-  line-height: 1.55;
-}
-
-.wideEmptyActions {
-  margin-top: var(--space-2);
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: var(--space-2);
 }
 
 .loadingScreen {
@@ -179,23 +131,6 @@
   background: var(--accent);
   border-color: var(--accent);
   color: var(--on-accent);
-}
-
-.updatePill {
-  position: absolute;
-  top: calc(var(--safe-top) + var(--header-h) + var(--space-2));
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: var(--z-toast);
-  min-height: var(--touch-min);
-  padding: 0 var(--space-4);
-  border-radius: var(--radius-pill);
-  background: var(--accent);
-  color: var(--on-accent);
-  font-size: var(--fs-caption);
-  font-weight: var(--fw-semibold);
-  box-shadow: var(--shadow-md);
-  white-space: nowrap;
 }
 
 .toast {

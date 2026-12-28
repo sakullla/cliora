@@ -1,0 +1,92 @@
+.header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: calc(var(--safe-top) + var(--header-h));
+  padding: var(--safe-top) calc(var(--safe-right) + var(--space-3)) 0 calc(var(--safe-left) + var(--space-1));
+}
+
+.input {
+  flex: 1;
+  min-width: 0;
+  height: var(--touch-min);
+  padding: 0 var(--space-1);
+  border: 0;
+  background: transparent;
+  /* Below 16px iOS zooms the page into the field. */
+  font-size: max(16px, var(--fs-body));
+  color: var(--text);
+}
+
+.input:focus {
+  outline: none;
+}
+
+.input::placeholder {
+  color: var(--text-3);
+}
+
+.input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.results {
+  padding-top: var(--space-3);
+}
+
+.note {
+  font-size: var(--fs-control);
+  color: var(--text-3);
+}
+
+.failed {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--fs-control);
+  color: var(--text-2);
+}
+
+.failed > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.empty {
+  padding: var(--space-12) 0;
+  text-align: center;
+  font-size: var(--fs-control);
+  color: var(--text-3);
+}
+
+.messages {
+  display: grid;
+  gap: var(--space-5);
+  padding-bottom: var(--space-4);
+}
+
+.message {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.message > span {
+  font-size: var(--fs-control);
+  color: var(--text-3);
+}
+
+.message > p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+
+/* The action stays in reach below a long conversation. */
+.action {
+  position: sticky;
+  bottom: calc(var(--space-2) * -1);
+  padding: var(--space-3) 0 var(--space-1);
+  background: var(--surface);
+}

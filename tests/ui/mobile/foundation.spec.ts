@@ -37,23 +37,30 @@ test('a new session is a page: back and the edge swipe return to where it was op
   await swipe(page, [6, 420], [260, 424]);
   await expect(home).toBeVisible();
 
-  // A saved session is resumed from the overview, so Back leads there, one level at a time.
-  await page.getByTestId('home-overview-btn').click();
-  await page.getByTestId('overview-tab-history').click();
-  await page.getByTestId('overview-history-item-hist-1').click();
-  await page.getByTestId('overview-history-restore-btn').click();
+  // A saved session is resumed from the search, so Back leads there, one level at a time.
+  await page.getByTestId('home-more-btn').click();
+  await page.getByTestId('home-more-btn-search').click();
+  await page.getByTestId('search-input').fill('Authz');
+  await page.getByTestId('history-item-hist-1').click();
+  await page.getByTestId('history-restore-btn').click();
   await expect(page.getByTestId('new-chat-resume-banner')).toBeVisible();
   await expect(page.getByTestId('new-chat-prompt-input')).toHaveValue('Still here');
   await page.getByTestId('new-chat-back-btn').click();
-  await expect(page.getByTestId('overview-screen')).toBeVisible();
+  await expect(page.getByTestId('search-screen')).toBeVisible();
+  await expect(page.getByTestId('search-input')).toHaveValue('Authz');
+  await page.goBack();
+  await expect(home).toBeVisible();
 });
 
 test('Back leaves the folder picker before it leaves the new session', async ({ page }) => {
   await installBridge(page, { pendingMode: 'none' });
   await page.goto(baseUrl);
   await page.getByTestId('home-new-chat-fab').click();
-  await page.getByRole('button', { name: '选择文件夹' }).click();
-  await expect(page.getByRole('heading', { name: '选择文件夹' })).toBeVisible();
+  await page.getByTestId('new-chat-project').click();
+  await page.getByRole('button', { name: '浏览文件夹' }).click();
+  await expect(page.getByRole('heading', { name: '浏览文件夹' })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByTestId('new-chat-places')).toBeVisible();
   await page.goBack();
   await expect(page.getByTestId('new-chat-submit-btn')).toBeVisible();
   await page.goBack();

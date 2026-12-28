@@ -1,0 +1,27 @@
+.waiting {
+  color: var(--warning);
+  font-weight: var(--fw-medium);
+}
+
+.failed {
+  color: var(--danger);
+  font-weight: var(--fw-medium);
+}
+
+.live {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: var(--space-1_5);
+  border-radius: var(--radius-pill);
+  background: var(--live);
+  vertical-align: 1px;
+}
+
+.lock {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+}

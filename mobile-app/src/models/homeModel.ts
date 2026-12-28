@@ -1,0 +1,367 @@
+/**
+ * What the home page, the search and the quota page show, without DOM or IPC.
+ * Tested by tests/native/mobile-home-model.test.mjs.
+ */
+
+import { acpIsLive } from '../../../src/features/sessions/acpSession.ts';
+import type { AcpSessionSnapshot, UsageMetric, WorkbenchSession } from '../types/companion.ts';
+import {
+  classifyQuotaItem,
+  classifyQuotaProgressTone,
+  extractDirectoryBasename,
+  formatShortSessionId,
+  waitingForUser,
+  type AttentionGroup,
+} from './companionModels.ts';
+
+// ---------------------------------------------------------------------------
+// The list of sessions
+// ---------------------------------------------------------------------------
+
+/** Why a session is in the first group. */
+export type HomeNeed = 'approval' | 'answer' | 'auth' | 'failure';
+
+export type HomeRow = {
+  key: string;
+  kind: 'acp' | 'pty';
+  sessionId: string;
+  /** Set on a session of another desktop, which opens after a switch. */
+  otherHost: { hostId: string; hostName: string } | null;
+  toolId: string;
+  /** Null when the session has no name of its own; the page then shows the CLI. */
+  title: string | null;
+  project: string;
+  need: HomeNeed | null;
+  /** Requests that wait, at least 1 for a row that needs the user. */
+  count: number;
+  attentionId: string | null;
+  /** Changes when the waiting request may have changed. */
+  version: string;
+  running: boolean;
+  ended: boolean;
+  /** Milliseconds, or null when the desktop does not know. */
+  time: number | null;
+};
+
+export type HomeSecret = {
+  key: string;
+  aliases: string[];
+  source: string;
+  expiresAt: number | null;
+  hostName: string | null;
+};
+
+export type HostAttention = { hostId: string; hostName: string; item: AttentionGroup };
+
+export type HomeList = {
+  needsYou: HomeRow[];
+  secrets: HomeSecret[];
+  recent: HomeRow[];
+  archived: HomeRow[];
+};
+
+type HomeListInput = {
+  sessions: readonly AcpSessionSnapshot[];
+  terminals: readonly WorkbenchSession[];
+  /** Grouped items of the active desktop; empty while it is offline. */
+  attention: readonly AttentionGroup[];
+  otherHosts: readonly HostAttention[];
+  /** False while the desktop is offline: what it waited for may be long settled. */
+  live: boolean;
+  /** When this phone last saw a session move, for sessions without a time of their own. */
+  activity?: Readonly<Record<string, number>>;
+  versions?: Readonly<Record<string, number>>;
+};
+
+const NEED_ORDER: Record<HomeNeed, number> = { approval: 0, answer: 0, auth: 0, failure: 1 };
+
+function sessionKey(kind: 'acp' | 'pty', sessionId: string, hostId?: string): string {
+  return `${hostId ?? ''}|${kind}|${sessionId}`;
+}
+
+function needOf(item: AttentionGroup): HomeNeed | null {
+  return item.kind === 'secret_desktop_only' ? null : item.kind;
+}
+
+/** A failed turn never hides a request of the same session. */
+function strongest(items: readonly AttentionGroup[]): AttentionGroup | null {
+  return items.find((item) => item.kind !== 'failure') ?? items[0] ?? null;
+}
+
+function toSecret(item: AttentionGroup, hostName: string | null, prefix: string): HomeSecret {
+  return {
+    key: `${prefix}|${item.item_id}`,
+    aliases: item.secret_aliases ?? [],
+    source: item.title,
+    expiresAt: item.expires_at ?? null,
+    hostName,
+  };
+}
+
+function rowFromAttention(item: AttentionGroup, other: HostAttention | null): HomeRow | null {
+  const need = needOf(item);
+  if (!need || !item.session_id) return null;
+  const kind = item.session_kind === 'pty' ? 'pty' : 'acp';
+  return {
+    key: sessionKey(kind, item.session_id, other?.hostId),
+    kind,
+    sessionId: item.session_id,
+    otherHost: other && { hostId: other.hostId, hostName: other.hostName },
+    toolId: item.tool_id ?? '',
+    title: kind === 'pty' ? null : item.title || null,
+    project: item.project_name ?? '',
+    need,
+    count: Math.max(1, item.pending_count),
+    attentionId: item.item_id,
+    // An aggregated item is stamped with the current time on every update, so follow it in steps.
+    version: `${item.item_id}:${item.pending_count}:${Math.floor(item.updated_at / 30)}`,
+    running: false,
+    ended: false,
+    time: null,
+  };
+}
+
+function groupBySession(items: readonly AttentionGroup[]): Map<string, AttentionGroup[]> {
+  const groups = new Map<string, AttentionGroup[]>();
+  for (const item of items) {
+    if (!item.session_id || item.kind === 'secret_desktop_only') continue;
+    const key = sessionKey(item.session_kind === 'pty' ? 'pty' : 'acp', item.session_id);
+    groups.set(key, [...(groups.get(key) ?? []), item]);
+  }
+  return groups;
+}
+
+/**
+ * One list without repeats: what needs the user first (requests before failures, this desktop before the
+ * others), then everything else by last activity. The order depends on nothing but the arguments.
+ */
+export function buildHomeList(input: HomeListInput): HomeList {
+  const { sessions, terminals, attention, otherHosts, live, activity = {}, versions = {} } = input;
+  const items = groupBySession(attention);
+  const rows: HomeRow[] = [];
+  const archived: HomeRow[] = [];
+
+  for (const session of sessions) {
+    const key = sessionKey('acp', session.id);
+    const item = strongest(items.get(key) ?? []);
+    items.delete(key);
+    const waits = live && waitingForUser(session);
+    const failed = live && item?.kind === 'failure';
+    let need: HomeNeed | null = null;
+    if (live && session.state === 'auth_required') need = 'auth';
+    else if (item && !failed) need = needOf(item);
+    else if (waits) need = 'approval';
+    else if (failed && !session.archived) need = 'failure';
+    const project = extractDirectoryBasename(session.directory, '');
+    const parsed = session.info?.updatedAt ? Date.parse(session.info.updatedAt) : NaN;
+    const count = Math.max(1, session.pending?.length ?? 0, item?.pending_count ?? 0);
+    const row: HomeRow = {
+      key,
+      kind: 'acp',
+      sessionId: session.id,
+      otherHost: null,
+      toolId: session.toolId,
+      title: session.customTitle || session.info?.title || project || formatShortSessionId(session.id),
+      project,
+      need,
+      count,
+      attentionId: item?.item_id ?? null,
+      version: `${versions[session.id] ?? session.seq}:${count}`,
+      running: live && (session.state === 'running' || session.state === 'starting'),
+      ended: !acpIsLive(session),
+      time: Number.isFinite(parsed) ? parsed : null,
+    };
+    if (session.archived && !need) archived.push(row);
+    else rows.push(row);
+  }
+
+  for (const terminal of terminals) {
+    const key = sessionKey('pty', terminal.id);
+    const item = strongest(items.get(key) ?? []);
+    items.delete(key);
+    rows.push({
+      key,
+      kind: 'pty',
+      sessionId: terminal.id,
+      otherHost: null,
+      toolId: terminal.toolId,
+      title: null,
+      project: extractDirectoryBasename(terminal.directory, formatShortSessionId(terminal.id)),
+      need: item ? needOf(item) : null,
+      count: 1,
+      attentionId: item?.item_id ?? null,
+      version: '',
+      running: false,
+      ended: !terminal.running,
+      time: terminal.startedAt || null,
+    });
+  }
+
+  // A request can arrive before the session is in the list.
+  for (const rest of items.values()) {
+    const item = strongest(rest);
+    const row = item && rowFromAttention(item, null);
+    if (row) rows.push(row);
+  }
+
+  const others = new Map<string, HomeRow>();
+  for (const entry of otherHosts) {
+    const row = rowFromAttention(entry.item, entry);
+    if (!row) continue;
+    const known = others.get(row.key);
+    if (!known || (known.need === 'failure' && row.need !== 'failure')) others.set(row.key, row);
+  }
+
+  const lastSeen = (row: HomeRow) => row.time ?? activity[row.sessionId] ?? 0;
+  const rank = (row: HomeRow) => (row.running ? 0 : row.ended ? 2 : 1);
+  const byActivity = (a: HomeRow, b: HomeRow) =>
+    rank(a) - rank(b) || lastSeen(b) - lastSeen(a) || a.key.localeCompare(b.key);
+
+  return {
+    needsYou: [...rows.filter((row) => row.need), ...others.values()].sort((a, b) =>
+      NEED_ORDER[a.need!] - NEED_ORDER[b.need!]
+      || Number(Boolean(a.otherHost)) - Number(Boolean(b.otherHost))
+      || a.key.localeCompare(b.key)),
+    secrets: [
+      ...attention.filter((item) => item.kind === 'secret_desktop_only').map((item) => toSecret(item, null, '')),
+      ...otherHosts.filter((entry) => entry.item.kind === 'secret_desktop_only')
+        .map((entry) => toSecret(entry.item, entry.hostName, entry.hostId)),
+    ],
+    recent: rows.filter((row) => !row.need).sort(byActivity),
+    archived: archived.sort(byActivity),
+  };
+}
+
+const firstLine = (text: string | null | undefined) =>
+  (text ?? '').split('\n').map((line) => line.trim()).find(Boolean) ?? '';
+
+function commandOf(rawInput: string | null | undefined): string {
+  if (!rawInput) return '';
+  try {
+    const command = (JSON.parse(rawInput) as { command?: unknown }).command;
+    return Array.isArray(command) ? command.join(' ') : typeof command === 'string' ? command : '';
+  } catch {
+    return '';
+  }
+}
+
+/** The command, file or question the first waiting request is about; null when the snapshot lacks it. */
+export function pendingDetail(snapshot: Pick<AcpSessionSnapshot, 'pending' | 'timeline'>): string | null {
+  for (const requestId of snapshot.pending ?? []) {
+    for (const item of snapshot.timeline ?? []) {
+      if (item.kind === 'tool' && item.permission?.requestId === requestId) {
+        const { userQuestion, description, subject } = item.permission;
+        const text = userQuestion
+          ? firstLine(description) || firstLine(item.title)
+          : firstLine(subject) || firstLine(commandOf(item.rawInput)) || firstLine(item.title) || firstLine(description);
+        return text || null;
+      }
+      if (item.kind === 'access' && item.requestId === requestId) return item.path || firstLine(item.detail) || null;
+      if (item.kind === 'elicitation' && item.requestId === requestId) return firstLine(item.message) || null;
+    }
+  }
+  return null;
+}
+
+/** Matches a row of the list against the words typed into the search. */
+export function matchesRow(row: HomeRow, query: string, toolName: string): boolean {
+  const text = `${row.title ?? ''} ${row.project} ${toolName} ${row.toolId}`.toLowerCase();
+  return query.trim().toLowerCase().split(/\s+/).every((word) => text.includes(word));
+}
+
+/** Today a clock time, yesterday a word, then a date. */
+export function formatListTime(
+  ms: number | null | undefined,
+  nowMs: number,
+  locale: string,
+  yesterday: string,
+): string {
+  if (ms == null || !Number.isFinite(ms) || ms <= 0) return '';
+  const date = new Date(ms);
+  const now = new Date(nowMs);
+  const day = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const days = Math.round((day(now) - day(date)) / 86_400_000);
+  const tag = locale === 'zh' ? 'zh-CN' : 'en-US';
+  if (days <= 0) return date.toLocaleTimeString(tag, { hour: '2-digit', minute: '2-digit', hour12: false });
+  if (days === 1) return yesterday;
+  return date.toLocaleDateString(tag, date.getFullYear() === now.getFullYear()
+    ? { month: 'short', day: 'numeric' }
+    : { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+// ---------------------------------------------------------------------------
+// Quota
+// ---------------------------------------------------------------------------
+
+type QuotaItem = {
+  name: string;
+  queryId?: string | null;
+  toolId?: string | null;
+  supported?: boolean;
+  status?: string | null;
+  reason?: string | null;
+  cache?: {
+    success?: { result?: { metrics?: UsageMetric[] } } | null;
+    errors?: Array<{ message?: string }>;
+  } | null;
+};
+
+export type QuotaRow<T> = {
+  key: string;
+  item: T;
+  metrics: UsageMetric[];
+  /** The limit that runs out first. */
+  tightest: UsageMetric | null;
+  usedPercent: number | null;
+  tone: 'ok' | 'warning' | 'danger';
+  error: string | null;
+  status: ReturnType<typeof classifyQuotaItem>['status'];
+};
+
+export function metricUsedPercent(metric: UsageMetric): number | null {
+  if (metric.unlimited) return null;
+  const { sourcePercent, total, used, remaining } = metric;
+  const percent = sourcePercent != null ? sourcePercent
+    : total != null && total > 0 && used != null ? (used / total) * 100
+      : total != null && total > 0 && remaining != null ? ((total - remaining) / total) * 100
+        : null;
+  return percent == null || !Number.isFinite(percent) ? null : Math.max(0, Math.min(100, percent));
+}
+
+/** Failed queries and limits that run out come first; CLIs without a quota are only named. */
+export function buildQuotaList<T extends QuotaItem>(items: readonly T[]) {
+  const attention: QuotaRow<T>[] = [];
+  const rest: QuotaRow<T>[] = [];
+  const unsupported: string[] = [];
+  items.forEach((item, index) => {
+    const { status, errorMessages } = classifyQuotaItem(item);
+    if (status === 'unsupported') {
+      unsupported.push(item.name);
+      return;
+    }
+    const metrics = item.cache?.success?.result?.metrics ?? [];
+    let tightest: UsageMetric | null = null;
+    let usedPercent: number | null = null;
+    for (const metric of metrics) {
+      const percent = metricUsedPercent(metric);
+      if (!tightest || (percent ?? -1) > (usedPercent ?? -1)) {
+        tightest = metric;
+        usedPercent = percent;
+      }
+    }
+    const row: QuotaRow<T> = {
+      key: item.queryId || item.toolId || `${item.name}-${index}`,
+      item,
+      metrics,
+      tightest,
+      usedPercent,
+      tone: classifyQuotaProgressTone(usedPercent),
+      error: status === 'error' ? errorMessages.join(' · ') : null,
+      status,
+    };
+    (row.error || row.tone !== 'ok' ? attention : rest).push(row);
+  });
+  const urgency = (row: QuotaRow<T>) => (row.error ? 101 : row.usedPercent ?? 0);
+  attention.sort((a, b) => urgency(b) - urgency(a));
+  return { attention, rest, unsupported };
+}

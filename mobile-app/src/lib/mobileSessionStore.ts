@@ -43,6 +43,8 @@ export type HostWorkbenchCache = {
   acpHydrated: Record<string, boolean>;
   acpHistory: Record<string, AcpHistoryPagination>;
   acpSummaries: Record<string, AcpSessionSummary>;
+  /** When this phone last saw a session move, in milliseconds. */
+  acpActivity: Record<string, number>;
   ptySessions: Record<string, WorkbenchSession>;
   ptyGrids: Record<string, PtyGridState>;
   ptyOutputs: Record<string, PtyLiveChunk[]>;
@@ -146,6 +148,7 @@ function createEmptyHostCache(hostId: string): HostWorkbenchCache {
     acpHydrated: {},
     acpHistory: {},
     acpSummaries: {},
+    acpActivity: {},
     ptySessions: {},
     ptyGrids: {},
     ptyOutputs: {},
@@ -572,6 +575,7 @@ export class MobileSessionStore {
     const cache = this.getOrCreateCache(hostId);
     const existing = cache.acpSessions[sessionId];
     const isHydrated = Boolean(cache.acpHydrated[sessionId]);
+    cache.acpActivity[sessionId] = Date.now();
 
     if (!isHydrated) {
       const lastSnapshotIdx = findLastValidSnapshotEventIndex(events, sessionId);
@@ -930,6 +934,7 @@ export class MobileSessionStore {
     delete cache.acpHydrated[sessionId];
     delete cache.acpHistory[sessionId];
     delete cache.acpSummaries[sessionId];
+    delete cache.acpActivity[sessionId];
     delete cache.endedSessions[sessionId];
     this.clearUnhydratedBuffer(hostId, sessionId);
     this.configFingerprints.delete(this.sessionKey(hostId, sessionId));
@@ -1015,7 +1020,13 @@ export class MobileSessionStore {
       nextSummaries[s.id] = s;
       const existing = cache.acpSessions[s.id];
       const wasHydrated = Boolean(cache.acpHydrated[s.id]);
-      nextAcp[s.id] = acpSummaryToStubSnapshot(s, existing);
+      const known = cache.acpSummaries[s.id];
+      if (known && s.seq > known.seq) cache.acpActivity[s.id] = Date.now();
+      // A desktop fills in the current time when the CLI reports none: that is not when the session was used.
+      nextAcp[s.id] = acpSummaryToStubSnapshot(
+        s.updated_at === summary.generated_at ? { ...s, updated_at: 0 } : s,
+        existing,
+      );
       const seqAdvanced = Boolean(wasHydrated && existing && s.seq > existing.seq);
       const pendingReplacedWithPlaceholders = Boolean(
         wasHydrated &&
@@ -1146,6 +1157,19 @@ export class MobileSessionStore {
   getAcpSession(hostId: string | null | undefined, sessionId: string | null | undefined): AcpSessionSnapshot | null {
     if (!hostId || !sessionId) return null;
     return this.caches.get(hostId)?.acpSessions[sessionId] ?? null;
+  }
+
+  getAcpActivity(hostId: string | null | undefined): Readonly<Record<string, number>> {
+    return (hostId && this.caches.get(hostId)?.acpActivity) || {};
+  }
+
+  /** The newest sequence known per session. A list entry that was never opened has none of its own. */
+  getAcpVersions(hostId: string | null | undefined): Record<string, number> {
+    const cache = hostId ? this.caches.get(hostId) : null;
+    if (!cache) return {};
+    return Object.fromEntries(Object.values(cache.acpSessions).map((session) => [
+      session.id, Math.max(session.seq, cache.acpSummaries[session.id]?.seq ?? 0),
+    ]));
   }
 
   getAcpHistoryPagination(

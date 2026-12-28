@@ -50,6 +50,7 @@ import {
   type ReadingAnchor,
   type ScreenRoute as AppRoute,
 } from './models/companionModels';
+import type { HomeRow, HostAttention } from './models/homeModel';
 import type {
   AcpSessionSnapshot,
   ActiveSessionRoute,
@@ -73,26 +74,25 @@ import type {
   WorkbenchSummaryPayload,
 } from './types/companion';
 import { ChatScreen } from './components/ChatScreen';
-import { HomeScreen, type CrossHostAttention } from './components/HomeScreen';
+import { SearchScreen, type SearchState } from './components/home/SearchScreen';
+import { HomeScreen } from './components/HomeScreen';
 import { HostSwitcherSheet } from './components/HostSwitcherSheet';
 import {
-  IconBrandLeaf,
-  IconChart,
   IconChevronLeft,
   IconPanelRight,
-  IconPlus,
 } from './components/Icons';
 import { MobileThemeProvider } from './components/MobileThemeProvider';
 import { NewChatSheet, type InitialResumeTarget } from './components/NewChatSheet';
 import { OverviewScreen } from './components/OverviewScreen';
 import { PairingSheet } from './components/PairingSheet';
 import { SettingsScreen } from './components/SettingsScreen';
-import { Button } from './components/ui';
 import styles from './App.module.css';
 
 const TerminalScreen = lazy(() => import('./components/TerminalScreen'));
 const ACP_SNAPSHOT_TAIL_LIMIT = 200;
 const LAUNCH_CATALOG_TTL_MS = 60_000;
+/** How long the home list waits after a change on the desktop: at once for a new request, else calmly. */
+const HOME_REFRESH_MS = { request: 350, activity: 4000 };
 
 const DEFAULT_CONNECTION_STATUS: ConnectionStatus = {
   hostId: null,
@@ -193,6 +193,8 @@ function CompanionAppInner() {
   }, []);
 
   const [route, setRoute] = useState<ScreenRoute>({ screen: 'home' });
+  /** The search lies over home, so whatever is opened from it leads back to it. */
+  const [search, setSearch] = useState<SearchState | null>(null);
   const pwaInstall = usePwaInstall();
   const [bootstrapping, setBootstrapping] = useState(true);
   const [autoPairing, setAutoPairing] = useState(false);
@@ -257,6 +259,8 @@ function CompanionAppInner() {
 
   const workbenchReqRef = useRef(0);
   const loadingWorkbenchRef = useRef<number | null>(null);
+  /** The desktop reported activity while the list was not on the screen. */
+  const homeStaleRef = useRef(false);
   const connectingHostsRef = useRef(new Set<string>());
   const catalogCacheRef = useRef(new Map<string, { data: LaunchCatalogPayload; fetchedAt: number }>());
   const catalogRequestRef = useRef(0);
@@ -292,6 +296,7 @@ function CompanionAppInner() {
     ++workbenchReqRef.current;
     ++catalogRequestRef.current;
     setHandoffUnavailable(false);
+    setSearch(null);
     setRoute(routeAfterHostSwitch);
     setWorktreeRefreshTokens({});
     setWorktreeDiffCounts({});
@@ -591,6 +596,12 @@ function CompanionAppInner() {
     return () => timers.forEach((timer) => window.clearTimeout(timer));
   }, [activeHostId, connectionStatus.hostId, connectionStatus.sessionBindingId, connectionStatus.state,
     syncState, acpSessions.length, route.screen, loadWorkbench]);
+
+  useEffect(() => {
+    if (route.screen !== 'home' || !homeStaleRef.current || connRef.current.state !== 'connected') return;
+    homeStaleRef.current = false;
+    void loadWorkbench({ silent: true });
+  }, [route.screen, loadWorkbench]);
 
   const refreshConversations = useCallback(() => {
     setSyncState('pending');
@@ -916,6 +927,23 @@ function CompanionAppInner() {
       }, 350);
     };
 
+    // The desktop says that something moved, not what: states, times and requests come with the summary.
+    let homeTimer: number | undefined;
+    let homeDue = Infinity;
+    const refreshHome = (delay: number) => {
+      const due = Date.now() + delay;
+      if (due >= homeDue) return;
+      homeDue = due;
+      window.clearTimeout(homeTimer);
+      homeTimer = window.setTimeout(() => {
+        homeDue = Infinity;
+        if (!alive || connRef.current.state !== 'connected' || document.visibilityState !== 'visible') return;
+        if (routeRef.current.screen !== 'home' && window.innerWidth < 900) homeStaleRef.current = true;
+        else if (loadingWorkbenchRef.current === workbenchReqRef.current) refreshHome(delay);
+        else void loadWorkbench({ silent: true });
+      }, delay);
+    };
+
     subscribeCompanionEvents((event: CompanionEvent) => {
       if (!alive) return;
       switch (event.kind) {
@@ -1021,6 +1049,10 @@ function CompanionAppInner() {
               const unknown = items.find((item) => item.session_kind === 'acp' && item.session_id
                 && !mobileSessionStore.getAcpSession(hid, item.session_id));
               reconcileUnknownSession(hid, unknown?.session_id ?? undefined);
+              const waiting = (list: AttentionItem[] = []) =>
+                list.map((item) => `${item.item_id}:${item.pending_count}`).sort().join();
+              refreshHome(waiting(items) === waiting(attnByHostRef.current[hid])
+                ? HOME_REFRESH_MS.activity : HOME_REFRESH_MS.request);
             }
             const secrets = uniqueSecretNotices(ev.data.secret_notices ?? []);
             setAttentionByHost((prev) => {
@@ -1135,6 +1167,7 @@ function CompanionAppInner() {
     return () => {
       alive = false;
       window.clearTimeout(missingSessionTimer);
+      window.clearTimeout(homeTimer);
       cleanup?.();
     };
   }, [clearHostAttention, loadWorkbench, refreshAcpSnapshot, switchHostScopedState, syncHostAttention, updateHostConnectionStatus]);
@@ -1296,8 +1329,8 @@ function CompanionAppInner() {
     return counts;
   }, [hosts, activeHostId, connectionStatus, connectionStatusByHost, attention, secretNotices, attentionByHost, secretNoticesByHost]);
 
-  const otherHostsAttention = useMemo<CrossHostAttention[]>(() => {
-    const list: CrossHostAttention[] = [];
+  const otherHostsAttention = useMemo<HostAttention[]>(() => {
+    const list: HostAttention[] = [];
     for (const host of hosts) {
       if (host.hostId === activeHostId || host.enabled === false) continue;
       const st = connectionStatusByHost[host.hostId];
@@ -1454,15 +1487,14 @@ function CompanionAppInner() {
     [refreshAcpSnapshot],
   );
 
-  const handleOpenCrossHostAttention = useCallback(
-    async (entry: CrossHostAttention) => {
-      await handleSelectHost(entry.hostId);
-      if (activeHostIdRef.current !== entry.hostId) return;
-      if (entry.item.session_id && entry.item.session_kind === 'pty') {
-        setRoute({ screen: 'pty', sessionId: entry.item.session_id });
-      } else if (entry.item.session_id) {
-        await handleOpenSession(entry.item.session_id);
+  const handleOpenRow = useCallback(
+    async (row: HomeRow) => {
+      if (row.otherHost) {
+        await handleSelectHost(row.otherHost.hostId);
+        if (activeHostIdRef.current !== row.otherHost.hostId) return;
       }
+      if (row.kind === 'pty') setRoute({ screen: 'pty', sessionId: row.sessionId });
+      else await handleOpenSession(row.sessionId);
     },
     [handleSelectHost, handleOpenSession],
   );
@@ -1548,7 +1580,7 @@ function CompanionAppInner() {
     [loadWorkbench, switchHostScopedState, syncNotificationContext, updateHostConnectionStatus],
   );
 
-  const handleResumeFromOverview = useCallback((item: HistorySession) => {
+  const handleResumeHistory = useCallback((item: HistorySession) => {
     if (!item.nativeId) return;
     openNewChat({
       toolId: item.toolId,
@@ -1585,17 +1617,11 @@ function CompanionAppInner() {
   const activeSessionId =
     route.screen === 'chat' || route.screen === 'pty' ? route.sessionId : null;
 
+  const searching = route.screen === 'home' && search !== null && activeHostId !== null;
+
   const renderHomeScreen = (railMode: boolean) => (
     <HomeScreen
-      onRefreshConversations={refreshConversations}
-      pwaInstall={
-        bootstrapping ||
-        autoPairing ||
-        pairSheetOpen ||
-        (railMode && route.screen === 'settings')
-          ? null
-          : pwaInstall
-      }
+      pwaInstall={bootstrapping || autoPairing || pairSheetOpen || route.screen !== 'home' ? null : pwaInstall}
       bootstrapping={bootstrapping}
       autoPairing={autoPairing}
       hosts={hosts}
@@ -1607,17 +1633,22 @@ function CompanionAppInner() {
       otherHostsAttention={otherHostsAttention}
       sessions={acpSessions}
       terminals={terminals}
-      onOpenTerminal={(sessionId) => setRoute({ screen: 'pty', sessionId })}
       unattachedRemote={unattachedRemote}
       attachingId={attachingId}
       adapterCatalog={launchCatalog?.adapters ?? null}
       capabilities={capabilities}
       handoffUnavailable={handoffUnavailable}
+      onApplyUpdate={pwaUpdateAvailable && route.screen === 'home'
+        ? () => pwaSwRef.current?.applyUpdate() : undefined}
       onOpenHostSwitcher={() => {
         if (hosts.length === 0) setPairSheetOpen(true);
         else setHostSwitcherOpen(true);
       }}
       onOpenOverview={() => setRoute({ screen: 'overview' })}
+      onOpenSearch={() => {
+        setSearch({ query: '', toolId: 'all' });
+        setRoute({ screen: 'home' });
+      }}
       onOpenSettings={() => setRoute({ screen: 'settings', at: SETTINGS_ROOT })}
       onOpenPair={() => {
         setPairInitialUri(null);
@@ -1625,17 +1656,15 @@ function CompanionAppInner() {
         setPairSheetOpen(true);
       }}
       onRetryConnect={() => void handleConnectHost(activeHostId)}
+      onRefreshConversations={refreshConversations}
       onEnableActiveHost={() => {
         if (activeHostId) void handleToggleHostEnabled(activeHostId, true);
       }}
-      onOpenSession={(sid) => void handleOpenSession(sid)}
-      onOpenCrossHostAttention={(entry) => void handleOpenCrossHostAttention(entry)}
+      onOpenRow={(row) => void handleOpenRow(row)}
       onAttachRemote={(entry) => void handleAttachRemote(entry)}
       onOpenNewChat={() => openNewChat()}
-      railMode={railMode}
-      activeScreen={route.screen === 'newChat' ? 'home' : route.screen}
-      activeSessionId={activeSessionId}
-      onToggleCollapseRail={railMode ? () => setRailCollapsed(true) : undefined}
+      currentSessionId={railMode ? activeSessionId : null}
+      onCollapseRail={railMode ? () => setRailCollapsed(true) : undefined}
     />
   );
 
@@ -1679,47 +1708,34 @@ function CompanionAppInner() {
 
           <div key="main-canvas" className={styles.mainCanvas} data-testid="main-canvas">
 
-            {route.screen === 'home' && !showWideRail && renderHomeScreen(false)}
+            {route.screen === 'home' && !searching && !showWideRail && renderHomeScreen(false)}
 
-            {route.screen === 'home' && showWideRail && (
-              <div className={styles.wideEmpty} data-testid="wide-empty-canvas">
-                <div className={styles.wideEmptyMark}>
-                  <IconBrandLeaf size={36} />
-                </div>
-                <div className={styles.wideEmptyTitle}>
-                  {activeHost?.hostName ?? 'Cliora'}
-                </div>
-                <p className={styles.wideEmptyDesc}>{t('home.noConversationsHint')}</p>
-                <div className={styles.wideEmptyActions}>
-                  <Button
-                    variant="primary"
-                    disabled={!capabilities.canLaunchNormal}
-                    onClick={() => openNewChat()}
-                    data-testid="wide-empty-new-chat-btn"
-                  >
-                    <IconPlus size={18} />
-                    <span>{t('home.newChat')}</span>
-                  </Button>
-                  <Button
-                    onClick={() => setRoute({ screen: 'overview' })}
-                    data-testid="wide-empty-overview-btn"
-                  >
-                    <IconChart size={18} />
-                    <span>{t('overview.entry')}</span>
-                  </Button>
-                </div>
-              </div>
+            {route.screen === 'home' && !searching && showWideRail && (
+              <div className={styles.wideEmpty} data-testid="wide-empty-canvas">{t('home.wideEmpty')}</div>
+            )}
+
+            {searching && (
+              <SearchScreen
+                key={`search-${activeHostId}`}
+                hostId={activeHostId}
+                online={connectionStatus.state === 'connected' && !activeHostDisabled}
+                canResume={capabilities.canControl}
+                sessions={acpSessions}
+                terminals={terminals}
+                adapterCatalog={launchCatalog?.adapters ?? null}
+                search={search}
+                onChange={setSearch}
+                onOpenRow={(row) => void handleOpenRow(row)}
+                onResume={handleResumeHistory}
+                onBack={() => setSearch(null)}
+              />
             )}
 
             {route.screen === 'overview' && (
               <OverviewScreen
                 hostId={activeHostId}
-                hostName={activeHost?.hostName ?? ''}
-                capabilities={capabilities}
                 connectionStatus={connectionStatus}
-                adapterCatalog={null}
                 onBack={goBack}
-                onResumeHistory={handleResumeFromOverview}
                 onToast={showToast}
               />
             )}
@@ -1859,17 +1875,6 @@ function CompanionAppInner() {
           >
             <IconChevronLeft size={18} />
           </div>
-        )}
-
-        {/* PWA update pill */}
-        {pwaUpdateAvailable && (
-          <button
-            type="button"
-            className={styles.updatePill}
-            onClick={() => pwaSwRef.current?.applyUpdate()}
-          >
-            {t('pwa.updateAvailable')}
-          </button>
         )}
 
         {/* Subtle bottom toast */}

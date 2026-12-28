@@ -25,7 +25,8 @@ import type {
 import { BottomSheet } from './BottomSheet';
 import { readTextFromClipboard } from './clipboard';
 import { createWebQrScanner } from '../lib/webQrScanner';
-import { IconCamera, IconClipboard, IconDesktop, IconImage } from './Icons';
+import { IconCamera } from './Icons';
+import { Button } from './ui';
 import styles from './PairingSheet.module.css';
 
 type PairingSheetProps = {
@@ -68,6 +69,8 @@ export function PairingSheet({
   const openRef = useRef(open);
   openRef.current = open;
   const reqIdRef = useRef(0);
+  /** The conversation a redeemed short code leads to; it belongs to that link only. */
+  const redeemedRef = useRef<{ uri: string; target: ActiveSessionRoute | null } | null>(null);
 
   const stopWebScanner = useCallback(() => {
     reqIdRef.current += 1;
@@ -346,25 +349,23 @@ export function PairingSheet({
     setSubmitting(true);
     setError(null);
     try {
-      let targetUri = classified.normalized;
-      let targetRoute: ActiveSessionRoute | null = classified.targetSessionId
-        ? {
-            kind: classified.targetSessionKind ?? 'acp',
-            sessionId: classified.targetSessionId,
-          }
-        : null;
-
       if (classified.kind === 'short_code') {
+        // A code names no desktop. Show whose it is; connecting is a step of its own.
         const redeemed = await redeemPairingShortCode(classified.normalized);
-        targetUri = redeemed.uri;
-        if (redeemed.targetSessionId) {
-          targetRoute = {
-            kind: redeemed.targetSessionKind ?? 'acp',
-            sessionId: redeemed.targetSessionId,
-          };
-        }
+        redeemedRef.current = {
+          uri: redeemed.uri,
+          target: redeemed.targetSessionId
+            ? { kind: redeemed.targetSessionKind ?? 'acp', sessionId: redeemed.targetSessionId }
+            : null,
+        };
+        setPreview(null);
+        setUri(redeemed.uri);
+        return;
       }
-
+      const targetUri = classified.normalized;
+      const targetRoute: ActiveSessionRoute | null = classified.targetSessionId
+        ? { kind: classified.targetSessionKind ?? 'acp', sessionId: classified.targetSessionId }
+        : redeemedRef.current?.uri === uri ? redeemedRef.current.target : null;
       const outcome = await mobileApi.pairHost(targetUri, defaultDeviceName || null);
       onPaired(outcome, targetRoute);
     } catch (err) {
@@ -381,6 +382,11 @@ export function PairingSheet({
     }
   };
 
+  // One filled button at a time: scan first, connect once the code is recognised.
+  const canConnect = classified.kind === 'short_code' ? shortCodeAllowed : preview !== null;
+  const checking = classified.kind !== 'empty' && !canConnect && !visibleError;
+  const busy = scanning || submitting;
+
   return (
     <BottomSheet
       open={open}
@@ -389,114 +395,99 @@ export function PairingSheet({
         onClose();
       }}
       title={t('pair.oneStepTitle')}
-      subtitle={shortCodeAllowed ? t('pair.oneStepSubtitle') : t('pair.scanFullLink')}
       testId="pairing-sheet"
     >
       <div className={styles.stack}>
         {webScanning ? (
           <div className={styles.scannerBox}>
             <video ref={webVideoRef} className={styles.video} playsInline muted autoPlay />
-            <button
-              type="button"
-              className={styles.cancelScanBtn}
-              onClick={() => void handleCancelScan()}
-            >
-              {t('common.cancel')}
-            </button>
           </div>
-        ) : (
-          <button
-            type="button"
-            className={styles.scanBtn}
-            disabled={scanning || submitting}
-            onClick={() => void handleScanQr()}
-            data-testid="pair-scan-btn"
-          >
-            <IconCamera size={18} />
-            <span>{t('pair.scanBtn')}</span>
-          </button>
-        )}
-
-        <div className={styles.inputGroup}>
-          <textarea
-            className={styles.textarea}
-            rows={2}
-            readOnly={scanning || submitting}
-            value={uri}
-            onChange={(e) => changeInput(e.target.value)}
-            placeholder={shortCodeAllowed ? t('pair.inputPlaceholder') : t('pair.uriPlaceholderNative')}
-            autoCapitalize="off"
-            autoCorrect="off"
-            spellCheck={false}
-            data-testid="pair-uri-input"
-          />
-          <div className={styles.inputActions}>
-            <button
-              type="button"
-              className={styles.pasteBtn}
-              disabled={scanning || submitting}
-              onClick={() => void handlePaste()}
-              data-testid="pair-paste-btn"
-            >
-              <IconClipboard size={15} />
-              <span>{t('common.paste')}</span>
-            </button>
-            <input hidden type="file" accept="image/*" ref={imageInputRef} data-testid="pair-image-input"
-              onChange={(e) => {
-                const file = e.currentTarget.files?.[0];
-                e.currentTarget.value = '';
-                if (file) void scanImage(file);
-              }} />
-            <button type="button" className={styles.pasteBtn} disabled={scanning || submitting}
-              onClick={() => imageInputRef.current?.click()}>
-              <IconImage size={15} />
-              <span>{t('pair.scanImage')}</span>
-            </button>
+        ) : preview ? (
+          <div className={styles.preview} data-testid="pair-preview-card">
+            <strong>{preview.hostName}</strong>
+            <code>{preview.hostFingerprint}</code>
+            <p>{t('pair.compareFingerprint')}</p>
           </div>
-        </div>
-
-        {preview && (
-          <div className={styles.previewCard} data-testid="pair-preview-card">
-            <span className={styles.previewIcon}>
-              <IconDesktop size={18} />
-            </span>
-            <div className={styles.previewInfo}>
-              <div className={styles.previewName}>{preview.hostName}</div>
-              <div className={styles.previewFp}>{preview.hostFingerprint}</div>
-            </div>
-          </div>
+        ) : classified.kind === 'empty' && (
+          <p className={styles.hint}>{t('pair.where')}</p>
         )}
 
         {scanNotice && (
-          <div className={styles.notice} role="status">
-            <span>{scanNotice}</span>
+          <div className={styles.hint} role="status">
+            <p>{scanNotice}</p>
             {cameraDenied && !isWebCompanionRuntime() && (
-              <button
-                type="button"
-                className={styles.linkBtn}
-                onClick={() => void openNativeCameraSettings()}
-              >
+              <button type="button" className={styles.link} onClick={() => void openNativeCameraSettings()}>
                 {t('pair.openSettings')}
               </button>
             )}
           </div>
         )}
-
         {visibleError && (
-          <div className={styles.error} role="alert" data-testid="pair-error">
-            {visibleError}
-          </div>
+          <p className={styles.error} role="alert" data-testid="pair-error">{visibleError}</p>
         )}
 
-        <button
-          type="button"
-          className={styles.submitBtn}
-          disabled={classified.kind === 'empty' || scanning || submitting || (classified.kind === 'short_code' && !shortCodeAllowed)}
-          onClick={() => void handlePair()}
-          data-testid="pair-submit-btn"
-        >
-          {submitting ? t('pair.connectingBtn') : t('pair.connectBtn')}
-        </button>
+        {webScanning ? (
+          <Button block onClick={() => void handleCancelScan()}>{t('common.cancel')}</Button>
+        ) : (
+          <>
+            {(canConnect || checking) && (
+              <Button
+                variant="primary"
+                block
+                disabled={!canConnect || busy}
+                onClick={() => void handlePair()}
+                data-testid="pair-submit-btn"
+              >
+                {submitting ? t('pair.connectingBtn')
+                  : classified.kind === 'short_code' ? t('pair.nextBtn') : t('pair.connectBtn')}
+              </Button>
+            )}
+            {(!(canConnect || checking) || visibleError || scanNotice) && (
+              <Button
+                variant={canConnect || checking ? 'secondary' : 'primary'}
+                block
+                disabled={busy}
+                onClick={() => void handleScanQr()}
+                data-testid="pair-scan-btn"
+              >
+                <IconCamera size={20} />
+                {t(classified.kind === 'empty' ? 'pair.scanBtn' : 'pair.rescanBtn')}
+              </Button>
+            )}
+
+            <div className={styles.other}>
+              <input
+                className={styles.input}
+                readOnly={busy}
+                value={uri}
+                onChange={(e) => changeInput(e.target.value)}
+                placeholder={shortCodeAllowed ? t('pair.inputPlaceholder') : t('pair.uriPlaceholderNative')}
+                aria-label={shortCodeAllowed ? t('pair.inputPlaceholder') : t('pair.uriPlaceholderNative')}
+                autoCapitalize="off"
+                autoCorrect="off"
+                autoComplete="off"
+                spellCheck={false}
+                data-testid="pair-uri-input"
+              />
+              {!preview && <div className={styles.links}>
+                <button type="button" className={styles.link} disabled={busy} onClick={() => void handlePaste()}
+                  data-testid="pair-paste-btn">
+                  {t('common.paste')}
+                </button>
+                <button type="button" className={styles.link} disabled={busy}
+                  onClick={() => imageInputRef.current?.click()}>
+                  {t('pair.scanImage')}
+                </button>
+              </div>}
+            </div>
+          </>
+        )}
+        <input hidden type="file" accept="image/*" ref={imageInputRef} data-testid="pair-image-input"
+          onChange={(e) => {
+            const file = e.currentTarget.files?.[0];
+            e.currentTarget.value = '';
+            if (file) void scanImage(file);
+          }} />
       </div>
     </BottomSheet>
   );
