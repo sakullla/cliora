@@ -44,6 +44,12 @@
   margin-bottom: var(--space-4);
 }
 
+/* The same in the place of a row. */
+.explain {
+  composes: text;
+  padding: var(--space-2);
+}
+
 .warning {
   composes: lead;
   color: var(--warning);

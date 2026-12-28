@@ -115,9 +115,8 @@ export function SettingsScreen(props: SettingsScreenProps) {
           <NotificationsPage
             host={activeHost}
             status={activeHost && statusOf(activeHost.hostId)}
-            connectedHostIds={hosts
-              .filter(({ hostId }) => statusOf(hostId)?.state === 'connected')
-              .map(({ hostId }) => hostId)}
+            hosts={hosts}
+            statusOf={statusOf}
             deviceName={identity?.deviceName ?? null}
             permission={permission}
             onPermission={setPermission}

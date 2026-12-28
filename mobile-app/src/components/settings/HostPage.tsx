@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMobileI18n } from '../../i18n/mobileI18n';
-import { normalizeCommandError } from '../../lib/mobileClient';
+import { mobileApi, normalizeCommandError } from '../../lib/mobileClient';
 import type { ConnectionStatus, HostProfileSummary, RouteAttemptSummary, TransportKind } from '../../types/companion';
 import { BottomSheet } from '../BottomSheet';
 import { IconTrash } from '../Icons';
@@ -8,10 +8,11 @@ import type { SettingsScreenProps } from '../SettingsScreen';
 import { Button, IconButton, ListGroup, ListRow, Page, PageHeader, Select, SwitchRow } from '../ui';
 import { hostProblem, hostState, hostSummary } from './hostState';
 import styles from './settings.module.css';
+import { stopHostPush } from './webPush';
 
 type HostPageProps = Pick<
   SettingsScreenProps,
-  | 'activeHostId' | 'onBack' | 'onSelectHost' | 'onConnectHost' | 'onToggleHostEnabled'
+  | 'hosts' | 'activeHostId' | 'onBack' | 'onSelectHost' | 'onConnectHost' | 'onToggleHostEnabled'
   | 'onUpdateHostEndpoints' | 'onRemoveHost' | 'onToast'
 > & {
   host: HostProfileSummary;
@@ -31,12 +32,15 @@ function isWsUrl(raw: string): boolean {
 }
 
 export function HostPage({
-  host, status, activeHostId, onBack, onSelectHost, onConnectHost, onToggleHostEnabled, onUpdateHostEndpoints,
+  host, status, hosts, activeHostId, onBack, onSelectHost, onConnectHost, onToggleHostEnabled, onUpdateHostEndpoints,
   onRemoveHost, onRemoved, onToast,
 }: HostPageProps) {
   const { t } = useMobileI18n();
   const [busy, setBusy] = useState(false);
   const [sheet, setSheet] = useState<'routes' | 'diagnostics' | 'remove' | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  /** Push could not be stopped and the sheet says so: the next tap removes the host all the same. */
+  const [pushWarned, setPushWarned] = useState(false);
   const state = hostState(host, status);
   const enabled = host.enabled !== false;
 
@@ -49,6 +53,50 @@ export function HostPage({
     } finally {
       setBusy(false);
     }
+  };
+
+  const stopPush = () => stopHostPush(host, status, hosts.length === 1);
+
+  const toggle = async (next: boolean) => {
+    const push = next ? 'none' : await stopPush();
+    try {
+      await onToggleHostEnabled(host.hostId, next);
+    } catch (err) {
+      const { message } = normalizeCommandError(err);
+      onToast(push === 'stopped' ? `${message} ${t('settings.webPushStopped')}` : message);
+      return;
+    }
+    if (push === 'stopped') onToast(t('settings.webPushStopped'));
+    if (push === 'failed') onToast(t('settings.webPushStopFailed'));
+    if (push === 'unknown') onToast(t('settings.webPushStopUnknown'));
+  };
+
+  const openRemove = () => {
+    setRemoveError(null);
+    setPushWarned(false);
+    setSheet('remove');
+  };
+
+  const remove = async () => {
+    setRemoveError(null);
+    const push = await stopPush();
+    if (!pushWarned && (push === 'failed' || push === 'unknown')) {
+      setPushWarned(true);
+      setRemoveError(t(push === 'failed' ? 'settings.webPushStopFailed' : 'settings.webPushStopUnknown'));
+      return;
+    }
+    try {
+      await onRemoveHost(host.hostId);
+      // The app reports a failure in a toast instead of throwing, so look whether the host is gone.
+      if ((await mobileApi.listHosts()).hosts.some(({ hostId }) => hostId === host.hostId)) {
+        throw new Error(t('settings.removeHostFailed'));
+      }
+    } catch (err) {
+      const { message } = normalizeCommandError(err);
+      setRemoveError(push === 'stopped' ? `${message} ${t('settings.webPushStopped')}` : message);
+      return;
+    }
+    onRemoved();
   };
 
   return (
@@ -69,7 +117,7 @@ export function HostPage({
           note={t('settings.connectHostHint')}
           checked={enabled}
           disabled={busy}
-          onChange={(next) => void run(() => onToggleHostEnabled(host.hostId, next))}
+          onChange={(next) => void run(() => toggle(next))}
           testId="settings-host-enabled"
         />
         {enabled && state !== 'connected' && state !== 'revoked' && (
@@ -107,7 +155,7 @@ export function HostPage({
         <ListRow
           title={t('settings.removeHost')}
           danger
-          onClick={() => setSheet('remove')}
+          onClick={openRemove}
           testId="settings-host-remove"
         />
       </ListGroup>
@@ -146,18 +194,16 @@ export function HostPage({
       >
         <div className={styles.stack}>
           <p className={styles.text}>{t('settings.removeHostConfirm')}</p>
+          {removeError && <p className={styles.error} role="alert">{removeError}</p>}
           <div className={styles.actions}>
             <Button onClick={() => setSheet(null)}>{t('common.cancel')}</Button>
             <Button
               variant="danger"
               disabled={busy}
-              onClick={() => void run(async () => {
-                await onRemoveHost(host.hostId);
-                onRemoved();
-              })}
+              onClick={() => void run(remove)}
               data-testid="settings-remove-confirm"
             >
-              {t('settings.removeHost')}
+              {t(pushWarned ? 'settings.removeHostAnyway' : 'settings.removeHost')}
             </Button>
           </div>
         </div>

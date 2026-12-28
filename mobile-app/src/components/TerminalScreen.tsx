@@ -358,13 +358,14 @@ export default function TerminalScreen({
   };
 
   const send = useCallback(
-    async (text: string, clear = false) => {
+    async (text: string, line?: string) => {
       if (!writable) return;
       setSending(true);
       setError('');
       try {
         await remoteRpc.ptyWriteInput(sessionId, encodeUtf8Base64(text), hostId);
-        if (clear) setDraft('');
+        // The next line may have been typed while this one was on its way.
+        if (line !== undefined) setDraft((current) => (current === line ? '' : current));
       } catch (err) {
         setError(`${normalizeCommandError(err).message} · ${t('pty.verifyBeforeRetry')}`);
       } finally {
@@ -522,7 +523,7 @@ export default function TerminalScreen({
             onSubmit={(event) => {
               event.preventDefault();
               if (composingRef.current) return;
-              void send(draft + '\r', true);
+              void send(draft + '\r', draft);
             }}
           >
             <input

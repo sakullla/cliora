@@ -435,7 +435,10 @@ export function registerPwaServiceWorker(callbacks: {
   };
 }
 
-/** Subscribes the browser PushManager using the host's VAPID public key (R9). */
+/**
+ * Subscribes the browser PushManager using the host's VAPID public key (R9). A browser holds one subscription, bound
+ * to one key: one made for another key is ended first, because that host's pushes would be refused.
+ */
 export async function subscribeBrowserWebPush(vapidPublicKey: string): Promise<{
   endpoint: string;
   p256dh: string;
@@ -455,6 +458,10 @@ export async function subscribeBrowserWebPush(vapidPublicKey: string): Promise<{
 
   const registration = activeRegistration ?? (await navigator.serviceWorker.ready);
   let subscription = await registration.pushManager.getSubscription();
+  if (subscription && subscriptionKey(subscription) !== vapidPublicKey.replace(/=+$/, '')) {
+    if (!(await subscription.unsubscribe())) throw new Error('push_unsubscribe_failed');
+    subscription = null;
+  }
   if (!subscription) {
     subscription = await registration.pushManager.subscribe({
       userVisibleOnly: true,
@@ -480,15 +487,24 @@ async function browserPushSubscription(): Promise<PushSubscription | null> {
   return (await registration?.pushManager?.getSubscription()) ?? null;
 }
 
-/** A host may still list a subscription that this browser has given up while the host was offline. */
-export async function hasBrowserWebPush(): Promise<boolean> {
-  return Boolean(await browserPushSubscription().catch(() => null));
+/** `key` is the VAPID public key it was made for, or null in a browser that does not tell. */
+export type BrowserPush = { endpoint: string; key: string | null };
+
+function subscriptionKey(subscription: PushSubscription): string | null {
+  const key = subscription.options?.applicationServerKey;
+  return key ? arrayBufferToBase64Url(key) : null;
 }
 
-/** Ends the browser's push subscription and returns its endpoint, or null without one. Throws if it stays active. */
-export async function unsubscribeBrowserWebPush(): Promise<string | null> {
+export async function browserWebPush(): Promise<BrowserPush | null> {
+  const existing = await browserPushSubscription();
+  return existing && { endpoint: existing.endpoint, key: subscriptionKey(existing) };
+}
+
+/** Ends the browser's push subscription and returns what it was, or null without one. Throws if it stays active. */
+export async function unsubscribeBrowserWebPush(): Promise<BrowserPush | null> {
   const existing = await browserPushSubscription();
   if (!existing) return null;
+  const ended = { endpoint: existing.endpoint, key: subscriptionKey(existing) };
   if (!(await existing.unsubscribe())) throw new Error('push_unsubscribe_failed');
-  return existing.endpoint;
+  return ended;
 }

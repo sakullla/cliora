@@ -136,3 +136,33 @@ test('an open terminal follows a change of the system theme', async ({ page }) =
   const [dark, drawnDark] = await colors();
   expect(drawnDark).toBe(dark);
 });
+
+test('a line typed while the last one is being sent is kept', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await page.addInitScript(() => {
+    const win = window as any;
+    const bridge = win.__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    bridge.invoke = async (cmd: string, args: any) => {
+      if (args?.request?.method === 'pty_write_input') await new Promise<void>((resolve) => { win.finishSending = resolve; });
+      return invoke(cmd, args);
+    };
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('terminal-row-pty-hidden').click();
+  const input = page.getByTestId('terminal-input');
+  const send = page.getByTestId('terminal-send');
+  const finish = async () => {
+    await page.waitForFunction(() => (window as any).finishSending);
+    await page.evaluate(() => { (window as any).finishSending(); (window as any).finishSending = null; });
+  };
+  await input.fill('ls');
+  await send.click();
+  await input.fill('pwd');
+  await finish();
+  await expect(send).toBeEnabled();
+  await expect(input).toHaveValue('pwd');
+  await send.click();
+  await finish();
+  await expect(input).toHaveValue('');
+});

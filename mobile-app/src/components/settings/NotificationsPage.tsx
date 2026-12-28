@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useMobileI18n, type MobileMessageKey } from '../../i18n/mobileI18n';
 import {
   isNativeTauriRuntime,
@@ -10,25 +10,19 @@ import {
 import {
   deviceNotificationsEnabled,
   notificationEnabled,
-  pushResumePending,
   setDeviceNotificationsEnabled,
   setNotificationEnabled,
-  setPushResumePending,
   type NotificationKind,
 } from '../../lib/notificationPreferences';
-import {
-  evaluateWebPushContextSupport,
-  hasBrowserWebPush,
-  subscribeBrowserWebPush,
-  unsubscribeBrowserWebPush,
-} from '../../lib/pwaServiceWorker';
 import type {
   ConnectionStatus,
   HostProfileSummary,
   NotifyChannelsStatusPayload,
-  WebPushStatusPayload,
 } from '../../types/companion';
 import { ListGroup, ListRow, Page, PageHeader, SwitchRow } from '../ui';
+import styles from './settings.module.css';
+import { silencePush } from './webPush';
+import { WebPushGroup } from './WebPushGroup';
 
 const KINDS: Array<{ kind: NotificationKind; label: MobileMessageKey }> = [
   { kind: 'approval', label: 'settings.notifApproval' },
@@ -40,7 +34,8 @@ const KINDS: Array<{ kind: NotificationKind; label: MobileMessageKey }> = [
 type NotificationsPageProps = {
   host: HostProfileSummary | null;
   status: ConnectionStatus | null;
-  connectedHostIds: string[];
+  hosts: HostProfileSummary[];
+  statusOf: (hostId: string) => ConnectionStatus | null;
   deviceName: string | null;
   permission: NotificationPermission | null;
   onPermission: (permission: NotificationPermission | null) => void;
@@ -51,7 +46,9 @@ type NotificationsPageProps = {
 };
 
 export function NotificationsPage(props: NotificationsPageProps) {
-  const { host, status, connectedHostIds, permission, onPermission, onChange, onBack, onToast } = props;
+  const {
+    host, status, hosts, statusOf, deviceName, permission, onPermission, onChange, onBack, onToast,
+  } = props;
   const { t } = useMobileI18n();
   const [enabled, setEnabled] = useState(deviceNotificationsEnabled);
   const [busy, setBusy] = useState(false);
@@ -66,12 +63,7 @@ export function NotificationsPage(props: NotificationsPageProps) {
     apply(next);
     try {
       await onChange();
-      if (!next && !isNativeTauriRuntime()) {
-        if (await unsubscribeBrowserWebPush()) setPushResumePending(true);
-        // The browser has given up the subscription, so nothing arrives any more. Hosts that are online drop
-        // their copy now; one that is offline drops it when its next push is refused.
-        for (const hostId of connectedHostIds) void remoteRpc.webPushUnsubscribe(null, hostId).catch(() => {});
-      }
+      if (!next && !isNativeTauriRuntime()) await silencePush(hosts, statusOf);
     } catch (err) {
       // Do not claim silence that was not reached.
       apply(!next);
@@ -136,114 +128,20 @@ export function NotificationsPage(props: NotificationsPageProps) {
         </ListGroup>
       )}
 
-      {enabled && host && !isNativeTauriRuntime() && <WebPushGroup {...props} key={host.hostId} host={host} />}
-      {host && <ChannelsGroup host={host} status={status} onToast={onToast} />}
-    </Page>
-  );
-}
-
-/** Push that the browser receives while the page is closed. It needs HTTPS, a permission and the host's consent. */
-function WebPushGroup({
-  host, status, deviceName, permission, onPermission, onToast,
-}: NotificationsPageProps & { host: HostProfileSummary }) {
-  const { t } = useMobileI18n();
-  const { hostId } = host;
-  const support = useMemo(() => evaluateWebPushContextSupport(), []);
-  const connected = status?.state === 'connected';
-  const relayed = status?.activeTransport === 'relay';
-  const [push, setPush] = useState<WebPushStatusPayload | 'loading' | 'failed'>('loading');
-  const [busy, setBusy] = useState(false);
-
-  const load = useCallback(async () => {
-    const [next, inBrowser] = await Promise.all([remoteRpc.webPushStatus(hostId), hasBrowserWebPush()]);
-    return { ...next, subscribed: next.subscribed && inBrowser };
-  }, [hostId]);
-
-  useEffect(() => {
-    if (!support.supported || !connected) return;
-    let current = true;
-    setPush('loading');
-    load().then((next) => current && setPush(next), () => current && setPush('failed'));
-    return () => { current = false; };
-  }, [support.supported, connected, load]);
-
-  const usable = typeof push === 'object' && push.enabled && push.supported && push.vapid_public_key ? push : null;
-  const blockedByRelay = Boolean(usable && relayed && !usable.relay_push_available && !usable.subscribed);
-  const ready = support.supported && connected && permission !== 'denied' && usable && !blockedByRelay ? usable : null;
-
-  const change = async (on: boolean) => {
-    if (!ready?.vapid_public_key) return;
-    setBusy(true);
-    setPushResumePending(false);
-    try {
-      if (on) {
-        const subscription = await subscribeBrowserWebPush(ready.vapid_public_key);
-        onPermission('granted');
-        setPush(await remoteRpc.webPushSubscribe({ ...subscription, label: deviceName }, hostId));
-      } else {
-        setPush(await remoteRpc.webPushUnsubscribe(await unsubscribeBrowserWebPush(), hostId));
-      }
-    } catch (err) {
-      const { message } = normalizeCommandError(err);
-      onToast(message === 'notification_permission_denied' ? t('hosts.webPushPermissionDenied') : message);
-      await load().then(setPush, () => setPush('failed'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  // Push was on before the phone was silenced: bring it back for the host in use, without asking for anything.
-  const changeRef = useRef(change);
-  changeRef.current = change;
-  const resume = Boolean(ready && !ready.subscribed && permission === 'granted');
-  useEffect(() => {
-    if (resume && pushResumePending()) void changeRef.current(true);
-  }, [resume]);
-
-  const reason = (): { id: string; text: string } | null => {
-    if (!support.supported) {
-      if (support.reason === 'ios_requires_homescreen') return { id: 'ios', text: t('settings.webPushIosHomeScreen') };
-      if (support.reason === 'insecure_http') return { id: 'http', text: t('settings.webPushHttpHint') };
-      return { id: 'unsupported', text: t('settings.webPushUnsupported') };
-    }
-    if (!connected) {
-      return { id: 'offline', text: t(pushResumePending() ? 'settings.webPushResume' : 'settings.webPushOffline') };
-    }
-    if (permission === 'denied') return { id: 'denied', text: t('settings.webPushDenied') };
-    if (push === 'failed') return { id: 'failed', text: t('settings.loadFailed') };
-    if (push !== 'loading' && !usable) return { id: 'host-disabled', text: t('hosts.webPushHostDisabled') };
-    if (blockedByRelay) return { id: 'relay-disabled', text: t('settings.webPushRelayDisabled') };
-    return null;
-  };
-  const unavailable = reason();
-
-  return (
-    <ListGroup note={t('settings.webPushKinds')} testId="settings-webpush-section">
-      {unavailable ? (
-        <ListRow
-          title={t('settings.webPush')}
-          note={unavailable.text}
-          wrapNote
-          onClick={unavailable.id === 'failed'
-            ? () => { setPush('loading'); void load().then(setPush, () => setPush('failed')); }
-            : undefined}
-          testId={`webpush-reason-${unavailable.id}`}
-        />
-      ) : !ready ? (
-        <ListRow title={t('settings.webPush')} note={t('common.loading')} testId="webpush-status-loading" />
-      ) : (
-        <SwitchRow
-          title={t('settings.webPush')}
-          note={!ready.relay_push_available && host.hasRelayToken
-            ? <span data-testid="webpush-relay-hint">{t('settings.webPushRelayDisabled')}</span>
-            : t('hosts.webPushPrivacyHint')}
-          checked={ready.subscribed}
-          disabled={busy}
-          onChange={(next) => void change(next)}
-          testId="settings-webpush-toggle-btn"
+      {enabled && host && !isNativeTauriRuntime() && (
+        <WebPushGroup
+          key={host.hostId}
+          host={host}
+          hosts={hosts}
+          statusOf={statusOf}
+          deviceName={deviceName}
+          permission={permission}
+          onPermission={onPermission}
+          onToast={onToast}
         />
       )}
-    </ListGroup>
+      {host && <ChannelsGroup host={host} status={status} onToast={onToast} />}
+    </Page>
   );
 }
 
@@ -290,9 +188,9 @@ function ChannelsGroup({
   };
 
   const rows = () => {
-    if (!connected) return <ListRow title={t('hosts.pushOfflineHint')} />;
+    if (!connected) return <p className={styles.explain}>{t('hosts.pushOfflineHint')}</p>;
     if (channels === 'loading') return <ListRow title={t('common.loading')} />;
-    if (channels === 'unsupported') return <ListRow title={t('hosts.pushUnsupportedHost')} />;
+    if (channels === 'unsupported') return <p className={styles.explain}>{t('hosts.pushUnsupportedHost')}</p>;
     if (channels === 'failed') {
       return (
         <ListRow
@@ -302,7 +200,7 @@ function ChannelsGroup({
         />
       );
     }
-    if (channels.channels.length === 0) return <ListRow title={t('settings.notifyChannelsEmpty')} />;
+    if (channels.channels.length === 0) return <p className={styles.explain}>{t('settings.notifyChannelsEmpty')}</p>;
     return channels.channels.map((channel) => (
       <ListRow
         key={channel.id}

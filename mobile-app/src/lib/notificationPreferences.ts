@@ -54,7 +54,7 @@ function write(key: string, value: string | null) {
 }
 
 const DEVICE_KEY = 'cliora.mobile.notifications.device';
-const RESUME_PUSH_KEY = 'cliora.mobile.notifications.resumePush';
+const PUSH_OWNER_KEY = 'cliora.mobile.notifications.pushOwner';
 
 /** The switch for the whole phone. It leaves the choice of kinds alone. */
 export function deviceNotificationsEnabled(): boolean {
@@ -65,13 +65,24 @@ export function setDeviceNotificationsEnabled(enabled: boolean) {
   write(DEVICE_KEY, enabled ? null : 'off');
 }
 
-/** Browser push was on when the phone was silenced: subscribe again once it may speak. */
-export function pushResumePending(): boolean {
-  return read(RESUME_PUSH_KEY) === 'on';
+/**
+ * The host that the browser's one push subscription belongs to. The name stays readable after the host is removed.
+ * Without an endpoint, push was on when the phone was silenced and comes back for this host only.
+ */
+export type PushOwner = { hostId: string; hostName: string; endpoint: string | null };
+
+export function pushOwner(): PushOwner | null {
+  try {
+    const value = JSON.parse(read(PUSH_OWNER_KEY) ?? 'null') as PushOwner | null;
+    return value && typeof value.hostId === 'string' && typeof value.hostName === 'string'
+      && (value.endpoint === null || typeof value.endpoint === 'string') ? value : null;
+  } catch {
+    return null;
+  }
 }
 
-export function setPushResumePending(pending: boolean) {
-  write(RESUME_PUSH_KEY, pending ? 'on' : null);
+export function setPushOwner(owner: PushOwner | null) {
+  write(PUSH_OWNER_KEY, owner && JSON.stringify(owner));
 }
 
 function preferenceKey(hostId: string, kind: string): string {

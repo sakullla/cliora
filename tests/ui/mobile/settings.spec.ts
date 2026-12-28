@@ -10,37 +10,171 @@ const back = (page: Page) => page.getByTestId('settings-back-btn').click();
 const mutedByHost = (page: Page) =>
   page.evaluate(() => (window as any).__MOBILE_TEST__.notificationContext?.mutedByHost);
 
-/** A browser with push: a registration that remembers its subscription over reloads. */
-async function installPush(page: Page, options: { subscribed: boolean; refuseToEnd?: boolean }) {
-  await page.addInitScript(({ subscribed, refuseToEnd }) => {
+type PushOptions = {
+  /** The host whose key the browser's subscription was made for when the test starts. */
+  subscribed?: 'host-studio' | 'host-macmini' | 'host-gone';
+  /** The subscription comes from a version that did not record its host. */
+  legacy?: boolean;
+  /** The browser does not tell the key of a subscription. */
+  hideKey?: boolean;
+  /** Hosts that list a subscription of this phone which no longer exists. */
+  stale?: string[];
+  readonly?: string[];
+  offline?: string[];
+  removeFails?: boolean;
+};
+
+/**
+ * A browser with one push subscription, and two desktops that each know their own subscriptions and have a key of
+ * their own. Everything survives a reload. `window.pushTest` switches failures on and off during a test.
+ */
+async function installPush(page: Page, options: PushOptions = {}) {
+  await installBridge(page, { pendingMode: 'none' });
+  await page.addInitScript((opts) => {
     const win = window as any;
-    if (sessionStorage.getItem('push') === null) sessionStorage.setItem('push', subscribed ? 'on' : 'off');
+    const keys: Record<string, string> = { 'host-studio': 'BAAA', 'host-macmini': 'BBBB', 'host-gone': 'BCCC' };
+    const names: Record<string, string> = { 'host-studio': 'Studio-Linux', 'host-macmini': 'MacMini-Build', 'host-gone': 'Old-Host' };
+    const read = () => JSON.parse(sessionStorage.getItem('push')!);
+    const write = (change: (state: any) => void) => {
+      const state = read();
+      change(state);
+      sessionStorage.setItem('push', JSON.stringify(state));
+    };
+    if (sessionStorage.getItem('push') === null) {
+      const first = 'https://push.example/1';
+      const known: Record<string, string[]> = { 'host-studio': [], 'host-macmini': [], 'host-gone': [] };
+      for (const host of opts.stale ?? []) known[host].push('https://push.example/stale');
+      if (opts.subscribed) known[opts.subscribed].push(first);
+      sessionStorage.setItem('push', JSON.stringify({
+        count: 1, known, browser: opts.subscribed ? { endpoint: first, key: keys[opts.subscribed] } : null,
+      }));
+      if (opts.subscribed && !opts.legacy) {
+        localStorage.setItem('cliora.mobile.notifications.pushOwner', JSON.stringify({
+          hostId: opts.subscribed, hostName: names[opts.subscribed], endpoint: first,
+        }));
+      }
+    }
+
+    win.pushTest = { refuseToEnd: false, refuseNew: false, refuseHost: null, removeFails: Boolean(opts.removeFails) };
     win.Notification = { permission: 'granted', requestPermission: () => Promise.resolve('granted') };
-    const subscription = {
-      endpoint: 'https://push.example/1',
+    const bytes = (key: string) => Uint8Array.from(atob(key), (char) => char.charCodeAt(0)).buffer;
+    const text = (key: Uint8Array) => btoa(String.fromCharCode(...key));
+    const wrap = (sub: any) => sub && {
+      endpoint: sub.endpoint,
+      options: { applicationServerKey: opts.hideKey ? null : bytes(sub.key) },
       getKey: () => new Uint8Array([1, 2, 3]).buffer,
       unsubscribe: async () => {
-        if (refuseToEnd) return false;
-        sessionStorage.setItem('push', 'off');
+        if (win.pushTest.refuseToEnd) return false;
+        write((state) => { state.browser = null; });
         return true;
       },
     };
     const registration = { pushManager: {
-      getSubscription: async () => (sessionStorage.getItem('push') === 'on' ? subscription : null),
-      subscribe: async () => { sessionStorage.setItem('push', 'on'); return subscription; },
+      getSubscription: async () => wrap(read().browser),
+      subscribe: async ({ applicationServerKey }: any) => {
+        if (win.pushTest.refuseNew) throw new Error('push service down');
+        write((state) => {
+          state.count += 1;
+          state.browser = { endpoint: `https://push.example/${state.count}`, key: text(applicationServerKey) };
+        });
+        return wrap(read().browser);
+      },
     } };
     Object.defineProperty(navigator, 'serviceWorker', { value: {
       ready: Promise.resolve(registration), getRegistration: async () => registration,
       addEventListener() {}, removeEventListener() {},
     } });
+
+    const bridge = win.__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    const calls: string[] = win.pushCalls = [];
+    const patchHost = (host: any) => host && {
+      ...host,
+      permission: opts.readonly?.includes(host.hostId) ? 'readonly' : 'control',
+      enabled: !read().disabled?.includes(host.hostId),
+    };
+    const patchStatus = (status: any) => {
+      if (!status?.hostId) return status;
+      const { enabled, permission } = patchHost(status);
+      return {
+        ...status, permission,
+        state: !enabled || win.pushTest.offline.includes(status.hostId) ? 'host_offline' : 'connected',
+      };
+    };
+    win.pushTest.offline = opts.offline ?? [];
+    bridge.invoke = async (cmd: string, args: any = {}) => {
+      const method: string = args.request?.method ?? '';
+      if (cmd === 'mobile_send_rpc' && method.startsWith('web_push')) {
+        const { hostId, request: { params = {} } } = args;
+        if (win.pushTest.offline.includes(hostId)) throw { code: 'host_offline', message: 'offline' };
+        if (method !== 'web_push_status') {
+          calls.push(`${method.replace('web_push_', '')} ${hostId}`);
+          if (opts.readonly?.includes(hostId)) throw { code: 'permission_denied', message: 'read-only' };
+          if (win.pushTest.refuseHost === hostId) throw { code: 'internal_error', message: 'desktop refused' };
+          write((state) => {
+            state.known[hostId] = method === 'web_push_subscribe'
+              ? [...state.known[hostId], params.endpoint]
+              : state.known[hostId].filter((item: string) => params.endpoint && item !== params.endpoint);
+          });
+        }
+        const count = read().known[hostId].length;
+        return { kind: 'web_push_status', payload: {
+          enabled: true, supported: true, vapid_public_key: keys[hostId], subscribed: count > 0,
+          subscription_count: count, relay_push_available: true,
+        } };
+      }
+      if (cmd === 'mobile_remove_host') {
+        if (win.pushTest.removeFails) throw { code: 'internal_error', message: 'disk full' };
+        calls.push(`remove ${args.hostId}`);
+      }
+      if (cmd === 'mobile_set_host_enabled') {
+        calls.push(`${args.enabled ? 'enable' : 'disable'} ${args.hostId}`);
+        write((state) => { state.disabled = args.enabled ? [] : [args.hostId]; });
+        return patchHost((await invoke('mobile_list_hosts')).hosts.find((host: any) => host.hostId === args.hostId));
+      }
+      const result = await invoke(cmd, args);
+      if (result?.hosts) return { ...result, hosts: result.hosts.map(patchHost) };
+      if (cmd === 'mobile_get_all_connection_statuses' || cmd === 'mobile_connect_enabled_hosts') {
+        return Object.fromEntries(Object.entries(result).map(([id, status]) => [id, patchStatus(status)]));
+      }
+      return result?.state ? patchStatus(result) : result;
+    };
   }, options);
+  await page.goto(baseUrl);
+  await openSettings(page);
 }
-const browserPush = (page: Page) => page.evaluate(() => sessionStorage.getItem('push'));
-const pushStatus = (subscribed: boolean) => ({ kind: 'web_push_status', payload: {
-  enabled: true, supported: true, vapid_public_key: 'BEl62iUY', subscribed, subscription_count: 1, relay_push_available: true,
-} });
-const methods = (page: Page) =>
-  page.evaluate(() => (window as any).__MOBILE_TEST__.getRpcLog().map((call: any) => call.method));
+
+type PushSnapshot = { browser: 'host-studio' | 'host-macmini' | 'host-gone' | null; reaches: string[]; calls: string[] };
+/** Whose key the browser's subscription has, the hosts whose pushes really arrive, and what the hosts were asked. */
+const pushState = (page: Page): Promise<PushSnapshot> => page.evaluate(() => {
+  const { browser, known } = JSON.parse(sessionStorage.getItem('push')!);
+  const keys: Record<string, any> = { BAAA: 'host-studio', BBBB: 'host-macmini', BCCC: 'host-gone' };
+  const host = browser && keys[browser.key];
+  return {
+    browser: host,
+    reaches: host && known[host].includes(browser.endpoint) ? [host] : [],
+    calls: (window as any).pushCalls,
+  };
+});
+const setPushTest = (page: Page, change: Record<string, unknown>) =>
+  page.evaluate((value) => Object.assign((window as any).pushTest, value), change);
+const pushSwitch = (page: Page) => page.getByTestId('settings-webpush-toggle-btn');
+const pushGroup = (page: Page) => page.getByTestId('settings-webpush-section');
+const openNotifications = (page: Page) => page.getByTestId('settings-open-notifications').click();
+async function useHost(page: Page, hostId: string) {
+  await page.getByTestId('settings-open-hosts').click();
+  await page.getByTestId(`settings-host-${hostId}`).click();
+  await page.getByTestId('settings-host-switch').click();
+  await expect(page.getByTestId('settings-host-switch')).toHaveCount(0);
+  await back(page);
+  await back(page);
+}
+async function switchPhone(page: Page, on: boolean) {
+  const device = page.getByTestId('settings-notif-device');
+  await device.click();
+  await expect(device).toHaveAttribute('aria-checked', String(on));
+  await expect(device).toBeEnabled();
+}
 
 test('the first screen fits a phone, shows every current value, and Back leaves one level at a time', async ({ page }) => {
   await installBridge(page, { pendingMode: 'none' });
@@ -137,59 +271,285 @@ test('a silenced web companion shows neither its own notice nor a browser notifi
   await expect.poll(shown).toBe(2);
 });
 
-test('the phone switch ends browser push and brings it back for the host in use', async ({ page }) => {
-  await installPush(page, { subscribed: true });
-  await installBridge(page, { pendingMode: 'none', rpcResults: {
-    web_push_status: pushStatus(true), web_push_subscribe: pushStatus(true), web_push_unsubscribe: pushStatus(false),
-  } });
-  await page.goto(baseUrl);
-  await openSettings(page, 'settings-open-notifications');
-  const push = page.getByTestId('settings-webpush-toggle-btn');
-  await expect(push).toHaveAttribute('aria-checked', 'true');
-  await expect(page.getByTestId('settings-webpush-section')).toContainText('不区分上面的类型');
+test('the phone switch ends browser push and brings it back', async ({ page }) => {
+  await installPush(page, { subscribed: 'host-studio' });
+  await openNotifications(page);
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'true');
+  await expect(pushGroup(page)).toContainText('现在由 Studio-Linux 推送');
+  await expect(pushGroup(page)).toContainText('不区分上面的类型');
 
-  await page.getByTestId('settings-notif-device').click();
-  await expect.poll(() => browserPush(page)).toBe('off');
-  await expect(push).toHaveCount(0);
-  await expect.poll(() => methods(page)).toContain('web_push_unsubscribe');
-  expect(await methods(page)).not.toContain('web_push_subscribe');
+  await switchPhone(page, false);
+  await expect(pushSwitch(page)).toHaveCount(0);
+  await expect.poll(() => pushState(page)).toMatchObject({ browser: null, calls: expect.arrayContaining(['unsubscribe host-studio']) });
 
-  await page.getByTestId('settings-notif-device').click();
-  await expect.poll(() => browserPush(page)).toBe('on');
-  await expect(push).toHaveAttribute('aria-checked', 'true');
-  expect(await methods(page)).toContain('web_push_subscribe');
+  await switchPhone(page, true);
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'true');
+  expect((await pushState(page)).reaches).toEqual(['host-studio']);
 
   // Turned off by hand, it stays off when the phone is silenced and may speak again.
-  await push.click();
-  await expect.poll(() => browserPush(page)).toBe('off');
-  await page.getByTestId('settings-notif-device').click();
-  await expect(push).toHaveCount(0);
-  await page.getByTestId('settings-notif-device').click();
-  await expect(push).toHaveAttribute('aria-checked', 'false');
-  expect(await browserPush(page)).toBe('off');
+  await pushSwitch(page).click();
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'false');
+  await switchPhone(page, false);
+  await switchPhone(page, true);
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'false');
+  expect((await pushState(page)).browser).toBeNull();
+});
+
+test('the phone switch brings push back for its own host while another host is in use', async ({ page }) => {
+  await installPush(page, { subscribed: 'host-studio' });
+  await useHost(page, 'host-macmini');
+  await openNotifications(page);
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'false');
+  await expect(pushGroup(page)).toContainText('现在由 Studio-Linux 推送');
+  await switchPhone(page, false);
+  expect((await pushState(page)).browser).toBeNull();
+  await switchPhone(page, true);
+  await expect.poll(async () => (await pushState(page)).reaches).toEqual(['host-studio']);
+  await expect(pushGroup(page)).toContainText('现在由 Studio-Linux 推送');
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'false');
+  expect((await pushState(page)).calls).not.toContain('subscribe host-macmini');
+});
+
+for (const { name, options, change, text } of [
+  { name: 'offline', options: {}, change: { offline: ['host-studio'] }, text: 'Studio-Linux 离线' },
+  { name: 'read-only', options: { readonly: ['host-studio'] }, change: {}, text: '只读权限' },
+]) {
+  test(`push does not come back for a host that is ${name}, says why, and goes to no other host`, async ({ page }) => {
+    await installPush(page, { subscribed: 'host-studio', ...options });
+    await setPushTest(page, change);
+    await useHost(page, 'host-macmini');
+    if (name === 'offline') {
+      await page.getByTestId('settings-open-hosts').click();
+      await page.getByTestId('settings-host-host-studio').click();
+      await page.getByTestId('settings-host-switch').click();
+      await expect(page.getByTestId('settings-host-state')).toContainText('离线');
+      await back(page);
+      await back(page);
+      await useHost(page, 'host-macmini');
+    }
+    await openNotifications(page);
+    await switchPhone(page, false);
+    await switchPhone(page, true);
+    await expect(page.getByTestId('webpush-not-resumed')).toContainText(text);
+    await expect(page.getByTestId('webpush-not-resumed')).toContainText('打开此页会自动恢复');
+    await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'false');
+    const state = await pushState(page);
+    expect(state.browser).toBeNull();
+    expect(state.calls.filter((call) => call.startsWith('subscribe'))).toEqual([]);
+  });
+}
+
+test('push does not come back for a host removed meanwhile, and the note can be dismissed', async ({ page }) => {
+  await installPush(page, { subscribed: 'host-studio' });
+  await openNotifications(page);
+  await switchPhone(page, false);
+  await back(page);
+  await page.getByTestId('settings-open-hosts').click();
+  await page.getByTestId('settings-host-host-studio').click();
+  await page.getByTestId('settings-host-remove').click();
+  await page.getByTestId('settings-remove-confirm').click();
+  await expect(page.getByTestId('settings-host-host-studio')).toHaveCount(0);
+  await back(page);
+  await openNotifications(page);
+  await switchPhone(page, true);
+  await expect(page.getByTestId('webpush-not-resumed')).toContainText('Studio-Linux 已移除');
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'false');
+  expect((await pushState(page)).browser).toBeNull();
+  await page.getByTestId('webpush-not-resumed').click();
+  await expect(page.getByTestId('webpush-not-resumed')).toHaveCount(0);
+});
+
+test('a failed return of push is explained and can be tried again', async ({ page }) => {
+  await installPush(page, { subscribed: 'host-studio' });
+  await openNotifications(page);
+  await switchPhone(page, false);
+  await setPushTest(page, { refuseHost: 'host-studio' });
+  await switchPhone(page, true);
+  const row = page.getByTestId('webpush-not-resumed');
+  await expect(row).toContainText('desktop refused');
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'false');
+  expect((await pushState(page)).browser).toBeNull();
+  await setPushTest(page, { refuseHost: null });
+  await row.click();
+  await expect(row).toHaveCount(0);
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'true');
+  expect((await pushState(page)).reaches).toEqual(['host-studio']);
+});
+
+test('a host with an old endpoint is not shown as on, and taking push over asks first', async ({ page }) => {
+  await installPush(page, { subscribed: 'host-studio', stale: ['host-macmini'] });
+  await useHost(page, 'host-macmini');
+  await openNotifications(page);
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'false');
+
+  await pushSwitch(page).click();
+  const sheet = page.getByTestId('webpush-move-sheet');
+  await expect(sheet).toContainText('Studio-Linux 的后台推送会停止');
+  await closeSheet(page, 'webpush-move-sheet');
+  expect((await pushState(page)).reaches).toEqual(['host-studio']);
+
+  await pushSwitch(page).click();
+  await page.getByTestId('webpush-move-confirm').click();
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'true');
+  await expect(pushGroup(page)).toContainText('现在由 MacMini-Build 推送');
+  // The subscription was made again with the key of the new host, and the old host was told.
+  await expect.poll(() => pushState(page)).toMatchObject({
+    browser: 'host-macmini', reaches: ['host-macmini'], calls: ['subscribe host-macmini', 'unsubscribe host-studio'],
+  });
+  await back(page);
+  await useHost(page, 'host-studio');
+  await openNotifications(page);
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'false');
+});
+
+for (const { name, change, reaches, toast } of [
+  { name: 'the browser keeps the old one', change: { refuseToEnd: true }, reaches: ['host-studio'], toast: 'push_unsubscribe_failed' },
+  { name: 'the push service refuses', change: { refuseNew: true }, reaches: [], toast: 'Studio-Linux 的后台推送也已停止' },
+  { name: 'the new host refuses', change: { refuseHost: 'host-macmini' }, reaches: [], toast: 'Studio-Linux 的后台推送也已停止' },
+]) {
+  test(`taking push over shows what is left when ${name}`, async ({ page }) => {
+    await installPush(page, { subscribed: 'host-studio' });
+    await useHost(page, 'host-macmini');
+    await openNotifications(page);
+    await setPushTest(page, change);
+    await pushSwitch(page).click();
+    await page.getByTestId('webpush-move-confirm').click();
+    await expect(page.getByTestId('mobile-toast')).toContainText(toast);
+    await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'false');
+    await expect(pushGroup(page)).toContainText(reaches.length ? '现在由 Studio-Linux 推送' : '后台推送不区分');
+    if (!reaches.length) await expect(pushGroup(page)).not.toContainText('现在由');
+    expect(await pushState(page)).toMatchObject({ browser: reaches[0] ?? null, reaches });
+  });
+}
+
+test('push of an earlier version counts for the host whose key it has', async ({ page }) => {
+  await installPush(page, { subscribed: 'host-studio', legacy: true });
+  await useHost(page, 'host-macmini');
+  await openNotifications(page);
+  await expect(pushGroup(page)).toContainText('现在由 Studio-Linux 推送');
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'false');
+  await back(page);
+  await useHost(page, 'host-studio');
+  await openNotifications(page);
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'true');
+});
+
+test('push of an earlier version that fits no host is off, and turning it on says what ends', async ({ page }) => {
+  await installPush(page, { subscribed: 'host-studio', legacy: true, hideKey: true });
+  await openNotifications(page);
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'false');
+  await expect(pushGroup(page)).not.toContainText('现在由');
+  await pushSwitch(page).click();
+  await expect(page.getByTestId('webpush-move-sheet')).toContainText('无法确认属于哪台主机');
+  await page.getByTestId('webpush-move-confirm').click();
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'true');
+  expect((await pushState(page)).reaches).toEqual(['host-studio']);
+});
+
+test('a read-only host has no push switch and is never subscribed', async ({ page }) => {
+  await installPush(page, { readonly: ['host-studio'] });
+  await openNotifications(page);
+  await expect(page.getByTestId('webpush-reason-readonly')).toContainText('只读权限');
+  await expect(pushGroup(page).getByRole('switch')).toHaveCount(0);
+  await expect(pushGroup(page).getByRole('button')).toHaveCount(0);
+  await switchPhone(page, false);
+  await switchPhone(page, true);
+  await expect(page.getByTestId('webpush-reason-readonly')).toBeVisible();
+  expect(await pushState(page)).toMatchObject({ browser: null, calls: expect.not.arrayContaining(['subscribe host-studio']) });
+});
+
+for (const offline of [false, true]) {
+  test(`removing the host that pushes ends push first${offline ? ', also while it is offline' : ''}`, async ({ page }) => {
+    await installPush(page, { subscribed: 'host-studio', offline: offline ? ['host-studio'] : [] });
+    await page.getByTestId('settings-open-hosts').click();
+    await page.getByTestId('settings-host-host-studio').click();
+    await page.getByTestId('settings-host-remove').click();
+    await expect(page.getByTestId('settings-remove-sheet')).toContainText('后台推送会停止');
+    await page.getByTestId('settings-remove-confirm').click();
+    await expect(page.getByTestId('settings-host-host-studio')).toHaveCount(0);
+    expect(await pushState(page)).toMatchObject({
+      browser: null, calls: offline ? ['remove host-studio'] : ['unsubscribe host-studio', 'remove host-studio'],
+    });
+  });
+}
+
+test('turning off the host that pushes ends push, and removing another host leaves it alone', async ({ page }) => {
+  await installPush(page, { subscribed: 'host-studio' });
+  await page.getByTestId('settings-open-hosts').click();
+  await page.getByTestId('settings-host-host-macmini').click();
+  await page.getByTestId('settings-host-remove').click();
+  await page.getByTestId('settings-remove-confirm').click();
+  await expect(page.getByTestId('settings-host-host-macmini')).toHaveCount(0);
+  expect((await pushState(page)).reaches).toEqual(['host-studio']);
+
+  await page.getByTestId('settings-host-host-studio').click();
+  await page.getByTestId('settings-host-enabled').click();
+  await expect(page.getByTestId('mobile-toast')).toContainText('后台推送已停止');
+  await expect(page.getByTestId('settings-host-state')).toContainText('已停用');
+  expect(await pushState(page)).toMatchObject({
+    browser: null, calls: ['remove host-macmini', 'unsubscribe host-studio', 'disable host-studio'],
+  });
+});
+
+test('when push cannot be ended, disconnecting and removing say that it may go on', async ({ page }) => {
+  await installPush(page, { subscribed: 'host-studio' });
+  await setPushTest(page, { refuseToEnd: true });
+  await page.getByTestId('settings-open-hosts').click();
+  await page.getByTestId('settings-host-host-studio').click();
+  await page.getByTestId('settings-host-enabled').click();
+  await expect(page.getByTestId('mobile-toast')).toContainText('可能继续推送');
+  await page.getByTestId('settings-host-remove').click();
+  const confirm = page.getByTestId('settings-remove-confirm');
+  await confirm.click();
+  await expect(page.getByTestId('settings-remove-sheet').getByRole('alert')).toContainText('可能继续推送');
+  expect((await pushState(page)).calls).not.toContain('remove host-studio');
+  await expect(confirm).toHaveText('仍要移除');
+  await confirm.click();
+  await expect(page.getByTestId('settings-host-host-studio')).toHaveCount(0);
+});
+
+test('a host that could not be removed stays in the confirmation for another try', async ({ page }) => {
+  await installPush(page, { removeFails: true });
+  await page.getByTestId('settings-open-hosts').click();
+  await page.getByTestId('settings-host-host-studio').click();
+  await page.getByTestId('settings-host-remove').click();
+  await page.getByTestId('settings-remove-confirm').click();
+  await expect(page.getByTestId('settings-remove-sheet').getByRole('alert')).toContainText('没能移除这台主机');
+  await setPushTest(page, { removeFails: false });
+  await page.getByTestId('settings-remove-confirm').click();
+  await expect(page.getByTestId('settings-remove-sheet')).toHaveCount(0);
+  await expect(page.getByTestId('settings-host-host-studio')).toHaveCount(0);
+  await expect(page.getByTestId('settings-host-host-macmini')).toBeVisible();
+});
+
+test('explanations wrap on a narrow phone in English', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await installPush(page, { subscribed: 'host-studio' });
+  await page.getByTestId('settings-open-language').click();
+  await page.getByTestId('settings-lang-en').click();
+  await back(page);
+  await openNotifications(page);
+  const text = page.getByText('No Webhook, ntfy or Bark is set up on the desktop');
+  await expect(text).toBeVisible();
+  expect(await text.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  await assertNoHorizontalOverflow(page, 'notifications-360-en');
 });
 
 test('an offline host does not keep the phone from being silenced', async ({ page }) => {
-  await installPush(page, { subscribed: true });
-  await installBridge(page, { pendingMode: 'none', initialOffline: true });
-  await page.goto(baseUrl);
-  await openSettings(page, 'settings-open-notifications');
-  const device = page.getByTestId('settings-notif-device');
+  await installPush(page, { subscribed: 'host-studio', offline: ['host-studio'] });
+  await openNotifications(page);
   await expect(page.getByTestId('webpush-reason-offline')).toBeVisible();
-  await device.click();
-  await expect(device).toBeEnabled();
-  await expect(device).toHaveAttribute('aria-checked', 'false');
-  expect(await browserPush(page)).toBe('off');
+  await switchPhone(page, false);
+  expect((await pushState(page)).browser).toBeNull();
   await expect(page.getByTestId('mobile-toast')).toHaveCount(0);
-  await device.click();
+  await switchPhone(page, true);
   await expect(page.getByTestId('webpush-reason-offline')).toContainText('自动恢复');
 });
 
 test('the phone switch goes back on when the browser refuses to end push', async ({ page }) => {
-  await installPush(page, { subscribed: true, refuseToEnd: true });
-  await installBridge(page, { pendingMode: 'none' });
-  await page.goto(baseUrl);
-  await openSettings(page, 'settings-open-notifications');
+  await installPush(page, { subscribed: 'host-studio' });
+  await setPushTest(page, { refuseToEnd: true });
+  await openNotifications(page);
   const device = page.getByTestId('settings-notif-device');
   await device.click();
   await expect(page.getByTestId('mobile-toast')).toContainText('没能更改通知');
