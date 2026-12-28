@@ -479,7 +479,7 @@ test('no answer to a start says that it may have worked and offers no second sta
   await page.getByTestId('new-chat-prompt-input').fill('Keep my draft');
   await page.getByTestId('new-chat-submit-btn').click();
   await expect(page.getByTestId('new-chat-problem')).toContainText('会话可能已经启动');
-  await expect(page.getByTestId('new-chat-problem').getByRole('button')).toHaveCount(0);
+  await expect(page.getByTestId('new-chat-problem').getByRole('button')).toHaveText(['查看会话', '已查看']);
   await expect(page.getByTestId('new-chat-prompt-input')).toHaveValue('Keep my draft');
   expect(await launches(page)).toHaveLength(1);
 });
@@ -533,4 +533,332 @@ test('the search stays on top of a scrolled project list', async ({ page }) => {
   await expect(page.getByTestId('new-chat-project-p59')).toHaveCount(0);
   await expect(search).toBeInViewport({ ratio: 1 });
   expect((await search.boundingBox())!.y).toBeLessThan(80);
+});
+
+/**
+ * Lets a test hold back or replace the answers of single methods. `sent` also counts requests without an answer,
+ * `release` answers everything that is held.
+ */
+async function controlRpc(page: Page) {
+  await page.addInitScript(() => {
+    const bridge = (window as any).__CLIORA_MOBILE_BRIDGE__;
+    const answer = bridge.invoke;
+    const control: any = { hold: {}, errors: {}, sent: [], held: [] };
+    (window as any).__RPC_CONTROL__ = control;
+    bridge.invoke = async (cmd: string, args: any) => {
+      const method = cmd === 'mobile_send_rpc' ? args.request.method : '';
+      if (method) control.sent.push({ method, hostId: args.hostId });
+      if (control.hold[method]) await new Promise<void>((resolve) => control.held.push(resolve));
+      if (control.errors[method]) throw control.errors[method];
+      return answer(cmd, args);
+    };
+  });
+  const set = (field: 'hold' | 'errors', method: string, value: unknown) =>
+    page.evaluate(([f, m, v]) => { (window as any).__RPC_CONTROL__[f as string][m as string] = v; }, [field, method, value]);
+  return {
+    hold: (method: string, on = true) => set('hold', method, on),
+    fail: (method: string, error: { code: string; message: string; retryable?: boolean } | null) => set('errors', method, error),
+    release: () => page.evaluate(() => {
+      for (const go of (window as any).__RPC_CONTROL__.held.splice(0)) go();
+    }),
+    sent: (method: string) => page.evaluate((m) =>
+      (window as any).__RPC_CONTROL__.sent.filter((call: any) => call.method === m).length, method),
+  };
+}
+
+/** Files are read only once `__READ_FILES__` is called, like a large photo on a slow phone. */
+const holdFiles = (page: Page) => page.addInitScript(() => {
+  const read = FileReader.prototype.readAsDataURL;
+  const held: Array<() => void> = [];
+  FileReader.prototype.readAsDataURL = function (blob: Blob) { held.push(() => read.call(this, blob)); };
+  (window as any).__READ_FILES__ = () => {
+    const count = held.length;
+    for (const go of held.splice(0)) go();
+    return count;
+  };
+});
+const readFiles = (page: Page) => page.evaluate(() => (window as any).__READ_FILES__());
+const attach = (page: Page) => page.getByTestId('new-chat-image-input')
+  .setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: PIXEL });
+const switchHost = async (page: Page, host: string) => {
+  await page.getByTestId('host-switcher-pill').click();
+  await page.getByTestId(`host-switch-${host}`).click();
+};
+
+test('an image that is still processed holds the start back and is then sent', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await holdFiles(page);
+  await page.goto(baseUrl);
+  await page.getByTestId('home-new-chat-fab').click();
+  const submit = page.getByTestId('new-chat-submit-btn');
+  const busy = page.getByTestId('new-chat-images-processing');
+  const thumbs = page.getByTestId('new-chat-attachment-list').locator('img');
+  await expect(submit).toBeEnabled();
+  await attach(page);
+  await expect(busy).toContainText('正在处理图片');
+  await expect(submit).toBeDisabled();
+  await page.getByTestId('new-chat-prompt-input').press('Control+Enter');
+  await expect.poll(() => readFiles(page)).toBe(1);
+  await expect(thumbs).toHaveCount(1);
+  await expect(busy).toHaveCount(0);
+  await submit.click();
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+  const requests = await launches(page);
+  expect(requests).toHaveLength(1);
+  expect(requests[0].initial_attachments).toHaveLength(1);
+});
+
+test('an image that was cancelled, or not ready when the desktop was switched, is in no draft', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await installBridge(page, { pendingMode: 'none' });
+  await holdFiles(page);
+  await page.goto(baseUrl);
+  await page.getByTestId('home-new-chat-fab').click();
+  const submit = page.getByTestId('new-chat-submit-btn');
+  const busy = page.getByTestId('new-chat-images-processing');
+  const list = page.getByTestId('new-chat-attachment-list');
+  // Long enough for a read that was let go to arrive: nothing may happen here.
+  const settle = () => page.waitForTimeout(200);
+
+  await expect(submit).toBeEnabled();
+  await attach(page);
+  await busy.getByRole('button', { name: '取消' }).click();
+  await expect(submit).toBeEnabled();
+  expect(await readFiles(page)).toBe(1);
+  await settle();
+  await expect(list).toHaveCount(0);
+
+  const text = page.getByTestId('new-chat-prompt-input');
+  await text.fill('For the studio');
+  await attach(page);
+  await expect(busy).toBeVisible();
+  await switchHost(page, 'host-macmini');
+  await expect(text).toHaveValue('');
+  await expect(busy).toHaveCount(0);
+  expect(await readFiles(page)).toBe(1);
+  await settle();
+  await expect(list).toHaveCount(0);
+  await switchHost(page, 'host-studio');
+  await expect(submit).toBeEnabled();
+  await expect(busy).toHaveCount(0);
+  await expect(list).toHaveCount(0);
+});
+
+test('a line lost after sending: look first, no terminal instead, and the start waits for an answer', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  const rpc = await controlRpc(page);
+  await page.goto(baseUrl);
+  // What the native client reports for a request without an answer.
+  await rpc.fail('launch_session', { code: 'internal_error', message: 'heartbeat timeout', retryable: true });
+  await page.getByTestId('home-new-chat-fab').click();
+  const text = page.getByTestId('new-chat-prompt-input');
+  const submit = page.getByTestId('new-chat-submit-btn');
+  const problem = page.getByTestId('new-chat-problem');
+  await text.fill('Keep my draft');
+  await submit.click();
+  await expect(problem).toContainText('会话可能已经启动');
+  await expect(problem).not.toContainText('heartbeat');
+  await expect(page.getByRole('button', { name: '改用终端' })).toHaveCount(0);
+  await expect(submit).toBeDisabled();
+  // Neither another choice nor leaving the page answers the question.
+  await pickMode(page, 'terminal');
+  await expect(problem).toBeVisible();
+  await problem.getByRole('button', { name: '查看会话' }).click();
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  await page.getByTestId('home-new-chat-fab').click();
+  await expect(problem).toContainText('会话可能已经启动');
+  await expect(text).toHaveValue('Keep my draft');
+  await expect(submit).toBeDisabled();
+  await problem.getByRole('button', { name: '已查看' }).click();
+  await expect(problem).toHaveCount(0);
+  await expect(submit).toBeEnabled();
+  expect(await rpc.sent('launch_session')).toBe(1);
+
+  // An answer of the desktop with the same code is a plain failure.
+  await pickMode(page, 'acp');
+  await rpc.fail('launch_session', { code: 'internal_error', message: 'spawn failed', retryable: false });
+  await submit.click();
+  await expect(problem).toContainText('spawn failed');
+  await expect(problem.getByRole('button', { name: '改用终端' })).toBeVisible();
+  await expect(submit).toBeEnabled();
+});
+
+test('a start goes on while another desktop is open: it is not sent twice and uses up its draft', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await installBridge(page, { pendingMode: 'none' });
+  const rpc = await controlRpc(page);
+  await page.goto(baseUrl);
+  await rpc.hold('launch_session');
+  await page.getByTestId('home-new-chat-fab').click();
+  const text = page.getByTestId('new-chat-prompt-input');
+  const submit = page.getByTestId('new-chat-submit-btn');
+  await text.fill('Only once');
+  await submit.click();
+  await expect(submit).toHaveText('正在启动…');
+  await switchHost(page, 'host-macmini');
+  await expect(text).toHaveValue('');
+  await expect(submit).toHaveText('开始对话');
+  await switchHost(page, 'host-studio');
+  await expect(text).toHaveValue('Only once');
+  await expect(submit).toHaveText('正在启动…');
+  await expect(submit).toBeDisabled();
+  await text.press('Control+Enter');
+  await rpc.release();
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+  expect(await rpc.sent('launch_session')).toBe(1);
+  await page.getByTestId('home-new-chat-fab').click();
+  await expect(submit).toBeEnabled();
+  await expect(text).toHaveValue('');
+});
+
+test('a result that arrives while the page is closed or another desktop is open is still there', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await installBridge(page, { pendingMode: 'none' });
+  const rpc = await controlRpc(page);
+  await page.goto(baseUrl);
+  const open = page.getByTestId('home-new-chat-fab');
+  const text = page.getByTestId('new-chat-prompt-input');
+  const submit = page.getByTestId('new-chat-submit-btn');
+  const problem = page.getByTestId('new-chat-problem');
+  await rpc.hold('launch_session');
+  await rpc.fail('launch_session', { code: 'invalid_request', message: 'Bridge unavailable' });
+  await open.click();
+  await text.fill('Keep my draft');
+  await submit.click();
+  await back(page);
+  await expect(page.getByTestId('new-chat-sheet')).toHaveCount(0);
+  await rpc.release();
+  await open.click();
+  await expect(problem).toContainText('Bridge unavailable');
+  await expect(text).toHaveValue('Keep my draft');
+
+  await rpc.fail('launch_session', { code: 'rpc_timeout', message: 'Desktop RPC request timed out' });
+  await submit.click();
+  await expect(submit).toHaveText('正在启动…');
+  await switchHost(page, 'host-macmini');
+  await expect(text).toHaveValue('');
+  await expect(submit).toHaveText('开始对话');
+  await rpc.release();
+  await expect(problem).toHaveCount(0);
+  await switchHost(page, 'host-studio');
+  await expect(problem).toContainText('会话可能已经启动');
+  await expect(submit).toBeDisabled();
+  expect(await rpc.sent('launch_session')).toBe(2);
+  // Only for as long as the app is open.
+  expect(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).not.toContain('unknown');
+  await page.reload();
+  await open.click();
+  await expect(submit).toBeEnabled();
+  await expect(problem).toHaveCount(0);
+});
+
+test('the offer to start without the options survives leaving the page and sends what is shown', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  const rpc = await controlRpc(page);
+  await page.goto(baseUrl);
+  await rpc.fail('launch_session', { code: 'invalid_request', message: 'Invalid wire request payload: unknown field' });
+  await page.getByTestId('home-new-chat-fab').click();
+  await page.getByTestId('new-chat-prompt-input').fill('Keep my draft');
+  await attach(page);
+  await expect(page.getByTestId('new-chat-attachment-list').locator('img')).toHaveCount(1);
+  await page.getByTestId('new-chat-submit-btn').click();
+  const compat = page.getByTestId('new-chat-basic-compat-btn');
+  await expect(compat).toBeVisible();
+  await back(page);
+  await page.getByTestId('home-new-chat-fab').click();
+  await expect(compat).toBeEnabled();
+  await rpc.fail('launch_session', null);
+  await compat.click();
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+  const [request] = await launches(page);
+  expect(request).toMatchObject({ initial_prompt: 'Keep my draft', mode: 'normal' });
+  expect(request.initial_attachments).toBeUndefined();
+});
+
+const repository = (available: boolean) => [{ id: 'w', name: 'Shop', repositories: [
+  { id: 'r', name: 'api', locations: [{ path: '/srv/shop/api', available }] },
+] }];
+const rememberRepository = (page: Page) => page.addInitScript(() =>
+  localStorage.setItem('cliora.mobile.launcher.mru.host-studio', JSON.stringify({
+    targetId: 'local', locationKind: 'workspace', workspaceId: 'w', repositoryId: 'r', directory: '/srv/shop/api',
+    toolId: 'alpha', interaction: 'acp', updatedAt: 1,
+  })));
+
+test('a last repository without its folder is named and not used', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', rpcResults: catalog({ workspaces: repository(false) }) });
+  await rememberRepository(page);
+  await page.goto(baseUrl);
+  await page.getByTestId('home-new-chat-fab').click();
+  const missing = page.getByTestId('new-chat-place-missing');
+  await expect(missing).toContainText('/srv/shop/api');
+  await expect(page.getByTestId('new-chat-project')).toContainText('/srv/newer');
+  await page.getByTestId('new-chat-project').click();
+  await page.getByTestId('new-chat-project-older').click();
+  await expect(missing).toHaveCount(0);
+  await expect(page.getByTestId('new-chat-project')).toContainText('/srv/older');
+});
+
+test('a last repository that is now listed as a project can be started at once', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', rpcResults: catalog({
+    workspaces: repository(true), projects: [project('newer', '/srv/newer', 20), project('api', '/srv/shop/api', 1)],
+  }) });
+  await rememberRepository(page);
+  await page.goto(baseUrl);
+  await page.getByTestId('home-new-chat-fab').click();
+  await expect(page.getByTestId('new-chat-project')).toContainText('/srv/shop/api');
+  await expect(page.getByTestId('new-chat-place-missing')).toHaveCount(0);
+  await expect(page.getByTestId('new-chat-submit-btn')).toBeEnabled();
+});
+
+test('a worktree that could not be checked can be checked again; one that cannot be made stays refused', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  const rpc = await controlRpc(page);
+  await page.goto(baseUrl);
+  await rpc.fail('worktree_base_preview', { code: 'rpc_timeout', message: 'Desktop RPC request timed out', retryable: true });
+  await page.getByTestId('home-new-chat-fab').click();
+  await openOptions(page);
+  await page.getByTestId('new-chat-worktree').click();
+  await page.getByTestId('new-chat-worktree-create').click();
+  const preview = page.getByTestId('new-chat-worktree-preview');
+  await expect(preview).toContainText('暂时无法确认');
+  await expect(page.getByTestId('new-chat-worktree-retry')).toBeVisible();
+  await back(page);
+  const notice = page.getByTestId('new-chat-worktree-check');
+  const submit = page.getByTestId('new-chat-submit-btn');
+  await expect(notice).toContainText('暂时无法确认');
+  await expect(notice).not.toContainText('timed out');
+  await expect(submit).toBeEnabled();
+  await rpc.fail('worktree_base_preview', null);
+  await notice.getByRole('button', { name: '重试' }).click();
+  await expect(notice).toHaveCount(0);
+  await openOptions(page);
+  await expect(preview).toContainText('feat/mobile-wt-1');
+  await back(page);
+
+  // The line coming back asks again without a tap.
+  await rpc.fail('worktree_base_preview', { code: 'reconnecting', message: 'connection closed', retryable: true });
+  await openOptions(page);
+  await expect(preview).toContainText('暂时无法确认');
+  await back(page);
+  await expect(notice).toBeVisible();
+  const connection = (state: string) => page.evaluate(async (next) => {
+    const status = await (window as any).__CLIORA_MOBILE_BRIDGE__.invoke('mobile_get_connection_status', { hostId: 'host-studio' });
+    (window as any).__MOBILE_TEST__.emitEvent({ kind: 'connection_status_changed', payload: { ...status, state: next } });
+  }, state);
+  await connection('reconnecting');
+  await expect(page.getByTestId('new-chat-blocker')).toContainText('电脑未连接');
+  await rpc.fail('worktree_base_preview', null);
+  await connection('connected');
+  await expect(submit).toBeEnabled();
+  await expect(notice).toHaveCount(0);
+
+  await openOptions(page);
+  await rpc.fail('worktree_base_preview', { code: 'invalid_request', message: 'Not a repository' });
+  await page.getByTestId('new-chat-worktree-base').click();
+  await page.getByTestId('new-chat-worktree-base-head').click();
+  await expect(preview).toContainText('Not a repository');
+  await expect(page.getByTestId('new-chat-worktree-retry')).toHaveCount(0);
+  await back(page);
+  await expect(page.getByTestId('new-chat-blocker')).toContainText('Not a repository');
+  await expect(submit).toBeDisabled();
 });

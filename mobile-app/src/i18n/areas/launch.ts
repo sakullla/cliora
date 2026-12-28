@@ -94,7 +94,12 @@ export const launchZh = {
   'newChat.listening': '正在听写…',
   'newChat.imagesTerminal': '终端不支持图片。',
   'newChat.imagesResume': '继续历史会话时不能附带图片。',
-  'newChat.outcomeUnknown': '电脑没有回应，会话可能已经启动。请先回首页查看，再决定是否重试。',
+  'newChat.outcomeUnknown': '电脑没有回应，会话可能已经启动。请先查看会话列表，再决定是否重试。',
+  'newChat.lookForSession': '查看会话',
+  'newChat.looked': '已查看',
+  'newChat.imagesProcessing': '正在处理图片…',
+  'newChat.placeMissing': '上次的项目不可用： {{path}}。请确认当前选择。',
+  'newChat.worktreeUnchecked': '暂时无法确认能否新建工作树。',
 } as const;
 
 export const launchEn: Record<keyof typeof launchZh, string> = {
@@ -191,5 +196,10 @@ export const launchEn: Record<keyof typeof launchZh, string> = {
   'newChat.listening': 'Listening…',
   'newChat.imagesTerminal': 'A terminal session takes no images.',
   'newChat.imagesResume': 'A past session cannot be continued with images.',
-  'newChat.outcomeUnknown': 'The desktop did not answer. The session may have started: check the home page before you try again.',
+  'newChat.outcomeUnknown': 'The desktop did not answer. The session may have started: check the list of sessions before you try again.',
+  'newChat.lookForSession': 'View Sessions',
+  'newChat.looked': 'I Have Checked',
+  'newChat.imagesProcessing': 'Processing images…',
+  'newChat.placeMissing': 'The last project is not available: {{path}}. Check the current choice.',
+  'newChat.worktreeUnchecked': 'Could not check whether a worktree can be created.',
 };

@@ -35,11 +35,51 @@ test('the last launch wins; without one, the project of the last session; then t
 });
 
 test('a project that is gone or whose folder is missing is not suggested', () => {
-  assert.equal(resolveInitialLauncherContext(catalog(), record({ projectId: 'gone' }), []).projectId, 'b');
+  const gone = resolveInitialLauncherContext(catalog(), record({ projectId: 'gone', directory: '/srv/gone' }), []);
+  assert.deepEqual([gone.projectId, gone.unavailable], ['b', '/srv/gone']);
   const missing = catalog({ projects: [project('a', '/srv/a', 10), project('b', '/srv/b', 20, { available: false })] });
-  assert.equal(resolveInitialLauncherContext(missing, record({ projectId: 'b' }), []).projectId, 'a');
+  const moved = resolveInitialLauncherContext(missing, record({ projectId: 'b', directory: '/srv/b' }), []);
+  assert.deepEqual([moved.projectId, moved.unavailable], ['a', '/srv/b']);
   const none = resolveInitialLauncherContext(catalog({ projects: [] }), null, []);
   assert.deepEqual([none.locationKind, none.customDirectory], ['custom', '/home/dev']);
+});
+
+const shop = (locations) => [{ id: 'w', name: 'Shop', repositories: [{ id: 'r', name: 'api', locations }] }];
+const repoRecord = record({
+  locationKind: 'workspace', projectId: null, workspaceId: 'w', repositoryId: 'r', directory: '/srv/api',
+});
+
+test('a repository whose folder is missing is not suggested, and the page can name it', () => {
+  const choose = (available) => resolveInitialLauncherContext(
+    catalog({ workspaces: shop([{ path: '/srv/api', available }]) }), repoRecord, []);
+  assert.deepEqual([choose(true).repositoryId, choose(true).unavailable], ['r', '']);
+  const missing = choose(false);
+  assert.deepEqual(
+    [missing.locationKind, missing.projectId, missing.repositoryId, missing.unavailable],
+    ['project', 'b', '', '/srv/api'],
+  );
+  // Nothing else to use: the home folder of this computer, nothing on an SSH host.
+  const alone = (extra) => resolveInitialLauncherContext(
+    catalog({ projects: [], workspaces: shop([{ path: '/srv/api', available: false, ...extra }]),
+      remote_targets: [{ id: 'ssh', name: 'ssh', projects: [] }] }),
+    { ...repoRecord, targetId: extra.targetId ?? 'local' }, []);
+  assert.deepEqual([alone({}).locationKind, alone({}).customDirectory], ['custom', '/home/dev']);
+  const remote = alone({ targetId: 'ssh' });
+  assert.deepEqual([remote.targetId, remote.workspaceId, remote.customDirectory, remote.unavailable],
+    ['ssh', '', '', '/srv/api']);
+});
+
+test('the default is always a place of the list, also when the same folder changed its kind', () => {
+  const both = catalog({
+    projects: [project('a', '/srv/a', 10), project('p', '/srv/api/', 1)],
+    workspaces: shop([{ path: '/srv/api', available: true }]),
+  });
+  const asProject = resolveInitialLauncherContext(both, repoRecord, []);
+  assert.deepEqual([asProject.locationKind, asProject.projectId, asProject.unavailable], ['project', 'p', '']);
+  assert.ok(launchPlaces(both, 'local', []).some((place) => place.projectId === asProject.projectId));
+  const onlyRepo = catalog({ workspaces: shop([{ path: '/srv/api', available: true }]) });
+  const asRepo = resolveInitialLauncherContext(onlyRepo, record({ projectId: 'p', directory: '/srv/api' }), []);
+  assert.deepEqual([asRepo.locationKind, asRepo.workspaceId, asRepo.repositoryId], ['workspace', 'w', 'r']);
 });
 
 test('a tool that is uninstalled or cannot run this kind of session is never chosen', () => {
@@ -94,4 +134,16 @@ test('a lost answer is unknown, a refusal and a request that never left are not'
   assert.equal(launchOutcomeUnknown({ code: 'host_offline', message: 'Connection closed' }), true);
   assert.equal(launchOutcomeUnknown({ code: 'reconnecting', message: 'Not connected to desktop host (reconnecting)' }), false);
   assert.equal(launchOutcomeUnknown({ code: 'invalid_request', message: 'No such directory' }), false);
+});
+
+test('the native client: a line lost after sending is unknown, an answer of the desktop is not', () => {
+  const lost = (message, code = 'internal_error') => launchOutcomeUnknown({ code, message, retryable: true });
+  assert.equal(lost('connection closed'), true);
+  assert.equal(lost('heartbeat timeout'), true);
+  assert.equal(lost('E2EE frame verification failed: bad tag'), true);
+  assert.equal(lost('desktop host reconnected; re-handshaking session', 'host_offline'), true);
+  // A reconnect drops the request; the text is that of a request that never left.
+  assert.equal(lost('Not connected to desktop host (Reconnecting)', 'reconnecting'), true);
+  assert.equal(launchOutcomeUnknown({ code: 'internal_error', message: 'spawn failed', retryable: false }), false);
+  assert.equal(lost('Too many concurrent RPC requests in flight'), false);
 });

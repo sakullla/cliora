@@ -34,7 +34,6 @@ import type {
   LaunchResult,
   RemoteAcpInitialSetting,
   RemoteLaunchInteraction,
-  RemoteLaunchRequest,
 } from '../types/companion';
 import { BottomSheet } from './BottomSheet';
 import { DirectoryPicker } from './DirectoryPicker';
@@ -43,6 +42,7 @@ import { OptionsPage } from './newchat/OptionsPage';
 import { PlacesPage } from './newchat/PlacesPage';
 import { PromptPicker } from './newchat/PromptPicker';
 import { ResumePage } from './newchat/ResumePage';
+import { launchState } from './newchat/launchState';
 import { useDictation } from './newchat/useDictation';
 import { useDraftImages } from './newchat/useDraftImages';
 import { useWorktree } from './newchat/useWorktree';
@@ -74,11 +74,6 @@ type View = 'compose' | 'places' | 'browse' | 'options' | 'resume';
 const PARENT: Record<View, View> = {
   compose: 'compose', places: 'compose', options: 'compose', browse: 'places', resume: 'options',
 };
-
-type Problem =
-  | { kind: 'failed' | 'unknown'; text: string }
-  /** The host is too old for an option. Starting without it needs a second, explicit tap. */
-  | { kind: 'compat'; text: string; request: RemoteLaunchRequest };
 
 function resumeTarget(target: InitialResumeTarget): HistorySession {
   return {
@@ -147,8 +142,13 @@ export function NewChatSheet({
 
   const [toolsOpen, setToolsOpen] = useState(false);
   const [promptsOpen, setPromptsOpen] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [problem, setProblem] = useState<Problem | null>(null);
+  const host = hostId ?? '';
+  const { starting: submitting, problem, finished } = launchState.use(host);
+  /** Changing something settles a failure. That a session may be running stays until the person has looked. */
+  const clearFailure = useCallback(() => {
+    const current = launchState.get(host).problem;
+    if (current && current.kind !== 'unknown') launchState.set(host, { problem: null });
+  }, [host]);
   const textRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -205,6 +205,7 @@ export function NewChatSheet({
 
   const worktree = useWorktree({
     hostId,
+    connected: capabilities.isConnected,
     enabled: open && ready && targetId === 'local' && !resume,
     directory,
     taskText: text,
@@ -234,7 +235,6 @@ export function NewChatSheet({
   }, [capabilities.isConnected]);
 
   useEffect(() => {
-    setProblem(null);
     setView('compose');
     setResume(open && initialResume ? resumeTarget(initialResume) : null);
     setResumeMode(null);
@@ -249,7 +249,7 @@ export function NewChatSheet({
   }, [open, initialResume, stopDictation, clearNotice, resetWorktree]);
 
   // What was picked belongs to what was typed: an empty page starts from the last launch again.
-  const hasDraft = Boolean(text.trim()) || images.images.length > 0;
+  const hasDraft = Boolean(text.trim()) || images.images.length > 0 || images.processing;
   useEffect(() => {
     if (!open && !hasDraft) setChoice(null);
   }, [open, hasDraft]);
@@ -259,16 +259,31 @@ export function NewChatSheet({
     if (open) textRef.current?.focus({ preventScroll: true });
   }, [open]);
 
-  // An offer to start without some options is about exactly what was sent.
+  // The draft was used up, perhaps by a start from before this page was left and opened again.
+  const seenFinished = useRef(finished);
   useEffect(() => {
-    setProblem((current) => (current?.kind === 'compat' ? null : current));
-  }, [
-    picked, resume, interaction, settings, yoloFor, text, images.images, worktree.choice,
-    worktree.existingPath, worktree.base, worktree.branch,
+    if (seenFinished.current === finished) return;
+    seenFinished.current = finished;
+    setText('');
+    setChoice(null);
+    setResume(null);
+    setYoloFor(null);
+  }, [finished]);
+
+  // An offer to start without some options is about what was sent. Leaving the page is not a change.
+  const draftKey = JSON.stringify([
+    choice, resume?.id, interaction, settings, yoloFor, text, images.images.map((item) => item.id),
+    worktree.choice, worktree.existingPath, worktree.base, worktree.branch,
   ]);
+  const seenDraft = useRef<string | null>(null);
+  useEffect(() => {
+    const changed = seenDraft.current !== null && seenDraft.current !== draftKey;
+    seenDraft.current = open ? draftKey : null;
+    if (open && changed && launchState.get(host).problem?.kind === 'compat') launchState.set(host, { problem: null });
+  }, [open, draftKey, host]);
 
   const change = useCallback((patch: Partial<LauncherMruRecord>) => {
-    setProblem(null);
+    clearFailure();
     setChoice({
       targetId: picked.targetId,
       locationKind: picked.locationKind,
@@ -282,7 +297,7 @@ export function NewChatSheet({
       updatedAt: Date.now(),
       ...patch,
     });
-  }, [picked, directory]);
+  }, [picked, directory, clearFailure]);
 
   const leaveWorktree = () => {
     // Existing worktrees are those of the repository that was left.
@@ -312,7 +327,7 @@ export function NewChatSheet({
   };
   const switchInteraction = (mode: RemoteLaunchInteraction) => {
     setYoloFor(null);
-    setProblem(null);
+    clearFailure();
     if (resume) setResumeMode(mode);
     else change({ interaction: mode });
   };
@@ -320,7 +335,7 @@ export function NewChatSheet({
     setResume(session);
     setResumeMode(null);
     setYoloFor(null);
-    setProblem(null);
+    clearFailure();
     setView('compose');
   };
 
@@ -335,23 +350,24 @@ export function NewChatSheet({
     hasLocation: Boolean(directory),
     attachmentCount: images.images.length,
     worktreeChoice: worktree.choice,
-    isGitRepo: !worktree.error,
+    isGitRepo: !worktree.error?.final,
     resumeSession: resume,
     resumeIsRemote: isRemoteHistorySession(resume),
     resumeFollowUpPrompt: text,
   });
   const imagesRefused = Boolean(resume) && images.images.length > 0;
   const canStart =
-    capabilities.canLaunchNormal && ready && Boolean(hostId) && !submitting && canSubmit && !imagesRefused;
+    capabilities.canLaunchNormal && ready && Boolean(hostId) && !submitting && canSubmit && !imagesRefused
+    && !images.processing && problem?.kind !== 'unknown';
 
-  const start = async (compat?: RemoteLaunchRequest) => {
-    if (!hostId || submitting || (compat ? !capabilities.canLaunchNormal : !canStart)) return;
+  /** `basic` leaves out what an older desktop does not know. */
+  const start = async (basic = false) => {
+    if (!hostId || !canStart || launchState.get(host).starting) return;
     stopDictation();
-    setSubmitting(true);
-    setProblem(null);
+    launchState.set(host, { starting: true, problem: null });
     const permMode = yolo ? 'yolo' : 'normal';
     const local = targetId === 'local';
-    const request = compat ?? (resume
+    const full = resume
       ? buildResumeSessionRequest({
           session: resume, interaction, presetId: picked.presetId || null, permMode, followUpPrompt: text, catalog,
         })
@@ -376,7 +392,8 @@ export function NewChatSheet({
           })),
           acpInitialSettings: settings,
           catalogEntry: toolConfig,
-        }));
+        });
+    const request = basic ? buildBasicCompatLaunchRequest(full) : full;
     try {
       const result = await remoteRpc.launchSession(request, hostId);
       if (!resume) {
@@ -396,24 +413,17 @@ export function NewChatSheet({
       }
       // Written here as well: after a host switch this page is gone and its effects do not run.
       saveLaunchDraft(hostId, { text: '', choice: null });
-      setText('');
-      setChoice(null);
       images.clear();
-      setResume(null);
-      setYoloFor(null);
+      launchState.set(host, { starting: false, problem: null, finished: launchState.get(host).finished + 1 });
       onLaunched(result);
     } catch (err) {
-      if (!compat && isUnsupportedHostMethodError(err) && hasExtendedLaunchFields(request)) {
-        setProblem({
-          kind: 'compat', text: t('launch.olderHostCompatHint'), request: buildBasicCompatLaunchRequest(request),
-        });
-      } else if (launchOutcomeUnknown(normalizeCommandError(err))) {
-        setProblem({ kind: 'unknown', text: t('newChat.outcomeUnknown') });
-      } else {
-        setProblem({ kind: 'failed', text: normalizeCommandError(err).message });
-      }
-    } finally {
-      setSubmitting(false);
+      const failure = normalizeCommandError(err);
+      launchState.set(host, {
+        starting: false,
+        problem: !basic && isUnsupportedHostMethodError(err) && hasExtendedLaunchFields(request)
+          ? { kind: 'compat' }
+          : launchOutcomeUnknown(failure) ? { kind: 'unknown' } : { kind: 'failed', text: failure.message },
+      });
     }
   };
 
@@ -525,14 +535,21 @@ export function NewChatSheet({
       case 'remote_acp_refused': return t('launch.guard.remoteAcpRefused', { reason });
       case 'pty_attachments_unsupported': return t('newChat.imagesTerminal');
       case 'remote_pty_followup_unsupported': return t('launch.guard.remotePtyFollowUp');
-      case 'worktree_create_non_git': return worktree.error;
+      case 'worktree_create_non_git': return worktree.error?.text ?? null;
       // The row of the project says it.
       default: return null;
     }
   };
   const blocker = blockers.find((item) => blockerText(item));
 
-  const notices: Array<{ id: string; text: string; tone?: 'problem' | 'warning'; action?: [string, () => void] }> = [];
+  const notices: Array<{
+    id: string;
+    text: string;
+    tone?: 'problem' | 'warning';
+    action?: [string, () => void];
+    /** A second answer, in words or as a cross. */
+    dismiss?: { label?: string; run: () => void };
+  }> = [];
   if (yolo) {
     notices.push({
       id: 'yolo-notice', text: t('newChat.yoloOn'), tone: 'warning', action: [t('newChat.turnOff'), () => setYoloFor(null)],
@@ -556,6 +573,15 @@ export function NewChatSheet({
               : undefined,
     });
   }
+  if (ready && !resume && picked.unavailable) {
+    notices.push({ id: 'place-missing', text: t('newChat.placeMissing', { path: picked.unavailable }), tone: 'warning' });
+  }
+  if (worktree.error && !worktree.error.final && capabilities.isConnected) {
+    notices.push({ id: 'worktree-check', text: worktree.error.text, action: [t('common.retry'), worktree.retry] });
+  }
+  if (images.processing) {
+    notices.push({ id: 'images-processing', text: t('newChat.imagesProcessing'), action: [t('common.cancel'), images.cancel] });
+  }
   if (imagesRefused && blocker?.code !== 'pty_attachments_unsupported') {
     notices.push({ id: 'images', text: t('newChat.imagesResume'), action: [t('launch.guard.clearImages'), images.clear] });
   }
@@ -564,11 +590,19 @@ export function NewChatSheet({
   if (problem) {
     notices.push({
       id: 'problem',
-      text: problem.text,
+      text: problem.kind === 'failed'
+        ? problem.text
+        : t(problem.kind === 'compat' ? 'launch.olderHostCompatHint' : 'newChat.outcomeUnknown'),
       tone: 'problem',
+      dismiss: {
+        label: problem.kind === 'unknown' ? t('newChat.looked') : undefined,
+        run: () => launchState.set(host, { problem: null }),
+      },
       action: problem.kind === 'compat'
-        ? [t('launch.olderHostCompatAction'), () => void start(problem.request)]
-        : problem.kind === 'failed' && interaction === 'acp' && tool?.launchSupported && !tool.custom
+        ? [t('launch.olderHostCompatAction'), () => void start(true)]
+        : problem.kind === 'unknown'
+          ? [t('newChat.lookForSession'), onClose]
+          : interaction === 'acp' && tool?.launchSupported && !tool.custom
           ? [t('launch.guard.switchToPty'), () => switchInteraction('terminal')]
           : undefined,
     });
@@ -612,7 +646,7 @@ export function NewChatSheet({
           {notices.map((notice) => (
             <div
               key={notice.id}
-              className={`${styles.notice} ${notice.tone ? styles[notice.tone] : ''}`}
+              className={`${styles.notice} ${notice.tone ? styles[notice.tone] : ''} ${notice.dismiss?.label ? styles.stacked : ''}`}
               role={notice.tone === 'problem' ? 'alert' : 'status'}
               data-testid={`new-chat-${notice.id}`}
             >
@@ -621,7 +655,7 @@ export function NewChatSheet({
                 <button
                   type="button"
                   className={styles.link}
-                  disabled={submitting}
+                  disabled={submitting || (notice.id === 'problem' && problem?.kind === 'compat' && !canStart)}
                   onClick={notice.action[1]}
                   data-testid={notice.id === 'problem' && problem?.kind === 'compat'
                     ? 'new-chat-basic-compat-btn'
@@ -630,6 +664,24 @@ export function NewChatSheet({
                   {notice.action[0]}
                 </button>
               )}
+              {notice.dismiss && (notice.dismiss.label ? (
+                <button
+                  type="button"
+                  className={styles.link}
+                  onClick={notice.dismiss.run}
+                  data-testid={`new-chat-${notice.id}-dismiss`}
+                >
+                  {notice.dismiss.label}
+                </button>
+              ) : (
+                <IconButton
+                  label={t('common.close')}
+                  onClick={notice.dismiss.run}
+                  testId={`new-chat-${notice.id}-dismiss`}
+                >
+                  <IconX size={16} />
+                </IconButton>
+              ))}
             </div>
           ))}
           {dictation.listening && (
@@ -647,7 +699,7 @@ export function NewChatSheet({
                     type="button"
                     className={styles.imageRemove}
                     aria-label={`${t('launch.removeImage')} ${item.name}`}
-                    disabled={submitting}
+                    disabled={submitting || images.processing}
                     onClick={() => images.remove(item.id)}
                     data-testid={`new-chat-attachment-remove-${index}`}
                   >
@@ -676,7 +728,7 @@ export function NewChatSheet({
                 <IconButton
                   label={t('launch.attachImage')}
                   onClick={() => fileRef.current?.click()}
-                  disabled={submitting}
+                  disabled={submitting || images.processing}
                   testId="new-chat-attach-image-btn"
                 >
                   <IconImage size={20} />

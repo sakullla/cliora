@@ -144,8 +144,8 @@ export function OptionsPage({
                     spellCheck={false}
                     data-testid="new-chat-worktree-branch-input"
                   />
-                  <p className={wt.error ? styles.problem : styles.note} role="status">
-                    {wt.error
+                  <p className={wt.error?.final ? styles.problem : styles.note} role="status">
+                    {wt.error?.text
                       ?? (wt.preview?.available
                         ? t(branch ? 'launch.worktreeBranchProposed' : 'launch.worktreePreviewResolved', {
                             branch,
@@ -154,6 +154,16 @@ export function OptionsPage({
                           })
                         : t('launch.worktreePreviewLoading'))}
                   </p>
+                  {wt.error && !wt.error.final && (
+                    <button
+                      type="button"
+                      className={styles.link}
+                      onClick={wt.retry}
+                      data-testid="new-chat-worktree-retry"
+                    >
+                      {t('common.retry')}
+                    </button>
+                  )}
                 </div>
               </div>
             )}

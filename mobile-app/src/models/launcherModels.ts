@@ -490,6 +490,14 @@ export function launchPlaces(
   targetId: string,
   recent: readonly RecentLaunchSession[] = [],
 ): LaunchPlace[] {
+  return listPlaces(catalog, targetId, recent).sort((a, b) => b.usedAt - a.usedAt);
+}
+
+function listPlaces(
+  catalog: LaunchCatalogPayload | null | undefined,
+  targetId: string,
+  recent: readonly RecentLaunchSession[],
+): LaunchPlace[] {
   const out: LaunchPlace[] = extractTargetProjects(catalog, targetId).map((project) => ({
     key: `project:${project.id}`,
     kind: 'project',
@@ -531,7 +539,7 @@ export function launchPlaces(
     }
   }
   for (const place of out) place.duplicate = (names.get(place.name.toLowerCase()) ?? 0) > 1;
-  return out.sort((a, b) => b.usedAt - a.usedAt);
+  return out;
 }
 
 export function filterLaunchPlaces(places: readonly LaunchPlace[], query: string): LaunchPlace[] {
@@ -584,6 +592,8 @@ export type InitialLauncherContext = {
   workspaceId: string;
   repositoryId: string;
   customDirectory: string;
+  /** The folder of the last launch or of the draft when it cannot be used any more, else empty. */
+  unavailable: string;
   toolId: string;
   interaction: RemoteLaunchInteraction;
   presetId: string;
@@ -592,7 +602,7 @@ export type InitialLauncherContext = {
 export function resolveInitialLauncherContext(
   catalog: LaunchCatalogPayload | null | undefined,
   mru: LauncherMruRecord | null | undefined,
-  /** Sessions of this host. With them, a missing record falls back to the place used last. */
+  /** Sessions of this host. With them, a missing record falls back to the place used last, else to the first. */
   recent?: readonly RecentLaunchSession[],
 ): InitialLauncherContext {
   const adapters = normalizeCatalogAdapters(catalog?.adapters);
@@ -605,85 +615,50 @@ export function resolveInitialLauncherContext(
     }
   }
 
-  const projects = extractTargetProjects(catalog, targetId);
-  const workspaceRepos = extractWorkspaceRepos(catalog?.workspaces, targetId);
-
-  let locationKind: LauncherLocationKind = 'project';
-  let projectId = '';
-  let workspaceId = '';
-  let repositoryId = '';
+  // Only a place the person can also pick from the list is suggested.
+  const places = recent ? launchPlaces(catalog, targetId, recent) : listPlaces(catalog, targetId, []);
+  let place: LaunchPlace | undefined;
   let customDirectory = '';
-
+  let unavailable = '';
   if (mru && mru.targetId === targetId) {
-    if (
-      mru.locationKind === 'workspace' &&
-      mru.workspaceId &&
-      workspaceRepos.some(
-        (r) =>
-          r.workspaceId === mru.workspaceId &&
-          (!mru.repositoryId || r.repositoryId === mru.repositoryId),
-      )
-    ) {
-      const matched =
-        workspaceRepos.find(
-          (r) => r.workspaceId === mru.workspaceId && r.repositoryId === mru.repositoryId,
-        ) ?? workspaceRepos.find((r) => r.workspaceId === mru.workspaceId)!;
-      locationKind = 'workspace';
-      workspaceId = matched.workspaceId;
-      repositoryId = matched.repositoryId;
-    } else if (
-      mru.locationKind === 'project' &&
-      mru.projectId &&
-      projects.some((p) => p.id === mru.projectId && p.available !== false)
-    ) {
-      locationKind = 'project';
-      projectId = mru.projectId;
-    } else if (mru.locationKind === 'custom' && mru.directory) {
-      const cleanedDir = stripWindowsVerbatimPrefix(mru.directory);
-      if (cleanedDir) {
-        locationKind = 'custom';
-        customDirectory = cleanedDir;
+    const directory = mru.directory ? stripWindowsVerbatimPrefix(mru.directory) : '';
+    if (mru.locationKind === 'custom') {
+      customDirectory = directory;
+    } else {
+      const known = places.filter((item) =>
+        mru.locationKind === 'workspace'
+          ? item.kind === 'workspace' && item.workspaceId === mru.workspaceId
+            && (!mru.repositoryId || item.repositoryId === mru.repositoryId)
+          : item.kind === 'project' && item.projectId === mru.projectId);
+      // The same folder may be listed as a project now and as a repository before, or the other way round.
+      if (directory) {
+        known.push(...places.filter((item) => placePathKey(item.path) === placePathKey(directory)));
       }
+      place = known.find((item) => item.available);
+      if (!place) unavailable = directory || known[0]?.path || '';
     }
   }
 
-  if (!projectId && !workspaceId && !customDirectory) {
-    const places = recent ? launchPlaces(catalog, targetId, recent) : [];
+  if (!place && !customDirectory) {
     const lastSession = [...(recent ?? [])]
       .sort((a, b) => b.updatedAt - a.updatedAt)
-      .find((session) => places.some((place) => place.available && sessionIsIn(place, session)));
-    const last =
-      (lastSession && places.find((place) => place.available && sessionIsIn(place, lastSession))) ||
-      places.find((place) => place.available);
-    if (last?.kind === 'workspace') {
-      locationKind = 'workspace';
-      workspaceId = last.workspaceId ?? '';
-      repositoryId = last.repositoryId ?? '';
-    } else if (last) {
-      locationKind = 'project';
-      projectId = last.projectId ?? '';
-    } else if (projects.length > 0 && !recent) {
-      locationKind = 'project';
-      projectId = projects[0].id;
-    } else if (workspaceRepos.length > 0 && !recent) {
-      locationKind = 'workspace';
-      workspaceId = workspaceRepos[0].workspaceId;
-      repositoryId = workspaceRepos[0].repositoryId;
-    } else if (targetId === 'local' && cleanText(catalog?.home_directory, 4096)) {
-      locationKind = 'custom';
+      .find((session) => places.some((item) => item.available && sessionIsIn(item, session)));
+    place =
+      (lastSession && places.find((item) => item.available && sessionIsIn(item, lastSession))) ||
+      places.find((item) => item.available);
+    if (!place && targetId === 'local' && cleanText(catalog?.home_directory, 4096)) {
       customDirectory = stripWindowsVerbatimPrefix(catalog!.home_directory!);
     }
   }
 
-  const selectedProject =
-    locationKind === 'project' ? projects.find((p) => p.id === projectId) ?? null : null;
+  const locationKind: LauncherLocationKind = place?.kind ?? (customDirectory ? 'custom' : 'project');
 
   const interaction: RemoteLaunchInteraction = mru?.interaction === 'terminal' ? 'terminal' : 'acp';
   // A tool that was uninstalled or cannot run this kind of session is never suggested.
   const usable = usableLaunchTools(adapters, targetId, interaction);
   const lastTools = [...(recent ?? [])].sort((a, b) => b.updatedAt - a.updatedAt).map((s) => s.toolId);
   const toolId =
-    [mru?.toolId, selectedProject?.preferredTool, ...lastTools].find((id) =>
+    [mru?.toolId, place?.preferredTool, ...lastTools].find((id) =>
       usable.some((a) => a.id === id),
     ) ??
     usable[0]?.id ??
@@ -697,10 +672,11 @@ export function resolveInitialLauncherContext(
   return {
     targetId,
     locationKind,
-    projectId,
-    workspaceId,
-    repositoryId,
+    projectId: place?.kind === 'project' ? place.projectId ?? '' : '',
+    workspaceId: place?.workspaceId ?? '',
+    repositoryId: place?.repositoryId ?? '',
     customDirectory,
+    unavailable,
     toolId,
     interaction,
     presetId,
@@ -1321,11 +1297,20 @@ export function hasExtendedLaunchFields(request: RemoteLaunchRequest): boolean {
   );
 }
 
+/** The connection failed, not the desktop. The native client reports a line lost in between as a retryable internal error. */
+export function isConnectionFailure(error: { code: string; message: string; retryable?: boolean }): boolean {
+  if (['rpc_timeout', 'host_offline', 'reconnecting'].includes(error.code)) return true;
+  // The one retryable internal error of the desktop itself: it was busy and did nothing.
+  return error.code === 'internal_error' && Boolean(error.retryable) && !/too many concurrent/i.test(error.message);
+}
+
 /**
  * Whether a failed launch may have started a session anyway: the request was sent and no answer came. There
  * is no request id to ask with, so the person has to look before starting again.
  */
-export function launchOutcomeUnknown(error: { code: string; message: string }): boolean {
-  if (/not connected to desktop host/i.test(error.message)) return false;
-  return ['rpc_timeout', 'host_offline', 'reconnecting'].includes(error.code);
+export function launchOutcomeUnknown(error: { code: string; message: string; retryable?: boolean }): boolean {
+  // The web client says this before it sends anything. The native client writes the state in capitals and says
+  // it as well when a reconnect drops a request that was already sent, so there it proves nothing.
+  if (/Not connected to desktop host \([a-z_]+\)/.test(error.message)) return false;
+  return isConnectionFailure(error);
 }
