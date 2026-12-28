@@ -474,20 +474,21 @@ export async function subscribeBrowserWebPush(vapidPublicKey: string): Promise<{
   };
 }
 
-/** Unsubscribes any active browser PushManager subscription and returns its endpoint if present. */
+async function browserPushSubscription(): Promise<PushSubscription | null> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+  const registration = activeRegistration ?? (await navigator.serviceWorker.getRegistration('/'));
+  return (await registration?.pushManager?.getSubscription()) ?? null;
+}
+
+/** A host may still list a subscription that this browser has given up while the host was offline. */
+export async function hasBrowserWebPush(): Promise<boolean> {
+  return Boolean(await browserPushSubscription().catch(() => null));
+}
+
+/** Ends the browser's push subscription and returns its endpoint, or null without one. Throws if it stays active. */
 export async function unsubscribeBrowserWebPush(): Promise<string | null> {
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
-    return null;
-  }
-  try {
-    const registration = activeRegistration ?? (await navigator.serviceWorker.getRegistration('/'));
-    if (!registration?.pushManager) return null;
-    const existing = await registration.pushManager.getSubscription();
-    if (!existing) return null;
-    const endpoint = existing.endpoint;
-    await existing.unsubscribe();
-    return endpoint;
-  } catch {
-    return null;
-  }
+  const existing = await browserPushSubscription();
+  if (!existing) return null;
+  if (!(await existing.unsubscribe())) throw new Error('push_unsubscribe_failed');
+  return existing.endpoint;
 }

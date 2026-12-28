@@ -1,0 +1,293 @@
+import { useState } from 'react';
+import { useMobileI18n } from '../../i18n/mobileI18n';
+import { normalizeCommandError } from '../../lib/mobileClient';
+import type { ConnectionStatus, HostProfileSummary, RouteAttemptSummary, TransportKind } from '../../types/companion';
+import { BottomSheet } from '../BottomSheet';
+import { IconTrash } from '../Icons';
+import type { SettingsScreenProps } from '../SettingsScreen';
+import { Button, IconButton, ListGroup, ListRow, Page, PageHeader, Select, SwitchRow } from '../ui';
+import { hostProblem, hostState, hostSummary } from './hostState';
+import styles from './settings.module.css';
+
+type HostPageProps = Pick<
+  SettingsScreenProps,
+  | 'activeHostId' | 'onBack' | 'onSelectHost' | 'onConnectHost' | 'onToggleHostEnabled'
+  | 'onUpdateHostEndpoints' | 'onRemoveHost' | 'onToast'
+> & {
+  host: HostProfileSummary;
+  status: ConnectionStatus | null;
+  onRemoved: () => void;
+};
+
+const TRANSPORTS: TransportKind[] = ['lan', 'tailscale', 'tunnel', 'relay'];
+
+function isWsUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    return (url.protocol === 'ws:' || url.protocol === 'wss:') && Boolean(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function HostPage({
+  host, status, activeHostId, onBack, onSelectHost, onConnectHost, onToggleHostEnabled, onUpdateHostEndpoints,
+  onRemoveHost, onRemoved, onToast,
+}: HostPageProps) {
+  const { t } = useMobileI18n();
+  const [busy, setBusy] = useState(false);
+  const [sheet, setSheet] = useState<'routes' | 'diagnostics' | 'remove' | null>(null);
+  const state = hostState(host, status);
+  const enabled = host.enabled !== false;
+
+  const run = async (action: () => Promise<unknown> | unknown) => {
+    setBusy(true);
+    try {
+      await action();
+    } catch (err) {
+      onToast(normalizeCommandError(err).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Page
+      header={<PageHeader title={host.hostName} onBack={onBack} backTestId="settings-back-btn" />}
+      testId="settings-host-page"
+    >
+      <ListGroup>
+        <ListRow
+          icon={<span className={styles.dot} data-state={state} />}
+          title={hostSummary(host, status, t)}
+          note={hostProblem(host, status, t)}
+          wrapNote
+          testId="settings-host-state"
+        />
+        <SwitchRow
+          title={t('settings.connectHost')}
+          note={t('settings.connectHostHint')}
+          checked={enabled}
+          disabled={busy}
+          onChange={(next) => void run(() => onToggleHostEnabled(host.hostId, next))}
+          testId="settings-host-enabled"
+        />
+        {enabled && state !== 'connected' && state !== 'revoked' && (
+          <ListRow
+            title={t('conn.retryNow')}
+            disabled={busy}
+            onClick={() => void run(() => onConnectHost(host.hostId))}
+            testId="settings-host-retry"
+          />
+        )}
+        {host.hostId !== activeHostId && (
+          <ListRow
+            title={t('hosts.switchBtn')}
+            onClick={() => onSelectHost(host.hostId)}
+            testId="settings-host-switch"
+          />
+        )}
+      </ListGroup>
+
+      <ListGroup>
+        <ListRow
+          title={t('settings.routes')}
+          end={String(host.endpoints.length)}
+          onClick={() => setSheet('routes')}
+          testId="settings-host-routes"
+        />
+        <ListRow
+          title={t('settings.diagnostics')}
+          onClick={() => setSheet('diagnostics')}
+          testId="settings-host-diagnostics"
+        />
+      </ListGroup>
+
+      <ListGroup>
+        <ListRow
+          title={t('settings.removeHost')}
+          danger
+          onClick={() => setSheet('remove')}
+          testId="settings-host-remove"
+        />
+      </ListGroup>
+
+      <BottomSheet
+        open={sheet === 'routes'}
+        onClose={() => setSheet(null)}
+        title={t('settings.routes')}
+        testId="settings-routes-sheet"
+      >
+        <RouteEditor
+          host={host}
+          onSave={async (endpoints) => {
+            await onUpdateHostEndpoints(host.hostId, endpoints);
+            setSheet(null);
+            onToast(t('settings.routesSaved'));
+          }}
+        />
+      </BottomSheet>
+
+      <BottomSheet
+        open={sheet === 'diagnostics'}
+        onClose={() => setSheet(null)}
+        title={t('settings.diagnostics')}
+        testId="host-diagnostics-panel"
+      >
+        <Diagnostics status={status} />
+      </BottomSheet>
+
+      <BottomSheet
+        open={sheet === 'remove'}
+        onClose={() => setSheet(null)}
+        title={t('settings.removeHostTitle', { name: host.hostName })}
+        role="alertdialog"
+        testId="settings-remove-sheet"
+      >
+        <div className={styles.stack}>
+          <p className={styles.text}>{t('settings.removeHostConfirm')}</p>
+          <div className={styles.actions}>
+            <Button onClick={() => setSheet(null)}>{t('common.cancel')}</Button>
+            <Button
+              variant="danger"
+              disabled={busy}
+              onClick={() => void run(async () => {
+                await onRemoveHost(host.hostId);
+                onRemoved();
+              })}
+              data-testid="settings-remove-confirm"
+            >
+              {t('settings.removeHost')}
+            </Button>
+          </div>
+        </div>
+      </BottomSheet>
+    </Page>
+  );
+}
+
+type RouteEditorProps = {
+  host: HostProfileSummary;
+  onSave: (endpoints: Array<{ kind: TransportKind; url: string; priority: number }>) => Promise<void>;
+};
+
+/** Mounted with the sheet, so every opening starts from the saved addresses. */
+function RouteEditor({ host, onSave }: RouteEditorProps) {
+  const { t } = useMobileI18n();
+  const [rows, setRows] = useState(() => host.endpoints.map(({ kind, url }, id) => ({ id, kind, url })));
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const change = (id: number, patch: { kind?: TransportKind; url?: string }) => {
+    setError(null);
+    setRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
+  };
+
+  const save = async () => {
+    const filled = rows.map((row) => ({ kind: row.kind, url: row.url.trim() })).filter((row) => row.url);
+    if (!filled.length) return setError(t('hosts.routeErrorEmpty'));
+    if (filled.some((row) => !isWsUrl(row.url))) return setError(t('hosts.routeErrorScheme'));
+    setBusy(true);
+    try {
+      await onSave(filled.map((row, priority) => ({ ...row, priority })));
+    } catch (err) {
+      setError(normalizeCommandError(err).message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className={styles.stack} onSubmit={(event) => { event.preventDefault(); void save(); }}>
+      {rows.map((row) => (
+        <div key={row.id} className={styles.route} data-testid="settings-route">
+          <div className={styles.routeHead}>
+            <Select
+              label={t('hosts.routeKindLabel')}
+              value={row.kind}
+              options={TRANSPORTS.map((value) => ({ value, label: t(`transport.${value}`) }))}
+              onChange={(kind) => change(row.id, { kind })}
+            />
+            <IconButton
+              label={t('common.delete')}
+              onClick={() => { setError(null); setRows((prev) => prev.filter(({ id }) => id !== row.id)); }}
+            >
+              <IconTrash size={18} />
+            </IconButton>
+          </div>
+          <input
+            className={styles.field}
+            type="text"
+            inputMode="url"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            value={row.url}
+            onChange={(event) => change(row.id, { url: event.target.value })}
+            aria-label={t('hosts.routeUrlLabel')}
+            placeholder="ws://192.168.1.20:37219/ws"
+          />
+        </div>
+      ))}
+      {error && <p className={styles.error} role="alert">{error}</p>}
+      <div className={styles.actions}>
+        <Button
+          onClick={() => setRows((prev) => [
+            ...prev, { id: Math.max(-1, ...prev.map(({ id }) => id)) + 1, kind: 'lan', url: '' },
+          ])}
+          data-testid="settings-route-add"
+        >
+          {t('settings.addRoute')}
+        </Button>
+        <Button type="submit" variant="primary" disabled={busy} data-testid="settings-routes-save">
+          {t('common.save')}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+const OUTCOMES = ['connected', 'host_offline', 'failed', 'skipped'] as const;
+
+function Diagnostics({ status }: { status: ConnectionStatus | null }) {
+  const { t, locale } = useMobileI18n();
+  const time = (seconds: number | null | undefined) => {
+    if (!seconds || !Number.isFinite(seconds)) return t('common.none');
+    return new Date(seconds > 1e12 ? seconds : seconds * 1000)
+      .toLocaleTimeString(locale === 'zh' ? 'zh-CN' : 'en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  };
+  const outcome = (attempt: RouteAttemptSummary) => {
+    const known = OUTCOMES.find((item) => item === attempt.outcome);
+    return known ? t(`hosts.routeOutcome.${known}`) : attempt.outcome;
+  };
+  const attempts = status?.routeAttempts ?? [];
+  return (
+    <>
+      <ListGroup>
+        <ListRow
+          title={t('settings.currentRoute')}
+          note={status?.activeEndpoint || t('transport.offline')}
+          wrapNote
+          testId="diag-active-endpoint"
+        />
+        <ListRow title={t('settings.lastResponseAt')} end={time(status?.lastResponseAt)} testId="diag-last-response" />
+        {status?.retryAt ? (
+          <ListRow title={t('settings.retryAt')} end={time(status.retryAt)} testId="diag-retry-at" />
+        ) : null}
+        {status?.reason && <ListRow title={t('settings.reason')} note={status.reason} wrapNote testId="diag-reason" />}
+      </ListGroup>
+      {attempts.length > 0 && (
+        <ListGroup title={t('settings.routeAttempts')} testId="diag-route-attempts">
+          {attempts.map((attempt, index) => (
+            <ListRow
+              key={`${attempt.url}-${index}`}
+              title={t(`transport.${attempt.kind}`)}
+              note={[attempt.url, attempt.outcome !== 'connected' && attempt.detail].filter(Boolean).join(' · ')}
+              wrapNote
+              end={outcome(attempt)}
+              testId={`diag-attempt-${attempt.kind}`}
+            />
+          ))}
+        </ListGroup>
+      )}
+    </>
+  );
+}

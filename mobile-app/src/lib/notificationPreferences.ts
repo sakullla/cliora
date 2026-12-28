@@ -31,7 +31,7 @@ export function recordActivity(
 }
 
 export const notificationKinds = [
-  'approval', 'answer', 'completed', 'failure', 'disconnected', 'quota', 'secret_desktop_only',
+  'approval', 'answer', 'completed', 'failure', 'disconnected', 'quota', 'secret_desktop_only', 'info',
 ] as const;
 export type NotificationKind = typeof notificationKinds[number];
 
@@ -39,22 +39,50 @@ export function knownNotificationKind(kind: string): NotificationKind | 'other' 
   return notificationKinds.find((candidate) => candidate === kind) ?? 'other';
 }
 
-const transient = new Map<string, boolean>();
+const transient = new Map<string, string | null>();
+
+function read(key: string): string | null {
+  try { return localStorage.getItem(key); }
+  catch { return transient.get(key) ?? null; }
+}
+
+function write(key: string, value: string | null) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch { transient.set(key, value); }
+}
+
+const DEVICE_KEY = 'cliora.mobile.notifications.device';
+const RESUME_PUSH_KEY = 'cliora.mobile.notifications.resumePush';
+
+/** The switch for the whole phone. It leaves the choice of kinds alone. */
+export function deviceNotificationsEnabled(): boolean {
+  return read(DEVICE_KEY) !== 'off';
+}
+
+export function setDeviceNotificationsEnabled(enabled: boolean) {
+  write(DEVICE_KEY, enabled ? null : 'off');
+}
+
+/** Browser push was on when the phone was silenced: subscribe again once it may speak. */
+export function pushResumePending(): boolean {
+  return read(RESUME_PUSH_KEY) === 'on';
+}
+
+export function setPushResumePending(pending: boolean) {
+  write(RESUME_PUSH_KEY, pending ? 'on' : null);
+}
 
 function preferenceKey(hostId: string, kind: string): string {
   return 'cliora.mobile.notifications.' + JSON.stringify([hostId, kind]);
 }
 
+/** False for every host and kind while the phone is silenced. */
 export function notificationEnabled(hostId: string, kind: string): boolean {
-  const key = preferenceKey(hostId, kind);
-  try { return localStorage.getItem(key) !== 'off'; }
-  catch { return transient.get(key) ?? true; }
+  return deviceNotificationsEnabled() && read(preferenceKey(hostId, kind)) !== 'off';
 }
 
 export function setNotificationEnabled(hostId: string, kind: NotificationKind, enabled: boolean) {
-  const key = preferenceKey(hostId, kind);
-  try {
-    if (enabled) localStorage.removeItem(key);
-    else localStorage.setItem(key, 'off');
-  } catch { transient.set(key, enabled); }
+  write(preferenceKey(hostId, kind), enabled ? null : 'off');
 }

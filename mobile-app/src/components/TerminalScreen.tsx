@@ -19,14 +19,11 @@ import {
 } from '../models/companionModels';
 import type { PtyGridState, WorkbenchSession } from '../types/companion';
 import { BottomSheet } from './BottomSheet';
-import { copyTextToClipboard } from './ChatTimeline';
-import {
-  IconChevronLeft,
-  IconCopy,
-  IconKeyboard,
-  IconRefresh,
-  IconTrash,
-} from './Icons';
+import { copyTextToClipboard } from './clipboard';
+import { IconArrowUp, IconKeyboard, IconMoreHorizontal } from './Icons';
+import { useMobileTheme } from './MobileThemeProvider';
+import { ToolIcon } from './ToolIcon';
+import { Button, IconButton, ListGroup, ListRow, PageHeader, SwitchRow } from './ui';
 import styles from './TerminalScreen.module.css';
 
 type Props = {
@@ -36,12 +33,15 @@ type Props = {
   capabilities: CapabilitySet;
   refresh: number;
   onClosed?: (sessionId: string) => void;
+  /** Not used: the terminal shows its notes over its own last lines. */
   onToast?: (message: string) => void;
   onBack: () => void;
 };
 
 const MIN_FONT_SIZE = 11;
 const MAX_FONT_SIZE = 20;
+const HINT_KEY = 'cliora.mobile.terminal.widthHintShown';
+const NOTE_MS = 4000;
 const EXTRA_COMBO_SHORTCUTS: ReadonlyArray<{ id: string; label: string; seq: string }> = [
   { id: 'ctrl_a', label: 'Ctrl+A', seq: '\x01' },
   { id: 'ctrl_e', label: 'Ctrl+E', seq: '\x05' },
@@ -74,10 +74,10 @@ export default function TerminalScreen({
   capabilities,
   refresh,
   onClosed,
-  onToast,
   onBack,
 }: Props) {
   const { t } = useMobileI18n();
+  const { resolvedTheme } = useMobileTheme();
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const mount = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
@@ -92,17 +92,18 @@ export default function TerminalScreen({
   const [ready, setReady] = useState(false);
   const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState('');
-  const [statusFeedback, setStatusFeedback] = useState('');
+  /** A short note over the last lines. It goes by itself. */
+  const [note, setNote] = useState('');
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
 
-  // R3: dual width mode, font size, sticky Ctrl/Alt, shortcuts drawer, 2-step close
   const [widthMode, setWidthMode] = useState<PtyWidthMode>('desktop');
   const [widthBusy, setWidthBusy] = useState(false);
   const [gridState, setGridState] = useState<PtyGridState | null>(null);
   const [fontSize, setFontSize] = useState(13);
   const [ctrlArmed, setCtrlArmed] = useState(false);
   const [altArmed, setAltArmed] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [closing, setClosing] = useState(false);
@@ -118,13 +119,31 @@ export default function TerminalScreen({
 
   useBackHandler(
     BACK_PRIORITY.SESSION,
-    !shortcutsOpen && !closeConfirmOpen,
+    !moreOpen && !shortcutsOpen && !closeConfirmOpen,
     () => {
       onBack();
       return true;
     },
     { swipeBack: true, id: `pty-${sessionId}` },
   );
+
+  useEffect(() => {
+    if (!note) return;
+    const timer = window.setTimeout(() => setNote(''), NOTE_MS);
+    return () => window.clearTimeout(timer);
+  }, [note]);
+
+  // Lines wider than the phone need one explanation, once per phone.
+  useEffect(() => {
+    if (!ready || widthMode !== 'desktop') return;
+    try {
+      if (localStorage.getItem(HINT_KEY)) return;
+      localStorage.setItem(HINT_KEY, '1');
+    } catch {
+      return;
+    }
+    setNote(t(capabilities.canTakePtyWidth && isRunning ? 'pty.widthMenuHint' : 'pty.desktopSwipeHint'));
+  }, [ready, widthMode, capabilities.canTakePtyWidth, isRunning, t]);
 
   // Release sticky modifiers if terminal stops being writable
   useEffect(() => {
@@ -143,22 +162,35 @@ export default function TerminalScreen({
       fontSize: 13,
       scrollback: 2000,
       fontFamily: tokens.getPropertyValue('--font-mono').trim(),
-      theme: {
-        background: tokens.getPropertyValue('--toast-bg').trim(),
-        foreground: tokens.getPropertyValue('--toast-ink').trim(),
-      },
     });
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
     terminal.current = term;
     fitAddonRef.current = fitAddon;
     term.open(node);
+    // Input goes through the field below; a tap here must not aim at the hidden one of xterm.
+    if (term.textarea) term.textarea.style.pointerEvents = 'none';
     return () => {
       terminal.current = null;
       fitAddonRef.current = null;
       term.dispose();
     };
   }, []);
+
+  // The provider switches the tokens in an effect of its own, after this one: read them in the next frame too.
+  useEffect(() => {
+    const apply = () => {
+      if (!mount.current || !terminal.current) return;
+      const tokens = getComputedStyle(mount.current);
+      terminal.current.options.theme = {
+        background: tokens.getPropertyValue('--term-bg').trim(),
+        foreground: tokens.getPropertyValue('--term-ink').trim(),
+      };
+    };
+    apply();
+    const frame = requestAnimationFrame(apply);
+    return () => cancelAnimationFrame(frame);
+  }, [resolvedTheme]);
 
   // Update xterm fontSize live
   useEffect(() => {
@@ -356,17 +388,9 @@ export default function TerminalScreen({
     const term = terminal.current;
     if (!term) return;
     const text = extractVisibleTerminalText(term);
-    if (!text) {
-      const msg = t('pty.copyEmpty');
-      setStatusFeedback(msg);
-      onToast?.(msg);
-      return;
-    }
-    const ok = await copyTextToClipboard(text);
-    const msg = ok ? t('terminal.copiedOutput') : t('common.copyFailed');
-    setStatusFeedback(msg);
-    onToast?.(msg);
-    window.setTimeout(() => setStatusFeedback((cur) => (cur === msg ? '' : cur)), 2500);
+    setNote(!text
+      ? t('pty.copyEmpty')
+      : t(await copyTextToClipboard(text) ? 'terminal.copiedOutput' : 'common.copyFailed'));
   };
 
   const handleCloseTerminal = async () => {
@@ -389,262 +413,230 @@ export default function TerminalScreen({
   const primaryKeys = PTY_ACCESSORY_KEY_ITEMS.filter((k) => k.primary);
   const secondaryKeys = PTY_ACCESSORY_KEY_ITEMS.filter((k) => !k.primary && !k.modifier);
 
-  const dimsLabel = gridState ? `${gridState.cols}×${gridState.rows}` : '';
+  // Why nothing can be typed. It takes the place of the keys and the input.
+  const blocked = !capabilities.isConnected
+    ? t('transport.offline')
+    : session && !session.running
+      ? t('pty.exitedNotice', { code: session.exitCode ?? '–' })
+      : !capabilities.canWritePty
+        ? t('pty.readonlyBanner')
+        : null;
 
   return (
-    <div
-      className={styles.screen}
-      data-testid="terminal-screen"
-      data-width-mode={widthMode}
-    >
-      <header className={styles.header}>
-        <button
-          type="button"
-          className={styles.iconBtn}
-          aria-label={t('common.back')}
-          onClick={onBack}
-          data-testid="terminal-back"
-        >
-          <IconChevronLeft size={20} />
-        </button>
-
-        <strong className={styles.title}>
-          {t('newChat.terminal')}
-          {session && ` · ${session.toolId} · ${extractDirectoryBasename(session.directory)}`}
-        </strong>
-
-        <button
-          type="button"
-          className={styles.iconBtn}
-          aria-label={t('terminal.copyOutput')}
-          onClick={() => void handleCopyOutput()}
-          data-testid="terminal-copy-btn"
-        >
-          <IconCopy size={17} />
-        </button>
-
-        <button
-          type="button"
-          className={styles.iconBtn}
-          disabled={!capabilities.isConnected}
-          aria-label={t('common.retry')}
-          onClick={() => setRetry((n) => n + 1)}
-          data-testid="terminal-refresh-btn"
-        >
-          <IconRefresh size={17} />
-        </button>
-
-        <button
-          type="button"
-          className={`${styles.iconBtn} ${styles.dangerIconBtn}`}
-          disabled={!capabilities.canWritePty || !isRunning}
-          aria-label={t('terminal.closeTerminal')}
-          onClick={() => setCloseConfirmOpen(true)}
-          data-testid="terminal-close-btn"
-        >
-          <IconTrash size={17} />
-        </button>
-      </header>
-
-      {/* Compact Control Strip: Dual Width Mode + Font Size */}
-      <div className={styles.controlBar}>
-        <button
-          type="button"
-          className={`${styles.widthToggleBtn} ${widthMode === 'mobile' ? styles.widthToggleActive : ''}`}
-          disabled={!canTakeWidth}
-          onClick={() => void handleToggleWidthMode()}
-          data-testid="terminal-width-toggle"
-        >
-          <span>
-            {widthBusy
-              ? t('terminal.widthTaking')
-              : widthMode === 'mobile'
-                ? t('terminal.mobileWidth')
-                : t('terminal.desktopWidth')}
+    <div className={styles.screen} data-testid="terminal-screen" data-width-mode={widthMode}>
+      <PageHeader
+        title={
+          <span className={styles.title}>
+            {session && <ToolIcon toolId={session.toolId} size={22} />}
+            <span className={styles.name}>
+              {(session && extractDirectoryBasename(session.directory)) || t('newChat.terminal')}
+            </span>
           </span>
-          {dimsLabel && <span className={styles.dimsTag}>{dimsLabel}</span>}
-        </button>
+        }
+        onBack={onBack}
+        backTestId="terminal-back"
+        actions={
+          <IconButton label={t('common.more')} onClick={() => setMoreOpen(true)} testId="terminal-more-btn">
+            <IconMoreHorizontal size={22} />
+          </IconButton>
+        }
+      />
 
-        <div className={styles.fontControls}>
-          <button
-            type="button"
-            className={styles.fontBtn}
-            disabled={fontSize <= MIN_FONT_SIZE}
-            aria-label={t('terminal.fontSmaller')}
-            onClick={() => setFontSize((s) => Math.max(MIN_FONT_SIZE, s - 1))}
-            data-testid="terminal-font-smaller"
-          >
-            A-
-          </button>
-          <span className={styles.fontReadout} data-testid="terminal-font-size">
-            {fontSize}
-          </span>
-          <button
-            type="button"
-            className={styles.fontBtn}
-            disabled={fontSize >= MAX_FONT_SIZE}
-            aria-label={t('terminal.fontLarger')}
-            onClick={() => setFontSize((s) => Math.min(MAX_FONT_SIZE, s + 1))}
-            data-testid="terminal-font-larger"
-          >
-            A+
-          </button>
+      <div className={styles.stage}>
+        <div ref={viewportRef} className={styles.viewport} data-testid="terminal-viewport">
+          <div ref={mount} className={widthMode === 'mobile' ? styles.mountMobile : styles.mount} />
+        </div>
+        <div role="status" className={styles.note} data-testid="terminal-note">
+          {widthBusy ? t('terminal.widthTaking') : note || (!ready && !error && !blocked && t('common.loading'))}
         </div>
       </div>
 
-      {truncated && <div className={styles.notice}>{t('pty.truncatedNotice')}</div>}
+      {error && <div role="alert" className={styles.error}>{error}</div>}
 
-      <div ref={viewportRef} className={styles.viewport} data-testid="terminal-viewport">
-        <div
-          ref={mount}
-          className={widthMode === 'mobile' ? styles.mountMobile : styles.mount}
-        />
-      </div>
+      {blocked ? (
+        <p className={styles.blocked} data-testid="terminal-blocked">{blocked}</p>
+      ) : (
+        <>
+          <div className={styles.keys}>
+            <div className={styles.keyRow} data-testid="terminal-keybar">
+              {primaryKeys.map((key) => {
+                if (key.id === 'ctrl') {
+                  return (
+                    <button
+                      key={key.id}
+                      type="button"
+                      className={`${styles.keyBtn} ${ctrlArmed ? styles.keyBtnArmed : ''}`}
+                      disabled={!writable}
+                      aria-pressed={ctrlArmed}
+                      onClick={() => setCtrlArmed((v) => !v)}
+                      data-testid="terminal-key-ctrl"
+                    >
+                      {key.label}
+                    </button>
+                  );
+                }
+                if (key.id === 'alt') {
+                  return (
+                    <button
+                      key={key.id}
+                      type="button"
+                      className={`${styles.keyBtn} ${altArmed ? styles.keyBtnArmed : ''}`}
+                      disabled={!writable}
+                      aria-pressed={altArmed}
+                      onClick={() => setAltArmed((v) => !v)}
+                      data-testid="terminal-key-alt"
+                    >
+                      {key.label}
+                    </button>
+                  );
+                }
+                return (
+                  <button
+                    key={key.id}
+                    type="button"
+                    className={styles.keyBtn}
+                    disabled={!writable}
+                    onClick={() => sendWithModifiers(key.id)}
+                    data-testid={`terminal-key-${key.id}`}
+                  >
+                    {key.label}
+                  </button>
+                );
+              })}
+            </div>
+            <IconButton
+              label={t('terminal.shortcutsTitle')}
+              disabled={!writable}
+              onClick={() => setShortcutsOpen(true)}
+              testId="terminal-shortcuts-btn"
+            >
+              <IconKeyboard size={20} />
+            </IconButton>
+          </div>
+          <span role="status" className={styles.announce}>
+            {ctrlArmed ? t('terminal.ctrlArmed') : altArmed ? t('terminal.altArmed') : ''}
+          </span>
 
-      {error && (
-        <div role="alert" className={styles.error}>
-          {error}
-        </div>
+          <form
+            className={styles.input}
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (composingRef.current) return;
+              void send(draft + '\r', true);
+            }}
+          >
+            <input
+              value={draft}
+              disabled={!ready || !capabilities.canWritePty || !isRunning}
+              data-testid="terminal-input"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              aria-label={t('pty.inputPlaceholder')}
+              placeholder={t('pty.inputPlaceholder')}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+              }}
+              onKeyDown={(event) => {
+                if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) {
+                  return;
+                }
+                if ((ctrlArmed || altArmed) && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                  event.preventDefault();
+                  sendWithModifiers(event.key);
+                }
+              }}
+              onChange={(event) => {
+                const nextVal = event.target.value;
+                if (!composingRef.current && (ctrlArmed || altArmed) && nextVal.length === draft.length + 1) {
+                  const addedChar = nextVal.slice(-1);
+                  if (addedChar.length === 1) {
+                    sendWithModifiers(addedChar);
+                    return;
+                  }
+                }
+                setDraft(nextVal);
+              }}
+            />
+            <button
+              type="submit"
+              className={styles.sendBtn}
+              disabled={!writable || !draft}
+              aria-label={t('pty.sendLine')}
+              data-testid="terminal-send"
+            >
+              <IconArrowUp size={20} />
+            </button>
+          </form>
+        </>
       )}
 
-      <div className={styles.notice} role="status">
-        {statusFeedback
-          ? statusFeedback
-          : ctrlArmed
-            ? t('terminal.ctrlArmed')
-            : altArmed
-              ? t('terminal.altArmed')
-              : !capabilities.isConnected
-                ? t('transport.offline')
-                : session && !session.running
-                  ? t('pty.exitedNotice', { code: session.exitCode ?? '–' })
-                  : capabilities.isReadOnly
-                    ? t('pty.readonlyBanner')
-                    : !ready
-                      ? !error && t('common.loading')
-                      : widthMode === 'mobile'
-                        ? t('pty.ownerThisMobile', {
-                            cols: gridState?.cols ?? 0,
-                            rows: gridState?.rows ?? 0,
-                          })
-                        : t('pty.desktopSwipeHint')}
-      </div>
-
-      {/* Complete Touch Accessory Bar: Esc, Tab, sticky Ctrl/Alt, Arrows, Ctrl+C, Enter, Shortcuts */}
-      <div className={styles.keys} data-testid="terminal-keybar">
-        {primaryKeys.map((key) => {
-          if (key.id === 'ctrl') {
-            return (
-              <button
-                key={key.id}
-                type="button"
-                className={`${styles.keyBtn} ${ctrlArmed ? styles.keyBtnArmed : ''}`}
-                disabled={!writable}
-                aria-pressed={ctrlArmed}
-                onClick={() => setCtrlArmed((v) => !v)}
-                data-testid="terminal-key-ctrl"
-              >
-                {key.label}
-              </button>
-            );
-          }
-          if (key.id === 'alt') {
-            return (
-              <button
-                key={key.id}
-                type="button"
-                className={`${styles.keyBtn} ${altArmed ? styles.keyBtnArmed : ''}`}
-                disabled={!writable}
-                aria-pressed={altArmed}
-                onClick={() => setAltArmed((v) => !v)}
-                data-testid="terminal-key-alt"
-              >
-                {key.label}
-              </button>
-            );
-          }
-          return (
-            <button
-              key={key.id}
-              type="button"
-              className={styles.keyBtn}
-              disabled={!writable}
-              onClick={() => sendWithModifiers(key.id)}
-              data-testid={`terminal-key-${key.id}`}
-            >
-              {key.label}
-            </button>
-          );
-        })}
-
-        <button
-          type="button"
-          className={styles.keyBtn}
-          disabled={!writable}
-          aria-label={t('terminal.shortcutsTitle')}
-          onClick={() => setShortcutsOpen(true)}
-          data-testid="terminal-shortcuts-btn"
-        >
-          <IconKeyboard size={15} />
-        </button>
-      </div>
-
-      {/* Command Input Bar with IME Composition Guard & Sticky Ctrl/Alt Interception */}
-      <form
-        className={styles.input}
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (composingRef.current) return;
-          void send(draft + '\r', true);
-        }}
+      <BottomSheet
+        open={moreOpen}
+        onClose={() => setMoreOpen(false)}
+        title={t('newChat.terminal')}
+        testId="terminal-more-sheet"
       >
-        <input
-          value={draft}
-          disabled={!ready || !capabilities.canWritePty || !isRunning}
-          data-testid="terminal-input"
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-          aria-label={t('pty.inputPlaceholder')}
-          placeholder={t('pty.inputPlaceholder')}
-          onCompositionStart={() => {
-            composingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            composingRef.current = false;
-          }}
-          onKeyDown={(event) => {
-            if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) {
-              return;
-            }
-            if ((ctrlArmed || altArmed) && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
-              event.preventDefault();
-              sendWithModifiers(event.key);
-            }
-          }}
-          onChange={(event) => {
-            const nextVal = event.target.value;
-            if (!composingRef.current && (ctrlArmed || altArmed) && nextVal.length === draft.length + 1) {
-              const addedChar = nextVal.slice(-1);
-              if (addedChar.length === 1) {
-                sendWithModifiers(addedChar);
-                return;
-              }
-            }
-            setDraft(nextVal);
-          }}
-        />
-        <button
-          type="submit"
-          className={styles.sendBtn}
-          disabled={!writable || !draft}
-          data-testid="terminal-send"
-        >
-          {t('pty.sendLine')}
-        </button>
-      </form>
+        <ListGroup note={truncated && t('pty.truncatedNotice')}>
+          {capabilities.canTakePtyWidth && isRunning && (
+            <SwitchRow
+              title={t('terminal.mobileWidth')}
+              note={t('terminal.widthHint')}
+              checked={widthMode === 'mobile'}
+              disabled={!canTakeWidth}
+              onChange={() => void handleToggleWidthMode()}
+              testId="terminal-width-toggle"
+            />
+          )}
+          <div className={styles.fontRow}>
+            <span className={styles.fontLabel}>{t('terminal.fontSize')}</span>
+            <IconButton
+              label={t('terminal.fontSmaller')}
+              disabled={fontSize <= MIN_FONT_SIZE}
+              onClick={() => setFontSize((size) => size - 1)}
+              testId="terminal-font-smaller"
+            >
+              <span className={styles.fontSmall}>A</span>
+            </IconButton>
+            <span className={styles.fontValue} aria-live="polite" data-testid="terminal-font-size">{fontSize}</span>
+            <IconButton
+              label={t('terminal.fontLarger')}
+              disabled={fontSize >= MAX_FONT_SIZE}
+              onClick={() => setFontSize((size) => size + 1)}
+              testId="terminal-font-larger"
+            >
+              <span className={styles.fontLarge}>A</span>
+            </IconButton>
+          </div>
+          <ListRow
+            title={t('terminal.copyOutput')}
+            note={t('terminal.copyHint')}
+            wrapNote
+            onClick={() => { setMoreOpen(false); void handleCopyOutput(); }}
+            testId="terminal-copy-btn"
+          />
+          <ListRow
+            title={t('terminal.reload')}
+            disabled={!capabilities.isConnected}
+            onClick={() => { setMoreOpen(false); setRetry((n) => n + 1); }}
+            testId="terminal-refresh-btn"
+          />
+        </ListGroup>
+        {capabilities.canWritePty && isRunning && (
+          <ListGroup>
+            <ListRow
+              title={t('terminal.closeTerminal')}
+              danger
+              onClick={() => { setMoreOpen(false); setCloseConfirmOpen(true); }}
+              testId="terminal-close-btn"
+            />
+          </ListGroup>
+        )}
+      </BottomSheet>
 
-      {/* Extended Shortcuts Drawer */}
       <BottomSheet
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
@@ -687,35 +679,26 @@ export default function TerminalScreen({
         </div>
       </BottomSheet>
 
-      {/* 2-Step Close Terminal Confirmation Sheet */}
       <BottomSheet
         open={closeConfirmOpen}
         onClose={() => setCloseConfirmOpen(false)}
         title={t('terminal.closeConfirmTitle')}
+        role="alertdialog"
         testId="terminal-close-sheet"
       >
-        <div className={styles.closeStack}>
-          <div className={styles.closeBody}>{t('terminal.closeConfirmBody')}</div>
-          <div className={styles.closeActions}>
-            <button
-              type="button"
-              className={styles.closeCancelBtn}
-              disabled={closing}
-              onClick={() => setCloseConfirmOpen(false)}
-              data-testid="terminal-close-cancel-btn"
-            >
-              {t('common.cancel')}
-            </button>
-            <button
-              type="button"
-              className={styles.closeConfirmBtn}
-              disabled={closing}
-              onClick={() => void handleCloseTerminal()}
-              data-testid="terminal-close-confirm-btn"
-            >
-              {t('terminal.closeTerminal')}
-            </button>
-          </div>
+        <p className={styles.closeText}>{t('terminal.closeConfirmBody')}</p>
+        <div className={styles.closeActions}>
+          <Button disabled={closing} onClick={() => setCloseConfirmOpen(false)} data-testid="terminal-close-cancel-btn">
+            {t('common.cancel')}
+          </Button>
+          <Button
+            variant="danger"
+            disabled={closing}
+            onClick={() => void handleCloseTerminal()}
+            data-testid="terminal-close-confirm-btn"
+          >
+            {t('terminal.closeTerminal')}
+          </Button>
         </div>
       </BottomSheet>
     </div>

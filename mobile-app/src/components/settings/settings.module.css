@@ -1,0 +1,135 @@
+.choice {
+  width: 100%;
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  text-align: left;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  color: var(--text);
+}
+
+.choice svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--control-line-hover);
+}
+
+.dot[data-state='connected'] {
+  background: var(--live);
+}
+
+.dot[data-state='reconnecting'] {
+  background: var(--wait);
+}
+
+/* A sentence that belongs to no row. */
+.text {
+  font-size: var(--fs-body);
+  line-height: 1.5;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.lead {
+  composes: text;
+  margin-bottom: var(--space-4);
+}
+
+.warning {
+  composes: lead;
+  color: var(--warning);
+}
+
+.error {
+  font-size: var(--fs-control);
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+/* The content of a sheet, and the form for the device name. */
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.nameForm {
+  composes: stack;
+  margin-bottom: var(--space-5);
+}
+
+.fieldLabel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  color: var(--text-3);
+}
+
+/* 16px: iOS zooms into a field with smaller type. */
+.field {
+  width: 100%;
+  min-height: 48px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  font-size: 16px;
+  font-weight: var(--fw-regular);
+  color: var(--text);
+}
+
+.field:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.field::placeholder {
+  color: var(--text-3);
+}
+
+textarea.field {
+  min-height: 96px;
+  resize: none;
+  font-family: var(--font-mono);
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.actions > * {
+  flex: 1;
+}
+
+.route {
+  display: flex;
+  flex-direction: column;
+}
+
+.routeHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.hidden {
+  display: none;
+}

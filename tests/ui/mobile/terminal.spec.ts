@@ -1,4 +1,4 @@
-import { baseUrl, expect, installBridge, test } from './fixtures';
+import { assertNoHorizontalOverflow, baseUrl, closeSheet, expect, installBridge, test } from './fixtures';
 
 test('R3: terminal dual width mode, latched Ctrl+C, font size controls, and 2-step close', async ({
   page,
@@ -15,6 +15,7 @@ test('R3: terminal dual width mode, latched Ctrl+C, font size controls, and 2-st
   expect(initialResizes).toBe(0);
 
   // Switch to mobile width mode -> triggers pty_set_width_mode(take_control: true)
+  await page.getByTestId('terminal-more-btn').click();
   await page.getByTestId('terminal-width-toggle').click();
   await expect
     .poll(async () =>
@@ -31,6 +32,7 @@ test('R3: terminal dual width mode, latched Ctrl+C, font size controls, and 2-st
   const beforeFont = await fontReadout.textContent();
   await page.getByTestId('terminal-font-larger').click();
   await expect(fontReadout).not.toHaveText(beforeFont ?? '');
+  await closeSheet(page, 'terminal-more-sheet');
 
   // Latched Ctrl + c sends \x03 immediately and auto-releases latch
   await page.getByTestId('terminal-key-ctrl').click();
@@ -48,6 +50,7 @@ test('R3: terminal dual width mode, latched Ctrl+C, font size controls, and 2-st
     .toBe(true);
 
   // 2-step terminal close confirmation -> calls pty_close and returns home
+  await page.getByTestId('terminal-more-btn').click();
   await page.getByTestId('terminal-close-btn').click();
   await expect(page.getByTestId('terminal-close-confirm-btn')).toBeVisible();
   await page.getByTestId('terminal-close-confirm-btn').click();
@@ -56,4 +59,80 @@ test('R3: terminal dual width mode, latched Ctrl+C, font size controls, and 2-st
     (window as any).__MOBILE_TEST__.getRpcLog().some((c: any) => c.method === 'pty_close'),
   );
   expect(closed).toBe(true);
+});
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 640 }]) {
+  test(`the terminal fills three quarters of a ${viewport.width}x${viewport.height} screen, with one line above it`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await installBridge(page, { pendingMode: 'none' });
+    await page.goto(baseUrl);
+    await page.getByTestId('terminal-row-pty-hidden').click();
+    await expect(page.getByTestId('terminal-input')).toBeEnabled();
+    const box = (await page.getByTestId('terminal-viewport').boundingBox())!;
+    expect(box.y).toBeLessThanOrEqual(52);
+    expect(box.height).toBeGreaterThanOrEqual(viewport.height * 0.75);
+    await assertNoHorizontalOverflow(page, 'terminal');
+  });
+}
+
+test('the hint about wide lines shows once, copying confirms itself, and reload asks for the screen again', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText: (text: string) => { (window as any).copied = text; return Promise.resolve(); },
+    } });
+  });
+  await installBridge(page, { pendingMode: 'none' });
+  await page.goto(baseUrl);
+  const open = () => page.getByTestId('terminal-row-pty-hidden').click();
+  const note = page.getByTestId('terminal-note');
+  await open();
+  await expect(note).toContainText('左右滑动');
+  await page.getByTestId('terminal-back').click();
+  await open();
+  await expect(page.getByTestId('terminal-input')).toBeEnabled();
+  await expect(note).toBeEmpty();
+
+  await page.getByTestId('terminal-more-btn').click();
+  await page.getByTestId('terminal-copy-btn').click();
+  await expect(note).toContainText('已复制');
+  expect(await page.evaluate(() => (window as any).copied)).toContain('ready>');
+
+  const replays = () => page.evaluate(() =>
+    (window as any).__MOBILE_TEST__.getRpcLog().filter((c: any) => c.method === 'pty_replay').length);
+  const before = await replays();
+  await page.getByTestId('terminal-more-btn').click();
+  await page.getByTestId('terminal-refresh-btn').click();
+  await expect.poll(replays).toBe(before + 1);
+});
+
+test('a read-only terminal offers no input, no width change and no closing', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', permission: 'readonly' });
+  await page.goto(baseUrl);
+  await page.getByTestId('terminal-row-pty-hidden').click();
+  await expect(page.getByTestId('terminal-blocked')).toContainText('只读');
+  await expect(page.getByTestId('terminal-input')).toHaveCount(0);
+  await expect(page.getByTestId('terminal-keybar')).toHaveCount(0);
+  await page.getByTestId('terminal-more-btn').click();
+  await expect(page.getByTestId('terminal-copy-btn')).toBeVisible();
+  await expect(page.getByTestId('terminal-width-toggle')).toHaveCount(0);
+  await expect(page.getByTestId('terminal-close-btn')).toHaveCount(0);
+});
+
+test('an open terminal follows a change of the system theme', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' });
+  await installBridge(page, { pendingMode: 'none' });
+  await page.goto(baseUrl);
+  await page.getByTestId('terminal-row-pty-hidden').click();
+  await expect(page.getByTestId('terminal-input')).toBeEnabled();
+  const colors = () => page.evaluate(() => {
+    const viewport = document.querySelector('[data-testid="terminal-viewport"]')!;
+    const drawn = viewport.querySelector('.xterm-scrollable-element')!;
+    return [getComputedStyle(viewport.parentElement!).backgroundColor, getComputedStyle(drawn).backgroundColor];
+  });
+  const [light, drawnLight] = await colors();
+  expect(drawnLight).toBe(light);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect.poll(async () => (await colors())[1]).not.toBe(light);
+  const [dark, drawnDark] = await colors();
+  expect(drawnDark).toBe(dark);
 });
