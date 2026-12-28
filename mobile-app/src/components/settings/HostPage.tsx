@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
-import { mobileApi, normalizeCommandError } from '../../lib/mobileClient';
+import { mobileApi } from '../../lib/mobileClient';
 import type { ConnectionStatus, HostProfileSummary, RouteAttemptSummary, TransportKind } from '../../types/companion';
 import { BottomSheet } from '../BottomSheet';
 import { IconTrash } from '../Icons';
@@ -37,6 +38,7 @@ export function HostPage({
   onRemoveHost, onRemoved, onToast,
 }: HostPageProps) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const [busy, setBusy] = useState(false);
   const [sheet, setSheet] = useState<'routes' | 'diagnostics' | 'remove' | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
@@ -63,7 +65,7 @@ export function HostPage({
     try {
       await action();
     } catch (err) {
-      onToast(normalizeCommandError(err).message);
+      onToast(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -87,7 +89,7 @@ export function HostPage({
     try {
       await onToggleHostEnabled(host.hostId, next);
     } catch (err) {
-      const { message } = normalizeCommandError(err);
+      const message = errorText(err);
       onToast(push === 'stopped' ? `${message} ${t('settings.webPushStopped')}` : message);
       return;
     }
@@ -127,7 +129,7 @@ export function HostPage({
         throw new Error(t('settings.removeHostFailed'));
       }
     } catch (err) {
-      const { message } = normalizeCommandError(err);
+      const message = errorText(err);
       const text = push === 'stopped' ? `${message} ${t('settings.webPushStopped')}` : message;
       if (left.current) onToast(text);
       else setRemoveError(text);
@@ -250,7 +252,7 @@ export function HostPage({
                 ? 'settings.removingHost'
                 : removing === 'waiting'
                   ? 'settings.removeHostWaiting'
-                  : pushWarned ? 'settings.removeHostAnyway' : 'settings.removeHost')}
+                  : pushWarned ? 'settings.removeHostAnyway' : 'common.remove')}
             </Button>
           </div>
         </div>
@@ -267,6 +269,7 @@ type RouteEditorProps = {
 /** Mounted with the sheet, so every opening starts from the saved addresses. */
 function RouteEditor({ host, onSave }: RouteEditorProps) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const [rows, setRows] = useState(() => host.endpoints.map(({ kind, url }, id) => ({ id, kind, url })));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -283,7 +286,7 @@ function RouteEditor({ host, onSave }: RouteEditorProps) {
     try {
       await onSave(filled.map((row, priority) => ({ ...row, priority })));
     } catch (err) {
-      setError(normalizeCommandError(err).message);
+      setError(errorText(err));
       setBusy(false);
     }
   };

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import { isUnsupportedHostMethodError, normalizeCommandError, remoteRpc } from '../../lib/mobileClient';
 import { isConnectionFailure } from '../../models/launcherModels';
@@ -21,6 +22,7 @@ type Input = {
 /** Which checkout of the repository the session gets, with the desktop's answer to whether one can be made. */
 export function useWorktree({ hostId, connected, enabled, directory, taskText, visible }: Input) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const [choice, setChoice] = useState<WorktreeChoice>('current');
   const [existingPath, setExistingPath] = useState('');
   const [baseKind, setBaseKind] = useState<WorktreeBaseKind>('default');
@@ -77,7 +79,7 @@ export function useWorktree({ hostId, connected, enabled, directory, taskText, v
               ? { text: t('launch.worktreeUnsupportedHost'), final: true }
               : isConnectionFailure(failure) || failure.retryable
                 ? { text: t('newChat.worktreeUnchecked'), final: false }
-                : { text: failure.message, final: true },
+                : { text: errorText(err), final: true },
           );
         })
         .finally(() => {

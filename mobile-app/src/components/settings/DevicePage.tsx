@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import { mobileApi, normalizeCommandError } from '../../lib/mobileClient';
 import type { ProfileBackupExportResult } from '../../types/companion';
@@ -18,6 +19,7 @@ export function DevicePage({
   identity, storageRisk, onBack, onUpdateDeviceName, onBackupImported, onToast,
 }: DevicePageProps) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const [name, setName] = useState(identity?.deviceName ?? '');
   const [saving, setSaving] = useState(false);
   const [sheet, setSheet] = useState<'export' | 'restore' | null>(null);
@@ -32,7 +34,7 @@ export function DevicePage({
       await onUpdateDeviceName(name.trim());
       onToast(t('settings.saved'));
     } catch (err) {
-      onToast(normalizeCommandError(err).message);
+      onToast(errorText(err));
     } finally {
       setSaving(false);
     }
@@ -129,6 +131,7 @@ function PassphraseField({ value, onChange, fresh }: { value: string; onChange: 
 
 function ExportForm({ onToast }: { onToast: (message: string) => void }) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const [passphrase, setPassphrase] = useState('');
   const [backup, setBackup] = useState<ProfileBackupExportResult | null>(null);
   const [byHand, setByHand] = useState(false);
@@ -141,7 +144,7 @@ function ExportForm({ onToast }: { onToast: (message: string) => void }) {
     try {
       setBackup(await mobileApi.exportProfileBackup(passphrase));
     } catch (err) {
-      setError(normalizeCommandError(err).message);
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -205,6 +208,7 @@ function RestoreForm({
   onRestored,
 }: { onRestored: (result: Awaited<ReturnType<typeof mobileApi.importProfileBackup>>) => Promise<void> }) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const fileInput = useRef<HTMLInputElement>(null);
   const [payload, setPayload] = useState('');
   const [fileName, setFileName] = useState('');
@@ -221,7 +225,7 @@ function RestoreForm({
       const { code, message } = normalizeCommandError(err);
       setError(/passphrase|decrypt|corrupt|invalid|auth/i.test(`${code} ${message}`)
         ? t('settings.backupWrongPassphrase')
-        : message);
+        : errorText(err));
       setBusy(false);
     }
   };

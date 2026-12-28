@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
+import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
-import { normalizeCommandError, remoteRpc } from '../../lib/mobileClient';
+import { remoteRpc } from '../../lib/mobileClient';
 import { extractDirectoryBasename } from '../../models/companionModels';
 import type { HistorySession } from '../../types/companion';
 import { ToolIcon } from '../ToolIcon';
@@ -17,6 +18,7 @@ type ResumePageProps = {
 /** Saved sessions that can be continued. Reading them is left to the search on the home page. */
 export function ResumePage({ hostId, currentId, onPick, onBack }: ResumePageProps) {
   const { t, formatTimestamp } = useMobileI18n();
+  const errorText = useErrorText();
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<HistorySession[]>([]);
   const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading');
@@ -36,7 +38,7 @@ export function ResumePage({ hostId, currentId, onPick, onBack }: ResumePageProp
         })
         .catch((err) => {
           if (!alive) return;
-          setError(normalizeCommandError(err).message);
+          setError(errorText(err));
           setState('failed');
         });
     }, query ? 250 : 0);

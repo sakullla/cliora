@@ -10,84 +10,6 @@ export type DeepLinkRoute = {
   kind: string | null;
 };
 
-export type SwCachePolicyDecision = 'skip' | 'navigate_shell' | 'cache_first_asset' | 'network_first_static';
-
-const STATIC_ASSET_EXT_RE = /\.(?:js|mjs|css|png|svg|jpe?g|webp|ico|woff2?|wasm)$/i;
-const SENSITIVE_QUERY_KEY_RE = /^(?:pair|ticket|token|secret|code|auth|key)$/i;
-
-/**
- * Pure mirror of `public/sw.js` cache safety policy so Node unit tests can exhaustively
- * verify that pairing tickets, short-code responses, `#pair=` fragments, `/api/*`, `/ws`,
- * and authenticated requests are NEVER cached.
- */
-export function classifySwRequestCachePolicy(input: {
-  url: string;
-  origin: string;
-  method?: string;
-  mode?: string;
-  hasAuthorizationHeader?: boolean;
-}): SwCachePolicyDecision {
-  const method = (input.method ?? 'GET').toUpperCase();
-  if (method !== 'GET' || input.hasAuthorizationHeader) {
-    return 'skip';
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(input.url, input.origin);
-  } catch {
-    return 'skip';
-  }
-  if (parsed.origin !== input.origin) {
-    return 'skip';
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return 'skip';
-  }
-  const lowerPath = parsed.pathname.toLowerCase();
-  if (
-    lowerPath === '/sw.js' ||
-    lowerPath === '/ws' ||
-    lowerPath.startsWith('/ws/') ||
-    lowerPath === '/api' ||
-    lowerPath.startsWith('/api/') ||
-    lowerPath.includes('pair-code') ||
-    lowerPath.includes('pair_code')
-  ) {
-    return 'skip';
-  }
-
-  let hasSensitive = false;
-  if (parsed.hash && /pair=|ticket=|token=|secret=/i.test(parsed.hash)) {
-    hasSensitive = true;
-  }
-  for (const [key] of parsed.searchParams.entries()) {
-    if (SENSITIVE_QUERY_KEY_RE.test(key)) {
-      hasSensitive = true;
-      break;
-    }
-  }
-
-  if (input.mode === 'navigate') {
-    return hasSensitive ? 'skip' : 'navigate_shell';
-  }
-  if (hasSensitive) {
-    return 'skip';
-  }
-  if (parsed.pathname.startsWith('/assets/')) {
-    return 'cache_first_asset';
-  }
-  if (
-    parsed.pathname === '/' ||
-    parsed.pathname === '/index.html' ||
-    parsed.pathname === '/manifest.webmanifest' ||
-    parsed.pathname.startsWith('/icons/') ||
-    STATIC_ASSET_EXT_RE.test(parsed.pathname)
-  ) {
-    return 'network_first_static';
-  }
-  return 'skip';
-}
-
 /**
  * Parses deep-link query params (`?hostId=<id>&sessionId=<id>&sessionKind=acp|pty&kind=...`)
  * from Web Push `notificationclick` or external Webhook / ntfy / Bark notification links (R9).
@@ -108,22 +30,6 @@ export function parseDeepLinkParams(search: string | null | undefined): DeepLink
   const kind = (params.get('kind') || params.get('event_type') || '').trim() || null;
   if (!hostId && !sessionId) return null;
   return { hostId, sessionId, sessionKind, kind };
-}
-
-/** Builds a clean relative same-origin deep-link path (`/?hostId=...&sessionId=...`). */
-export function buildDeepLinkUrl(route: {
-  hostId?: string | null;
-  sessionId?: string | null;
-  sessionKind?: string | null;
-  kind?: string | null;
-}): string {
-  const params = new URLSearchParams();
-  if (route.hostId?.trim()) params.set('hostId', route.hostId.trim());
-  if (route.sessionId?.trim()) params.set('sessionId', route.sessionId.trim());
-  if (route.sessionKind?.trim()) params.set('sessionKind', route.sessionKind.trim());
-  if (route.kind?.trim()) params.set('kind', route.kind.trim());
-  const query = params.toString();
-  return query ? `/?${query}` : '/';
 }
 
 /** Consumes `?hostId=...&sessionId=...` from `window.location.search` and removes those params cleanly. */
@@ -179,89 +85,6 @@ export type WebPushContextSupport = {
     | 'no_push_manager'
     | 'no_notification_api';
 };
-
-export type DesensitizedPushEventKind =
-  | 'approval'
-  | 'answer'
-  | 'failure'
-  | 'completed'
-  | 'secret_desktop_only'
-  | 'attention';
-
-const DESENSITIZED_PUSH_LABELS: Record<'zh' | 'en', Record<DesensitizedPushEventKind, string>> = {
-  zh: {
-    approval: '等待权限审批',
-    answer: '等待表单 / 回答',
-    failure: '任务执行失败',
-    completed: '任务已完成',
-    secret_desktop_only: '需回桌面端审批密钥',
-    attention: '有待处理动态，请打开查看',
-  },
-  en: {
-    approval: 'Waiting for approval',
-    answer: 'Waiting for your answer',
-    failure: 'Task failed',
-    completed: 'Task completed',
-    secret_desktop_only: 'Desktop secret approval required',
-    attention: 'Open Cliora to review activity.',
-  },
-};
-
-/**
- * Pure mirror of `public/sw.js` desensitized Web Push formatter (R7, R9, R12):
- * renders only sanitized `host_name` + closed-set `event_kind`, never mirroring untrusted
- * user-authored `title`, `body`, `session_title`, code snippets, or Prompt Secrets.
- */
-export function formatDesensitizedPushNotification(
-  payload: Record<string, unknown>,
-  locale: 'zh' | 'en' = 'zh',
-): { title: string; body: string; hostName: string; eventKind: DesensitizedPushEventKind } {
-  const rawHostName = payload.host_name ?? payload.hostName;
-  const cleanedHost =
-    typeof rawHostName === 'string'
-      ? rawHostName
-          .replace(/\{\{cliora-secret:[^}]*\}\}/gi, '')
-          .replace(/[\u0000-\u001f\u007f]/g, ' ')
-          .replace(/\s+/g, ' ')
-          .trim()
-      : '';
-  const hostName = cleanedHost.length > 48 ? `${cleanedHost.slice(0, 47)}…` : cleanedHost;
-
-  const rawCandidate = String(
-    payload.event_kind ?? payload.eventKind ?? payload.event_type ?? payload.kind ?? '',
-  )
-    .trim()
-    .toLowerCase();
-
-  let eventKind: DesensitizedPushEventKind = 'attention';
-  if (rawCandidate === 'secret_desktop_only') {
-    eventKind = 'secret_desktop_only';
-  } else if (
-    rawCandidate === 'approval' ||
-    rawCandidate === 'permission_required' ||
-    rawCandidate === 'access_required'
-  ) {
-    eventKind = 'approval';
-  } else if (rawCandidate === 'answer' || rawCandidate === 'elicitation_required') {
-    eventKind = 'answer';
-  } else if (
-    rawCandidate === 'failure' ||
-    rawCandidate === 'task_failed' ||
-    rawCandidate === 'error'
-  ) {
-    eventKind = 'failure';
-  } else if (rawCandidate === 'completed' || rawCandidate === 'task_completed') {
-    eventKind = 'completed';
-  }
-
-  const labels = DESENSITIZED_PUSH_LABELS[locale] ?? DESENSITIZED_PUSH_LABELS.en;
-  return {
-    title: hostName ? `Cliora · ${hostName}` : 'Cliora',
-    body: labels[eventKind],
-    hostName,
-    eventKind,
-  };
-}
 
 export function isIosBrowser(userAgent: string): boolean {
   return /iphone|ipad|ipod/i.test(userAgent);
@@ -435,6 +258,24 @@ export function registerPwaServiceWorker(callbacks: {
   };
 }
 
+/** The error of a browser that did not answer in time. */
+export const PUSH_BROWSER_TIMEOUT = 'push_browser_timeout';
+const BROWSER_WAIT_MS = 5000;
+/** Making a subscription asks the push service of the browser over the network. */
+const SUBSCRIBE_WAIT_MS = 20000;
+
+/** Some browsers never settle a call of the Service Worker or the push manager. Nothing here may wait for ever. */
+async function answered<T>(work: Promise<T>, ms = BROWSER_WAIT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(PUSH_BROWSER_TIMEOUT)), ms);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** What a host needs to push to this browser. */
 export type PushRegistration = { endpoint: string; p256dh: string; auth: string };
 
@@ -463,17 +304,24 @@ export async function subscribeBrowserWebPush(vapidPublicKey: string): Promise<P
     throw new Error('notification_permission_denied');
   }
 
-  const registration = activeRegistration ?? (await navigator.serviceWorker.ready);
-  let subscription = await registration.pushManager.getSubscription();
+  const registration = activeRegistration ?? (await answered(navigator.serviceWorker.ready));
+  let subscription = await answered(registration.pushManager.getSubscription());
   if (subscription && subscriptionKey(subscription) !== vapidPublicKey.replace(/=+$/, '')) {
-    if (!(await subscription.unsubscribe())) throw new Error('push_unsubscribe_failed');
+    if (!(await answered(subscription.unsubscribe()))) throw new Error('push_unsubscribe_failed');
     subscription = null;
   }
   if (!subscription) {
-    subscription = await registration.pushManager.subscribe({
+    const made = registration.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
     });
+    try {
+      subscription = await answered(made, SUBSCRIBE_WAIT_MS);
+    } catch (err) {
+      // One that comes too late belongs to nobody.
+      void made.then((late) => late.unsubscribe()).catch(() => {});
+      throw err;
+    }
   }
 
   return pushRegistration(subscription);
@@ -481,8 +329,9 @@ export async function subscribeBrowserWebPush(vapidPublicKey: string): Promise<P
 
 async function browserPushSubscription(): Promise<PushSubscription | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
-  const registration = activeRegistration ?? (await navigator.serviceWorker.getRegistration('/'));
-  return (await registration?.pushManager?.getSubscription()) ?? null;
+  const registration = activeRegistration ?? (await answered(navigator.serviceWorker.getRegistration('/')));
+  const manager = registration?.pushManager;
+  return manager ? answered(manager.getSubscription()) : null;
 }
 
 /** `key` is the VAPID public key it was made for, or null in a browser that does not tell. */
@@ -509,6 +358,6 @@ export async function unsubscribeBrowserWebPush(): Promise<BrowserPush | null> {
   const existing = await browserPushSubscription();
   if (!existing) return null;
   const ended = { endpoint: existing.endpoint, key: subscriptionKey(existing) };
-  if (!(await existing.unsubscribe())) throw new Error('push_unsubscribe_failed');
+  if (!(await answered(existing.unsubscribe()))) throw new Error('push_unsubscribe_failed');
   return ended;
 }

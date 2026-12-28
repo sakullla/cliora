@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import { useMobileI18n } from '../../i18n/mobileI18n';
-import { isUnsupportedHostMethodError, normalizeCommandError } from '../../lib/mobileClient';
+import { useErrorText as useCommonErrorText } from '../../i18n/errorText';
+import { normalizeCommandError } from '../../lib/mobileClient';
 
 const REASONS = {
   not_git_repo: 'changes.reason.noRepo',
@@ -17,6 +18,10 @@ const REASONS = {
   binary: 'changes.binary',
   not_utf8: 'changes.binary',
   not_found: 'changes.reason.missing',
+  bare_repo: 'changes.reason.bare',
+  git_failed: 'changes.reason.gitFailed',
+  status_truncated: 'changes.reason.tooMany',
+  invalid_repo_root: 'changes.reason.badRoot',
 } as const;
 
 const reasonKey = (reason: string | null | undefined) =>
@@ -25,8 +30,14 @@ const reasonKey = (reason: string | null | undefined) =>
 /** The words for a reason code of the desktop. A code itself is never shown. */
 export function useReasonText() {
   const { t } = useMobileI18n();
-  return useCallback((reason: string | null | undefined) => t(reasonKey(reason) ?? 'changes.reason.unknown'), [t]);
+  return useCallback((reason: string | null | undefined, of: 'file' | 'directory' = 'file') => (
+    t(of === 'directory' && reason === 'not_found' ? 'changes.reason.noDirectory' : reasonKey(reason) ?? 'changes.reason.unknown')
+  ), [t]);
 }
+
+/** What stays as it is however often it is read. Everything else can be put right on the desktop or pass. */
+const LASTING = new Set(['not_git_repo', 'ssh_unverified', 'ssh_unsupported', 'endpoint_unsupported']);
+export const canReadAgain = (reason: string | null | undefined) => !LASTING.has(reason ?? '');
 
 export type Refusal = {
   message: string;
@@ -60,12 +71,12 @@ const TURN_BUSY = '当前轮次仍在运行';
 
 export function useErrorText() {
   const { t } = useMobileI18n();
+  const commonText = useCommonErrorText();
   return useCallback((failure: unknown) => {
     const error = normalizeCommandError(failure);
     if (error.code === 'forbidden_read_only') return t('changes.readOnly');
     if (error.code === 'forbidden_high_risk_locked') return t('changes.gitHighRiskLocked');
     if (error.message.includes(TURN_BUSY)) return t('changes.rewindBusy');
-    if (isUnsupportedHostMethodError(failure)) return t('acp.unsupportedHostMethod');
-    return error.message;
-  }, [t]);
+    return commonText(failure);
+  }, [t, commonText]);
 }

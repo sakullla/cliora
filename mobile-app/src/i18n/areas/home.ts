@@ -72,7 +72,7 @@ export const homeZh = {
   'install.addAndroid': '选择「安装并创建快捷方式」或「添加到主屏幕」。',
   'install.confirmAndroid': '选择「安装」，按提示确认。',
   'install.pairApple': '建议先安装再配对。主屏幕应用与浏览器分开保存配对。请从主屏幕打开 Cliora，在应用内扫描电脑上新生成的二维码。',
-  'install.pair': '从主屏幕打开 Cliora。若未连接主机，请在应用内扫描电脑上的新配对码。',
+  'install.pair': '从主屏幕打开 Cliora。若未连接电脑，请在应用内扫描电脑上的新配对码。',
 } as const;
 
 export const homeEn: Record<keyof typeof homeZh, string> = {
@@ -146,6 +146,6 @@ export const homeEn: Record<keyof typeof homeZh, string> = {
   'install.confirmApple': 'Turn on Open as Web App if shown, then tap Add.',
   'install.addAndroid': 'Choose Install and create shortcut or Add to Home screen.',
   'install.confirmAndroid': 'Choose Install and confirm.',
-  'install.pairApple': 'Install before pairing. The home screen app stores pairings separately from the browser. Open Cliora from the home screen and scan a fresh desktop QR code inside the app.',
-  'install.pair': 'Open Cliora from the home screen. If no host is paired, scan a fresh desktop QR code inside the app.',
+  'install.pairApple': 'Install before pairing. The home screen app stores pairings separately from the browser. Open Cliora from the home screen and scan a fresh QR code inside the app.',
+  'install.pair': 'Open Cliora from the home screen. If no computer is paired, scan a fresh QR code inside the app.',
 };

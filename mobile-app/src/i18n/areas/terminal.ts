@@ -39,7 +39,7 @@ export const terminalEn: Record<keyof typeof terminalZh, string> = {
   'pty.desktopSwipeHint': 'Swipe sideways to read whole lines.',
   'pty.widthMenuHint': 'Swipe sideways to read whole lines. “More” can fit them to the phone.',
   'terminal.mobileWidth': 'Fit phone width',
-  'terminal.widthHint': 'The terminal on the desktop gets narrower too.',
+  'terminal.widthHint': 'The terminal on the computer gets narrower too.',
   'terminal.widthTaking': 'Changing the width…',
   'terminal.fontSize': 'Text size',
   'terminal.fontSmaller': 'Smaller text',
@@ -53,5 +53,5 @@ export const terminalEn: Record<keyof typeof terminalZh, string> = {
   'terminal.altArmed': 'Alt is held for the next key',
   'terminal.closeTerminal': 'Close terminal',
   'terminal.closeConfirmTitle': 'Close the terminal?',
-  'terminal.closeConfirmBody': 'The process running on the desktop is stopped. This cannot be undone.',
+  'terminal.closeConfirmBody': 'The process running on the computer is stopped. This cannot be undone.',
 };

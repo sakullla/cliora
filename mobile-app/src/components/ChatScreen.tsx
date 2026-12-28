@@ -3,6 +3,7 @@ import type { AcpSetting } from '@cliora/features/sessions/acp/composerModel';
 import { acpIsLive, acpTurnActive } from '@cliora/features/sessions/acpSession';
 import { runningAlternative, turnAction, type TurnAction } from '@cliora/lib/acpSendPolicy';
 import { useStickyScroll } from '../hooks/useStickyScroll';
+import { useErrorText } from '../i18n/errorText';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
 import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
@@ -52,6 +53,9 @@ export type ChatChangesSlotProps = {
   directory: string;
   capabilities: CapabilitySet;
   embedded: boolean;
+  expandedWide: boolean;
+  /** Only beside the chat. */
+  onToggleExpandWide?: () => void;
   onInsertReviewDraft: (text: string) => void;
   onRewindComplete: () => Promise<void>;
   onBack: () => void;
@@ -140,6 +144,7 @@ function Conversation({
   changesPane: React.RefObject<ChangesPane>;
 }) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const hostKey = hostId || 'default';
   const readingKey = `${hostKey}\0${snapshot.id}`;
   const live = acpIsLive(snapshot);
@@ -170,7 +175,7 @@ function Conversation({
   }, [changesPane, changesOpen, changesExpanded]);
   const changesBtnRef = useRef<HTMLButtonElement | null>(null);
   const changesTriggerRef = useRef<HTMLElement | null>(null);
-  const splitChangesExpandBtnRef = useRef<HTMLButtonElement | null>(null);
+  const splitChangesRef = useRef<HTMLElement | null>(null);
   const pendingChangesFocusRestoreRef = useRef(false);
   const [activeSheet, setActiveSheet] = useState<ActiveSheet>(null);
   const [inspectedStep, setInspectedStep] = useState<InspectedStep | null>(null);
@@ -307,7 +312,7 @@ function Conversation({
       if (changesExpanded) {
         setChangesExpanded(false);
         requestAnimationFrame(() => {
-          splitChangesExpandBtnRef.current?.focus({ preventScroll: true });
+          splitChangesRef.current?.querySelector('button')?.focus({ preventScroll: true });
         });
       } else {
         pendingChangesFocusRestoreRef.current = true;
@@ -506,7 +511,7 @@ function Conversation({
       if (done) onToast(done);
       return true;
     } catch (failure) {
-      onToast(normalizeCommandError(failure).message);
+      onToast(errorText(failure));
       return false;
     } finally {
       setBusy(false);
@@ -521,14 +526,14 @@ function Conversation({
       await remoteRpc.acpStopTurn(snapshot.id, hostId);
       setStoppingSince((since) => since ?? Date.now());
     } catch (failure) {
-      onToast(normalizeCommandError(failure).message);
+      onToast(errorText(failure));
     }
   };
   const forceStop = async () => {
     try {
       await remoteRpc.acpForceStop(snapshot.id, snapshot.foreground?.actionTurnId ?? undefined, hostId);
     } catch (failure) {
-      onToast(normalizeCommandError(failure).message);
+      onToast(errorText(failure));
     }
   };
   const recover = async (how: 'resume' | 'reconnect') => {
@@ -540,7 +545,7 @@ function Conversation({
         : await remoteRpc.acpReconnect(snapshot.id, hostId);
       if (shownHost.current === hostId) onApplySnapshot(next);
     } catch (failure) {
-      onToast(normalizeCommandError(failure).message);
+      onToast(errorText(failure));
     } finally {
       setBusy(false);
     }
@@ -554,7 +559,7 @@ function Conversation({
       // This leads back to the home page, which must not happen to somebody who reads another conversation.
       if (shownRef.current) onSessionClosed(snapshot.id);
     } catch (failure) {
-      onToast(normalizeCommandError(failure).message);
+      onToast(errorText(failure));
     } finally {
       setBusy(false);
     }
@@ -594,6 +599,8 @@ function Conversation({
       directory: snapshot.directory,
       capabilities,
       embedded,
+      expandedWide: changesExpanded,
+      onToggleExpandWide: embedded ? () => setChangesExpanded((expanded) => !expanded) : undefined,
       onInsertReviewDraft: insertReview,
       onRewindComplete: async () => {
         await refreshSnapshot(true);
@@ -732,6 +739,7 @@ function Conversation({
       <ApprovalDock
         hostId={hostId}
         snapshot={snapshot}
+        title={title}
         entries={entries}
         secretNotices={secretNotices}
         capabilities={capabilities}
@@ -869,21 +877,11 @@ function Conversation({
       )}
       {wideChangesVisible && (
         <aside
+          ref={splitChangesRef}
           className={`${styles.splitChangesPane} ${changesExpanded ? styles.splitChangesExpanded : ''}`}
           data-testid="chat-changes-pane"
         >
-          <div className={styles.splitChangesBar}>
-            <button
-              ref={splitChangesExpandBtnRef}
-              type="button"
-              className={bars.action}
-              onClick={() => setChangesExpanded((expanded) => !expanded)}
-              data-testid="split-changes-expand-btn"
-            >
-              {changesExpanded ? t('layout.collapseDiff') : t('layout.expandDiff')}
-            </button>
-          </div>
-          <div className={styles.splitChangesBody}>{changesNode(true)}</div>
+          {changesNode(true)}
         </aside>
       )}
     </div>

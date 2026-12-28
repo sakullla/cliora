@@ -150,3 +150,39 @@
   text-align: center;
   pointer-events: none;
 }
+
+/* A message to read or to act on. */
+.toastLasting {
+  width: max-content;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 0 0 var(--space-4);
+  border-radius: var(--radius-lg);
+  text-align: left;
+  pointer-events: auto;
+}
+
+.toastLasting .toastText {
+  min-width: 0;
+  padding: var(--space-3) 0;
+  overflow-wrap: anywhere;
+}
+
+.toastAction,
+.toastClose {
+  flex: none;
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  color: inherit;
+}
+
+.toastAction {
+  padding: 0 var(--space-2);
+  font-weight: var(--fw-bold);
+}
+
+.toastClose {
+  display: grid;
+  place-items: center;
+}

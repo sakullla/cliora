@@ -54,20 +54,6 @@
   border-left: 0;
 }
 
-.splitChangesBar {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  padding: 0 var(--space-4);
-  flex-shrink: 0;
-}
-
-.splitChangesBody {
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-
 .changes {
   flex: none;
   min-height: var(--touch-min);

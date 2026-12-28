@@ -3,6 +3,7 @@ import type { DiffHunk } from '@cliora/features/sessions/acp/diffHunksModel';
 import type { NumberedDiffRow } from '@cliora/lib/textDiff';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import { normalizeCommandError, remoteRpc } from '../../lib/mobileClient';
+import { launchOutcomeUnknown } from '../../models/launcherModels';
 import { hunkToRemoteHunkRange, type CapabilitySet } from '../../models/companionModels';
 import type { DiffReviewScope } from '../../models/diffReviewHelper';
 import type { AcpCheckpointList, AcpRevertPreview, AcpReviewFileDiff, RewindTarget } from '../../types/companion';
@@ -180,7 +181,12 @@ export function useRewind({ sessionId, hostId, caps, notify, onChanged, onOutdat
       close();
       await onChanged();
     } catch (failure) {
-      setError(errorText(failure));
+      if (launchOutcomeUnknown(normalizeCommandError(failure))) {
+        // Files may have changed: what the sheet asks about is no longer known to be there.
+        setError(t('changes.outcomeUnknown'));
+        setRequest({ ...request, blocked: true });
+        onOutdated();
+      } else setError(errorText(failure));
     } finally {
       setBusy(false);
     }

@@ -69,7 +69,6 @@ type MobileI18nContextValue = {
   setLocale: (next: MobileLocale) => void;
   toggleLocale: () => void;
   t: (key: MobileMessageKey, vars?: Record<string, string | number | null | undefined>) => string;
-  sharedCommon: (key: string, fallback?: string) => string;
   formatTimestamp: (unixSecsOrMs: number | null | undefined) => string;
 };
 
@@ -107,16 +106,6 @@ export function MobileI18nProvider({ children }: { children: React.ReactNode }) 
     [locale],
   );
 
-  /** Lightweight inline common lookup (no desktop i18n catalog import). */
-  const sharedCommon = useCallback(
-    (key: string, fallback = '') => {
-      const mobileKey = `common.${key}` as MobileMessageKey;
-      const val = dictionaries[locale][mobileKey];
-      return typeof val === 'string' ? val : fallback;
-    },
-    [locale],
-  );
-
   const formatTimestamp = useCallback(
     (unixSecsOrMs: number | null | undefined) => {
       if (!unixSecsOrMs || !Number.isFinite(unixSecsOrMs)) return '—';
@@ -134,8 +123,8 @@ export function MobileI18nProvider({ children }: { children: React.ReactNode }) 
   );
 
   const value = useMemo<MobileI18nContextValue>(
-    () => ({ locale, setLocale, toggleLocale, t, sharedCommon, formatTimestamp }),
-    [locale, setLocale, toggleLocale, t, sharedCommon, formatTimestamp],
+    () => ({ locale, setLocale, toggleLocale, t, formatTimestamp }),
+    [locale, setLocale, toggleLocale, t, formatTimestamp],
   );
 
   return <MobileI18nContext.Provider value={value}>{children}</MobileI18nContext.Provider>;

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n, type MobileMessageKey } from '../../i18n/mobileI18n';
 import {
   isNativeTauriRuntime,
   isUnsupportedHostMethodError,
   localNotificationPermission,
-  normalizeCommandError,
   remoteRpc,
 } from '../../lib/mobileClient';
 import {
@@ -50,6 +50,7 @@ export function NotificationsPage(props: NotificationsPageProps) {
     host, status, hosts, statusOf, deviceName, permission, onPermission, onChange, onBack, onToast,
   } = props;
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const [enabled, setEnabled] = useState(deviceNotificationsEnabled);
   const [busy, setBusy] = useState(false);
   const [, redraw] = useState(0);
@@ -70,7 +71,7 @@ export function NotificationsPage(props: NotificationsPageProps) {
       // Do not claim silence that was not reached.
       apply(!next);
       void onChange().catch(() => {});
-      onToast(t('settings.notificationsFailed', { error: normalizeCommandError(err).message }));
+      onToast(t('settings.notificationsFailed', { error: errorText(err) }));
     } finally {
       setBusy(false);
     }
@@ -83,7 +84,7 @@ export function NotificationsPage(props: NotificationsPageProps) {
       onPermission(next);
       if (next === 'denied') onToast(t('settings.notificationDenied'));
     } catch (err) {
-      onToast(normalizeCommandError(err).message);
+      onToast(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -122,7 +123,7 @@ export function NotificationsPage(props: NotificationsPageProps) {
               onChange={(next) => {
                 setNotificationEnabled(host.hostId, kind, next);
                 redraw((count) => count + 1);
-                void onChange().catch((err) => onToast(normalizeCommandError(err).message));
+                void onChange().catch((err) => onToast(errorText(err)));
               }}
               testId={`settings-notif-${kind}`}
             />
@@ -152,6 +153,7 @@ function ChannelsGroup({
   host, status, onToast,
 }: { host: HostProfileSummary; status: ConnectionStatus | null; onToast: (message: string) => void }) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const { hostId } = host;
   const connected = status?.state === 'connected';
   const canTest = (status?.permission ?? host.permission) === 'control';
@@ -183,7 +185,7 @@ function ChannelsGroup({
         : t('settings.notifyChannelTestFailed', { error: result.error || t('hosts.routeOutcome.failed') }));
       setChannels(await load());
     } catch (err) {
-      onToast(t('settings.notifyChannelTestFailed', { error: normalizeCommandError(err).message }));
+      onToast(t('settings.notifyChannelTestFailed', { error: errorText(err) }));
     } finally {
       setTesting(null);
     }

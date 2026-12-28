@@ -4,9 +4,9 @@ The installed PWA and the Tauri 2 Android/iOS app use the same React interface a
 
 ## Starting a session
 
-Use **New Session** to select Chat (ACP) or Terminal (PTY), then choose a project or folder on the paired computer. The tool list reflects the enabled installations on that computer. A failed chat launch can be switched to Terminal while keeping the folder and draft. Review the selection and press Start to launch it.
+**New session** starts with the last project and tool; type and press Start. Chat or Terminal, another folder, a worktree, a preset or a past session are one tap away. The tool list reflects the enabled installations on the paired computer. A failed chat launch can be switched to Terminal while keeping the folder and draft. A start that succeeds after the page was left is offered as a message and does not interrupt. A start without an answer may have worked: look at the list of sessions first.
 
-New sessions default to Normal. YOLO requires Full Control, the desktop permission for persistent rules and autoApprove, and support from the tool in the selected mode. Changing the mode or tool clears YOLO. Local terminals launched by phone open in the workbench without changing the desktop terminal preference. Reopen them in the Terminal section on Home. The screen keeps the desktop grid, so swipe horizontally to read long lines.
+New sessions default to Normal. YOLO requires Full Control, the desktop permission for persistent rules and autoApprove, and support from the tool in the selected mode. Changing the mode or tool clears YOLO. Local terminals launched by phone open in the workbench without changing the desktop terminal preference. They are in the list on Home. The screen keeps the desktop grid, so swipe horizontally to read long lines.
 
 ## Keeping the two clients in sync
 
@@ -16,22 +16,31 @@ Keep feature UI, permissions and typed RPC calls in the shared frontend. Add eac
 
 Both clients accept the full pairing link, a live QR scan or a photo of the code. Only the desktop web origin can redeem a short code. The native app and relay PWA never send short codes to another origin. A newly installed iOS PWA may have separate storage from the browser. Install first and pair inside the installed app. Each installation keeps its own identity.
 
-Local notifications use per-desktop category settings and suppress alerts for the foreground conversation. The native shell uses the OS notification plugin. The PWA can use the service worker and separately subscribe to Web Push on supported hosts. Raw LAN discovery is native-only. The browser can use compatible routes advertised by the desktop or configured in Settings.
+Local notifications use per-computer category settings and suppress alerts for the foreground conversation. The native shell uses the OS notification plugin. The PWA can use the service worker and separately subscribe to Web Push on supported computers. Raw LAN discovery is native-only. The browser can use compatible routes advertised by the desktop or configured in Settings.
 
 ## Architecture
 
 - **Frontend (`mobile-app/src/`)**: React 19 + TypeScript + Vite 8 + `@xterm/xterm` mobile UI.
   - Reuses zero-`@tauri-apps/*` shared models, types, Diff engine, batch approval logic, ACP event folding, and i18n catalog from the root repository via the `@cliora/*` path alias (`../src/*`).
   - Pure testable mobile domain models live in `mobile-app/src/models/companionModels.ts` (Attention prioritization, three-state connection transitions, read-only & high-risk capability gating, PTY width ownership & accessory key encoding, offline overview cache freshness).
-  - Full bilingual support (`zh` / `en`) synchronized with desktop terminology.
+  - All text is in `src/i18n/areas/` in Chinese and English. `tests/native/mobile-ui-text.test.mjs` rejects text in components and unused keys. `useErrorText` turns a failure into words.
+  - Pages are built from `src/components/ui`; the rules are in `docs/architecture/paper-white.md` under "The phone".
 - **Native Shell & E2EE Engine (`mobile-app/src-tauri/`)**: Standalone Tauri 2 Mobile Rust crate (`staticlib`, `cdylib`, `rlib`, `mobile_entry_point`) implementing persistent device Ed25519 identity, multi-desktop host profiles, QR/text pairing, mutual X25519 + Ed25519 + ChaCha20-Poly1305 E2EE, multi-path route failover (`LAN -> Tailscale -> Tunnel -> Self-Hosted Relay`), ACP/PTY catch-up cursors, offline overview caching, and local notifications.
 
 ## Security & Scope Invariants (R10 / R11)
 
 - Zero official cloud relay or cloud account requirement: direct LAN/Tailscale preferred, optional user tunnel or self-hosted `cliora-mobile-relay`.
-- Prompt Secrets red line: mobile can never approve or read raw Prompt Secrets; pending secret requests render as read-only "Return to desktop" cards with aliases and countdown only.
+- Prompt Secrets red line: mobile can never approve or read raw Prompt Secrets; pending secret requests are one line of text with aliases and a countdown.
 - High-risk persistent permission rules and `autoApprove` / YOLO launches remain locked until explicitly enabled on desktop.
 - Desktop heavy-config writes (CLI config edits, plugin/agent/skill/MCP installs, prompt/rule CRUD, WebDAV sync, memory writes, SSH host CRUD) are intentionally omitted.
+
+## Known limits
+
+- iOS and Android devices, real keyboards, the push services of browsers and real Git repositories have not been verified; the tests and pictures are Chromium with a simulated computer.
+- If a worktree was created and the start then failed, the computer does not say where the worktree is. The protocol has no field for it.
+- A note on a changed line that was not saved lives in memory only, until the app is closed or reloaded.
+- Background push works for one computer at a time. A subscription of an earlier version whose computer cannot be confirmed is shown as off and has to be turned on again.
+- When the browser changes its push address, alerts can be missed until the Notifications page is opened.
 
 ## Development & Verification
 
@@ -49,7 +58,11 @@ node --test tests/native/mobile-*.test.mjs
 npx playwright test tests/ui/mobile
 
 # Draw every screen from synthetic data and check overflow, primary buttons and touch targets
-node scripts/capture-mobile.mjs --size all --theme all --locale all
+node scripts/capture-mobile.mjs --size all --theme all --locale all --strict
+
+# Compare with the pictures of an earlier build
+node scripts/capture-mobile.mjs --dist /tmp/earlier-dist --out /tmp/shots/before
+node scripts/capture-mobile.mjs --out /tmp/shots/after --compare /tmp/shots/before
 
 # Work on a build of your own instead of mobile-app/dist
 (cd mobile-app && npx vite build --outDir /tmp/mobile-dist --emptyOutDir && node scripts/precache.mjs /tmp/mobile-dist)

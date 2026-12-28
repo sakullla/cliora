@@ -3,6 +3,7 @@ import { acpIsLive } from '@cliora/features/sessions/acpSession';
 import { useEdgeSwipeBack } from './hooks/useEdgeSwipeBack';
 import { useMobileViewport } from './hooks/useMobileViewport';
 import { usePwaInstall } from './hooks/usePwaInstall';
+import { useErrorText } from './i18n/errorText';
 import { MobileI18nProvider, useMobileI18n } from './i18n/mobileI18n';
 import { useBackHistoryBridge } from './lib/backNavigation';
 import {
@@ -11,7 +12,6 @@ import {
   isUnsupportedHostMethodError,
   isWebCompanionRuntime,
   mobileApi,
-  normalizeCommandError,
   remoteRpc,
   subscribeCompanionEvents,
   subscribeLocalNotificationActions,
@@ -77,8 +77,10 @@ import { HomeScreen } from './components/HomeScreen';
 import { HostSwitcherSheet } from './components/HostSwitcherSheet';
 import {
   IconChevronLeft,
+  IconX,
   IconPanelRight,
 } from './components/Icons';
+import { dropRequestMarks } from './models/approvalModel';
 import { MobileThemeProvider } from './components/MobileThemeProvider';
 import { NewChatSheet, type InitialResumeTarget } from './components/NewChatSheet';
 import { OverviewScreen } from './components/OverviewScreen';
@@ -89,8 +91,25 @@ import styles from './App.module.css';
 const TerminalScreen = lazy(() => import('./components/TerminalScreen'));
 const ACP_SNAPSHOT_TAIL_LIMIT = 200;
 const LAUNCH_CATALOG_TTL_MS = 60_000;
-/** How long the home list waits after a change on the desktop: at once for a new request, else calmly. */
-const HOME_REFRESH_MS = { request: 350, activity: 4000 };
+type Toast = {
+  text: string;
+  action?: { label: string; run: () => unknown };
+  /** Stays long enough to be read and can be closed. */
+  lasting: boolean;
+};
+const TOAST_SHORT_MS = 3000;
+const TOAST_ACTION_MS = 10_000;
+/** Time to read: about 8 Chinese characters or 24 letters a second, after a second to notice it. */
+const toastTime = (text: string) => {
+  const wide = text.match(/[\u2e80-\uffef]/g)?.length ?? 0;
+  return Math.min(15_000, Math.max(TOAST_SHORT_MS, 1000 + wide * 125 + (text.length - wide) * 42));
+};
+
+/**
+ * How long the home list waits after a change on the desktop: at once for other requests, soon while one waits,
+ * because its command may have been replaced by one that looks the same, else calmly.
+ */
+const HOME_REFRESH_MS = { request: 350, waiting: 1000, activity: 4000 };
 
 const DEFAULT_CONNECTION_STATUS: ConnectionStatus = {
   hostId: null,
@@ -139,6 +158,7 @@ function CompanionAppInner() {
   useBackHistoryBridge();
   const swipeState = useEdgeSwipeBack();
   const { t, locale } = useMobileI18n();
+  const errorText = useErrorText();
 
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 390,
@@ -223,15 +243,12 @@ function CompanionAppInner() {
   // Sheets & overlays
   const [hostSwitcherOpen, setHostSwitcherOpen] = useState(false);
   const [pairSheetOpen, setPairSheetOpen] = useState(false);
-  /**
-   * Counts what each desktop said about its waiting requests. A new request can look exactly like the one
-   * before it (same item, same number), so a text read earlier holds only until the desktop speaks again.
-   */
+  /** Moves when the texts read for the waiting requests of a desktop may be outdated. See `markAttentionHeard`. */
   const [attentionRevisions, setAttentionRevisions] = useState<Record<string, number>>({});
   /** One opening of the pairing sheet, with the link it was opened with. */
   const [pairLaunch, setPairLaunch] = useState<{ id: number; link: WebHashPairingLaunch | null }>({ id: 0, link: null });
   const [pairingOrigin, setPairingOrigin] = useState<PairingOrigin | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
   const [pwaUpdateAvailable, setPwaUpdateAvailable] = useState(false);
 
   const acpSessions = useAcpSessionList(activeHostId);
@@ -269,11 +286,18 @@ function CompanionAppInner() {
   const readingPositionsRef = useRef(new Map<string, number>());
   const readingAnchorsRef = useRef(new Map<string, ReadingAnchor>());
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
+  const closeToast = useCallback(() => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3000);
+    setToast(null);
   }, []);
+  const showToast = useCallback((text: string, action?: Toast['action']) => {
+    const ms = action ? TOAST_ACTION_MS : toastTime(text);
+    setToast({ text, action, lasting: ms > TOAST_SHORT_MS });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), ms);
+  }, []);
+  /** For pages: a message without an action. */
+  const notify = useCallback((text: string) => showToast(text), [showToast]);
 
   useEffect(() => {
     return () => {
@@ -281,8 +305,26 @@ function CompanionAppInner() {
     };
   }, []);
 
-  const markAttentionHeard = useCallback((hostId: string) => {
-    setAttentionRevisions((prev) => ({ ...prev, [hostId]: (prev[hostId] ?? 0) + 1 }));
+  /**
+   * The desktop spoke about its waiting requests. A new request can look exactly like the one before it (same item,
+   * same number). On the desktop in use the sequence of the session tells them apart, so there only a visible change
+   * (`changed`) counts. Of another desktop nothing else is known: its texts are read again, and while it speaks all
+   * the time, which it does for any activity, once per interval, or they would never be on the screen.
+   */
+  const heardRef = useRef(new Map<string, { at: number; timer?: number }>());
+  const markAttentionHeard = useCallback((hostId: string, changed = true) => {
+    const last = heardRef.current.get(hostId);
+    const mark = () => {
+      window.clearTimeout(heardRef.current.get(hostId)?.timer);
+      heardRef.current.set(hostId, { at: Date.now() });
+      setAttentionRevisions((prev) => ({ ...prev, [hostId]: (prev[hostId] ?? 0) + 1 }));
+    };
+    const rest = last ? last.at + HOME_REFRESH_MS.activity - Date.now() : 0;
+    if (changed || !last || rest <= 0) mark();
+    else last.timer ??= window.setTimeout(mark, rest);
+  }, []);
+  useEffect(() => () => {
+    for (const { timer } of heardRef.current.values()) window.clearTimeout(timer);
   }, []);
 
   /** A link only fills the sheet. Pairing starts when the user has seen the desktop and connects. */
@@ -475,7 +517,7 @@ function CompanionAppInner() {
         return snap;
       } catch (err) {
         if (!requireFresh && activeHostIdRef.current === hid) {
-          showToast(normalizeCommandError(err).message);
+          showToast(errorText(err));
         }
         return null;
       }
@@ -504,7 +546,7 @@ function CompanionAppInner() {
           }),
         );
       } catch (err) {
-        if (activeHostIdRef.current === hid) showToast(normalizeCommandError(err).message);
+        if (activeHostIdRef.current === hid) showToast(errorText(err));
         return false;
       }
     },
@@ -558,6 +600,7 @@ function CompanionAppInner() {
             attention: nextAttn,
             secret_notices: nextSecrets,
           });
+          dropRequestMarks(hid, new Set(summary.acp_sessions.map(({ id }) => id)));
           applyMeta(nextAttn, nextSecrets, summary.unattached_remote_sessions ?? []);
           const curRoute = routeRef.current;
           if (
@@ -580,6 +623,7 @@ function CompanionAppInner() {
             attention: nextAttn,
             secret_notices: nextSecrets,
           });
+          dropRequestMarks(hid, new Set(snap.acp_sessions.map(({ id }) => id)));
           applyMeta(nextAttn, nextSecrets, snap.unattached_remote_sessions ?? []);
           return snap;
         }
@@ -611,8 +655,10 @@ function CompanionAppInner() {
   useEffect(() => {
     if (route.screen !== 'home' || !homeStaleRef.current || connRef.current.state !== 'connected') return;
     homeStaleRef.current = false;
+    // Something moved while the list was away, and what exactly comes with the summary only.
+    if (activeHostIdRef.current) markAttentionHeard(activeHostIdRef.current);
     void loadWorkbench({ silent: true });
-  }, [route.screen, loadWorkbench]);
+  }, [route.screen, loadWorkbench, markAttentionHeard]);
 
   const refreshConversations = useCallback(() => {
     setSyncState('pending');
@@ -677,7 +723,7 @@ function CompanionAppInner() {
       } catch (err) {
         if (activeHostIdRef.current === hostId) {
           setSyncState('failed');
-          showToast(normalizeCommandError(err).message);
+          showToast(errorText(err));
         }
         return { status: null, snapshot: null };
       }
@@ -1013,17 +1059,23 @@ function CompanionAppInner() {
           }
           if (ev.event === 'attention_updated') {
             const items = ev.data.items ?? [];
-            markAttentionHeard(hid);
+            const listed = (list: AttentionItem[] = []) =>
+              list.map((item) => `${item.item_id}:${item.pending_count}`).sort().join();
+            const requests = (list: AttentionItem[] = []) =>
+              listed(list.filter((item) => item.kind === 'approval' || item.kind === 'answer'));
+            const before = attnByHostRef.current[hid];
+            const changed = listed(items) !== listed(before);
+            const asked = requests(items) !== requests(before);
+            if (!isActive || asked) markAttentionHeard(hid, asked);
             // Home receives lightweight activity even when desktop focus filtering
             // omits all ACP events. An empty attention list may still signal a new chat.
             if (isActive) {
               const unknown = items.find((item) => item.session_kind === 'acp' && item.session_id
                 && !mobileSessionStore.getAcpSession(hid, item.session_id));
               reconcileUnknownSession(hid, unknown?.session_id ?? undefined);
-              const waiting = (list: AttentionItem[] = []) =>
-                list.map((item) => `${item.item_id}:${item.pending_count}`).sort().join();
-              refreshHome(waiting(items) === waiting(attnByHostRef.current[hid])
-                ? HOME_REFRESH_MS.activity : HOME_REFRESH_MS.request);
+              refreshHome(changed ? HOME_REFRESH_MS.request
+                : requests(items)
+                  ? HOME_REFRESH_MS.waiting : HOME_REFRESH_MS.activity);
             }
             const secrets = uniqueSecretNotices(ev.data.secret_notices ?? []);
             setAttentionByHost((prev) => {
@@ -1352,7 +1404,7 @@ function CompanionAppInner() {
           else await syncHostAttention(hid);
         }
       } catch (err) {
-        if (activeHostIdRef.current === hid) showToast(normalizeCommandError(err).message);
+        if (activeHostIdRef.current === hid) showToast(errorText(err));
       } finally {
         connectingHostsRef.current.delete(hid);
       }
@@ -1411,30 +1463,32 @@ function CompanionAppInner() {
 
   const handleRemoveHost = useCallback(
     async (hostId: string) => {
-      const wasActive = hostId === activeHostIdRef.current;
       try {
         const list = await mobileApi.removeHost(hostId);
         mobileSessionStore.deleteHostCache(hostId);
         catalogCacheRef.current.delete(hostId);
+        dropRequestMarks(hostId);
+        window.clearTimeout(heardRef.current.get(hostId)?.timer);
+        heardRef.current.delete(hostId);
         setHosts(list.hosts);
         hostsRef.current = list.hosts;
-        // A tapped notification may have opened another host meanwhile: its screen stays.
-        const current = activeHostIdRef.current;
-        const nextActive = list.hosts.some((h) => h.hostId === current)
-          ? current : list.activeHostId ?? list.hosts[0]?.hostId ?? null;
-        setActiveHostId(nextActive);
-        activeHostIdRef.current = nextActive;
-        if (wasActive) {
-          if (nextActive !== current) switchHostScopedState(nextActive);
-          const conn = await mobileApi.getConnectionStatus();
-          updateHostConnectionStatus(conn);
-          if (nextActive && conn.state === 'connected') void loadWorkbench();
+        // What counts is the host in use now, not when the removal began: another one may have been opened
+        // meanwhile, for example by a notification, and its screen stays.
+        if (list.hosts.some((h) => h.hostId === activeHostIdRef.current)) return;
+        const next = list.activeHostId ?? list.hosts[0]?.hostId ?? null;
+        if (next) {
+          void handleSelectHost(next);
+          return;
         }
+        setActiveHostId(null);
+        activeHostIdRef.current = null;
+        switchHostScopedState(null);
+        updateHostConnectionStatus(DEFAULT_CONNECTION_STATUS);
       } catch (err) {
-        showToast(normalizeCommandError(err).message);
+        showToast(errorText(err));
       }
     },
-    [loadWorkbench, showToast, switchHostScopedState, updateHostConnectionStatus],
+    [handleSelectHost, showToast, switchHostScopedState, updateHostConnectionStatus],
   );
 
   const handlePaired = async (outcome: PairOutcome, targetRoute?: ActiveSessionRoute | null) => {
@@ -1475,34 +1529,49 @@ function CompanionAppInner() {
   const openNewChat = useCallback((resume: InitialResumeTarget | null = null) => {
     setRoute((current) => newChatRoute(current, resume));
   }, []);
-  const closeNewChat = useCallback(() => {
-    setRoute((current) => (current.screen === 'newChat' ? parentRoute(current) : current));
-  }, []);
 
   const handleAttachRemote = async (entry: RemoteSessionIndexEntry) => {
     setAttachingId(entry.remoteSessionId);
     try {
       const res = await remoteRpc.attachRemoteSession(entry.targetId, entry.remoteSessionId, activeHostId);
-      await handleLaunched(res);
+      await handleLaunched(res, 'home');
     } catch (err) {
-      showToast(normalizeCommandError(err).message);
+      showToast(errorText(err));
     } finally {
       setAttachingId(null);
     }
   };
 
-  const handleLaunched = async (result: LaunchResult) => {
-    if (!activeHostId || activeHostIdRef.current !== activeHostId) return;
-    closeNewChat();
-    await loadWorkbench();
-    if (activeHostIdRef.current !== activeHostId) return;
-    if (!result.sessionId) {
-      showToast(t('newChat.external'));
-    } else if (result.interaction === 'terminal') {
-      setRoute({ screen: 'pty', sessionId: result.sessionId });
-    } else {
-      await handleOpenSession(result.sessionId);
+  /** Opens what was started, unless the person has gone somewhere else meanwhile: then a message offers it. */
+  const handleLaunched = async (result: LaunchResult, startedOn: 'newChat' | 'home') => {
+    const hostId = activeHostId;
+    if (!hostId) return;
+    const { sessionId } = result;
+    const here = () => activeHostIdRef.current === hostId;
+    const open = () => (result.interaction === 'terminal'
+      ? setRoute({ screen: 'pty', sessionId: sessionId! }) : void handleOpenSession(sessionId!));
+    const offer = () => showToast(t(sessionId ? 'newChat.startedElsewhere' : 'newChat.external'), sessionId ? {
+      label: t('newChat.openStarted'),
+      run: async () => {
+        if (!here()) {
+          if (!hostsRef.current.some((host) => host.hostId === hostId)) return showToast(t('notif.hostNotFound'));
+          await handleSelectHost(hostId);
+          if (!here()) return;
+        }
+        open();
+      },
+    } : undefined);
+
+    let landing = routeRef.current;
+    const stayed = here() && landing.screen === startedOn;
+    if (stayed && startedOn === 'newChat') {
+      landing = parentRoute(landing);
+      routeRef.current = landing;
+      setRoute(landing);
     }
+    if (here()) await loadWorkbench({ silent: !stayed });
+    if (!sessionId || !stayed || !here() || routeRef.current !== landing) return offer();
+    open();
   };
 
   const handleHostUpdated = useCallback(
@@ -1631,6 +1700,8 @@ function CompanionAppInner() {
       onOpenRow={(row) => void handleOpenRow(row)}
       onAttachRemote={(entry) => void handleAttachRemote(entry)}
       onOpenNewChat={() => openNewChat()}
+      // A page beside the list may have a primary button of its own.
+      quietNewChat={railMode && route.screen !== 'home'}
       currentSessionId={railMode ? activeSessionId : null}
       onCollapseRail={railMode ? () => setRailCollapsed(true) : undefined}
     />
@@ -1704,7 +1775,7 @@ function CompanionAppInner() {
                 hostId={activeHostId}
                 connectionStatus={connectionStatus}
                 onBack={goBack}
-                onToast={showToast}
+                onToast={notify}
               />
             )}
 
@@ -1736,7 +1807,7 @@ function CompanionAppInner() {
                   identityRef.current = updated;
                 }}
                 onBackupImported={handleBackupImported}
-                onToast={showToast}
+                onToast={notify}
               />
             )}
 
@@ -1749,7 +1820,11 @@ function CompanionAppInner() {
               capabilities={capabilities}
               initialResume={route.screen === 'newChat' ? route.resume : null}
               onRefreshCatalog={refreshLaunchCatalog}
-              onLaunched={(result) => void handleLaunched(result)}
+              onLaunched={(result) => void handleLaunched(result, 'newChat')}
+              onLookForSession={() => {
+                setRoute({ screen: 'home' });
+                void loadWorkbench({ silent: true });
+              }}
               onClose={goBack}
             />
 
@@ -1763,7 +1838,7 @@ function CompanionAppInner() {
                   capabilities={capabilities}
                   refresh={ptyRefresh}
                   onClosed={handleTerminalClosed}
-                  onToast={showToast}
+                  onToast={notify}
                   onBack={goBack}
                 />
               </Suspense>
@@ -1793,7 +1868,7 @@ function CompanionAppInner() {
                 onSessionClosed={handleSessionClosed}
                 onRetryConnect={() => void handleConnectHost(activeHostId)}
                 onBack={goBack}
-                onToast={showToast}
+                onToast={notify}
               />
             )}
           </div>
@@ -1839,10 +1914,27 @@ function CompanionAppInner() {
           </div>
         )}
 
-        {/* Subtle bottom toast */}
         {toast && (
-          <div className={styles.toast} role="status" data-testid="mobile-toast">
-            {toast}
+          <div className={`${styles.toast} ${toast.lasting ? styles.toastLasting : ''}`} role="status" data-testid="mobile-toast">
+            <span className={styles.toastText}>{toast.text}</span>
+            {toast.action && (
+              <button
+                type="button"
+                className={styles.toastAction}
+                onClick={() => {
+                  closeToast();
+                  void toast.action?.run();
+                }}
+                data-testid="mobile-toast-action"
+              >
+                {toast.action.label}
+              </button>
+            )}
+            {toast.lasting && (
+              <button type="button" className={styles.toastClose} onClick={closeToast} aria-label={t('common.close')} data-testid="mobile-toast-close">
+                <IconX size={18} />
+              </button>
+            )}
           </div>
         )}
       </div>

@@ -7,6 +7,7 @@ import {
   type FormErrors,
   type FormValue,
 } from '@cliora/features/sessions/acp/composerModel';
+import { useErrorText } from '../i18n/errorText';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import {
@@ -22,6 +23,7 @@ import {
   type PendingEntry,
 } from '../models/approvalModel';
 import type { CapabilitySet } from '../models/companionModels';
+import { launchOutcomeUnknown } from '../models/launcherModels';
 import type {
   AcpSessionSnapshot,
   ActionAckPayload,
@@ -39,6 +41,8 @@ import styles from './ApprovalDock.module.css';
 type ApprovalDockProps = {
   hostId: string | null;
   snapshot: AcpSessionSnapshot;
+  /** The name of the conversation, for a message that comes after it was left. */
+  title: string;
   /** The open requests that this phone has not answered yet. */
   entries: readonly PendingEntry[];
   secretNotices: readonly SecretApprovalReadonlyNotice[];
@@ -61,6 +65,7 @@ type ApprovalDockProps = {
 export function ApprovalDock({
   hostId,
   snapshot,
+  title,
   entries,
   secretNotices,
   capabilities,
@@ -72,6 +77,7 @@ export function ApprovalDock({
   onToast,
 }: ApprovalDockProps) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const canAnswer = capabilities.canApproveStandard;
 
   // Requests are told apart by their key; an id can come back with another request.
@@ -96,6 +102,19 @@ export function ApprovalDock({
   liveEntries.current = entries;
   const isOpen = (key: string) => liveEntries.current.some((entry) => entry.key === key);
   const busyRef = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  /** On the request itself, or as a message once that or the whole conversation is no longer on the screen. */
+  const report = (key: string | null, text: string) => {
+    if (!mounted.current) onToast(t('approval.failedIn', { title, error: text }));
+    else if (key && isOpen(key)) setProblem({ key, text });
+    else onToast(text);
+  };
+  const failureText = (failure: unknown) =>
+    launchOutcomeUnknown(normalizeCommandError(failure)) ? t('acp.review.uncertain') : errorText(failure);
   const shownAt = useRef(0);
   const areaRef = useRef<HTMLElement | null>(null);
   const focusInside = useRef(false);
@@ -157,13 +176,11 @@ export function ApprovalDock({
       const ack = await send();
       if (ack && 'settled' in ack) {
         if (ack.settled || ack.already_settled) settled = [key];
-        else setProblem({ key, text: t('acp.review.uncertain') });
+        else report(key, t('acp.review.uncertain'));
         if (ack.already_settled) onToast(t('acp.alreadySettled'));
       } else if (ack) settled = ack;
     } catch (failure) {
-      const text = normalizeCommandError(failure).message;
-      if (isOpen(key)) setProblem({ key, text });
-      else onToast(text);
+      report(key, failureText(failure));
     } finally {
       finish(settled);
       busyRef.current = false;
@@ -225,7 +242,7 @@ export function ApprovalDock({
       if (result.failed > 0) {
         const failed = keyOf(result.failedIds[0]);
         setCurrentKey(failed);
-        setProblem({ key: failed, text: result.failedErrors[0] ?? t('acp.review.uncertain') });
+        report(failed, result.failedErrors[0] ?? t('acp.review.uncertain'));
       }
       return result.succeededIds.map(keyOf);
     }, questions);
@@ -242,11 +259,11 @@ export function ApprovalDock({
   const openBatch = (mode: BatchMode) => {
     const listed = new Map(entries.flatMap((entry) => {
       if (entry.kind !== 'permission' || entry.sending) return [];
-      const { commandCut, contentCut } = describePermission(entry.tool, snapshot.directory);
+      const { commandCut, contentCut, diffs } = describePermission(entry.tool, snapshot.directory);
       return [[entry.requestId, {
         key: entry.key,
         scope: commandOf(entry.tool) ?? entry.tool.permission.subject ?? entry.tool.permission.description,
-        cut: commandCut || contentCut,
+        cut: commandCut || contentCut || diffs.some((diff) => diff.truncated),
       }] as const];
     }));
     setOutcome(null);
@@ -286,15 +303,16 @@ export function ApprovalDock({
       if (ack.batch_results?.length) {
         const result = reconcileBatch(batchItems, ack.batch_results);
         done = [...result.settled, ...result.elsewhere].map((item) => item.key);
-        setOutcome(result.failed.length + result.elsewhere.length > 0 ? { mode: batch.mode, result } : null);
+        if (mounted.current) setOutcome(result.failed.length + result.elsewhere.length > 0 ? { mode: batch.mode, result } : null);
+        else if (result.failed.length > 0) report(null, t('chat.batchFailed', { count: result.failed.length }));
       } else if (ack.settled || ack.already_settled) {
         done = batchKeys;
         if (ack.already_settled) onToast(t('acp.alreadySettled'));
       } else {
-        setProblem({ key: shownKey, text: t('acp.review.uncertain') });
+        report(shownKey, t('acp.review.uncertain'));
       }
     } catch (failure) {
-      setProblem({ key: shownKey, text: normalizeCommandError(failure).message });
+      report(shownKey, failureText(failure));
     } finally {
       finish(done);
       setBatch(null);

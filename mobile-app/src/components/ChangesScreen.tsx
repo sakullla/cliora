@@ -22,7 +22,7 @@ import { CheckpointSheet, RewindSheet } from './changes/RewindSheets';
 import { filesOfLastTurn } from './changes/changesModel';
 import { useFileNote } from './changes/parts';
 import { useErrorText } from './changes/text';
-import { hasUnsavedNote } from './changes/useNoteDraft';
+import { hasUnsavedNote, unsavedNotePaths } from './changes/useNoteDraft';
 import { useGitDelivery } from './changes/useGitDelivery';
 import { useRewind } from './changes/useRewind';
 import { IconPanelRight } from './Icons';
@@ -211,17 +211,18 @@ function Changes({
       testId="changes-scope"
     />
   );
+  const expand = embedded && onToggleExpandWide && (
+    <IconButton
+      label={expandedWide ? t('layout.collapseDiff') : t('layout.expandDiff')}
+      onClick={onToggleExpandWide}
+      testId="changes-expand-wide-btn"
+    >
+      <IconPanelRight size={20} />
+    </IconButton>
+  );
   const menu = (own: MenuAction[], reload: () => void) => (
     <>
-      {embedded && onToggleExpandWide && (
-        <IconButton
-          label={expandedWide ? t('layout.collapseDiff') : t('layout.expandDiff')}
-          onClick={onToggleExpandWide}
-          testId="changes-expand-wide-btn"
-        >
-          <IconPanelRight size={20} />
-        </IconButton>
-      )}
+      {expand}
       <MoreMenu
         testId="changes-more"
         groups={[{
@@ -236,7 +237,7 @@ function Changes({
   );
 
   const renderView = () => {
-    if (view.kind === 'git') return <GitPage git={git} caps={caps} embedded={embedded} onBack={() => setView({ kind: 'list' })} />;
+    if (view.kind === 'git') return <GitPage git={git} caps={caps} embedded={embedded} headerActions={expand} onBack={() => setView({ kind: 'list' })} />;
     if (view.kind === 'file') {
       const labels = disambiguateDiffPaths(paths.includes(view.path) ? paths : [...paths, view.path]);
       return (
@@ -285,6 +286,7 @@ function Changes({
           const key = normalizeReviewPath(path, directory);
           return { total: counts.get(key) ?? 0, stale: stalePaths.has(key), unsaved: hasUnsavedNote(commentKey, path) };
         }}
+        unsavedElsewhere={changes || error ? unsavedNotePaths(commentKey).filter((path) => !paths.includes(path)) : []}
         notes={notes}
         rewind={rewind}
         notice={notice}

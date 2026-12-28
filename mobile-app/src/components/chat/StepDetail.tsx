@@ -3,8 +3,9 @@ import { activityCommandTitle, displayPath } from '@cliora/features/sessions/acp
 import { subagentTitle } from '@cliora/features/sessions/acp/subagentGroupModel';
 import type { SubagentSegment } from '@cliora/features/sessions/acp/timelineModel';
 import type { AcpSessionSnapshot, AcpSubagentHistory, AcpToolCall } from '@cliora/types/acp';
+import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
-import { isUnsupportedHostMethodError, normalizeCommandError, remoteRpc } from '../../lib/mobileClient';
+import { isUnsupportedHostMethodError, remoteRpc } from '../../lib/mobileClient';
 import { commandOf, inputCut } from '../../models/approvalModel';
 import { MarkdownProse } from '../MarkdownProse';
 import { DiffBlock } from './DiffBlock';
@@ -152,6 +153,7 @@ function SubagentDetail({
   onToast: (message: string) => void;
 }) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const { item } = segment;
   const childId = item.referenceSessionId || item.sessionId;
   const [history, setHistory] = useState<AcpSubagentHistory | null>(null);
@@ -173,7 +175,7 @@ function SubagentDetail({
     } catch (failure) {
       setError(isUnsupportedHostMethodError(failure)
         ? t('acp.subagent.historyUnsupported')
-        : normalizeCommandError(failure).message || t('chat.subagentFailed'));
+        : errorText(failure) || t('chat.subagentFailed'));
     } finally {
       setLoading(false);
     }

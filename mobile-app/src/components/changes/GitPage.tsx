@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../../lib/backNavigation';
 import type { CapabilitySet } from '../../models/companionModels';
@@ -7,7 +7,7 @@ import { IconCheck } from '../Icons';
 import { Button, ListGroup, ListRow, MoreMenu, Page, PageHeader, Select, SwitchRow, type MenuAction } from '../ui';
 import { commitFiles, nextGitStep, safeExternalUrl, splitPath, type CommitFile, type GitStep } from './changesModel';
 import { Notice, State, useFileNote } from './parts';
-import { useReasonText } from './text';
+import { canReadAgain, useReasonText } from './text';
 import type { GitDelivery, GitForm } from './useGitDelivery';
 import styles from './Changes.module.css';
 
@@ -17,8 +17,8 @@ const MERGE_MODES = ['merge', 'squash', 'rebase'] as const;
  * One step at a time: commit, then push, then create a pull request. The other steps are in the menu. A device
  * that may not write sees the state and one explanation, no form.
  */
-export function GitPage({ git, caps, embedded, onBack }: {
-  git: GitDelivery; caps: CapabilitySet; embedded: boolean; onBack: () => void;
+export function GitPage({ git, caps, embedded, headerActions, onBack }: {
+  git: GitDelivery; caps: CapabilitySet; embedded: boolean; headerActions: ReactNode; onBack: () => void;
 }) {
   const { t } = useMobileI18n();
   const reasonText = useReasonText();
@@ -124,7 +124,8 @@ export function GitPage({ git, caps, embedded, onBack }: {
           title={chosen && step ? names[step] : 'Git'}
           onBack={() => (inside ? setChosen(null) : onBack())}
           backTestId="changes-git-back-btn"
-          actions={(
+          actions={(<>
+            {headerActions}
             <MoreMenu
               testId="changes-git-more"
               groups={[
@@ -138,7 +139,7 @@ export function GitPage({ git, caps, embedded, onBack }: {
                 },
               ]}
             />
-          )}
+          </>)}
         />
       )}
       footer={step && (
@@ -160,7 +161,11 @@ export function GitPage({ git, caps, embedded, onBack }: {
         error ? <State title={t('git.loadFailed')} action={<Button onClick={() => void git.load()}>{t('common.retry')}</Button>} />
           : <State title={t('common.loading')} />
       ) : !status.available ? (
-        <State title={reasonText(status.reason)} />
+        <State
+          title={reasonText(status.reason, 'directory')}
+          action={canReadAgain(status.reason) && <Button disabled={git.loading} onClick={() => void git.load()}>{t('common.retry')}</Button>}
+          testId="changes-git-unavailable"
+        />
       ) : (
         <div className={styles.git}>
           <div className={styles.branch}>

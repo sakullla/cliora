@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
+import { useErrorText } from '../i18n/errorText';
 import { useMobileI18n } from '../i18n/mobileI18n';
-import { isUnsupportedHostMethodError, normalizeCommandError, remoteRpc } from '../lib/mobileClient';
+import { isUnsupportedHostMethodError, remoteRpc } from '../lib/mobileClient';
 import { extractDirectoryBasename } from '../models/companionModels';
 import { computeParentDirectory } from '../models/launcherModels';
 import type { DirectoryListingPayload } from '../types/companion';
@@ -19,6 +20,7 @@ type DirectoryPickerProps = {
 /** Walks the folders of the desktop, or of an SSH host. The folder on screen is the one that is used. */
 export function DirectoryPicker({ hostId, targetId, initialPath, onSelect, onBack }: DirectoryPickerProps) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const [path, setPath] = useState(initialPath);
   const [listing, setListing] = useState<DirectoryListingPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -39,7 +41,7 @@ export function DirectoryPicker({ hostId, targetId, initialPath, onSelect, onBac
         setError(
           isUnsupportedHostMethodError(err)
             ? t('launch.customDirUnsupportedHost')
-            : normalizeCommandError(err).message,
+            : errorText(err),
         );
       })
       .finally(() => {

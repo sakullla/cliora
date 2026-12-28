@@ -636,3 +636,62 @@ test('a new web version is one line on the home page and nowhere else', async ({
   await page.getByTestId('pwa-update-btn').click();
   await expect(page).toHaveTitle('SKIP_WAITING');
 });
+
+test('a command that is read while home is left and opened again is shown', async ({ page }) => {
+  await installBridge(page);
+  await patchBridge(page, async (cmd, args, answer, win) => {
+    if (cmd === 'mobile_send_rpc' && args.request.method === 'acp_get_snapshot') {
+      await new Promise<void>((done) => { win.release = done; });
+    }
+    return answer();
+  });
+  await page.goto(baseUrl);
+  await page.waitForFunction(() => Boolean((window as any).release));
+  await page.getByTestId('home-settings-btn').click();
+  await expect(page.getByTestId('home-screen')).toHaveCount(0);
+  await page.goBack();
+  const row = page.getByTestId('conversation-row-acp-main');
+  await expect(row).toContainText('等你批准 2 项');
+  await page.evaluate(() => (window as any).release());
+  await expect(row).toContainText('cargo test --lib');
+});
+
+test('activity of other sessions neither hides a command nor keeps it from being shown', async ({ page }) => {
+  await installBridge(page, { extraSessions: 1 });
+  await patchBridge(page, async (cmd, args, answer, win) => {
+    // A read takes longer than the desktop is quiet.
+    if (cmd === 'mobile_send_rpc' && args.request.method === 'acp_get_snapshot') {
+      await new Promise((done) => setTimeout(done, 300));
+    }
+    return answer();
+  });
+  await page.goto(baseUrl);
+  const chatter = () => page.evaluate(() => {
+    const item = { item_id: 'attn-1', kind: 'approval', session_id: 'acp-main', session_kind: 'acp',
+      host_label: 'local', target_id: null, title: 'Authz Refactor', project_name: 'cliora', tool_id: 'claude', summary: '',
+      pending_count: 2, expires_at: null, updated_at: 1765600100 };
+    let count = 0;
+    (window as any).chatter = setInterval(() => {
+      count += 1;
+      (window as any).__MOBILE_TEST__.emitEvent({ kind: 'remote_event', payload: { host_id: 'host-studio', seq: 100 + count,
+        event: { event: 'attention_updated', data: { secret_notices: [], items: [
+          { ...item, updated_at: item.updated_at + count },
+          { ...item, item_id: `acp:acp-extra-1:failure-${count % 2}`, kind: 'failure', session_id: 'acp-extra-1', pending_count: 1, updated_at: item.updated_at + count },
+        ] } } } });
+    }, 100);
+  });
+  const here = page.getByTestId('conversation-row-acp-main');
+  await chatter();
+  await expect(here).toContainText('cargo test --lib');
+  // Deliberate window: the command must stay on the screen while the desktop goes on.
+  const hidden = await here.evaluate((row) => new Promise<number>((done) => {
+    let count = 0;
+    const timer = setInterval(() => { if (!row.textContent!.includes('cargo test --lib')) count += 1; }, 20);
+    setTimeout(() => { clearInterval(timer); done(count); }, 1500);
+  }));
+  expect(hidden).toBe(0);
+
+  await page.getByTestId('host-switcher-pill').click();
+  await page.getByTestId('host-switch-host-macmini').click();
+  await expect(page.getByTestId('pending-cross-host-host-studio-attn-1')).toContainText('cargo test --lib');
+});

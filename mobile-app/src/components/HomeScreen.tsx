@@ -28,15 +28,10 @@ import { SecretRow, SessionRow } from './home/HomeRows';
 import { usePendingDetails } from './home/usePendingDetails';
 import { usePullToRefresh } from './home/usePullToRefresh';
 import {
-  IconArchive,
   IconBrandLeaf,
-  IconChart,
   IconChevronDown,
-  IconHardDrive,
   IconPanelRight,
   IconPlus,
-  IconRefresh,
-  IconSearch,
   IconSettings,
 } from './Icons';
 import { InstallEntry } from './InstallEntry';
@@ -52,7 +47,7 @@ type HomeScreenProps = {
   connectionStatus: ConnectionStatus;
   syncState: 'pending' | 'ready' | 'failed';
   attention: AttentionItem[];
-  /** Moves whenever the desktop said something about its waiting requests. */
+  /** Moves when the desktop reports other waiting requests than before. */
   attentionRevision: number;
   secretNotices: SecretApprovalReadonlyNotice[];
   otherHostsAttention: HostAttention[];
@@ -76,6 +71,8 @@ type HomeScreenProps = {
   onOpenRow: (row: HomeRow) => void;
   onAttachRemote: (entry: RemoteSessionIndexEntry) => void;
   onOpenNewChat: () => void;
+  /** Another page is open beside the list. */
+  quietNewChat?: boolean;
   /** The session beside the list in the wide layout. */
   currentSessionId?: string | null;
   /** Set in the wide layout only. */
@@ -235,21 +232,21 @@ export function HomeScreen(props: HomeScreenProps) {
             testId="home-more-btn"
             groups={[{
               actions: [
-                { id: 'search', label: t('home.search'), icon: <IconSearch size={20} />, onSelect: props.onOpenSearch },
-                { id: 'overview', label: t('overview.title'), icon: <IconChart size={20} />, onSelect: props.onOpenOverview },
+                { id: 'search', label: t('home.search'), onSelect: props.onOpenSearch },
+                { id: 'overview', label: t('overview.title'), onSelect: props.onOpenOverview },
                 ...(online ? [{
-                  id: 'refresh', label: t('common.refresh'), icon: <IconRefresh size={20} />,
+                  id: 'refresh', label: t('common.refresh'),
                   disabled: syncState === 'pending', onSelect: props.onRefreshConversations,
                 }] : []),
               ],
             }, {
               actions: [
                 ...(list.archived.length ? [{
-                  id: 'archived', label: t('home.archived'), icon: <IconArchive size={20} />,
+                  id: 'archived', label: t('home.archived'),
                   end: list.archived.length, onSelect: () => setSheet('archived'),
                 }] : []),
                 ...(props.unattachedRemote.length ? [{
-                  id: 'remote', label: t('home.unattachedRemote'), icon: <IconHardDrive size={20} />,
+                  id: 'remote', label: t('home.unattachedRemote'),
                   end: props.unattachedRemote.length, onSelect: () => setSheet('remote'),
                 }] : []),
               ],
@@ -312,7 +309,7 @@ export function HomeScreen(props: HomeScreenProps) {
             <p className={styles.quiet} data-testid="home-readonly-note">{t('home.readonly')}</p>
           ) : (
             <Button
-              variant="primary"
+              variant={props.quietNewChat ? undefined : 'primary'}
               block
               disabled={!props.capabilities.canLaunchNormal}
               onClick={props.onOpenNewChat}

@@ -92,7 +92,6 @@ import {
 } from './webEngine/index.ts';
 
 export const COMPANION_EVENT_NAME = 'cliora-mobile:event';
-export const CONNECTION_STATUS_EVENT_NAME = 'cliora-mobile:connection-status';
 export const LOCAL_NOTIFICATION_EVENT_NAME = 'cliora-mobile:local-notification';
 export const LOCAL_NOTIFICATION_ACTION_EVENT_NAME = 'cliora-mobile:local-notification-action';
 
@@ -151,12 +150,6 @@ export function normalizeCommandError(err: unknown): CommandError {
     message: typeof err === 'string' ? err : 'Unexpected error',
     retryable: false,
   };
-}
-
-export function isProtocolVersionMismatchError(err: unknown): boolean {
-  const norm = normalizeCommandError(err);
-  if (norm.code === 'protocol_version_mismatch') return true;
-  return norm.message.toLowerCase().includes('protocol version mismatch');
 }
 
 /**

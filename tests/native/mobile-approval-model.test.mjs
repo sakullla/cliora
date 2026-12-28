@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  collectPendingEntries, describePermission, followingRequest, permissionChoices, reconcileBatch, requestMarks, tapTooSoon,
+  collectPendingEntries, describePermission, dropRequestMarks, followingRequest, permissionChoices, reconcileBatch, requestMarks, tapTooSoon,
 } from '../../mobile-app/src/models/approvalModel.ts';
 
 const tool = (requestId, extra = {}, permission = {}) => ({
@@ -105,4 +105,24 @@ test('an item the computer did not report on counts as failed', () => {
   const items = ['a', 'b', 'c'].map((requestId) => ({ requestId, key: requestId, title: requestId, optionId: '1' }));
   const result = reconcileBatch(items, [{ request_id: 'a', status: 'settled' }, { request_id: 'b', status: 'already_settled' }]);
   assert.deepEqual([result.settled, result.elsewhere, result.failed].map((group) => group.map((item) => item.requestId)), [['a'], ['b'], ['c']]);
+});
+
+test('marks go with their conversation or host and nothing else', () => {
+  const mark = (host, session) => requestMarks(host, session).begin([{ key: session, requestId: session }]);
+  for (const [host, session] of [['h1', 'a'], ['h1', 'b'], ['h2', 'a']]) mark(host, session);
+  dropRequestMarks('h1', new Set(['b']));
+  assert.deepEqual([['h1', 'a'], ['h1', 'b'], ['h2', 'a']].map(([host, session]) => requestMarks(host, session).read().size), [0, 1, 1]);
+  dropRequestMarks('h1');
+  assert.equal(requestMarks('h1', 'b').read().size, 0);
+  assert.equal(requestMarks('h2', 'a').read().size, 1);
+});
+
+test('a text does not hide that there are other arguments, unless they say the same', () => {
+  const text = (rawInput) => describePermission(tool('x', {
+    title: 'Plan', toolKind: 'other', rawInput, content: [{ type: 'text', text: 'Do it', truncated: false }],
+  }), '/srv');
+  assert.deepEqual([text('{"to":"all"}').inputHidden, text('{"to":"all"}').contentCut], [true, false]);
+  assert.deepEqual([text('{"plan":"Do it"}').inputHidden, text(null).inputHidden], [false, false]);
+  assert.deepEqual([text('{"to":"al…').inputHidden, text('{"to":"al…').contentCut], [true, true]);
+  assert.deepEqual(text('{"to":"all"}').input, []);
 });

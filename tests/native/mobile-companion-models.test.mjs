@@ -20,30 +20,23 @@ import {
   ATTENTION_PRIORITY,
   latestReply,
   unreadReplies,
-  requestForAlert,
   routeDiagnostic,
   waitingForUser,
-  buildEffectiveElicitationContent,
   buildPinnedAttentionList,
   buildPtyAccessorySequence,
-  buildRemoteHostLookup,
   buildSessionDraftStorageKey,
-  checkControlAction,
   classifyConnectionReason,
   classifyPairingError,
   classifyPairingInput,
   classifyQuotaItem,
   classifyQuotaProgressTone,
   clearSessionDraft,
-  computeDiffLineNumberDigits,
   computeMobilePtyDimensions,
   computeViewportLayoutState,
   DARK_THEME_COLOR,
   DEFAULT_DOCUMENT_TITLE,
   decodeBase64Bytes,
-  decodeUtf8Base64,
   deriveCapabilities,
-  describeConnectionBanner,
   disambiguateDiffPaths,
   encodeUtf8Base64,
   evaluateOfflineCacheFreshness,
@@ -51,18 +44,13 @@ import {
   extractDirectoryBasename,
   filterHistoryItems,
   formatCompactCount,
-  formatCompactPath,
   formatCompactTokens,
   formatCurrencyAmount,
   formatRemainingCountdown,
-  formatRemoteHostChipLabel,
   formatShortSessionId,
   formatToolDisplayName,
   formatUnreadDocumentTitle,
-  formatWorkspaceLineRangeMention,
-  getPtyWidthMode,
   hunkToRemoteHunkRange,
-  isFullPtyReplaySnapshot,
   isLanOnlyEndpoints,
   isPersistentPermissionOptionKind,
   isUnsupportedHostMethodError,
@@ -76,33 +64,24 @@ import {
   MOBILE_DRAFT_STORAGE_PREFIX,
   nextThemePreference,
   normalizeHistoryRole,
-  normalizeRouteOutcome,
   parseInlineMarkdown,
   parseLightweightMarkdown,
   parseTaskListItem,
   parseThemePreference,
   PTY_ACCESSORY_KEY_ITEMS,
   ptyBytesPastEnd,
-  resolveEffectiveConnectionState,
   resolveMobileTheme,
-  resolveNotificationNavigationTarget,
   resolveSessionPermissionProfile,
-  resolveSessionRemoteHost,
   saveSessionDraft,
   shouldAutoConnectOnBootstrap,
-  shouldSendPtyResize,
   shouldSuppressSessionNotification,
   sortAttentionItems,
   themeColorForMode,
-  transitionConnectionStatus,
   validateImageAttachment,
 } from '../../mobile-app/src/models/companionModels.ts';
 import {
   arrayBufferToBase64Url,
-  buildDeepLinkUrl,
-  classifySwRequestCachePolicy,
   evaluateWebPushContextSupport,
-  formatDesensitizedPushNotification,
   registerPwaServiceWorker,
   parseDeepLinkParams,
   urlBase64ToUint8Array,
@@ -129,18 +108,15 @@ import {
   extractCatalogEntryFromSnapshot,
   extractTargetProjects,
   extractWorkspaceRepos,
-  filterResumeHistory,
   findToolConfigCatalog,
   hasExtendedLaunchFields,
   isRemoteHistorySession,
   loadLauncherMru,
   loadObservedAcpConfigCatalog,
   mergeAcpConfigCatalogs,
-  mergeHistorySessions,
   normalizeCatalogAdapters,
   recordObservedAcpConfig,
   resolveInitialLauncherContext,
-  resolvePreferredToolForProject,
   resolveRemoteTargetIdForHistory,
   saveLauncherMru,
   sanitizePreLaunchSettings,
@@ -181,7 +157,7 @@ function readMobileI18n() {
   return ['mobileI18n.tsx', ...areas].map((name) => fs.readFileSync(new URL(name, folder), 'utf8')).join('\n');
 }
 
-test("mobile reading anchors, relay diagnostics, PWA controller claim, and late notification isolation", () => {
+test("mobile reading anchors, relay diagnostics, PWA controller claim, and sessions that wait", () => {
   // mobile reading anchors count visible replies once and tolerate replay, growth and truncated history
   (() => {
   const msg = { id: 'first', kind: 'message', role: 'agent', text: 'Hello' };
@@ -246,7 +222,7 @@ test("mobile reading anchors, relay diagnostics, PWA controller claim, and late 
   }
   })();
 
-  // late notifications never inherit a newer request even if it is the only one still pending
+  // a session waits for the user while a request is open or a sign-in is needed
   (() => {
   const session = {
     state: 'running', pending: ['req-1', 'req-2'],
@@ -257,22 +233,13 @@ test("mobile reading anchors, relay diagnostics, PWA controller claim, and late 
     ],
   };
   assert.equal(waitingForUser(session), true);
-  assert.equal(requestForAlert(session, 'approval'), undefined);
-  assert.equal(requestForAlert(session, 'approval', 'settled'), undefined);
-  assert.equal(requestForAlert(session, 'approval', 'req-2'), undefined);
-  assert.equal(requestForAlert(session, 'approval', 'req-1'), 'req-1');
-  assert.equal(requestForAlert(session, 'answer', 'req-2'), 'req-2');
-  assert.equal(requestForAlert(session, 'secret_desktop_only', 'req-1'), undefined);
-  session.pending.push('settled');
-  assert.equal(requestForAlert(session, 'approval'), undefined);
   session.pending = [];
   assert.equal(waitingForUser(session), false);
-  assert.equal(requestForAlert(session, 'approval'), undefined);
   assert.equal(waitingForUser({ state: 'auth_required' }), true);
   })();
 });
 
-test("attention prioritization, reconnect transitions, capability gating, and Prompt Secrets red line", () => {
+test("attention prioritization, capability gating, and Prompt Secrets red line", () => {
   // Attention prioritization orders secret_desktop_only > approval > answer > failure, then newest updated_at
   (() => {
   assert.equal(ATTENTION_PRIORITY.secret_desktop_only, 0);
@@ -371,90 +338,6 @@ test("attention prioritization, reconnect transitions, capability gating, and Pr
   assert.equal(formatRemainingCountdown(null, 2055), null);
   })();
 
-  // Reconnect state transitions cleanly separate reconnecting, host_offline, revoked, and session_ended
-  (() => {
-  const initial = {
-    hostId: 'host-a',
-    hostName: 'Studio-Linux',
-    state: 'connected',
-    activeTransport: 'lan',
-    activeEndpoint: 'ws://192.168.1.10:37219',
-    permission: 'control',
-    allowPersistentRules: false,
-    reason: null,
-    attemptCount: 0,
-    lastConnectedAt: 1000,
-  };
-
-  // Phone loses Wi-Fi -> reconnecting (desktop tasks may still be running)
-  const reconnecting = transitionConnectionStatus(initial, {
-    type: 'network_lost',
-    reason: 'wifi_switched',
-  });
-  assert.equal(reconnecting.state, 'reconnecting');
-  assert.equal(reconnecting.attemptCount, 1);
-  assert.equal(reconnecting.activeTransport, null);
-  assert.equal(resolveEffectiveConnectionState(reconnecting, null), 'reconnecting');
-  const reconBanner = describeConnectionBanner('reconnecting', reconnecting.reason);
-  assert.equal(reconBanner.visible, true);
-  assert.equal(reconBanner.tone, 'warning');
-  assert.equal(reconBanner.canRetry, true);
-
-  // Failover succeeds over self-hosted relay
-  const recovered = transitionConnectionStatus(reconnecting, {
-    type: 'connected',
-    transport: 'relay',
-    endpoint: 'wss://relay.example.com/ws',
-    nowSecs: 1020,
-  });
-  assert.equal(recovered.state, 'connected');
-  assert.equal(recovered.activeTransport, 'relay');
-  assert.equal(recovered.attemptCount, 0);
-  assert.equal(describeConnectionBanner('connected', null).visible, false);
-
-  // Target session ends while host stays connected -> session_ended
-  const endedState = resolveEffectiveConnectionState(recovered, {
-    sessionId: 'acp-1',
-    reason: 'closed',
-    exitCode: 0,
-    endedAt: 1030,
-  });
-  assert.equal(endedState, 'session_ended');
-  const endedBanner = describeConnectionBanner(endedState, null);
-  assert.equal(endedBanner.visible, true);
-  assert.equal(endedBanner.tone, 'info');
-  assert.equal(endedBanner.canRetry, false);
-
-  // Desktop shuts down -> host_offline overrides session_ended
-  const offline = transitionConnectionStatus(recovered, {
-    type: 'host_offline',
-    reason: 'desktop_sleeping',
-  });
-  assert.equal(offline.state, 'host_offline');
-  assert.equal(
-    resolveEffectiveConnectionState(offline, {
-      sessionId: 'acp-1',
-      reason: 'closed',
-      exitCode: 0,
-      endedAt: 1030,
-    }),
-    'host_offline',
-  );
-  const offlineBanner = describeConnectionBanner('host_offline', offline.reason);
-  assert.equal(offlineBanner.tone, 'danger');
-  assert.equal(offlineBanner.canRetry, true);
-  assert.equal(offlineBanner.revoked, false);
-
-  // Device revoked disables retry and prompts re-pairing
-  const revoked = transitionConnectionStatus(recovered, {
-    type: 'device_revoked',
-    reason: 'device_revoked',
-  });
-  const revokedBanner = describeConnectionBanner(revoked.state, revoked.reason);
-  assert.equal(revokedBanner.revoked, true);
-  assert.equal(revokedBanner.canRetry, false);
-  })();
-
   // Read-only capability gating, high-risk persistent lock, and Prompt Secrets red line
   (() => {
   // 1. Read-only connected device
@@ -467,34 +350,8 @@ test("attention prioritization, reconnect transitions, capability gating, and Pr
   assert.equal(readonlyCaps.isReadOnly, true);
   assert.equal(readonlyCaps.canControl, false);
   assert.equal(readonlyCaps.canApproveSecret, false);
-  assert.deepEqual(checkControlAction(readonlyCaps, 'send_prompt'), {
-    allowed: false,
-    reason: 'readonly',
-  });
-  assert.deepEqual(checkControlAction(readonlyCaps, 'approve_standard'), {
-    allowed: false,
-    reason: 'readonly',
-  });
-  assert.deepEqual(checkControlAction(readonlyCaps, 'rewind_checkpoint'), {
-    allowed: false,
-    reason: 'readonly',
-  });
-  assert.deepEqual(checkControlAction(readonlyCaps, 'pty_write'), {
-    allowed: false,
-    reason: 'readonly',
-  });
-  assert.deepEqual(checkControlAction(readonlyCaps, 'pty_take_width'), {
-    allowed: false,
-    reason: 'readonly',
-  });
-  assert.deepEqual(checkControlAction(readonlyCaps, 'launch_normal'), {
-    allowed: false,
-    reason: 'readonly',
-  });
-  assert.deepEqual(checkControlAction(readonlyCaps, 'approve_secret'), {
-    allowed: false,
-    reason: 'secret_redline',
-  });
+  const writes = Object.entries(readonlyCaps).filter(([name, value]) => name.startsWith('can') && value);
+  assert.deepEqual(writes, [], 'a read-only device can write nothing');
 
   // 2. Control device with default locked persistent rules / autoApprove
   const controlLocked = deriveCapabilities({
@@ -509,24 +366,8 @@ test("attention prioritization, reconnect transitions, capability gating, and Pr
   assert.equal(controlLocked.canSetAutoApprove, false);
   assert.equal(controlLocked.canLaunchYolo, false);
   assert.equal(controlLocked.canApproveSecret, false);
-  assert.deepEqual(checkControlAction(controlLocked, 'send_prompt'), { allowed: true });
-  assert.deepEqual(checkControlAction(controlLocked, 'rewind_checkpoint'), { allowed: true });
-  assert.deepEqual(checkControlAction(controlLocked, 'add_persistent_rule'), {
-    allowed: false,
-    reason: 'high_risk_locked',
-  });
-  assert.deepEqual(checkControlAction(controlLocked, 'set_auto_approve'), {
-    allowed: false,
-    reason: 'high_risk_locked',
-  });
-  assert.deepEqual(checkControlAction(controlLocked, 'launch_yolo'), {
-    allowed: false,
-    reason: 'high_risk_locked',
-  });
-  assert.deepEqual(checkControlAction(controlLocked, 'approve_secret'), {
-    allowed: false,
-    reason: 'secret_redline',
-  });
+  assert.equal(controlLocked.canGitWrite, false);
+  assert.equal(controlLocked.canWriteSession, true);
 
   // 3. Control device with desktop persistent-rules switch enabled: high-risk unlocks, Prompt Secrets STILL blocked
   const controlUnlocked = deriveCapabilities({
@@ -535,13 +376,11 @@ test("attention prioritization, reconnect transitions, capability gating, and Pr
     connectionState: 'connected',
     sessionLive: true,
   });
-  assert.deepEqual(checkControlAction(controlUnlocked, 'add_persistent_rule'), { allowed: true });
-  assert.deepEqual(checkControlAction(controlUnlocked, 'set_auto_approve'), { allowed: true });
-  assert.deepEqual(checkControlAction(controlUnlocked, 'launch_yolo'), { allowed: true });
-  assert.deepEqual(checkControlAction(controlUnlocked, 'approve_secret'), {
-    allowed: false,
-    reason: 'secret_redline',
-  });
+  assert.equal(controlUnlocked.canManagePersistentRules, true);
+  assert.equal(controlUnlocked.canSetAutoApprove, true);
+  assert.equal(controlUnlocked.canLaunchYolo, true);
+  assert.equal(controlUnlocked.canGitWrite, true);
+  assert.equal(controlUnlocked.canApproveSecret, false);
 
   // 4. Ended session disables writes & PTY input
   const endedCaps = deriveCapabilities({
@@ -550,56 +389,14 @@ test("attention prioritization, reconnect transitions, capability gating, and Pr
     connectionState: 'connected',
     sessionLive: false,
   });
-  assert.deepEqual(checkControlAction(endedCaps, 'send_prompt'), {
-    allowed: false,
-    reason: 'session_ended',
-  });
-  assert.deepEqual(checkControlAction(endedCaps, 'pty_write'), {
-    allowed: false,
-    reason: 'session_ended',
-  });
+  assert.equal(endedCaps.canWriteSession, false);
+  assert.equal(endedCaps.canWritePty, false);
   })();
 });
 
-test("PTY width-mode, offline cache/quota/history, diff hunk ranges, and auto-connect/SSH routing", () => {
-  // PTY width-mode ownership prevents desktop resize storms and encodes accessory keys accurately
+test("PTY width-mode, offline cache/quota/history, diff hunk ranges, and auto-connect", () => {
+  // PTY dimensions stay in range and accessory keys are encoded accurately
   (() => {
-  const desktopGrid = { session_id: 'pty-1', cols: 120, rows: 36, owner: { mode: 'desktop' } };
-  const myMobileGrid = {
-    session_id: 'pty-1',
-    cols: 46,
-    rows: 24,
-    owner: { mode: 'mobile', device_id: 'dev-iphone' },
-  };
-  const otherMobileGrid = {
-    session_id: 'pty-1',
-    cols: 50,
-    rows: 24,
-    owner: { mode: 'mobile', device_id: 'dev-pixel' },
-  };
-
-  assert.deepEqual(getPtyWidthMode(desktopGrid, 'dev-iphone'), {
-    mode: 'desktop',
-    ownedByThisDevice: false,
-    ownerLabel: 'desktop',
-  });
-  assert.equal(shouldSendPtyResize(desktopGrid, 'dev-iphone', 'control'), false);
-
-  assert.deepEqual(getPtyWidthMode(myMobileGrid, 'dev-iphone'), {
-    mode: 'mobile',
-    ownedByThisDevice: true,
-    ownerLabel: 'this_mobile',
-  });
-  assert.equal(shouldSendPtyResize(myMobileGrid, 'dev-iphone', 'control'), true);
-  assert.equal(shouldSendPtyResize(myMobileGrid, 'dev-iphone', 'readonly'), false);
-
-  assert.deepEqual(getPtyWidthMode(otherMobileGrid, 'dev-iphone'), {
-    mode: 'mobile',
-    ownedByThisDevice: false,
-    ownerLabel: 'other_mobile',
-  });
-  assert.equal(shouldSendPtyResize(otherMobileGrid, 'dev-iphone', 'control'), false);
-
   const dims = computeMobilePtyDimensions(390, 420, 12);
   assert.ok(dims.cols >= 32 && dims.cols <= 160);
   assert.ok(dims.rows >= 12 && dims.rows <= 60);
@@ -617,7 +414,7 @@ test("PTY width-mode, offline cache/quota/history, diff hunk ranges, and auto-co
   assert.equal(buildPtyAccessorySequence('l', true), '\x0c');
   assert.equal(buildPtyAccessorySequence('z', true), '\x1a');
 
-  const roundtrip = decodeUtf8Base64(encodeUtf8Base64('echo 你好 Cliora\r\n'));
+  const roundtrip = new TextDecoder().decode(decodeBase64Bytes(encodeUtf8Base64('echo 你好 Cliora\r\n')));
   assert.equal(roundtrip, 'echo 你好 Cliora\r\n');
 
   // Exact UTF-8 byte offsets and partial-overlap suffix slicing (R2/R6)
@@ -762,15 +559,6 @@ test("PTY width-mode, offline cache/quota/history, diff hunk ranges, and auto-co
     );
   }
 
-  // Elicitation default merging keeps schema defaults and respects explicit clear
-  assert.deepEqual(
-    buildEffectiveElicitationContent(
-      { env: { default: 'staging' }, retries: { default: 3 }, note: {} },
-      { retries: undefined, note: 'ok' },
-    ),
-    { env: 'staging', note: 'ok' },
-  );
-
   assert.deepEqual(
     validateImageAttachment({ mimeType: 'image/png', size: 1024 }, 0, { image: true }),
     { ok: true },
@@ -829,97 +617,6 @@ test("PTY width-mode, offline cache/quota/history, diff hunk ranges, and auto-co
   assert.equal(isPersistentPermissionOptionKind('reject_once'), false);
   assert.equal(isPersistentPermissionOptionKind(null), false);
 
-  // 3. Local notification click-to-navigate routing (R8)
-  assert.deepEqual(
-    resolveNotificationNavigationTarget({
-      kind: 'approval',
-      sessionId: 'acp-macmini',
-      sessionKind: 'acp',
-    }),
-    { screen: 'acp', sessionId: 'acp-macmini' },
-  );
-  assert.deepEqual(
-    resolveNotificationNavigationTarget({
-      kind: 'failure',
-      sessionId: 'pty-main',
-      sessionKind: 'pty',
-    }),
-    { screen: 'pty', sessionId: 'pty-main' },
-  );
-  assert.deepEqual(
-    resolveNotificationNavigationTarget(
-      { kind: 'failure', sessionId: 'pty-main', sessionKind: null },
-      new Set(['pty-main']),
-    ),
-    { screen: 'pty', sessionId: 'pty-main' },
-  );
-  assert.deepEqual(
-    resolveNotificationNavigationTarget({
-      kind: 'secret_desktop_only',
-      sessionId: 'acp-main',
-      sessionKind: 'secret_prompt',
-    }),
-    { screen: 'workbench' },
-  );
-  assert.deepEqual(
-    resolveNotificationNavigationTarget({
-      kind: 'approval',
-      sessionId: null,
-      sessionKind: 'acp',
-    }),
-    { screen: 'workbench' },
-  );
-
-  // 4. SSH remote:<remote_project_id> -> RemoteTarget ID & display name resolution (R3)
-  const lookup = buildRemoteHostLookup({
-    remoteTargets: [
-      {
-        id: 'prod-gpu',
-        name: 'Prod GPU',
-        host: '10.0.0.9',
-        projects: [
-          {
-            id: 'gpu-proj',
-            targetId: 'prod-gpu',
-            remoteProjectKey: 'remote:gpu-proj',
-          },
-        ],
-      },
-    ],
-    attention: [
-      {
-        session_id: 'pty-attn-fallback',
-        target_id: 'staging-box',
-        host_label: 'Staging Box',
-      },
-    ],
-  });
-
-  // Attached SSH PTY session resolves remote:gpu-proj -> targetId='prod-gpu', hostLabel='Prod GPU'
-  assert.deepEqual(
-    resolveSessionRemoteHost({ id: 'pty-ssh-1', projectId: 'remote:gpu-proj' }, lookup),
-    { isRemote: true, targetId: 'prod-gpu', hostLabel: 'Prod GPU' },
-  );
-  // Unattached remote session with targetId resolves to the same canonical targetId + display name
-  assert.deepEqual(
-    resolveSessionRemoteHost({ projectId: 'remote:gpu-proj', targetId: 'prod-gpu' }, lookup),
-    { isRemote: true, targetId: 'prod-gpu', hostLabel: 'Prod GPU' },
-  );
-  // Fallback via attention item when launch catalog lacks the remote project
-  assert.deepEqual(
-    resolveSessionRemoteHost({ id: 'pty-attn-fallback', projectId: 'remote:unknown-proj' }, lookup),
-    { isRemote: true, targetId: 'staging-box', hostLabel: 'Staging Box' },
-  );
-  // Raw fallback when neither catalog nor attention knows the remote project
-  assert.deepEqual(
-    resolveSessionRemoteHost({ id: 'pty-orphan', projectId: 'remote:orphan-proj' }, lookup),
-    { isRemote: true, targetId: 'orphan-proj', hostLabel: 'orphan-proj' },
-  );
-  // Local project stays local
-  assert.deepEqual(
-    resolveSessionRemoteHost({ id: 'pty-local', projectId: 'proj-cliora' }, lookup),
-    { isRemote: false, targetId: null, hostLabel: 'local' },
-  );
   })();
 });
 
@@ -1101,32 +798,10 @@ test("theme/error/usage formatters, path basename reduction, visualViewport, and
     targetSessionKind: null,
   });
 
-  // 5. Diff line-number gutter digit sizing
-  assert.equal(
-    computeDiffLineNumberDigits([
-      { kind: 'equal', oldLine: 1, newLine: 1, text: 'a' },
-      { kind: 'insert', oldLine: null, newLine: 42, text: 'b' },
-    ]),
-    2,
-  );
-  assert.equal(
-    computeDiffLineNumberDigits([
-      { kind: 'skip', count: 1200, oldStart: 1, oldEnd: 1200, newStart: 1, newEnd: 1200 },
-      { kind: 'insert', oldLine: null, newLine: 1201, text: 'line' },
-    ]),
-    4,
-  );
-
-  // 6. Compact path, history role, route outcome normalization
-  assert.equal(formatCompactPath('/srv/project/cliora'), '…/project/cliora');
-  assert.equal(formatCompactPath('/cliora'), '/cliora');
+  // 5. History role normalization
   assert.equal(normalizeHistoryRole('user'), 'user');
   assert.equal(normalizeHistoryRole('assistant'), 'assistant');
   assert.equal(normalizeHistoryRole('system'), 'system');
-  assert.equal(normalizeRouteOutcome('connected'), 'connected');
-  assert.equal(normalizeRouteOutcome('host_offline'), 'host_offline');
-  assert.equal(normalizeRouteOutcome('skipped'), 'skipped');
-  assert.equal(normalizeRouteOutcome('timeout'), 'failed');
   })();
 
   // Cross-platform path basename extraction, SSH host/UUID noise reduction, and short session IDs (R3)
@@ -1147,35 +822,6 @@ test("theme/error/usage formatters, path basename reduction, visualViewport, and
   assert.equal(extractDirectoryBasename('C:', 'fallback'), 'fallback');
   assert.equal(extractDirectoryBasename('   ', 'fallback'), 'fallback');
   assert.equal(extractDirectoryBasename(null, 'fallback'), 'fallback');
-
-  // Friendly SSH host chip labels (never leaks raw UUIDs, preserves named hosts & IPs)
-  assert.equal(formatRemoteHostChipLabel('Prod GPU', 'prod-gpu'), 'SSH · Prod GPU');
-  assert.equal(
-    formatRemoteHostChipLabel('Prod GPU', '956c20be-68fc-4a1d-9b2c-123456801be3'),
-    'SSH · Prod GPU',
-  );
-  assert.equal(formatRemoteHostChipLabel('SSH · Prod GPU', 'prod-gpu'), 'SSH · Prod GPU');
-  assert.equal(formatRemoteHostChipLabel('ssh:prod-gpu', 'prod-gpu'), 'SSH · prod-gpu');
-  assert.equal(formatRemoteHostChipLabel('SSH: Prod GPU', 'prod-gpu'), 'SSH · Prod GPU');
-  assert.equal(formatRemoteHostChipLabel('10.0.0.9', 'prod-gpu'), 'SSH · 10.0.0.9');
-  assert.equal(
-    formatRemoteHostChipLabel('956c20be-68fc-4a1d-9b2c-123456801be3'),
-    'SSH · #956c',
-  );
-  assert.equal(
-    formatRemoteHostChipLabel('ssh:956C20BE-68FC-4A1D-9B2C-123456801BE3'),
-    'SSH · #956c',
-  );
-  assert.equal(
-    formatRemoteHostChipLabel('remote:956c20be-68fc-4a1d-9b2c-123456801be3'),
-    'SSH · #956c',
-  );
-  assert.equal(
-    formatRemoteHostChipLabel('', '956c20be-68fc-4a1d-9b2c-123456801be3'),
-    'SSH · #956c',
-  );
-  assert.equal(formatRemoteHostChipLabel('956c20be68fc4a1d9b2c1234'), 'SSH · #956c');
-  assert.equal(formatRemoteHostChipLabel('', null), 'SSH');
 
   // Concise remote session tail tags (distinct tails even when sharing a project UUID)
   const sameProjectSessionA = formatShortSessionId(
@@ -2001,11 +1647,6 @@ test("relay check without ticket and launcherModels MRU, catalog, readiness, and
   assert.equal(normalized[3].installed, true);
   assert.equal(normalized[3].acpSupported, true);
 
-  // Preferred tool skips uninstalled local tool ('codex'), honors installed ('claude'), and allows remote tool
-  assert.equal(resolvePreferredToolForProject(catalog.projects[0], normalized, 'claude', 'local'), 'claude');
-  assert.equal(resolvePreferredToolForProject(catalog.projects[1], normalized, 'aider', 'local'), 'claude');
-  assert.equal(resolvePreferredToolForProject(catalog.projects[0], normalized, 'claude', 'prod-gpu'), 'codex');
-
   // Without MRU: prefers installed ACP-capable adapter ('claude') over ACP-unsupported ('aider')
   const initialNoMru = resolveInitialLauncherContext(catalog, null);
   assert.equal(initialNoMru.targetId, 'local');
@@ -2396,12 +2037,7 @@ test("relay check without ticket and launcherModels MRU, catalog, readiness, and
   assert.equal(remotePtyClearedFollowUp.canSubmit, true);
   assert.equal(remotePtyClearedFollowUp.blockers.length, 0);
 
-  // 7. History merging/filtering and parent directory traversal
-  const mergedHist = mergeHistorySessions([remoteHist], [remoteHist], null);
-  assert.equal(mergedHist.length, 1);
-  assert.equal(filterResumeHistory(mergedHist, 'train', 'claude').length, 1);
-  assert.equal(filterResumeHistory(mergedHist, 'train', 'codex').length, 0);
-
+  // 7. Parent directory traversal
   assert.equal(computeParentDirectory('/srv/project/cliora'), '/srv/project');
   assert.equal(computeParentDirectory('/srv/project/cliora/'), '/srv/project');
   assert.equal(computeParentDirectory('/srv'), '/');
@@ -2434,8 +2070,6 @@ test("Windows verbatim path normalization, permission brake, Git write gate, and
   assert.equal(computeParentDirectory('\\\\srv\\share\\'), null);
 
   // companionModels display helpers strip verbatim prefixes cleanly
-  assert.equal(formatCompactPath('\\\\?\\C:\\'), 'C:\\');
-  assert.equal(formatCompactPath('\\\\?\\C:\\Users\\dev\\cliora'), '…/dev/cliora');
   assert.equal(extractDirectoryBasename('\\\\?\\C:\\Users\\dev\\cliora'), 'cliora');
   assert.equal(extractDirectoryBasename('\\\\?\\C:\\', 'root'), 'root');
 
@@ -2578,11 +2212,6 @@ test("Windows verbatim path normalization, permission brake, Git write gate, and
 
   // M2 R2/R3/R14/R16: Permission profile emergency brake, Git write high-risk gate, line-range mention, and custom agent badge
   (() => {
-  // R3 line-range mention formatting
-  assert.equal(formatWorkspaceLineRangeMention('src/App.tsx', 12), '@src/App.tsx:L12');
-  assert.equal(formatWorkspaceLineRangeMention('/src/App.tsx', 12, 25), '@src/App.tsx:L12-L25');
-  assert.equal(formatWorkspaceLineRangeMention('src/App.tsx', 25, 12), '@src/App.tsx:L12-L25');
-
   // R2 & R14 capabilities
   const ctrlBasic = deriveCapabilities({
     permission: 'control',
@@ -2699,57 +2328,9 @@ test("Windows verbatim path normalization, permission brake, Git write gate, and
   assert.equal(normalized[1].custom, false);
   })();
 
-  // M2 R7/R9: PWA Service Worker cache safety policy, deep-link routing, and Web Push HTTPS guard
+  // M2 R7/R9: deep-link routing and Web Push HTTPS guard
   (() => {
-  const origin = 'https://studio.tailnet.ts.net';
-
-  // Allowed static shell assets
-  assert.equal(
-    classifySwRequestCachePolicy({ url: `${origin}/assets/index-abc.js`, origin, method: 'GET' }),
-    'cache_first_asset',
-  );
-  assert.equal(
-    classifySwRequestCachePolicy({ url: `${origin}/icons/icon-192.png`, origin, method: 'GET' }),
-    'network_first_static',
-  );
-  assert.equal(
-    classifySwRequestCachePolicy({ url: `${origin}/manifest.webmanifest`, origin, method: 'GET' }),
-    'network_first_static',
-  );
-  assert.equal(
-    classifySwRequestCachePolicy({ url: `${origin}/`, origin, method: 'GET', mode: 'navigate' }),
-    'navigate_shell',
-  );
-
-  // Strictly forbidden: pairing tickets, short codes, #pair=, /api/*, /ws, POST, auth headers, cross-origin, sw.js
-  for (const forbidden of [
-    { url: `${origin}/api/pair-code`, method: 'POST' },
-    { url: `${origin}/api/pair-code`, method: 'GET' },
-    { url: `${origin}/api/push/subscribe`, method: 'POST' },
-    { url: `${origin}/ws`, method: 'GET' },
-    { url: `${origin}/#pair=secret-ticket-payload`, method: 'GET', mode: 'navigate' },
-    { url: `${origin}/?pair=secret-ticket`, method: 'GET', mode: 'navigate' },
-    { url: `${origin}/?ticket=abc`, method: 'GET', mode: 'navigate' },
-    { url: `${origin}/assets/index.js`, method: 'GET', hasAuthorizationHeader: true },
-    { url: 'https://evil.example.com/assets/index.js', method: 'GET' },
-    { url: `${origin}/sw.js`, method: 'GET' },
-  ]) {
-    assert.equal(
-      classifySwRequestCachePolicy({ origin, ...forbidden }),
-      'skip',
-      `Expected SW cache policy to SKIP ${forbidden.method} ${forbidden.url}`,
-    );
-  }
-
-  // Deep-link round-trip
-  const dlUrl = buildDeepLinkUrl({
-    hostId: 'host-studio',
-    sessionId: 'acp-main',
-    sessionKind: 'acp',
-    kind: 'approval',
-  });
-  assert.equal(dlUrl, '/?hostId=host-studio&sessionId=acp-main&sessionKind=acp&kind=approval');
-  assert.deepEqual(parseDeepLinkParams(dlUrl.slice(1)), {
+  assert.deepEqual(parseDeepLinkParams('?hostId=host-studio&sessionId=acp-main&sessionKind=acp&kind=approval'), {
     hostId: 'host-studio',
     sessionId: 'acp-main',
     sessionKind: 'acp',
@@ -2875,30 +2456,8 @@ test("subagent group alignment, desensitized push formatting, and media/image bu
   assert.match(chatSrc, /testId="step-detail-sheet"/);
   })();
 
-  // T5 R7: desensitized push formatting shows host_name + closed-set event_kind and strips secrets; iOS non-standalone gets Add to Home Screen guidance
+  // T5 R7: iOS outside the home screen gets Add to Home Screen guidance
   (() => {
-  const formatted = formatDesensitizedPushNotification(
-    {
-      host_name: 'Studio-Mac {{cliora-secret:API_KEY}}\n',
-      event_kind: 'approval',
-      title: 'UNTRUSTED RAW PROMPT TEXT',
-      body: 'rm -rf /secret/path',
-    },
-    'zh',
-  );
-  assert.equal(formatted.title, 'Cliora · Studio-Mac');
-  assert.equal(formatted.body, '等待权限审批');
-  assert.ok(!formatted.title.includes('cliora-secret'));
-  assert.ok(!formatted.body.includes('UNTRUSTED'));
-  assert.ok(!formatted.body.includes('rm -rf'));
-
-  const enCompleted = formatDesensitizedPushNotification(
-    { host_name: 'BuildBox', event_kind: 'completed' },
-    'en',
-  );
-  assert.equal(enCompleted.title, 'Cliora · BuildBox');
-  assert.equal(enCompleted.body, 'Task completed');
-
   const iosSupport = evaluateWebPushContextSupport({
     protocol: 'https:',
     hostname: 'relay.example.com',
@@ -3509,34 +3068,7 @@ test("MobileSessionStore windowed ACP pagination and PTY replay snapshot classif
   unsub();
   })();
 
-  // T5 R6.1: isFullPtyReplaySnapshot classifies full snapshots, wrapped mode preludes, and incremental deltas accurately
   (() => {
-  // Explicit fullReset (e.g. stream_lagged recovery) is always a full snapshot even when spans match
-  assert.equal(
-    isFullPtyReplaySnapshot({ start_offset: 0, end_offset: 120, truncated: false }, 120, true),
-    true,
-  );
-  // Wrapped 256 KB ring buffer (`truncated: true`) is a full snapshot
-  assert.equal(
-    isFullPtyReplaySnapshot({ start_offset: 300_000, end_offset: 562_144, truncated: true }, 262_144, false),
-    true,
-  );
-  // Mode prelude or boundary-trim byte-length mismatch (`raw.length !== end_offset - start_offset`) is a full snapshot
-  assert.equal(
-    isFullPtyReplaySnapshot({ start_offset: 300_000, end_offset: 562_144, truncated: false }, 262_152, false),
-    true,
-  );
-  // Exact incremental raw-byte delta slice (normal Subscribed catch-up) is NOT a full reset
-  assert.equal(
-    isFullPtyReplaySnapshot({ start_offset: 1000, end_offset: 1256, truncated: false }, 256, false),
-    false,
-  );
-  // Empty delta slice is NOT a full reset
-  assert.equal(
-    isFullPtyReplaySnapshot({ start_offset: 1000, end_offset: 1000, truncated: false }, 0, false),
-    false,
-  );
-
   // MobileSessionStore preserves fullReset flag and flushes queued PTY output before emitting replay
   const store = new MobileSessionStore();
   let observedChunksWhenReplayFired = 0;

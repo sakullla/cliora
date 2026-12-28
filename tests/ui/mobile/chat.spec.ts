@@ -108,7 +108,7 @@ test('R1: lost send receipt persists across reload, reconciles without silent re
 
   // Check delivery status -> reports absent (not auto-resent)
   await page.getByTestId('send-pending-check-btn').click();
-  await expect(page.getByTestId('send-pending-status')).toContainText('未发现');
+  await expect(page.getByTestId('send-pending-status')).toContainText('没有相同的正文');
 
   // Verify no duplicate acp_send_prompt occurred on reload/check
   const sendCallsBefore = await page.evaluate(

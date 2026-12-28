@@ -409,3 +409,44 @@ test('a cut input or text is told in the request, its full view and the list of 
   await expect(page.getByTestId('approval-dock-card')).toContainText('short');
   await expect(cut).toHaveCount(0);
 });
+
+test('an answer that fails after its conversation was left is told, with the name of the conversation', async ({ page }) => {
+  await openCommand(page, 'req-one');
+  await page.evaluate(() => {
+    const bridge = (window as any).__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    bridge.invoke = async (cmd: string, args: any) => {
+      if (args?.request?.method !== 'acp_respond_permission') return invoke(cmd, args);
+      await new Promise<void>((done) => { (window as any).fail = done; });
+      throw { code: 'invalid_request', message: 'The CLI is gone' };
+    };
+  });
+  await page.getByTestId('approve-once-req-one').click();
+  await page.waitForFunction(() => Boolean((window as any).fail));
+  await page.getByTestId('chat-back-btn').click();
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  await page.evaluate(() => (window as any).fail());
+  await expect(page.getByTestId('mobile-toast')).toContainText('The CLI is gone');
+  await expect(page.getByTestId('mobile-toast')).toContainText('Authz Refactor');
+});
+
+test('a cut change is marked in the list of several requests, and arguments beside a text are mentioned', async ({ page }) => {
+  await installBridge(page, {
+    pendingMode: 'none', sessionState: 'waiting_permission', snapshot: { pending: ['r-diff', 'r-args'] },
+    timeline: [
+      editRequest('r-diff', [diff({ truncated: true })]),
+      { ...editRequest('r-args', [{ type: 'text', text: 'Send the report', truncated: false }]), id: 't-args', callId: 'args',
+        title: 'Send', toolKind: 'other', locations: [], rawInput: '{"to":"everyone@example.com"}' },
+    ],
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('conversation-row-acp-main').click();
+  await page.getByTestId('approval-more').click();
+  await page.getByTestId('approval-more-allow-all').click();
+  await expect(page.getByTestId('batch-preview-item-r-diff')).toContainText('只有一部分');
+  await expect(page.getByTestId('batch-preview-item-r-args')).not.toContainText('只有一部分');
+  await closeSheet(page, 'batch-preview-panel');
+  await expect(page.getByTestId('approval-input-hidden')).toHaveCount(0);
+  await page.getByTestId('approval-next').click();
+  await expect(page.getByTestId('approval-input-hidden')).toContainText('查看完整请求');
+});

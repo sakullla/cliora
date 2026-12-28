@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { mobileSessionStore } from '../../lib/mobileSessionStore';
 import { remoteRpc } from '../../lib/mobileClient';
 import { pendingDetail, type HomeRow } from '../../models/homeModel';
@@ -16,6 +16,15 @@ const details = new Map<string, Detail>();
 const loading = new Set<string>();
 const queue: Array<() => Promise<void>> = [];
 let active = 0;
+
+/** Counts the reads that ended. A read outlives the page that asked for it, so every home page listens. */
+let finished = 0;
+const listeners = new Set<() => void>();
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
+const readFinished = () => finished;
 
 function pump() {
   while (active < MAX_PARALLEL && queue.length > 0) {
@@ -40,12 +49,7 @@ function currentDetail(key: string, row: HomeRow): Detail | null {
  * Only the session open beside the list (`liveId`) receives its events, so only its own snapshot is current.
  */
 export function usePendingDetails(hostId: string | null, rows: readonly HomeRow[], enabled: boolean, liveId: string | null) {
-  const [revision, setRevision] = useState(0);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
+  const reads = useSyncExternalStore(subscribe, readFinished);
   const wanted = useMemo(
     () => rows
       .slice(0, Math.ceil(window.innerHeight / ROW_HEIGHT))
@@ -86,7 +90,8 @@ export function usePendingDetails(hostId: string | null, rows: readonly HomeRow[
         }
         loading.delete(key);
         details.set(key, { revision: row.revision, seq, text: next, at: Date.now() });
-        if (mounted.current) setRevision((n) => n + 1);
+        finished += 1;
+        listeners.forEach((listener) => listener());
       });
     }
     queue.push(...jobs);
@@ -97,7 +102,7 @@ export function usePendingDetails(hostId: string | null, rows: readonly HomeRow[
         if (index >= 0) queue.splice(index, 1);
       }
     };
-  }, [enabled, hostId, wanted, revision, liveId, liveText]);
+  }, [enabled, hostId, wanted, reads, liveId, liveText]);
 
   return useMemo(() => {
     const texts: Record<string, string> = {};
@@ -107,6 +112,6 @@ export function usePendingDetails(hostId: string | null, rows: readonly HomeRow[
       if (text) texts[row.key] = text;
     }
     return texts;
-    // `revision` stands for the contents of `details`.
-  }, [hostId, wanted, revision, liveId, liveText]);
+    // `reads` stands for the contents of `details`.
+  }, [hostId, wanted, reads, liveId, liveText]);
 }

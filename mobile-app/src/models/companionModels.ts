@@ -12,10 +12,8 @@ import type {
   AttentionKind,
   ConnectionState,
   DevicePermission,
-  PtyGridState,
   RemoteHunkRange,
   SecretApprovalReadonlyNotice,
-  TransportKind,
 } from '../../../src/types/mobileRemote.ts';
 import type { AcpPromptCapabilities, AcpSessionSnapshot } from '../../../src/types/acp.ts';
 import type { HistorySession } from '../../../src/types/history.ts';
@@ -36,45 +34,6 @@ export const ATTENTION_PRIORITY: Readonly<Record<AttentionKind, number>> = {
 export function waitingForUser(session: AcpSessionSnapshot): boolean {
   return session.state === 'waiting_permission' || session.state === 'auth_required' ||
     Boolean(session.pending?.length);
-}
-
-/** A session-level notification may predate the only remaining request. */
-export function requestForAlert(snapshot: AcpSessionSnapshot | undefined, kind: string, id?: string): string | undefined {
-  if (!id || !snapshot?.pending?.includes(id) || (kind !== 'approval' && kind !== 'answer')) return;
-  for (const item of snapshot.timeline) {
-    const requestId = item.kind === 'tool' ? item.permission?.requestId
-      : item.kind === 'elicitation' || item.kind === 'access' ? item.requestId : null;
-    if (requestId !== id) continue;
-    const answer = item.kind === 'elicitation' || (item.kind === 'tool' && !!item.permission?.userQuestion);
-    if ((kind === 'answer') === answer) return id;
-  }
-}
-
-export type BatchReport = {
-  items: Array<{ requestId: string; title: string }>;
-  seq: number;
-  sending: boolean;
-  failed: boolean;
-  verified: boolean;
-};
-
-// A new view of the same host/session must observe the outstanding RPC before
-// it can act on cached permissions. Keep only IDs and sanitized display text.
-const batchReports = new Map<string, BatchReport>();
-const batchListeners = new Set<() => void>();
-export function subscribeBatches(listener: () => void) {
-  batchListeners.add(listener);
-  return () => { batchListeners.delete(listener); };
-}
-export function readBatch(key: string) {
-  return batchReports.get(key) ?? null;
-}
-export function replaceBatch(key: string, expected: BatchReport | null, next: BatchReport | null) {
-  if (readBatch(key) !== expected) return false;
-  if (next) batchReports.set(key, next);
-  else batchReports.delete(key);
-  batchListeners.forEach(listener => listener());
-  return true;
 }
 
 /** A stream can grow an existing bubble. Never infer unread counts from protocol sequence gaps. */
@@ -213,144 +172,6 @@ export function formatRemainingCountdown(expiresAtSecs: number | null | undefine
 }
 
 // ---------------------------------------------------------------------------
-// 2. Reconnect & three-state connection transitions (R2, ADR-3)
-// ---------------------------------------------------------------------------
-
-export type MinimalConnectionStatus = {
-  hostId?: string | null;
-  hostName?: string | null;
-  state: ConnectionState;
-  activeTransport?: TransportKind | null;
-  activeEndpoint?: string | null;
-  permission?: DevicePermission | null;
-  allowPersistentRules: boolean;
-  reason?: string | null;
-  attemptCount: number;
-  lastConnectedAt?: number | null;
-};
-
-export type MinimalSessionEnded = {
-  sessionId: string;
-  reason: string;
-  exitCode?: number | null;
-  endedAt: number;
-};
-
-export type ConnectionTransitionInput =
-  | { type: 'network_lost'; reason?: string | null }
-  | { type: 'reconnect_attempt'; attemptCount?: number }
-  | { type: 'connected'; transport: TransportKind; endpoint?: string | null; nowSecs: number }
-  | { type: 'host_offline'; reason?: string | null }
-  | { type: 'device_revoked'; reason?: string | null }
-  | { type: 'host_switched'; hostId: string; hostName: string };
-
-/**
- * Pure state machine for host-level connection status transitions, preserving distinction between:
- * - `reconnecting` (phone network lost / attempting failover; desktop tasks may still be running)
- * - `host_offline` (relay reported host offline, desktop shut down, or credentials revoked)
- * - `connected` (active E2EE session)
- */
-export function transitionConnectionStatus(
-  prev: MinimalConnectionStatus,
-  event: ConnectionTransitionInput,
-): MinimalConnectionStatus {
-  switch (event.type) {
-    case 'network_lost':
-      return {
-        ...prev,
-        state: 'reconnecting',
-        activeTransport: null,
-        reason: event.reason ?? 'network_disconnected',
-        attemptCount: Math.max(1, prev.attemptCount + 1),
-      };
-    case 'reconnect_attempt':
-      return {
-        ...prev,
-        state: 'reconnecting',
-        attemptCount: event.attemptCount ?? prev.attemptCount + 1,
-      };
-    case 'connected':
-      return {
-        ...prev,
-        state: 'connected',
-        activeTransport: event.transport,
-        activeEndpoint: event.endpoint ?? prev.activeEndpoint ?? null,
-        reason: null,
-        attemptCount: 0,
-        lastConnectedAt: event.nowSecs,
-      };
-    case 'host_offline':
-      return {
-        ...prev,
-        state: 'host_offline',
-        activeTransport: null,
-        reason: event.reason ?? 'host_offline',
-      };
-    case 'device_revoked':
-      return {
-        ...prev,
-        state: 'host_offline',
-        activeTransport: null,
-        reason: event.reason ?? 'device_revoked',
-        attemptCount: 0,
-      };
-    case 'host_switched':
-      return {
-        ...prev,
-        hostId: event.hostId,
-        hostName: event.hostName,
-        state: 'reconnecting',
-        activeTransport: null,
-        activeEndpoint: null,
-        reason: null,
-        attemptCount: 1,
-      };
-  }
-}
-
-/**
- * Resolves the effective banner state for the current screen, cleanly separating:
- * 1. `host_offline` (desktop service stopped / relay confirmed offline / revoked)
- * 2. `reconnecting` (phone link dropped; desktop tasks may still be running)
- * 3. `session_ended` (host reachable, target session ended or failed)
- * 4. `connected` (healthy)
- */
-export function resolveEffectiveConnectionState(
-  hostStatus: Pick<MinimalConnectionStatus, 'state'>,
-  activeSessionEnded: MinimalSessionEnded | null | undefined,
-): ConnectionState {
-  if (hostStatus.state === 'host_offline') return 'host_offline';
-  if (hostStatus.state === 'reconnecting') return 'reconnecting';
-  if (activeSessionEnded) return 'session_ended';
-  return hostStatus.state;
-}
-
-export type ConnectionBannerModel = {
-  visible: boolean;
-  state: ConnectionState;
-  tone: 'info' | 'warning' | 'danger';
-  canRetry: boolean;
-  revoked: boolean;
-};
-
-export function describeConnectionBanner(
-  effectiveState: ConnectionState,
-  reason?: string | null,
-): ConnectionBannerModel {
-  const revoked = Boolean(reason && reason.toLowerCase().includes('revoked'));
-  if (effectiveState === 'connected') {
-    return { visible: false, state: 'connected', tone: 'info', canRetry: false, revoked: false };
-  }
-  if (effectiveState === 'reconnecting') {
-    return { visible: true, state: 'reconnecting', tone: 'warning', canRetry: true, revoked: false };
-  }
-  if (effectiveState === 'host_offline') {
-    return { visible: true, state: 'host_offline', tone: 'danger', canRetry: !revoked, revoked };
-  }
-  return { visible: true, state: 'session_ended', tone: 'info', canRetry: false, revoked: false };
-}
-
-// ---------------------------------------------------------------------------
 // 3. Read-only & layered capability gating (R4, R5, R6, R7, R10, R11)
 // ---------------------------------------------------------------------------
 
@@ -474,121 +295,9 @@ export function evaluatePermissionProfileSwitch(input: {
     : { allowed: false, reason: 'high_risk_locked' };
 }
 
-/** Formats an R3 line-range reference (`@relative/path:L12` or `@relative/path:L12-L25`). */
-export function formatWorkspaceLineRangeMention(
-  relativePath: string,
-  startLine: number,
-  endLine?: number | null,
-): string {
-  const cleanPath = relativePath.trim().replace(/^\/+/, '');
-  const a = Math.max(1, Math.floor(startLine));
-  const b = endLine != null && Number.isFinite(endLine) ? Math.max(1, Math.floor(endLine)) : a;
-  const lo = Math.min(a, b);
-  const hi = Math.max(a, b);
-  return lo === hi ? `@${cleanPath}:L${lo}` : `@${cleanPath}:L${lo}-L${hi}`;
-}
-
-export type ControlActionKind =
-  | 'send_prompt'
-  | 'stop_turn'
-  | 'approve_standard'
-  | 'approve_secret'
-  | 'add_persistent_rule'
-  | 'set_auto_approve'
-  | 'queue_mutate'
-  | 'rewind_checkpoint'
-  | 'pty_write'
-  | 'pty_take_width'
-  | 'launch_normal'
-  | 'launch_yolo'
-  | 'attach_remote';
-
-export type ActionGateResult =
-  | { allowed: true }
-  | {
-      allowed: false;
-      reason: 'secret_redline' | 'readonly' | 'high_risk_locked' | 'offline' | 'session_ended';
-    };
-
-export function checkControlAction(caps: CapabilitySet, action: ControlActionKind): ActionGateResult {
-  if (action === 'approve_secret') {
-    return { allowed: false, reason: 'secret_redline' };
-  }
-  if (caps.isReadOnly) {
-    return { allowed: false, reason: 'readonly' };
-  }
-  if (!caps.isConnected) {
-    return { allowed: false, reason: 'offline' };
-  }
-  switch (action) {
-    case 'add_persistent_rule':
-      return caps.canManagePersistentRules
-        ? { allowed: true }
-        : { allowed: false, reason: 'high_risk_locked' };
-    case 'set_auto_approve':
-      return caps.canSetAutoApprove
-        ? { allowed: true }
-        : { allowed: false, reason: 'high_risk_locked' };
-    case 'launch_yolo':
-      return caps.canLaunchYolo
-        ? { allowed: true }
-        : { allowed: false, reason: 'high_risk_locked' };
-    case 'send_prompt':
-    case 'stop_turn':
-    case 'queue_mutate':
-      return caps.canWriteSession
-        ? { allowed: true }
-        : { allowed: false, reason: 'session_ended' };
-    case 'pty_write':
-      return caps.canWritePty
-        ? { allowed: true }
-        : { allowed: false, reason: 'session_ended' };
-    case 'pty_take_width':
-      return caps.canTakePtyWidth
-        ? { allowed: true }
-        : { allowed: false, reason: 'session_ended' };
-    case 'approve_standard':
-    case 'rewind_checkpoint':
-    case 'launch_normal':
-    case 'attach_remote':
-      return caps.canControl ? { allowed: true } : { allowed: false, reason: 'offline' };
-  }
-}
-
 // ---------------------------------------------------------------------------
 // 4. PTY width-mode ownership & accessory keys (R6)
 // ---------------------------------------------------------------------------
-
-export type PtyWidthMode = 'desktop' | 'mobile';
-
-export function getPtyWidthMode(
-  grid: Pick<PtyGridState, 'owner'> | null | undefined,
-  currentDeviceId?: string | null,
-): { mode: PtyWidthMode; ownedByThisDevice: boolean; ownerLabel: 'desktop' | 'this_mobile' | 'other_mobile' } {
-  if (!grid || grid.owner.mode === 'desktop') {
-    return { mode: 'desktop', ownedByThisDevice: false, ownerLabel: 'desktop' };
-  }
-  const ownedByThisDevice = Boolean(currentDeviceId && grid.owner.device_id === currentDeviceId);
-  return {
-    mode: 'mobile',
-    ownedByThisDevice,
-    ownerLabel: ownedByThisDevice ? 'this_mobile' : 'other_mobile',
-  };
-}
-
-/**
- * Only allows issuing `pty_resize` when the device holds `control` permission AND explicitly owns
- * PTY width (`owner.mode === 'mobile'` matching `currentDeviceId`). Default desktop-width mode
- * NEVER resizes the desktop PTY!
- */
-export function shouldSendPtyResize(
-  grid: Pick<PtyGridState, 'owner'> | null | undefined,
-  currentDeviceId: string | null | undefined,
-  permission: DevicePermission | null | undefined,
-): boolean {
-  if (permission !== 'control' || !currentDeviceId || !grid) return false;
-  return grid.owner.mode === 'mobile' && grid.owner.device_id === currentDeviceId;
-}
 
 /** Computes safe portrait terminal cols/rows for mobile width-takeover mode. */
 export function computeMobilePtyDimensions(
@@ -723,11 +432,6 @@ export function decodeBase64Bytes(b64: string): Uint8Array {
   return bytes;
 }
 
-export function decodeUtf8Base64(b64: string): string {
-  if (!b64) return '';
-  return new TextDecoder('utf-8', { fatal: false }).decode(decodeBase64Bytes(b64));
-}
-
 /**
  * Exact byte-level PTY stream deduplication matching desktop `SessionTerminal.tsx::bytesPastEnd`.
  * Uses raw decoded UTF-8 byte lengths (`Uint8Array.length`, never UTF-16 code units) and
@@ -750,24 +454,6 @@ export function ptyBytesPastEnd(
   }
   const kept = offset >= endOffset ? bytes : bytes.subarray(endOffset - offset);
   return { bytes: kept, endOffset: chunkEnd };
-}
-
-/**
- * Classifies whether a PTY replay payload is an authoritative full-terminal snapshot
- * (from `session.replay.snapshot()`, which may include a `ModeTracker::prelude()` or
- * boundary-trimmed UTF-8/ANSI prefix and therefore must reset xterm and adopt
- * `replay.end_offset` verbatim) versus an incremental raw-byte delta slice.
- */
-export function isFullPtyReplaySnapshot(
-  replay: { start_offset: number; end_offset: number; truncated?: boolean | null },
-  decodedByteLength: number,
-  fullReset?: boolean,
-): boolean {
-  if (fullReset) return true;
-  if (replay.truncated) return true;
-  const expectedSpan = replay.end_offset - replay.start_offset;
-  if (!Number.isFinite(expectedSpan) || expectedSpan < 0) return true;
-  return decodedByteLength !== expectedSpan;
 }
 
 // ---------------------------------------------------------------------------
@@ -915,34 +601,6 @@ export function hunkToRemoteHunkRange(
   };
 }
 
-/**
- * Merges schema `default` values underneath user-entered elicitation form values
- * so pre-filled fields participate in required-field validation and submission.
- */
-export function buildEffectiveElicitationContent(
-  properties: Record<string, { default?: unknown }> | undefined,
-  entered: Record<string, unknown> | undefined,
-): Record<string, unknown> {
-  const merged: Record<string, unknown> = {};
-  if (properties) {
-    for (const [key, field] of Object.entries(properties)) {
-      if (field && field.default !== undefined) {
-        merged[key] = field.default;
-      }
-    }
-  }
-  if (entered) {
-    for (const [key, value] of Object.entries(entered)) {
-      if (value === undefined) {
-        delete merged[key];
-      } else {
-        merged[key] = value;
-      }
-    }
-  }
-  return merged;
-}
-
 export const SUPPORTED_IMAGE_MIME_TYPES = new Set([
   'image/png',
   'image/jpeg',
@@ -977,7 +635,7 @@ export function validateImageAttachment(
 }
 
 // ---------------------------------------------------------------------------
-// 7. Cold-boot auto-connect, persistent option lock, notification routing & SSH host alignment
+// 7. Cold-boot auto-connect and persistent option lock
 // ---------------------------------------------------------------------------
 
 /**
@@ -989,7 +647,7 @@ export function validateImageAttachment(
  */
 export function shouldAutoConnectOnBootstrap(
   activeHostId: string | null | undefined,
-  status: Pick<MinimalConnectionStatus, 'state' | 'reason'>,
+  status: { state: ConnectionState; reason?: string | null },
 ): boolean {
   if (!activeHostId || !activeHostId.trim()) return false;
   if (status.state !== 'host_offline') return false;
@@ -1004,229 +662,6 @@ export function shouldAutoConnectOnBootstrap(
 export function isPersistentPermissionOptionKind(kind: string | null | undefined): boolean {
   if (!kind) return false;
   return kind === 'allow_always' || kind === 'reject_always' || kind.endsWith('_always');
-}
-
-export type NotificationNavigationTarget =
-  | { screen: 'workbench' }
-  | { screen: 'acp'; sessionId: string }
-  | { screen: 'pty'; sessionId: string };
-
-/**
- * Resolves the in-app target screen from a desensitized local notification payload or OS action route (R8).
- * Prompt Secrets notices (`secret_desktop_only` / `secret_prompt`) ALWAYS route to Workbench Attention
- * rather than any approval screen.
- */
-export function resolveNotificationNavigationTarget(
-  route: {
-    kind?: string | null;
-    sessionId?: string | null;
-    sessionKind?: string | null;
-  },
-  knownPtySessionIds: ReadonlySet<string> = new Set(),
-): NotificationNavigationTarget {
-  const sessionId = route.sessionId?.trim() || '';
-  const kind = (route.kind ?? '').trim();
-  const sessionKind = (route.sessionKind ?? '').trim();
-
-  if (kind === 'secret_desktop_only' || sessionKind === 'secret_prompt' || !sessionId) {
-    return { screen: 'workbench' };
-  }
-  if (sessionKind === 'pty' || (!sessionKind && knownPtySessionIds.has(sessionId))) {
-    return { screen: 'pty', sessionId };
-  }
-  return { screen: 'acp', sessionId };
-}
-
-export type ResolvedSessionHost = {
-  isRemote: boolean;
-  targetId: string | null;
-  hostLabel: string;
-};
-
-export type RemoteHostLookup = {
-  targetNameById: ReadonlyMap<string, string>;
-  projectToTargetId: ReadonlyMap<string, string>;
-  sessionHostBySessionId: ReadonlyMap<string, { targetId: string | null; hostLabel: string }>;
-};
-
-export function matchesAttentionTarget(
-  item: AttentionItem,
-  session: { id: string; projectId?: string | null; targetId?: string | null; hostLabel?: string | null;
-    transport?: { kind: string; target?: string | null } | null },
-  lookup: RemoteHostLookup,
-): boolean {
-  if (session.id !== item.session_id) return false;
-  const remoteProject = session.projectId?.startsWith('remote:');
-  const projectTarget = remoteProject ? lookup.projectToTargetId.get(session.projectId!) : null;
-  const ssh = session.transport?.kind === 'sshStdio';
-  const explicit = session.targetId || (ssh ? session.transport?.target : null);
-  const direct = explicit && explicit !== 'remote' && explicit !== 'local' ? explicit : null;
-  if (direct && projectTarget && direct !== projectTarget) return false;
-  const actual = direct || projectTarget;
-  if (item.target_id) return item.target_id === actual;
-  return !actual && !ssh && !remoteProject && (!item.host_label || item.host_label === 'local')
-    && (!session.hostLabel || session.hostLabel === 'local');
-}
-
-export type RemoteHostLookupInput = {
-  remoteTargets?: ReadonlyArray<{
-    id: string;
-    name?: string | null;
-    host?: string | null;
-    projects?: ReadonlyArray<{
-      id: string;
-      targetId?: string | null;
-      remoteProjectKey?: string | null;
-    }>;
-  }> | null;
-  remoteProjects?: ReadonlyArray<{
-    id: string;
-    isRemote?: boolean;
-    targetId?: string | null;
-    remoteProjectKey?: string | null;
-  }> | null;
-  attention?: ReadonlyArray<Pick<AttentionItem, 'session_id' | 'target_id' | 'host_label'>> | null;
-  unattachedRemoteSessions?: ReadonlyArray<{
-    projectId?: string | null;
-    targetId?: string | null;
-  }> | null;
-};
-
-/**
- * Builds lookup tables resolving `remote:<remote_project_id>` keys and SSH target IDs
- * into canonical `(targetId, displayHostLabel)` pairs so attached SSH PTY sessions,
- * SSH ACP sessions, Attention items, and unattached SSH sessions group under one host chip.
- */
-export function buildRemoteHostLookup(input: RemoteHostLookupInput): RemoteHostLookup {
-  const targetNameById = new Map<string, string>();
-  const projectToTargetId = new Map<string, string>();
-  const sessionHostBySessionId = new Map<string, { targetId: string | null; hostLabel: string }>();
-
-  const ambiguousProjects = new Set<string>();
-  const registerProjectMapping = (rawKey: string | null | undefined, targetId: string | null | undefined) => {
-    const key = rawKey?.trim();
-    const tid = targetId?.trim();
-    if (!key || !tid) return;
-    const bare = key.startsWith('remote:') ? key.slice('remote:'.length).trim() : key;
-    if (!bare || ambiguousProjects.has(bare)) return;
-    const prior = projectToTargetId.get(bare);
-    if (prior && prior !== tid) {
-      ambiguousProjects.add(bare);
-      projectToTargetId.delete(bare);
-      projectToTargetId.delete('remote:' + bare);
-      return;
-    }
-    projectToTargetId.set(bare, tid);
-    projectToTargetId.set('remote:' + bare, tid);
-  };
-
-  for (const target of input.remoteTargets ?? []) {
-    const tid = target.id?.trim();
-    if (!tid) continue;
-    const display = target.name?.trim() || target.host?.trim() || tid;
-    targetNameById.set(tid, display);
-    for (const rp of target.projects ?? []) {
-      const rpTargetId = rp.targetId?.trim() || tid;
-      registerProjectMapping(rp.id, rpTargetId);
-      registerProjectMapping(rp.remoteProjectKey, rpTargetId);
-    }
-  }
-
-  for (const proj of input.remoteProjects ?? []) {
-    if (!proj.targetId) continue;
-    if (proj.isRemote || proj.id.startsWith('remote:') || proj.remoteProjectKey) {
-      registerProjectMapping(proj.id, proj.targetId);
-      registerProjectMapping(proj.remoteProjectKey, proj.targetId);
-    }
-  }
-
-  for (const entry of input.unattachedRemoteSessions ?? []) {
-    registerProjectMapping(entry.projectId, entry.targetId);
-  }
-
-  const seenTargets = new Map<string, string | null>();
-  const ambiguousSessions = new Set<string>();
-  for (const item of input.attention ?? []) {
-    const sid = item.session_id?.trim();
-    if (!sid) continue;
-    const tid = item.target_id?.trim() || null;
-    const rawLabel = item.host_label?.trim() || '';
-    const isRemote = Boolean(tid || (rawLabel && rawLabel !== 'local'));
-    const identity = tid || (isRemote ? rawLabel : null);
-    if (seenTargets.has(sid) && seenTargets.get(sid) !== identity) {
-      ambiguousSessions.add(sid);
-      sessionHostBySessionId.delete(sid);
-    }
-    seenTargets.set(sid, identity);
-    if (!isRemote || ambiguousSessions.has(sid)) continue;
-    const label = (tid && targetNameById.get(tid)) || (rawLabel && rawLabel !== 'local' ? rawLabel : tid || 'SSH');
-    sessionHostBySessionId.set(sid, { targetId: tid, hostLabel: label });
-  }
-
-  return { targetNameById, projectToTargetId, sessionHostBySessionId };
-}
-
-/**
- * Resolves a session's remote SSH target ID and display label using launch catalog metadata,
- * attention fallback, and finally raw project ID fallback.
- */
-export function resolveSessionRemoteHost(
-  session: {
-    id?: string | null;
-    projectId?: string | null;
-    targetId?: string | null;
-    hostLabel?: string | null;
-  },
-  lookup: RemoteHostLookup,
-): ResolvedSessionHost {
-  const explicitTargetId = session.targetId?.trim() || null;
-  if (explicitTargetId) {
-    const rawLabel = session.hostLabel?.trim();
-    const hostLabel =
-      lookup.targetNameById.get(explicitTargetId) ||
-      (rawLabel && rawLabel !== 'local' ? rawLabel : explicitTargetId);
-    return { isRemote: true, targetId: explicitTargetId, hostLabel };
-  }
-
-  const projectId = session.projectId?.trim() || '';
-  if (projectId.startsWith('remote:')) {
-    const bare = projectId.slice('remote:'.length).trim();
-    const mappedTargetId = lookup.projectToTargetId.get(projectId) ?? lookup.projectToTargetId.get(bare);
-    if (mappedTargetId) {
-      return {
-        isRemote: true,
-        targetId: mappedTargetId,
-        hostLabel: lookup.targetNameById.get(mappedTargetId) || mappedTargetId,
-      };
-    }
-
-    const fromAttention = session.id ? lookup.sessionHostBySessionId.get(session.id) : undefined;
-    if (fromAttention) {
-      const tid = fromAttention.targetId || bare || 'SSH';
-      return {
-        isRemote: true,
-        targetId: tid,
-        hostLabel:
-          (fromAttention.targetId && lookup.targetNameById.get(fromAttention.targetId)) ||
-          fromAttention.hostLabel ||
-          tid,
-      };
-    }
-
-    const fallbackId = bare.split(':')[0] || bare || 'SSH';
-    return {
-      isRemote: true,
-      targetId: fallbackId,
-      hostLabel: lookup.targetNameById.get(fallbackId) || fallbackId,
-    };
-  }
-
-  // A remote task may share a session id with a local session. Only use attention
-  // as a display fallback when the session itself proves it belongs to SSH.
-  if (session.hostLabel && session.hostLabel !== 'local') {
-    return { isRemote: true, targetId: null, hostLabel: session.hostLabel };
-  }
-  return { isRemote: false, targetId: null, hostLabel: 'local' };
 }
 
 // ---------------------------------------------------------------------------
@@ -1634,24 +1069,6 @@ export function classifyPairingInput(input: string): ClassifiedPairingInput {
   return { kind: 'unknown', normalized: trimmed, targetSessionId: null, targetSessionKind: null };
 }
 
-/**
- * Computes minimum character width for diff line-number gutters so 4-digit and 5-digit
- * line numbers never truncate on narrow mobile screens.
- */
-export function computeDiffLineNumberDigits(rows: readonly NumberedDiffRow[]): number {
-  let maxLine = 0;
-  for (const row of rows) {
-    if (row.kind === 'skip') {
-      if (row.oldEnd > maxLine) maxLine = row.oldEnd;
-      if (row.newEnd > maxLine) maxLine = row.newEnd;
-    } else {
-      if (row.oldLine != null && row.oldLine > maxLine) maxLine = row.oldLine;
-      if (row.newLine != null && row.newLine > maxLine) maxLine = row.newLine;
-    }
-  }
-  return Math.max(2, String(maxLine).length);
-}
-
 function stripVerbatimPrefix(pathStr: string): string {
   const trimmed = pathStr.trim();
   if (trimmed.startsWith('\\\\?\\UNC\\') || trimmed.startsWith('\\\\?\\unc\\')) {
@@ -1663,15 +1080,6 @@ function stripVerbatimPrefix(pathStr: string): string {
   return trimmed;
 }
 
-/** Formats a directory path concisely for mobile session cards (last 2 segments). */
-export function formatCompactPath(pathStr: string | null | undefined): string {
-  const raw = stripVerbatimPrefix(pathStr ?? '');
-  if (!raw) return '';
-  const parts = raw.replace(/\\/g, '/').split('/').filter(Boolean);
-  if (parts.length <= 2) return raw;
-  return `…/${parts.slice(-2).join('/')}`;
-}
-
 export type LocalizedHistoryRoleKey = 'user' | 'assistant' | 'system' | 'tool';
 
 export function normalizeHistoryRole(role: string | null | undefined): LocalizedHistoryRoleKey {
@@ -1680,16 +1088,6 @@ export function normalizeHistoryRole(role: string | null | undefined): Localized
   if (lower === 'system') return 'system';
   if (lower === 'tool') return 'tool';
   return 'assistant';
-}
-
-export type LocalizedRouteOutcomeKey = 'connected' | 'host_offline' | 'failed' | 'skipped';
-
-export function normalizeRouteOutcome(outcome: string | null | undefined): LocalizedRouteOutcomeKey {
-  const lower = (outcome ?? '').trim().toLowerCase();
-  if (lower === 'connected') return 'connected';
-  if (lower === 'host_offline') return 'host_offline';
-  if (lower === 'skipped') return 'skipped';
-  return 'failed';
 }
 
 // ---------------------------------------------------------------------------
@@ -2277,43 +1675,6 @@ export function extractDirectoryBasename(
     return fallback;
   }
   return last;
-}
-
-const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-const OPAQUE_HEX_PREFIX_RE = /^(?:(?:ssh|remote|target|host|node|cliora)[:_-]+)?([0-9a-f]{8})(?:-[0-9a-f]{4}){2,}(?:-[0-9a-f]{4,12})?$/i;
-const LONG_HEX_TOKEN_RE = /^(?:(?:ssh|remote|target|host|node|cliora)[:_-]+)?([0-9a-f]{16,})$/i;
-
-/**
- * Formats an SSH remote host chip label for UI display without mutating underlying target IDs.
- * Named hosts render as `SSH · <name>`; unresolved UUID or long hex target IDs collapse to
- * a friendly short tag such as `SSH · #956c`.
- */
-export function formatRemoteHostChipLabel(
-  hostLabel: string | null | undefined,
-  targetId?: string | null,
-): string {
-  const cleanCandidate = (raw: string | null | undefined): string => {
-    const trimmed = (raw ?? '').trim().replace(/^ssh\s*[:·]\s*/i, '').trim();
-    if (!trimmed || trimmed.toLowerCase() === 'local' || trimmed.toLowerCase() === 'ssh') {
-      return '';
-    }
-    return trimmed;
-  };
-
-  const candidate = cleanCandidate(hostLabel) || cleanCandidate(targetId);
-  if (!candidate) return 'SSH';
-
-  const opaqueMatch = OPAQUE_HEX_PREFIX_RE.exec(candidate) ?? LONG_HEX_TOKEN_RE.exec(candidate);
-  if (opaqueMatch) {
-    return `SSH · #${opaqueMatch[1].slice(0, 4).toLowerCase()}`;
-  }
-
-  const embeddedUuid = UUID_PATTERN.exec(candidate);
-  if (embeddedUuid) {
-    return `SSH · #${embeddedUuid[0].slice(0, 4).toLowerCase()}`;
-  }
-
-  return `SSH · ${candidate}`;
 }
 
 /**

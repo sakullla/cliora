@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMobileI18n } from '../../i18n/mobileI18n';
-import { remoteRpc } from '../../lib/mobileClient';
+import { normalizeCommandError, remoteRpc } from '../../lib/mobileClient';
 import type { CapabilitySet } from '../../models/companionModels';
+import { launchOutcomeUnknown } from '../../models/launcherModels';
 import type {
   GitCreatePrResult,
   GitDeliveryStatus,
@@ -49,7 +50,7 @@ export function useGitDelivery({
   const readAgain = useRef(false);
   const [status, setStatus] = useState<GitDeliveryStatus | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<{ text: string; from: 'read' | 'write' } | null>(null);
+  const [error, setError] = useState<{ text: string; from: 'read' | 'write' | 'unanswered' } | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [form, setForm] = useState<GitForm>(EMPTY_FORM);
@@ -72,7 +73,8 @@ export function useGitDelivery({
       const next = await remoteRpc.gitDeliveryStatus(sessionId, hostId);
       if (sequence.current !== id) return;
       setStatus(next);
-      setError((current) => (current?.from === 'read' ? null : current));
+      setError((current) => (current?.from === 'read' ? null
+        : current?.from === 'unanswered' ? { text: t('git.outcomeChecked'), from: 'write' } : current));
       const base = next.defaultBaseBranch;
       if (base) {
         setForm((current) => ({
@@ -80,14 +82,17 @@ export function useGitDelivery({
         }));
       }
     } catch (failure) {
-      if (sequence.current === id) setError({ text: errorText(failure), from: 'read' });
+      if (sequence.current === id) {
+        setError((current) => (current?.from === 'unanswered'
+          ? { text: t('git.outcomeUnchecked'), from: 'unanswered' } : { text: errorText(failure), from: 'read' }));
+      }
     } finally {
       if (sequence.current === id) {
         reading.current = false;
         setLoading(false);
       }
     }
-  }, [sessionId, hostId, errorText]);
+  }, [sessionId, hostId, errorText, t]);
 
   useEffect(() => {
     if (active) void load(false);
@@ -109,7 +114,12 @@ export function useGitDelivery({
       await action();
       return true;
     } catch (failure) {
-      setError({ text: errorText(failure), from: 'write' });
+      if (launchOutcomeUnknown(normalizeCommandError(failure))) {
+        // It may have worked. Trying again without looking could commit or push twice.
+        setError({ text: t('git.outcomeChecking'), from: 'unanswered' });
+        readAgain.current = true;
+        onFilesChanged();
+      } else setError({ text: errorText(failure), from: 'write' });
       return false;
     } finally {
       busyRef.current = false;

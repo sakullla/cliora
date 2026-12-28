@@ -37,3 +37,14 @@ From top to bottom: the title with the version and the one update entry, the man
 The bar of a quota shows what is left. On a row a quota is one line that ends with one note: a warning, that the reading is old, or when it resets; the tooltip has the rest. MCP, Skills, Agents, Plugins and memory share `DocumentWorkspace`: without an open document the list has the whole width and is as high as its rows.
 
 `node scripts/capture-tools-page.mjs` draws every tab and state with synthetic data and records row heights and visible rows.
+
+## The phone
+
+`mobile-app/` uses the colors and corners of the desktop from its own `mobile-app/src/styles/tokens.css`; type, spacing, layers and motion are its own. The rules above hold, with these differences:
+
+- A page is a `Page` with a `PageHeader` from `components/ui`: back, one title, at most one text action and the More menu. Lists are `ListGroup` and `ListRow`, choices are `Select`, secondary actions are `MoreMenu`. A row is a name, one quiet line and one value at the end. Rows, groups and sheets have no frames, rules or badges, and a menu has no icons.
+- At most one filled button is on the screen. In the wide layout the list keeps a filled "New session" only while nothing is open beside it.
+- What waits for the person comes first: on the home page as a group with the request in its row, in a conversation in the place of the message box. A command that may be outdated is never shown.
+- Every touch target is 44px. A field is at least 16px, so that iOS does not zoom.
+- An error says what happened and what to do, on the page it belongs to. A message for something that is no longer on the screen is a toast. A long toast stays longer and can be closed, one with an action is a way there. An operation without an answer is "result unknown" and is checked, never called failed.
+- The paired machine is always "电脑" / "computer". "Host" is only an SSH host.

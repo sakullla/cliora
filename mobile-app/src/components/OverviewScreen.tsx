@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useErrorText } from '../i18n/errorText';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
-import { mobileApi, normalizeCommandError, remoteRpc } from '../lib/mobileClient';
+import { mobileApi, remoteRpc } from '../lib/mobileClient';
 import {
   classifyQuotaProgressTone,
   evaluateOfflineCacheFreshness,
@@ -43,6 +44,7 @@ function formatAmount(value: number | null, metric: UsageMetric): string {
 /** Quota and usage of one desktop, on one page. */
 export function OverviewScreen({ hostId, connectionStatus, onBack, onToast }: OverviewScreenProps) {
   const { t, locale } = useMobileI18n();
+  const errorText = useErrorText();
   const online = connectionStatus.state === 'connected';
   const [state, setState] = useState<State | null>(null);
   const [loading, setLoading] = useState(true);
@@ -80,7 +82,7 @@ export function OverviewScreen({ hostId, connectionStatus, onBack, onToast }: Ov
       if (!current()) return;
       setState((prev) => prev && { ...prev, days, snapshot: { ...prev.snapshot, usage_report: result.report } });
     } catch (err) {
-      if (current()) onToast(normalizeCommandError(err).message);
+      if (current()) onToast(errorText(err));
     } finally {
       if (current()) setUsageLoading(false);
     }
@@ -112,7 +114,7 @@ export function OverviewScreen({ hostId, connectionStatus, onBack, onToast }: Ov
         setLoading(false);
         return;
       } catch (err) {
-        failure = normalizeCommandError(err).message;
+        failure = errorText(err);
       }
     }
     const cached = await mobileApi.getCachedOverview(hostId).catch(() => null);
@@ -139,7 +141,7 @@ export function OverviewScreen({ hostId, connectionStatus, onBack, onToast }: Ov
         snapshot: { ...prev.snapshot, quota_items: result.items },
       });
     } catch (err) {
-      if (hostRef.current === hostId) onToast(normalizeCommandError(err).message);
+      if (hostRef.current === hostId) onToast(errorText(err));
     } finally {
       if (hostRef.current === hostId) setRefreshing(null);
     }

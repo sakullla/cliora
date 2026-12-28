@@ -13,6 +13,7 @@ Cliora is a React/TypeScript desktop CLI manager powered by Tauri 2 and Rust.
   - `cliora-acp-core`: pure ACP protocol v1/v2, `timeline`, `capabilities`, `media`, `permission_profile`, `services`, `io`, and HTTP/WebSocket `transport`.
   - `cliora-remote-core`: pure SSH target/proxy/password/operations/read-cache/agent-protocol/agent-store/agent-bootstrap/agent-pool and Twiglane SSH trust/config primitives.
 - `src-tauri/src/`: `cliora` (`cliora_lib`) desktop shell, Tauri commands, adapters, launch, history, sync, and re-exports of the workspace crates. Sibling standalone manifests (`mobile-protocol/`, `mobile-relay/`, `remote-agent/`, `mobile-app/src-tauri/`) remain independent of `src-tauri/Cargo.toml`.
+- `mobile-app/`: the phone app and PWA, one React interface for both, with its own tokens, dictionaries and build; see `mobile-app/README.md`.
 - `tests/ui/`: Playwright specs; `tests/native/`: Node tests; other `tests/` subdirectories and `src-tauri/tests/`: Rust test sources. Sanitized inputs live in `tests/fixtures/`.
 - `src/assets/tools/` and `src-tauri/icons/`: visual assets. `scripts/` contains verification utilities; `docs/` holds design and verification material.
 
@@ -27,6 +28,7 @@ The app registers the `cliora://` scheme through the deep-link plugin; `cliora:/
 - `npm run build`: type-check TypeScript and build with Vite.
 - `npx playwright install chromium-headless-shell`: install the browser test prerequisite.
 - `npm run verify:projects`: reuse the current build (rebuild when inputs change) and run the business-project, large picker, and dialog menu regressions.
+- `npm run build:mobile`: type-check and build the phone app into `mobile-app/dist`, which its Playwright specs (`tests/ui/mobile`) read.
 - `npm run verify`: run Node tests, Playwright tests, and the frontend build.
 - `npm run test:unit:all`: run Rust workspace library tests (`--workspace --lib`), then Node tests.
 - `cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib`: run all Rust workspace library tests.
@@ -48,6 +50,7 @@ Match existing code: two-space indentation, single quotes, and semicolons in Typ
 - A name column never gets `minmax(0, …)` beside columns that take their content's width: give it a readable minimum (the repository list keeps 140px, or the whole name) and start the one-line layout only where all columns fit at their widest (relaxed density, English, a missing checkout). After changing the repository rows, run `CLIORA_LAYOUT_SCAN=<folder> npx playwright test workspace-projects --grep "layout scan"` on a fresh build; it measures window widths from 720 to 3000px, every 12px, and is not part of the suite.
 - Selection, badges, cards and spacing use the shared tokens; `tests/native/style-tokens.test.mjs` rejects literals and the old selection styles, without exceptions for pending files.
 - Codex and Claude records are read again after the upgrades that classify injected messages, and may then store the message kind `agent_notification` (Codex `<subagent_notification>` since 0.4.291, Claude `<task-notification>` since 0.4.292). 0.4.290 and earlier do not know that kind: a Codex or Claude session that holds one reports a damaged body cache there (`会话正文缓存损坏`, or `子会话缓存损坏` for a Claude subagent) until a record scan of that version reads its log again. 0.4.291 reads everything 0.4.292 writes: it knows the kind, ignores the added `skillName`, and has the same database version (44); until its own scan it shows skill instructions as project context without the name. Release notes must say so.
+- The phone app follows "The phone" in `docs/architecture/paper-white.md`. Its text lives in `mobile-app/src/i18n/areas/` in both languages; `tests/native/mobile-ui-text.test.mjs` rejects text written into a component and keys that nothing uses. Errors reach a page through `useErrorText`, never as `error.message`. After changing a screen, run `node scripts/capture-mobile.mjs --size all --theme all --locale all --strict` on a fresh build. It is Chromium with synthetic data: iOS, Android, real keyboards, the push services of browsers and real Git repositories are unverified until recorded otherwise.
 - This layout is verified in Chromium with synthetic IPC only. Window buttons, dragging, display scaling and fonts on macOS, Windows and Linux are unverified until native evidence is recorded.
 
 ## Testing Guidelines

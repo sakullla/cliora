@@ -5,7 +5,7 @@ import { IconRefresh } from '../Icons';
 import { Button, ListGroup, ListRow, Page, PageHeader } from '../ui';
 import { splitPath } from './changesModel';
 import { NotesBar, Notice, State, UndoNotice, useFileNote, type ReviewNotes } from './parts';
-import { useReasonText } from './text';
+import { canReadAgain, useReasonText } from './text';
 import type { Rewind } from './useRewind';
 import { usePullToRefresh } from './usePullToRefresh';
 import styles from './Changes.module.css';
@@ -22,6 +22,8 @@ type FileListPageProps = {
   error: string | null;
   scopeSelect: ReactNode;
   noteCount: (path: string) => { total: number; stale: boolean; unsaved: boolean };
+  /** Files that are not in the list and hold a note nobody saved. */
+  unsavedElsewhere: readonly string[];
   notes: ReviewNotes;
   rewind: Rewind;
   notice: string | null;
@@ -44,7 +46,7 @@ export function LineCounts({ added, removed }: { added: number | null; removed: 
 }
 
 export function FileListPage({
-  changes, files, narrowed, turnUnknown, turnSettled, error, scopeSelect, noteCount, notes, rewind, notice, headerActions, scrollTop,
+  changes, files, narrowed, turnUnknown, turnSettled, error, scopeSelect, noteCount, unsavedElsewhere, notes, rewind, notice, headerActions, scrollTop,
   onRefresh, onOpen, onGit, onBack,
 }: FileListPageProps) {
   const { t } = useMobileI18n();
@@ -99,12 +101,25 @@ export function FileListPage({
         {notice && <Notice>{notice}</Notice>}
         {error && changes && <Notice tone="danger" action={retry} testId="changes-error">{error}</Notice>}
 
+        {unsavedElsewhere.length > 0 && (
+          <ListGroup title={t('changes.unsavedNotes')} testId="changes-unsaved-notes">
+            {unsavedElsewhere.map((path) => (
+              <ListRow
+                key={path}
+                title={splitPath(path).name}
+                note={fileNote(path, '')}
+                onClick={() => onOpen(path)}
+                testId={`changes-file-${path}`}
+              />
+            ))}
+          </ListGroup>
+        )}
         {!changes ? (
           error
             ? <State title={t('changes.loadFailed')} detail={error} action={retry} testId="changes-error" />
             : <State title={t('common.loading')} />
         ) : !changes.available ? (
-          <State title={reasonText(changes.reason)} action={changes.reason === 'read_failed' && retry} testId="changes-unavailable" />
+          <State title={reasonText(changes.reason, 'directory')} action={canReadAgain(changes.reason) && retry} testId="changes-unavailable" />
         ) : (
           <>
             <div className={styles.scopeRow}>

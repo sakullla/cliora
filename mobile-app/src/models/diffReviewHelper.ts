@@ -1,9 +1,3 @@
-import {
-  commentsToSend,
-  draftReviewNotes,
-  normalizeReviewPath,
-  reconcileDiffComments,
-} from '@cliora/features/sessions/acp/diffCommentsModel';
 import { remoteRpc } from '../lib/mobileClient';
 import type { AcpReviewFileDiff, AcpWorktreeFileDiff } from '../types/companion';
 
@@ -61,32 +55,4 @@ export async function fetchReviewSources(
 
   const texts = resolveReviewTexts(scope, wt, review);
   return { scope, wt, review, texts };
-}
-
-/** Validate the generated review paragraphs again when the composer is actually submitted. */
-export async function validateReviewDraft(
-  key: string,
-  text: string,
-  sessionId: string,
-  directory?: string | null,
-  hostId?: string | null,
-  scope: DiffReviewScope = 'all',
-): Promise<boolean> {
-  const notes = draftReviewNotes(key, text, directory);
-  if (!notes || commentsToSend(notes).length !== notes.length) return false;
-  if (!notes.length) return true;
-  const changes = await remoteRpc.acpGetWorktreeDiff(sessionId, hostId);
-  for (const file of new Set(notes.map((note) => normalizeReviewPath(note.path, directory)))) {
-    const path = changes.files.find(
-      (entry) => normalizeReviewPath(entry.path, directory) === file,
-    )?.path;
-    if (!path) return false;
-    const { texts } = await fetchReviewSources(sessionId, path, hostId, scope);
-    if (!texts) return false;
-    reconcileDiffComments(key, path, directory, texts.before, texts.after);
-  }
-  const current = draftReviewNotes(key, text, directory);
-  return Boolean(
-    current && current.length === notes.length && current.every((note) => notes.includes(note)),
-  );
 }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
+import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
-import { isUnsupportedHostMethodError, normalizeCommandError, remoteRpc } from '../../lib/mobileClient';
+import { isUnsupportedHostMethodError, remoteRpc } from '../../lib/mobileClient';
 import type { RemotePromptSummary } from '../../types/companion';
 import { BottomSheet } from '../BottomSheet';
 import { ListRow } from '../ui';
@@ -16,6 +17,7 @@ type PromptPickerProps = {
 /** Saved prompts of the desktop. Placeholders of secrets are inserted as they are, never resolved. */
 export function PromptPicker({ open, hostId, onInsert, onClose }: PromptPickerProps) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<RemotePromptSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -39,7 +41,7 @@ export function PromptPicker({ open, hostId, onInsert, onClose }: PromptPickerPr
           setError(
             isUnsupportedHostMethodError(err)
               ? t('prompt.unsupportedHost')
-              : normalizeCommandError(err).message,
+              : errorText(err),
           );
         })
         .finally(() => {
@@ -60,7 +62,7 @@ export function PromptPicker({ open, hostId, onInsert, onClose }: PromptPickerPr
       onInsert((await remoteRpc.promptsGet(id, hostId)).body);
       onClose();
     } catch (err) {
-      setError(normalizeCommandError(err).message);
+      setError(errorText(err));
     } finally {
       setInserting(false);
     }

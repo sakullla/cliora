@@ -69,6 +69,7 @@ export function PermissionRequest({
       {paths.map((path) => <p key={path} className={styles.path}>{path}</p>)}
       {/* Before the content: its end can be far below what is on screen. */}
       {detail.contentCut && <p className={styles.cut} data-testid="approval-content-cut">{t('approval.contentCut')}</p>}
+      {detail.inputHidden && <p className={styles.note} data-testid="approval-input-hidden">{t('approval.inputHidden')}</p>}
       {detail.text && <div className={styles.block}><MarkdownProse text={detail.text} onToast={onToast} /></div>}
       {detail.input.length > 0 && (
         <dl className={styles.input}>

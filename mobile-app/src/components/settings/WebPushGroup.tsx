@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import { normalizeCommandError, remoteRpc } from '../../lib/mobileClient';
 import { pushOwner, setPushOwner } from '../../lib/notificationPreferences';
@@ -37,6 +38,7 @@ export function WebPushGroup({
   host, hosts, statusOf, deviceName, permission, onPermission, onToast,
 }: WebPushGroupProps) {
   const { t } = useMobileI18n();
+  const failureText = useErrorText();
   const { hostId } = host;
   const support = useMemo(() => evaluateWebPushContextSupport(), []);
   const connection = statusOf(hostId);
@@ -69,7 +71,8 @@ export function WebPushGroup({
 
   const errorText = (err: unknown) => {
     const { message } = normalizeCommandError(err);
-    return message === 'notification_permission_denied' ? t('hosts.webPushPermissionDenied') : message;
+    if (message === 'notification_permission_denied') return t('hosts.webPushPermissionDenied');
+    return failureText(err);
   };
 
   // Push was on when the phone was silenced: it comes back for that host and no other, without asking for anything.

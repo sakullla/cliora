@@ -43,7 +43,7 @@ export function OptionsPage({
       testId="new-chat-sheet"
       header={<PageHeader title={t('newChat.options')} onBack={onBack} backTestId="new-chat-back-btn" />}
     >
-      <div className={styles.optionList} data-testid="new-chat-advanced-panel">
+      <div data-testid="new-chat-advanced-panel"><div className={styles.optionList}>
         <SwitchRow
           title={t('launch.permYolo')}
           note={t(!yolo.supported ? 'launch.yoloUnsupportedTool' : yolo.allowed ? 'newChat.yoloNote' : 'launch.yoloLocked')}
@@ -204,7 +204,7 @@ export function OptionsPage({
           onClick={onOpenResume}
           testId="new-chat-resume-open"
         />
-      </div>
+      </div></div>
     </Page>
   );
 }

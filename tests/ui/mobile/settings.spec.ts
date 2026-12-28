@@ -425,7 +425,7 @@ test('a host with an old endpoint is not shown as on, and taking push over asks 
 });
 
 for (const { name, change, reaches, toast } of [
-  { name: 'the browser keeps the old one', change: { refuseToEnd: true }, reaches: ['host-studio'], toast: 'push_unsubscribe_failed' },
+  { name: 'the browser keeps the old one', change: { refuseToEnd: true }, reaches: ['host-studio'], toast: '浏览器没有完成推送设置' },
   { name: 'the push service refuses', change: { refuseNew: true }, reaches: [], toast: 'Studio-Linux 的后台推送也已停止' },
   { name: 'the new host refuses', change: { refuseHost: 'host-macmini' }, reaches: [], toast: 'Studio-Linux 的后台推送也已停止' },
 ]) {
@@ -462,7 +462,7 @@ test('push of an earlier version that fits no host is off, and turning it on say
   await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'false');
   await expect(pushGroup(page)).not.toContainText('现在由');
   await pushSwitch(page).click();
-  await expect(page.getByTestId('webpush-move-sheet')).toContainText('无法确认属于哪台主机');
+  await expect(page.getByTestId('webpush-move-sheet')).toContainText('无法确认属于哪台电脑');
   await page.getByTestId('webpush-move-confirm').click();
   await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'true');
   expect((await pushState(page)).reaches).toEqual(['host-studio']);
@@ -536,7 +536,7 @@ test('a host that could not be removed stays in the confirmation for another try
   await page.getByTestId('settings-host-host-studio').click();
   await page.getByTestId('settings-host-remove').click();
   await page.getByTestId('settings-remove-confirm').click();
-  await expect(page.getByTestId('settings-remove-sheet').getByRole('alert')).toContainText('没能移除这台主机');
+  await expect(page.getByTestId('settings-remove-sheet').getByRole('alert')).toContainText('没能移除这台电脑');
   await setPushTest(page, { removeFails: false });
   await page.getByTestId('settings-remove-confirm').click();
   await expect(page.getByTestId('settings-remove-sheet')).toHaveCount(0);
@@ -718,7 +718,7 @@ test('explanations wrap on a narrow phone in English', async ({ page }) => {
   await page.getByTestId('settings-lang-en').click();
   await back(page);
   await openNotifications(page);
-  const text = page.getByText('No Webhook, ntfy or Bark is set up on the desktop');
+  const text = page.getByText('No Webhook, ntfy or Bark is set up on the computer');
   await expect(text).toBeVisible();
   expect(await text.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
   await assertNoHorizontalOverflow(page, 'notifications-360-en');
@@ -1003,7 +1003,7 @@ test('R8: Settings distinguishes desktop Web Push disabled on LAN from relay --e
 
   // Once resolved with enabled=false & supported=true on LAN, shows desktop host-disabled banner (NOT relay --enable-web-push)
   await expect(page.getByTestId('webpush-reason-host-disabled')).toBeVisible();
-  await expect(page.getByTestId('webpush-reason-host-disabled')).toContainText('桌面端尚未启用 Web Push');
+  await expect(page.getByTestId('webpush-reason-host-disabled')).toContainText('电脑上还没有启用 Web Push');
   await expect(page.getByTestId('webpush-reason-relay-disabled')).toHaveCount(0);
   await expect(page.getByTestId('settings-webpush-toggle-btn')).toHaveCount(0);
 });
@@ -1054,4 +1054,54 @@ test('R8: real PBKDF2+ChaCha20 encrypted profile backup exports, rejects wrong p
   await back(page);
   await page.getByTestId('settings-open-hosts').click();
   await expect(page.getByTestId('settings-screen')).toContainText('Studio-Linux');
+});
+
+test('a host opened while it is being removed gives way to one that is left', async ({ page }) => {
+  await installPush(page);
+  await useHost(page, 'host-macmini');
+  await setPushTest(page, { hold: ['mobile_remove_host'] });
+  await startRemoving(page);
+  await expect(page.getByTestId('settings-remove-confirm')).toHaveText('正在移除…');
+  await tapNotification(page, 'host-studio');
+  await expect(page.getByTestId('chat-composer-input')).toBeVisible();
+  await setPushTest(page, { hold: [] });
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  await expect(page.getByTestId('host-switcher-pill')).toContainText('MacMini-Build');
+  await expect(page.getByTestId('conversation-list')).toBeVisible();
+  await expect(page.getByTestId('home-new-chat-fab')).toBeEnabled();
+});
+
+test('a long message stays long enough to be read and can be closed', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.addInitScript(() => localStorage.setItem('cliora.mobile.locale', 'en'));
+  await installPush(page, { subscribed: 'host-gone', legacy: true });
+  await openNotifications(page);
+  await page.getByTestId('settings-notif-device').click();
+  const toast = page.getByTestId('mobile-toast');
+  await expect(toast).toContainText('The earlier background push has stopped');
+  // Deliberate window: a short message is gone after three seconds.
+  await page.waitForTimeout(3300);
+  await expect(toast).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'toast-360-en');
+  await page.getByTestId('mobile-toast-close').click();
+  await expect(toast).toHaveCount(0);
+});
+
+test('a browser that never ends push does not keep the phone switch waiting', async ({ page }) => {
+  await installPush(page, { subscribed: 'host-studio' });
+  await openNotifications(page);
+  await page.evaluate(async () => {
+    const registration: any = await navigator.serviceWorker.getRegistration('/');
+    const get = registration.pushManager.getSubscription;
+    registration.pushManager.getSubscription = async () => {
+      const found = await get();
+      return found && { ...found, unsubscribe: () => new Promise(() => {}) };
+    };
+  });
+  const device = page.getByTestId('settings-notif-device');
+  await device.click();
+  await expect(device).toBeDisabled();
+  await expect(device).toBeEnabled({ timeout: 8000 });
+  await expect(device).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('mobile-toast')).toContainText('浏览器没有回应');
 });

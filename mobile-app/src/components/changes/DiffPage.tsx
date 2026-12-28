@@ -232,6 +232,18 @@ export function DiffPage({
     if (draft.target) scroller.current?.querySelector('[data-note-editor]')?.scrollIntoView({ block: 'nearest' });
   }, [draft.target, editorAway, loaded, held]);
 
+  // The keyboard takes half of the page away, after the editor was brought into view.
+  useEffect(() => {
+    const area = scroller.current;
+    if (!area || !writing) return;
+    const observer = new ResizeObserver(() => {
+      const editor = area.querySelector('[data-note-editor]');
+      if (editor?.contains(document.activeElement)) editor.scrollIntoView({ block: 'nearest' });
+    });
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, [writing]);
+
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     const target = event.target as HTMLElement;
     const index = Number(target.dataset.row ?? NaN);
@@ -399,8 +411,8 @@ export function DiffPage({
       </main>
 
       <footer className={styles.diffFooter}>
-        <UndoNotice rewind={rewind} path={path} />
         {!writing && <>
+          <UndoNotice rewind={rewind} path={path} />
           <NotesBar notes={notes} testId="changes-diff-add-draft-btn" />
           <nav className={styles.steps} aria-label={t('changes.stepsLabel')} data-testid="changes-hunk-nav">
             <button type="button" className={styles.step} disabled={!previous} onClick={() => go(-1)} data-testid="changes-prev-hunk-btn">

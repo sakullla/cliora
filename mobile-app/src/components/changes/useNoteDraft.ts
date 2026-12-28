@@ -11,6 +11,10 @@ const keyOf = (commentKey: string, path: string) => `${commentKey}\n${path}`;
 
 export const hasUnsavedNote = (commentKey: string, path: string) => unsaved.has(keyOf(commentKey, path));
 
+/** The files of a conversation with such a text, also when they are no longer among the changes. */
+export const unsavedNotePaths = (commentKey: string) => [...unsaved.keys()]
+  .filter((key) => key.startsWith(keyOf(commentKey, ''))).map((key) => key.slice(commentKey.length + 1));
+
 /** The one note of a file that is being written. Leaving the file keeps it; only cancel and save drop it. */
 export function useNoteDraft(commentKey: string, path: string) {
   const key = keyOf(commentKey, path);

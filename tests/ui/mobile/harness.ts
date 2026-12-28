@@ -783,7 +783,7 @@ export function createHarness(opts: HarnessOptions) {
                       status: 'ok',
                       cache: {
                         provider: 'claude',
-                        metrics: [{ label: 'Session', used: 25, total: 100, remaining: 75, unit: { kind: 'percent' } }],
+                        success: { result: { metrics: [{ label: 'Session', used: 25, total: 100, remaining: 75, unit: { kind: 'percent' } }] } },
                       },
                     },
                   ],
@@ -832,7 +832,7 @@ export function createHarness(opts: HarnessOptions) {
                     status: 'ok',
                     cache: {
                       provider: 'claude',
-                      metrics: [{ label: 'Session', used: 30, total: 100, remaining: 70, unit: { kind: 'percent' } }],
+                      success: { result: { metrics: [{ label: 'Session', used: 30, total: 100, remaining: 70, unit: { kind: 'percent' } }] } },
                     },
                   },
                   {
@@ -898,7 +898,7 @@ export function createHarness(opts: HarnessOptions) {
                     status: 'ok',
                     cache: {
                       provider: 'claude',
-                      metrics: [{ label: 'Session', used: 25, total: 100, remaining: 75, unit: { kind: 'percent' } }],
+                      success: { result: { metrics: [{ label: 'Session', used: 25, total: 100, remaining: 75, unit: { kind: 'percent' } }] } },
                     },
                   },
                 ],
@@ -1518,7 +1518,7 @@ export function createHarness(opts: HarnessOptions) {
                         status: 'ok',
                         cache: {
                           provider: 'claude',
-                          metrics: [{ label: 'Session', used: 20, total: 100, remaining: 80, unit: { kind: 'percent' } }],
+                          success: { result: { metrics: [{ label: 'Session', used: 20, total: 100, remaining: 80, unit: { kind: 'percent' } }] } },
                         },
                       },
                       {
@@ -1535,7 +1535,7 @@ export function createHarness(opts: HarnessOptions) {
                         status: 'ok',
                         cache: {
                           provider: 'gemini',
-                          metrics: [{ label: 'Daily', used: 5, total: 50, remaining: 45, unit: { kind: 'percent' } }],
+                          success: { result: { metrics: [{ label: 'Daily', used: 5, total: 50, remaining: 45, unit: { kind: 'percent' } }] } },
                         },
                       },
                     ],

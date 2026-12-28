@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
+import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
-import { isUnsupportedHostMethodError, normalizeCommandError, remoteRpc } from '../../lib/mobileClient';
+import { isUnsupportedHostMethodError, remoteRpc } from '../../lib/mobileClient';
 import type { RemotePromptSummary } from '../../types/companion';
 import { BottomSheet } from '../BottomSheet';
 import { ListRow } from '../ui';
@@ -23,6 +24,7 @@ export function PromptSheet({
   onToast: (message: string) => void;
 }) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<RemotePromptSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -46,7 +48,7 @@ export function PromptSheet({
         (failure) => {
           if (cancelled) return;
           setItems([]);
-          setError(isUnsupportedHostMethodError(failure) ? t('prompt.unsupportedHost') : normalizeCommandError(failure).message);
+          setError(isUnsupportedHostMethodError(failure) ? t('prompt.unsupportedHost') : errorText(failure));
         },
       );
     }, 120);
@@ -64,7 +66,7 @@ export function PromptSheet({
       if (prompt.body) onInsert(prompt.body);
       onClose();
     } catch (failure) {
-      onToast(normalizeCommandError(failure).message);
+      onToast(errorText(failure));
     } finally {
       setInserting(false);
     }

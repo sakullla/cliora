@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../../lib/backNavigation';
-import { mobileApi, normalizeCommandError, remoteRpc } from '../../lib/mobileClient';
+import { mobileApi, remoteRpc } from '../../lib/mobileClient';
 import {
   extractDirectoryBasename,
   filterHistoryItems,
@@ -54,6 +55,7 @@ export function SearchScreen({
   onBack,
 }: SearchScreenProps) {
   const { t, locale } = useMobileI18n();
+  const errorText = useErrorText();
   const { query, toolId } = search;
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [history, setHistory] = useState<HistorySession[]>([]);
@@ -101,7 +103,7 @@ export function SearchScreen({
       } catch (err) {
         if (!alive) return;
         if (!loaded.current) await fromCache();
-        if (alive) setError(normalizeCommandError(err).message);
+        if (alive) setError(errorText(err));
       }
       if (alive) setLoading(false);
     }, loaded.current ? TYPING_PAUSE_MS : 0);
@@ -177,13 +179,13 @@ export function SearchScreen({
   return (
     <Page header={header} testId="search-screen">
       {toolIds.length > 1 && (
-        <Select
+        <div><Select
           label={t('search.tool')}
           value={toolId}
           options={[{ value: 'all', label: t('search.allTools') }, ...toolIds.map((id) => ({ value: id, label: nameOf(id) }))]}
           onChange={(next) => onChange({ query, toolId: next })}
           testId="search-tool"
-        />
+        /></div>
       )}
       {!online && <p className={styles.note} role="status">{t('search.offline')}</p>}
       {error && (

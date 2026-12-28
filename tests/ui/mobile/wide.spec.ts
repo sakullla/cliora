@@ -104,7 +104,7 @@ test('R7: adaptive layout across 360/390/768/1024/1280 viewports with live resiz
   await expect(page.getByTestId('chat-changes-pane')).toBeVisible();
 
   // Expand diff full-width -> first Escape collapses expanded diff, second Escape closes split pane & restores focus to chat-changes-btn
-  await page.getByTestId('split-changes-expand-btn').click();
+  await page.getByTestId('changes-expand-wide-btn').click();
   await expect(page.getByTestId('chat-screen')).toHaveAttribute('aria-hidden', 'true');
   const expandedPaneWidth = await page.getByTestId('chat-changes-pane').evaluate((el) => el.getBoundingClientRect().width);
   expect(expandedPaneWidth).toBeGreaterThan(900);
@@ -142,3 +142,26 @@ test('the wide list is the same list, marks the open session and leaves one prim
   await expect(rail.getByTestId('conversation-row-acp-extra-2')).toHaveAttribute('aria-current', 'page');
   await assertNoHorizontalOverflow(page, 'home-1024');
 });
+
+for (const width of [900, 1200]) {
+  test(`at ${width}px a request beside the list is the only primary button`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await installBridge(page);
+    await page.goto(baseUrl);
+    const filled = () => page.locator('button:visible').evaluateAll((buttons) => {
+      const probe = document.createElement('i');
+      probe.style.background = 'var(--accent)';
+      document.body.append(probe);
+      const accent = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return buttons.filter((button) => getComputedStyle(button).backgroundColor === accent
+        && button.getBoundingClientRect().width > 60).map((button) => (button as HTMLElement).dataset.testid);
+    });
+    await expect(page.getByTestId('home-new-chat-fab')).toBeEnabled();
+    expect(await filled()).toEqual(['home-new-chat-fab']);
+    await page.getByTestId('pending-item-attn-1').click();
+    await expect(page.getByTestId('approval-dock-card')).toBeVisible();
+    await expect.poll(filled).toHaveLength(1);
+    expect((await filled())[0]).toContain('approve-once');
+  });
+}

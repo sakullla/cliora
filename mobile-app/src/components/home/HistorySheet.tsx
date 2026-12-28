@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
+import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
-import { normalizeCommandError, remoteRpc } from '../../lib/mobileClient';
+import { remoteRpc } from '../../lib/mobileClient';
 import { extractDirectoryBasename, normalizeHistoryRole } from '../../models/companionModels';
 import type { HistoryDetail, HistorySession } from '../../types/companion';
 import { BottomSheet } from '../BottomSheet';
@@ -20,6 +21,7 @@ type HistorySheetProps = {
 /** A saved conversation to read, and the way to continue it. */
 export function HistorySheet({ item, hostId, online, canResume, toolName, onClose, onResume }: HistorySheetProps) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const [detail, setDetail] = useState<HistoryDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -33,7 +35,7 @@ export function HistorySheet({ item, hostId, online, canResume, toolName, onClos
     // A source other than "local" would be read as an SSH target; these records come from the desktop itself.
     remoteRpc.overviewHistoryDetail(id, null, hostId).then(
       (next) => { if (alive) setDetail(next); },
-      (err) => { if (alive) setError(normalizeCommandError(err).message); },
+      (err) => { if (alive) setError(errorText(err)); },
     );
     return () => { alive = false; };
   }, [id, hostId, online, attempt]);

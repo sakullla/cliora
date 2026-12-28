@@ -10,7 +10,6 @@ export type MenuAction = {
   id: string;
   label: string;
   note?: ReactNode;
-  icon?: ReactNode;
   end?: ReactNode;
   danger?: boolean;
   disabled?: boolean;
@@ -47,7 +46,6 @@ export function MoreMenu({ groups, label, testId }: MoreMenuProps) {
                 title={action.label}
                 note={action.note}
                 wrapNote
-                icon={action.icon}
                 end={action.end}
                 danger={action.danger}
                 disabled={action.disabled}

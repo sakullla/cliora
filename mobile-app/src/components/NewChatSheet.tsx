@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useErrorText } from '../i18n/errorText';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
 import { isUnsupportedHostMethodError, normalizeCommandError, remoteRpc } from '../lib/mobileClient';
@@ -66,6 +67,8 @@ type NewChatSheetProps = {
   initialResume?: InitialResumeTarget | null;
   onRefreshCatalog: () => Promise<LaunchCatalogPayload | null>;
   onLaunched: (result: LaunchResult) => void;
+  /** Goes to the list of sessions, wherever this page was opened from. */
+  onLookForSession: () => void;
   onClose: () => void;
 };
 
@@ -123,9 +126,11 @@ export function NewChatSheet({
   initialResume = null,
   onRefreshCatalog,
   onLaunched,
+  onLookForSession,
   onClose,
 }: NewChatSheetProps) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const [catalogState, setCatalogState] = useState<'loading' | 'failed' | 'ready'>('loading');
   const [retry, setRetry] = useState(0);
   const [view, setView] = useState<View>('compose');
@@ -422,7 +427,7 @@ export function NewChatSheet({
         starting: false,
         problem: !basic && isUnsupportedHostMethodError(err) && hasExtendedLaunchFields(request)
           ? { kind: 'compat' }
-          : launchOutcomeUnknown(failure) ? { kind: 'unknown' } : { kind: 'failed', text: failure.message },
+          : launchOutcomeUnknown(failure) ? { kind: 'unknown' } : { kind: 'failed', text: errorText(err) },
       });
     }
   };
@@ -601,7 +606,7 @@ export function NewChatSheet({
       action: problem.kind === 'compat'
         ? [t('launch.olderHostCompatAction'), () => void start(true)]
         : problem.kind === 'unknown'
-          ? [t('newChat.lookForSession'), onClose]
+          ? [t('newChat.lookForSession'), onLookForSession]
           : interaction === 'acp' && tool?.launchSupported && !tool.custom
           ? [t('launch.guard.switchToPty'), () => switchInteraction('terminal')]
           : undefined,

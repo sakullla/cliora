@@ -89,6 +89,14 @@ export function requestMarks(host: string, session: string) {
   return marks;
 }
 
+/** Drops the marks of conversations that are gone: those of the host outside `kept`, or all of them. */
+export function dropRequestMarks(host: string, kept: ReadonlySet<string> = new Set()) {
+  for (const key of marksBySession.keys()) {
+    const [owner, session] = JSON.parse(key) as [string, string];
+    if (owner === host && !kept.has(session)) marksBySession.delete(key);
+  }
+}
+
 function requestIdOf(item: AcpSessionSnapshot['timeline'][number]): string | null {
   if (item.kind === 'tool') return item.permission?.requestId ?? null;
   return item.kind === 'access' || item.kind === 'elicitation' ? item.requestId : null;
@@ -168,6 +176,8 @@ export type PermissionDetail = {
   contentCut: boolean;
   /** The other arguments of the tool, when nothing above tells what it does. */
   input: Array<{ name: string; value: string }>;
+  /** There are arguments beside `text` that are not in `input`. */
+  inputHidden: boolean;
   diffs: DiffFile[];
   /** A change to files whose content the CLI did not send. */
   diffMissing: boolean;
@@ -242,9 +252,8 @@ export function describePermission(
 
   const changesFiles = FILE_KINDS.has(tool.toolKind);
   const diffMissing = changesFiles && diffs.length === 0;
-  const explained = Boolean(command || diffs.length || text);
   let rest: PermissionDetail['input'] = [];
-  if (!explained) {
+  if (!command && !diffs.length) {
     if (input) {
       rest = Object.entries(input)
         .filter(([name, value]) => !(PATH_KEYS.includes(name) && typeof value === 'string'))
@@ -253,6 +262,8 @@ export function describePermission(
       rest = [{ name: '', value: tool.rawInput.trim() }];
     }
   }
+  // A plan often comes both as text and as an argument.
+  const argumentsLeft = rest.some(({ value }) => !texts.some((part) => same(part.text, value)));
   return {
     title,
     command,
@@ -261,7 +272,8 @@ export function describePermission(
     description: details.join('\n') || null,
     text,
     contentCut: texts.some((part) => part.truncated) || (rest.length > 0 && inputCut(tool.rawInput)),
-    input: rest,
+    input: text ? [] : rest,
+    inputHidden: Boolean(text) && argumentsLeft,
     diffs,
     diffMissing,
   };

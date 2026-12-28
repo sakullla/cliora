@@ -124,22 +124,8 @@ export function violations(file, css) {
 
 const files = cssFiles(new URL('src/', root));
 
-/*
- * The mobile app follows the same rules. A file leaves this list once its screen is redone; the list only
- * shrinks and must end empty. The old emerald accent is forbidden everywhere, listed or not.
- */
+/* The mobile app follows the same rules, without exceptions. */
 const mobileTokens = 'mobile-app/src/styles/tokens.css';
-const mobilePending = new Set([
-  'ApprovalDock',
-  'ChangesScreen',
-  'ChatScreen',
-  'ChatTimeline',
-  'HomeScreen',
-  'MarkdownProse',
-  'OverviewScreen',
-  'PairingSheet',
-  'SettingsScreen',
-].map((name) => `mobile-app/src/components/${name}.module.css`));
 const mobileFiles = cssFiles(new URL('mobile-app/src/', root));
 
 test('the rules reject literals and accept tokens', () => {
@@ -184,7 +170,6 @@ test('mobile stylesheets use tokens, except the screens that are not redone yet'
   assert.ok(mobileFiles.includes(mobileTokens), `${mobileTokens} is missing`);
   const found = [];
   for (const file of mobileFiles) {
-    if (mobilePending.has(file)) continue;
     const css = readFileSync(new URL(file, root), 'utf8');
     found.push(...violations(file, css), ...oldSelection(css).map((item) => `${file}:${item}`));
     if (/backdrop-filter/.test(css)) found.push(`${file} backdrop-filter`);

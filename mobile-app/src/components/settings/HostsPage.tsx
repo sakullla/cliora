@@ -1,6 +1,7 @@
 import { useState } from 'react';
+import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
-import { isNativeTauriRuntime, mobileApi, normalizeCommandError } from '../../lib/mobileClient';
+import { isNativeTauriRuntime, mobileApi } from '../../lib/mobileClient';
 import type { ConnectionStatus, DiscoveredLanHost } from '../../types/companion';
 import type { SettingsScreenProps } from '../SettingsScreen';
 import { ListGroup, ListRow, Page, PageHeader } from '../ui';
@@ -16,6 +17,7 @@ export function HostsPage({
   hosts, activeHostId, nativeCaps, statusOf, onBack, onOpenPage, onOpenPair, onHostUpdated, onToast,
 }: HostsPageProps) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const [scanning, setScanning] = useState(false);
   const [found, setFound] = useState<DiscoveredLanHost[] | null>(null);
   const [applying, setApplying] = useState(false);
@@ -28,7 +30,7 @@ export function HostsPage({
       setFound(Array.isArray(result) ? result : []);
     } catch (err) {
       setFound(null);
-      onToast(normalizeCommandError(err).message);
+      onToast(errorText(err));
     } finally {
       setScanning(false);
     }
@@ -40,7 +42,7 @@ export function HostsPage({
       await onHostUpdated?.(await mobileApi.applyDiscoveredHostRoute(hostId, wsUrl));
       onToast(t('settings.applyLanRouteDone'));
     } catch (err) {
-      onToast(normalizeCommandError(err).message);
+      onToast(errorText(err));
     } finally {
       setApplying(false);
     }

@@ -1029,8 +1029,6 @@ export type CompanionEvent =
   | { kind: 'host_switched'; payload: { host_id: string } }
   | { kind: 'overview_cached'; payload: { host_id: string; cached_at: number } };
 
-export type AppTab = 'workbench' | 'overview' | 'hosts';
-
 export type ActiveSessionRoute =
   | { kind: 'acp'; sessionId: string; attention?: { kind: 'approval' | 'answer'; requestId?: string } }
   | { kind: 'pty'; sessionId: string };

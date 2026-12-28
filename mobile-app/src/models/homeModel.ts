@@ -35,7 +35,10 @@ export type HomeRow = {
   /** Requests that wait, at least 1 for a row that needs the user. */
   count: number;
   attentionId: string | null;
-  /** What the desktop said last, and the newest event known: a text read before either moved may be outdated. */
+  /**
+   * A text read before either of these moved may be outdated. `seq` is the newest event known of a session on
+   * this desktop; for another desktop it is unknown, and only `revision` counts what that desktop said.
+   */
   revision: number;
   seq: number;
   running: boolean;
@@ -72,7 +75,7 @@ type HomeListInput = {
   /** When this phone last saw a session move, for sessions without a time of their own. */
   activity?: Readonly<Record<string, number>>;
   versions?: Readonly<Record<string, number>>;
-  /** Counts what the active desktop said about its waiting requests. */
+  /** Moves when the active desktop reports other waiting requests than before. */
   revision?: number;
 };
 
@@ -83,7 +86,8 @@ function sessionKey(kind: 'acp' | 'pty', sessionId: string, hostId?: string): st
 }
 
 function needOf(item: AttentionGroup): HomeNeed | null {
-  return item.kind === 'secret_desktop_only' ? null : item.kind;
+  // A later desktop may send a kind that this version does not know.
+  return item.kind !== 'secret_desktop_only' && item.kind in NEED_ORDER ? item.kind : null;
 }
 
 /** A failed turn never hides a request of the same session. */

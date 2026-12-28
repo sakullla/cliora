@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import { useErrorText } from '../i18n/errorText';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
-import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
+import { remoteRpc } from '../lib/mobileClient';
 import { mobileSessionStore, usePtyLiveOutput, usePtyReconnectReplay } from '../lib/mobileSessionStore';
 import {
   buildPtyAccessorySequence,
@@ -15,7 +16,6 @@ import {
   PTY_ACCESSORY_KEY_ITEMS,
   ptyBytesPastEnd,
   type CapabilitySet,
-  type PtyWidthMode,
 } from '../models/companionModels';
 import type { PtyGridState, WorkbenchSession } from '../types/companion';
 import { BottomSheet } from './BottomSheet';
@@ -25,6 +25,9 @@ import { useMobileTheme } from './MobileThemeProvider';
 import { ToolIcon } from './ToolIcon';
 import { Button, IconButton, ListGroup, ListRow, PageHeader, SwitchRow } from './ui';
 import styles from './TerminalScreen.module.css';
+
+/** Whose columns the terminal has. Only `mobile` lets this phone resize the terminal of the desktop. */
+type PtyWidthMode = 'desktop' | 'mobile';
 
 type Props = {
   hostId: string;
@@ -77,6 +80,7 @@ export default function TerminalScreen({
   onBack,
 }: Props) {
   const { t } = useMobileI18n();
+  const errorText = useErrorText();
   const { resolvedTheme } = useMobileTheme();
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const mount = useRef<HTMLDivElement>(null);
@@ -259,7 +263,7 @@ export default function TerminalScreen({
       setWidthMode(snapshot.owner?.mode === 'mobile' ? 'mobile' : 'desktop');
       setReady(true);
     })().catch((err) => {
-      if (active) setError(normalizeCommandError(err).message);
+      if (active) setError(errorText(err));
     });
     return () => {
       active = false;
@@ -351,7 +355,7 @@ export default function TerminalScreen({
       setWidthMode(nextMode);
       terminal.current?.resize(nextGrid.cols, nextGrid.rows);
     } catch (err) {
-      setError(normalizeCommandError(err).message);
+      setError(errorText(err));
     } finally {
       setWidthBusy(false);
     }
@@ -367,7 +371,7 @@ export default function TerminalScreen({
         // The next line may have been typed while this one was on its way.
         if (line !== undefined) setDraft((current) => (current === line ? '' : current));
       } catch (err) {
-        setError(`${normalizeCommandError(err).message} · ${t('pty.verifyBeforeRetry')}`);
+        setError(`${errorText(err)} · ${t('pty.verifyBeforeRetry')}`);
       } finally {
         setSending(false);
       }
@@ -405,7 +409,7 @@ export default function TerminalScreen({
       if (onClosed) onClosed(sessionId);
       else onBack();
     } catch (err) {
-      setError(normalizeCommandError(err).message);
+      setError(errorText(err));
     } finally {
       setClosing(false);
     }

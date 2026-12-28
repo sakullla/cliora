@@ -566,25 +566,6 @@ export function usableLaunchTools(
   );
 }
 
-/**
- * Resolves preferred tool when switching to a registered project:
- * honors `project.preferredTool` when it exists in the adapter catalog and is usable on this host.
- */
-export function resolvePreferredToolForProject(
-  project: Pick<CatalogProject, 'preferredTool'> | null | undefined,
-  adapters: readonly NormalizedCatalogAdapter[],
-  currentToolId: string,
-  targetId: string,
-): string {
-  const preferred = cleanText(project?.preferredTool);
-  if (!preferred) return currentToolId;
-  const match = adapters.find((a) => a.id === preferred);
-  if (!match) return currentToolId;
-  if (!match.launchSupported) return currentToolId;
-  if (targetId === 'local' && !match.installed) return currentToolId;
-  return match.id;
-}
-
 export type InitialLauncherContext = {
   targetId: string;
   locationKind: LauncherLocationKind;
@@ -1075,47 +1056,6 @@ export function supportsResumeFollowUpPrompt(
   isRemote: boolean,
 ): boolean {
   return !(interaction === 'terminal' && isRemote);
-}
-
-export function mergeHistorySessions(
-  primary: readonly HistorySession[],
-  fallback: readonly HistorySession[],
-  pinned?: HistorySession | null,
-): HistorySession[] {
-  const out: HistorySession[] = [];
-  const seen = new Set<string>();
-  const add = (item: HistorySession | null | undefined) => {
-    if (!item || !item.id) return;
-    const key = item.id;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(item);
-  };
-  if (pinned) add(pinned);
-  for (const item of primary) add(item);
-  for (const item of fallback) add(item);
-  return out;
-}
-
-export function filterResumeHistory(
-  items: readonly HistorySession[],
-  query: string,
-  toolFilter: string,
-): HistorySession[] {
-  const needle = query.trim().toLowerCase();
-  const normalizedTool = toolFilter.trim().toLowerCase();
-  return items.filter((item) => {
-    if (
-      normalizedTool &&
-      normalizedTool !== 'all' &&
-      item.toolId.toLowerCase() !== normalizedTool
-    ) {
-      return false;
-    }
-    if (!needle) return true;
-    const hay = `${item.title ?? ''} ${item.toolId ?? ''} ${item.cwd ?? ''} ${item.model ?? ''} ${item.projectId ?? ''}`.toLowerCase();
-    return hay.includes(needle);
-  });
 }
 
 /**

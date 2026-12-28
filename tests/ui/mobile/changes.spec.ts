@@ -271,8 +271,10 @@ test('R7: a line opens its note and the revert of its change; a refresh keeps th
   await expect(page.getByTestId('changes-rewind-confirm-sheet')).toContainText('src/authz.rs');
   expect(await calls(page, 'acp_rewind_checkpoint')).toEqual([]);
   await page.getByTestId('changes-rewind-confirm-btn').click();
-  await expect(page.getByTestId('changes-undo-banner')).toBeInViewport({ ratio: 1 });
+  await expect(page.getByTestId('changes-rewind-confirm-sheet')).toHaveCount(0);
   await expect(page.getByTestId('changes-comment-input')).toHaveValue('Keep this text');
+  // The offer to undo leaves the room to the note.
+  await expect(page.getByTestId('changes-undo-banner')).toHaveCount(0);
   const [request] = await calls(page, 'acp_rewind_checkpoint');
   expect(request.target).toMatchObject({
     kind: 'hunk', scope: 'all', path: 'src/authz.rs', base_ref: 'base-1', expected_hash: 'hash-1',
@@ -557,13 +559,15 @@ test('R7: a revert keeps a text that was being written, and keeps it in view', a
   await page.getByTestId('changes-comment-input').fill('Why was this needed?');
   await page.getByTestId('changes-revert-hunk-1').click();
   await page.getByTestId('changes-rewind-confirm-btn').click();
-  await visible(page, 'changes-undo-banner');
+  await expect(page.getByTestId('changes-rewind-confirm-sheet')).toHaveCount(0);
   await visible(page, 'changes-comment-input');
+  await expect(page.getByTestId('changes-undo-banner')).toHaveCount(0);
   await expect(page.getByTestId('changes-comment-input')).toHaveValue('Why was this needed?');
   await expect(page.getByTestId('changes-comment-hint')).toContainText('这一行已变化');
   await row(page, 'line 5 changed').click();
   await page.getByTestId('changes-comment-save-btn').click();
   await expect(page.locator('[data-testid^="changes-comment-card-"]')).toContainText('Why was this needed?');
+  await visible(page, 'changes-undo-banner');
   await visible(page, 'changes-hunk-nav');
 });
 
@@ -870,4 +874,72 @@ test('R7: the back of the system leaves a Git step as the header does', async ({
   }
   await page.goBack();
   await expect(page.getByTestId('changes-files-view')).toBeVisible();
+});
+
+for (const [method, step] of [['git_commit', 'commit'], ['git_push', 'push']] as const) {
+  test(`R7: a ${step} without an answer is checked at once and never called failed`, async ({ page }) => {
+    await openDesktop(page, [], null);
+    await setGit(page, step === 'commit' ? { stagedFiles: [{ path: 'a.rs', code: 'M' }] } : { ahead: 1 });
+    await page.getByTestId('changes-tab-git').click();
+    if (step === 'commit') await page.getByTestId('changes-git-commit-title').fill('feat: a');
+    await expect(page.getByTestId(`changes-git-${step}-btn`)).toBeEnabled();
+    await onDesk(page, (desk, name) => {
+      desk.hold[name] = Promise.reject({ code: 'rpc_timeout', message: 'Desktop RPC request timed out', retryable: true });
+      desk.hold.git_delivery_status = new Promise<void>((resolve) => { desk.finishRead = resolve; });
+    }, method);
+    const reads = (await calls(page, 'git_delivery_status')).length;
+    await page.getByTestId(`changes-git-${step}-btn`).click();
+    const error = page.getByTestId('changes-git-error');
+    await expect(error).toContainText('结果未知，正在核对');
+    await onDesk(page, (desk) => desk.finishRead());
+    await expect(error).toContainText('请核对后再决定是否重试');
+    await expect(error).not.toContainText('timed out');
+    expect((await calls(page, 'git_delivery_status')).length).toBe(reads + 1);
+  });
+}
+
+test('R7: an unsaved note stays reachable after its file has left the list', async ({ page }) => {
+  await openDesktop(page);
+  await row(page, 'line 70 changed').click();
+  await page.getByTestId('changes-comment-input').fill('Half a thought');
+  await aiEdits(page, before);
+  await page.getByTestId('changes-diff-back-btn').click();
+  await page.getByTestId('changes-more').click();
+  await page.getByTestId('changes-more-refresh').click();
+  await expect(page.getByTestId('changes-file-list').getByTestId('changes-file-src/authz.rs')).toHaveCount(0);
+  await page.getByTestId('changes-unsaved-notes').getByTestId('changes-file-src/authz.rs').click();
+  await expect(page.getByTestId('changes-comment-input')).toHaveValue('Half a thought');
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  await page.getByTestId('changes-diff-back-btn').click();
+  await expect(page.getByTestId('changes-unsaved-notes')).toHaveCount(0);
+});
+
+test('R7: every reason why Git cannot be read is told apart and can be tried again', async ({ page }) => {
+  await openDesktop(page, [], null);
+  const reasons = { not_found: '工作目录', bare_repo: '裸仓库', git_failed: '没有正常运行', status_truncated: '太多', invalid_repo_root: '仓库路径' };
+  for (const [reason, words] of Object.entries(reasons)) {
+    await setGit(page, { available: false, reason });
+    await page.getByTestId('changes-tab-git').click();
+    const state = page.getByTestId('changes-git-unavailable');
+    await expect(state).toContainText(words);
+    await expect(state.getByRole('button', { name: '重试' })).toBeVisible();
+    await page.getByTestId('changes-git-back-btn').click();
+  }
+  await page.getByTestId('changes-tab-git').click();
+  await setGit(page, {});
+  await page.getByTestId('changes-git-unavailable').getByRole('button', { name: '重试' }).click();
+  await expect(page.getByTestId('changes-git-branch')).toHaveText('feat/authz');
+});
+
+test('R7: with the keyboard open on a small phone the note and its save button stay in view after a revert', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await openDesktop(page);
+  await confirmRevert(page, 'line 5 changed');
+  await visible(page, 'changes-undo-banner');
+  await row(page, 'line 70 changed').click();
+  await page.getByTestId('changes-comment-input').fill('Why?');
+  // What is left above a keyboard on such a phone.
+  await page.setViewportSize({ width: 360, height: 300 });
+  await visible(page, 'changes-comment-input');
+  await visible(page, 'changes-comment-save-btn');
 });

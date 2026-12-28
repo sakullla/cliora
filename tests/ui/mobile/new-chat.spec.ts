@@ -862,3 +862,38 @@ test('a worktree that could not be checked can be checked again; one that cannot
   await expect(page.getByTestId('new-chat-blocker')).toContainText('Not a repository');
   await expect(submit).toBeDisabled();
 });
+
+test('a start that succeeds after the page was left is offered, not opened', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  const rpc = await controlRpc(page);
+  await page.goto(baseUrl);
+  await rpc.hold('launch_session');
+  await page.getByTestId('home-new-chat-fab').click();
+  await page.getByTestId('new-chat-prompt-input').fill('In the background');
+  await page.getByTestId('new-chat-submit-btn').click();
+  await back(page);
+  await page.getByTestId('home-settings-btn').click();
+  await page.getByTestId('settings-open-hosts').click();
+  await rpc.release();
+  const toast = page.getByTestId('mobile-toast');
+  await expect(toast).toContainText('会话已启动');
+  await expect(page.getByTestId('settings-host-host-studio')).toBeVisible();
+  await expect(page.getByTestId('chat-screen')).toHaveCount(0);
+  await page.getByTestId('mobile-toast-action').click();
+  await expect(toast).toHaveCount(0);
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+});
+
+test('"Show sessions" goes to the list, also from a page opened out of the settings or a chat', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await installBridge(page, { pendingMode: 'none' });
+  const rpc = await controlRpc(page);
+  await page.goto(baseUrl);
+  await rpc.fail('launch_session', { code: 'rpc_timeout', message: 'Desktop RPC request timed out' });
+  await page.getByTestId('conversation-row-acp-main').click();
+  await page.getByTestId('home-new-chat-fab').click();
+  await page.getByTestId('new-chat-prompt-input').fill('Maybe started');
+  await page.getByTestId('new-chat-submit-btn').click();
+  await page.getByTestId('new-chat-problem').getByRole('button', { name: '查看会话' }).click();
+  await expect(page.getByTestId('wide-empty-canvas')).toBeVisible();
+});
