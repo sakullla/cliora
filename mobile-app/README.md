@@ -6,7 +6,7 @@ The installed PWA and the Tauri 2 Android/iOS app use the same React interface a
 
 **New session** starts with the last project and tool; type and press Start. Chat or Terminal, another folder, a worktree, a preset or a past session are one tap away. The tool list reflects the enabled installations on the paired computer. A failed chat launch can be switched to Terminal while keeping the folder and draft. A start that succeeds after the page was left is offered as a message and does not interrupt. A start without an answer may have worked: look at the list of sessions first.
 
-New sessions default to Normal. YOLO requires Full Control, the desktop permission for persistent rules and autoApprove, and support from the tool in the selected mode. Changing the mode or tool clears YOLO. Local terminals launched by phone open in the workbench without changing the desktop terminal preference. They are in the list on Home. The screen keeps the desktop grid, so swipe horizontally to read long lines.
+New sessions default to Normal. YOLO requires Full Control, the desktop permission for persistent rules and autoApprove, and support from the tool in the selected mode. Changing the mode or tool clears YOLO. Local terminals launched by phone open in the workbench without changing the desktop terminal preference. They are in the list on Home. The screen keeps the desktop grid, so swipe horizontally to read long lines. It has the palette of the desktop terminal, light or dark with the phone, and keeps text readable when the tool coloured its output for the other theme. The desktop keeps up to 5000 lines per terminal that scrolled away, so the phone can scroll back to them: drag up and down for that. In a tool that reads the mouse the drag scrolls the tool, which needs the permission to write.
 
 ## Keeping the two clients in sync
 
@@ -36,7 +36,7 @@ Local notifications use per-computer category settings and suppress alerts for t
 
 ## Known limits
 
-- The computer says that something moved, not which session. While other sessions keep it speaking without a visible change, the command of a request that was replaced by one that looks the same can stay on Home until the next summary, about 0.4 seconds and the time of the answer. The conversation itself always shows the current request.
+- The computer says that something moved, not which session. While it keeps speaking without a visible change, the command of a request that was replaced by one that looks the same can stay on Home until the next summary, about 0.4 seconds and the time of the answer. If the waiting session itself moves all the time and its command was the same three times in a row, it can stay until the text was read again, at most 1.5 seconds after the last read. The conversation itself always shows the current request.
 - iOS and Android devices, real keyboards, the push services of browsers and real Git repositories have not been verified; the tests and pictures are Chromium with a simulated computer.
 - If a worktree was created and the start then failed, the computer does not say where the worktree is. The protocol has no field for it.
 - A note on a changed line that was not saved lives in memory only, until the app is closed or reloaded.

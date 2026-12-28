@@ -8,9 +8,13 @@ const MAX_PARALLEL = 2;
 const TAIL_LIMIT = 40;
 const RETRY_AFTER_MS = 15_000;
 const ROW_HEIGHT = 60;
+/** After so many reads in a row with the same text, a session that goes on moving keeps it while it is read again. */
+const STEADY_READS = 3;
+/** How long it is kept without a new answer. */
+const STEADY_MS = 1500;
 
-/** `seq` is the event the text was read at. */
-type Detail = { revision: number; seq: number; text: string | null; at: number };
+/** `seq` is the event the text was read at, `same` counts the reads in a row that found this text. */
+type Detail = { revision: number; seq: number; text: string | null; at: number; same: number };
 
 const details = new Map<string, Detail>();
 const loading = new Set<string>();
@@ -25,6 +29,10 @@ const subscribe = (listener: () => void) => {
   return () => { listeners.delete(listener); };
 };
 const readFinished = () => finished;
+function notify() {
+  finished += 1;
+  listeners.forEach((listener) => listener());
+}
 
 function pump() {
   while (active < MAX_PARALLEL && queue.length > 0) {
@@ -41,6 +49,13 @@ function pump() {
 function currentDetail(key: string, row: HomeRow): Detail | null {
   const known = details.get(key);
   return known && known.revision === row.revision && known.seq >= row.seq ? known : null;
+}
+
+/** The text to show. Without the steady one, a session that moves all the time would show its command in flashes. */
+function shownText(key: string, row: HomeRow): string | null {
+  const known = details.get(key);
+  const steady = known && known.revision === row.revision && known.same >= STEADY_READS && Date.now() - known.at < STEADY_MS;
+  return (steady ? known : currentDetail(key, row))?.text ?? null;
 }
 
 /**
@@ -96,9 +111,16 @@ export function usePendingDetails(
           // The row keeps saying that it waits.
         }
         loading.delete(key);
-        details.set(key, { revision: row.revision, seq, text: next, at: Date.now() });
-        finished += 1;
-        listeners.forEach((listener) => listener());
+        const last = details.get(key);
+        const at = Date.now();
+        const again = next !== null && last?.text === next && last.revision === row.revision && at - last.at < STEADY_MS;
+        const same = again ? last.same + 1 : 1;
+        details.set(key, { revision: row.revision, seq, text: next, at, same });
+        notify();
+        // Without a new answer the steady text ends by itself.
+        if (same >= STEADY_READS) {
+          window.setTimeout(() => { if (details.get(key)?.at === at) notify(); }, STEADY_MS);
+        }
       });
     }
     queue.push(...jobs);
@@ -115,7 +137,7 @@ export function usePendingDetails(
     const texts: Record<string, string> = {};
     for (const row of wanted) {
       const text = liveText && !row.otherHost && row.sessionId === liveId
-        ? liveText : doubted && !row.otherHost ? null : currentDetail(`${row.otherHost?.hostId ?? hostId}|${row.sessionId}`, row)?.text;
+        ? liveText : doubted && !row.otherHost ? null : shownText(`${row.otherHost?.hostId ?? hostId}|${row.sessionId}`, row);
       if (text) texts[row.key] = text;
     }
     return texts;

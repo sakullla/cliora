@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import { contrastFloor, terminalTheme } from '@cliora/features/sessions/terminalTheme';
+import { useTerminalTouchScroll } from '../hooks/useTerminalTouchScroll';
 import { useErrorText } from '../i18n/errorText';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
@@ -164,7 +166,8 @@ export default function TerminalScreen({
     const term = new Terminal({
       disableStdin: true,
       fontSize: 13,
-      scrollback: 2000,
+      // Room for the 5000 lines the desktop keeps and for the output after them.
+      scrollback: 8000,
       fontFamily: tokens.getPropertyValue('--font-mono').trim(),
     });
     const fitAddon = new FitAddon();
@@ -181,15 +184,22 @@ export default function TerminalScreen({
     };
   }, []);
 
+  const canScrollTool = ready && capabilities.canWritePty && isRunning;
+  const { away, toLatest } = useTerminalTouchScroll(viewportRef, terminal, canScrollTool
+    ? (data) => remoteRpc.ptyWriteInput(sessionId, encodeUtf8Base64(data), hostId)
+    : null);
+
   // The provider switches the tokens in an effect of its own, after this one: read them in the next frame too.
   useEffect(() => {
     const apply = () => {
       if (!mount.current || !terminal.current) return;
-      const tokens = getComputedStyle(mount.current);
+      // The palette of the desktop, on the surface of this page. A command line tool colours its output for the
+      // theme of the desktop, which may be the other one: the floor keeps its text readable on either ground.
       terminal.current.options.theme = {
-        background: tokens.getPropertyValue('--term-bg').trim(),
-        foreground: tokens.getPropertyValue('--term-ink').trim(),
+        ...terminalTheme(resolvedTheme),
+        background: getComputedStyle(mount.current).getPropertyValue('--term-bg').trim(),
       };
+      terminal.current.options.minimumContrastRatio = contrastFloor(resolvedTheme);
     };
     apply();
     const frame = requestAnimationFrame(apply);
@@ -451,6 +461,11 @@ export default function TerminalScreen({
         <div ref={viewportRef} className={styles.viewport} data-testid="terminal-viewport">
           <div ref={mount} className={widthMode === 'mobile' ? styles.mountMobile : styles.mount} />
         </div>
+        {away && (
+          <button type="button" className={styles.jump} onClick={toLatest} data-testid="terminal-jump-btn">
+            {t('chat.jumpBottom')}
+          </button>
+        )}
         <div role="status" className={styles.note} data-testid="terminal-note">
           {widthBusy ? t('terminal.widthTaking') : note || (!ready && !error && !blocked && t('common.loading'))}
         </div>

@@ -102,10 +102,10 @@ const toastTime = (text: string) => {
 /** How long the home list waits after a change on the desktop: at once for other requests, else calmly. */
 const HOME_REFRESH_MS = { request: 350, activity: 4000 };
 /**
- * After so many words of the desktop in a row that were not about the waiting requests, it is busy with other
- * sessions. The commands stay on the screen then, while the list is read all the time.
+ * After so many summaries in a row the desktop is busy and will go on speaking. The commands stay on the screen
+ * then, while the list is read again and again, `HOME_REFRESH_MS.request` apart.
  */
-const IDLE_WORDS = 3;
+const BUSY_CHECKS = 3;
 
 const DEFAULT_CONNECTION_STATUS: ConnectionStatus = {
   hostId: null,
@@ -327,44 +327,37 @@ function CompanionAppInner() {
   }, []);
 
   /**
-   * The desktop in use spoke while a request waits, and nothing in the list looks different. Either another session
-   * was active, or a request was replaced by one that looks the same. Only the summary tells, by the sequence of the
+   * The desktop in use spoke while a request waits, and nothing in the list looks different. Either a session was
+   * active, or a request was replaced by one that looks the same. Only the summary tells, by the sequence of the
    * session, so until it is here no command is shown. True when the commands are hidden.
    */
-  const doubtRef = useRef({ hostId: '', words: 0, since: 0, heardAt: 0, idle: 0, hidden: false, versions: '' });
-  const waitingVersions = useCallback((hostId: string) => {
-    const versions = mobileSessionStore.getAcpVersions(hostId);
-    return (attnByHostRef.current[hostId] ?? [])
-      .filter((item) => item.kind === 'approval' || item.kind === 'answer')
-      .map((item) => `${item.session_id}:${versions[item.session_id ?? '']}`).sort().join();
-  }, []);
+  const doubtRef = useRef({ hostId: '', words: 0, since: 0, heardAt: 0, checks: 0, hidden: false });
   const doubtRequests = useCallback((hostId: string): boolean => {
     let doubt = doubtRef.current;
     if (doubt.hostId !== hostId || Date.now() - doubt.heardAt > HOME_REFRESH_MS.activity) {
-      doubt = { ...doubt, idle: 0, hidden: doubt.hidden && doubt.hostId === hostId, hostId };
+      doubt = { ...doubt, checks: 0, hidden: doubt.hidden && doubt.hostId === hostId, hostId };
       doubtRef.current = doubt;
     }
     doubt.words += 1;
     doubt.heardAt = Date.now();
     if (doubt.hidden) return true;
-    if (doubt.idle >= IDLE_WORDS) return false;
+    if (doubt.checks >= BUSY_CHECKS) return false;
     doubt.hidden = true;
     doubt.since = doubt.words;
-    doubt.versions = waitingVersions(hostId);
     setDoubtedHost(hostId);
     return true;
-  }, [waitingVersions]);
-  /** A summary that was asked for after `words` is on the screen. */
+  }, []);
+  /** A summary that was asked for after `words` is on the screen. A session that moved has its text read again. */
   const settleDoubt = useCallback((hostId: string, words: number) => {
     const doubt = doubtRef.current;
     if (!doubt.hidden || doubt.hostId !== hostId || words < doubt.since) return;
-    const versions = waitingVersions(hostId);
-    doubt.idle = versions === doubt.versions ? doubt.idle + 1 : 0;
-    doubt.versions = versions;
-    if (words < doubt.words && doubt.idle < IDLE_WORDS) return;
+    doubt.checks += 1;
+    if (words < doubt.words && doubt.checks < BUSY_CHECKS) return;
     doubt.hidden = false;
     setDoubtedHost(null);
-  }, [waitingVersions]);
+  }, []);
+  /** Reads the home list after a delay; set while the events of the desktops are followed. */
+  const refreshHomeRef = useRef<(delay: number) => void>(() => undefined);
 
   /** A link only fills the sheet. Pairing starts when the user has seen the desktop and connects. */
   const openPairing = useCallback((link: WebHashPairingLaunch | null = null) => {
@@ -603,6 +596,10 @@ function CompanionAppInner() {
       const failSync = () => {
         if (isCurrent() && (!options?.silent || !mobileSessionStore.getAcpSessionList(hid).length)) {
           setSyncState('failed');
+        }
+        // The desktop may stay silent from now on, and the commands wait for a summary.
+        if (isCurrent() && doubtRef.current.hidden && doubtRef.current.hostId === hid) {
+          refreshHomeRef.current(HOME_REFRESH_MS.activity);
         }
         return null;
       };
@@ -999,6 +996,7 @@ function CompanionAppInner() {
         else void loadWorkbench({ silent: true });
       }, delay);
     };
+    refreshHomeRef.current = refreshHome;
 
     subscribeCompanionEvents((event: CompanionEvent) => {
       if (!alive) return;

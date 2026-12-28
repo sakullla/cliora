@@ -782,3 +782,64 @@ test('a desktop that keeps speaking about nothing visible does not keep the comm
   await page.evaluate(() => (window as any).release());
   await expect(row).toContainText('git push --force');
 });
+
+test('a waiting session that moves all the time keeps its command and is not read without a pause', async ({ page }) => {
+  await installBridge(page);
+  await patchBridge(page, async (cmd, args, answer, win) => {
+    const method = cmd === 'mobile_send_rpc' ? args.request.method : '';
+    if (method !== 'workbench_summary' && method !== 'acp_get_snapshot') return answer();
+    await new Promise((done) => setTimeout(done, 30));
+    const result = JSON.parse(JSON.stringify(await answer()));
+    // Every answer finds the session at a later event.
+    win.seq = (win.seq ?? 50) + 1;
+    if (method === 'acp_get_snapshot') result.payload.session.seq = win.seq;
+    else {
+      win.summaries = (win.summaries ?? 0) + 1;
+      result.payload.acp_sessions[0].seq = win.seq;
+      Object.assign(result.payload.attention[0], { item_id: 'acp:acp-main:approval' });
+    }
+    return result;
+  });
+  await page.goto(baseUrl);
+  const row = page.getByTestId('conversation-row-acp-main');
+  await expect(row).toContainText('cargo test --lib');
+  await sayWaiting(page, false);
+  await page.evaluate(() => {
+    setInterval(() => (window as any).__MOBILE_TEST__.emitEvent({ kind: 'remote_event', payload: { host_id: 'host-studio', seq: 9,
+      event: { event: 'attention_updated', data: { secret_notices: [], items: [{ item_id: 'acp:acp-main:approval',
+        kind: 'approval', session_id: 'acp-main', session_kind: 'acp', host_label: 'local', target_id: null,
+        title: 'Authz Refactor', project_name: 'cliora', tool_id: 'claude', summary: '', pending_count: 2,
+        expires_at: null, updated_at: 1765600100 }] } } } }), 100);
+  });
+  // Deliberate windows: the first checks and reads, then the time in which the command must stay.
+  await page.waitForTimeout(2500);
+  await watchRow(page, 'cargo test --lib');
+  const before = await page.evaluate(() => (window as any).summaries);
+  await page.waitForTimeout(2000);
+  const seen = await page.evaluate(() => { const win = window as any; return { shown: win.shown, hidden: win.hidden, summaries: win.summaries }; });
+  expect(seen.shown).toBeGreaterThan(0);
+  expect(seen.hidden).toBe(0);
+  expect(seen.summaries - before).toBeGreaterThan(1);
+  expect(seen.summaries - before).toBeLessThanOrEqual(6);
+});
+
+test('a hidden command comes back after a summary failed, without another word of the desktop', async ({ page }) => {
+  await installBridge(page);
+  await holdSummaries(page);
+  await patchBridge(page, async (cmd, args, answer, win) => {
+    if (cmd === 'mobile_send_rpc' && args.request.method === 'workbench_summary' && win.failSummary) {
+      win.failSummary = false;
+      win.failedSummary = true;
+      throw { code: 'rpc_timeout', message: 'Desktop RPC request timed out', retryable: true };
+    }
+    return answer();
+  });
+  await page.goto(baseUrl);
+  const row = page.getByTestId('conversation-row-acp-main');
+  await expect(row).toContainText('cargo test --lib');
+  await page.evaluate(() => { (window as any).failSummary = true; });
+  await sayWaiting(page, false);
+  await page.waitForFunction(() => (window as any).failedSummary);
+  await expect(row).not.toContainText('cargo test');
+  await expect(row).toContainText('cargo test --lib', { timeout: 8000 });
+});

@@ -352,7 +352,7 @@ pub(crate) fn start_with_baseline(plan: LaunchPlan, credential: Option<&(String,
         transport_generation: AtomicU64::new(0),
         killer: Mutex::new(child.clone_killer()),
         child: Mutex::new(child),
-        replay: Mutex::new(ReplayBuffer::new(REPLAY_LIMIT)),
+        replay: Mutex::new(ReplayBuffer::with_grid(REPLAY_LIMIT, size.cols, size.rows)),
         raw_replay: Mutex::new(RawOffsetBuffer::new(REPLAY_LIMIT)),
         program_resume: program_resume.map(Mutex::new),
         remote,
@@ -621,7 +621,7 @@ fn open_companion_with_command_and_env(
         transport_generation: AtomicU64::new(0),
         killer: Mutex::new(child.clone_killer()),
         child: Mutex::new(child),
-        replay: Mutex::new(ReplayBuffer::new(REPLAY_LIMIT)),
+        replay: Mutex::new(ReplayBuffer::with_grid(REPLAY_LIMIT, size.cols, size.rows)),
         raw_replay: Mutex::new(RawOffsetBuffer::new(REPLAY_LIMIT)),
         program_resume: None,
         remote: false,
@@ -848,7 +848,12 @@ pub fn replay_since(id: &str, after_offset: Option<u64>) -> Result<mobile_protoc
             });
         }
     }
-    let (bytes, end_offset) = session.replay.lock().map_err(|_| "会话状态不可用")?.snapshot();
+    let (bytes, end_offset) = {
+        let replay = session.replay.lock().map_err(|_| "会话状态不可用")?;
+        // A reconnecting phone asks for all its sessions in one message, which has a size limit.
+        // The terminal it opens asks again without a cursor and gets the history then.
+        if after_offset.is_some() { replay.snapshot_without_history() } else { replay.snapshot() }
+    };
     let raw_start = session
         .raw_replay
         .lock()
@@ -1042,6 +1047,9 @@ fn resize_inner(session: &Session, cols: u16, rows: u16) -> Result<bool, String>
         .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
         .map_err(|error| format!("无法调整会话尺寸：{error}"))?;
     *session.grid.lock().map_err(|_| "会话状态不可用")? = PtySize { rows, cols, pixel_width: 0, pixel_height: 0 };
+    if let Ok(mut replay) = session.replay.lock() {
+        replay.resize(cols, rows);
+    }
     Ok(true)
 }
 
@@ -1241,6 +1249,9 @@ pub fn reattach(id: &str, requested_size: Option<(u16, u16)>) -> Result<(), Stri
     *session.master.lock().map_err(|_| "会话状态不可用")? = Some(pair.master);
     *session.writer.lock().map_err(|_| "会话状态不可用")? = Some(writer);
     *session.grid.lock().map_err(|_| "会话状态不可用")? = size;
+    if let Ok(mut replay) = session.replay.lock() {
+        replay.resize(size.cols, size.rows);
+    }
     *session.killer.lock().map_err(|_| "会话状态不可用")? = child.clone_killer();
     *session.child.lock().map_err(|_| "会话状态不可用")? = child;
     #[cfg(windows)]

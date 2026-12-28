@@ -277,3 +277,25 @@ test('the list of several requests keeps its confirmation free of a message', as
   const [toast, button] = [(await page.getByTestId('mobile-toast').boundingBox())!, (await confirm.boundingBox())!];
   expect(toast.y + toast.height).toBeLessThanOrEqual(button.y);
 });
+
+for (const [width, height] of SIZES) {
+  test(`the end of the conversation stays above a long message at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await open(page, 'en', 'acp_respond_permission');
+    await failAfterLeaving(page, 'en', () => row(page, 'acp-extra-2').click());
+    const gap = () => page.evaluate(() => {
+      const list = document.querySelector('[data-testid="chat-scroll-container"]')!;
+      const toast = document.querySelector('[data-testid="mobile-toast"]')!.getBoundingClientRect();
+      const fromEnd = list.scrollHeight - list.clientHeight - list.scrollTop;
+      return list.getBoundingClientRect().bottom <= toast.top && fromEnd <= 1;
+    });
+    await expect.poll(gap).toBe(true);
+    // The conversation takes the room back and is still at its end.
+    const size = () => page.getByTestId('chat-scroll-container').evaluate((list) => list.clientHeight);
+    const before = await size();
+    await page.getByTestId('mobile-toast-close').click();
+    await expect.poll(size).toBeGreaterThan(before);
+    await expect.poll(() => page.getByTestId('chat-scroll-container')
+      .evaluate((list) => list.scrollHeight - list.clientHeight - list.scrollTop)).toBeLessThanOrEqual(1);
+  });
+}

@@ -97,6 +97,7 @@
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  margin-bottom: var(--toast-space);
 }
 
 .jump {
