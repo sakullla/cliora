@@ -46,6 +46,7 @@ export function MoreMenu({ groups, label, testId }: MoreMenuProps) {
                 key={action.id}
                 title={action.label}
                 note={action.note}
+                wrapNote
                 icon={action.icon}
                 end={action.end}
                 danger={action.danger}

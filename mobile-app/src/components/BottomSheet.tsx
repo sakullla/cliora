@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
 import { IconX } from './Icons';
@@ -229,7 +230,8 @@ export function BottomSheet({
 
   if (!open) return null;
 
-  return (
+  // On the body: inside another sheet, its transform would be what `position: fixed` is measured from.
+  return createPortal(
     <div
       ref={backdropRef}
       className={styles.backdrop}
@@ -278,6 +280,7 @@ export function BottomSheet({
         )}
         <div className={styles.body}>{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

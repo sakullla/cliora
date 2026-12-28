@@ -25,6 +25,8 @@ type ListRowProps = {
   title: ReactNode;
   /** The second line. */
   note?: ReactNode;
+  /** Shows the whole note over several lines, for an explanation. Lists of sessions or files keep one line. */
+  wrapNote?: boolean;
   /** An icon or a ToolIcon in front. */
   icon?: ReactNode;
   /** The current value, a time or a short state at the end. Plain words, no badge and no arrow. */
@@ -38,13 +40,13 @@ type ListRowProps = {
   testId?: string;
 };
 
-export function ListRow({ title, note, icon, end, onClick, disabled, danger, current, testId }: ListRowProps) {
+export function ListRow({ title, note, wrapNote, icon, end, onClick, disabled, danger, current, testId }: ListRowProps) {
   const content = (
     <>
       {icon && <span className={styles.icon}>{icon}</span>}
       <span className={styles.text}>
         <span className={styles.title}>{title}</span>
-        {note && <span className={styles.note}>{note}</span>}
+        {note && <span className={wrapNote ? styles.noteWrap : styles.note}>{note}</span>}
       </span>
       {end && <span className={styles.end}>{end}</span>}
     </>
@@ -88,7 +90,7 @@ export function SwitchRow({ title, note, checked, onChange, disabled, testId }: 
     >
       <span className={styles.text}>
         <span className={styles.title}>{title}</span>
-        {note && <span className={styles.note}>{note}</span>}
+        {note && <span className={styles.noteWrap}>{note}</span>}
       </span>
       <span className={styles.track} aria-hidden="true">
         <span className={styles.thumb} />

@@ -80,9 +80,14 @@ button.row:active:not(:disabled) {
   font-weight: var(--fw-medium);
 }
 
-.note {
+.note,
+.noteWrap {
   font-size: var(--fs-control);
   color: var(--text-3);
+}
+
+.noteWrap {
+  overflow-wrap: anywhere;
 }
 
 .end {

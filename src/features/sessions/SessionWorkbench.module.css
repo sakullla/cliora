@@ -1762,7 +1762,7 @@
   grid-template-columns: minmax(0, 1fr);
   min-width: 212px;
   max-width: min(280px, calc(100vw - var(--space-4)));
-  overflow: hidden;
+  overflow: hidden auto;
   padding: var(--space-1);
   gap: 1px;
 }
