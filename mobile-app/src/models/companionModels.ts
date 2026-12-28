@@ -2211,3 +2211,55 @@ export function isUnsupportedHostMethodError(err: unknown): boolean {
     lower.includes('unsupported method')
   );
 }
+
+// ---------------------------------------------------------------------------
+// 9. Context usage visibility (R4)
+// ---------------------------------------------------------------------------
+
+/** Threshold percentage above which the session menu suggests compacting context. */
+export const CONTEXT_USAGE_HIGH_PERCENT = 70;
+
+export type ContextUsageSummary = {
+  used: number;
+  size: number;
+  percent: number;
+  usedLabel: string;
+  sizeLabel: string;
+  high: boolean;
+};
+
+/** Compact token formatting (`840`, `12.4k`, `148k`, `1.2M`). */
+export function formatTokenCount(count: number): string {
+  if (!Number.isFinite(count) || count < 0) return '0';
+  if (count >= 1_000_000) {
+    const m = count / 1_000_000;
+    return `${m >= 10 ? Math.round(m) : Number(m.toFixed(1))}M`;
+  }
+  if (count >= 1_000) {
+    const k = count / 1_000;
+    return `${k >= 100 ? Math.round(k) : Number(k.toFixed(1))}k`;
+  }
+  return String(Math.round(count));
+}
+
+/**
+ * Summarizes `snapshot.info.usage` for the session menu subtitle and compaction hint (R4).
+ * Returns `null` when usage is absent or reports no positive window size (never shows empty placeholders).
+ */
+export function summarizeContextUsage(
+  usage: { used?: number | null; size?: number | null } | null | undefined,
+): ContextUsageSummary | null {
+  if (!usage) return null;
+  const used = typeof usage.used === 'number' && Number.isFinite(usage.used) ? usage.used : -1;
+  const size = typeof usage.size === 'number' && Number.isFinite(usage.size) ? usage.size : 0;
+  if (used < 0 || size <= 0) return null;
+  const percent = Math.max(0, Math.min(100, Math.round((used / size) * 100)));
+  return {
+    used,
+    size,
+    percent,
+    usedLabel: formatTokenCount(used),
+    sizeLabel: formatTokenCount(size),
+    high: percent >= CONTEXT_USAGE_HIGH_PERCENT,
+  };
+}

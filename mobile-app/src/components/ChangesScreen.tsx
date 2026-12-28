@@ -39,6 +39,7 @@ export type ChangesScreenProps = {
   embedded?: boolean;
   expandedWide?: boolean;
   onToggleExpandWide?: () => void;
+  onOpenFiles?: () => void;
   onBack: () => void;
   onInsertReviewDraft?: (formattedText: string) => void;
   onRewindComplete?: () => Promise<void> | void;
@@ -69,7 +70,7 @@ export function ChangesScreen(props: ChangesScreenProps) {
 function Changes({
   sessionId, hostId, hostKey, refreshToken, initialPath = null, directory = null,
   capabilities: caps = DEFAULT_CAPABILITIES, embedded = false, expandedWide = false, onToggleExpandWide,
-  onBack, onInsertReviewDraft, onRewindComplete, onToast,
+  onOpenFiles, onBack, onInsertReviewDraft, onRewindComplete, onToast,
 }: ChangesScreenProps & { hostKey: string }) {
   const { t } = useMobileI18n();
   const errorText = useErrorText();
@@ -228,6 +229,7 @@ function Changes({
         groups={[{
           actions: [
             ...own,
+            ...(onOpenFiles ? [{ id: 'files', label: t('files.browse'), onSelect: onOpenFiles }] : []),
             { id: 'checkpoints', label: t('changes.checkpoints'), onSelect: () => setCheckpointsOpen(true) },
             { id: 'refresh', label: t('common.refresh'), onSelect: reload },
           ],

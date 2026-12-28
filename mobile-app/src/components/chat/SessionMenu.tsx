@@ -4,6 +4,7 @@ import { useMobileI18n } from '../../i18n/mobileI18n';
 import {
   evaluatePermissionProfileSwitch,
   resolveSessionPermissionProfile,
+  summarizeContextUsage,
   type CapabilitySet,
   type PermissionProfileValue,
 } from '../../models/companionModels';
@@ -27,10 +28,12 @@ type SessionMenuProps = {
   busy: boolean;
   onClose: () => void;
   onOpenChanges: () => void;
+  onOpenFiles?: () => void;
   onSearch: () => void;
   onShowPlan: () => void;
   onRename: (title: string) => void;
   onPermissionMode: (mode: PermissionProfileValue) => void;
+  onFork?: () => void;
   onCompact: () => void;
   /** Present for an ended conversation that can also be resumed. */
   onReconnect?: () => void;
@@ -50,10 +53,12 @@ export function SessionMenu({
   busy,
   onClose,
   onOpenChanges,
+  onOpenFiles,
   onSearch,
   onShowPlan,
   onRename,
   onPermissionMode,
+  onFork,
   onCompact,
   onReconnect,
   onToggleArchive,
@@ -70,6 +75,15 @@ export function SessionMenu({
   const mode = resolveSessionPermissionProfile(snapshot);
   const manage = capabilities.canManageSession && !busy;
   const planLabel = finishedPlanLabel(snapshot);
+  const contextUsage = summarizeContextUsage(snapshot.info?.usage);
+  const canFork = live && Boolean(snapshot.agent?.sessionCapabilities?.fork) && Boolean(onFork);
+  const menuSubtitle = contextUsage
+    ? `${subtitle} · ${t('chat.contextUsage', {
+        percent: contextUsage.percent,
+        used: contextUsage.usedLabel,
+        size: contextUsage.sizeLabel,
+      })}`
+    : subtitle;
   const then = (action: () => void) => () => {
     onClose();
     action();
@@ -122,7 +136,7 @@ export function SessionMenu({
   }
 
   return (
-    <BottomSheet open={open} onClose={onClose} title={title} subtitle={subtitle} testId="session-menu-sheet">
+    <BottomSheet open={open} onClose={onClose} title={title} subtitle={menuSubtitle} testId="session-menu-sheet">
       <ListGroup>
         <ListRow
           title={t('chat.changesAndGit')}
@@ -130,6 +144,13 @@ export function SessionMenu({
           onClick={then(onOpenChanges)}
           testId="menu-action-changes"
         />
+        {onOpenFiles && (
+          <ListRow
+            title={t('files.browse')}
+            onClick={then(onOpenFiles)}
+            testId="menu-action-files"
+          />
+        )}
         <ListRow title={t('chat.search')} onClick={then(onSearch)} testId="menu-action-search" />
         {planLabel && <ListRow title={t('chat.plan')} end={planLabel} onClick={then(onShowPlan)} testId="menu-action-plan" />}
       </ListGroup>
@@ -173,7 +194,24 @@ export function SessionMenu({
                 testId="perm-mode"
               />
             </SettingRow>
-            {live && <ListRow title={t('chat.compact')} disabled={!manage} onClick={onCompact} testId="menu-action-compact" />}
+            {canFork && (
+              <ListRow
+                title={t('chat.forkSession')}
+                disabled={!manage}
+                onClick={onFork}
+                testId="menu-action-fork"
+              />
+            )}
+            {live && (
+              <ListRow
+                title={t('chat.compact')}
+                note={contextUsage?.high ? t('chat.compactSuggested', { percent: contextUsage.percent }) : undefined}
+                wrapNote={Boolean(contextUsage?.high)}
+                disabled={!manage}
+                onClick={onCompact}
+                testId="menu-action-compact"
+              />
+            )}
             {onReconnect && <ListRow title={t('chat.endedReconnect')} disabled={!manage} onClick={then(onReconnect)} testId="menu-action-reconnect" />}
             <ListRow
               title={snapshot.archived ? t('chat.unarchive') : t('chat.archive')}

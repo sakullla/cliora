@@ -20,6 +20,7 @@ import {
   type ReadingAnchor,
 } from '../models/companionModels';
 import { checkSubmission, composerDraft, sendRejected } from '../models/composerDraft';
+import { appendDraftReference } from '../models/workspaceFilesModel';
 import type {
   AcpSessionSnapshot,
   ConnectionStatus,
@@ -31,6 +32,7 @@ import { BottomSheet } from './BottomSheet';
 import { ChangesScreen } from './ChangesScreen';
 import { ChatComposer } from './ChatComposer';
 import { buildChatSegments, ChatTimeline } from './ChatTimeline';
+import { WorkspaceFilesScreen } from './files/WorkspaceFilesScreen';
 import { DeliveryCheck, type DeliveryResult } from './chat/DeliveryCheck';
 import type { MediaPreviewPayload } from './chat/LazyMediaImage';
 import { MediaLightbox } from './chat/MediaLightbox';
@@ -56,6 +58,7 @@ export type ChatChangesSlotProps = {
   expandedWide: boolean;
   /** Only beside the chat. */
   onToggleExpandWide?: () => void;
+  onOpenFiles?: () => void;
   onInsertReviewDraft: (text: string) => void;
   onRewindComplete: () => Promise<void>;
   onBack: () => void;
@@ -79,6 +82,7 @@ type ChatScreenProps = {
   onLoadEarlierHistory: (sessionId: string) => Promise<boolean>;
   onRefreshSnapshot: (sessionId: string, requireFresh?: boolean) => Promise<AcpSessionSnapshot | null>;
   onApplySnapshot: (snapshot: AcpSessionSnapshot) => void;
+  onSessionForked?: (snapshot: AcpSessionSnapshot) => void;
   onSessionClosed: (sessionId: string) => void;
   onRetryConnect: () => void;
   onBack: () => void;
@@ -132,6 +136,7 @@ function Conversation({
   onLoadEarlierHistory,
   onRefreshSnapshot,
   onApplySnapshot,
+  onSessionForked,
   onSessionClosed,
   onRetryConnect,
   onBack,
@@ -170,6 +175,7 @@ function Conversation({
 
   const [changesOpen, setChangesOpen] = useState(wideSplit && changesPane.current.open);
   const [changesExpanded, setChangesExpanded] = useState(wideSplit && changesPane.current.expanded);
+  const [filesOpen, setFilesOpen] = useState(false);
   useEffect(() => {
     changesPane.current = { open: changesOpen, expanded: changesExpanded };
   }, [changesPane, changesOpen, changesExpanded]);
@@ -244,7 +250,7 @@ function Conversation({
   );
   useBackHandler(
     BACK_PRIORITY.SESSION,
-    (!changesOpen || wideSplit) && !overlayOpen && !searchOpen,
+    (!changesOpen || wideSplit) && (!filesOpen || wideSplit) && !overlayOpen && !searchOpen,
     () => {
       onBack();
       return true;
@@ -276,11 +282,13 @@ function Conversation({
     setSearchToken((count) => count + 1);
   };
 
-  /* ---------- Changes beside or over the conversation ---------- */
+  /* ---------- Changes & project files beside or over the conversation ---------- */
 
-  const narrowChangesOverlay = changesOpen && !wideSplit;
-  const wideChangesVisible = wideSplit && changesOpen;
-  const chatPaneHidden = narrowChangesOverlay || (wideChangesVisible && changesExpanded);
+  const narrowFilesOverlay = filesOpen && !wideSplit;
+  const wideFilesVisible = wideSplit && filesOpen;
+  const narrowChangesOverlay = changesOpen && !filesOpen && !wideSplit;
+  const wideChangesVisible = wideSplit && changesOpen && !filesOpen;
+  const chatPaneHidden = narrowFilesOverlay || narrowChangesOverlay || (wideChangesVisible && changesExpanded);
   const chatPaneHiddenRef = useRef(chatPaneHidden);
   chatPaneHiddenRef.current = chatPaneHidden;
 
@@ -323,6 +331,21 @@ function Conversation({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [wideChangesVisible, changesExpanded, overlayOpen, searchOpen]);
+
+  useEffect(() => {
+    if (!wideFilesVisible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (event.defaultPrevented) return;
+      if (event.isComposing || (event as { keyCode?: number }).keyCode === 229) return;
+      if (overlayOpen || searchOpen) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      setFilesOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [wideFilesVisible, overlayOpen, searchOpen]);
 
   useEffect(() => {
     if (changesOpen || !pendingChangesFocusRestoreRef.current) return;
@@ -495,6 +518,13 @@ function Conversation({
     if (!wideSplit) setChangesOpen(false);
   }, [addToDraft, wideSplit]);
 
+  const insertFileRef = useCallback((reference: string) => {
+    if (!reference.trim()) return;
+    draftStore.setDraftText((before) => appendDraftReference(before, reference));
+    onToast(t('files.insertedToDraft'));
+    if (!wideSplit) setFilesOpen(false);
+  }, [draftStore, onToast, t, wideSplit]);
+
   /* ---------- Actions on the session ---------- */
 
   const refresh = useCallback(() => refreshSnapshot(false), [refreshSnapshot]);
@@ -562,6 +592,23 @@ function Conversation({
       setBusy(false);
     }
   };
+  const forkSession = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const next = await remoteRpc.acpForkSession(snapshot.id, {}, hostId);
+      setActiveSheet(null);
+      if (shownHost.current === hostId) {
+        onApplySnapshot(next);
+        onSessionForked?.(next);
+      }
+      onToast(t('chat.forkSuccess'));
+    } catch (failure) {
+      onToast(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
   const changeSetting = (target: AcpSetting['target'], value: string | boolean) =>
     void act(() => (target.kind === 'mode'
       ? remoteRpc.acpSetMode(snapshot.id, String(value), hostId)
@@ -585,8 +632,14 @@ function Conversation({
 
   const openChanges = (trigger: HTMLElement | null) => {
     changesTriggerRef.current = trigger;
+    setFilesOpen(false);
     setChangesExpanded(false);
     setChangesOpen(true);
+  };
+
+  const openFiles = () => {
+    setChangesExpanded(false);
+    setFilesOpen(true);
   };
 
   const changesNode = (embedded: boolean) => {
@@ -599,6 +652,7 @@ function Conversation({
       embedded,
       expandedWide: changesExpanded,
       onToggleExpandWide: embedded ? () => setChangesExpanded((expanded) => !expanded) : undefined,
+      onOpenFiles: openFiles,
       onInsertReviewDraft: insertReview,
       onRewindComplete: async () => {
         await refreshSnapshot(true);
@@ -613,6 +667,19 @@ function Conversation({
     return renderChanges ? renderChanges(props) : <ChangesScreen {...props} />;
   };
 
+  const filesNode = (embedded: boolean) => (
+    <WorkspaceFilesScreen
+      sessionId={snapshot.id}
+      hostId={hostId}
+      projectLabel={project}
+      capabilities={capabilities}
+      embedded={embedded}
+      onInsertToDraft={capabilities.isReadOnly ? undefined : insertFileRef}
+      onBack={() => setFilesOpen(false)}
+      onToast={onToast}
+    />
+  );
+
   /* ---------- Page ---------- */
 
   const connection = connectionStatus.state;
@@ -626,7 +693,16 @@ function Conversation({
         item: snapshot.timeline.find((item) => item.kind === 'tool' && item.id === inspectedStep.item.id) as typeof inspectedStep.item
           ?? inspectedStep.item,
       }
-    : inspectedStep;
+    : inspectedStep?.kind === 'subagent'
+      ? (() => {
+          const latest = snapshot.timeline.find(
+            (item) => item.kind === 'subagent' && item.id === inspectedStep.segment.item.id,
+          );
+          return latest && latest.kind === 'subagent'
+            ? { kind: 'subagent', segment: { ...inspectedStep.segment, item: latest } }
+            : inspectedStep;
+        })()
+      : inspectedStep;
 
   const chatPane = (
     <div
@@ -824,10 +900,12 @@ function Conversation({
         busy={busy}
         onClose={() => setActiveSheet(null)}
         onOpenChanges={() => openChanges(null)}
+        onOpenFiles={openFiles}
         onSearch={() => setSearchOpen(true)}
         onShowPlan={() => setActiveSheet('plan')}
         onRename={(name) => void actAndClose(() => remoteRpc.acpRenameSession(snapshot.id, name, hostId))}
         onPermissionMode={(mode) => void act(() => remoteRpc.acpSetPermissionProfile(snapshot.id, mode, hostId))}
+        onFork={() => void forkSession()}
         onCompact={() => void actAndClose(() => remoteRpc.acpCompact(snapshot.id, hostId), t('chat.compacting'))}
         onReconnect={!live && resumable ? () => void recover('reconnect') : undefined}
         onToggleArchive={() => void actAndClose(() => remoteRpc.acpSetArchived(snapshot.id, !snapshot.archived, hostId))}
@@ -855,6 +933,8 @@ function Conversation({
             hostId={hostId}
             snapshot={snapshot}
             connected={capabilities.isConnected}
+            capabilities={capabilities}
+            onActionDone={refresh}
             onPreview={setPreviewMedia}
             onToast={onToast}
           />
@@ -867,10 +947,13 @@ function Conversation({
   // The conversation stays mounted in one place, so its scroll position and measured rows survive the changes
   // page and a turn of the device.
   return (
-    <div className={styles.splitShell} data-testid={wideChangesVisible ? 'chat-split-shell' : undefined}>
+    <div className={styles.splitShell} data-testid={(wideChangesVisible || wideFilesVisible) ? 'chat-split-shell' : undefined}>
       {chatPane}
       {narrowChangesOverlay && (
         <div className={styles.fullChangesOverlay} data-testid="chat-changes-overlay">{changesNode(false)}</div>
+      )}
+      {narrowFilesOverlay && (
+        <div className={styles.fullChangesOverlay} data-testid="chat-files-overlay">{filesNode(false)}</div>
       )}
       {wideChangesVisible && (
         <aside
@@ -879,6 +962,11 @@ function Conversation({
           data-testid="chat-changes-pane"
         >
           {changesNode(true)}
+        </aside>
+      )}
+      {wideFilesVisible && (
+        <aside className={styles.splitChangesPane} data-testid="chat-files-pane">
+          {filesNode(true)}
         </aside>
       )}
     </div>

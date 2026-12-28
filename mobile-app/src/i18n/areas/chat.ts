@@ -154,6 +154,15 @@ export const chatZh = {
   'chat.mediaGone': '已不再保留',
   'chat.promptsSearch': '搜索提示词',
   'chat.quoted': '已引用到输入框',
+  'chat.forkSession': '分支会话',
+  'chat.forkSuccess': '已创建分支会话',
+  'chat.contextUsage': '上下文 {{percent}}%（{{used}}/{{size}}）',
+  'chat.compactSuggested': '上下文已占用 {{percent}}%，建议压缩以释放空间',
+  'chat.step.killTerminal': '终止命令',
+  'chat.step.cancelCommand': '取消命令',
+  'chat.step.cancelWorkItem': '取消此项',
+  'chat.step.terminalKilled': '已请求终止子命令',
+  'chat.step.workItemCancelled': '已请求取消该工作项',
 } as const;
 
 export const chatEn: Record<keyof typeof chatZh, string> = {
@@ -310,4 +319,13 @@ export const chatEn: Record<keyof typeof chatZh, string> = {
   'chat.mediaGone': 'no longer kept',
   'chat.promptsSearch': 'Search prompts',
   'chat.quoted': 'Quoted in your message',
+  'chat.forkSession': 'Fork session',
+  'chat.forkSuccess': 'Created forked session',
+  'chat.contextUsage': 'Context {{percent}}% ({{used}}/{{size}})',
+  'chat.compactSuggested': 'Context is {{percent}}% full. Compacting is recommended.',
+  'chat.step.killTerminal': 'Stop command',
+  'chat.step.cancelCommand': 'Cancel command',
+  'chat.step.cancelWorkItem': 'Cancel item',
+  'chat.step.terminalKilled': 'Requested command termination',
+  'chat.step.workItemCancelled': 'Requested item cancellation',
 };

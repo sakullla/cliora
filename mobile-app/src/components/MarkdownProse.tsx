@@ -1,6 +1,7 @@
 import { Fragment, memo, useEffect, useMemo, useState } from 'react';
 import { MAX_MATH_SOURCE_LENGTH, type KatexRenderFn } from '@cliora/lib/mathGuard';
 import { useMobileI18n } from '../i18n/mobileI18n';
+import { highlightCodeAsync, type HighlightRun } from '../lib/codeHighlight';
 import {
   markdownContainsMath,
   parseInlineMarkdown,
@@ -122,6 +123,30 @@ function CodeBlock({
 }) {
   const { t } = useMobileI18n();
   const [copied, setCopied] = useState(false);
+  const [highlighted, setHighlighted] = useState<{
+    code: string;
+    language: string;
+    runs: HighlightRun[] | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!language || !code) {
+      setHighlighted(null);
+      return;
+    }
+    let cancelled = false;
+    void highlightCodeAsync(code, language).then((runs) => {
+      if (!cancelled) setHighlighted({ code, language, runs });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [code, language]);
+
+  const activeRuns =
+    highlighted && highlighted.code === code && highlighted.language === language
+      ? highlighted.runs
+      : null;
 
   const handleCopy = async () => {
     const ok = await copyTextToClipboard(code);
@@ -146,7 +171,17 @@ function CodeBlock({
         {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
       </button>
       <pre className={styles.codePre}>
-        <code>{code}</code>
+        <code data-highlighted={activeRuns ? 'true' : undefined}>
+          {activeRuns
+            ? activeRuns.map((run, i) =>
+              run.className ? (
+                <span key={i} className={run.className}>{run.text}</span>
+              ) : (
+                <Fragment key={i}>{run.text}</Fragment>
+              ),
+            )
+            : code}
+        </code>
       </pre>
     </div>
   );

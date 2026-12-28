@@ -1,0 +1,341 @@
+/* Read-only project file tree browser and source viewer (R2). Tokens only. */
+
+.root,
+.viewerPage {
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+.viewerPage {
+  background: var(--acp-canvas);
+}
+
+.searchRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.searchWrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.searchInput {
+  width: 100%;
+  min-height: var(--touch-min);
+  padding: var(--space-2) var(--space-10) var(--space-2) var(--space-3);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-title);
+}
+
+.searchInput::placeholder {
+  color: var(--text-3);
+}
+
+.searchInput:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.clearBtn {
+  position: absolute;
+  right: 0;
+  width: var(--touch-min);
+  height: var(--touch-min);
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-lg);
+  color: var(--text-3);
+}
+
+.clearBtn:active {
+  color: var(--text);
+}
+
+.breadcrumbs {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  overflow-x: auto;
+  margin-bottom: var(--space-2);
+  padding-bottom: var(--space-1);
+}
+
+.crumb {
+  flex: none;
+  min-height: var(--touch-min);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-lg);
+  font-size: var(--fs-control);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.crumb:active {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.crumbCurrent {
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+
+.crumbSep {
+  flex: none;
+  color: var(--text-3);
+  font-size: var(--fs-control);
+  user-select: none;
+}
+
+.entryRow {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.entryMain {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--touch-min);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-2);
+  border-radius: var(--radius-lg);
+  text-align: left;
+  transition: background-color var(--fast) var(--ease);
+}
+
+.entryMain:active {
+  background: var(--row-hover);
+}
+
+@media (hover: hover) {
+  .entryMain:hover {
+    background: var(--row-hover);
+  }
+}
+
+.entryIcon {
+  flex: none;
+  color: var(--text-3);
+  display: grid;
+  place-items: center;
+}
+
+.entryText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.entryName {
+  font-weight: var(--fw-medium);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.entryNote {
+  font-size: var(--fs-control);
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.entryEnd {
+  flex: none;
+  font-size: var(--fs-control);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.notice {
+  margin-bottom: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: var(--fs-control);
+}
+
+.state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-12) var(--space-4);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.stateTitle {
+  font-weight: var(--fw-medium);
+  color: var(--text);
+}
+
+.stateDetail {
+  max-width: 320px;
+  font-size: var(--fs-control);
+  color: var(--text-3);
+}
+
+.stateAction {
+  margin-top: var(--space-2);
+}
+
+/* Source viewer */
+
+.viewerBody {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  container-type: inline-size;
+  margin-bottom: var(--toast-space);
+  padding-bottom: var(--space-6);
+}
+
+.viewerTop {
+  position: sticky;
+  left: 0;
+  width: 100cqi;
+  padding: 0 calc(var(--safe-right) + var(--space-4)) var(--space-2) calc(var(--safe-left) + var(--space-4));
+}
+
+.metaRow {
+  min-height: var(--touch-min);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.filePath {
+  flex: 1 1 160px;
+  min-width: 0;
+  font-size: var(--fs-control);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.metaInfo {
+  flex: none;
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.selectionHint {
+  padding-bottom: var(--space-2);
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+}
+
+.codeLines {
+  font-family: var(--font-mono);
+  font-size: var(--acp-fs-code);
+  line-height: 24px;
+}
+
+.noWrap {
+  width: max-content;
+  min-width: 100%;
+}
+
+.codeLine {
+  display: flex;
+  align-items: flex-start;
+  padding-right: var(--space-4);
+  cursor: pointer;
+}
+
+.codeLine:active {
+  background: var(--row-hover);
+}
+
+@media (hover: hover) {
+  .codeLine:hover {
+    background: var(--row-hover);
+  }
+}
+
+.codeLineSelected {
+  background: var(--selected);
+}
+
+@media (hover: hover) {
+  .codeLineSelected:hover {
+    background: var(--selected-hover);
+  }
+}
+
+.lineNumber {
+  flex: none;
+  min-width: 48px;
+  padding-right: var(--space-3);
+  color: var(--text-3);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.codeLineSelected .lineNumber {
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+
+.lineCode {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.noWrap .lineCode {
+  flex: none;
+  white-space: pre;
+}
+
+.loadMoreWrap {
+  position: sticky;
+  left: 0;
+  width: 100cqi;
+  padding: var(--space-4) calc(var(--safe-right) + var(--space-4)) 0 calc(var(--safe-left) + var(--space-4));
+}
+
+.viewerFooter {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-2) calc(var(--safe-right) + var(--space-4)) calc(var(--safe-bottom) + var(--space-2))
+    calc(var(--safe-left) + var(--space-4));
+  border-top: 1px solid var(--line-subtle);
+  background: var(--acp-canvas);
+}
+
+.viewerFooter > button {
+  flex: 1 1 auto;
+}

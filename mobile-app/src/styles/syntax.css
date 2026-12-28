@@ -1,0 +1,55 @@
+/* Syntax highlighting token palette mapped to the shared --acp-syn-* tokens in tokens.css.
+   Used by MarkdownProse code blocks, DiffPage / DiffBlock, and the read-only source file viewer. */
+
+.tok-keyword,
+.tok-operatorKeyword,
+.tok-modifier {
+  color: var(--acp-syn-keyword);
+}
+
+.tok-string,
+.tok-string2,
+.tok-regexp {
+  color: var(--acp-syn-string);
+}
+
+.tok-number,
+.tok-bool,
+.tok-atom,
+.tok-literal {
+  color: var(--acp-syn-number);
+}
+
+.tok-comment,
+.tok-meta {
+  color: var(--acp-syn-comment);
+  font-style: italic;
+}
+
+.tok-typeName,
+.tok-className,
+.tok-namespace,
+.tok-tagName {
+  color: var(--acp-syn-type);
+}
+
+.tok-propertyName,
+.tok-attributeName,
+.tok-labelName {
+  color: var(--acp-syn-attr);
+}
+
+.tok-definition,
+.tok-function {
+  color: var(--acp-syn-func);
+  font-weight: var(--fw-medium);
+}
+
+.tok-punctuation,
+.tok-operator {
+  color: var(--acp-syn-punct);
+}
+
+.tok-invalid {
+  color: var(--danger);
+}

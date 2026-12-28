@@ -3,6 +3,7 @@ import { approvalEn, approvalZh } from './areas/approval';
 import { changesEn, changesZh } from './areas/changes';
 import { chatEn, chatZh } from './areas/chat';
 import { commonEn, commonZh } from './areas/common';
+import { filesEn, filesZh } from './areas/files';
 import { homeEn, homeZh } from './areas/home';
 import { launchEn, launchZh } from './areas/launch';
 import { overviewEn, overviewZh } from './areas/overview';
@@ -28,6 +29,7 @@ const zhMessages = {
   ...approvalZh,
   ...launchZh,
   ...changesZh,
+  ...filesZh,
   ...settingsZh,
   ...terminalZh,
 };
@@ -43,6 +45,7 @@ const enMessages: Record<MobileMessageKey, string> = {
   ...approvalEn,
   ...launchEn,
   ...changesEn,
+  ...filesEn,
   ...settingsEn,
   ...terminalEn,
 };

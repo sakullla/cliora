@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   ACP_DIFF_COMMENTS_MAX,
   addDiffComment,
@@ -8,6 +8,13 @@ import {
 import { extractDiffHunks } from '@cliora/features/sessions/acp/diffHunksModel';
 import { buildNumberedDiffRows, type NumberedDiffLineRow, type NumberedDiffRow } from '@cliora/lib/textDiff';
 import { useMobileI18n } from '../../i18n/mobileI18n';
+import {
+  highlightLinesAsync,
+  inferLanguageFromPath,
+  overlayDiffPieces,
+  runsText,
+  type HighlightRun,
+} from '../../lib/codeHighlight';
 import type { DiffReviewScope } from '../../models/diffReviewHelper';
 import { IconChevronDown, IconChevronUp } from '../Icons';
 import { Button, PageHeader } from '../ui';
@@ -34,6 +41,8 @@ function lineOf(row: NumberedDiffLineRow): Line | null {
 type DiffLineProps = {
   row: NumberedDiffLineRow;
   index: number;
+  /** Optional syntax highlight runs matching `row.text`. */
+  runs: readonly HighlightRun[] | null;
   /** Belongs to the change the counter names. */
   here: boolean;
   /** The one line that Tab reaches; arrow keys move on from it. */
@@ -42,7 +51,22 @@ type DiffLineProps = {
   onFocus: (index: number) => void;
 };
 
-const DiffLine = memo(function DiffLine({ row, index, here, tabStop, onOpen, onFocus }: DiffLineProps) {
+const DiffLine = memo(function DiffLine({ row, index, runs, here, tabStop, onOpen, onFocus }: DiffLineProps) {
+  const content = row.pieces?.length
+    ? overlayDiffPieces(row.pieces, runs).map((seg, at) => {
+      const inner = seg.className ? <span className={seg.className}>{seg.text}</span> : seg.text;
+      return seg.changed
+        ? <mark key={at} className={styles.word}>{inner}</mark>
+        : <Fragment key={at}>{inner}</Fragment>;
+    })
+    : runs && runs.length > 0
+      ? runs.map((run, at) => (
+        run.className
+          ? <span key={at} className={run.className}>{run.text}</span>
+          : <Fragment key={at}>{run.text}</Fragment>
+      ))
+      : row.text || ' ';
+
   return (
     <div
       role="row"
@@ -55,13 +79,7 @@ const DiffLine = memo(function DiffLine({ row, index, here, tabStop, onOpen, onF
     >
       <span role="rowheader" className={styles.number}>{lineOf(row)?.line}</span>
       <span role="gridcell" className={styles.sign}>{SIGNS[row.kind]}</span>
-      <span role="gridcell" className={styles.code}>
-        {row.pieces?.length
-          ? row.pieces.map((piece, at) => (
-            piece.op === 'equal' ? piece.text : <mark key={at} className={styles.word}>{piece.text}</mark>
-          ))
-          : row.text || ' '}
-      </span>
+      <span role="gridcell" className={styles.code}>{content}</span>
     </div>
   );
 });
@@ -116,6 +134,46 @@ export function DiffPage({
     () => (file?.texts ? buildNumberedDiffRows(file.texts.before, file.texts.after) : null),
     [file?.texts],
   );
+  const language = useMemo(() => inferLanguageFromPath(path), [path]);
+  const [syntaxLines, setSyntaxLines] = useState<{
+    before: string | null;
+    after: string;
+    oldLines: HighlightRun[][] | null;
+    newLines: HighlightRun[][] | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!file?.texts || !language || diff?.tooLarge || file.worktree.isBinary) {
+      setSyntaxLines(null);
+      return;
+    }
+    const { before, after } = file.texts;
+    let cancelled = false;
+    void Promise.all([
+      before ? highlightLinesAsync(before, language) : Promise.resolve(null),
+      after ? highlightLinesAsync(after, language) : Promise.resolve(null),
+    ]).then(([oldLines, newLines]) => {
+      if (!cancelled) setSyntaxLines({ before, after, oldLines, newLines });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [file?.texts, file?.worktree.isBinary, diff?.tooLarge, language]);
+
+  const activeSyntax =
+    syntaxLines && file?.texts && syntaxLines.before === file.texts.before && syntaxLines.after === file.texts.after
+      ? syntaxLines
+      : null;
+
+  const runsForRow = (row: NumberedDiffLineRow): readonly HighlightRun[] | null => {
+    if (!activeSyntax) return null;
+    const candidate = row.kind === 'delete'
+      ? (row.oldLine != null ? activeSyntax.oldLines?.[row.oldLine - 1] : null)
+      : (row.newLine != null ? activeSyntax.newLines?.[row.newLine - 1] : null)
+        ?? (row.oldLine != null ? activeSyntax.oldLines?.[row.oldLine - 1] : null);
+    if (!candidate) return null;
+    return runsText(candidate) === row.text ? candidate : null;
+  };
   // Without readable content there is no line to hang a note on, and its editor moves above the content.
   const readable = Boolean(file?.texts) && !diff?.tooLarge && !file?.worktree.isBinary
     && !(scope === 'turn' && file?.review && !file.review.available);
@@ -353,6 +411,7 @@ export function DiffPage({
                 key={index}
                 row={row}
                 index={index}
+                runs={runsForRow(row)}
                 here={Boolean(hunk && index >= hunk.startRowIndex && index <= hunk.endRowIndex)}
                 tabStop={index === tabStop}
                 onOpen={open}

@@ -5,6 +5,11 @@ const rootDir = decodeURIComponent(new URL('.', import.meta.url).pathname);
 const parentDir = decodeURIComponent(new URL('..', import.meta.url).pathname);
 const repoSrcDir = decodeURIComponent(new URL('../src', import.meta.url).pathname);
 const katexPkgDir = decodeURIComponent(new URL('../node_modules/katex', import.meta.url).pathname);
+const codemirrorLanguageDir = decodeURIComponent(new URL('../node_modules/@codemirror/language', import.meta.url).pathname);
+const codemirrorLegacyModesDir = decodeURIComponent(new URL('../node_modules/@codemirror/legacy-modes', import.meta.url).pathname);
+const codemirrorLangMarkdownDir = decodeURIComponent(new URL('../node_modules/@codemirror/lang-markdown', import.meta.url).pathname);
+const codemirrorLangJsonDir = decodeURIComponent(new URL('../node_modules/@codemirror/lang-json', import.meta.url).pathname);
+const lezerHighlightDir = decodeURIComponent(new URL('../node_modules/@lezer/highlight', import.meta.url).pathname);
 
 /**
  * Strips legacy `.woff` and `.ttf` font sources from KaTeX CSS `@font-face` rules so Vite
@@ -31,6 +36,11 @@ export default defineConfig({
     alias: {
       '@cliora': repoSrcDir,
       katex: katexPkgDir,
+      '@codemirror/language': codemirrorLanguageDir,
+      '@codemirror/legacy-modes': codemirrorLegacyModesDir,
+      '@codemirror/lang-markdown': codemirrorLangMarkdownDir,
+      '@codemirror/lang-json': codemirrorLangJsonDir,
+      '@lezer/highlight': lezerHighlightDir,
     },
     dedupe: ['react', 'react-dom', 'katex'],
   },
