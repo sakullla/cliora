@@ -13,21 +13,24 @@ import styles from './Changes.module.css';
 type NoteEditorProps = {
   /** Outlives the editor, so that a refresh of the file cannot lose a text. */
   text: RefObject<string>;
+  onChange: (text: string) => void;
   label: string;
   inputTestId: string;
   saveTestId: string;
-  /** The line is gone; the text can be copied but not saved. */
+  /** The text can be copied but not saved now; the hint says why. */
   disabled?: boolean;
+  hint?: string | null;
   revert?: { onClick: () => void; testId: string };
   onSave: (text: string) => void;
   onCancel: () => void;
 };
 
-export function NoteEditor({ text, label, inputTestId, saveTestId, disabled, revert, onSave, onCancel }: NoteEditorProps) {
+export function NoteEditor({ text, onChange, label, inputTestId, saveTestId, disabled, hint, revert, onSave, onCancel }: NoteEditorProps) {
   const { t } = useMobileI18n();
   const [value, setValue] = useState(text.current);
   return (
-    <div className={styles.editor}>
+    <div className={styles.editor} data-note-editor>
+      {hint && <p className={styles.staleText} role="alert" data-testid="changes-comment-hint">{hint}</p>}
       <textarea
         className={styles.field}
         rows={2}
@@ -35,7 +38,7 @@ export function NoteEditor({ text, label, inputTestId, saveTestId, disabled, rev
         aria-label={label}
         placeholder={t('changes.commentPlaceholder')}
         onChange={(event) => {
-          text.current = event.target.value;
+          onChange(event.target.value);
           setValue(event.target.value);
         }}
         data-testid={inputTestId}
@@ -56,15 +59,19 @@ type NoteProps = {
   commentKey: string;
   editing: boolean;
   text: RefObject<string>;
+  hint?: string | null;
+  onChange: (text: string) => void;
   onEdit: (id: string | null) => void;
 };
 
-export function Note({ note, commentKey, editing, text, onEdit }: NoteProps) {
+export function Note({ note, commentKey, editing, text, hint, onChange, onEdit }: NoteProps) {
   const { t, locale } = useMobileI18n();
   if (editing) {
     return (
       <NoteEditor
         text={text}
+        hint={hint}
+        onChange={onChange}
         label={t('changes.editComment')}
         inputTestId="changes-comment-edit-input"
         saveTestId="changes-comment-edit-save-btn"

@@ -15,9 +15,13 @@ type FileListPageProps = {
   files: AcpWorktreeChanges['files'];
   /** The scope hides files, so the counts of the whole working tree do not fit. */
   narrowed: boolean;
+  /** Only this turn was asked for, and its files are not known. */
+  turnUnknown: boolean;
+  /** This turn changed files, and none of them is uncommitted now. */
+  turnSettled: boolean;
   error: string | null;
   scopeSelect: ReactNode;
-  noteCount: (path: string) => { total: number; stale: boolean };
+  noteCount: (path: string) => { total: number; stale: boolean; unsaved: boolean };
   notes: ReviewNotes;
   rewind: Rewind;
   notice: string | null;
@@ -40,7 +44,7 @@ export function LineCounts({ added, removed }: { added: number | null; removed: 
 }
 
 export function FileListPage({
-  changes, files, narrowed, error, scopeSelect, noteCount, notes, rewind, notice, headerActions, scrollTop,
+  changes, files, narrowed, turnUnknown, turnSettled, error, scopeSelect, noteCount, notes, rewind, notice, headerActions, scrollTop,
   onRefresh, onOpen, onGit, onBack,
 }: FileListPageProps) {
   const { t } = useMobileI18n();
@@ -78,7 +82,12 @@ export function FileListPage({
           )}
         />
       )}
-      footer={(notes.sendable > 0 || notes.stale > 0) && <NotesBar notes={notes} testId="changes-add-draft-btn" />}
+      footer={(notes.sendable > 0 || notes.stale > 0 || rewind.lastUndo) && (
+        <>
+          <UndoNotice rewind={rewind} />
+          <NotesBar notes={notes} testId="changes-add-draft-btn" />
+        </>
+      )}
     >
       <div ref={content}>
         {pull.height > 0 && (
@@ -87,7 +96,6 @@ export function FileListPage({
             {pull.refreshing ? t('common.refreshing') : pull.ready ? t('changes.pullRelease') : t('changes.pullMore')}
           </div>
         )}
-        <UndoNotice rewind={rewind} />
         {notice && <Notice>{notice}</Notice>}
         {error && changes && <Notice tone="danger" action={retry} testId="changes-error">{error}</Notice>}
 
@@ -103,19 +111,21 @@ export function FileListPage({
               {scopeSelect}
               {files.length > 0 && <span className={styles.muted}>{t('changes.fileCount', { count: files.length })}</span>}
             </div>
+            {turnUnknown && files.length > 0 && <Notice testId="changes-turn-unknown">{t('changes.turnUnknown')}</Notice>}
             {files.length === 0 ? (
               <State
-                title={narrowed ? t('changes.emptyTurn') : t('changes.empty')}
-                detail={narrowed ? undefined : t('changes.emptyHint')}
+                title={turnSettled ? t('changes.turnSettled') : narrowed ? t('changes.emptyTurn') : t('changes.empty')}
+                detail={turnSettled ? t('changes.turnSettledHint') : narrowed ? undefined : t('changes.emptyHint')}
                 testId="changes-empty"
               />
             ) : (
               <ListGroup testId="changes-file-list" note={changes.truncated && t('changes.listTruncated', { count: files.length })}>
                 {files.map((file) => {
                   const count = noteCount(file.path);
-                  const extra = count.total
-                    ? [count.stale ? t('changes.notesStale') : t('changes.noteCount', { count: count.total })]
-                    : [];
+                  const extra = [
+                    ...(count.unsaved ? [t('changes.noteUnsaved')] : []),
+                    ...(count.total ? [count.stale ? t('changes.notesStale') : t('changes.noteCount', { count: count.total })] : []),
+                  ];
                   return (
                     <ListRow
                       key={file.path}

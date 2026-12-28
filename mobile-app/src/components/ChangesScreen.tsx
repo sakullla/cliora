@@ -22,6 +22,7 @@ import { CheckpointSheet, RewindSheet } from './changes/RewindSheets';
 import { filesOfLastTurn } from './changes/changesModel';
 import { useFileNote } from './changes/parts';
 import { useErrorText } from './changes/text';
+import { hasUnsavedNote } from './changes/useNoteDraft';
 import { useGitDelivery } from './changes/useGitDelivery';
 import { useRewind } from './changes/useRewind';
 import { IconPanelRight } from './Icons';
@@ -136,6 +137,10 @@ function Changes({
       await refresh();
       if (alive.current) await onRewindComplete?.();
     },
+    onOutdated: () => {
+      setRevision((value) => value + 1);
+      void refresh();
+    },
   });
   const git = useGitDelivery({
     sessionId, hostId, caps, notify,
@@ -157,11 +162,12 @@ function Changes({
     { swipeBack: !embedded, id: `changes-${view.kind}` },
   );
 
-  const turnFiles = useMemo(
-    () => (scope === 'turn' && changes ? filesOfLastTurn(changes.files, checkpoints) : null),
-    [scope, changes, checkpoints],
-  );
-  const files = turnFiles ?? changes?.files ?? [];
+  const turn = useMemo(() => {
+    const found = scope === 'turn' && changes ? filesOfLastTurn(changes.files, checkpoints) : null;
+    // A shortened list may lack files of this turn: nothing found there does not mean that they are committed.
+    return found?.recorded && !found.files.length && changes?.truncated ? null : found;
+  }, [scope, changes, checkpoints]);
+  const files = turn?.files ?? changes?.files ?? [];
   const paths = files.map((file) => file.path);
   const counts = useMemo(() => countCommentsByPath(comments, directory), [comments, directory]);
   const stalePaths = useMemo(
@@ -230,7 +236,7 @@ function Changes({
   );
 
   const renderView = () => {
-    if (view.kind === 'git') return <GitPage git={git} caps={caps} onBack={() => setView({ kind: 'list' })} />;
+    if (view.kind === 'git') return <GitPage git={git} caps={caps} embedded={embedded} onBack={() => setView({ kind: 'list' })} />;
     if (view.kind === 'file') {
       const labels = disambiguateDiffPaths(paths.includes(view.path) ? paths : [...paths, view.path]);
       return (
@@ -270,12 +276,14 @@ function Changes({
       <FileListPage
         changes={changes}
         files={files}
-        narrowed={turnFiles !== null}
+        narrowed={turn !== null}
+        turnUnknown={scope === 'turn' && !turn && Boolean(checkpoints || checkpointsError)}
+        turnSettled={Boolean(turn?.recorded && !turn.files.length)}
         error={error}
         scopeSelect={scopeSelect}
         noteCount={(path) => {
           const key = normalizeReviewPath(path, directory);
-          return { total: counts.get(key) ?? 0, stale: stalePaths.has(key) };
+          return { total: counts.get(key) ?? 0, stale: stalePaths.has(key), unsaved: hasUnsavedNote(commentKey, path) };
         }}
         notes={notes}
         rewind={rewind}

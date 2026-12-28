@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMobileI18n } from '../../i18n/mobileI18n';
+import { BACK_PRIORITY, useBackHandler } from '../../lib/backNavigation';
 import type { CapabilitySet } from '../../models/companionModels';
 import { BottomSheet } from '../BottomSheet';
 import { IconCheck } from '../Icons';
@@ -16,15 +17,26 @@ const MERGE_MODES = ['merge', 'squash', 'rebase'] as const;
  * One step at a time: commit, then push, then create a pull request. The other steps are in the menu. A device
  * that may not write sees the state and one explanation, no form.
  */
-export function GitPage({ git, caps, onBack }: { git: GitDelivery; caps: CapabilitySet; onBack: () => void }) {
+export function GitPage({ git, caps, embedded, onBack }: {
+  git: GitDelivery; caps: CapabilitySet; embedded: boolean; onBack: () => void;
+}) {
   const { t } = useMobileI18n();
   const reasonText = useReasonText();
   const [chosen, setChosen] = useState<GitStep | null>(null);
   const [history, setHistory] = useState(false);
   const { status, error, busy, form, prResult } = git;
 
-  const suggested = status?.available ? nextGitStep(status, Boolean(prResult?.created)) : null;
+  const suggested = status?.available ? nextGitStep(status, Boolean(prResult)) : null;
   const step = git.canWrite ? chosen ?? suggested : null;
+  // Another step than the suggested one is a level of its own, for the header and for the back of the system.
+  const inside = chosen !== null && chosen !== suggested && git.canWrite;
+  useBackHandler(BACK_PRIORITY.SESSION_SUBVIEW + 1, inside, () => {
+    setChosen(null);
+    return true;
+  }, { swipeBack: !embedded, id: 'changes-git-step' });
+  // The answer appears above whatever step comes next, which may be scrolled down.
+  const prNotice = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (prResult) prNotice.current?.scrollIntoView({ block: 'nearest' }); }, [prResult]);
   const files = status?.available ? commitFiles(status) : [];
   const names: Record<GitStep, string> = {
     commit: t('changes.gitCommitBtn'),
@@ -99,7 +111,7 @@ export function GitPage({ git, caps, onBack }: { git: GitDelivery; caps: Capabil
         </ListGroup>
       );
     }
-    return !prResult?.created && <State title={t('git.nothingToDo')} testId="changes-git-done" />;
+    return !prResult && <State title={t('git.nothingToDo')} testId="changes-git-done" />;
   };
 
   const prHref = safeExternalUrl(prResult?.prUrl ?? prResult?.fallbackWebUrl);
@@ -110,7 +122,7 @@ export function GitPage({ git, caps, onBack }: { git: GitDelivery; caps: Capabil
       header={(
         <PageHeader
           title={chosen && step ? names[step] : 'Git'}
-          onBack={() => (chosen && chosen !== suggested ? setChosen(null) : onBack())}
+          onBack={() => (inside ? setChosen(null) : onBack())}
           backTestId="changes-git-back-btn"
           actions={(
             <MoreMenu
@@ -162,16 +174,21 @@ export function GitPage({ git, caps, onBack }: { git: GitDelivery; caps: Capabil
           {status.conflictedFiles.length > 0 && (
             <Notice tone="warning" testId="changes-git-conflicts">{t('git.conflictedFiles', { count: status.conflictedFiles.length })}</Notice>
           )}
-          {prResult && (step === 'pr' || step === null) && (
-            <State
-              title={prResult.message}
-              testId="changes-git-pr-result"
-              action={prHref && (
-                <a className={styles.link} href={prHref} target="_blank" rel="noopener noreferrer" data-testid="changes-git-pr-link">
-                  {t('changes.gitPrOpenLink')}
-                </a>
-              )}
-            />
+          {prResult && (
+            <div ref={prNotice}>
+              <Notice
+                tone={prResult.created ? 'plain' : 'warning'}
+                testId="changes-git-pr-result"
+                action={prHref && (
+                  <a className={styles.link} href={prHref} target="_blank" rel="noopener noreferrer" data-testid="changes-git-pr-link">
+                    {prResult.created ? t('changes.gitPrOpenLink') : t('changes.gitPrContinue')}
+                  </a>
+                )}
+              >
+                {prResult.created ? t('changes.gitPrCreated', { branch: prResult.branch })
+                  : prHref ? t('changes.gitPrInBrowser') : t('changes.gitPrOnDesktop')}
+              </Notice>
+            </div>
           )}
           {renderStep()}
         </div>

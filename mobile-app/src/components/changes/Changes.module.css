@@ -292,6 +292,10 @@
   gap: var(--space-2);
 }
 
+.editor {
+  scroll-margin: var(--space-3);
+}
+
 .editorButtons {
   display: flex;
   flex-wrap: wrap;

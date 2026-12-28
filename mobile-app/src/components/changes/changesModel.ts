@@ -23,21 +23,22 @@ export function splitPath(path: string): { name: string; parent: string } {
 
 /**
  * The files of the last turn. The list always covers the working tree, so the last checkpoint decides. It may
- * count paths from the repository instead of the session directory. Null: it cannot tell, show every file.
+ * count paths from the repository instead of the session directory. `recorded` tells a turn without edits from
+ * one whose files are all committed or restored. Null: there is no complete record, so the turn is not known.
  */
 export function filesOfLastTurn<T extends Pick<AcpWorktreeChange, 'path'>>(
   files: readonly T[],
   checkpoints: Pick<AcpCheckpointList, 'available' | 'items'> | null,
-): T[] | null {
-  const paths = checkpoints?.available ? checkpoints.items.at(-1)?.paths : undefined;
-  if (!Array.isArray(paths)) return null;
-  if (!paths.length) return [];
+): { files: T[]; recorded: number } | null {
+  const turn = checkpoints?.available ? checkpoints.items.at(-1) : undefined;
+  const paths = turn?.paths;
+  if (!Array.isArray(paths) || turn!.changedFiles > paths.length) return null;
   const known = paths.map((path) => path.replace(/\\/g, '/'));
   const found = files.filter(({ path }) => {
     const file = path.replace(/\\/g, '/');
     return known.some((item) => item === file || item.endsWith(`/${file}`) || file.endsWith(`/${item}`));
   });
-  return found.length ? found : null;
+  return { files: found, recorded: paths.length };
 }
 
 export type ReviewStep =
@@ -62,12 +63,12 @@ export function reviewStep(
 export type GitStep = 'commit' | 'push' | 'pr' | 'merge';
 
 /** The one step that comes next. Null: a Git operation comes first, or nothing is left to do. */
-export function nextGitStep(status: GitDeliveryStatus, prCreated = false): GitStep | null {
+export function nextGitStep(status: GitDeliveryStatus, prAnswered = false): GitStep | null {
   if (status.inProgressOp) return null;
   if (status.conflictedFiles.length || status.stagedFiles.length || status.unstagedFiles.length || status.untrackedFiles.length) return 'commit';
   if (status.detachedHead || !status.branch) return null;
   if (status.ahead > 0 || (!status.upstream && status.remoteName)) return 'push';
-  if (!status.upstream || status.branch === status.defaultBaseBranch || prCreated) return null;
+  if (!status.upstream || status.branch === status.defaultBaseBranch || prAnswered) return null;
   return 'pr';
 }
 

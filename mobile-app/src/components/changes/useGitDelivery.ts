@@ -44,9 +44,12 @@ export function useGitDelivery({
   const { t } = useMobileI18n();
   const errorText = useErrorText();
   const sequence = useRef(0);
+  /** A read is on its way, or was asked for during a write. */
+  const reading = useRef(false);
+  const readAgain = useRef(false);
   const [status, setStatus] = useState<GitDeliveryStatus | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; from: 'read' | 'write' } | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [form, setForm] = useState<GitForm>(EMPTY_FORM);
@@ -54,14 +57,22 @@ export function useGitDelivery({
   const [prResult, setPrResult] = useState<GitCreatePrResult | null>(null);
   const edit = useCallback((patch: Partial<GitForm>) => setForm((current) => ({ ...current, ...patch })), []);
 
-  const load = useCallback(async () => {
+  /** By itself a refresh leaves the reason of a failed write in place. Asking for one clears it. */
+  const load = useCallback(async (asked = true) => {
+    // Git is changing right now: what this read finds could be older than the result of the write.
+    if (busyRef.current) {
+      readAgain.current = true;
+      return;
+    }
     const id = ++sequence.current;
+    reading.current = true;
     setLoading(true);
-    setError(null);
+    if (asked) setError(null);
     try {
       const next = await remoteRpc.gitDeliveryStatus(sessionId, hostId);
       if (sequence.current !== id) return;
       setStatus(next);
+      setError((current) => (current?.from === 'read' ? null : current));
       const base = next.defaultBaseBranch;
       if (base) {
         setForm((current) => ({
@@ -69,14 +80,17 @@ export function useGitDelivery({
         }));
       }
     } catch (failure) {
-      if (sequence.current === id) setError(errorText(failure));
+      if (sequence.current === id) setError({ text: errorText(failure), from: 'read' });
     } finally {
-      if (sequence.current === id) setLoading(false);
+      if (sequence.current === id) {
+        reading.current = false;
+        setLoading(false);
+      }
     }
   }, [sessionId, hostId, errorText]);
 
   useEffect(() => {
-    if (active) void load();
+    if (active) void load(false);
   }, [active, load, refreshToken]);
 
   const canWrite = caps.canGitWrite && Boolean(status?.available) && !status?.inProgressOp;
@@ -86,6 +100,8 @@ export function useGitDelivery({
     if (!canWrite || busyRef.current) return false;
     busyRef.current = true;
     sequence.current += 1;
+    readAgain.current = reading.current;
+    reading.current = false;
     setLoading(false);
     setBusy(true);
     setError(null);
@@ -93,11 +109,12 @@ export function useGitDelivery({
       await action();
       return true;
     } catch (failure) {
-      setError(errorText(failure));
+      setError({ text: errorText(failure), from: 'write' });
       return false;
     } finally {
       busyRef.current = false;
       setBusy(false);
+      if (readAgain.current) void load(false);
     }
   };
 
@@ -125,7 +142,6 @@ export function useGitDelivery({
     });
     setStatus(result.status);
     edit({ commitTitle: '', commitBody: '', commitAll: false });
-    setPrResult(null);
     notify(t('git.commitSuccess', { oid: result.shortOid, title: result.title }));
     onFilesChanged();
     await onCommitted?.();
@@ -175,7 +191,9 @@ export function useGitDelivery({
   });
 
   return {
-    status, loading, error, busy, form, edit, canWrite, mergeResult, prResult,
+    status, loading, error: error?.text ?? null, busy, form, edit, canWrite, mergeResult,
+    // More commits go into the same pull request. Another branch has its own.
+    prResult: prResult && prResult.branch === status?.branch ? prResult : null,
     load, stage, commit, push, merge, createPr,
   };
 }

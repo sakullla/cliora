@@ -48,9 +48,12 @@ export function Notice({ children, action, tone = 'plain', testId }: {
   );
 }
 
-export function UndoNotice({ rewind }: { rewind: Rewind }) {
+/** Belongs next to the footer, where it is in view wherever the content is scrolled. */
+export function UndoNotice({ rewind, path }: { rewind: Rewind; path?: string }) {
   const { t } = useMobileI18n();
   if (!rewind.lastUndo) return null;
+  // Reading on in another file, the undo of one change waits in its own file and in the list.
+  if (path && rewind.lastUndo.path && rewind.lastUndo.path !== path) return null;
   return (
     <Notice
       testId="changes-undo-banner"

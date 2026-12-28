@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
+  ACP_DIFF_COMMENTS_MAX,
   addDiffComment,
   commentsForPath,
   type AcpDiffComment,
@@ -15,13 +16,12 @@ import { Note, NoteEditor } from './LineNotes';
 import { NotesBar, Notice, State, UndoNotice, type ReviewNotes } from './parts';
 import { useReasonText } from './text';
 import { useFileDiff } from './useFileDiff';
+import { useNoteDraft, type Line } from './useNoteDraft';
 import type { Rewind } from './useRewind';
 import styles from './Changes.module.css';
 
 const NO_ROWS: NumberedDiffRow[] = [];
 const SIGNS = { insert: '+', delete: '−', equal: ' ' } as const;
-
-type Line = Pick<AcpDiffComment, 'side' | 'line' | 'lineKind' | 'codeExcerpt'>;
 
 function lineOf(row: NumberedDiffLineRow): Line | null {
   const side = row.kind === 'delete' ? 'old' : 'new';
@@ -104,9 +104,11 @@ export function DiffPage({
   const scroller = useRef<HTMLElement>(null);
   const [hunkIndex, setHunkIndex] = useState(0);
   const [focusRow, setFocusRow] = useState<number | null>(null);
-  const [openLine, setOpenLine] = useState<Line | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const draft = useRef('');
+  const draft = useNoteDraft(commentKey, path);
+  const openLine = draft.target && 'line' in draft.target ? draft.target.line : null;
+  const editingId = draft.target && 'id' in draft.target ? draft.target.id : null;
+  /** Counts the taps that would have replaced an unsaved text. Zero: nothing to explain. */
+  const [held, setHeld] = useState(0);
   const positioned = useRef<DiffReviewScope | null>(null);
   const ownScroll = useRef(false);
 
@@ -114,7 +116,10 @@ export function DiffPage({
     () => (file?.texts ? buildNumberedDiffRows(file.texts.before, file.texts.after) : null),
     [file?.texts],
   );
-  const rows = diff?.rows ?? NO_ROWS;
+  // Without readable content there is no line to hang a note on, and its editor moves above the content.
+  const readable = Boolean(file?.texts) && !diff?.tooLarge && !file?.worktree.isBinary
+    && !(scope === 'turn' && file?.review && !file.review.available);
+  const rows = readable && diff ? diff.rows : NO_ROWS;
   const hunks = useMemo(() => extractDiffHunks(rows), [rows]);
   const current = Math.min(hunkIndex, Math.max(0, hunks.length - 1));
   const hunkOfRow = (index: number) => hunks.find((hunk) => index >= hunk.startRowIndex && index <= hunk.endRowIndex);
@@ -145,6 +150,15 @@ export function DiffPage({
     });
     return best;
   }, [openLine, rows]);
+
+  const editing = editingId ? ownComments.find((item) => item.id === editingId) : undefined;
+  // The note under the editor lost its line, or the line is folded away now.
+  const editingAway = Boolean(editing && (editing.stale || !rows.some((row) => {
+    const line = row.kind === 'skip' ? null : lineOf(row);
+    return line?.side === editing.side && line.line === editing.line;
+  })));
+  const writing = Boolean(openLine || editing);
+  const editorAway = openLine ? openRow < 0 : editingAway;
 
   const scrollToHunk = (index: number) => {
     setHunkIndex(index);
@@ -185,28 +199,38 @@ export function DiffPage({
   const open = useStableCallback((index: number) => {
     const row = rows[index];
     const line = row && row.kind !== 'skip' ? lineOf(row) : null;
+    if (!line) return;
+    if (openLine) {
+      if (openRow === index && !draft.text.current.trim()) return closeEditor();
+      // A tap on another line moves an unfinished note there instead of dropping it.
+      return draft.move({ line });
+    }
     // While a saved note is being changed, a tap beside it must not lose the text.
-    if (!line || editingId) return;
-    // A tap on another line moves an unfinished note there instead of dropping it.
-    if (openRow === index && !draft.current.trim()) return closeEditor();
-    setOpenLine(line);
+    if (editing && draft.isDirty()) return setHeld((count) => count + 1);
+    draft.start({ line });
   });
   const focusLine = useStableCallback((index: number) => setFocusRow(index));
   const closeEditor = () => {
-    draft.current = '';
-    setOpenLine(null);
-    setEditingId(null);
+    setHeld(0);
+    draft.close();
   };
   const editNote = (id: string | null) => {
-    draft.current = comments.find((item) => item.id === id)?.body ?? '';
-    setOpenLine(null);
-    setEditingId(id);
+    if (!id) return closeEditor();
+    if (writing && draft.isDirty()) return setHeld((count) => count + 1);
+    setHeld(0);
+    draft.start({ id }, comments.find((item) => item.id === id)?.body);
+  };
+  const writeNote = (text: string) => {
+    setHeld(0);
+    draft.write(text);
   };
 
-  // The editor opens below its line, which may be the last one on the screen.
+  // The editor opens below its line, which may be the last one on the screen, and moves above the content when
+  // the line disappears. A held tap brings it back into view as well.
+  const loaded = Boolean(file);
   useEffect(() => {
-    if (openLine) scroller.current?.querySelector('[data-testid="changes-comment-editor"]')?.scrollIntoView({ block: 'nearest' });
-  }, [openLine]);
+    if (draft.target) scroller.current?.querySelector('[data-note-editor]')?.scrollIntoView({ block: 'nearest' });
+  }, [draft.target, editorAway, loaded, held]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     const target = event.target as HTMLElement;
@@ -230,26 +254,41 @@ export function DiffPage({
     if (line && addDiffComment(commentKey, { scope, path, ...line, body: text })) closeEditor();
   };
 
+  // A file whose last change was reverted leaves the list. Its place there still leads on to its neighbours.
+  const listed = useRef(paths);
+  if (paths.includes(path)) listed.current = paths;
+  const around = listed.current === paths ? paths
+    : listed.current.filter((item) => item === path || paths.includes(item));
+
   const go = (delta: -1 | 1) => {
-    const step = reviewStep(delta, { index: current, count: hunks.length }, paths, path);
+    const step = reviewStep(delta, { index: current, count: hunks.length }, around, path);
     if (step?.kind === 'hunk') scrollToHunk(step.index);
     else if (step) onOpenFile(step.path, step.at);
   };
-  const previous = reviewStep(-1, { index: current, count: hunks.length }, paths, path);
-  const next = reviewStep(1, { index: current, count: hunks.length }, paths, path);
+  const previous = reviewStep(-1, { index: current, count: hunks.length }, around, path);
+  const next = reviewStep(1, { index: current, count: hunks.length }, around, path);
   const fileIndex = paths.indexOf(path);
+
+  const full = comments.length >= ACP_DIFF_COMMENTS_MAX;
+  const heldHint = held > 0 ? t('changes.noteHeld') : null;
+  const noteProps = { commentKey, text: draft.text, hint: heldHint, onChange: writeNote, onEdit: editNote };
 
   const editor = openLine && (
     <div className={styles.inline} data-testid="changes-comment-editor">
-      {openRow < 0 && <p className={styles.staleText}>{t('changes.commentStale')}</p>}
       <NoteEditor
-        text={draft}
+        text={draft.text}
+        onChange={writeNote}
+        hint={file && openRow < 0 ? t('changes.noteLineGone')
+          : full ? t('changes.notesFull', { count: ACP_DIFF_COMMENTS_MAX }) : heldHint}
         label={t('changes.commentOnLine', { line: openLine.line })}
         inputTestId="changes-comment-input"
         saveTestId="changes-comment-save-btn"
-        disabled={openRow < 0}
+        disabled={openRow < 0 || full}
         revert={rewind.allowed && file && hunkOfRow(openRow) ? {
-          onClick: () => rewind.openHunk(file, scope, rows, hunkOfRow(openRow)!),
+          onClick: () => rewind.openHunk(file, scope, rows, hunkOfRow(openRow)!, () => {
+            // Its line is gone with the change. A text that was typed stays.
+            if (!draft.text.current.trim()) closeEditor();
+          }),
           testId: `changes-revert-hunk-${hunkOfRow(openRow)!.index}`,
         } : undefined}
         onSave={saveNote}
@@ -313,10 +352,8 @@ export function DiffPage({
                     <Note
                       key={item.id}
                       note={item}
-                      commentKey={commentKey}
                       editing={editingId === item.id}
-                      text={draft}
-                      onEdit={editNote}
+                      {...noteProps}
                     />
                   ))}
                 </div>
@@ -343,7 +380,6 @@ export function DiffPage({
             <span className={`${styles.path} ${styles.muted}`} data-testid="changes-file-path">{note}</span>
             {scopeSelect}
           </div>
-          <UndoNotice rewind={rewind} />
           {notice && <Notice>{notice}</Notice>}
           {file && error && (
             <Notice tone="danger" action={<Button onClick={retry}>{t('common.retry')}</Button>}>{error}</Notice>
@@ -352,17 +388,19 @@ export function DiffPage({
             <div data-testid="changes-stale-comments-banner">
               <p className={styles.staleText}>{t('changes.commentStale')}</p>
               {staleComments.map((item) => (
-                <Note key={item.id} note={item} commentKey={commentKey} editing={false} text={draft} onEdit={editNote} />
+                <Note key={item.id} note={item} editing={editingId === item.id} {...noteProps} />
               ))}
             </div>
           )}
           {openRow < 0 && editor}
+          {editing && editingAway && !editing.stale && <Note note={editing} editing {...noteProps} />}
         </div>
         {renderBody()}
       </main>
 
-      {!openLine && !editingId && (
-        <footer className={styles.diffFooter}>
+      <footer className={styles.diffFooter}>
+        <UndoNotice rewind={rewind} path={path} />
+        {!writing && <>
           <NotesBar notes={notes} testId="changes-diff-add-draft-btn" />
           <nav className={styles.steps} aria-label={t('changes.stepsLabel')} data-testid="changes-hunk-nav">
             <button type="button" className={styles.step} disabled={!previous} onClick={() => go(-1)} data-testid="changes-prev-hunk-btn">
@@ -386,8 +424,8 @@ export function DiffPage({
               <IconChevronDown size={18} />
             </button>
           </nav>
-        </footer>
-      )}
+        </>}
+      </footer>
     </section>
   );
 }

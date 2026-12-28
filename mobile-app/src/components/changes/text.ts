@@ -19,15 +19,44 @@ const REASONS = {
   not_found: 'changes.reason.missing',
 } as const;
 
-/** The words for a reason code of the desktop. An unknown code is shown, so that it can be reported. */
+const reasonKey = (reason: string | null | undefined) =>
+  Object.hasOwn(REASONS, reason ?? '') ? REASONS[reason as keyof typeof REASONS] : null;
+
+/** The words for a reason code of the desktop. A code itself is never shown. */
 export function useReasonText() {
   const { t } = useMobileI18n();
-  return useCallback((reason: string | null | undefined) => {
-    const key = REASONS[reason as keyof typeof REASONS];
-    if (key) return t(key);
-    return reason ? t('changes.reason.other', { reason }) : t('changes.reason.unknown');
+  return useCallback((reason: string | null | undefined) => t(reasonKey(reason) ?? 'changes.reason.unknown'), [t]);
+}
+
+export type Refusal = {
+  message: string;
+  /** Asking for the same thing again cannot work. */
+  final: boolean;
+  /** The content on the screen is not the current one. */
+  outdated: boolean;
+};
+
+/** Why the desktop did not rewind or undo, and what to do next. Nothing was written in any of these cases. */
+export function useRefusal() {
+  const { t } = useMobileI18n();
+  return useCallback((
+    kind: 'hunk' | 'undo',
+    { status, reason, paths = [] }: { status: string; reason?: string | null; paths?: string[] },
+  ): Refusal => {
+    if (status === 'turn_busy') return { message: t('changes.rewindBusy'), final: false, outdated: false };
+    if (status === 'conflict') return { message: t('changes.rewindOutdated'), final: true, outdated: true };
+    if (status === 'expired') return { message: t('changes.undoExpired'), final: true, outdated: true };
+    if (status === 'changed_since_revert') {
+      return { message: [t('changes.undoChanged'), ...paths].join('\n'), final: true, outdated: true };
+    }
+    const known = reasonKey(reason);
+    const refused = t(kind === 'undo' ? 'changes.undoRefused' : 'changes.rewindRefused');
+    return { message: `${refused}${known ? `\n${t(known)}` : ''}`, final: false, outdated: true };
   }, [t]);
 }
+
+/** The desktop refuses to rewind a whole turn with this sentence instead of a status. */
+const TURN_BUSY = '当前轮次仍在运行';
 
 export function useErrorText() {
   const { t } = useMobileI18n();
@@ -35,6 +64,7 @@ export function useErrorText() {
     const error = normalizeCommandError(failure);
     if (error.code === 'forbidden_read_only') return t('changes.readOnly');
     if (error.code === 'forbidden_high_risk_locked') return t('changes.gitHighRiskLocked');
+    if (error.message.includes(TURN_BUSY)) return t('changes.rewindBusy');
     if (isUnsupportedHostMethodError(failure)) return t('acp.unsupportedHostMethod');
     return error.message;
   }, [t]);

@@ -24,13 +24,16 @@ test('a path splits into its name and folder on every platform', () => {
   assert.deepEqual(splitPath('README.md'), { name: 'README.md', parent: '' });
 });
 
-test('the last turn narrows the list only when its record fits the list', () => {
+test('the last turn narrows the list only when its record is complete', () => {
   const files = [{ path: 'src/a.rs' }, { path: 'src/b.rs' }];
   const turns = (...paths) => ({ available: true, items: paths.map((item) => ({ paths: item })) });
-  assert.deepEqual(filesOfLastTurn(files, turns(['src/a.rs'], ['src/b.rs'])), [files[1]]);
-  assert.deepEqual(filesOfLastTurn(files, turns(['app/src/a.rs'])), [files[0]]);
-  assert.deepEqual(filesOfLastTurn(files, turns([])), []);
-  assert.equal(filesOfLastTurn(files, turns(['elsewhere.rs'])), null);
+  assert.deepEqual(filesOfLastTurn(files, turns(['src/a.rs'], ['src/b.rs'])), { files: [files[1]], recorded: 1 });
+  assert.deepEqual(filesOfLastTurn(files, turns(['app/src/a.rs'])), { files: [files[0]], recorded: 1 });
+  assert.deepEqual(filesOfLastTurn(files, turns([])), { files: [], recorded: 0 });
+  // Committed or restored files are not in the list any more. That is not the same as an unknown turn.
+  assert.deepEqual(filesOfLastTurn(files, turns(['elsewhere.rs'])), { files: [], recorded: 1 });
+  // The desktop shortens a long record.
+  assert.equal(filesOfLastTurn(files, { available: true, items: [{ paths: ['src/a.rs'], changedFiles: 300 }] }), null);
   assert.equal(filesOfLastTurn(files, turns()), null);
   assert.equal(filesOfLastTurn(files, { available: true, items: [{}] }), null);
   assert.equal(filesOfLastTurn(files, null), null);
