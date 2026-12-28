@@ -23,5 +23,7 @@
   height: 32px;
   display: grid;
   place-items: center;
+  border-radius: var(--radius-logo);
+  background: var(--surface);
   color: var(--text-3);
 }

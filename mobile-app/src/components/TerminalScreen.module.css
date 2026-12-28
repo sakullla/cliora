@@ -98,13 +98,13 @@
   overflow-x: auto;
   scrollbar-width: none;
   /* The faded edge says that the row goes on. */
-  mask-image: linear-gradient(to right, var(--text) calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, var(--text) calc(100% - 16px), transparent);
 }
 
 .keyRow::after {
   content: '';
   flex: none;
-  width: 28px;
+  width: 16px;
 }
 
 .keyRow::-webkit-scrollbar {

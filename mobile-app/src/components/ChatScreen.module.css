@@ -58,10 +58,24 @@
   flex: none;
   min-height: var(--touch-min);
   padding: 0 var(--space-2);
+  border-radius: var(--radius-lg);
   font-size: var(--fs-control);
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.changes:active {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+@media (hover: hover) {
+  .changes:hover {
+    background: var(--row-hover);
+    color: var(--text);
+  }
 }
 
 .changes[aria-expanded='true'] {

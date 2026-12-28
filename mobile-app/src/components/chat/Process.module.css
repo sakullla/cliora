@@ -7,10 +7,17 @@
   text-align: left;
   font-size: var(--fs-control);
   color: var(--text-3);
+  transition: color var(--fast) var(--ease);
 }
 
 button.line:active {
   color: var(--text);
+}
+
+@media (hover: hover) {
+  button.line:hover {
+    color: var(--text-2);
+  }
 }
 
 .label {
@@ -50,7 +57,9 @@ button.line:active {
 }
 
 .steps {
-  padding-left: var(--space-4);
+  margin-left: var(--space-1_5);
+  padding-left: var(--space-3_5);
+  border-left: 1.5px solid var(--line);
 }
 
 .steps .line {

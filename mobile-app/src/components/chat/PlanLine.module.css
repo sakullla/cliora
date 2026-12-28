@@ -5,11 +5,23 @@
   min-height: var(--touch-min);
   margin: 0 auto;
   padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--line-subtle);
   display: flex;
   align-items: center;
   gap: var(--space-2);
   text-align: left;
   font-size: var(--fs-control);
+  transition: background-color var(--fast) var(--ease);
+}
+
+.line:active {
+  background: var(--row-hover);
+}
+
+@media (hover: hover) {
+  .line:hover {
+    background: var(--row-hover);
+  }
 }
 
 .count {

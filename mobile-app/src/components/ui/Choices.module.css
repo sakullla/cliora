@@ -4,9 +4,23 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+  padding: 0 var(--space-1_5);
+  margin-inline: calc(var(--space-1_5) * -1);
+  border-radius: var(--radius);
   font-size: var(--fs-body);
   font-weight: var(--fw-medium);
   color: var(--text);
+  transition: background-color var(--fast) var(--ease);
+}
+
+.select:active:not(:disabled) {
+  background: var(--row-hover);
+}
+
+@media (hover: hover) {
+  .select:hover:not(:disabled) {
+    background: var(--row-hover);
+  }
 }
 
 .select svg {
@@ -26,18 +40,27 @@
 }
 
 .option {
-  width: 100%;
+  width: calc(100% + var(--space-4));
+  margin-inline: calc(var(--space-2) * -1);
   min-height: 52px;
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: var(--space-2) 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-lg);
   text-align: left;
   font-size: var(--fs-body);
+  transition: background-color var(--fast) var(--ease);
 }
 
 .option:active:not(:disabled) {
-  color: var(--text-2);
+  background: var(--row-hover);
+}
+
+@media (hover: hover) {
+  .option:hover:not(:disabled) {
+    background: var(--row-hover);
+  }
 }
 
 .option:disabled {

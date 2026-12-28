@@ -461,7 +461,7 @@ export function PairingSheet({
 
             <div className={styles.other}>
               <input
-                className={styles.input}
+                className={`${styles.input} ${preview ? styles.inputQuiet : ''}`}
                 readOnly={busy}
                 value={uri}
                 onChange={(e) => changeInput(e.target.value)}

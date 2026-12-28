@@ -87,6 +87,13 @@
   .bar:lang(en) .barSecondary { display: none; }
   .bar:lang(en) .barMore { display: inline-flex; }
 }
+/* Keep all tabs and configuration actions on one unclipped line at mid-width desktop windows (~1160px). */
+@container tools-main (min-width: 830px) and (max-width: 960px) {
+  .bar[data-actions] { gap: 0 var(--space-2); }
+  .bar[data-actions] > .taskBar > .views { gap: var(--space-2_5); }
+  .bar[data-actions] .scopeLabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .bar[data-actions] .scopeBar .projectSelect { flex-basis: 136px; width: 136px; min-width: 112px; }
+}
 /* Where both do not fit side by side, the scope and the actions take the next line, from edge to edge. */
 @container tools-main (max-width: 829px) {
   .bar[data-actions] { flex-wrap: wrap; }

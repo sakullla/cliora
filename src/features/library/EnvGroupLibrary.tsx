@@ -873,9 +873,7 @@ export function EnvGroupLibrary({
                                 : 'library.env.statusUnreadable',
                           )}
                         </Badge>
-                      ) : (
-                        <Badge tone="neutral">{t('library.env.plainLabel')}</Badge>
-                      )}
+                      ) : null}
                     </div>
                   ))}
                 </div>

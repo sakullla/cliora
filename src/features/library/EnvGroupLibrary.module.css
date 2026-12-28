@@ -114,13 +114,17 @@
 
 .varRow {
   display: grid;
-  grid-template-columns: minmax(120px, 1fr) minmax(0, 1.4fr) auto;
+  grid-template-columns: minmax(120px, 1fr) minmax(0, 1.4fr) minmax(64px, auto);
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-2_5);
   border-radius: var(--radius);
   background: var(--surface-2);
   min-width: 0;
+}
+
+.varRow > :nth-child(3) {
+  justify-self: end;
 }
 
 .varKey {

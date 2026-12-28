@@ -8,6 +8,7 @@
   border-radius: var(--radius-lg);
   font-size: var(--fs-body);
   font-weight: var(--fw-medium);
+  transition: background-color var(--fast) var(--ease), opacity var(--fast) var(--ease);
 }
 
 .button:disabled {
@@ -30,6 +31,12 @@
   background: var(--accent-hover);
 }
 
+@media (hover: hover) {
+  .primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+}
+
 .secondary {
   background: var(--row-hover);
   color: var(--text);
@@ -39,8 +46,18 @@
   background: var(--surface-3);
 }
 
+@media (hover: hover) {
+  .secondary:hover:not(:disabled) {
+    background: var(--surface-3);
+  }
+}
+
 .danger {
   background: var(--danger);
   color: var(--on-danger);
   font-weight: var(--fw-semibold);
+}
+
+.danger:active:not(:disabled) {
+  opacity: 0.9;
 }

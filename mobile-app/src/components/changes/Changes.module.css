@@ -306,6 +306,19 @@
 
 .revert {
   margin-right: auto;
+  padding: 0 var(--space-2);
+  background: transparent;
+  color: var(--danger);
+}
+
+.revert:active:not(:disabled) {
+  background: var(--danger-soft);
+}
+
+@media (hover: hover) {
+  .revert:hover:not(:disabled) {
+    background: var(--danger-soft);
+  }
 }
 
 .field {
@@ -351,6 +364,7 @@
   flex: none;
   padding: var(--space-1) calc(var(--safe-right) + var(--space-2)) calc(var(--safe-bottom) + var(--space-1))
     calc(var(--safe-left) + var(--space-2));
+  border-top: 1px solid var(--line-subtle);
   background: var(--acp-canvas);
 }
 
@@ -373,6 +387,7 @@
   padding: 0 var(--space-2);
   border-radius: var(--radius-lg);
   font-weight: var(--fw-medium);
+  transition: background-color var(--fast) var(--ease);
 }
 
 .step:last-child {
@@ -381,6 +396,12 @@
 
 .step:active:not(:disabled) {
   background: var(--row-hover);
+}
+
+@media (hover: hover) {
+  .step:hover:not(:disabled) {
+    background: var(--row-hover);
+  }
 }
 
 .step:disabled {
@@ -469,10 +490,17 @@
   padding: var(--space-2);
   border-radius: var(--radius-lg);
   text-align: left;
+  transition: background-color var(--fast) var(--ease);
 }
 
 button.fileRow:active:not(:disabled) {
   background: var(--row-hover);
+}
+
+@media (hover: hover) {
+  button.fileRow:hover:not(:disabled) {
+    background: var(--row-hover);
+  }
 }
 
 .fileText {

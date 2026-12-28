@@ -17,10 +17,12 @@
   border: 1px solid var(--acp-composer-border);
   border-radius: var(--radius-2xl);
   background: var(--acp-composer-bg);
+  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
 
 .box:focus-within {
   border-color: var(--acp-composer-border-focus);
+  box-shadow: var(--acp-composer-shadow);
 }
 
 .line {
@@ -218,10 +220,17 @@
   border-radius: var(--radius-lg);
   text-align: left;
   font-size: var(--fs-body);
+  transition: background-color var(--fast) var(--ease);
 }
 
 .option:active {
   background: var(--row-hover);
+}
+
+@media (hover: hover) {
+  .option:hover {
+    background: var(--row-hover);
+  }
 }
 
 .optionNote {

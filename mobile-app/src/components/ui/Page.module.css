@@ -39,10 +39,19 @@
   place-items: center;
   border-radius: var(--radius-pill);
   color: var(--text-2);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 
 .iconButton:active:not(:disabled) {
   background: var(--row-hover);
+  color: var(--text);
+}
+
+@media (hover: hover) {
+  .iconButton:hover:not(:disabled) {
+    background: var(--row-hover);
+    color: var(--text);
+  }
 }
 
 .iconButton:disabled {
@@ -55,7 +64,7 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   margin-bottom: var(--toast-space);
-  padding: var(--space-2) calc(var(--safe-right) + var(--space-4)) calc(var(--safe-bottom) + var(--space-6))
+  padding: var(--space-2) calc(var(--safe-right) + var(--space-4)) calc(var(--safe-bottom) + var(--space-8))
     calc(var(--safe-left) + var(--space-4));
 }
 

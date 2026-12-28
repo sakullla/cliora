@@ -1,14 +1,28 @@
 .choice {
-  width: 100%;
+  width: calc(100% + var(--space-4));
+  margin-inline: calc(var(--space-2) * -1);
   min-height: 52px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
+  padding: var(--space-2);
+  border-radius: var(--radius-lg);
   text-align: left;
   font-size: var(--fs-body);
   font-weight: var(--fw-medium);
   color: var(--text);
+  transition: background-color var(--fast) var(--ease);
+}
+
+.choice:active:not(:disabled) {
+  background: var(--row-hover);
+}
+
+@media (hover: hover) {
+  .choice:hover:not(:disabled) {
+    background: var(--row-hover);
+  }
 }
 
 .choice svg {
@@ -65,7 +79,7 @@
 .stack {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-4);
 }
 
 .nameForm {
@@ -124,6 +138,7 @@ textarea.field {
 .route {
   display: flex;
   flex-direction: column;
+  gap: var(--space-1);
 }
 
 .routeHead {

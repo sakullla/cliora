@@ -92,6 +92,11 @@ export function MobileThemeProvider({ children }: { children: React.ReactNode })
       document.head.appendChild(meta);
     }
     meta.content = themeColor;
+
+    const statusBar = document.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-status-bar-style"]');
+    if (statusBar) {
+      statusBar.content = resolvedTheme === 'dark' ? 'black' : 'default';
+    }
   }, [resolvedTheme, themePreference]);
 
   const value = useMemo<MobileThemeContextValue>(
