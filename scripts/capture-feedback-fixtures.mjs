@@ -65,15 +65,15 @@ export function feedbackTools() {
   const host = 'https://demo1.test';
   const profile = (id, name, model) => ({ id, tool: 'claude_code', name, version: 1, revision: `r-${id}`, inheritCommon: false, files: {}, suppressed: {}, nativeCredentials: {}, authentication: { kind: 'api_key' }, connection: { providerId: 'custom', interfaceFormat: 'anthropic_messages', baseUrl: host, model, secretRef: `synthetic-${id}`, authEnvVar: null } });
   const profiles = [profile('glm', 'glm', 'glm-5.4[1m]'), profile('claude', 'claude', 'claude-opus-5-5'), profile('design', 'claude-设计组', 'claude-opus-5-5')];
-  const metric = (id, total, remaining, resetsAt) => ({ id, label: `Key 所属套餐 · ${id}`, subject: 'plan', subjectId: null, unit: { kind: 'currency', code: 'USD' }, used: Number((total - remaining).toFixed(4)), remaining, total, sourcePercent: null, unlimited: false, expiresAt: null, neverExpires: false, window: { durationSeconds: id === 'daily' ? 86400 : 604800, resetsAt, recovery: 'fixed' }, missingReason: null });
+  const metric = (id, total, remaining, resetsAt) => ({ id: `sub2api-plan-${id}`, label: `Key 所属套餐 · ${id}`, subject: 'plan', subjectId: null, unit: { kind: 'currency', code: 'USD' }, used: Number((total - remaining).toFixed(4)), remaining, total, sourcePercent: null, unlimited: false, expiresAt: '2027-09-07T00:21:04+08:00', neverExpires: false, window: { durationSeconds: id === 'daily' ? 86400 : 604800, resetsAt, recovery: 'fixed' }, missingReason: null });
   const readings = {
     glm: { measuredAt: '2026-11-23T14:42:00+08:00', metrics: [metric('daily', 120, 116.318, null), metric('weekly', 600, 481.7364, '2026-11-30T00:00:00+08:00')] },
     claude: { measuredAt: '2026-12-23T17:15:00+08:00', metrics: [metric('daily', 120, -0.3612, null), metric('weekly', 600, 478.6035, '2026-12-29T11:00:00+08:00')] },
   };
-  const queries = Object.keys(readings).map((id) => ({ id: `quota-${id}`, version: 1, generation: 1, credentials: [], config: { schemaVersion: 1, label: 'Sub2API · Key 可见额度', site: host, identity: { profileId: id, accountId: null, contextId: null, subject: 'plan', subjectId: null }, program: { kind: 'javascript', source: '' }, parameters: {}, targets: [], enabled: true, refreshIntervalSeconds: 0 } }));
+  const queries = Object.keys(readings).map((id) => ({ id: `quota-${id}`, version: 1, generation: 1, credentials: [], config: { schemaVersion: 1, label: 'Sub2API · Key 可见额度', site: host, identity: { profileId: id, accountId: null, contextId: null, subject: 'plan', subjectId: null }, program: { kind: 'builtin', provider: 'sub2api', templateVersion: 1 }, parameters: {}, targets: [], enabled: true, refreshIntervalSeconds: 0 } }));
   const caches = queries.map((query) => {
     const { measuredAt, metrics } = readings[query.config.identity.profileId];
-    return { queryId: query.id, generation: 1, success: { execution: { kind: 'saved', queryId: query.id, generation: 1, identity: query.config.identity }, source: 'javascript:v1', attemptedAt: measuredAt, measuredAt, result: { schemaVersion: 1, status: 'success', metrics, errors: [] } }, attemptedAt: measuredAt, errors: [], nextAllowedAt: 0, nextAutoAt: 0, failures: 0, authPaused: false, refreshing: false };
+    return { queryId: query.id, generation: 1, success: { execution: { kind: 'saved', queryId: query.id, generation: 1, identity: query.config.identity }, source: 'builtin:sub2api:1', attemptedAt: measuredAt, measuredAt, result: { schemaVersion: 1, status: 'success', metrics, errors: [] } }, attemptedAt: measuredAt, errors: [], nextAllowedAt: 0, nextAutoAt: 0, failures: 0, authPaused: false, refreshing: false };
   });
   const bridge = '@example/claude-code-acp';
   return {

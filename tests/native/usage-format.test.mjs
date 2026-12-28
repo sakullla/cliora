@@ -30,7 +30,7 @@ globalThis.__clioraUsageI18n = {
 };
 const displaySource = readFileSync(new URL('src/features/tools/usageDisplay.ts', root), 'utf8')
   .replace("import i18n from '../../i18n';", 'const i18n = globalThis.__clioraUsageI18n;');
-const { usageAmounts, usageLevel, usagePercent, usageReading, usageReset, usageUnit } = await moduleFrom(displaySource, 'usageDisplay.ts');
+const { usageAmounts, usageLevel, usagePercent, usageReading, usageReset, usageResetShort, usageUnit, usageWindow } = await moduleFrom(displaySource, 'usageDisplay.ts');
 const metric = { used: null, remaining: null, total: null, sourcePercent: null, unlimited: false, unit: { kind: 'credits' }, window: null };
 
 test("usage quota and token/cost formatters across locales", () => {
@@ -99,6 +99,16 @@ test("usage quota and token/cost formatters across locales", () => {
   assert.equal(usageReset({ ...metric, expiresAt: '2026-10-02T12:00:00Z' }, now), '');
   assert.match(usageReset({ ...metric, window: { recovery: 'rolling', resetsAt: '2026-10-02T11:00:00Z' } }, now), /滚动恢复时间已到，待刷新/);
   assert.match(usageReset({ ...metric, window: { recovery: 'fixed', resetsAt: '2026-10-02T14:00:00Z' } }, now), /^重置：2 小时后$/);
+  })();
+
+  // a row says a reset that is due in one word, and a week is not a number of hours
+  (() => {
+  const window = { recovery: 'fixed', durationSeconds: 604800, resetsAt: '2026-10-02T11:00:00Z' };
+  assert.equal(usageResetShort({ window }, Date.parse('2026-10-02T12:00:00Z')), '待刷新');
+  assert.equal(usageResetShort({ window: { ...window, resetsAt: null } }, 0), '');
+  assert.equal(usageWindow({ window }), '7 天窗口');
+  assert.equal(usageWindow({ window: { ...window, durationSeconds: 86400 } }), '24 小时窗口');
+  assert.equal(usageWindow({ window: null }), '');
   })();
 
   // a window without a reset time never leaves a bare reset label

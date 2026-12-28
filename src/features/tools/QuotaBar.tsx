@@ -13,6 +13,7 @@ export function QuotaBar({
   unlimited = false,
   ariaLabel,
   inline = false,
+  stacked = false,
   note,
 }: {
   label?: string;
@@ -26,6 +27,8 @@ export function QuotaBar({
   ariaLabel: string;
   /** One line: name, bar, what is left and a note. The used share moves to the tooltip. */
   inline?: boolean;
+  /** The name has a line of its own; what is left and what is used stand at the two ends of the next one. */
+  stacked?: boolean;
   note?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -57,12 +60,12 @@ export function QuotaBar({
     <span className={styles.note}>{warning}{note}</span>
   </div>;
   return (
-    <div className={styles.wrap} data-level={level} data-health={health}>
+    <div className={styles.wrap} data-stacked={stacked || undefined} data-level={level} data-health={health}>
       {(label || left || used || level !== 'normal') && (
         <div className={styles.head}>
           {label && <span className={styles.label} title={label}>{label}</span>}
           {warning}
-          {(left || used) && <span className={styles.value} data-unlimited={unlimited || undefined}>{left && <strong>{left}</strong>}{left && used && ' · '}{used && <span>{used}</span>}</span>}
+          {(left || used) && <span className={styles.value} data-unlimited={unlimited || undefined}>{left && <strong>{left}</strong>}{left && used && (stacked ? ' ' : ' · ')}{used && <span>{used}</span>}</span>}
         </div>
       )}
       {track}

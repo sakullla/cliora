@@ -50,11 +50,17 @@ export function usageAmounts(metric: UsageMetric): string[] {
     metric.total !== null ? i18n.t('tools.quota.total', { amount: usageAmount(metric.total), unit }) : '',
   ].filter(text => text && text !== left);
 }
+/** How long the window of a limit is; several whole days are said as days. */
+export function usageWindow(metric: Pick<UsageMetric, 'window'>): string {
+  const hours = (metric.window?.durationSeconds ?? 0) / 3600;
+  if (!hours) return '';
+  return hours > 24 && hours % 24 === 0 ? i18n.t('tools.quota.windowDays', { days: usageAmount(hours / 24) }) : i18n.t('tools.quota.windowHours', { hours: usageAmount(hours) });
+}
 /** The same as short as a row needs it. An unknown recovery only ends its window; it never promises a reset. The tooltip has the whole sentence. */
 export function usageResetShort(metric: Pick<UsageMetric, 'window'>, now: number): string {
   const resetsAt = metric.window?.resetsAt;
   const minutes = resetsAt ? Math.ceil((Date.parse(resetsAt) - now) / 60_000) : 0;
-  if (minutes <= 0) return usageReset(metric, now);
+  if (minutes <= 0) return resetsAt ? i18n.t('tools.usage.shortDue') : '';
   const [days, hours, rest] = [Math.floor(minutes / 1440), Math.floor(minutes % 1440 / 60), minutes % 60];
   const duration = i18n.t(days ? hours ? 'tools.usage.shortDaysHours' : 'tools.usage.shortDays' : hours ? rest ? 'tools.usage.shortHoursMinutes' : 'tools.usage.shortHours' : 'tools.usage.shortMinutes', { days, hours, rest, minutes });
   const recovery = metric.window?.recovery;

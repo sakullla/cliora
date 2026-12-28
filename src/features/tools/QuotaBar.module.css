@@ -125,3 +125,7 @@
     transition: none;
   }
 }
+
+/* ---------- A card of the details: name, then the numbers at both ends, then the bar ---------- */
+.wrap[data-stacked] .head { justify-content: space-between; gap: var(--space-0_5) var(--space-2); }
+.wrap[data-stacked] .value { display: flex; flex: 1 0 100%; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--space-2); min-width: 0; white-space: normal; }

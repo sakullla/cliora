@@ -8,7 +8,7 @@ import type { AuthAccount } from '../../types/accounts';
 import type { CredentialDraft, DraftTestReport, QueryConfig, UsageCache, UsageMetric, UsagePreset, UsageQuery, UsageQueryDraft, UsageResult, UsageSample } from '../../types/usage';
 import { GuideDialog } from '../../components/GuideDialog';
 import { CodeEditor } from '../../components/CodeEditor';
-import { usageAmount, usageAmounts, usageLevel, usagePercent, usageReading, usageReset, usageResetShort, usageUnit } from './usageDisplay';
+import { usageAmounts, usageLevel, usagePercent, usageReading, usageReset, usageResetShort, usageUnit, usageWindow } from './usageDisplay';
 import { BurnDown, depletionBeforeReset } from './UsageBurnDown';
 import { QuotaBar } from './QuotaBar';
 import { saveShortcutHint } from '../../lib/shortcut';
@@ -205,11 +205,12 @@ export const queryLabel = (query: UsageQuery) => query.config.program.kind === '
  *  test report share one layout: the name with what is left and used, one progress bar, then the
  *  reset time. `detail` adds the exact values, window, expiry and trend; the summary keeps only the
  *  warning that the quota runs out before it resets. */
-function QuotaMetric({ metric, label, now, samples, detail = false, outdated }: { metric: UsageMetric; label: string; now: number; samples?: UsageSample[]; detail?: boolean; outdated?: ReactNode }) {
+function QuotaMetric({ metric, label, now, samples, detail = false, sharedExpiry = false, outdated }: { metric: UsageMetric; label: string; now: number; samples?: UsageSample[]; detail?: boolean; /** The expiry is said once for all cards. */ sharedExpiry?: boolean; outdated?: ReactNode }) {
   const { t } = useTranslation();
   const { left, used } = usageReading(metric, !detail);
+  const expiryText = metric.expiresAt ? t('tools.quota.expiresAt', { time: date(metric.expiresAt) }) : metric.neverExpires && !metric.unlimited ? t('tools.quota.neverExpires') : '';
   const resetText = metric.unlimited ? '' : usageReset(metric, now);
-  const windowText = [metric.window?.durationSeconds ? t('tools.quota.windowHours', { hours: usageAmount(metric.window.durationSeconds / 3600) }) : '', usageReset(metric, now)].filter(Boolean).join(' · ');
+  const windowText = [usageWindow(metric), usageReset(metric, now)].filter(Boolean).join(' · ');
   const depletion = !detail && samples ? depletionBeforeReset(metric, samples, now) : null;
   const level = usageLevel(metric);
   const amounts = usageAmounts(metric);
@@ -219,21 +220,24 @@ function QuotaMetric({ metric, label, now, samples, detail = false, outdated }: 
     <QuotaBar inline label={label} percent={usagePercent(metric)} left={left} used={used} level={level} unlimited={metric.unlimited} ariaLabel={t('tools.quota.percentAria', { label })}
       note={outdated || depletion ? <>{outdated && <span className={styles.outdated} data-short={level !== 'normal' || !!depletion || undefined}>{outdated}</span>}{depletion && <span className={styles.depletion} data-quota-depletion><Icon name="alert" size={12} /><span>{t('tools.burnDown.beforeReset', { duration: depletion })}</span></span>}</> : level === 'normal' && resetText ? <span className={styles.reset} title={`${usageResetShort(metric, now)} · ${resetText}`}>{usageResetShort(metric, now)}</span> : undefined} />
   </div>;
-  return <div className={styles.summaryMetric} data-quota-metric={metric.id} data-detail data-level={level}>
-    <QuotaBar label={label} percent={usagePercent(metric)} left={left} used={used} level={level} unlimited={metric.unlimited} ariaLabel={t('tools.quota.percentAria', { label })} />
+  return <div className={styles.summaryMetric} title={t(`tools.quota.subject.${metric.subject}`) + t('tools.quota.unitSuffix', { unit: usageUnit(metric) })} data-quota-metric={metric.id} data-detail data-level={level}>
+    <QuotaBar stacked label={label} percent={usagePercent(metric)} left={left} used={usageReading(metric, true).used} level={level} unlimited={metric.unlimited} ariaLabel={t('tools.quota.percentAria', { label })} />
     <>
-      <small>{t(`tools.quota.subject.${metric.subject}`)}{t('tools.quota.unitSuffix', { unit: usageUnit(metric) })}</small>
       {amounts.length > 0 && <span className={styles.values}>{amounts.map(amount => <span key={amount}>{amount}</span>)}</span>}
       {metric.missingReason && metric.missingReason !== left && <small>{metric.missingReason}</small>}
       {windowText && <small>{windowText}</small>}
-      {metric.expiresAt && <small>{t('tools.quota.expiresAt', { time: date(metric.expiresAt) })}</small>}{metric.neverExpires && !metric.unlimited && <small>{t('tools.quota.neverExpires')}</small>}
+      {!sharedExpiry && expiryText && <small>{expiryText}</small>}
     </>
     {samples && <BurnDown metric={metric} label={label} samples={samples} now={now} />}
   </div>;
 }
-export function UsageMetrics({ result, now = Date.now(), program, samples }: { result: UsageResult; now?: number; program?: QueryConfig['program']; samples?: UsageSample[] }) {
+/** Several limits of one plan end together: the same date on every card says nothing new. */
+const expiryOfAll = ({ metrics }: UsageResult) => metrics.length > 1 && metrics.every(metric => metric.expiresAt === metrics[0].expiresAt) ? metrics[0].expiresAt : null;
+/** `expiryShown`: the place around the cards says an expiry that all of them share. */
+export function UsageMetrics({ result, now = Date.now(), program, samples, expiryShown = false }: { result: UsageResult; now?: number; program?: QueryConfig['program']; samples?: UsageSample[]; expiryShown?: boolean }) {
+  const sharedExpiry = !!expiryOfAll(result);
   return <div className={styles.summaryMetrics}>
-    {result.metrics.map(metric => <QuotaMetric key={metric.id} detail metric={metric} label={usageMetricLabel(program, metric)} now={now} samples={samples} />)}
+    {result.metrics.map(metric => <QuotaMetric key={metric.id} detail sharedExpiry={sharedExpiry && expiryShown} metric={metric} label={usageMetricLabel(program, metric)} now={now} samples={samples} />)}
     {result.errors.map((e, i) => <p className={styles.error} key={i}>{e.message}</p>)}
   </div>;
 }
@@ -293,8 +297,8 @@ export function ProfileQuota({ profileId, profileVersion, profileAccountId, tool
             <span className="sr-only">{t('tools.quota.detail')}</span>
             {snapshot ? <div className={styles.lines}>{primary.map((metric, index) => <QuotaMetric key={metric.id} metric={metric} outdated={index ? undefined : !q.config.enabled ? <span className={styles.updated}>{t('tools.quota.disabled')}</span> : stale && <span className={styles.updated} title={t('tools.quota.updatedExpired', { time: date(snapshot.measuredAt!) })}><Icon name="clock" size={12} /><span>{t('tools.quota.expired')}</span></span>} label={usageMetricLabel(q.config.program, metric)} now={now} samples={state.samples[q.id] ?? []} />)}{more > 0 && <span className={styles.more}><span>{t('tools.quota.more', { count: more })}</span><Icon name="chevronDown" size={12} /></span>}</div> : <small className={styles.noReading} data-awaited={!cache?.errors.length && !cache?.authPaused && q.config.enabled || undefined}>{cache?.refreshing ? t('tools.quota.querying') : !q.config.enabled ? t('tools.quota.enableFirst') : t('tools.quota.noData')}</small>}
           </summary>
-          {snapshot && expanded.has(q.id) && <UsageMetrics result={snapshot.result} now={now} program={q.config.program} samples={state.samples[q.id] ?? []} />}
-          <div className={styles.metadata}>{q.config.program.kind === 'profile_builtin' && <small className={styles.linked}>{t('tools.quota.linked')}</small>}<small>{!q.config.enabled ? t('tools.quota.disabled') : q.config.refreshIntervalSeconds ? t('tools.quota.autoRefresh', { minutes: q.config.refreshIntervalSeconds / 60 }) : t('tools.quota.manual')}</small>{snapshot?.measuredAt && <small>{t('tools.quota.lastSuccess', { time: date(snapshot.measuredAt) })}</small>}{cache?.attemptedAt && cache.errors.length > 0 && <small>{t('tools.quota.lastAttempt', { time: date(cache.attemptedAt) })}</small>}<small>{t('tools.quota.source', { site: q.config.site })}{snapshot && ` · ${snapshot.source}`}</small></div>
+          {snapshot && expanded.has(q.id) && <UsageMetrics expiryShown result={snapshot.result} now={now} program={q.config.program} samples={state.samples[q.id] ?? []} />}
+          <div className={styles.metadata}>{q.config.program.kind === 'profile_builtin' && <small className={styles.linked}>{t('tools.quota.linked')}</small>}<small>{!q.config.enabled ? t('tools.quota.disabled') : q.config.refreshIntervalSeconds ? t('tools.quota.autoRefresh', { minutes: q.config.refreshIntervalSeconds / 60 }) : t('tools.quota.manual')}</small>{snapshot?.measuredAt && <small>{t('tools.quota.lastSuccess', { time: date(snapshot.measuredAt) })}</small>}{cache?.attemptedAt && cache.errors.length > 0 && <small>{t('tools.quota.lastAttempt', { time: date(cache.attemptedAt) })}</small>}{snapshot && expiryOfAll(snapshot.result) && <small>{t('tools.quota.expiresAt', { time: date(expiryOfAll(snapshot.result)!) })}</small>}<small title={snapshot?.source}>{t('tools.quota.source', { site: q.config.site.replace(/^https:\/\//, '') })}</small></div>
         </details>
         <div className={styles.refreshActions}>{cache?.refreshing ? <span className={styles.refreshing} role="status">{t('tools.quota.refreshing')}</span> : <IconButton size="sm" className={styles.refresh} aria-label={cooldown > 0 ? t('tools.quota.cooldown', { seconds: cooldown }) : t('tools.quota.refresh')} title={cooldown > 0 ? t('tools.quota.cooldown', { seconds: cooldown }) : t('tools.quota.refresh')} onClick={() => void refresh(q)} disabled={!q.config.enabled || cooldown > 0} icon={<Icon name="refresh" size={14} />} />}{cache?.refreshing && <Button variant="ghost" size="sm" onClick={() => void refresh(q, true)}>{t('tools.quota.stop')}</Button>}</div>
         {cache?.authPaused && <p className={styles.error}>{t('tools.quota.authPaused')}</p>}

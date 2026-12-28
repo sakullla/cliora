@@ -138,3 +138,38 @@ test('official quota selects only profile OAuth identity and hides script creden
 
 /** Records → Usage with one day of usage and every data-boundary kind present. */
 
+
+for (const width of [860, 1003, 1280]) test(`limits of one plan are told apart and stay inside their cards at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 780 });
+  await page.addInitScript(() => {
+    // The names, numbers and dates that a Sub2API site returns.
+    const plan = (period: string, total: number, used: number, hours: number) => ({ id: `sub2api-plan-${period}`, label: `Key 所属套餐 · ${period}`, subject: 'plan', subjectId: null,
+      unit: { kind: 'currency', code: 'USD' }, used, remaining: total - used, total, sourcePercent: null, unlimited: false, expiresAt: '2027-09-06T16:21:04Z', neverExpires: false,
+      window: { durationSeconds: hours * 3600, resetsAt: period === 'weekly' ? '2020-01-01T00:00:00Z' : null, recovery: 'fixed' }, missingReason: null });
+    let harness: any;
+    Object.defineProperty(window, 'quotaHarness', { configurable: true, get: () => harness, set: (value) => {
+      harness = value;
+      value.queries[0].config.program = { kind: 'builtin', provider: 'sub2api', templateVersion: 1 };
+      value.cache[0].success.result.metrics = [plan('daily', 120, 3.738, 24), plan('weekly', 600, 118.0749, 168)];
+    } });
+  });
+  await setup(page);
+  const summary = page.locator('[data-quota-summary]').first();
+  for (const name of ['每日额度', '每周额度']) {
+    const label = summary.getByText(name, { exact: true });
+    await expect(label).toBeVisible();
+    expect(await label.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  }
+  await expect(summary.getByText('待刷新', { exact: true })).toBeVisible();
+  await openDetails(page);
+  const cards = page.locator('[data-quota-metric][data-detail]');
+  await expect(cards).toHaveCount(2);
+  await expect(cards.nth(1)).toContainText('7 天窗口 · 重置时间已到，待刷新');
+  // The numbers were pushed out of the card to the left.
+  expect(await cards.evaluateAll((nodes) => nodes.flatMap((card) => {
+    const box = card.getBoundingClientRect();
+    return [...card.querySelectorAll('*')].filter((node) => { const own = node.getBoundingClientRect(); return own.left < box.left || own.right > box.right; }).map((node) => node.textContent);
+  }))).toEqual([]);
+  // Both limits end with the plan, which is said once.
+  await expect(page.getByText(/有效期至/)).toHaveCount(1);
+});

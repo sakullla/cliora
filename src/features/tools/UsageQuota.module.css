@@ -25,7 +25,7 @@
 .quotaDetails[open] > summary > .lines { display: none; }
 .lines { display: grid; grid-template-columns: minmax(min(84px, 24cqw), 1fr) var(--quota-bar) minmax(var(--quota-value), max-content) minmax(0, var(--quota-note)); align-items: center; gap: var(--space-0_75) var(--space-2); min-width: 0; }
 @container (max-width: 420px) {
-  .lines { --quota-bar: 48px; --quota-note: clamp(72px, 24cqw, 116px); grid-template-columns: minmax(min(64px, 20cqw), 1fr) var(--quota-bar) max-content minmax(0, var(--quota-note)); gap: var(--space-0_75) var(--space-1_25); }
+  .lines { --quota-bar: 48px; --quota-note: clamp(72px, 31cqw, 116px); grid-template-columns: fit-content(max(64px, 34cqw)) minmax(var(--quota-bar), 1fr) max-content minmax(0, var(--quota-note)); gap: var(--space-0_75) var(--space-1_25); }
 }
 .metricLine { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; min-width: 0; }
 .more { grid-column: 1 / -1; display: inline-flex; align-items: center; gap: var(--space-0_75); width: fit-content; padding-top: var(--space-0_5); color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; line-height: var(--quota-line); transition: color var(--fast) var(--ease); }
@@ -58,7 +58,7 @@
   .query[data-refreshing="true"] { grid-template-columns: minmax(0, 1fr); }
   .query[data-refreshing="true"] > .refreshActions { grid-column: 1; grid-row: 2; justify-self: end; height: var(--control-h-xs); }
 }
-.summaryMetrics { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2_5); align-items: start; }
+.summaryMetrics { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2_5); }
 @container (min-width: 432px) {
   .summaryMetrics { grid-template-columns: repeat(auto-fit, minmax(min(212px, 100%), 1fr)); gap: var(--space-2_5) var(--space-3); }
 }
@@ -73,7 +73,7 @@
 .burnDownPlot > div > span { position: absolute; width: 4px; height: 4px; border-radius: 50%; background: currentColor; transform: translate(-50%, -50%); }
 .burnDownPlot > div > span.burnDownLast { width: 7px; height: 7px; }
 .burnDown figcaption small { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
-.metadata { display: flex; flex-wrap: wrap; gap: var(--space-0_5) var(--space-4); padding-top: var(--space-2_5); color: var(--text-3); overflow-wrap: anywhere; }
+.metadata { display: flex; flex-wrap: wrap; gap: var(--space-0_5) var(--space-4); padding: var(--space-2_5) var(--space-1) 0; color: var(--text-3); overflow-wrap: anywhere; }
 .metadata small { font-size: var(--fs-caption); font-weight: var(--fw-regular); color: var(--text-3); }
 /* Expanded details reuse the summary layout; only the readings below the bar differ. */
 .quotaDetails > .summaryMetrics { padding-top: var(--space-2); color: var(--text); }
