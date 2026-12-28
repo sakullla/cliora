@@ -46,6 +46,18 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtorLike | null {
   return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
 }
 
+function isInsecureContext(): boolean {
+  return typeof window !== 'undefined' && window.isSecureContext === false;
+}
+
+function voiceErrorKey(code: string) {
+  if (code === 'not-allowed' || code === 'service-not-allowed') return 'chat.voiceDenied' as const;
+  if (code === 'network') return 'chat.voiceNetwork' as const;
+  if (code === 'audio-capture') return 'chat.voiceNoMic' as const;
+  if (code === 'aborted' || code === 'no-speech') return null;
+  return 'acp.voice.error' as const;
+}
+
 /**
  * Speech to text with the recognition of the browser. The words go to `onText` for the draft; nothing is ever
  * sent. Leaving the conversation, losing `allowed` or an error stops it; what was heard until then is kept.
@@ -101,20 +113,26 @@ export function useVoiceDictation({
     if (!allowed) abort();
   }, [allowed, abort]);
 
-  /** Ends the dictation and keeps what was heard. */
+  /** Ends the dictation and immediately keeps what was heard. */
   const stop = useCallback(() => {
+    const recognition = recognitionRef.current;
+    if (!recognition) return;
+    recognition.onresult = null;
+    recognition.onerror = null;
+    recognition.onend = null;
+    finish();
     try {
-      recognitionRef.current?.stop();
+      recognition.stop();
     } catch {
       // It has stopped already.
     }
-  }, []);
+  }, [finish]);
 
   const start = () => {
     if (!allowed || recognitionRef.current) return;
     const Recognition = getSpeechRecognitionCtor();
     if (!Recognition) {
-      onToast(t('chat.voiceUnsupported'));
+      onToast(t(isInsecureContext() ? 'chat.voiceInsecureContext' : 'chat.voiceUnsupported'));
       return;
     }
     try {
@@ -136,8 +154,8 @@ export function useVoiceDictation({
       };
       recognition.onerror = (event) => {
         finish();
-        if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') onToast(t('chat.voiceDenied'));
-        else if (event?.error !== 'aborted' && event?.error !== 'no-speech') onToast(t('acp.voice.error'));
+        const key = voiceErrorKey((event?.error ?? '').toLowerCase());
+        if (key) onToast(t(key));
       };
       recognition.onend = () => {
         if (recognitionRef.current === recognition) finish();

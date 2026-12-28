@@ -26,6 +26,17 @@ export const terminalZh = {
   'terminal.closeTerminal': '关闭终端',
   'terminal.closeConfirmTitle': '关闭终端？',
   'terminal.closeConfirmBody': '电脑上正在运行的进程会被终止，无法撤销。',
+  'terminal.findOutput': '查找输出',
+  'terminal.searchPlaceholder': '搜索终端缓冲',
+  'terminal.searchNoMatches': '无匹配',
+  'terminal.searchCount': '{{current}}/{{total}}',
+  'terminal.searchPrev': '上一处',
+  'terminal.searchNext': '下一处',
+  'terminal.historyTitle': '近期命令',
+  'terminal.historyButton': '命令历史',
+  'terminal.historyNote': '仅保存在当前会话内存中，关闭终端后自动清除。',
+  'terminal.openLinkTitle': '打开链接？',
+  'terminal.openLinkAction': '在新窗口打开',
 } as const;
 
 export const terminalEn: Record<keyof typeof terminalZh, string> = {
@@ -54,4 +65,15 @@ export const terminalEn: Record<keyof typeof terminalZh, string> = {
   'terminal.closeTerminal': 'Close terminal',
   'terminal.closeConfirmTitle': 'Close the terminal?',
   'terminal.closeConfirmBody': 'The process running on the computer is stopped. This cannot be undone.',
+  'terminal.findOutput': 'Find in output',
+  'terminal.searchPlaceholder': 'Search terminal output',
+  'terminal.searchNoMatches': 'No matches',
+  'terminal.searchCount': '{{current}}/{{total}}',
+  'terminal.searchPrev': 'Previous match',
+  'terminal.searchNext': 'Next match',
+  'terminal.historyTitle': 'Recent commands',
+  'terminal.historyButton': 'Command history',
+  'terminal.historyNote': 'Kept in memory for this session only and cleared on close.',
+  'terminal.openLinkTitle': 'Open link?',
+  'terminal.openLinkAction': 'Open in new tab',
 };

@@ -75,8 +75,11 @@ export const AcpDiffCommentsContext = createContext<AcpDiffCommentsContextValue 
 
 function storageHandle(): Storage | null {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return null;
-    return window.localStorage;
+    if (typeof window !== 'undefined' && window.localStorage) return window.localStorage;
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
+      return globalThis.localStorage;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -440,6 +443,25 @@ export function clearDiffComments(sessionId: string): void {
   commentsBySession.delete(key);
   persistComments();
   notifyCommentListeners();
+}
+
+/** Clears all persisted diff comments whose session key starts with `prefix` (e.g. `<hostId>::`). */
+export function clearDiffCommentsByPrefix(prefix: string): number {
+  const normalized = prefix.trim();
+  if (!normalized) return 0;
+  ensureHydrated();
+  let removed = 0;
+  for (const key of [...commentsBySession.keys()]) {
+    if (key.startsWith(normalized)) {
+      commentsBySession.delete(key);
+      removed += 1;
+    }
+  }
+  if (removed > 0) {
+    persistComments();
+    notifyCommentListeners();
+  }
+  return removed;
 }
 
 export function remapDiffComments(fromSessionId: string, toSessionId: string): void {

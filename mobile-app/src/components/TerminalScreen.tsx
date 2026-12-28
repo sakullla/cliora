@@ -19,10 +19,29 @@ import {
   ptyBytesPastEnd,
   type CapabilitySet,
 } from '../models/companionModels';
+import {
+  extractSafeHttpLinks,
+  loadTerminalFontSize,
+  sanitizeSafeHttpUrl,
+  saveTerminalFontSize,
+  searchTerminalBuffer,
+  stepSearchIndex,
+  TERMINAL_FONT_SIZE_MAX,
+  TERMINAL_FONT_SIZE_MIN,
+  TerminalCommandHistory,
+  type TerminalSearchMatch,
+} from '../models/terminalTools';
 import type { PtyGridState, WorkbenchSession } from '../types/companion';
 import { BottomSheet } from './BottomSheet';
 import { copyTextToClipboard } from './clipboard';
-import { IconArrowUp, IconKeyboard, IconMoreHorizontal } from './Icons';
+import {
+  IconArrowUp,
+  IconChevronDown,
+  IconChevronUp,
+  IconKeyboard,
+  IconMoreHorizontal,
+  IconX,
+} from './Icons';
 import { useMobileTheme } from './MobileThemeProvider';
 import { ToolIcon } from './ToolIcon';
 import { Button, IconButton, ListGroup, ListRow, PageHeader, SwitchRow } from './ui';
@@ -43,8 +62,6 @@ type Props = {
   onBack: () => void;
 };
 
-const MIN_FONT_SIZE = 11;
-const MAX_FONT_SIZE = 20;
 const HINT_KEY = 'cliora.mobile.terminal.widthHintShown';
 const NOTE_MS = 4000;
 const EXTRA_COMBO_SHORTCUTS: ReadonlyArray<{ id: string; label: string; seq: string }> = [
@@ -86,11 +103,13 @@ export default function TerminalScreen({
   const { resolvedTheme } = useMobileTheme();
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const mount = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const terminal = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const composingRef = useRef(false);
   const end = useRef(0);
   const consumed = useRef(0);
+  const historyRef = useRef(new TerminalCommandHistory());
   const chunks = usePtyLiveOutput(hostId, sessionId);
   const reconnect = usePtyReconnectReplay(hostId, sessionId);
 
@@ -106,13 +125,22 @@ export default function TerminalScreen({
   const [widthMode, setWidthMode] = useState<PtyWidthMode>('desktop');
   const [widthBusy, setWidthBusy] = useState(false);
   const [gridState, setGridState] = useState<PtyGridState | null>(null);
-  const [fontSize, setFontSize] = useState(13);
+  const [fontSize, setFontSize] = useState(() => loadTerminalFontSize());
+  const initialFontSizeRef = useRef(fontSize);
   const [ctrlArmed, setCtrlArmed] = useState(false);
   const [altArmed, setAltArmed] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [closing, setClosing] = useState(false);
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchMatches, setSearchMatches] = useState<TerminalSearchMatch[]>([]);
+  const [searchCursor, setSearchCursor] = useState(0);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyItems, setHistoryItems] = useState<string[]>([]);
+  const [pendingLink, setPendingLink] = useState<string | null>(null);
 
   const gridRef = useRef<PtyGridState | null>(null);
   gridRef.current = gridState;
@@ -122,16 +150,45 @@ export default function TerminalScreen({
   const isRunning = Boolean(session?.running);
   const writable = ready && capabilities.canWritePty && isRunning && !sending;
   const canTakeWidth = ready && capabilities.canTakePtyWidth && isRunning && !widthBusy;
+  const anySheetOpen = moreOpen || shortcutsOpen || closeConfirmOpen || historyOpen || pendingLink !== null;
+
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchMatches([]);
+    setSearchCursor(0);
+    terminal.current?.clearSelection();
+  }, []);
+
+  useBackHandler(
+    BACK_PRIORITY.SESSION_SUBVIEW,
+    searchOpen && !anySheetOpen,
+    () => {
+      closeSearch();
+      return true;
+    },
+    { id: `pty-search-${sessionId}` },
+  );
 
   useBackHandler(
     BACK_PRIORITY.SESSION,
-    !moreOpen && !shortcutsOpen && !closeConfirmOpen,
+    !anySheetOpen && !searchOpen,
     () => {
       onBack();
       return true;
     },
     { swipeBack: true, id: `pty-${sessionId}` },
   );
+
+  // Command history belongs strictly to this mounted terminal session in memory.
+  useEffect(() => {
+    const history = historyRef.current;
+    history.clear();
+    setHistoryItems([]);
+    return () => {
+      history.clear();
+    };
+  }, [hostId, sessionId]);
 
   useEffect(() => {
     if (!note) return;
@@ -151,7 +208,7 @@ export default function TerminalScreen({
     setNote(t(capabilities.canTakePtyWidth && isRunning ? 'pty.widthMenuHint' : 'pty.desktopSwipeHint'));
   }, [ready, widthMode, capabilities.canTakePtyWidth, isRunning, t]);
 
-  // Release sticky modifiers if terminal stops being writable
+  // Release sticky modifiers and history sheet if terminal stops being writable
   useEffect(() => {
     if (!writable) {
       setCtrlArmed(false);
@@ -159,25 +216,57 @@ export default function TerminalScreen({
     }
   }, [writable]);
 
-  // Mount xterm + FitAddon
+  useEffect(() => {
+    if (!capabilities.canWritePty || !isRunning) {
+      setHistoryOpen(false);
+    }
+  }, [capabilities.canWritePty, isRunning]);
+
+  // Mount xterm + FitAddon + safe http/https link provider
   useEffect(() => {
     const node = mount.current!;
     const tokens = getComputedStyle(node);
     const term = new Terminal({
       disableStdin: true,
-      fontSize: 13,
+      fontSize: initialFontSizeRef.current,
       // Room for the 5000 lines the desktop keeps and for the output after them.
       scrollback: 8000,
       fontFamily: tokens.getPropertyValue('--font-mono').trim(),
     });
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
+    const linkDisposable = term.registerLinkProvider({
+      provideLinks(bufferLineNumber, callback) {
+        const line = term.buffer.active.getLine(bufferLineNumber - 1);
+        const text = line?.translateToString(true) ?? '';
+        const found = extractSafeHttpLinks(text);
+        if (found.length === 0) {
+          callback(undefined);
+          return;
+        }
+        callback(
+          found.map((link) => ({
+            range: {
+              start: { x: link.startCol + 1, y: bufferLineNumber },
+              end: { x: link.endCol, y: bufferLineNumber },
+            },
+            text: link.url,
+            decorations: { pointerCursor: true, underline: true },
+            activate: (_event, activatedText) => {
+              const safe = sanitizeSafeHttpUrl(activatedText);
+              if (safe) setPendingLink(safe);
+            },
+          })),
+        );
+      },
+    });
     terminal.current = term;
     fitAddonRef.current = fitAddon;
     term.open(node);
     // Input goes through the field below; a tap here must not aim at the hidden one of xterm.
     if (term.textarea) term.textarea.style.pointerEvents = 'none';
     return () => {
+      linkDisposable.dispose();
       terminal.current = null;
       fitAddonRef.current = null;
       term.dispose();
@@ -212,6 +301,52 @@ export default function TerminalScreen({
     if (!term) return;
     term.options.fontSize = fontSize;
   }, [fontSize]);
+
+  const focusMatch = useCallback((matches: readonly TerminalSearchMatch[], index: number) => {
+    const term = terminal.current;
+    if (!term) return;
+    const match = matches[index];
+    if (!match) {
+      term.clearSelection();
+      return;
+    }
+    term.scrollToLine(match.line);
+    term.select(match.col, match.line, match.length);
+  }, []);
+
+  // Re-run buffer search when search bar opens or query changes.
+  useEffect(() => {
+    if (!searchOpen) return;
+    const term = terminal.current;
+    if (!term || !searchQuery.trim()) {
+      setSearchMatches([]);
+      setSearchCursor(0);
+      term?.clearSelection();
+      return;
+    }
+    const matches = searchTerminalBuffer(term.buffer.active, searchQuery);
+    setSearchMatches(matches);
+    setSearchCursor(0);
+    focusMatch(matches, 0);
+  }, [searchOpen, searchQuery, ready, focusMatch]);
+
+  const stepBufferSearch = useCallback(
+    (delta: 1 | -1) => {
+      const term = terminal.current;
+      if (!term || !searchQuery.trim()) return;
+      const matches = searchTerminalBuffer(term.buffer.active, searchQuery);
+      setSearchMatches(matches);
+      if (matches.length === 0) {
+        setSearchCursor(0);
+        term.clearSelection();
+        return;
+      }
+      const next = stepSearchIndex(searchCursor, matches.length, delta);
+      setSearchCursor(next);
+      focusMatch(matches, next);
+    },
+    [searchQuery, searchCursor, focusMatch],
+  );
 
   // Propose safe mobile cols/rows for current viewport & fontSize
   const computeTargetMobileDims = useCallback((): { cols: number; rows: number } => {
@@ -379,7 +514,13 @@ export default function TerminalScreen({
       try {
         await remoteRpc.ptyWriteInput(sessionId, encodeUtf8Base64(text), hostId);
         // The next line may have been typed while this one was on its way.
-        if (line !== undefined) setDraft((current) => (current === line ? '' : current));
+        if (line !== undefined) {
+          if (line.trim()) {
+            historyRef.current.record(line);
+            setHistoryItems([...historyRef.current.list()]);
+          }
+          setDraft((current) => (current === line ? '' : current));
+        }
       } catch (err) {
         setError(`${errorText(err)} · ${t('pty.verifyBeforeRetry')}`);
       } finally {
@@ -414,6 +555,8 @@ export default function TerminalScreen({
     setError('');
     try {
       await remoteRpc.ptyClose(sessionId, hostId);
+      historyRef.current.clear();
+      setHistoryItems([]);
       mobileSessionStore.markPtyExited(hostId, sessionId, null);
       setCloseConfirmOpen(false);
       if (onClosed) onClosed(sessionId);
@@ -439,23 +582,77 @@ export default function TerminalScreen({
 
   return (
     <div className={styles.screen} data-testid="terminal-screen" data-width-mode={widthMode}>
-      <PageHeader
-        title={
-          <span className={styles.title}>
-            {session && <ToolIcon toolId={session.toolId} size={22} />}
-            <span className={styles.name}>
-              {(session && extractDirectoryBasename(session.directory)) || t('newChat.terminal')}
+      {searchOpen ? (
+        <div className={styles.searchBar} role="search" data-testid="terminal-search-bar">
+          <input
+            type="search"
+            className={styles.searchInput}
+            value={searchQuery}
+            autoFocus
+            placeholder={t('terminal.searchPlaceholder')}
+            aria-label={t('terminal.findOutput')}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                stepBufferSearch(event.shiftKey ? -1 : 1);
+              } else if (event.key === 'Escape') {
+                event.preventDefault();
+                closeSearch();
+              }
+            }}
+            data-testid="terminal-search-input"
+          />
+          {searchQuery.trim() && (
+            <span className={styles.searchCount} role="status" data-testid="terminal-search-count">
+              {searchMatches.length > 0
+                ? t('terminal.searchCount', {
+                  current: Math.min(searchCursor + 1, searchMatches.length),
+                  total: searchMatches.length,
+                })
+                : t('terminal.searchNoMatches')}
             </span>
-          </span>
-        }
-        onBack={onBack}
-        backTestId="terminal-back"
-        actions={
-          <IconButton label={t('common.more')} onClick={() => setMoreOpen(true)} testId="terminal-more-btn">
-            <IconMoreHorizontal size={22} />
+          )}
+          <IconButton
+            label={t('terminal.searchPrev')}
+            disabled={searchMatches.length === 0}
+            onClick={() => stepBufferSearch(-1)}
+            testId="terminal-search-prev"
+          >
+            <IconChevronUp size={20} />
           </IconButton>
-        }
-      />
+          <IconButton
+            label={t('terminal.searchNext')}
+            disabled={searchMatches.length === 0}
+            onClick={() => stepBufferSearch(1)}
+            testId="terminal-search-next"
+          >
+            <IconChevronDown size={20} />
+          </IconButton>
+          <IconButton label={t('common.close')} onClick={closeSearch} testId="terminal-search-close">
+            <IconX size={20} />
+          </IconButton>
+        </div>
+      ) : (
+        <PageHeader
+          title={
+            <span className={styles.title}>
+              {session && <ToolIcon toolId={session.toolId} size={22} />}
+              <span className={styles.name}>
+                {(session && extractDirectoryBasename(session.directory)) || t('newChat.terminal')}
+              </span>
+            </span>
+          }
+          onBack={onBack}
+          backTestId="terminal-back"
+          actions={
+            <IconButton label={t('common.more')} onClick={() => setMoreOpen(true)} testId="terminal-more-btn">
+              <IconMoreHorizontal size={22} />
+            </IconButton>
+          }
+        />
+      )}
 
       <div className={styles.stage} data-toast-room>
         <div ref={viewportRef} className={styles.viewport} data-testid="terminal-viewport">
@@ -545,7 +742,18 @@ export default function TerminalScreen({
               void send(draft + '\r', draft);
             }}
           >
+            {historyItems.length > 0 && (
+              <IconButton
+                label={t('terminal.historyButton')}
+                disabled={!ready || !capabilities.canWritePty || !isRunning}
+                onClick={() => setHistoryOpen(true)}
+                testId="terminal-history-btn"
+              >
+                <IconChevronUp size={20} />
+              </IconButton>
+            )}
             <input
+              ref={inputRef}
               value={draft}
               disabled={!ready || !capabilities.canWritePty || !isRunning}
               data-testid="terminal-input"
@@ -564,6 +772,14 @@ export default function TerminalScreen({
                 if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) {
                   return;
                 }
+                if (!ctrlArmed && !altArmed && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+                  const next = historyRef.current.navigate(event.key === 'ArrowUp' ? 'prev' : 'next', draft);
+                  if (next !== null) {
+                    event.preventDefault();
+                    setDraft(next);
+                  }
+                  return;
+                }
                 if ((ctrlArmed || altArmed) && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
                   event.preventDefault();
                   sendWithModifiers(event.key);
@@ -578,6 +794,7 @@ export default function TerminalScreen({
                     return;
                   }
                 }
+                historyRef.current.resetNavigation();
                 setDraft(nextVal);
               }}
             />
@@ -615,8 +832,8 @@ export default function TerminalScreen({
             <span className={styles.fontLabel}>{t('terminal.fontSize')}</span>
             <IconButton
               label={t('terminal.fontSmaller')}
-              disabled={fontSize <= MIN_FONT_SIZE}
-              onClick={() => setFontSize((size) => size - 1)}
+              disabled={fontSize <= TERMINAL_FONT_SIZE_MIN}
+              onClick={() => setFontSize((size) => saveTerminalFontSize(size - 1))}
               testId="terminal-font-smaller"
             >
               <span className={styles.fontSmall}>A</span>
@@ -624,13 +841,22 @@ export default function TerminalScreen({
             <span className={styles.fontValue} aria-live="polite" data-testid="terminal-font-size">{fontSize}</span>
             <IconButton
               label={t('terminal.fontLarger')}
-              disabled={fontSize >= MAX_FONT_SIZE}
-              onClick={() => setFontSize((size) => size + 1)}
+              disabled={fontSize >= TERMINAL_FONT_SIZE_MAX}
+              onClick={() => setFontSize((size) => saveTerminalFontSize(size + 1))}
               testId="terminal-font-larger"
             >
               <span className={styles.fontLarge}>A</span>
             </IconButton>
           </div>
+          <ListRow
+            title={t('terminal.findOutput')}
+            disabled={!ready}
+            onClick={() => {
+              setMoreOpen(false);
+              setSearchOpen(true);
+            }}
+            testId="terminal-find-btn"
+          />
           <ListRow
             title={t('terminal.copyOutput')}
             note={t('terminal.copyHint')}
@@ -696,6 +922,55 @@ export default function TerminalScreen({
               {combo.label}
             </button>
           ))}
+        </div>
+      </BottomSheet>
+
+      <BottomSheet
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        title={t('terminal.historyTitle')}
+        testId="terminal-history-sheet"
+      >
+        <ListGroup note={t('terminal.historyNote')}>
+          {historyItems.map((command, index) => (
+            <ListRow
+              key={`${index}-${command}`}
+              title={command}
+              onClick={() => {
+                setDraft(command);
+                historyRef.current.resetNavigation();
+                setHistoryOpen(false);
+                requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+              }}
+              testId={`terminal-history-item-${index}`}
+            />
+          ))}
+        </ListGroup>
+      </BottomSheet>
+
+      <BottomSheet
+        open={pendingLink !== null}
+        onClose={() => setPendingLink(null)}
+        title={t('terminal.openLinkTitle')}
+        role="alertdialog"
+        testId="terminal-link-sheet"
+      >
+        <p className={styles.linkUrl} data-testid="terminal-link-url">{pendingLink}</p>
+        <div className={styles.closeActions}>
+          <Button onClick={() => setPendingLink(null)} data-testid="terminal-link-cancel-btn">
+            {t('common.cancel')}
+          </Button>
+          <Button
+            variant="primary"
+            onClick={() => {
+              const safe = sanitizeSafeHttpUrl(pendingLink);
+              setPendingLink(null);
+              if (safe) window.open(safe, '_blank', 'noopener,noreferrer');
+            }}
+            data-testid="terminal-link-open-btn"
+          >
+            {t('terminal.openLinkAction')}
+          </Button>
         </div>
       </BottomSheet>
 

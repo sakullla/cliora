@@ -2019,11 +2019,24 @@ export function computeViewportLayoutState(
 // ---------------------------------------------------------------------------
 
 export const MOBILE_DRAFT_STORAGE_PREFIX = 'cliora.mobile.draft';
+export const MOBILE_DRAFT_INDEX_KEY = 'cliora.mobile.draftIndex.v1';
+export const MOBILE_DRAFT_MAX_SESSIONS = 50;
+export const MOBILE_DRAFT_MAX_TOTAL_CHARS = 200 * 1024;
 
 export type DraftStorageLike = {
   getItem: (key: string) => string | null;
   setItem: (key: string, value: string) => void;
   removeItem: (key: string) => void;
+  readonly length?: number;
+  key?: (index: number) => string | null;
+};
+
+type DraftIndexEntry = {
+  key: string;
+  hostId: string;
+  sessionId: string;
+  size: number;
+  updatedAt: number;
 };
 
 function resolveDraftStorage(storage?: DraftStorageLike | null): DraftStorageLike | null {
@@ -2038,6 +2051,66 @@ function resolveDraftStorage(storage?: DraftStorageLike | null): DraftStorageLik
   return null;
 }
 
+function normalizeDraftHostId(hostId: string | null | undefined): string {
+  return (hostId ?? '').trim() || 'default';
+}
+
+function readDraftIndex(store: DraftStorageLike): DraftIndexEntry[] {
+  try {
+    const raw = store.getItem(MOBILE_DRAFT_INDEX_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const result: DraftIndexEntry[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const key = typeof rec.key === 'string' ? rec.key : '';
+      const hostId = typeof rec.hostId === 'string' ? rec.hostId : '';
+      const sessionId = typeof rec.sessionId === 'string' ? rec.sessionId : '';
+      const size = typeof rec.size === 'number' && Number.isFinite(rec.size) && rec.size >= 0 ? Math.floor(rec.size) : 0;
+      const updatedAt = typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0;
+      if (!key || !hostId || !sessionId || seen.has(key)) continue;
+      seen.add(key);
+      result.push({ key, hostId, sessionId, size, updatedAt });
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+function writeDraftIndex(store: DraftStorageLike, entries: readonly DraftIndexEntry[]): void {
+  try {
+    if (entries.length === 0) {
+      store.removeItem(MOBILE_DRAFT_INDEX_KEY);
+    } else {
+      store.setItem(MOBILE_DRAFT_INDEX_KEY, JSON.stringify(entries));
+    }
+  } catch {
+    // Best-effort index persistence.
+  }
+}
+
+function evictDraftIndexToBounds(store: DraftStorageLike, entries: DraftIndexEntry[]): DraftIndexEntry[] {
+  let totalChars = entries.reduce((sum, entry) => sum + entry.size, 0);
+  while (
+    entries.length > MOBILE_DRAFT_MAX_SESSIONS ||
+    (totalChars > MOBILE_DRAFT_MAX_TOTAL_CHARS && entries.length > 1)
+  ) {
+    const evicted = entries.shift();
+    if (!evicted) break;
+    totalChars -= evicted.size;
+    try {
+      store.removeItem(evicted.key);
+    } catch {
+      // Ignore individual removal failures during eviction.
+    }
+  }
+  return entries;
+}
+
 /**
  * Builds the canonical per-host-and-session draft key:
  * `cliora.mobile.draft.<hostId>.<sessionId>` (defaulting empty host IDs to `default`).
@@ -2049,7 +2122,7 @@ export function buildSessionDraftStorageKey(
 ): string | null {
   const sid = (sessionId ?? '').trim();
   if (!sid) return null;
-  const hid = (hostId ?? '').trim() || 'default';
+  const hid = normalizeDraftHostId(hostId);
   return `${MOBILE_DRAFT_STORAGE_PREFIX}.${hid}.${sid}`;
 }
 
@@ -2070,7 +2143,7 @@ export function loadSessionDraft(
 }
 
 /**
- * Persists a composer draft for `(hostId, sessionId)`.
+ * Persists a composer draft for `(hostId, sessionId)` with bounded LRU eviction (`50` sessions, `200 KiB` total).
  * Removes the stored entry when `draft` is empty or whitespace-only so storage stays clean.
  */
 export function saveSessionDraft(
@@ -2082,12 +2155,38 @@ export function saveSessionDraft(
   const key = buildSessionDraftStorageKey(hostId, sessionId);
   const store = resolveDraftStorage(storage);
   if (!key || !store) return false;
+  const hid = normalizeDraftHostId(hostId);
+  const sid = (sessionId ?? '').trim();
   try {
+    const index = readDraftIndex(store).filter((entry) => entry.key !== key);
     if (!draft.trim()) {
       store.removeItem(key);
-    } else {
+      writeDraftIndex(store, index);
+      return true;
+    }
+
+    const nextEntry: DraftIndexEntry = {
+      key,
+      hostId: hid,
+      sessionId: sid,
+      size: draft.length,
+      updatedAt: Date.now(),
+    };
+    index.push(nextEntry);
+    evictDraftIndexToBounds(store, index);
+
+    try {
+      store.setItem(key, draft);
+    } catch {
+      // Storage quota tight: evict older drafts and retry once.
+      while (index.length > 1) {
+        const oldest = index.shift();
+        if (!oldest) break;
+        try { store.removeItem(oldest.key); } catch { /* ignore */ }
+      }
       store.setItem(key, draft);
     }
+    writeDraftIndex(store, index);
     return true;
   } catch {
     return false;
@@ -2105,10 +2204,66 @@ export function clearSessionDraft(
   if (!key || !store) return false;
   try {
     store.removeItem(key);
+    const index = readDraftIndex(store);
+    const remaining = index.filter((entry) => entry.key !== key);
+    if (remaining.length !== index.length) {
+      writeDraftIndex(store, remaining);
+    }
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * Purges all persisted composer text drafts belonging to `hostId` (both indexed and any legacy unindexed keys).
+ * Never touches drafts of other hosts.
+ */
+export function purgeHostSessionDrafts(
+  hostId: string | null | undefined,
+  storage?: DraftStorageLike | null,
+): number {
+  const store = resolveDraftStorage(storage);
+  if (!store) return 0;
+  const hid = normalizeDraftHostId(hostId);
+  const prefix = `${MOBILE_DRAFT_STORAGE_PREFIX}.${hid}.`;
+  const removedKeys = new Set<string>();
+
+  const index = readDraftIndex(store);
+  const remaining: DraftIndexEntry[] = [];
+  for (const entry of index) {
+    if (entry.hostId === hid || entry.key.startsWith(prefix)) {
+      removedKeys.add(entry.key);
+      try { store.removeItem(entry.key); } catch { /* ignore */ }
+    } else {
+      remaining.push(entry);
+    }
+  }
+  if (remaining.length !== index.length) {
+    writeDraftIndex(store, remaining);
+  }
+
+  if (typeof store.length === 'number' && typeof store.key === 'function') {
+    const legacyKeys: string[] = [];
+    try {
+      for (let i = 0; i < store.length; i += 1) {
+        const k = store.key(i);
+        if (k && k.startsWith(prefix)) legacyKeys.push(k);
+      }
+    } catch {
+      // Ignore storage enumeration failure.
+    }
+    for (const k of legacyKeys) {
+      try {
+        store.removeItem(k);
+        removedKeys.add(k);
+      } catch {
+        // Ignore removal failure.
+      }
+    }
+  }
+
+  return removedKeys.size;
 }
 
 export const DEFAULT_DOCUMENT_TITLE = 'Cliora';

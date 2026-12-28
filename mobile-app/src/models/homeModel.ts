@@ -64,6 +64,59 @@ export type HomeList = {
   archived: HomeRow[];
 };
 
+export type NextPendingTarget = {
+  row: HomeRow;
+  /** Number of actionable pending sessions remaining (excluding the current session). */
+  remainingCount: number;
+};
+
+const ACTIONABLE_PENDING_NEEDS: ReadonlySet<HomeNeed> = new Set(['approval', 'answer', 'auth']);
+
+function isActionablePendingRow(row: HomeRow): boolean {
+  return Boolean(row.sessionId) && row.need !== null && ACTIONABLE_PENDING_NEEDS.has(row.need);
+}
+
+/**
+ * Picks the next actionable pending session for continuous cross-session / cross-host approval flow (R5).
+ *
+ * - Strictly operates on `needsYou` (desktop-only Prompt Secrets live in `secrets` and are never targets).
+ * - Excludes non-interactive failures (`need === 'failure'`) and the currently open session.
+ * - Prioritizes other pending sessions on the active computer before other connected computers, with
+ *   deterministic tie-breaking by `row.key`.
+ */
+export function findNextPendingRow(
+  needsYou: readonly HomeRow[],
+  activeHostId: string | null | undefined,
+  currentSessionId: string | null | undefined,
+): NextPendingTarget | null {
+  const activeHost = (activeHostId ?? '').trim();
+  const currentSession = (currentSessionId ?? '').trim();
+
+  const candidates = needsYou.filter((row) => {
+    if (!isActionablePendingRow(row)) return false;
+    if (!currentSession) return true;
+    const rowHost = row.otherHost ? row.otherHost.hostId.trim() : activeHost;
+    if (row.sessionId === currentSession && rowHost === activeHost) return false;
+    return true;
+  });
+
+  if (candidates.length === 0) return null;
+
+  const isOtherHost = (row: HomeRow) =>
+    Boolean(row.otherHost && (!activeHost || row.otherHost.hostId.trim() !== activeHost));
+
+  const sorted = [...candidates].sort(
+    (a, b) =>
+      Number(isOtherHost(a)) - Number(isOtherHost(b))
+      || a.key.localeCompare(b.key),
+  );
+
+  return {
+    row: sorted[0],
+    remainingCount: sorted.length,
+  };
+}
+
 type HomeListInput = {
   sessions: readonly AcpSessionSnapshot[];
   terminals: readonly WorkbenchSession[];

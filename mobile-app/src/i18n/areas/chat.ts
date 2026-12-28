@@ -163,6 +163,10 @@ export const chatZh = {
   'chat.step.cancelWorkItem': '取消此项',
   'chat.step.terminalKilled': '已请求终止子命令',
   'chat.step.workItemCancelled': '已请求取消该工作项',
+  'chat.voiceInsecureContext': '当前非安全连接（HTTP），浏览器限制原生语音听写。请改用 HTTPS 或使用系统输入法自带语音输入。',
+  'chat.voiceNetwork': '语音识别网络中断，已保留刚才识别的文字。请重试或改用系统键盘语音输入。',
+  'chat.voiceNoMic': '未检测到可用麦克风，已保留已识别文字。请检查设备权限或改用系统键盘语音输入。',
+  'chat.voiceUnavailableShort': '浏览器不支持原生听写，点击查看建议',
 } as const;
 
 export const chatEn: Record<keyof typeof chatZh, string> = {
@@ -328,4 +332,8 @@ export const chatEn: Record<keyof typeof chatZh, string> = {
   'chat.step.cancelWorkItem': 'Cancel item',
   'chat.step.terminalKilled': 'Requested command termination',
   'chat.step.workItemCancelled': 'Requested item cancellation',
+  'chat.voiceInsecureContext': 'Browser speech recognition requires HTTPS. Switch to HTTPS or use your system keyboard dictation.',
+  'chat.voiceNetwork': 'Voice recognition lost network connection. Recognized text was kept; retry or use keyboard dictation.',
+  'chat.voiceNoMic': 'No available microphone was found. Recognized text was kept; check device access or use keyboard dictation.',
+  'chat.voiceUnavailableShort': 'Unavailable in this browser; tap for tips',
 };

@@ -591,7 +591,9 @@ export function NewChatSheet({
     notices.push({ id: 'images', text: t('newChat.imagesResume'), action: [t('launch.guard.clearImages'), images.clear] });
   }
   if (images.error) notices.push({ id: 'attach', text: images.error, tone: 'problem' });
-  if (dictation.notice) notices.push({ id: 'voice-notice', text: dictation.notice, tone: 'problem' });
+  if (dictation.notice) {
+    notices.push({ id: 'voice-notice', text: dictation.notice, tone: 'problem', dismiss: { run: clearNotice } });
+  }
   if (problem) {
     notices.push({
       id: 'problem',
@@ -748,16 +750,14 @@ export function NewChatSheet({
             >
               <IconBookOpen size={20} />
             </IconButton>
-            {dictation.supported && (
-              <IconButton
-                label={t(dictation.listening ? 'chat.voiceStop' : 'chat.voiceStart')}
-                onClick={dictation.toggle}
-                disabled={submitting}
-                testId="new-chat-voice-btn"
-              >
-                {dictation.listening ? <IconMicOff size={20} /> : <IconMic size={20} />}
-              </IconButton>
-            )}
+            <IconButton
+              label={t(dictation.listening ? 'chat.voiceStop' : 'chat.voiceStart')}
+              onClick={dictation.toggle}
+              disabled={submitting}
+              testId="new-chat-voice-btn"
+            >
+              {dictation.listening ? <IconMicOff size={20} /> : <IconMic size={20} />}
+            </IconButton>
             <Button
               variant="primary"
               className={styles.start}

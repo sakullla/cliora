@@ -1,5 +1,13 @@
 import type { AcpSessionSnapshot } from '../types/companion';
-import { clearSessionDraft, loadSessionDraft, saveSessionDraft } from './companionModels.ts';
+import {
+  clearSessionDraft,
+  loadSessionDraft,
+  purgeHostSessionDrafts,
+  saveSessionDraft,
+  type DraftStorageLike,
+} from './companionModels.ts';
+
+export const MOBILE_DRAFT_STATE_PREFIX = 'cliora.mobile.draftState.';
 
 type DraftImage = { id: string; name: string; mimeType: string; dataBase64: string; size: number };
 type DraftFile = { id: string; name: string; path: string };
@@ -65,10 +73,89 @@ export function composerDraft(host: string, session: string) {
   return store;
 }
 
+function resolveStateStorage(storage?: DraftStorageLike | null): DraftStorageLike | null {
+  if (storage !== undefined) return storage;
+  try {
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Purges all persisted and in-memory composer drafts (text + draft metadata) for `hostId`.
+ * Leaves drafts belonging to other hosts untouched.
+ */
+export function purgeHostComposerDrafts(
+  hostId: string | null | undefined,
+  storage?: DraftStorageLike | null,
+): number {
+  const normalizedHost = (hostId ?? '').trim() || 'default';
+  let removed = purgeHostSessionDrafts(normalizedHost, storage);
+  const store = resolveStateStorage(storage);
+
+  const stateKeysToRemove = new Set<string>();
+  const storesToClear: Array<{ mapKey: string; entry: ReturnType<typeof createComposerDraft> }> = [];
+  if (storage === undefined) {
+    for (const [mapKey, entry] of [...stores.entries()]) {
+      try {
+        const parsed = JSON.parse(mapKey) as [string, string];
+        const entryHost = (parsed?.[0] ?? '').trim() || 'default';
+        if (entryHost === normalizedHost) {
+          storesToClear.push({ mapKey, entry });
+          stateKeysToRemove.add(`${MOBILE_DRAFT_STATE_PREFIX}${mapKey}`);
+        }
+      } catch {
+        // Ignore malformed map key.
+      }
+    }
+  }
+
+  if (store && typeof store.length === 'number' && typeof store.key === 'function') {
+    try {
+      for (let i = 0; i < store.length; i += 1) {
+        const k = store.key(i);
+        if (!k || !k.startsWith(MOBILE_DRAFT_STATE_PREFIX)) continue;
+        const suffix = k.slice(MOBILE_DRAFT_STATE_PREFIX.length);
+        try {
+          const parsed = JSON.parse(suffix) as [string, string];
+          const entryHost = (parsed?.[0] ?? '').trim() || 'default';
+          if (entryHost === normalizedHost) stateKeysToRemove.add(k);
+        } catch {
+          // Ignore unrelated keys.
+        }
+      }
+    } catch {
+      // Ignore storage enumeration failure.
+    }
+  }
+
+  if (store) {
+    for (const k of stateKeysToRemove) {
+      try {
+        if (store.getItem(k) !== null) removed += 1;
+        store.removeItem(k);
+      } catch {
+        // Ignore removal failure.
+      }
+    }
+  }
+
+  for (const { mapKey, entry } of storesToClear) {
+    entry.clear();
+    stores.delete(mapKey);
+  }
+
+  return removed;
+}
+
 // Keep image bytes and file paths in memory across session remounts. Persist
 // only opaque attachment IDs so a process restart cannot send a partial draft.
 function createComposerDraft(host: string, session: string) {
-  const key = 'cliora.mobile.draftState.' + JSON.stringify([host, session]);
+  const key = MOBILE_DRAFT_STATE_PREFIX + JSON.stringify([host, session]);
   const listeners = new Set<() => void>();
   const empty: Draft = { text: '', queueText: '', images: [], files: [], missing: [] };
   let draft: Draft = { ...empty, text: loadSessionDraft(host, session) };

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { AcpSetting } from '@cliora/features/sessions/acp/composerModel';
+import { clearDiffComments } from '@cliora/features/sessions/acp/diffCommentsModel';
 import { acpIsLive, acpTurnActive } from '@cliora/features/sessions/acpSession';
 import { runningAlternative, turnAction, type TurnAction } from '@cliora/lib/acpSendPolicy';
 import { useStickyScroll } from '../hooks/useStickyScroll';
@@ -20,6 +21,7 @@ import {
   type ReadingAnchor,
 } from '../models/companionModels';
 import { checkSubmission, composerDraft, sendRejected } from '../models/composerDraft';
+import type { HomeRow, NextPendingTarget } from '../models/homeModel';
 import { appendDraftReference } from '../models/workspaceFilesModel';
 import type {
   AcpSessionSnapshot,
@@ -30,6 +32,7 @@ import type {
 import { ApprovalDock } from './ApprovalDock';
 import { BottomSheet } from './BottomSheet';
 import { ChangesScreen } from './ChangesScreen';
+import { clearSessionNoteDrafts } from './changes/useNoteDraft';
 import { ChatComposer } from './ChatComposer';
 import { buildChatSegments, ChatTimeline } from './ChatTimeline';
 import { WorkspaceFilesScreen } from './files/WorkspaceFilesScreen';
@@ -78,6 +81,9 @@ type ChatScreenProps = {
   readingPositions: Map<string, number>;
   readingAnchors: Map<string, ReadingAnchor>;
   wideSplit?: boolean;
+  /** Next actionable pending session across the active or other connected computers (R5). */
+  nextPending?: NextPendingTarget | null;
+  onOpenNextPending?: (row: HomeRow) => void;
   renderChanges?: (props: ChatChangesSlotProps) => React.ReactNode;
   onLoadEarlierHistory: (sessionId: string) => Promise<boolean>;
   onRefreshSnapshot: (sessionId: string, requireFresh?: boolean) => Promise<AcpSessionSnapshot | null>;
@@ -132,6 +138,8 @@ function Conversation({
   readingPositions,
   readingAnchors,
   wideSplit = false,
+  nextPending = null,
+  onOpenNextPending,
   renderChanges,
   onLoadEarlierHistory,
   onRefreshSnapshot,
@@ -587,6 +595,9 @@ function Conversation({
     setBusy(true);
     try {
       await remoteRpc.acpClose(snapshot.id, hostId);
+      draftStore.clear();
+      clearSessionNoteDrafts(`${hostKey}::${snapshot.id}`);
+      clearDiffComments(`${hostKey}::${snapshot.id}`);
       setActiveSheet(null);
       // This leads back to the home page, which must not happen to somebody who reads another conversation.
       if (shownRef.current) onSessionClosed(snapshot.id);
@@ -847,6 +858,42 @@ function Conversation({
           </button>
         </div>
       )}
+      {!asked && !submission && !draft.text.trim() && nextPending && onOpenNextPending && (() => {
+        const nextRow = nextPending.row;
+        const nextTitle = nextRow.title
+          || formatToolDisplayName(nextRow.toolId, adapterCatalog)
+          || nextRow.project
+          || formatShortSessionId(nextRow.sessionId);
+        const targetLabel = nextRow.otherHost
+          ? t('approval.nextPendingHost', { title: nextTitle, host: nextRow.otherHost.hostName })
+          : nextTitle;
+        return (
+          <div
+            className={styles.nextPendingBar}
+            role="status"
+            data-toast-floor={chatPaneHidden ? undefined : ''}
+            data-testid="chat-next-pending-bar"
+          >
+            <div className={styles.nextPendingMeta}>
+              <span className={styles.nextPendingDot} aria-hidden="true" />
+              <div className={styles.nextPendingCopy}>
+                <span className={styles.nextPendingCount}>
+                  {t('approval.nextPending', { count: nextPending.remainingCount })}
+                </span>
+                <span className={styles.nextPendingTarget}>{targetLabel}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className={styles.nextPendingAction}
+              onClick={() => onOpenNextPending(nextRow)}
+              data-testid="chat-next-pending-btn"
+            >
+              {t('approval.nextPendingAction')}
+            </button>
+          </div>
+        );
+      })()}
 
       {!live ? (
         <div className={bars.ended} data-testid="chat-ended-bar">

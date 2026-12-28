@@ -58,6 +58,9 @@ export const approvalZh = {
   'approval.form.invalid': '“{{field}}”的内容不符合要求',
   'approval.form.optional': '{{field}}（可不填）',
   'approval.form.choose': '请选择',
+  'approval.nextPending': '还有 {{count}} 个会话等你处理',
+  'approval.nextPendingHost': '{{title}} · {{host}}',
+  'approval.nextPendingAction': '处理下一条',
 } as const;
 
 export const approvalEn: Record<keyof typeof approvalZh, string> = {
@@ -118,4 +121,7 @@ export const approvalEn: Record<keyof typeof approvalZh, string> = {
   'approval.form.invalid': '“{{field}}” is not valid',
   'approval.form.optional': '{{field}} (optional)',
   'approval.form.choose': 'Choose',
+  'approval.nextPending': 'Sessions waiting: {{count}}',
+  'approval.nextPendingHost': '{{title}} · {{host}}',
+  'approval.nextPendingAction': 'Handle next',
 };

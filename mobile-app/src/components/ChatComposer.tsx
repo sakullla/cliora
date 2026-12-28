@@ -457,8 +457,17 @@ export function ChatComposer({
           {snapshot.services?.files !== false && (
             <ListRow title={t('chat.add.file')} end="@" onClick={addThen(() => insert('@', ' ', true))} testId="composer-mention-btn" />
           )}
-          {voice.supported && (turnActive || hasContent) && (
-            <ListRow title={t('chat.voiceStart')} onClick={addThen(voice.start)} testId="composer-add-voice-btn" />
+          {voice.supported ? (
+            (turnActive || hasContent) && (
+              <ListRow title={t('chat.voiceStart')} onClick={addThen(voice.start)} testId="composer-add-voice-btn" />
+            )
+          ) : (
+            <ListRow
+              title={t('chat.voiceStart')}
+              note={t('chat.voiceUnavailableShort')}
+              onClick={addThen(voice.start)}
+              testId="composer-add-voice-btn"
+            />
           )}
         </ListGroup>
         <SessionSettings settings={settings} disabled={!capabilities.canControl} onChange={onChangeSetting} />

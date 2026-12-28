@@ -269,3 +269,50 @@
 .closeActions > * {
   flex: 1;
 }
+
+.searchBar {
+  flex: none;
+  min-height: var(--header-h);
+  padding: var(--safe-top) calc(var(--safe-right) + var(--space-1)) 0
+    calc(var(--safe-left) + var(--space-3));
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  background: var(--bg);
+}
+
+.searchInput {
+  flex: 1;
+  min-width: 0;
+  height: var(--touch-min);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  font-size: 16px;
+  color: var(--text);
+}
+
+.searchInput:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.searchInput::-webkit-search-cancel-button {
+  display: none;
+}
+
+.searchCount {
+  flex: none;
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.linkUrl {
+  font-family: var(--font-mono);
+  font-size: var(--fs-control);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}

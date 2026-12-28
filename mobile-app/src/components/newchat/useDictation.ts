@@ -21,6 +21,7 @@ interface RecognitionLike {
 type RecognitionCtor = new () => RecognitionLike;
 
 function recognitionCtor(): RecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
   const win = window as unknown as {
     SpeechRecognition?: RecognitionCtor;
     webkitSpeechRecognition?: RecognitionCtor;
@@ -28,32 +29,62 @@ function recognitionCtor(): RecognitionCtor | null {
   return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
 }
 
-/** Speech to text for the first message. It only adds to the draft and never sends. */
+function isInsecureContext(): boolean {
+  return typeof window !== 'undefined' && window.isSecureContext === false;
+}
+
+function dictationErrorKey(code: string) {
+  if (code === 'not-allowed' || code === 'service-not-allowed') return 'chat.voiceDenied' as const;
+  if (code === 'network') return 'chat.voiceNetwork' as const;
+  if (code === 'audio-capture') return 'chat.voiceNoMic' as const;
+  if (code === 'aborted' || code === 'no-speech') return null;
+  return 'acp.voice.error' as const;
+}
+
+/**
+ * Speech to text for the first message. It only adds to the draft and never sends.
+ * Stopping, errors, or leaving the sheet always flush any interim words heard so far.
+ */
 export function useDictation(onText: (text: string) => void) {
   const { t, locale } = useMobileI18n();
   const [listening, setListening] = useState(false);
   const [interim, setInterim] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   const current = useRef<RecognitionLike | null>(null);
+  const interimRef = useRef('');
   const onTextRef = useRef(onText);
   onTextRef.current = onText;
 
+  const showInterim = (text: string) => {
+    interimRef.current = text;
+    setInterim(text);
+  };
+
+  const finish = useCallback(() => {
+    const rest = interimRef.current;
+    current.current = null;
+    interimRef.current = '';
+    setInterim('');
+    setListening(false);
+    if (rest.trim()) onTextRef.current(rest);
+  }, []);
+
   const stop = useCallback(() => {
     const rec = current.current;
-    current.current = null;
     if (rec) {
       rec.onresult = null;
       rec.onerror = null;
       rec.onend = null;
+    }
+    finish();
+    if (rec) {
       try {
         rec.stop();
       } catch {
         // It had ended by itself.
       }
     }
-    setListening(false);
-    setInterim('');
-  }, []);
+  }, [finish]);
 
   useEffect(() => stop, [stop]);
 
@@ -64,7 +95,10 @@ export function useDictation(onText: (text: string) => void) {
     }
     setNotice(null);
     const Ctor = recognitionCtor();
-    if (!Ctor) return;
+    if (!Ctor) {
+      setNotice(t(isInsecureContext() ? 'chat.voiceInsecureContext' : 'chat.voiceUnsupported'));
+      return;
+    }
     try {
       const rec = new Ctor();
       rec.lang = locale === 'zh' ? 'zh-CN' : 'en-US';
@@ -78,19 +112,20 @@ export function useDictation(onText: (text: string) => void) {
           if (ev.results[i]?.isFinal) final += text;
           else pending += text;
         }
-        if (final) onTextRef.current(final);
-        setInterim(pending);
+        if (final.trim()) onTextRef.current(final);
+        showInterim(pending);
       };
       rec.onerror = (ev) => {
-        const code = (ev.error ?? '').toLowerCase();
-        if (code === 'not-allowed' || code === 'service-not-allowed') setNotice(t('chat.voiceDenied'));
-        else if (code !== 'aborted' && code !== 'no-speech') setNotice(t('acp.voice.error'));
+        const key = dictationErrorKey((ev.error ?? '').toLowerCase());
+        if (key) setNotice(t(key));
         stop();
       };
-      rec.onend = stop;
+      rec.onend = () => {
+        if (current.current === rec) finish();
+      };
       current.current = rec;
-      rec.start();
       setListening(true);
+      rec.start();
     } catch {
       setNotice(t('acp.voice.error'));
       stop();

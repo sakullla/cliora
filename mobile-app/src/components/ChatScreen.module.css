@@ -122,3 +122,81 @@
   font-size: var(--fs-control);
   font-weight: var(--fw-medium);
 }
+
+.nextPendingBar {
+  flex: none;
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  min-height: var(--touch-min);
+  padding: var(--space-1) calc(var(--safe-right) + var(--space-4)) var(--space-1)
+    calc(var(--safe-left) + var(--space-4));
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.nextPendingMeta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.nextPendingDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--wait);
+}
+
+.nextPendingCopy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.nextPendingCount {
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nextPendingTarget {
+  font-size: var(--fs-caption);
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nextPendingAction {
+  flex: none;
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-lg);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-semibold);
+  color: var(--accent-ink);
+  white-space: nowrap;
+}
+
+.nextPendingAction:active {
+  background: var(--row-hover);
+}
+
+@media (hover: hover) {
+  .nextPendingAction:hover {
+    background: var(--row-hover);
+  }
+}

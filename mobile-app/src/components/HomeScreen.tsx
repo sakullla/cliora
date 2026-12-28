@@ -13,7 +13,7 @@ import {
   type AdapterCatalogLookupInput,
   type CapabilitySet,
 } from '../models/companionModels';
-import { buildHomeList, type HomeRow, type HostAttention } from '../models/homeModel';
+import { buildHomeList, type HomeList, type HomeRow, type HostAttention } from '../models/homeModel';
 import type {
   AcpSessionSnapshot,
   AttentionItem,
@@ -73,6 +73,8 @@ type HomeScreenProps = {
   onOpenRow: (row: HomeRow) => void;
   onAttachRemote: (entry: RemoteSessionIndexEntry) => void;
   onOpenNewChat: () => void;
+  /** Pre-computed home list when lifted into App.tsx (avoids duplicate derivation). */
+  homeList?: HomeList;
   /** Another page is open beside the list. */
   quietNewChat?: boolean;
   /** The session beside the list in the wide layout. */
@@ -139,16 +141,19 @@ export function HomeScreen(props: HomeScreenProps) {
 
   useEffect(() => setSheet(null), [hostId]);
 
-  const list = useMemo(() => buildHomeList({
-    sessions,
-    terminals,
-    attention: live ? groupAttention(buildPinnedAttentionList(attention, secretNotices, 'local')) : [],
-    otherHosts: otherHostsAttention,
-    live,
-    activity: mobileSessionStore.getAcpActivity(hostId),
-    versions: mobileSessionStore.getAcpVersions(hostId),
-    revision: attentionRevision,
-  }), [sessions, terminals, attention, attentionRevision, secretNotices, otherHostsAttention, live, hostId]);
+  const computedList = useMemo(() => (
+    props.homeList ?? buildHomeList({
+      sessions,
+      terminals,
+      attention: live ? groupAttention(buildPinnedAttentionList(attention, secretNotices, 'local')) : [],
+      otherHosts: otherHostsAttention,
+      live,
+      activity: mobileSessionStore.getAcpActivity(hostId),
+      versions: mobileSessionStore.getAcpVersions(hostId),
+      revision: attentionRevision,
+    })
+  ), [props.homeList, sessions, terminals, attention, attentionRevision, secretNotices, otherHostsAttention, live, hostId]);
+  const list = props.homeList ?? computedList;
 
   const details = usePendingDetails(hostId, list.needsYou, online, props.currentSessionId ?? null, props.attentionDoubted);
   const pull = usePullToRefresh(scrollRef, online && syncState !== 'pending', props.onRefreshConversations);
