@@ -31,6 +31,7 @@ type FileViewerPageProps = {
   hostId: string | null;
   path: string;
   capabilities: CapabilitySet;
+  embedded?: boolean;
   onInsertToDraft?: (text: string) => void;
   onBack: () => void;
   onToast: (message: string) => void;
@@ -41,6 +42,7 @@ export function FileViewerPage({
   hostId,
   path,
   capabilities,
+  embedded = false,
   onInsertToDraft,
   onBack,
   onToast,
@@ -68,6 +70,7 @@ export function FileViewerPage({
       return;
     }
     setLoading(true);
+    setLoadingMore(false);
     setErrorKind(null);
     setSelection(null);
     try {
@@ -94,6 +97,7 @@ export function FileViewerPage({
 
   const loadMore = useCallback(async () => {
     if (!pages || !pages.truncated || loadingMore) return;
+    const id = seqRef.current;
     setLoadingMore(true);
     try {
       const nextStart = pages.endLine + 1;
@@ -102,13 +106,15 @@ export function FileViewerPage({
         maxLines: WORKSPACE_FILE_PAGE_LINES,
         hostId,
       });
+      if (seqRef.current !== id) return;
       if (nextPage.status === 'ok') {
         setPages((prev) => mergeFilePages(prev, nextPage));
       }
     } catch (failure) {
+      if (seqRef.current !== id) return;
       onToast(t(`files.error.${classifyWorkspaceFilesError(failure)}`));
     } finally {
-      setLoadingMore(false);
+      if (seqRef.current === id) setLoadingMore(false);
     }
   }, [hostId, loadingMore, onToast, pages, path, sessionId, t]);
 
@@ -374,7 +380,7 @@ export function FileViewerPage({
           {canWriteDraft ? (
             selection ? (
               <Button
-                variant="primary"
+                variant={embedded ? 'secondary' : 'primary'}
                 onClick={insertSelection}
                 data-testid="files-insert-selection-btn"
               >
@@ -382,7 +388,7 @@ export function FileViewerPage({
               </Button>
             ) : (
               <Button
-                variant="primary"
+                variant={embedded ? 'secondary' : 'primary'}
                 onClick={insertMention}
                 data-testid="files-insert-mention-btn"
               >

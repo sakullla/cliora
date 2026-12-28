@@ -522,7 +522,11 @@ function Conversation({
     if (!reference.trim()) return;
     draftStore.setDraftText((before) => appendDraftReference(before, reference));
     onToast(t('files.insertedToDraft'));
-    if (!wideSplit) setFilesOpen(false);
+    if (!wideSplit) {
+      setFilesOpen(false);
+      setChangesOpen(false);
+      setChangesExpanded(false);
+    }
   }, [draftStore, onToast, t, wideSplit]);
 
   /* ---------- Actions on the session ---------- */
@@ -600,7 +604,7 @@ function Conversation({
       setActiveSheet(null);
       if (shownHost.current === hostId) {
         onApplySnapshot(next);
-        onSessionForked?.(next);
+        if (shownRef.current) onSessionForked?.(next);
       }
       onToast(t('chat.forkSuccess'));
     } catch (failure) {
@@ -638,6 +642,7 @@ function Conversation({
   };
 
   const openFiles = () => {
+    setChangesOpen(false);
     setChangesExpanded(false);
     setFilesOpen(true);
   };
@@ -735,9 +740,9 @@ function Conversation({
                   ref={changesBtnRef}
                   type="button"
                   className={styles.changes}
-                  aria-expanded={wideSplit ? changesOpen : undefined}
+                  aria-expanded={wideSplit ? wideChangesVisible : undefined}
                   onClick={() => {
-                    if (wideSplit && changesOpen) {
+                    if (wideChangesVisible) {
                       setChangesOpen(false);
                       setChangesExpanded(false);
                     } else openChanges(changesBtnRef.current);

@@ -192,7 +192,11 @@ export function mergeFilePages(
   },
 ): LoadedFilePages {
   const raw = page.content ?? '';
-  const pageLines = raw === '' && (page.totalLines ?? 0) === 0 ? [] : raw.split('\n');
+  const isEmptyPage =
+    raw === ''
+    && ((page.totalLines ?? 0) === 0
+      || (page.endLine != null && page.startLine != null && page.endLine < page.startLine));
+  const pageLines = isEmptyPage ? [] : raw.split('\n');
   const pageStart = page.startLine && page.startLine > 0 ? page.startLine : 1;
   const computedEnd = pageLines.length === 0 ? 0 : pageStart + pageLines.length - 1;
   const pageEnd = page.endLine != null && page.endLine >= 0 ? page.endLine : computedEnd;

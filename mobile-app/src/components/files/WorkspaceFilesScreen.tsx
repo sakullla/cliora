@@ -73,6 +73,7 @@ function WorkspaceFilesInner({
           hostId={hostId}
           path={view.path}
           capabilities={capabilities}
+          embedded={embedded}
           onInsertToDraft={onInsertToDraft}
           onBack={() => setView({ kind: 'tree' })}
           onToast={onToast}

@@ -230,6 +230,20 @@ test('workspaceFilesModel merges paginated reads and classifies RPC errors', () 
   assert.deepEqual(empty.lines, []);
   assert.equal(empty.truncated, false);
 
+  // If the file shrinks between page 1 and loadMore (content === '' with endLine < startLine),
+  // do not append a spurious empty line and clear truncated.
+  const shrunk = mergeFilePages(page1, {
+    content: '',
+    startLine: 3,
+    endLine: 2,
+    totalLines: 2,
+    truncated: false,
+  });
+  assert.deepEqual(shrunk.lines, ['line1', 'line2']);
+  assert.equal(shrunk.startLine, 1);
+  assert.equal(shrunk.endLine, 2);
+  assert.equal(shrunk.truncated, false);
+
   assert.equal(classifyWorkspaceFilesError({ code: 'host_offline', message: 'offline' }), 'offline');
   assert.equal(
     classifyWorkspaceFilesError({ code: 'invalid_request', message: 'Invalid wire request payload: unknown variant workspace_list_tree' }),

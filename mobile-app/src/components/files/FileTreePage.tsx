@@ -54,16 +54,22 @@ export function FileTreePage({
   onToast,
 }: FileTreePageProps) {
   const { t } = useMobileI18n();
-  const [debouncedQuery, setDebouncedQuery] = useState(searchQuery);
+  const trimmedSearch = searchQuery.trim();
+  const [debouncedQuery, setDebouncedQuery] = useState(trimmedSearch);
+  const effectiveQuery = trimmedSearch ? debouncedQuery : '';
   const [listing, setListing] = useState<WorkspaceTreeListing | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorKind, setErrorKind] = useState<WorkspaceFileErrorKind | null>(null);
   const seqRef = useRef(0);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedQuery(searchQuery.trim()), 200);
+    if (!trimmedSearch) {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedQuery(trimmedSearch), 200);
     return () => window.clearTimeout(timer);
-  }, [searchQuery]);
+  }, [trimmedSearch]);
 
   const loadTree = useCallback(async () => {
     const id = ++seqRef.current;
@@ -78,7 +84,7 @@ export function FileTreePage({
       const tree = await remoteRpc.workspaceListTree(sessionId, {
         relativePath: currentPath || null,
         showHidden,
-        query: debouncedQuery || null,
+        query: effectiveQuery || null,
         hostId,
       });
       if (seqRef.current !== id) return;
@@ -90,7 +96,7 @@ export function FileTreePage({
     } finally {
       if (seqRef.current === id) setLoading(false);
     }
-  }, [capabilities.isConnected, currentPath, debouncedQuery, hostId, sessionId, showHidden]);
+  }, [capabilities.isConnected, currentPath, effectiveQuery, hostId, sessionId, showHidden]);
 
   useEffect(() => {
     void loadTree();
@@ -229,7 +235,7 @@ export function FileTreePage({
       ) : entries.length === 0 ? (
         <div className={styles.state} data-testid="files-tree-empty">
           <div className={styles.stateTitle}>
-            {debouncedQuery ? t('files.searchEmpty') : t('files.emptyDir')}
+            {effectiveQuery ? t('files.searchEmpty') : t('files.emptyDir')}
           </div>
         </div>
       ) : (
@@ -242,7 +248,7 @@ export function FileTreePage({
           <ListGroup testId="files-tree-list">
             {entries.map((entry) => {
               const isDir = entry.kind === 'dir';
-              const showPathNote = Boolean(debouncedQuery) && entry.path !== entry.name;
+              const showPathNote = Boolean(effectiveQuery) && entry.path !== entry.name;
               const sizeText = !isDir ? formatFileSize(entry.sizeBytes) : t('files.dirLabel');
               return (
                 <div key={entry.path} className={styles.entryRow} data-testid={`files-entry-${entry.path}`}>
