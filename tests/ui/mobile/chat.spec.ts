@@ -555,3 +555,43 @@ test('words that were heard stay in the draft when the conversation is left', as
   await page.getByTestId('conversation-row-acp-main').click();
   await expect(page.getByTestId('chat-composer-input')).toHaveValue('remember this');
 });
+
+for (const { how, method, state } of [
+  { how: 'sent', method: 'acp_send_prompt', state: 'ready' },
+  { how: 'queued', method: 'acp_queue_add', state: 'running' },
+] as const) {
+  test(`a message that could not be ${how} says why: an old computer in words, a reason of the computer as it is`, async ({ page }) => {
+    await openChat(page, { sessionState: state });
+    await page.evaluate((name) => {
+      const win = window as any;
+      const invoke = win.__CLIORA_MOBILE_BRIDGE__.invoke;
+      win.__CLIORA_MOBILE_BRIDGE__.invoke = async (cmd: string, args: any) => {
+        if (args?.request?.method === name) throw win.refusal;
+        return invoke(cmd, args);
+      };
+    }, method);
+    const submit = async (message: string) => {
+      await page.evaluate((value) => { (window as any).refusal = { code: 'invalid_request', message: value }; }, message);
+      await page.getByTestId('chat-composer-input').fill('Go on');
+      await page.getByTestId(state === 'ready' ? 'composer-send-btn' : 'composer-queue-btn').click();
+    };
+    const toast = page.getByTestId('mobile-toast');
+    await submit('Invalid wire request payload: unknown variant `x`');
+    await expect(toast).toBeVisible();
+    await expect(toast).not.toContainText('wire request');
+    await expect(toast).toContainText('电脑');
+    await submit('队列已满，请先移除一条');
+    await expect(toast).toContainText('队列已满，请先移除一条');
+    await expect(page.getByTestId('chat-composer-input')).toHaveValue('Go on');
+  });
+}
+
+test('a line lost during an action is told in words, a reason of the computer as it is', async ({ page }) => {
+  await openChat(page, { rpcErrors: { acp_compact: { code: 'internal_error', message: 'heartbeat timeout', retryable: true },
+    acp_set_archived: { code: 'internal_error', message: '归档失败：磁盘已满', retryable: false } } });
+  await page.getByTestId('chat-menu-btn').click();
+  await page.getByTestId('menu-action-compact').click();
+  await expect(page.getByTestId('mobile-toast')).toHaveText(/^没有收到电脑的回应，请稍后再试。/);
+  await page.getByTestId('menu-action-archive').click();
+  await expect(page.getByTestId('mobile-toast')).toContainText('归档失败：磁盘已满');
+});

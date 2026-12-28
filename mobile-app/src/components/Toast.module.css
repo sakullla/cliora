@@ -1,0 +1,55 @@
+/* `Toast.tsx` sets --toast-floor, --toast-max, left and max-width from the part of the page it may lie in. */
+.toast {
+  position: absolute;
+  left: 50%;
+  bottom: max(calc(var(--safe-bottom) + var(--space-6)), calc(var(--toast-floor, 0px) + var(--space-2)));
+  transform: translateX(-50%);
+  z-index: var(--z-toast);
+  width: max-content;
+  max-width: calc(100% - var(--space-8));
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--toast-bg);
+  color: var(--toast-ink);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  box-shadow: var(--shadow-md);
+  text-align: center;
+  pointer-events: none;
+}
+
+/* A message to read or to act on. */
+.lasting {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 0 0 var(--space-4);
+  text-align: left;
+  pointer-events: auto;
+}
+
+.lasting .text {
+  min-width: 0;
+  max-height: var(--toast-max, none);
+  overflow-y: auto;
+  padding: var(--space-3) 0;
+  overflow-wrap: anywhere;
+}
+
+.action,
+.close {
+  flex: none;
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  color: inherit;
+}
+
+.action {
+  padding: 0 var(--space-2);
+  font-weight: var(--fw-bold);
+}
+
+.close {
+  display: grid;
+  place-items: center;
+}

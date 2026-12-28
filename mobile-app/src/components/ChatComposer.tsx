@@ -294,7 +294,7 @@ export function ChatComposer({
   return (
     <div className={styles.wrap} data-testid="chat-composer">
       {commands.length > 0 && (
-        <div className={styles.menu} role="listbox" aria-label={t('chat.add.command')} data-testid="slash-menu">
+        <div className={styles.menu} data-toast-floor role="listbox" aria-label={t('chat.add.command')} data-testid="slash-menu">
           {commands.map((command) => (
             <button
               key={command.name}
@@ -312,7 +312,7 @@ export function ChatComposer({
         </div>
       )}
       {commands.length === 0 && files.length > 0 && mentionText !== null && (
-        <div className={styles.menu} role="listbox" aria-label={t('chat.add.file')} data-testid="mention-menu">
+        <div className={styles.menu} data-toast-floor role="listbox" aria-label={t('chat.add.file')} data-testid="mention-menu">
           {files.map((path) => (
             <button
               key={path}

@@ -47,8 +47,15 @@ function currentDetail(key: string, row: HomeRow): Detail | null {
  * What the waiting sessions of the first screen ask for. The list of sessions carries no request text, so it
  * is read per session, two at a time, and again only when the session moved. A failure keeps the plain words.
  * Only the session open beside the list (`liveId`) receives its events, so only its own snapshot is current.
+ * While `doubted`, the texts of this desktop wait for its next summary, which tells whether a session moved.
  */
-export function usePendingDetails(hostId: string | null, rows: readonly HomeRow[], enabled: boolean, liveId: string | null) {
+export function usePendingDetails(
+  hostId: string | null,
+  rows: readonly HomeRow[],
+  enabled: boolean,
+  liveId: string | null,
+  doubted: boolean,
+) {
   const reads = useSyncExternalStore(subscribe, readFinished);
   const wanted = useMemo(
     () => rows
@@ -108,10 +115,10 @@ export function usePendingDetails(hostId: string | null, rows: readonly HomeRow[
     const texts: Record<string, string> = {};
     for (const row of wanted) {
       const text = liveText && !row.otherHost && row.sessionId === liveId
-        ? liveText : currentDetail(`${row.otherHost?.hostId ?? hostId}|${row.sessionId}`, row)?.text;
+        ? liveText : doubted && !row.otherHost ? null : currentDetail(`${row.otherHost?.hostId ?? hostId}|${row.sessionId}`, row)?.text;
       if (text) texts[row.key] = text;
     }
     return texts;
     // `reads` stands for the contents of `details`.
-  }, [hostId, wanted, reads, liveId, liveText]);
+  }, [hostId, wanted, reads, liveId, liveText, doubted]);
 }

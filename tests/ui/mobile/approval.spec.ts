@@ -450,3 +450,71 @@ test('a cut change is marked in the list of several requests, and arguments besi
   await page.getByTestId('approval-next').click();
   await expect(page.getByTestId('approval-input-hidden')).toContainText('查看完整请求');
 });
+
+const question = (requestId: string, title: string) => ({
+  ...editRequest(requestId, []), id: `tool-${requestId}`, callId: requestId, title, toolKind: 'other', locations: [], rawInput: null,
+  permission: { requestId, turnId: 'turn-1', userQuestion: true, description: title,
+    options: [{ optionId: `${requestId}-yes`, name: 'Yes', kind: 'allow_once' }, { optionId: `${requestId}-no`, name: 'No', kind: 'allow_once' }] },
+});
+
+/** Answers two questions together. The n-th answer fails with `failures[n]`. */
+async function answerTwoQuestions(page: Page, failures: unknown[]) {
+  await installBridge(page, {
+    pendingMode: 'none', sessionState: 'waiting_permission', snapshot: { pending: ['q-one', 'q-two'] },
+    timeline: [question('q-one', 'First?'), question('q-two', 'Second?')],
+  });
+  await page.addInitScript((list) => {
+    const bridge = (window as any).__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    const left = [...list];
+    bridge.invoke = async (cmd: string, args: any) => {
+      const failure = args?.request?.method === 'acp_respond_permission' ? left.shift() : null;
+      if (failure) throw failure;
+      return invoke(cmd, args);
+    };
+  }, failures);
+  await page.goto(baseUrl);
+  await page.getByTestId('conversation-row-acp-main').click();
+  await page.getByText('Yes', { exact: true }).click();
+  await page.getByTestId('ask-user-next-btn').click();
+  await page.getByText('No', { exact: true }).click();
+  await page.waitForTimeout(TAP_GUARD_PASSED);
+  await page.getByTestId('ask-user-submit-btn').click();
+}
+
+const TIMEOUT = { code: 'rpc_timeout', message: 'Desktop RPC request timed out', retryable: true };
+const LINE_LOST = { code: 'internal_error', message: 'heartbeat timeout', retryable: true };
+
+for (const failure of [TIMEOUT, LINE_LOST]) {
+  test(`several answers without a result (${failure.message}) are called unknown, in the language of the app`, async ({ page }) => {
+    await answerTwoQuestions(page, [failure, failure]);
+    await expect(page.getByTestId('approval-error')).toHaveText('提交结果不明，请核对后再试');
+  });
+}
+
+test('several answers: the reason of the computer is kept beside an answer without a result', async ({ page }) => {
+  await answerTwoQuestions(page, [{ code: 'invalid_request', message: '该问题已关闭' }, TIMEOUT]);
+  await expect(page.getByTestId('approval-error')).toHaveText('该问题已关闭 提交结果不明，请核对后再试');
+});
+
+for (const failure of [TIMEOUT, LINE_LOST]) {
+  test(`an answer without a result (${failure.message}) is not called failed after its conversation was left`, async ({ page }) => {
+    await openCommand(page, 'req-one');
+    await page.evaluate((error) => {
+      const bridge = (window as any).__CLIORA_MOBILE_BRIDGE__;
+      const invoke = bridge.invoke;
+      bridge.invoke = async (cmd: string, args: any) => {
+        if (args?.request?.method !== 'acp_respond_permission') return invoke(cmd, args);
+        await new Promise<void>((done) => { (window as any).fail = done; });
+        throw error;
+      };
+    }, failure);
+    await page.getByTestId('approve-once-req-one').click();
+    await page.waitForFunction(() => Boolean((window as any).fail));
+    await page.getByTestId('chat-back-btn').click();
+    await page.evaluate(() => (window as any).fail());
+    const toast = page.getByTestId('mobile-toast');
+    await expect(toast).toHaveText('Authz Refactor · 回答的结果不明，可能已经生效。请打开会话核对。');
+    await expect(toast).not.toContainText('没有成功');
+  });
+}

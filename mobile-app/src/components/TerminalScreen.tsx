@@ -447,7 +447,7 @@ export default function TerminalScreen({
         }
       />
 
-      <div className={styles.stage}>
+      <div className={styles.stage} data-toast-room>
         <div ref={viewportRef} className={styles.viewport} data-testid="terminal-viewport">
           <div ref={mount} className={widthMode === 'mobile' ? styles.mountMobile : styles.mount} />
         </div>

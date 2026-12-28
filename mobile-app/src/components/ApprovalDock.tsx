@@ -41,8 +41,6 @@ import styles from './ApprovalDock.module.css';
 type ApprovalDockProps = {
   hostId: string | null;
   snapshot: AcpSessionSnapshot;
-  /** The name of the conversation, for a message that comes after it was left. */
-  title: string;
   /** The open requests that this phone has not answered yet. */
   entries: readonly PendingEntry[];
   secretNotices: readonly SecretApprovalReadonlyNotice[];
@@ -54,8 +52,12 @@ type ApprovalDockProps = {
   onAnswering: (requests: readonly PendingEntry[]) => (settled: readonly string[]) => void;
   onSettled: () => Promise<unknown>;
   onInspect: (step: InspectedStep) => void;
+  /** Names the conversation once it was left. */
   onToast: (message: string) => void;
 };
+
+/** The desktop took the answer without saying that the request is settled. */
+const NOT_CONFIRMED = { code: 'rpc_timeout', message: '' };
 
 /**
  * The area at the bottom that asks for a decision: what the CLI wants, the content that matters, the buttons.
@@ -65,7 +67,6 @@ type ApprovalDockProps = {
 export function ApprovalDock({
   hostId,
   snapshot,
-  title,
   entries,
   secretNotices,
   capabilities,
@@ -107,14 +108,22 @@ export function ApprovalDock({
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  /** On the request itself, or as a message once that or the whole conversation is no longer on the screen. */
-  const report = (key: string | null, text: string) => {
-    if (!mounted.current) onToast(t('approval.failedIn', { title, error: text }));
-    else if (key && isOpen(key)) setProblem({ key, text });
+  /**
+   * Why answers did not go through, on the request itself, or as a message once that or the whole conversation is
+   * no longer on the screen. An answer without a result may have counted, so it is never called failed.
+   */
+  const report = (key: string | null, failures: readonly unknown[]) => {
+    const isUnknown = (failure: unknown) => launchOutcomeUnknown(normalizeCommandError(failure));
+    const reasons = [...new Set(failures.filter((failure) => !isUnknown(failure)).map(errorText))].join(' ');
+    const unknown = failures.some(isUnknown);
+    const left = !mounted.current;
+    const text = [
+      reasons && (left ? t('approval.failedIn', { error: reasons }) : reasons),
+      unknown && t(left ? 'approval.unknownIn' : 'acp.review.uncertain'),
+    ].filter(Boolean).join(' ');
+    if (!left && key && isOpen(key)) setProblem({ key, text });
     else onToast(text);
   };
-  const failureText = (failure: unknown) =>
-    launchOutcomeUnknown(normalizeCommandError(failure)) ? t('acp.review.uncertain') : errorText(failure);
   const shownAt = useRef(0);
   const areaRef = useRef<HTMLElement | null>(null);
   const focusInside = useRef(false);
@@ -176,11 +185,11 @@ export function ApprovalDock({
       const ack = await send();
       if (ack && 'settled' in ack) {
         if (ack.settled || ack.already_settled) settled = [key];
-        else report(key, t('acp.review.uncertain'));
+        else report(key, [NOT_CONFIRMED]);
         if (ack.already_settled) onToast(t('acp.alreadySettled'));
       } else if (ack) settled = ack;
     } catch (failure) {
-      report(key, failureText(failure));
+      report(key, [failure]);
     } finally {
       finish(settled);
       busyRef.current = false;
@@ -222,6 +231,7 @@ export function ApprovalDock({
 
   const submitAnswers = (shown: PendingEntry) =>
     void decide(shown, async () => {
+      const failures: unknown[] = [];
       const keyOf = (id: string) => questions.find((entry) => entry.requestId === id)?.key ?? '';
       const result = await runBatchAskUserSubmit(
         questions.map((entry) => ({
@@ -234,15 +244,20 @@ export function ApprovalDock({
           isStillPending: (id) => isOpen(keyOf(id)),
           respondElicitation: async () => {},
           answerQuestion: async (id, optionId) => {
-            const ack = await remoteRpc.acpRespondPermission(snapshot.id, id, optionId, false, hostId);
-            if (!ack.settled && !ack.already_settled) throw new Error(t('acp.review.uncertain'));
+            try {
+              const ack = await remoteRpc.acpRespondPermission(snapshot.id, id, optionId, false, hostId);
+              if (!ack.settled && !ack.already_settled) throw NOT_CONFIRMED;
+            } catch (failure) {
+              failures.push(failure);
+              throw failure;
+            }
           },
         },
       );
       if (result.failed > 0) {
         const failed = keyOf(result.failedIds[0]);
         setCurrentKey(failed);
-        report(failed, result.failedErrors[0] ?? t('acp.review.uncertain'));
+        report(failed, failures);
       }
       return result.succeededIds.map(keyOf);
     }, questions);
@@ -304,15 +319,15 @@ export function ApprovalDock({
         const result = reconcileBatch(batchItems, ack.batch_results);
         done = [...result.settled, ...result.elsewhere].map((item) => item.key);
         if (mounted.current) setOutcome(result.failed.length + result.elsewhere.length > 0 ? { mode: batch.mode, result } : null);
-        else if (result.failed.length > 0) report(null, t('chat.batchFailed', { count: result.failed.length }));
+        else if (result.failed.length > 0) onToast(t('approval.failedIn', { error: t('chat.batchFailed', { count: result.failed.length }) }));
       } else if (ack.settled || ack.already_settled) {
         done = batchKeys;
         if (ack.already_settled) onToast(t('acp.alreadySettled'));
       } else {
-        report(shownKey, t('acp.review.uncertain'));
+        report(shownKey, [NOT_CONFIRMED]);
       }
     } catch (failure) {
-      report(shownKey, failureText(failure));
+      report(shownKey, [failure]);
     } finally {
       finish(done);
       setBatch(null);

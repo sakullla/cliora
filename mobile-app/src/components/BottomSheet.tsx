@@ -249,6 +249,7 @@ export function BottomSheet({
       <div
         ref={sheetRef}
         className={`${styles.sheet} ${tall ? styles.tall : ''}`}
+        data-toast-floor
         style={
           dragOffsetY > 0
             ? { transform: `translateY(${dragOffsetY}px)`, transition: 'none' }

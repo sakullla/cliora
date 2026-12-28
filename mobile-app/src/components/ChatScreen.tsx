@@ -421,16 +421,15 @@ function Conversation({
         draftStore.finish(sub, 'consume');
         scrollToBottom('smooth');
       } catch (err) {
-        const norm = normalizeCommandError(err);
-        const rejected = sendRejected(norm.code);
+        const rejected = sendRejected(normalizeCommandError(err).code);
         draftStore.finish(sub, rejected ? 'release' : 'unknown');
         // An unknown result is asked about above the message box.
-        if (rejected) onToast(norm.message);
+        if (rejected) onToast(errorText(err));
       } finally {
         setSending(false);
       }
     },
-    [sending, capabilities.canWriteSession, draftStore, snapshot, hostId, scrollToBottom, onToast],
+    [sending, capabilities.canWriteSession, draftStore, snapshot, hostId, scrollToBottom, onToast, errorText],
   );
 
   const handleQueueOrSteer = useCallback(
@@ -443,16 +442,15 @@ function Conversation({
         await remoteRpc.acpQueueAdd(snapshot.id, text, attachments, action, hostId);
         draftStore.finish(sub, 'consume');
       } catch (err) {
-        const norm = normalizeCommandError(err);
-        const rejected = sendRejected(norm.code);
+        const rejected = sendRejected(normalizeCommandError(err).code);
         draftStore.finish(sub, rejected ? 'release' : 'unknown');
         // An unknown result is asked about above the message box.
-        if (rejected) onToast(norm.message);
+        if (rejected) onToast(errorText(err));
       } finally {
         setSending(false);
       }
     },
-    [sending, capabilities.canWriteSession, draftStore, snapshot, hostId, onToast],
+    [sending, capabilities.canWriteSession, draftStore, snapshot, hostId, onToast, errorText],
   );
 
   /** A message that was sent while a request waits brings the request back. */
@@ -683,7 +681,7 @@ function Conversation({
 
       <PlanLine snapshot={snapshot} />
 
-      <div className={styles.timelineHost}>
+      <div className={styles.timelineHost} data-toast-room>
         <div ref={scrollRef} className={styles.timelineScroll} data-testid="chat-scroll-container">
           <ChatTimeline
             hostId={hostId}
@@ -739,7 +737,6 @@ function Conversation({
       <ApprovalDock
         hostId={hostId}
         snapshot={snapshot}
-        title={title}
         entries={entries}
         secretNotices={secretNotices}
         capabilities={capabilities}

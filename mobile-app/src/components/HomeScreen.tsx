@@ -49,6 +49,8 @@ type HomeScreenProps = {
   attention: AttentionItem[];
   /** Moves when the desktop reports other waiting requests than before. */
   attentionRevision: number;
+  /** The desktop spoke since the last summary, and a request may have been replaced by one that looks the same. */
+  attentionDoubted: boolean;
   secretNotices: SecretApprovalReadonlyNotice[];
   otherHostsAttention: HostAttention[];
   sessions: readonly AcpSessionSnapshot[];
@@ -148,7 +150,7 @@ export function HomeScreen(props: HomeScreenProps) {
     revision: attentionRevision,
   }), [sessions, terminals, attention, attentionRevision, secretNotices, otherHostsAttention, live, hostId]);
 
-  const details = usePendingDetails(hostId, list.needsYou, online, props.currentSessionId ?? null);
+  const details = usePendingDetails(hostId, list.needsYou, online, props.currentSessionId ?? null, props.attentionDoubted);
   const pull = usePullToRefresh(scrollRef, online && syncState !== 'pending', props.onRefreshConversations);
 
   const settingsButton = (
@@ -266,7 +268,7 @@ export function HomeScreen(props: HomeScreenProps) {
   return (
     <section className={styles.page} data-testid="home-screen">
       {header}
-      <div className={styles.scroll} ref={scrollRef} data-testid="home-scroll">
+      <div className={styles.scroll} ref={scrollRef} data-toast-room data-testid="home-scroll">
         <div className={styles.pull} style={{ height: pull.distance }} aria-hidden="true">
           {pull.distance > 0 && <span>{t(pull.ready ? 'home.pullRelease' : 'home.pullDown')}</span>}
         </div>

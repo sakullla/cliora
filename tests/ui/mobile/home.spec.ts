@@ -695,3 +695,90 @@ test('activity of other sessions neither hides a command nor keeps it from being
   await page.getByTestId('host-switch-host-macmini').click();
   await expect(page.getByTestId('pending-cross-host-host-studio-attn-1')).toContainText('cargo test --lib');
 });
+
+/** Counts the frames in which the row of the main session shows `text`, from now on. */
+const watchRow = (page: Page, text: string) => page.evaluate((words) => {
+  const win = window as any;
+  win.shown = 0;
+  win.hidden = 0;
+  const look = () => {
+    const here = document.querySelector('[data-testid="conversation-row-acp-main"]')?.textContent ?? '';
+    if (here.includes(words)) win.shown += 1; else win.hidden += 1;
+    win.watch = requestAnimationFrame(look);
+  };
+  win.watch = requestAnimationFrame(look);
+}, text);
+
+/** Summaries wait for `win.releaseSummary` while `win.holdSummary`; after `win.moved` the main session has a later event. */
+const holdSummaries = (page: Page) => patchBridge(page, async (cmd, args, answer, win) => {
+  if (cmd !== 'mobile_send_rpc' || args.request.method !== 'workbench_summary') return answer();
+  const moved = win.moved;
+  if (win.holdSummary) await new Promise<void>((done) => { win.releaseSummary = done; });
+  const result = await answer();
+  if (moved) result.payload.acp_sessions[0].seq = 50;
+  // The same list as in the events, so that nothing but the sequence differs.
+  Object.assign(result.payload.attention[0], { item_id: 'acp:acp-main:approval' });
+  return result;
+});
+
+test('a request replaced by one that looks the same hides its command at once, until the summary and the new text are here', async ({ page }) => {
+  await installBridge(page);
+  await holdSummaries(page);
+  await replaceRequest(page);
+  await page.goto(baseUrl);
+  const row = page.getByTestId('conversation-row-acp-main');
+  await expect(row).toContainText('cargo test --lib');
+
+  // First a word about something else: the command is away only until the summary says that nothing moved.
+  await page.evaluate(() => { (window as any).holdSummary = true; });
+  await sayWaiting(page, false);
+  await expect(row).not.toContainText('cargo test', { timeout: 300 });
+  await page.waitForFunction(() => Boolean((window as any).releaseSummary));
+  await page.evaluate(() => { (window as any).releaseSummary(); (window as any).releaseSummary = null; });
+  await expect(row).toContainText('cargo test --lib');
+
+  await sayWaiting(page, true);
+  await expect(row).not.toContainText('cargo test', { timeout: 300 });
+  await expect(row).toContainText('等你批准 2 项');
+  await watchRow(page, 'cargo test');
+  await page.waitForFunction(() => Boolean((window as any).releaseSummary));
+  await page.evaluate(() => (window as any).releaseSummary());
+  await page.waitForFunction(() => Boolean((window as any).release));
+  await page.evaluate(() => (window as any).release());
+  await expect(row).toContainText('git push --force');
+  expect(await page.evaluate(() => (window as any).shown)).toBe(0);
+});
+
+test('a desktop that keeps speaking about nothing visible does not keep the command away', async ({ page }) => {
+  await installBridge(page);
+  await holdSummaries(page);
+  await replaceRequest(page);
+  await patchBridge(page, async (cmd, args, answer) => {
+    // An answer takes longer than the desktop is quiet.
+    if (cmd === 'mobile_send_rpc' && args.request.method === 'workbench_summary') await new Promise((done) => setTimeout(done, 150));
+    return answer();
+  });
+  await page.goto(baseUrl);
+  const row = page.getByTestId('conversation-row-acp-main');
+  await expect(row).toContainText('cargo test --lib');
+  await page.evaluate(() => {
+    setInterval(() => (window as any).__MOBILE_TEST__.emitEvent({ kind: 'remote_event', payload: { host_id: 'host-studio', seq: 9,
+      event: { event: 'attention_updated', data: { secret_notices: [], items: [{ item_id: 'acp:acp-main:approval',
+        kind: 'approval', session_id: 'acp-main', session_kind: 'acp', host_label: 'local', target_id: null,
+        title: 'Authz Refactor', project_name: 'cliora', tool_id: 'claude', summary: '', pending_count: 2,
+        expires_at: null, updated_at: 1765600100 }] } } } }), 100);
+  });
+  // The first words are checked one after another; then the command stays.
+  await expect(row).not.toContainText('cargo test');
+  await expect(row).toContainText('cargo test --lib');
+  await watchRow(page, 'cargo test --lib');
+  // Deliberate window: the command must stay on the screen while the desktop goes on.
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate(() => (window as any).hidden)).toBe(0);
+  // A request that is replaced meanwhile is still noticed, with the next summary.
+  await page.evaluate(() => { (window as any).moved = true; });
+  await page.waitForFunction(() => Boolean((window as any).release));
+  await expect(row).not.toContainText('cargo test');
+  await page.evaluate(() => (window as any).release());
+  await expect(row).toContainText('git push --force');
+});

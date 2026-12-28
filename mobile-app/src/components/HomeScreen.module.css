@@ -54,6 +54,7 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  margin-bottom: var(--toast-space);
   padding: var(--space-2) calc(var(--safe-right) + var(--space-4)) var(--space-6)
     calc(var(--safe-left) + var(--space-4));
 }

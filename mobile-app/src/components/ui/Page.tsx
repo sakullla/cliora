@@ -68,7 +68,7 @@ export function Page({ header, children, footer, testId }: PageProps) {
   return (
     <section className={styles.page} data-testid={testId}>
       {header}
-      <div className={styles.content}>{children}</div>
+      <div className={styles.content} data-toast-room>{children}</div>
       {footer && <div className={styles.footer}>{footer}</div>}
     </section>
   );

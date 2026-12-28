@@ -384,6 +384,7 @@ export function DiffPage({
       <main
         ref={scroller}
         className={styles.diffBody}
+        data-toast-room
         onScroll={followScroll}
         data-swipe-back-ignore={wrap ? undefined : 'true'}
       >

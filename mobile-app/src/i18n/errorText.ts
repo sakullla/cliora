@@ -1,5 +1,6 @@
 import { useCallback, useRef } from 'react';
 import { isUnsupportedHostMethodError, normalizeCommandError } from '../lib/mobileClient';
+import { isConnectionFailure } from '../models/launcherModels';
 import { PUSH_BROWSER_TIMEOUT } from '../lib/pwaServiceWorker';
 import { useMobileI18n } from './mobileI18n';
 
@@ -13,9 +14,11 @@ export function useErrorText() {
   latest.current = t;
   return useCallback((failure: unknown): string => {
     const t = latest.current;
-    const { code, message } = normalizeCommandError(failure);
-    if (code === 'rpc_timeout') return t('error.noAnswer');
+    const error = normalizeCommandError(failure);
+    const { code, message } = error;
     if (code === 'host_offline' || code === 'reconnecting') return t('error.offline');
+    // No answer in time, or a line lost in between, which the native client words in English as well.
+    if (isConnectionFailure(error)) return t('error.noAnswer');
     if (isUnsupportedHostMethodError(failure)) return t('acp.unsupportedHostMethod');
     if (message === PUSH_BROWSER_TIMEOUT) return t('settings.webPushBrowserTimeout');
     if (/^push_[a-z_]+$/.test(message)) return t('settings.webPushBrowserFailed');

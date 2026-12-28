@@ -88,7 +88,7 @@
 .jump {
   position: absolute;
   right: 0;
-  bottom: var(--space-2);
+  bottom: calc(var(--space-2) + var(--toast-space));
   left: 0;
   z-index: var(--z-sticky);
   width: max-content;

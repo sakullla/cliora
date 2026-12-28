@@ -77,7 +77,6 @@ import { HomeScreen } from './components/HomeScreen';
 import { HostSwitcherSheet } from './components/HostSwitcherSheet';
 import {
   IconChevronLeft,
-  IconX,
   IconPanelRight,
 } from './components/Icons';
 import { dropRequestMarks } from './models/approvalModel';
@@ -86,17 +85,12 @@ import { NewChatSheet, type InitialResumeTarget } from './components/NewChatShee
 import { OverviewScreen } from './components/OverviewScreen';
 import { PairingSheet } from './components/PairingSheet';
 import { SettingsScreen } from './components/SettingsScreen';
+import { Toast, type ToastMessage } from './components/Toast';
 import styles from './App.module.css';
 
 const TerminalScreen = lazy(() => import('./components/TerminalScreen'));
 const ACP_SNAPSHOT_TAIL_LIMIT = 200;
 const LAUNCH_CATALOG_TTL_MS = 60_000;
-type Toast = {
-  text: string;
-  action?: { label: string; run: () => unknown };
-  /** Stays long enough to be read and can be closed. */
-  lasting: boolean;
-};
 const TOAST_SHORT_MS = 3000;
 const TOAST_ACTION_MS = 10_000;
 /** Time to read: about 8 Chinese characters or 24 letters a second, after a second to notice it. */
@@ -105,11 +99,13 @@ const toastTime = (text: string) => {
   return Math.min(15_000, Math.max(TOAST_SHORT_MS, 1000 + wide * 125 + (text.length - wide) * 42));
 };
 
+/** How long the home list waits after a change on the desktop: at once for other requests, else calmly. */
+const HOME_REFRESH_MS = { request: 350, activity: 4000 };
 /**
- * How long the home list waits after a change on the desktop: at once for other requests, soon while one waits,
- * because its command may have been replaced by one that looks the same, else calmly.
+ * After so many words of the desktop in a row that were not about the waiting requests, it is busy with other
+ * sessions. The commands stay on the screen then, while the list is read all the time.
  */
-const HOME_REFRESH_MS = { request: 350, waiting: 1000, activity: 4000 };
+const IDLE_WORDS = 3;
 
 const DEFAULT_CONNECTION_STATUS: ConnectionStatus = {
   hostId: null,
@@ -141,7 +137,7 @@ function ConnectedChat({
   const snapshot = useAcpSessionSnapshot(hostId, sessionId);
   const historyPagination = useAcpHistoryPagination(hostId, sessionId);
   if (!snapshot) {
-    return <div className={styles.loadingScreen}>{loadingLabel}</div>;
+    return <div className={styles.loadingScreen} data-toast-room>{loadingLabel}</div>;
   }
   return (
     <ChatScreen
@@ -245,10 +241,12 @@ function CompanionAppInner() {
   const [pairSheetOpen, setPairSheetOpen] = useState(false);
   /** Moves when the texts read for the waiting requests of a desktop may be outdated. See `markAttentionHeard`. */
   const [attentionRevisions, setAttentionRevisions] = useState<Record<string, number>>({});
+  /** The desktop whose waiting requests may have been replaced since the last summary. See `doubtRequests`. */
+  const [doubtedHost, setDoubtedHost] = useState<string | null>(null);
   /** One opening of the pairing sheet, with the link it was opened with. */
   const [pairLaunch, setPairLaunch] = useState<{ id: number; link: WebHashPairingLaunch | null }>({ id: 0, link: null });
   const [pairingOrigin, setPairingOrigin] = useState<PairingOrigin | null>(null);
-  const [toast, setToast] = useState<Toast | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
   const [pwaUpdateAvailable, setPwaUpdateAvailable] = useState(false);
 
   const acpSessions = useAcpSessionList(activeHostId);
@@ -290,7 +288,7 @@ function CompanionAppInner() {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     setToast(null);
   }, []);
-  const showToast = useCallback((text: string, action?: Toast['action']) => {
+  const showToast = useCallback((text: string, action?: ToastMessage['action']) => {
     const ms = action ? TOAST_ACTION_MS : toastTime(text);
     setToast({ text, action, lasting: ms > TOAST_SHORT_MS });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -308,8 +306,9 @@ function CompanionAppInner() {
   /**
    * The desktop spoke about its waiting requests. A new request can look exactly like the one before it (same item,
    * same number). On the desktop in use the sequence of the session tells them apart, so there only a visible change
-   * (`changed`) counts. Of another desktop nothing else is known: its texts are read again, and while it speaks all
-   * the time, which it does for any activity, once per interval, or they would never be on the screen.
+   * (`changed`) counts here, and `doubtRequests` has the rest. Of another desktop nothing else is known: its texts are
+   * read again, and while it speaks all the time, which it does for any activity, once per interval, or they would
+   * never be on the screen.
    */
   const heardRef = useRef(new Map<string, { at: number; timer?: number }>());
   const markAttentionHeard = useCallback((hostId: string, changed = true) => {
@@ -326,6 +325,46 @@ function CompanionAppInner() {
   useEffect(() => () => {
     for (const { timer } of heardRef.current.values()) window.clearTimeout(timer);
   }, []);
+
+  /**
+   * The desktop in use spoke while a request waits, and nothing in the list looks different. Either another session
+   * was active, or a request was replaced by one that looks the same. Only the summary tells, by the sequence of the
+   * session, so until it is here no command is shown. True when the commands are hidden.
+   */
+  const doubtRef = useRef({ hostId: '', words: 0, since: 0, heardAt: 0, idle: 0, hidden: false, versions: '' });
+  const waitingVersions = useCallback((hostId: string) => {
+    const versions = mobileSessionStore.getAcpVersions(hostId);
+    return (attnByHostRef.current[hostId] ?? [])
+      .filter((item) => item.kind === 'approval' || item.kind === 'answer')
+      .map((item) => `${item.session_id}:${versions[item.session_id ?? '']}`).sort().join();
+  }, []);
+  const doubtRequests = useCallback((hostId: string): boolean => {
+    let doubt = doubtRef.current;
+    if (doubt.hostId !== hostId || Date.now() - doubt.heardAt > HOME_REFRESH_MS.activity) {
+      doubt = { ...doubt, idle: 0, hidden: doubt.hidden && doubt.hostId === hostId, hostId };
+      doubtRef.current = doubt;
+    }
+    doubt.words += 1;
+    doubt.heardAt = Date.now();
+    if (doubt.hidden) return true;
+    if (doubt.idle >= IDLE_WORDS) return false;
+    doubt.hidden = true;
+    doubt.since = doubt.words;
+    doubt.versions = waitingVersions(hostId);
+    setDoubtedHost(hostId);
+    return true;
+  }, [waitingVersions]);
+  /** A summary that was asked for after `words` is on the screen. */
+  const settleDoubt = useCallback((hostId: string, words: number) => {
+    const doubt = doubtRef.current;
+    if (!doubt.hidden || doubt.hostId !== hostId || words < doubt.since) return;
+    const versions = waitingVersions(hostId);
+    doubt.idle = versions === doubt.versions ? doubt.idle + 1 : 0;
+    doubt.versions = versions;
+    if (words < doubt.words && doubt.idle < IDLE_WORDS) return;
+    doubt.hidden = false;
+    setDoubtedHost(null);
+  }, [waitingVersions]);
 
   /** A link only fills the sheet. Pairing starts when the user has seen the desktop and connects. */
   const openPairing = useCallback((link: WebHashPairingLaunch | null = null) => {
@@ -559,6 +598,7 @@ function CompanionAppInner() {
       if (!hid) return null;
       const req = ++workbenchReqRef.current;
       loadingWorkbenchRef.current = req;
+      const { words } = doubtRef.current;
       const isCurrent = () => req === workbenchReqRef.current && activeHostIdRef.current === hid;
       const failSync = () => {
         if (isCurrent() && (!options?.silent || !mobileSessionStore.getAcpSessionList(hid).length)) {
@@ -586,6 +626,7 @@ function CompanionAppInner() {
           return next;
         });
         setUnattachedRemote(unattached);
+        settleDoubt(hid, words);
       };
 
       try {
@@ -633,7 +674,7 @@ function CompanionAppInner() {
         if (loadingWorkbenchRef.current === req) loadingWorkbenchRef.current = null;
       }
     },
-    [refreshAcpSnapshot],
+    [refreshAcpSnapshot, settleDoubt],
   );
 
   // A desktop can accept connections before its workbench has restored conversations.
@@ -954,7 +995,7 @@ function CompanionAppInner() {
         homeDue = Infinity;
         if (!alive || connRef.current.state !== 'connected' || document.visibilityState !== 'visible') return;
         if (routeRef.current.screen !== 'home' && window.innerWidth < 900) homeStaleRef.current = true;
-        else if (loadingWorkbenchRef.current === workbenchReqRef.current) refreshHome(delay);
+        else if (loadingWorkbenchRef.current === workbenchReqRef.current) refreshHome(Math.max(delay, 50));
         else void loadWorkbench({ silent: true });
       }, delay);
     };
@@ -1074,8 +1115,8 @@ function CompanionAppInner() {
                 && !mobileSessionStore.getAcpSession(hid, item.session_id));
               reconcileUnknownSession(hid, unknown?.session_id ?? undefined);
               refreshHome(changed ? HOME_REFRESH_MS.request
-                : requests(items)
-                  ? HOME_REFRESH_MS.waiting : HOME_REFRESH_MS.activity);
+                : !requests(items) ? HOME_REFRESH_MS.activity
+                  : doubtRequests(hid) ? 0 : HOME_REFRESH_MS.request);
             }
             const secrets = uniqueSecretNotices(ev.data.secret_notices ?? []);
             setAttentionByHost((prev) => {
@@ -1193,7 +1234,7 @@ function CompanionAppInner() {
       window.clearTimeout(homeTimer);
       cleanup?.();
     };
-  }, [clearHostAttention, loadWorkbench, markAttentionHeard, refreshAcpSnapshot, switchHostScopedState, syncHostAttention, updateHostConnectionStatus]);
+  }, [clearHostAttention, doubtRequests, loadWorkbench, markAttentionHeard, refreshAcpSnapshot, switchHostScopedState, syncHostAttention, updateHostConnectionStatus]);
 
   // Notifications & PWA Service Worker
   useEffect(() => {
@@ -1670,6 +1711,7 @@ function CompanionAppInner() {
       syncState={syncState}
       attention={attention}
       attentionRevision={(activeHostId && attentionRevisions[activeHostId]) || 0}
+      attentionDoubted={activeHostId !== null && doubtedHost === activeHostId}
       secretNotices={secretNotices}
       otherHostsAttention={otherHostsAttention}
       sessions={acpSessions}
@@ -1750,7 +1792,7 @@ function CompanionAppInner() {
             {route.screen === 'home' && !searching && !showWideRail && renderHomeScreen(false)}
 
             {route.screen === 'home' && !searching && showWideRail && (
-              <div className={styles.wideEmpty} data-testid="wide-empty-canvas">{t('home.wideEmpty')}</div>
+              <div className={styles.wideEmpty} data-toast-room data-testid="wide-empty-canvas">{t('home.wideEmpty')}</div>
             )}
 
             {searching && (
@@ -1829,7 +1871,7 @@ function CompanionAppInner() {
             />
 
             {route.screen === 'pty' && activeHostId && (
-              <Suspense fallback={<div className={styles.loadingScreen}>{t('common.loading')}</div>}>
+              <Suspense fallback={<div className={styles.loadingScreen} data-toast-room>{t('common.loading')}</div>}>
                 <TerminalScreen
                   key={JSON.stringify([activeHostId, route.sessionId])}
                   hostId={activeHostId}
@@ -1914,29 +1956,7 @@ function CompanionAppInner() {
           </div>
         )}
 
-        {toast && (
-          <div className={`${styles.toast} ${toast.lasting ? styles.toastLasting : ''}`} role="status" data-testid="mobile-toast">
-            <span className={styles.toastText}>{toast.text}</span>
-            {toast.action && (
-              <button
-                type="button"
-                className={styles.toastAction}
-                onClick={() => {
-                  closeToast();
-                  void toast.action?.run();
-                }}
-                data-testid="mobile-toast-action"
-              >
-                {toast.action.label}
-              </button>
-            )}
-            {toast.lasting && (
-              <button type="button" className={styles.toastClose} onClick={closeToast} aria-label={t('common.close')} data-testid="mobile-toast-close">
-                <IconX size={18} />
-              </button>
-            )}
-          </div>
-        )}
+        {toast && <Toast message={toast} onClose={closeToast} />}
       </div>
     </div>
   );

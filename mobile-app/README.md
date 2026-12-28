@@ -23,7 +23,7 @@ Local notifications use per-computer category settings and suppress alerts for t
 - **Frontend (`mobile-app/src/`)**: React 19 + TypeScript + Vite 8 + `@xterm/xterm` mobile UI.
   - Reuses zero-`@tauri-apps/*` shared models, types, Diff engine, batch approval logic, ACP event folding, and i18n catalog from the root repository via the `@cliora/*` path alias (`../src/*`).
   - Pure testable mobile domain models live in `mobile-app/src/models/companionModels.ts` (Attention prioritization, three-state connection transitions, read-only & high-risk capability gating, PTY width ownership & accessory key encoding, offline overview cache freshness).
-  - All text is in `src/i18n/areas/` in Chinese and English. `tests/native/mobile-ui-text.test.mjs` rejects text in components and unused keys. `useErrorText` turns a failure into words.
+  - All text is in `src/i18n/areas/` in Chinese and English. `tests/native/mobile-ui-text.test.mjs` rejects text in components, also in object properties and through variables of the same file, the raw `message` of a failure, and unused keys. `useErrorText` turns a failure into words; it keeps the reason a computer gives and words a timeout or a lost line itself.
   - Pages are built from `src/components/ui`; the rules are in `docs/architecture/paper-white.md` under "The phone".
 - **Native Shell & E2EE Engine (`mobile-app/src-tauri/`)**: Standalone Tauri 2 Mobile Rust crate (`staticlib`, `cdylib`, `rlib`, `mobile_entry_point`) implementing persistent device Ed25519 identity, multi-desktop host profiles, QR/text pairing, mutual X25519 + Ed25519 + ChaCha20-Poly1305 E2EE, multi-path route failover (`LAN -> Tailscale -> Tunnel -> Self-Hosted Relay`), ACP/PTY catch-up cursors, offline overview caching, and local notifications.
 
@@ -36,6 +36,7 @@ Local notifications use per-computer category settings and suppress alerts for t
 
 ## Known limits
 
+- The computer says that something moved, not which session. While other sessions keep it speaking without a visible change, the command of a request that was replaced by one that looks the same can stay on Home until the next summary, about 0.4 seconds and the time of the answer. The conversation itself always shows the current request.
 - iOS and Android devices, real keyboards, the push services of browsers and real Git repositories have not been verified; the tests and pictures are Chromium with a simulated computer.
 - If a worktree was created and the start then failed, the computer does not say where the worktree is. The protocol has no field for it.
 - A note on a changed line that was not saved lives in memory only, until the app is closed or reloaded.

@@ -1246,7 +1246,7 @@ export function createHarness(opts: HarnessOptions) {
                 };
               case 'acp_get_worktree_diff':
                 if (opts.worktreeDiffError) {
-                  throw { code: 'internal_error', message: 'git diff failed', retryable: true };
+                  throw { code: 'internal_error', message: 'git diff failed', retryable: false };
                 }
                 return {
                   kind: 'acp_worktree_diff',

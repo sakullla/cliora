@@ -187,6 +187,8 @@
   --touch-min: 44px;
   --touch-compact: 36px;
   --header-h: 52px;
+  /* What a message takes from the page it lies on; `Toast.tsx` sets it there. */
+  --toast-space: 0px;
   --mobile-max-w: 680px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);

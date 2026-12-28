@@ -163,6 +163,7 @@
   overflow: auto;
   overscroll-behavior: contain;
   container-type: inline-size;
+  margin-bottom: var(--toast-space);
   padding-bottom: var(--space-6);
 }
 

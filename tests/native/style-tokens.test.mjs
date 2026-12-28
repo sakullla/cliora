@@ -166,7 +166,7 @@ test('every stylesheet uses tokens for colors, radii and spacing', () => {
   assert.deepEqual(found, []);
 });
 
-test('mobile stylesheets use tokens, except the screens that are not redone yet', () => {
+test('mobile stylesheets use tokens and the selection of the desktop, without blur', () => {
   assert.ok(mobileFiles.includes(mobileTokens), `${mobileTokens} is missing`);
   const found = [];
   for (const file of mobileFiles) {
