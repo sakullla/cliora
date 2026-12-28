@@ -9,7 +9,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.4.298"
+version = "0.4.299"
 edition = "2021"
 rust-version = "1.100"
 
@@ -72,7 +72,7 @@ http = "1"
 
 [package]
 name = "cliora"
-version = "0.4.298"
+version = "0.4.299"
 description = "Cliora desktop CLI manager"
 edition = "2021"
 rust-version = "1.100"
