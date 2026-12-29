@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { resolveRetryDegradation, type AcpRetryTarget } from '@cliora/features/sessions/acp/acpSummary';
 import type { AcpSetting } from '@cliora/features/sessions/acp/composerModel';
 import { clearDiffComments } from '@cliora/features/sessions/acp/diffCommentsModel';
+import { extractTurnOutline, type TurnOutlineItem } from '@cliora/features/sessions/acp/turnOutlineModel';
 import { acpIsLive, acpTurnActive } from '@cliora/features/sessions/acpSession';
 import { runningAlternative, turnAction, type TurnAction } from '@cliora/lib/acpSendPolicy';
+import type { AcpMessage } from '@cliora/types/acp';
 import { useStickyScroll } from '../hooks/useStickyScroll';
 import { useErrorText } from '../i18n/errorText';
 import { useMobileI18n } from '../i18n/mobileI18n';
@@ -16,6 +19,7 @@ import {
   formatShortSessionId,
   formatToolDisplayName,
   latestReply,
+  summarizeContextUsage,
   unreadReplies,
   type AdapterCatalogLookupInput,
   type CapabilitySet,
@@ -37,14 +41,17 @@ import { clearSessionNoteDrafts } from './changes/useNoteDraft';
 import { ChatComposer } from './ChatComposer';
 import { buildChatSegments, ChatTimeline } from './ChatTimeline';
 import { WorkspaceFilesScreen } from './files/WorkspaceFilesScreen';
+import { BackgroundLine } from './chat/BackgroundLine';
 import { DeliveryCheck, type DeliveryResult } from './chat/DeliveryCheck';
 import type { MediaPreviewPayload } from './chat/LazyMediaImage';
 import { MediaLightbox } from './chat/MediaLightbox';
 import { PlanLine, PlanSheet } from './chat/PlanLine';
 import { QueueSheet, type QueueActions } from './chat/QueueSheet';
+import { RunStatusLine } from './chat/RunStatusLine';
 import { SearchBar } from './chat/SearchBar';
 import { SessionMenu } from './chat/SessionMenu';
 import { StepDetail, type InspectedStep } from './chat/StepDetail';
+import { TurnOutlineSheet } from './chat/TurnOutlineSheet';
 import { segmentKey, segmentSearchText } from './chat/timelineText';
 import { useTextSelected } from './chat/useTextSelected';
 import { IconArrowDown, IconMoreHorizontal } from './Icons';
@@ -98,7 +105,7 @@ type ChatScreenProps = {
   onToast: (message: string) => void;
 };
 
-type ActiveSheet = null | 'menu' | 'queue' | 'plan';
+type ActiveSheet = null | 'menu' | 'queue' | 'plan' | 'outline';
 
 type ChangesPane = { open: boolean; expanded: boolean };
 
@@ -206,6 +213,7 @@ function Conversation({
   const [searchQuery, setSearchQuery] = useState('');
   const [searchCursor, setSearchCursor] = useState(0);
   const [searchToken, setSearchToken] = useState(0);
+  const [jumpTarget, setJumpTarget] = useState<{ index: number; token: number } | null>(null);
   const textSelected = useTextSelected();
 
   const draftStore = composerDraft(hostKey, snapshot.id);
@@ -214,6 +222,12 @@ function Conversation({
   const [checkingDelivery, setCheckingDelivery] = useState(false);
   const [deliveryResult, setDeliveryResult] = useState<DeliveryResult>(null);
   const [stoppingSince, setStoppingSince] = useState<number | null>(null);
+  const [contextHintDismissed, setContextHintDismissed] = useState(false);
+  const contextUsage = useMemo(() => summarizeContextUsage(snapshot.info?.usage), [snapshot.info?.usage]);
+  const contextVeryHigh = Boolean(contextUsage && contextUsage.percent >= 80);
+  useEffect(() => {
+    if (!contextVeryHigh) setContextHintDismissed(false);
+  }, [contextVeryHigh]);
 
   /* ---------- Open requests take the place of the message box ---------- */
 
@@ -273,6 +287,14 @@ function Conversation({
   /* ---------- Rows and search ---------- */
 
   const segments = useMemo(() => buildChatSegments(snapshot), [snapshot]);
+  const turns = useMemo(() => extractTurnOutline(snapshot), [snapshot]);
+  const jumpToTurn = useCallback((turn: TurnOutlineItem) => {
+    const index = segments.findIndex((seg) => seg.kind === 'item' && seg.item.id === turn.itemId);
+    setActiveSheet(null);
+    if (index >= 0) {
+      setJumpTarget((prev) => ({ index, token: (prev?.token ?? 0) + 1 }));
+    }
+  }, [segments]);
   const searchMatches = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     if (!query) return [];
@@ -524,6 +546,34 @@ function Conversation({
     onToast(t('chat.quoted'));
   }, [addToDraft, onToast, t]);
 
+  const handleRetryTurn = useCallback((target: AcpRetryTarget) => {
+    if (!capabilities.canWriteSession || sending || Boolean(draftStore.read().submission)) return;
+    const plan = resolveRetryDegradation({
+      text: target.text,
+      hasAttachments: target.hasAttachments,
+      keptRecordItemCount: 0,
+      sendItemCount: target.text.trim() ? 1 : 0,
+      attachmentNames: target.attachmentNames,
+    });
+    if (plan.action === 'send') {
+      void handleSend(target.text, []);
+      return;
+    }
+    if (plan.action === 'refill_and_warn') {
+      draftStore.setDraftText(plan.text);
+      onToast(t('chat.retryAttachmentsLost', { names: plan.lostAttachmentNames.join(', ') }));
+      return;
+    }
+    if (plan.action === 'warn_only') {
+      onToast(t('chat.retryAttachmentsLost', { names: plan.lostAttachmentNames.join(', ') }));
+    }
+  }, [capabilities.canWriteSession, sending, draftStore, handleSend, onToast, t]);
+
+  const handleEditRetryTurn = useCallback((target: AcpRetryTarget) => {
+    if (!target.text.trim()) return;
+    draftStore.setDraftText(target.text);
+  }, [draftStore]);
+
   const insertReview = useCallback((review: string) => {
     if (!review.trim()) return;
     addToDraft(review.trim());
@@ -613,11 +663,11 @@ function Conversation({
       setBusy(false);
     }
   };
-  const forkSession = async () => {
+  const forkSession = async (messageId?: string) => {
     if (busy) return;
     setBusy(true);
     try {
-      const next = await remoteRpc.acpForkSession(snapshot.id, {}, hostId);
+      const next = await remoteRpc.acpForkSession(snapshot.id, messageId ? { messageId } : {}, hostId);
       setActiveSheet(null);
       if (shownHost.current === hostId) {
         onApplySnapshot(next);
@@ -630,6 +680,9 @@ function Conversation({
       setBusy(false);
     }
   };
+  const handleForkMessage = useCallback((message: AcpMessage) => {
+    void forkSession(message.id);
+  }, [forkSession]);
   const changeSetting = (target: AcpSetting['target'], value: string | boolean) =>
     void act(() => (target.kind === 'mode'
       ? remoteRpc.acpSetMode(snapshot.id, String(value), hostId)
@@ -707,7 +760,11 @@ function Conversation({
   const connection = connectionStatus.state;
   const readOnly = capabilities.isReadOnly && capabilities.isConnected;
   const resumable = Boolean(snapshot.agent?.sessionCapabilities?.resume);
+  const canForkHere = live && capabilities.canManageSession && Boolean(snapshot.agent?.sessionCapabilities?.fork);
   const submission = draft.submission && !draft.sending ? draft.submission : null;
+  const lastSegment = segments.at(-1);
+  const tailActivity = lastSegment?.kind === 'process' && !lastSegment.ended ? lastSegment.activity : null;
+  const liveProcessAtBottom = Boolean(pinnedToBottom && lastSegment?.kind === 'process' && !lastSegment.ended);
   // A step that is open follows the work.
   const step: InspectedStep | null = inspectedStep?.kind === 'tool'
     ? {
@@ -778,6 +835,14 @@ function Conversation({
       )}
 
       <PlanLine snapshot={snapshot} />
+      <BackgroundLine
+        hostId={hostId}
+        snapshot={snapshot}
+        capabilities={capabilities}
+        onInspect={setInspectedStep}
+        onActionDone={refresh}
+        onToast={onToast}
+      />
 
       <div className={styles.timelineHost} data-toast-room>
         <div ref={scrollRef} className={styles.timelineScroll} data-testid="chat-scroll-container">
@@ -790,12 +855,18 @@ function Conversation({
             historyPagination={historyPagination}
             loadingEarlier={loadingEarlier}
             canQuote={live && capabilities.canWriteSession}
+            canRetry={live && capabilities.canWriteSession && !turnActive && !sending && !submission}
+            canFork={canForkHere}
             searchQuery={searchOpen ? searchQuery : ''}
             activeMatch={activeMatch}
             searchScrollToken={searchToken}
+            jumpTarget={jumpTarget}
             onLoadEarlier={() => void loadEarlier()}
             onInspectStep={setInspectedStep}
             onQuoteMessage={quoteMessage}
+            onForkMessage={canForkHere ? handleForkMessage : undefined}
+            onRetryTurn={handleRetryTurn}
+            onEditRetryTurn={handleEditRetryTurn}
             onPreviewMedia={setPreviewMedia}
             onHoldPlace={holdPlace}
             onToast={onToast}
@@ -835,6 +906,39 @@ function Conversation({
           <button type="button" className={bars.action} disabled={loadingEarlier} onClick={() => void loadEarlier()}>
             {t('chat.loadEarlier')}
           </button>
+        </div>
+      )}
+
+      <RunStatusLine
+        snapshot={snapshot}
+        toolName={toolName}
+        activity={tailActivity}
+        liveProcessAtBottom={liveProcessAtBottom}
+      />
+
+      {live && !asked && !turnActive && !submission && !draft.text.trim() && capabilities.canManageSession
+        && contextVeryHigh && !contextHintDismissed && contextUsage && (
+        <div className={bars.bar} role="status" data-testid="chat-context-high-bar">
+          <span>{t('chat.contextHighBar', { percent: contextUsage.percent })}</span>
+          <div className={bars.barActions}>
+            <button
+              type="button"
+              className={bars.action}
+              disabled={busy}
+              onClick={() => void act(() => remoteRpc.acpCompact(snapshot.id, hostId), t('chat.compacting'))}
+              data-testid="chat-context-compact-btn"
+            >
+              {t('chat.compact')}
+            </button>
+            <button
+              type="button"
+              className={bars.actionQuiet}
+              onClick={() => setContextHintDismissed(true)}
+              data-testid="chat-context-dismiss-btn"
+            >
+              {t('chat.dismiss')}
+            </button>
+          </div>
         </div>
       )}
 
@@ -943,6 +1047,7 @@ function Conversation({
           onDraftTextChange={draftStore.setDraftText}
           onAddImages={(added) => draftStore.setDraftImages((images) => [...images, ...added])}
           onRemoveImage={(id) => draftStore.setDraftImages((images) => images.filter((image) => image.id !== id))}
+          onPreviewImage={setPreviewMedia}
           onSend={(text, attachments) => handleSend(text, attachments).then(backToRequests)}
           onQueueOrSteer={(text, attachments, action) => handleQueueOrSteer(text, attachments, action).then(backToRequests)}
           onStop={stop}
@@ -960,12 +1065,14 @@ function Conversation({
         subtitle={`${project} · ${toolName}`}
         live={live}
         changes={diffBadgeCount}
+        turnCount={turns.length}
         capabilities={capabilities}
         busy={busy}
         onClose={() => setActiveSheet(null)}
         onOpenChanges={() => openChanges(null)}
         onOpenFiles={openFiles}
         onSearch={() => setSearchOpen(true)}
+        onOpenOutline={() => setActiveSheet('outline')}
         onShowPlan={() => setActiveSheet('plan')}
         onRename={(name) => void actAndClose(() => remoteRpc.acpRenameSession(snapshot.id, name, hostId))}
         onPermissionMode={(mode) => void act(() => remoteRpc.acpSetPermissionProfile(snapshot.id, mode, hostId))}
@@ -976,6 +1083,15 @@ function Conversation({
         onCloseSession={() => void closeSession()}
       />
       <PlanSheet snapshot={snapshot} open={activeSheet === 'plan'} onClose={() => setActiveSheet(null)} />
+      <TurnOutlineSheet
+        open={activeSheet === 'outline'}
+        turns={turns}
+        canLoadMore={Boolean(historyPagination?.hasMoreHistory)}
+        loadingMore={loadingEarlier}
+        onLoadMore={() => void loadEarlier()}
+        onSelect={jumpToTurn}
+        onClose={() => setActiveSheet(null)}
+      />
       <QueueSheet
         open={activeSheet === 'queue'}
         snapshot={snapshot}

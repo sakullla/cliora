@@ -88,16 +88,60 @@
   text-underline-offset: 2px;
 }
 
+.hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: var(--space-3) 0;
+}
+
+.mark {
+  border-radius: var(--radius-2xs);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
 .codeBlock {
   position: relative;
   border-radius: var(--radius-lg);
   background: var(--acp-code-bg);
 }
 
-.codeLang {
-  padding: var(--space-2_5) var(--space-12) 0 var(--space-3);
+.codeHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-left: var(--space-3);
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.codeLangLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--fs-micro);
   color: var(--text-3);
+}
+
+.codeActions {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+
+.codeActionBtn {
+  width: var(--touch-min);
+  height: var(--touch-min);
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-lg);
+  color: var(--text-3);
+}
+
+.codeActionBtn:active,
+.codeActionActive {
+  color: var(--accent-ink);
 }
 
 .copyBtn {
@@ -125,6 +169,16 @@
   line-height: 1.55;
   color: var(--text);
   tab-size: 2;
+}
+
+.codePreWithHead {
+  padding: var(--space-3);
+}
+
+.codePreWrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: visible;
 }
 
 .tableWrap {

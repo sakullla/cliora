@@ -24,12 +24,14 @@ type SessionMenuProps = {
   subtitle: string;
   live: boolean;
   changes: number;
+  turnCount: number;
   capabilities: CapabilitySet;
   busy: boolean;
   onClose: () => void;
   onOpenChanges: () => void;
   onOpenFiles?: () => void;
   onSearch: () => void;
+  onOpenOutline: () => void;
   onShowPlan: () => void;
   onRename: (title: string) => void;
   onPermissionMode: (mode: PermissionProfileValue) => void;
@@ -49,12 +51,14 @@ export function SessionMenu({
   subtitle,
   live,
   changes,
+  turnCount,
   capabilities,
   busy,
   onClose,
   onOpenChanges,
   onOpenFiles,
   onSearch,
+  onOpenOutline,
   onShowPlan,
   onRename,
   onPermissionMode,
@@ -152,6 +156,14 @@ export function SessionMenu({
           />
         )}
         <ListRow title={t('chat.search')} onClick={then(onSearch)} testId="menu-action-search" />
+        {turnCount > 0 && (
+          <ListRow
+            title={t('chat.outline')}
+            end={t('chat.outlineCount', { count: turnCount })}
+            onClick={then(onOpenOutline)}
+            testId="menu-action-outline"
+          />
+        )}
         {planLabel && <ListRow title={t('chat.plan')} end={planLabel} onClick={then(onShowPlan)} testId="menu-action-plan" />}
       </ListGroup>
       {capabilities.isReadOnly ? null : (

@@ -1,5 +1,5 @@
-import { Fragment, memo, useEffect, useMemo, useState } from 'react';
-import { MAX_MATH_SOURCE_LENGTH, type KatexRenderFn } from '@cliora/lib/mathGuard';
+import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { isUnclosedMermaidFence, MAX_MATH_SOURCE_LENGTH, type KatexRenderFn } from '@cliora/lib/mathGuard';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { highlightCodeAsync, type HighlightRun } from '../lib/codeHighlight';
 import {
@@ -10,8 +10,28 @@ import {
   type MarkdownInlineToken,
 } from '../models/companionModels';
 import { copyTextToClipboard } from './clipboard';
-import { IconCheck, IconCopy } from './Icons';
+import { MermaidBlock } from './chat/MermaidBlock';
+import { IconCheck, IconCopy, IconWrapText } from './Icons';
 import styles from './MarkdownProse.module.css';
+
+const LONG_CODE_LINE_CHARS = 44;
+
+function highlightQueryText(text: string, query: string): ReactNode {
+  const needle = query.trim().toLowerCase();
+  if (!needle || !text) return text;
+  const lower = text.toLowerCase();
+  let at = lower.indexOf(needle);
+  if (at === -1) return text;
+  const parts: ReactNode[] = [];
+  let from = 0;
+  for (; at !== -1; at = lower.indexOf(needle, from)) {
+    if (at > from) parts.push(<Fragment key={`t${from}`}>{text.slice(from, at)}</Fragment>);
+    from = at + needle.length;
+    parts.push(<mark key={`m${at}`} className={styles.mark}>{text.slice(at, from)}</mark>);
+  }
+  if (from < text.length) parts.push(<Fragment key="end">{text.slice(from)}</Fragment>);
+  return parts;
+}
 
 let cachedKatexRender: KatexRenderFn | null = null;
 let katexLoadPromise: Promise<KatexRenderFn> | null = null;
@@ -54,13 +74,14 @@ function renderSafeLatex(
 function renderInline(
   tokens: readonly MarkdownInlineToken[],
   katexRender: KatexRenderFn | null,
+  searchQuery: string,
 ) {
   return tokens.map((tok, idx) => {
     switch (tok.type) {
       case 'code':
         return (
           <code key={idx} className={styles.inlineCode}>
-            {tok.text}
+            {highlightQueryText(tok.text, searchQuery)}
           </code>
         );
       case 'math': {
@@ -76,14 +97,16 @@ function renderInline(
         }
         return (
           <code key={idx} className={styles.inlineCode}>
-            ${tok.text}$
+            ${highlightQueryText(tok.text, searchQuery)}$
           </code>
         );
       }
       case 'bold':
-        return <strong key={idx}>{tok.text}</strong>;
+        return <strong key={idx}>{highlightQueryText(tok.text, searchQuery)}</strong>;
       case 'italic':
-        return <em key={idx}>{tok.text}</em>;
+        return <em key={idx}>{highlightQueryText(tok.text, searchQuery)}</em>;
+      case 'strike':
+        return <del key={idx}>{highlightQueryText(tok.text, searchQuery)}</del>;
       case 'link':
         return (
           <a
@@ -93,20 +116,20 @@ function renderInline(
             target="_blank"
             rel="noopener noreferrer"
           >
-            {tok.label}
+            {highlightQueryText(tok.label, searchQuery)}
           </a>
         );
       default:
-        return <Fragment key={idx}>{tok.text}</Fragment>;
+        return <Fragment key={idx}>{highlightQueryText(tok.text, searchQuery)}</Fragment>;
     }
   });
 }
 
-function renderLines(text: string, katexRender: KatexRenderFn | null) {
+function renderLines(text: string, katexRender: KatexRenderFn | null, searchQuery: string) {
   const lines = text.split('\n');
   return lines.map((line, idx) => (
     <Fragment key={idx}>
-      {renderInline(parseInlineMarkdown(line), katexRender)}
+      {renderInline(parseInlineMarkdown(line), katexRender, searchQuery)}
       {idx < lines.length - 1 && <br />}
     </Fragment>
   ));
@@ -115,19 +138,27 @@ function renderLines(text: string, katexRender: KatexRenderFn | null) {
 function CodeBlock({
   language,
   code,
+  searchQuery,
   onToast,
 }: {
   language: string;
   code: string;
+  searchQuery: string;
   onToast?: (message: string) => void;
 }) {
   const { t } = useMobileI18n();
   const [copied, setCopied] = useState(false);
+  const [wrapped, setWrapped] = useState(false);
   const [highlighted, setHighlighted] = useState<{
     code: string;
     language: string;
     runs: HighlightRun[] | null;
   } | null>(null);
+
+  const canWrap = useMemo(
+    () => code.split('\n').some((line) => line.length > LONG_CODE_LINE_CHARS),
+    [code],
+  );
 
   useEffect(() => {
     if (!language || !code) {
@@ -159,28 +190,64 @@ function CodeBlock({
     }
   };
 
+  const hasHeader = Boolean(language || canWrap);
+  const useSearchPlain = Boolean(searchQuery.trim() && code.toLowerCase().includes(searchQuery.trim().toLowerCase()));
+
   return (
     <div className={styles.codeBlock} data-swipe-back-ignore="true">
-      {language && <div className={styles.codeLang}>{language}</div>}
-      <button
-        type="button"
-        className={styles.copyBtn}
-        onClick={() => void handleCopy()}
-        aria-label={copied ? t('common.copied') : t('common.copy')}
+      {hasHeader ? (
+        <div className={styles.codeHead}>
+          <span className={styles.codeLangLabel}>{language}</span>
+          <div className={styles.codeActions}>
+            {canWrap && (
+              <button
+                type="button"
+                className={`${styles.codeActionBtn} ${wrapped ? styles.codeActionActive : ''}`}
+                aria-pressed={wrapped}
+                aria-label={wrapped ? t('chat.unwrapCode') : t('chat.wrapCode')}
+                title={wrapped ? t('chat.unwrapCode') : t('chat.wrapCode')}
+                onClick={() => setWrapped((prev) => !prev)}
+                data-testid="code-wrap-btn"
+              >
+                <IconWrapText size={16} />
+              </button>
+            )}
+            <button
+              type="button"
+              className={styles.codeActionBtn}
+              onClick={() => void handleCopy()}
+              aria-label={copied ? t('common.copied') : t('common.copy')}
+            >
+              {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className={styles.copyBtn}
+          onClick={() => void handleCopy()}
+          aria-label={copied ? t('common.copied') : t('common.copy')}
+        >
+          {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
+        </button>
+      )}
+      <pre
+        className={`${styles.codePre} ${hasHeader ? styles.codePreWithHead : ''} ${wrapped ? styles.codePreWrap : ''}`}
+        data-wrapped={wrapped || undefined}
       >
-        {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
-      </button>
-      <pre className={styles.codePre}>
-        <code data-highlighted={activeRuns ? 'true' : undefined}>
-          {activeRuns
-            ? activeRuns.map((run, i) =>
-              run.className ? (
-                <span key={i} className={run.className}>{run.text}</span>
-              ) : (
-                <Fragment key={i}>{run.text}</Fragment>
-              ),
-            )
-            : code}
+        <code data-highlighted={!useSearchPlain && activeRuns ? 'true' : undefined}>
+          {useSearchPlain
+            ? highlightQueryText(code, searchQuery)
+            : activeRuns
+              ? activeRuns.map((run, i) =>
+                run.className ? (
+                  <span key={i} className={run.className}>{run.text}</span>
+                ) : (
+                  <Fragment key={i}>{run.text}</Fragment>
+                ),
+              )
+              : code}
         </code>
       </pre>
     </div>
@@ -189,9 +256,11 @@ function CodeBlock({
 
 export const MarkdownProse = memo(function MarkdownProse({
   text,
+  searchQuery = '',
   onToast,
 }: {
   text: string;
+  searchQuery?: string;
   onToast?: (message: string) => void;
 }) {
   const blocks = useMemo(() => parseLightweightMarkdown(text), [text]);
@@ -219,16 +288,31 @@ export const MarkdownProse = memo(function MarkdownProse({
             const Tag = block.level <= 1 ? 'h1' : block.level === 2 ? 'h2' : 'h3';
             return (
               <Tag key={idx} className={styles[`h${Math.min(3, block.level)}` as 'h1' | 'h2' | 'h3']}>
-                {renderInline(parseInlineMarkdown(block.text), katexRender)}
+                {renderInline(parseInlineMarkdown(block.text), katexRender, searchQuery)}
               </Tag>
             );
           }
+          case 'hr':
+            return <hr key={idx} className={styles.hr} />;
           case 'code':
+            if (block.language.toLowerCase() === 'mermaid') {
+              return (
+                <MermaidBlock
+                  key={idx}
+                  language={block.language}
+                  code={block.code}
+                  unclosed={isUnclosedMermaidFence(text, block.code)}
+                  searchQuery={searchQuery}
+                  onToast={onToast}
+                />
+              );
+            }
             return (
               <CodeBlock
                 key={idx}
                 language={block.language}
                 code={block.code}
+                searchQuery={searchQuery}
                 onToast={onToast}
               />
             );
@@ -246,14 +330,14 @@ export const MarkdownProse = memo(function MarkdownProse({
             }
             return (
               <pre key={idx} className={styles.codePre}>
-                <code>{block.latex}</code>
+                <code>{highlightQueryText(block.latex, searchQuery)}</code>
               </pre>
             );
           }
           case 'blockquote':
             return (
               <blockquote key={idx} className={styles.blockquote}>
-                {renderLines(block.text, katexRender)}
+                {renderLines(block.text, katexRender, searchQuery)}
               </blockquote>
             );
           case 'list': {
@@ -271,12 +355,12 @@ export const MarkdownProse = memo(function MarkdownProse({
                         >
                           {task.checked ? '✓' : ''}
                         </span>
-                        <span>{renderInline(parseInlineMarkdown(task.text), katexRender)}</span>
+                        <span>{renderInline(parseInlineMarkdown(task.text), katexRender, searchQuery)}</span>
                       </li>
                     );
                   }
                   return (
-                    <li key={i}>{renderInline(parseInlineMarkdown(item), katexRender)}</li>
+                    <li key={i}>{renderInline(parseInlineMarkdown(item), katexRender, searchQuery)}</li>
                   );
                 })}
               </ListTag>
@@ -289,7 +373,7 @@ export const MarkdownProse = memo(function MarkdownProse({
                   <thead>
                     <tr>
                       {block.headers.map((h, i) => (
-                        <th key={i}>{renderInline(parseInlineMarkdown(h), katexRender)}</th>
+                        <th key={i}>{renderInline(parseInlineMarkdown(h), katexRender, searchQuery)}</th>
                       ))}
                     </tr>
                   </thead>
@@ -297,7 +381,7 @@ export const MarkdownProse = memo(function MarkdownProse({
                     {block.rows.map((row, r) => (
                       <tr key={r}>
                         {row.map((cell, c) => (
-                          <td key={c}>{renderInline(parseInlineMarkdown(cell), katexRender)}</td>
+                          <td key={c}>{renderInline(parseInlineMarkdown(cell), katexRender, searchQuery)}</td>
                         ))}
                       </tr>
                     ))}
@@ -308,7 +392,7 @@ export const MarkdownProse = memo(function MarkdownProse({
           default:
             return (
               <p key={idx} className={styles.paragraph}>
-                {renderLines(block.text, katexRender)}
+                {renderLines(block.text, katexRender, searchQuery)}
               </p>
             );
         }

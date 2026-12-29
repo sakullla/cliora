@@ -1100,6 +1100,7 @@ export type MarkdownBlock =
   | { type: 'code'; language: string; code: string }
   | { type: 'math'; latex: string }
   | { type: 'heading'; level: 1 | 2 | 3; text: string }
+  | { type: 'hr' }
   | { type: 'blockquote'; text: string }
   | { type: 'list'; ordered: boolean; items: string[] }
   | {
@@ -1116,6 +1117,7 @@ export type MarkdownInlineToken =
   | { type: 'math'; text: string }
   | { type: 'bold'; text: string }
   | { type: 'italic'; text: string }
+  | { type: 'strike'; text: string }
   | { type: 'link'; label: string; href: string };
 
 export type MarkdownTaskListItem = {
@@ -1320,6 +1322,13 @@ export function parseLightweightMarkdown(input: string): MarkdownBlock[] {
       continue;
     }
 
+    // Horizontal rule (---, ***, ___)
+    if (/^\s*(?:-\s*){3,}$|^\s*(?:\*\s*){3,}$|^\s*(?:_\s*){3,}$/.test(line)) {
+      blocks.push({ type: 'hr' });
+      i += 1;
+      continue;
+    }
+
     // Blockquote
     if (/^>\s?/.test(line)) {
       const quoteLines: string[] = [];
@@ -1402,7 +1411,7 @@ export function parseLightweightMarkdown(input: string): MarkdownBlock[] {
   return blocks;
 }
 
-const INLINE_TOKEN_RE = /(`[^`\n]+`)|(\*\*[^*\n]+?\*\*)|(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))|(\*[^*\n]+?\*)/g;
+const INLINE_TOKEN_RE = /(`[^`\n]+`)|(\*\*[^*\n]+?\*\*)|(~~[^~\n]+?~~)|(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))|(\*[^*\n]+?\*)/g;
 
 function isAsciiAlnumChar(ch: string | undefined): boolean {
   if (!ch) return false;
@@ -1511,6 +1520,8 @@ export function parseInlineMarkdown(input: string): MarkdownInlineToken[] {
     } else if (match[2]) {
       tokens.push({ type: 'bold', text: full.slice(2, -2) });
     } else if (match[3]) {
+      tokens.push({ type: 'strike', text: full.slice(2, -2) });
+    } else if (match[4]) {
       const sep = full.indexOf('](');
       const label = full.slice(1, sep);
       const href = full.slice(sep + 2, -1);
@@ -1519,7 +1530,7 @@ export function parseInlineMarkdown(input: string): MarkdownInlineToken[] {
       } else {
         tokens.push(...splitInlineMathTokens(full));
       }
-    } else if (match[4]) {
+    } else if (match[5]) {
       tokens.push({ type: 'italic', text: full.slice(1, -1) });
     }
     lastIndex = match.index + full.length;

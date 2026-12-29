@@ -5,6 +5,7 @@ const rootDir = decodeURIComponent(new URL('.', import.meta.url).pathname);
 const parentDir = decodeURIComponent(new URL('..', import.meta.url).pathname);
 const repoSrcDir = decodeURIComponent(new URL('../src', import.meta.url).pathname);
 const katexPkgDir = decodeURIComponent(new URL('../node_modules/katex', import.meta.url).pathname);
+const mermaidPkgDir = decodeURIComponent(new URL('../node_modules/mermaid', import.meta.url).pathname);
 const codemirrorLanguageDir = decodeURIComponent(new URL('../node_modules/@codemirror/language', import.meta.url).pathname);
 const codemirrorLegacyModesDir = decodeURIComponent(new URL('../node_modules/@codemirror/legacy-modes', import.meta.url).pathname);
 const codemirrorLangMarkdownDir = decodeURIComponent(new URL('../node_modules/@codemirror/lang-markdown', import.meta.url).pathname);
@@ -36,13 +37,14 @@ export default defineConfig({
     alias: {
       '@cliora': repoSrcDir,
       katex: katexPkgDir,
+      mermaid: mermaidPkgDir,
       '@codemirror/language': codemirrorLanguageDir,
       '@codemirror/legacy-modes': codemirrorLegacyModesDir,
       '@codemirror/lang-markdown': codemirrorLangMarkdownDir,
       '@codemirror/lang-json': codemirrorLangJsonDir,
       '@lezer/highlight': lezerHighlightDir,
     },
-    dedupe: ['react', 'react-dom', 'katex'],
+    dedupe: ['react', 'react-dom', 'katex', 'mermaid'],
   },
   server: {
     port: 1421,

@@ -7,6 +7,7 @@ import {
   slashQuery,
   type AcpSetting,
 } from '@cliora/features/sessions/acp/composerModel';
+import { visibleControls } from '@cliora/features/sessions/acp/acpView';
 import { forceStopAvailable, runningAlternative, turnAction, type TurnAction } from '@cliora/lib/acpSendPolicy';
 import { ACP_LEGACY_MODEL_CONFIG, type AcpAvailableCommand, type AcpSessionSnapshot } from '@cliora/types/acp';
 import { useMobileI18n } from '../i18n/mobileI18n';
@@ -15,6 +16,7 @@ import { remoteRpc } from '../lib/mobileClient';
 import { MAX_IMAGE_ATTACHMENTS, type CapabilitySet } from '../models/companionModels';
 import type { RemoteAcpAttachment } from '../types/companion';
 import { BottomSheet } from './BottomSheet';
+import type { MediaPreviewPayload } from './chat/LazyMediaImage';
 import { PromptSheet } from './chat/PromptSheet';
 import { SessionSettings } from './chat/SettingRow';
 import { useVoiceDictation } from './chat/useVoiceDictation';
@@ -49,6 +51,7 @@ type ChatComposerProps = {
   onDraftTextChange: (next: string | ((draft: string) => string)) => void;
   onAddImages: (items: DraftImageItem[]) => void;
   onRemoveImage: (id: string) => void;
+  onPreviewImage?: (media: MediaPreviewPayload) => void;
   onSend: (text: string, attachments: RemoteAcpAttachment[]) => Promise<void>;
   onQueueOrSteer: (text: string, attachments: RemoteAcpAttachment[], action?: TurnAction) => Promise<void>;
   onStop: () => Promise<void>;
@@ -77,6 +80,7 @@ export function ChatComposer({
   onDraftTextChange,
   onAddImages,
   onRemoveImage,
+  onPreviewImage,
   onSend,
   onQueueOrSteer,
   onStop,
@@ -95,6 +99,7 @@ export function ChatComposer({
   caretRef.current = caret;
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [files, setFiles] = useState<string[]>([]);
+  const [menuIndex, setMenuIndex] = useState(0);
   const [sheet, setSheet] = useState<'add' | 'prompts' | null>(null);
   const [steerChosen, setSteerChosen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -188,6 +193,13 @@ export function ChatComposer({
     if (dismissed && !draftText.includes(dismissed)) setDismissed(null);
   }, [draftText, dismissed]);
 
+  const activeMenuKind = commands.length > 0 ? 'slash' : (files.length > 0 && mentionText !== null ? 'mention' : null);
+  const activeMenuLength = activeMenuKind === 'slash' ? commands.length : activeMenuKind === 'mention' ? files.length : 0;
+  useEffect(() => {
+    setMenuIndex(0);
+  }, [activeMenuKind, activeMenuLength, slash, mentionText]);
+  const safeMenuIndex = activeMenuLength > 0 ? Math.min(menuIndex, activeMenuLength - 1) : 0;
+
   const chooseCommand = (command: AcpAvailableCommand) => {
     const start = `/${command.name} `;
     // Text after the command stays: it may have been there first.
@@ -202,9 +214,8 @@ export function ChatComposer({
 
   /* ---------- Pictures ---------- */
 
-  const addPictures = async (list: FileList | null) => {
-    const picked = Array.from(list ?? []);
-    if (fileRef.current) fileRef.current.value = '';
+  const addPictureFiles = async (picked: readonly File[]) => {
+    if (picked.length === 0) return;
     const room = MAX_IMAGE_ATTACHMENTS - draftImages.length;
     if (picked.length > room) onToast(t('acp.attachError.too_many'));
     let encoded = draftImages.reduce((sum, image) => sum + image.dataBase64.length, 0);
@@ -227,6 +238,12 @@ export function ChatComposer({
       if (image.compressed) onToast(t('chat.imageCompressed', { size: formatCompactImageSize(image.compressedSize) }));
     }
     if (added.length > 0) onAddImages(added);
+  };
+
+  const addPictures = async (list: FileList | null) => {
+    const picked = Array.from(list ?? []);
+    if (fileRef.current) fileRef.current.value = '';
+    await addPictureFiles(picked);
   };
 
   /* ---------- Send and stop ---------- */
@@ -276,6 +293,9 @@ export function ChatComposer({
   };
 
   const queued = snapshot.queue?.items?.length ?? 0;
+  const visibleSuggestions = !turnActive && writable && !sending && !submissionLocked && !draftText.trim()
+    ? (snapshot.suggestions ?? [])
+    : [];
   const placeholder = !capabilities.isConnected ? t('chat.composerOffline') : t('chat.composerPlaceholder');
   const stopButton = (
     <button
@@ -295,13 +315,13 @@ export function ChatComposer({
     <div className={styles.wrap} data-testid="chat-composer">
       {commands.length > 0 && (
         <div className={styles.menu} data-toast-floor role="listbox" aria-label={t('chat.add.command')} data-testid="slash-menu">
-          {commands.map((command) => (
+          {commands.map((command, index) => (
             <button
               key={command.name}
               type="button"
               role="option"
-              aria-selected={false}
-              className={styles.option}
+              aria-selected={index === safeMenuIndex}
+              className={`${styles.option} ${index === safeMenuIndex ? styles.optionActive : ''}`}
               onClick={() => chooseCommand(command)}
               data-testid={`slash-cmd-${command.name}`}
             >
@@ -313,17 +333,39 @@ export function ChatComposer({
       )}
       {commands.length === 0 && files.length > 0 && mentionText !== null && (
         <div className={styles.menu} data-toast-floor role="listbox" aria-label={t('chat.add.file')} data-testid="mention-menu">
-          {files.map((path) => (
+          {files.map((path, index) => (
             <button
               key={path}
               type="button"
               role="option"
-              aria-selected={false}
-              className={styles.option}
+              aria-selected={index === safeMenuIndex}
+              className={`${styles.option} ${index === safeMenuIndex ? styles.optionActive : ''}`}
               onClick={() => chooseFile(path)}
               data-testid={`mention-file-${path}`}
             >
               <span className={styles.file}>{path}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {visibleSuggestions.length > 0 && (
+        <div
+          className={styles.suggestions}
+          role="group"
+          aria-label={t('chat.suggestionsLabel')}
+          data-swipe-back-ignore="true"
+          data-testid="composer-suggestions"
+        >
+          {visibleSuggestions.map((suggestion, index) => (
+            <button
+              key={`${index}:${suggestion.label}`}
+              type="button"
+              className={styles.suggestionChip}
+              onClick={() => setDraft(suggestion.prompt, suggestion.prompt.length, true)}
+              data-testid={`composer-suggestion-${index}`}
+            >
+              {visibleControls(suggestion.label)}
             </button>
           ))}
         </div>
@@ -368,7 +410,19 @@ export function ChatComposer({
           <div className={styles.pictures} data-testid="composer-image-strip">
             {draftImages.map((image) => (
               <div key={image.id} className={styles.picture}>
-                <img src={`data:${image.mimeType};base64,${image.dataBase64}`} alt={image.name} />
+                {onPreviewImage ? (
+                  <button
+                    type="button"
+                    className={styles.pictureBtn}
+                    onClick={() => onPreviewImage({ mimeType: image.mimeType, dataBase64: image.dataBase64, alt: image.name })}
+                    aria-label={t('chat.previewAttachment', { name: image.name })}
+                    data-testid={`composer-image-preview-${image.id}`}
+                  >
+                    <img src={`data:${image.mimeType};base64,${image.dataBase64}`} alt={image.name} />
+                  </button>
+                ) : (
+                  <img src={`data:${image.mimeType};base64,${image.dataBase64}`} alt={image.name} />
+                )}
                 <button
                   type="button"
                   className={styles.remove}
@@ -405,12 +459,53 @@ export function ChatComposer({
               setCaret(event.target.selectionStart ?? event.target.value.length);
             }}
             onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
+            onPaste={(event) => {
+              if (!writable) return;
+              const clipboardItems = Array.from(event.clipboardData?.items ?? []);
+              const pastedImages = clipboardItems
+                .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+                .map((item) => item.getAsFile())
+                .filter((file): file is File => file !== null);
+              if (pastedImages.length === 0) return;
+              event.preventDefault();
+              if (!pictures) {
+                onToast(t('acp.attachError.capability_unsupported'));
+                return;
+              }
+              void addPictureFiles(pastedImages);
+            }}
             onKeyDown={(event) => {
               if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
-              if (event.key === 'Escape' && (commands.length > 0 || files.length > 0)) {
+              if (activeMenuKind && activeMenuLength > 0) {
+                if (event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  setMenuIndex((idx) => (idx + 1) % activeMenuLength);
+                  return;
+                }
+                if (event.key === 'ArrowUp') {
+                  event.preventDefault();
+                  setMenuIndex((idx) => (idx - 1 + activeMenuLength) % activeMenuLength);
+                  return;
+                }
+                if ((event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey) || event.key === 'Tab') {
+                  event.preventDefault();
+                  if (activeMenuKind === 'slash') chooseCommand(commands[safeMenuIndex]);
+                  else chooseFile(files[safeMenuIndex]);
+                  return;
+                }
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setDismissed(activeMenuKind === 'slash' ? `/${slash}` : `@${mentionText}`);
+                  return;
+                }
+              }
+              if (event.key === 'Tab' && !event.shiftKey && visibleSuggestions.length > 0) {
                 event.preventDefault();
-                setDismissed(commands.length > 0 ? `/${slash}` : `@${mentionText}`);
-              } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                const first = visibleSuggestions[0].prompt;
+                setDraft(first, first.length, true);
+                return;
+              }
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
                 event.preventDefault();
                 void send();
               }

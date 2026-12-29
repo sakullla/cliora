@@ -1,0 +1,131 @@
+.line {
+  flex: none;
+  width: 100%;
+  max-width: 820px;
+  min-height: var(--touch-min);
+  margin: 0 auto;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--line-subtle);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: left;
+  font-size: var(--fs-control);
+  transition: background-color var(--fast) var(--ease);
+}
+
+.line:active {
+  background: var(--row-hover);
+}
+
+@media (hover: hover) {
+  .line:hover {
+    background: var(--row-hover);
+  }
+}
+
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--live);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+.title {
+  flex: none;
+  font-weight: var(--fw-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.running {
+  flex: none;
+  color: var(--success);
+}
+
+.failed {
+  flex: none;
+  color: var(--danger);
+}
+
+.muted {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.row {
+  min-height: var(--touch-min);
+  padding: var(--space-2) 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.name {
+  font-size: var(--fs-body);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.state {
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+}
+
+.state[data-tone='running'] {
+  color: var(--success);
+}
+
+.state[data-tone='failed'] {
+  color: var(--danger);
+}
+
+.actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.action,
+.stop {
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-lg);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  color: var(--accent-ink);
+}
+
+.stop {
+  color: var(--danger);
+}
+
+.action:disabled,
+.stop:disabled {
+  opacity: 0.45;
+}
+
+@keyframes pulse {
+  50% { opacity: 0.35; }
+}

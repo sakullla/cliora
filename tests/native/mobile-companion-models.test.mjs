@@ -1369,6 +1369,20 @@ test("Markdown, GFM table, KaTeX math parsing, mobileI18n, and diff path disambi
   assert.equal(setextLike.length, 1);
   assert.equal(setextLike[0].type, 'paragraph');
 
+  // Standalone horizontal rule and strikethrough inline token
+  const withHr = parseLightweightMarkdown('Before\n\n---\n\nAfter ~~old~~ **new**');
+  assert.deepEqual(withHr, [
+    { type: 'paragraph', text: 'Before' },
+    { type: 'hr' },
+    { type: 'paragraph', text: 'After ~~old~~ **new**' },
+  ]);
+  assert.deepEqual(parseInlineMarkdown('keep ~~drop~~ **ok**'), [
+    { type: 'text', text: 'keep ' },
+    { type: 'strike', text: 'drop' },
+    { type: 'text', text: ' ' },
+    { type: 'bold', text: 'ok' },
+  ]);
+
   const nonDelimiter = parseLightweightMarkdown('| A | B |\n| foo | bar |');
   assert.equal(nonDelimiter.length, 1);
   assert.equal(nonDelimiter[0].type, 'paragraph');

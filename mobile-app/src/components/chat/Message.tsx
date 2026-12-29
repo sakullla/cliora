@@ -17,6 +17,7 @@ type MessageProps = {
   onToggle: (id: string) => void;
   onCopy: (text: string) => void;
   onQuote?: (text: string) => void;
+  onFork?: (message: AcpMessage) => void;
   onPreview?: (media: MediaPreviewPayload) => void;
   onToast?: (message: string) => void;
 };
@@ -32,6 +33,7 @@ export function Message({
   onToggle,
   onCopy,
   onQuote,
+  onFork,
   onPreview,
   onToast,
 }: MessageProps) {
@@ -40,6 +42,16 @@ export function Message({
   const text = visibleMessageText(message).trim();
   const files = (message.attachments ?? []).filter((item) => item.type === 'file');
   const own = message.role === 'user';
+  const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+  const share = async () => {
+    if (!canShare || !text) return;
+    try {
+      await navigator.share({ text });
+    } catch {
+      // User dismissed native share sheet or browser rejected; stay quiet.
+    }
+  };
 
   useEffect(() => {
     if (active) actionsRef.current?.scrollIntoView({ block: 'nearest' });
@@ -77,7 +89,7 @@ export function Message({
         {files.map((file, index) => <div key={index} className={styles.file}>{file.name}</div>)}
         {text && (own
           ? <div className={styles.text}>{highlighted(text, searchQuery)}</div>
-          : <MarkdownProse text={text} onToast={onToast} />)}
+          : <MarkdownProse text={text} searchQuery={searchQuery} onToast={onToast} />)}
       </div>
       {text && (
         <button
@@ -98,6 +110,16 @@ export function Message({
           {onQuote && (
             <button type="button" className={styles.action} onClick={() => onQuote(text)} data-testid={`msg-quote-${message.id}`}>
               {t('chat.quoteToDraft')}
+            </button>
+          )}
+          {onFork && (
+            <button type="button" className={styles.action} onClick={() => onFork(message)} data-testid={`msg-fork-${message.id}`}>
+              {t('chat.forkFromHere')}
+            </button>
+          )}
+          {canShare && (
+            <button type="button" className={styles.action} onClick={() => void share()} data-testid={`msg-share-${message.id}`}>
+              {t('chat.shareMessage')}
             </button>
           )}
         </div>

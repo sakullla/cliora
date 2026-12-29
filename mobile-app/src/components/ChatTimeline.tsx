@@ -1,8 +1,9 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual';
+import { acpCanForkAt, acpRetryTarget, type AcpRetryTarget } from '@cliora/features/sessions/acp/acpSummary';
 import { visibleMessageText } from '@cliora/features/sessions/acp/acpView';
 import { buildSegments, segmentOptions, type TimelineSegment } from '@cliora/features/sessions/acp/timelineModel';
-import type { AcpMediaRecord, AcpSessionSnapshot, AcpTimelineItem } from '@cliora/types/acp';
+import type { AcpCompaction, AcpMediaRecord, AcpMessage, AcpSessionSnapshot, AcpTimelineItem } from '@cliora/types/acp';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import type { AcpHistoryPagination } from '../lib/mobileSessionStore';
 import { copyTextToClipboard } from './clipboard';
@@ -30,6 +31,14 @@ const TURN_NOTES = {
   failed: 'acp.turn.failed',
 } as const;
 
+const COMPACTION_NOTES = {
+  completed: 'acp.compaction.completed',
+  failed: 'acp.compaction.failed',
+  cancelled: 'acp.compaction.cancelled',
+  unknown: 'acp.compaction.unknown',
+  running: 'acp.compaction.running',
+} as const;
+
 function itemShown(item: AcpTimelineItem, pending: ReadonlySet<string>, illustrated: ReadonlySet<string>): boolean {
   switch (item.kind) {
     case 'message':
@@ -40,6 +49,8 @@ function itemShown(item: AcpTimelineItem, pending: ReadonlySet<string>, illustra
       return !item.permission?.requestId || !pending.has(item.permission.requestId);
     case 'notice':
       return Boolean(item.text.trim());
+    case 'compaction':
+      return item.status !== 'running';
     case 'turn':
       return item.reason in TURN_NOTES;
     default:
@@ -73,17 +84,78 @@ type ChatTimelineProps = {
   historyPagination?: AcpHistoryPagination;
   loadingEarlier: boolean;
   canQuote: boolean;
+  canRetry?: boolean;
+  canFork?: boolean;
   searchQuery: string;
   activeMatch: number | null;
   /** Changes when the view should go to the active match again. */
   searchScrollToken: number;
+  /** Direct jump target (e.g. from Turn Outline). */
+  jumpTarget?: { index: number; token: number } | null;
   onLoadEarlier: () => void;
   onInspectStep: (step: InspectedStep) => void;
   onQuoteMessage: (text: string) => void;
+  onForkMessage?: (message: AcpMessage) => void;
+  onRetryTurn?: (target: AcpRetryTarget) => void;
+  onEditRetryTurn?: (target: AcpRetryTarget) => void;
   onPreviewMedia: (payload: MediaPreviewPayload) => void;
   onHoldPlace: () => void;
   onToast: (message: string) => void;
 };
+
+function CompactionRow({
+  item,
+  searchQuery,
+  onHoldPlace,
+  onToast,
+}: {
+  item: AcpCompaction;
+  searchQuery: string;
+  onHoldPlace: () => void;
+  onToast: (message: string) => void;
+}) {
+  const { t } = useMobileI18n();
+  const [expanded, setExpanded] = useState(false);
+  const summary = item.summary.trim();
+  const label = t(COMPACTION_NOTES[item.status] ?? 'acp.compaction.completed');
+
+  if (item.status === 'failed') {
+    return (
+      <p className={styles.noteError} role="alert" data-testid={`compaction-${item.id}`}>
+        {summary || label}
+      </p>
+    );
+  }
+
+  return (
+    <div className={styles.compaction} data-testid={`compaction-${item.id}`}>
+      <div className={styles.compactionRow}>
+        <span className={styles.compactionRule} aria-hidden="true" />
+        <span className={styles.compactionLabel}>{label}</span>
+        {summary && (
+          <button
+            type="button"
+            className={styles.compactionToggle}
+            aria-expanded={expanded}
+            onClick={() => {
+              onHoldPlace();
+              setExpanded((open) => !open);
+            }}
+            data-testid={`compaction-toggle-${item.id}`}
+          >
+            {expanded ? t('chat.compactionHideSummary') : t('chat.compactionShowSummary')}
+          </button>
+        )}
+        <span className={styles.compactionRule} aria-hidden="true" />
+      </div>
+      {expanded && summary && (
+        <div className={styles.compactionSummary} data-testid={`compaction-summary-${item.id}`}>
+          <MarkdownProse text={summary} searchQuery={searchQuery} onToast={onToast} />
+        </div>
+      )}
+    </div>
+  );
+}
 
 export const ChatTimeline = memo(function ChatTimeline({
   hostId,
@@ -94,12 +166,18 @@ export const ChatTimeline = memo(function ChatTimeline({
   historyPagination,
   loadingEarlier,
   canQuote,
+  canRetry = false,
+  canFork = false,
   searchQuery,
   activeMatch,
   searchScrollToken,
+  jumpTarget = null,
   onLoadEarlier,
   onInspectStep,
   onQuoteMessage,
+  onForkMessage,
+  onRetryTurn,
+  onEditRetryTurn,
   onPreviewMedia,
   onHoldPlace,
   onToast,
@@ -108,6 +186,10 @@ export const ChatTimeline = memo(function ChatTimeline({
   const memoryKey = `${hostId || 'default'}\0${snapshot.id}`;
   const [activeMessage, setActiveMessage] = useState<string | null>(null);
   const turnOpen = ['running', 'starting', 'stopping', 'waiting_permission'].includes(snapshot.state);
+  const retryTarget = useMemo(
+    () => (canRetry ? acpRetryTarget(snapshot.timeline ?? []) : null),
+    [canRetry, snapshot.timeline],
+  );
 
   const imagesByMessage = useMemo(() => {
     const map = new Map<string, AcpMediaRecord[]>();
@@ -148,6 +230,16 @@ export const ChatTimeline = memo(function ChatTimeline({
     }
   }, [activeMatch, searchScrollToken, virtual, segments.length, scrollElementRef, virtualizer]);
 
+  useEffect(() => {
+    if (!jumpTarget || jumpTarget.index < 0 || jumpTarget.index >= segments.length) return;
+    if (virtual) virtualizer.scrollToIndex(jumpTarget.index, { align: 'start' });
+    else {
+      scrollElementRef.current
+        ?.querySelector(`[data-segment-index="${jumpTarget.index}"]`)
+        ?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
+  }, [jumpTarget, virtual, segments.length, scrollElementRef, virtualizer]);
+
   const toggleMessage = useCallback((id: string) => {
     onHoldPlace();
     setActiveMessage((current) => (current === id ? null : id));
@@ -163,6 +255,11 @@ export const ChatTimeline = memo(function ChatTimeline({
     onQuoteMessage(text);
     setActiveMessage(null);
   }, [onQuoteMessage]);
+
+  const fork = useCallback((message: AcpMessage) => {
+    onForkMessage?.(message);
+    setActiveMessage(null);
+  }, [onForkMessage]);
 
   const renderItem = (item: AcpTimelineItem) => {
     switch (item.kind) {
@@ -185,6 +282,7 @@ export const ChatTimeline = memo(function ChatTimeline({
             onToggle={toggleMessage}
             onCopy={(text) => void copy(text)}
             onQuote={canQuote ? quote : undefined}
+            onFork={canFork && onForkMessage && acpCanForkAt(item) ? fork : undefined}
             onPreview={onPreviewMedia}
             onToast={onToast}
           />
@@ -193,12 +291,40 @@ export const ChatTimeline = memo(function ChatTimeline({
         return <ToolLine tool={item} directory={snapshot.directory} onInspect={onInspectStep} />;
       case 'notice':
         return <p className={item.level === 'error' ? styles.noteError : styles.note}>{item.text}</p>;
-      case 'turn':
+      case 'compaction':
+        return <CompactionRow item={item} searchQuery={searchQuery} onHoldPlace={onHoldPlace} onToast={onToast} />;
+      case 'turn': {
+        const showRetry = Boolean(retryTarget && retryTarget.turnItemId === item.id && onRetryTurn);
         return (
-          <p className={item.reason === 'cancelled' ? styles.note : styles.noteError}>
-            {t(TURN_NOTES[item.reason as keyof typeof TURN_NOTES])}
-          </p>
+          <div>
+            <p className={item.reason === 'cancelled' ? styles.note : styles.noteError}>
+              {t(TURN_NOTES[item.reason as keyof typeof TURN_NOTES])}
+            </p>
+            {showRetry && retryTarget && (
+              <div className={styles.retryRow} data-testid="turn-retry-actions">
+                <button
+                  type="button"
+                  className={styles.retryAction}
+                  onClick={() => onRetryTurn!(retryTarget)}
+                  data-testid="turn-retry-btn"
+                >
+                  {t('chat.retryTurn')}
+                </button>
+                {onEditRetryTurn && retryTarget.text.trim() && (
+                  <button
+                    type="button"
+                    className={styles.retryAction}
+                    onClick={() => onEditRetryTurn(retryTarget)}
+                    data-testid="turn-edit-retry-btn"
+                  >
+                    {t('chat.editAndRetry')}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         );
+      }
       default:
         return null;
     }

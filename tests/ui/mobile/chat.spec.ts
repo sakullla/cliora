@@ -595,3 +595,271 @@ test('a line lost during an action is told in words, a reason of the computer as
   await page.getByTestId('menu-action-archive').click();
   await expect(page.getByTestId('mobile-toast')).toContainText('归档失败：磁盘已满');
 });
+
+test('chat ACP upgrades: suggestions chips, background tasks stop, compaction summary, failed turn retry, fork from message, search mark, wrap toggle, and high-context bar', async ({
+  page,
+}) => {
+  const longCode = 'const veryLongIdentifierNameForMobileCodeWrapCheck = computeMobileChatLayoutWidth(viewportWidth, safeAreaInsets);';
+  await openChat(page, {
+    snapshot: {
+      suggestions: [
+        { label: 'Run full test suite', prompt: 'Run npm test and fix any failing assertions' },
+        { label: 'Summarize changes', prompt: 'Summarize the diff in three bullet points' },
+      ],
+      background: {
+        known: true,
+        items: [
+          { kind: 'terminal', id: 'bg-term-1', title: 'npm run dev', state: 'running', session: null },
+          { kind: 'tool', id: 'bg-tool-done', title: 'Index symbols', state: 'completed', session: null },
+        ],
+      },
+      terminals: [
+        {
+          terminalId: 'bg-term-1',
+          command: 'npm run dev',
+          cwd: '/srv/project/cliora',
+          output: 'Server ready on :1420',
+          truncated: false,
+          released: false,
+          agentOwned: false,
+          exitStatus: null,
+        },
+      ],
+      info: {
+        title: 'Upgrade Mobile Chat',
+        updatedAt: '2026-12-29T10:00:00.000Z',
+        usage: { used: 168000, size: 200000 },
+      },
+      agent: {
+        protocolVersion: 1,
+        agentInfo: null,
+        promptCapabilities: { image: true, audio: false, embeddedContext: false },
+        sessionCapabilities: { list: true, resume: true, delete: false, close: true, fork: true },
+        loadSession: false,
+        authMethods: [],
+        systemPrompt: { append: false, override: false },
+        logout: false,
+      },
+    },
+    timeline: [
+      {
+        kind: 'compaction',
+        id: 'cmp-1',
+        compactionId: 'cmp-1',
+        status: 'completed',
+        summary: 'Compacted earlier authz refactor context with **COMPACT_KEY_99**.',
+        progress: null,
+        turnId: 'turn-1',
+      },
+      {
+        kind: 'message',
+        id: 'm-user-forkable',
+        role: 'user',
+        text: 'Verify retry and ~~legacy~~ markdown',
+        truncated: false,
+        turnId: 'turn-2',
+        subagent: null,
+        protocolBound: true,
+      },
+      {
+        kind: 'message',
+        id: 'm-agent-rich',
+        role: 'agent',
+        text: `Here is ~~removed~~ prose with SEARCH_NEEDLE_77.\n\n---\n\n\`\`\`ts\n${longCode}\n\`\`\``,
+        truncated: false,
+        turnId: 'turn-2',
+        subagent: null,
+      },
+      {
+        kind: 'turn',
+        id: 'turn-fail-2',
+        turnId: 'turn-2',
+        reason: 'failed',
+      },
+    ],
+  });
+
+  // 1. Background tasks line & sheet stop RPC
+  const bgLine = page.getByTestId('chat-background-line');
+  await expect(bgLine).toBeVisible();
+  await expect(bgLine).toContainText('后台任务 2');
+  await expect(bgLine).toContainText('1 个运行中');
+  await bgLine.click();
+  await expect(page.getByTestId('chat-background-sheet')).toBeVisible();
+  await page.getByTestId('bg-stop-bg-term-1').click();
+  await expect.poll(async () => (await calls(page, 'acp_kill_terminal')).length).toBe(1);
+  await closeSheet(page, 'chat-background-sheet');
+
+  // 2. Compaction timeline divider + expandable summary
+  await expect(page.getByTestId('compaction-cmp-1')).toBeVisible();
+  await page.getByTestId('compaction-toggle-cmp-1').click();
+  await expect(page.getByTestId('compaction-summary-cmp-1')).toContainText('COMPACT_KEY_99');
+
+  // 3. Code block wrap toggle & strikethrough + hr rendering
+  const wrapBtn = page.getByTestId('code-wrap-btn').first();
+  await expect(wrapBtn).toHaveAttribute('aria-pressed', 'false');
+  await wrapBtn.click();
+  await expect(wrapBtn).toHaveAttribute('aria-pressed', 'true');
+
+  // 4. Assistant Markdown search highlighting (<mark>)
+  await openSearch(page);
+  await page.getByTestId('chat-search-input').fill('SEARCH_NEEDLE_77');
+  await expect(page.getByTestId('chat-search-count')).toContainText('1 / 1');
+  await expect(page.locator('[data-testid="msg-agent-m-agent-rich"] mark')).toHaveText('SEARCH_NEEDLE_77');
+  await page.getByTestId('chat-search-close').click();
+
+  // 5. High-context (>=80%) proactive bar -> one-tap compact & dismiss
+  const contextBar = page.getByTestId('chat-context-high-bar');
+  await expect(contextBar).toBeVisible();
+  await expect(contextBar).toContainText('84%');
+  await page.getByTestId('chat-context-compact-btn').click();
+  await expect.poll(async () => (await calls(page, 'acp_compact')).length).toBe(1);
+  await page.getByTestId('chat-context-dismiss-btn').click();
+  await expect(contextBar).toHaveCount(0);
+
+  // 6. Follow-up suggestion chip fills draft without auto-sending
+  const composer = page.getByTestId('chat-composer-input');
+  await expect(page.getByTestId('composer-suggestions')).toBeVisible();
+  await page.getByTestId('composer-suggestion-0').click();
+  await expect(composer).toHaveValue('Run npm test and fix any failing assertions');
+  expect(await calls(page, 'acp_send_prompt')).toHaveLength(0);
+
+  // 7. Slash menu keyboard navigation (ArrowDown + Enter)
+  await composer.fill('/');
+  await expect(page.getByTestId('slash-menu')).toBeVisible();
+  await composer.press('ArrowDown');
+  await composer.press('Enter');
+  await expect(composer).toHaveValue(/^\/\S+ /);
+  await composer.fill('');
+
+  // 8. Failed turn Edit & Retry fills draft, and one-tap Retry sends prompt
+  await page.getByTestId('turn-edit-retry-btn').click();
+  await expect(composer).toHaveValue('Verify retry and ~~legacy~~ markdown');
+  await composer.fill('');
+  await page.getByTestId('turn-retry-btn').click();
+  await expect.poll(async () => (await calls(page, 'acp_send_prompt')).length).toBe(1);
+
+  // 9. Fork from a protocolBound user message passes message_id
+  await page.getByTestId('msg-user-m-user-forkable').click();
+  await page.getByTestId('msg-fork-m-user-forkable').click();
+  await expect.poll(async () => (await calls(page, 'acp_fork_session')).length).toBe(1);
+  const forkCalls = await calls(page, 'acp_fork_session');
+  expect(forkCalls[0].params.message_id).toBe('m-user-forkable');
+
+  await assertNoHorizontalOverflow(page, 'chat-acp-upgrades');
+});
+
+test('run status line reflects live running and compacting phases and disappears when idle', async ({ page }) => {
+  await openChat(page, { sessionState: 'running' });
+  await expect(page.getByTestId('chat-run-status')).toBeVisible();
+
+  await emit(page, 30, {
+    kind: 'item',
+    item: {
+      kind: 'compaction',
+      id: 'cmp-live',
+      compactionId: 'cmp-live',
+      status: 'running',
+      summary: '',
+      truncated: false,
+      progress: 42,
+      turnId: 'turn-1',
+    },
+  });
+  await expect(page.getByTestId('chat-run-status')).toHaveAttribute('data-phase', 'compacting');
+  await expect(page.getByTestId('chat-run-status')).toContainText('42');
+
+  await emit(page, 31, {
+    kind: 'item',
+    item: {
+      kind: 'compaction',
+      id: 'cmp-live',
+      compactionId: 'cmp-live',
+      status: 'completed',
+      summary: 'Done',
+      truncated: false,
+      progress: null,
+      turnId: 'turn-1',
+    },
+  });
+  await emit(page, 32, {
+    kind: 'status',
+    status: {
+      state: 'ready',
+      foreground: { state: 'idle', stopReason: null, insertion: { state: 'none', messageId: null, idempotencyKey: null } },
+      background: { known: false, items: [] },
+      pending: [],
+      lastTurnReason: 'end_turn',
+      endReason: '',
+    },
+  });
+  await expect(page.getByTestId('chat-run-status')).toHaveCount(0);
+});
+
+test('turn outline lists turns with status and jumps to an earlier turn in a virtualized conversation', async ({ page }) => {
+  await openChat(page, { longTimelineCount: 120 });
+  await page.getByTestId('chat-menu-btn').click();
+  await expect(page.getByTestId('menu-action-outline')).toBeVisible();
+  await page.getByTestId('menu-action-outline').click();
+  const sheet = page.getByTestId('turn-outline-sheet');
+  await expect(sheet).toBeVisible();
+  await expect(page.getByTestId('outline-turn-1')).toBeVisible();
+
+  await page.getByTestId('outline-turn-1').click();
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByText('Refactor auth middleware and verify tests')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'turn-outline');
+});
+
+test('mermaid fenced block renders sanitized SVG, toggles source, opens fullscreen zoom lightbox, and falls back on syntax error', async ({ page }) => {
+  await openChat(page, {
+    timeline: [
+      {
+        kind: 'message',
+        id: 'm-mermaid-ok',
+        role: 'agent',
+        text: 'Architecture:\n\n```mermaid\ngraph LR\n  Phone --> Relay\n  Relay --> Desktop\n```',
+        truncated: false,
+        turnId: 'turn-m1',
+        subagent: null,
+      },
+      {
+        kind: 'message',
+        id: 'm-mermaid-bad',
+        role: 'agent',
+        text: 'Broken diagram:\n\n```mermaid\ngraph LR\n  A --> --> --> [\n```',
+        truncated: false,
+        turnId: 'turn-m2',
+        subagent: null,
+      },
+    ],
+  });
+
+  const blocks = page.getByTestId('mermaid-block');
+  await expect(blocks).toHaveCount(2);
+
+  // Valid diagram renders SVG and toggles cleanly to source and back
+  const okBlock = blocks.nth(0);
+  await expect(okBlock.getByTestId('mermaid-diagram').locator('svg')).toBeVisible({ timeout: 10000 });
+  await okBlock.getByTestId('mermaid-mode-toggle').click();
+  await expect(okBlock.getByTestId('mermaid-source')).toContainText('Phone --> Relay');
+  await okBlock.getByTestId('mermaid-mode-toggle').click();
+  await expect(okBlock.getByTestId('mermaid-diagram')).toBeVisible();
+
+  // Zoom lightbox opens, zooms in/resets, and closes cleanly
+  await okBlock.getByTestId('mermaid-zoom-btn').click();
+  const lightbox = page.getByTestId('mermaid-lightbox');
+  await expect(lightbox).toBeVisible();
+  await page.getByTestId('mermaid-zoom-in').click();
+  await expect(page.getByTestId('mermaid-zoom-reset')).toHaveText('125%');
+  await page.getByTestId('mermaid-zoom-reset').click();
+  await expect(page.getByTestId('mermaid-zoom-reset')).toHaveText('100%');
+  await page.getByTestId('mermaid-lightbox-close').click();
+  await expect(lightbox).toHaveCount(0);
+
+  // Invalid mermaid syntax falls back cleanly to source view with notice
+  const badBlock = blocks.nth(1);
+  await expect(badBlock.getByTestId('mermaid-fallback')).toBeVisible({ timeout: 10000 });
+  await expect(badBlock.getByTestId('mermaid-source')).toContainText('A --> --> --> [');
+  await assertNoHorizontalOverflow(page, 'mermaid-chat');
+});

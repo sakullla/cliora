@@ -43,6 +43,7 @@ export function segmentSearchText(segment: TimelineSegment, directory: string, t
       const { item } = segment;
       if (item.kind === 'message') return visibleMessageText(item);
       if (item.kind === 'notice') return item.text;
+      if (item.kind === 'compaction') return item.summary || '';
       if (item.kind !== 'tool') return '';
       return [
         stepTitle(item, directory, t),
