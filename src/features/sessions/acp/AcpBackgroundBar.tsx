@@ -8,6 +8,7 @@ import styles from './acp.module.css';
 
 const SETTLED_STATES = new Set([
   'completed',
+  'complete',
   'done',
   'ended',
   'closed',
@@ -15,9 +16,13 @@ const SETTLED_STATES = new Set([
   'canceled',
   'failed',
   'error',
+  'errored',
   'exited',
   'idle',
   'stopped',
+  'shutdown',
+  'not_found',
+  'notfound',
 ]);
 
 function isBackgroundRunning(state: string): boolean {
@@ -28,7 +33,23 @@ function isBackgroundRunning(state: string): boolean {
 
 function isBackgroundFailed(state: string): boolean {
   const normalized = state.trim().toLowerCase();
-  return normalized === 'failed' || normalized === 'error';
+  return normalized === 'failed' || normalized === 'error' || normalized === 'errored';
+}
+
+function subagentIdTail(value: string): string | null {
+  const idx = value.lastIndexOf(':subagent:');
+  if (idx < 0) return null;
+  const tail = value.slice(idx + ':subagent:'.length).trim();
+  return tail || null;
+}
+
+function matchesSubagentId(candidate: string, target: string | null | undefined): boolean {
+  const cleanTarget = target?.trim();
+  if (!candidate || !cleanTarget) return false;
+  if (candidate === cleanTarget) return true;
+  const candTail = subagentIdTail(candidate);
+  const targetTail = subagentIdTail(cleanTarget);
+  return candTail === cleanTarget || targetTail === candidate || (candTail !== null && candTail === targetTail);
 }
 
 function backgroundKindIcon(kind: AcpBackgroundItem['kind']): IconName {
@@ -40,19 +61,31 @@ function backgroundKindIcon(kind: AcpBackgroundItem['kind']): IconName {
   }
 }
 
-function findLinkedTimelineItemId(
+function findLinkedTimelineItem(
   entry: AcpBackgroundItem,
   timeline: readonly AcpTimelineItem[],
-): { itemId: string | null; canCancel: boolean } {
+): { itemId: string | null; canCancel: boolean; resolvedTitle: string | null; resolvedState: string | null } {
   const id = entry.id.trim();
   const session = entry.session?.trim() ?? '';
   for (let i = timeline.length - 1; i >= 0; i -= 1) {
     const item = timeline[i];
     if (entry.kind === 'session' && item.kind === 'subagent') {
-      if (item.sessionId === id || item.id === id || (session && item.sessionId === session)) {
+      const matched =
+        matchesSubagentId(id, item.sessionId)
+        || matchesSubagentId(id, item.id)
+        || matchesSubagentId(id, item.referenceSessionId)
+        || (session
+          && (matchesSubagentId(session, item.sessionId)
+            || matchesSubagentId(session, item.referenceSessionId)));
+      if (matched) {
+        const resolvedTitle = [item.title, item.role, item.agentType, item.description]
+          .map((value) => value?.trim())
+          .find((value) => Boolean(value)) ?? null;
         return {
           itemId: item.id,
           canCancel: (item.capabilities ?? []).includes('cancel'),
+          resolvedTitle,
+          resolvedState: item.state?.trim() || null,
         };
       }
     }
@@ -61,18 +94,20 @@ function findLinkedTimelineItemId(
         return {
           itemId: item.id,
           canCancel: (item.capabilities ?? []).includes('cancel'),
+          resolvedTitle: item.title?.trim() || null,
+          resolvedState: item.status?.trim() || null,
         };
       }
       if (entry.kind === 'terminal') {
         for (const content of item.content ?? []) {
           if (content.type === 'terminal' && content.terminalId === id) {
-            return { itemId: item.id, canCancel: false };
+            return { itemId: item.id, canCancel: false, resolvedTitle: null, resolvedState: null };
           }
         }
       }
     }
   }
-  return { itemId: null, canCancel: false };
+  return { itemId: null, canCancel: false, resolvedTitle: null, resolvedState: null };
 }
 
 /**
@@ -123,15 +158,30 @@ export const AcpBackgroundBar = memo(function AcpBackgroundBar({
     return map;
   }, [terminals]);
 
+  const resolvedItems = useMemo(
+    () => items.map((item) => {
+      const linked = findLinkedTimelineItem(item, timeline);
+      const effectiveState = linked.resolvedState && !isBackgroundRunning(linked.resolvedState)
+        ? linked.resolvedState
+        : item.state;
+      const rawTitle = item.title?.trim() ?? '';
+      const displayTitle = (!rawTitle || rawTitle === item.id || subagentIdTail(rawTitle) !== null) && linked.resolvedTitle
+        ? linked.resolvedTitle
+        : (rawTitle || item.id);
+      return { item, linked, effectiveState, displayTitle };
+    }),
+    [items, timeline],
+  );
+
   const { runningCount, failedCount } = useMemo(() => {
     let runningCount = 0;
     let failedCount = 0;
-    for (const item of items) {
-      if (isBackgroundFailed(item.state)) failedCount += 1;
-      else if (isBackgroundRunning(item.state)) runningCount += 1;
+    for (const entry of resolvedItems) {
+      if (isBackgroundFailed(entry.effectiveState)) failedCount += 1;
+      else if (isBackgroundRunning(entry.effectiveState)) runningCount += 1;
     }
     return { runningCount, failedCount };
-  }, [items]);
+  }, [resolvedItems]);
 
   if (!items.length) return null;
 
@@ -179,12 +229,11 @@ export const AcpBackgroundBar = memo(function AcpBackgroundBar({
     {open && <div ref={listRef} style={listStyle} id={listId} className={styles.backgroundList}
       role="region" aria-label={title} tabIndex={0} data-acp-background-list="">
       {error && <p className={styles.error} role="alert">{error}</p>}
-      {items.map((item) => {
+      {resolvedItems.map(({ item, linked, effectiveState, displayTitle }) => {
         const key = JSON.stringify([item.kind, item.session, item.id]);
-        const name = visibleControls(item.title || item.id);
-        const running = isBackgroundRunning(item.state);
-        const failed = isBackgroundFailed(item.state);
-        const linked = findLinkedTimelineItemId(item, timeline);
+        const name = visibleControls(displayTitle);
+        const running = isBackgroundRunning(effectiveState);
+        const failed = isBackgroundFailed(effectiveState);
         const canCancelTerminal = item.kind === 'terminal' && (terminalCancelById.get(item.id) ?? false);
         const canStop = Boolean(
           running

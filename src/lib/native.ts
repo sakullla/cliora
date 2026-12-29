@@ -43,6 +43,7 @@ export const LAUNCH_SETTINGS_EVENT = 'cliora:launch-settings-changed';
 /** Emitted when a raw read needs consent. The payload contains display metadata. */
 export const SECRET_APPROVAL_EVENT = 'cliora:secret-approval-request';
 export const SESSION_CREATED_EVENT = 'cliora:session-created';
+export const SESSION_CLOSED_EVENT = 'cliora:session-closed';
 export const SESSION_GRID_EVENT = 'cliora:session-grid';
 export const ACP_WORKTREE_CHANGED_EVENT = 'cliora:acp-worktree-changed';
 export const ACP_DEPENDENCY_CHANGED_EVENT = 'cliora:acp-dependency-changed';
@@ -488,6 +489,8 @@ export const native = {
       ...(options.favorite !== undefined ? { favorite: options.favorite } : {}),
       ...(options.used !== undefined ? { used: options.used } : {}),
     }),
+  setEnvGroupAutoAttach: (id: string, autoAttach: boolean) =>
+    command<EnvGroupDocument>('set_env_group_auto_attach', { id, autoAttach }),
   revealEnvGroupSecret: (id: string, key: string) => command<string>('reveal_env_group_secret', { id, key }),
   // Prompt secrets are device-local: these wrappers never carry a target id, so a
   // remote library context cannot create, list or resolve a local secret.

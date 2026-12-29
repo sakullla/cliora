@@ -324,7 +324,7 @@ fn prepare_with(
         }
         None => unique_branch(&branch_base(task_text, repo_name), &existing),
     };
-    let path = unique_sibling(parent, repo_name, &branch)?;
+    let path = unique_sibling(parent, &main, repo_name, &branch)?;
     // Git for Windows cannot use canonical \\?\ paths as worktree arguments.
     // Keep canonical paths for identity/IO and normalize only at the CLI boundary.
     let path_text = crate::launch::terminal_path(&path)?;
@@ -1568,8 +1568,60 @@ fn unique_branch(base: &str, existing: &HashSet<String>) -> String {
     }
 }
 
-fn unique_sibling(parent: &Path, repo_name: &str, branch: &str) -> Result<PathBuf, String> {
-    let stem = format!("{repo_name}-{branch}");
+const MAX_AUTO_BRANCH_BYTES: usize = 64;
+const MAX_WORKTREE_DIR_BYTES: usize = 64;
+/// Windows Git (`setup.c`) caps `$GIT_DIR` (`<main>/.git/worktrees/<name>`) at
+/// `PATH_MAX` (~260 bytes) and still appends internal files like `/index.lock`
+/// and `/logs/HEAD`. Keep the generated basename comfortably within budget.
+const WINDOWS_GIT_DIR_BUDGET_BYTES: usize = 190;
+
+fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = 0;
+    for (idx, ch) in text.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    &text[..end]
+}
+
+fn worktree_dir_byte_budget(parent: &Path, main: &Path) -> usize {
+    if !cfg!(windows) {
+        return MAX_WORKTREE_DIR_BYTES;
+    }
+    let main_len = crate::launch::terminal_path(main)
+        .map(|text| text.len())
+        .unwrap_or_else(|_| main.to_string_lossy().len());
+    let parent_len = crate::launch::terminal_path(parent)
+        .map(|text| text.len())
+        .unwrap_or_else(|_| parent.to_string_lossy().len());
+    // `<main>\.git\worktrees\<name>` vs `<parent>\<name>`, reserving 6 bytes for `-1000`.
+    let git_dir_room = WINDOWS_GIT_DIR_BUDGET_BYTES.saturating_sub(main_len + "\\.git\\worktrees\\".len() + 6);
+    let sibling_room = WINDOWS_GIT_DIR_BUDGET_BYTES.saturating_sub(parent_len + 1 + 6);
+    MAX_WORKTREE_DIR_BYTES.min(git_dir_room).min(sibling_room).max(8)
+}
+
+fn unique_sibling(parent: &Path, main: &Path, repo_name: &str, branch: &str) -> Result<PathBuf, String> {
+    let budget = worktree_dir_byte_budget(parent, main);
+    let safe_branch = sanitize_ref(branch);
+    let safe_repo = sanitize_ref(repo_name);
+    let raw_stem = match (safe_repo.is_empty(), safe_branch.is_empty()) {
+        (false, false) => format!("{safe_repo}-{safe_branch}"),
+        (false, true) => safe_repo,
+        (true, false) => safe_branch,
+        (true, true) => "wt".to_owned(),
+    };
+    let mut stem = truncate_utf8_bytes(&raw_stem, budget)
+        .trim_matches(|ch| ch == '-' || ch == '.')
+        .to_owned();
+    if stem.is_empty() {
+        stem = "wt".to_owned();
+    }
     for n in 1..=1000u32 {
         let name = if n == 1 { stem.clone() } else { format!("{stem}-{n}") };
         let path = parent.join(&name);
@@ -1616,7 +1668,16 @@ fn sanitize_ref(raw: &str) -> String {
             index += 2;
             continue;
         }
-        if ch.is_control() || ch == '\u{7f}' || matches!(ch, ' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\' | '/') {
+        if ch.is_control()
+            || ch == '\u{7f}'
+            || matches!(
+                ch,
+                ' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\' | '/'
+                    | '，' | '。' | '；' | '：' | '、' | '！' | '？'
+                    | '（' | '）' | '【' | '】' | '《' | '》'
+                    | '“' | '”' | '‘' | '’' | ',' | ';' | '!'
+            )
+        {
             push_dash(&mut out);
             index += 1;
             continue;
@@ -1631,7 +1692,9 @@ fn sanitize_ref(raw: &str) -> String {
     while let Some(stripped) = name.strip_suffix(".lock") {
         name = stripped.trim_end_matches(['-', '.']).to_owned();
     }
-    name = name.chars().take(72).collect();
+    // Bound by UTF-8 bytes (not just char count): 72 CJK chars is 216 UTF-8 bytes,
+    // which pushes Windows `$GIT_DIR` (`<main>/.git/worktrees/<name>`) past PATH_MAX.
+    name = truncate_utf8_bytes(&name, MAX_AUTO_BRANCH_BYTES).to_owned();
     name = name.trim_end_matches(['-', '.']).to_owned();
     while let Some(stripped) = name.strip_suffix(".lock") {
         name = stripped.trim_end_matches(['-', '.']).to_owned();
@@ -2190,6 +2253,47 @@ mod tests {
         assert!(git_text(&main, &["merge-base", "--is-ancestor", &hash, "HEAD"]).is_empty());
         assert!(run_git(&main, &["merge-base", "--is-ancestor", &hash, "HEAD"]));
         assert!(recorded_worktrees(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn long_cjk_prompt_and_deep_repo_stay_within_git_dir_path_budget() {
+        let (temp, db) = database();
+        let nested = temp.path().join("workspace").join("team-projects");
+        std::fs::create_dir_all(&nested).unwrap();
+        let Some(main) = init_repo(&nested, "Billow") else {
+            eprintln!("git unavailable; skipping long CJK worktree test");
+            return;
+        };
+        std::fs::write(main.join("README.md"), "init\n").unwrap();
+        assert!(run_git(&main, &["add", "README.md"]));
+        assert!(run_git(&main, &["commit", "-q", "-m", "root"]));
+
+        let long_cjk_prompt = "站在使用用户的角度，尽你所能的重做 ui/ux。需要现代化，高颜值，实用，允许大规模变更；现在首页跟代理组太丑了 其他页面也看看 最近减法过头了";
+        let created = prepare_worktree(&db, &main, Some(long_cjk_prompt))
+            .expect("long CJK task prompt must not trigger Git '$GIT_DIR' too big")
+            .expect("worktree created");
+
+        assert!(created.directory.is_dir());
+        assert!(created.branch.len() <= MAX_AUTO_BRANCH_BYTES, "branch utf8 bytes={}", created.branch.len());
+        let dir_name = created.directory.file_name().unwrap().to_string_lossy();
+        assert!(dir_name.len() <= MAX_WORKTREE_DIR_BYTES, "dir utf8 bytes={}", dir_name.len());
+
+        // Explicit slash branch + long CJK name also creates a flat, bounded sibling directory.
+        let explicit = prepare_worktree_with(
+            &db,
+            &main,
+            None,
+            &PrepareOptions {
+                base: WorktreeBase::Head,
+                branch: Some("feat/超长自定义中文分支名测试工作树路径不会超过系统上限不会触发报错"),
+                require_repository: true,
+            },
+            &mut |_| {},
+        )
+        .expect("explicit long CJK branch with slash must succeed")
+        .expect("explicit worktree created");
+        assert!(explicit.directory.is_dir());
+        assert_eq!(explicit.directory.parent(), main.canonicalize().unwrap().parent());
     }
 
 }

@@ -54,14 +54,48 @@ fn tool_name(update: &Value) -> Option<String> {
 
 fn map_subagent_state(raw: Option<&str>) -> Option<String> {
     match raw?.trim().to_ascii_lowercase().as_str() {
-        "completed" | "done" | "idle" | "finished" | "shutdown" => Some("idle".into()),
+        "completed" | "complete" | "done" | "idle" | "finished" | "shutdown" | "closed"
+        | "exited" | "stopped" | "not_found" | "notfound" => Some("idle".into()),
         "failed" | "error" | "errored" => Some("failed".into()),
         "cancelled" | "canceled" | "aborted" | "interrupted" => Some("cancelled".into()),
-        "in_progress" | "inprogress" | "running" | "pending" | "pendinginit" | "pending_init" | "active" => {
-            Some("running".into())
-        }
+        "in_progress" | "inprogress" | "running" | "pending" | "pendinginit" | "pending_init"
+        | "active" => Some("running".into()),
         "requires_action" | "requiresaction" | "waiting" => Some("requires_action".into()),
         _ => None,
+    }
+}
+
+/// Parses a Codex `AgentStatus` value in any of its wire shapes:
+/// - string unit variant (`"running"`, `"completed"`, `"shutdown"`, `"not_found"`, ...)
+/// - externally-tagged enum object (`{ "completed": "..." | null }`, `{ "errored": "..." }`, ...)
+/// - wrapped object (`{ "status": <string | enum>, "message": "..." }`)
+fn parse_codex_agent_status(value: &Value) -> (Option<String>, Option<String>) {
+    match value {
+        Value::String(s) => (map_subagent_state(Some(s)), None),
+        Value::Object(map) => {
+            if let Some(nested) = map.get("status").or_else(|| map.get("state")) {
+                let (state, nested_summary) = parse_codex_agent_status(nested);
+                let summary = nested_summary.or_else(|| {
+                    str_any(value, &["message", "summary", "result", "error"]).map(|s| cap(s, 400).0)
+                });
+                if state.is_some() {
+                    return (state, summary);
+                }
+            }
+            for (variant, payload) in map {
+                if let Some(mapped) = map_subagent_state(Some(variant)) {
+                    let summary = payload
+                        .as_str()
+                        .or_else(|| str_any(payload, &["message", "summary", "result", "error"]))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| cap(s, 400).0);
+                    return (Some(mapped), summary);
+                }
+            }
+            (None, str_any(value, &["message", "summary", "result"]).map(|s| cap(s, 400).0))
+        }
+        _ => (None, None),
     }
 }
 
@@ -362,12 +396,7 @@ fn normalize_codex_collab_tool(
         push_unique_id(&mut thread_ids, &sid);
     }
 
-    let ref_id = thread_ids.first().cloned();
-    let session_id = ref_id
-        .clone()
-        .or_else(|| str_any(update, &["toolCallId"]).map(ToOwned::to_owned))?;
-
-    let state_entry = ref_id.as_deref().and_then(|tid| {
+    let state_entry_for = |tid: &str| {
         [output, input].into_iter().flatten().find_map(|source| {
             source
                 .get("agentsStates")
@@ -375,17 +404,6 @@ fn normalize_codex_collab_tool(
                 .and_then(Value::as_object)
                 .and_then(|map| map.get(tid))
         })
-    });
-    let (entry_state, entry_summary) = match state_entry {
-        Some(Value::String(s)) => (map_subagent_state(Some(s)), None),
-        Some(Value::Object(_)) => {
-            let entry = state_entry.unwrap();
-            (
-                str_any(entry, &["status", "state"]).and_then(|s| map_subagent_state(Some(s))),
-                str_any(entry, &["message", "summary", "result"]).map(|s| cap(s, 400).0),
-            )
-        }
-        _ => (None, None),
     };
 
     let is_spawn = matches!(
@@ -398,7 +416,8 @@ fn normalize_codex_collab_tool(
     );
     let is_close = matches!(collab_tool.as_deref(), Some("closeagent" | "close_agent"));
     let tool_status = update.get("status").and_then(Value::as_str);
-    let state = entry_state.or_else(|| {
+
+    let fallback_state = || {
         if is_close && tool_status == Some("completed") {
             Some("idle".into())
         } else if (is_spawn || is_continue)
@@ -410,7 +429,7 @@ fn normalize_codex_collab_tool(
             // explicit agentsStates or closeAgent to subagent `idle`.
             map_subagent_state(tool_status).filter(|s| matches!(s.as_str(), "failed" | "cancelled"))
         }
-    });
+    };
 
     let title = input
         .and_then(|v| str_any(v, &["title", "nickname", "agentName", "agent_name", "name"]))
@@ -441,22 +460,65 @@ fn normalize_codex_collab_tool(
     let description = input
         .and_then(|v| str_any(v, &["prompt", "description", "instructions", "message", "task"]))
         .map(|s| cap(s, 1_000).0);
-    let summary = entry_summary.or_else(|| {
-        output
-            .and_then(|v| str_any(v, &["summary", "message", "result"]))
-            .map(|s| cap(s, 400).0)
-    });
+    let fallback_summary = output
+        .and_then(|v| str_any(v, &["summary", "message", "result"]))
+        .map(|s| cap(s, 400).0);
+    let role = input.and_then(|v| str_any(v, &["role"])).map(ToOwned::to_owned);
+    let agent_type = input
+        .and_then(|v| str_any(v, &["agentType", "agent_type", "subagentType", "subagent_type"]))
+        .map(ToOwned::to_owned);
+    let model = input.and_then(|v| str_any(v, &["model"])).map(ToOwned::to_owned);
+    let workspace = input.and_then(|v| str_any(v, &["workspace", "cwd"])).map(ToOwned::to_owned);
+
+    if thread_ids.len() > 1 {
+        let patches: Vec<AcpAdapterProjection> = thread_ids
+            .iter()
+            .map(|tid| {
+                let (entry_state, entry_summary) = state_entry_for(tid)
+                    .map(parse_codex_agent_status)
+                    .unwrap_or((None, None));
+                AcpAdapterProjection::SubagentPatch {
+                    subagent: AcpSubagentProjection {
+                        session_id: tid.clone(),
+                        reference_session_id: Some(tid.clone()),
+                        title: None,
+                        description: None,
+                        role: role.clone(),
+                        agent_type: agent_type.clone(),
+                        model: model.clone(),
+                        workspace: workspace.clone(),
+                        state: entry_state.or_else(fallback_state),
+                        summary: entry_summary,
+                    },
+                    suppress_tool: false,
+                }
+            })
+            .collect();
+        return Some(AcpAdapterProjection::Batch(patches));
+    }
+
+    let ref_id = thread_ids.first().cloned();
+    let session_id = ref_id
+        .clone()
+        .or_else(|| str_any(update, &["toolCallId"]).map(ToOwned::to_owned))?;
+
+    let (entry_state, entry_summary) = ref_id
+        .as_deref()
+        .and_then(state_entry_for)
+        .map(parse_codex_agent_status)
+        .unwrap_or((None, None));
+    let state = entry_state.or_else(fallback_state);
+    let summary = entry_summary.or(fallback_summary);
+
     let projection = AcpSubagentProjection {
         session_id,
         reference_session_id: ref_id,
         title,
         description,
-        role: input.and_then(|v| str_any(v, &["role"])).map(ToOwned::to_owned),
-        agent_type: input
-            .and_then(|v| str_any(v, &["agentType", "agent_type", "subagentType", "subagent_type"]))
-            .map(ToOwned::to_owned),
-        model: input.and_then(|v| str_any(v, &["model"])).map(ToOwned::to_owned),
-        workspace: input.and_then(|v| str_any(v, &["workspace", "cwd"])).map(ToOwned::to_owned),
+        role,
+        agent_type,
+        model,
+        workspace,
         state,
         summary,
     };
@@ -497,6 +559,73 @@ pub(crate) fn normalize_tool_call(update: &Value) -> Option<AcpAdapterProjection
     None
 }
 
+fn extract_update_text(update: &Value) -> Option<String> {
+    if let Some(text) = str_any(update, &["text", "message"]) {
+        return Some(text.to_owned());
+    }
+    match update.get("content") {
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(Value::Object(obj)) => obj.get("text").and_then(Value::as_str).map(ToOwned::to_owned),
+        Some(Value::Array(items)) => {
+            let joined: String = items
+                .iter()
+                .filter_map(|item| item.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!joined.is_empty()).then_some(joined)
+        }
+        _ => None,
+    }
+}
+
+fn normalize_subagent_notification_text(text: &str) -> Option<AcpAdapterProjection> {
+    let trimmed = text.trim();
+    let body = trimmed
+        .strip_prefix("<subagent_notification>")?
+        .strip_suffix("</subagent_notification>")?
+        .trim();
+    let payload: Value = serde_json::from_str(body).ok()?;
+    if !payload.is_object() {
+        return None;
+    }
+    let session_id = str_any(
+        &payload,
+        &[
+            "agent_id",
+            "agentId",
+            "thread_id",
+            "threadId",
+            "session_id",
+            "sessionId",
+            "receiver_thread_id",
+            "receiverThreadId",
+        ],
+    )?
+    .to_owned();
+    let (state, summary) = payload
+        .get("status")
+        .or_else(|| payload.get("state"))
+        .map(parse_codex_agent_status)
+        .unwrap_or((None, None));
+    let state = state?;
+    let title = str_any(&payload, &["agent_path", "agentPath"]).and_then(agent_path_title);
+    Some(AcpAdapterProjection::SubagentPatch {
+        subagent: AcpSubagentProjection {
+            session_id: session_id.clone(),
+            reference_session_id: Some(session_id),
+            title,
+            description: None,
+            role: None,
+            agent_type: None,
+            model: None,
+            workspace: None,
+            state: Some(state),
+            summary,
+        },
+        suppress_tool: false,
+    })
+}
+
 pub(crate) fn normalize_notification(method: &str, params: &Value) -> Option<AcpAdapterProjection> {
     match method {
         "thread/compacted" | "thread_compacted" => {
@@ -508,6 +637,9 @@ pub(crate) fn normalize_notification(method: &str, params: &Value) -> Option<Acp
                 status: "completed",
                 summary,
             })
+        }
+        "user_message" | "user_message_chunk" | "session_message" | "session_message_chunk" | "notice" => {
+            extract_update_text(params).and_then(|text| normalize_subagent_notification_text(&text))
         }
         _ => None,
     }

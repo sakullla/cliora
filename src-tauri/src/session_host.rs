@@ -26,6 +26,7 @@ const OUTPUT_EVENT: &str = "cliora:session-output";
 const EXIT_EVENT: &str = "cliora:session-exit";
 const STATE_EVENT: &str = "cliora:session-state";
 const CREATED_EVENT: &str = "cliora:session-created";
+pub const CLOSED_EVENT: &str = "cliora:session-closed";
 const GRID_EVENT: &str = "cliora:session-grid";
 const CONNECTING: u8 = 0;
 const CONNECTED: u8 = 1;
@@ -118,6 +119,12 @@ struct SessionExit {
     session_id: String,
     exit_code: Option<i32>,
     state_revision: u64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionClosed {
+    session_id: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -1126,7 +1133,14 @@ pub(crate) fn with_remote_upload_cleanup(remote_id: &str, cleanup: impl FnOnce()
 }
 
 pub fn close_with_cleanup(id: &str, cleanup: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-    let session = lookup(id)?;
+    let Some(session) = sessions().get(id).cloned() else {
+        // Already closed (e.g. from mobile companion or a concurrent close): still run
+        // persistent cleanup and notify desktop so no stale row lingers under Ended.
+        cleanup()?;
+        crate::session_baseline::forget(id);
+        emit_closed(id);
+        return Ok(());
+    };
     let _operation = session.operation.lock().map_err(|_| "会话状态不可用")?;
     if let Some(args) = session.remote_end_args.as_ref().filter(|_| session.remote) {
         let result = crate::remote::run_session_control(&session.executable, args, &session.environment);
@@ -1145,10 +1159,13 @@ pub fn close_with_cleanup(id: &str, cleanup: impl FnOnce() -> Result<(), String>
     // Keep the attachment addressable if persistent cleanup fails. A retry can
     // verify absence again and finish storage cleanup without losing recovery.
     cleanup()?;
-    end_child(&session);
-    session.paste_files.lock().map_err(|_| "会话状态不可用")?.clear();
     sessions().remove(id);
     crate::session_baseline::forget(id);
+    if session.companion_owner.is_none() {
+        emit_closed(id);
+    }
+    end_child(&session);
+    session.paste_files.lock().map_err(|_| "会话状态不可用")?.clear();
     if session.companion_owner.is_none() {
         close_for_owner(id);
     }
@@ -1584,6 +1601,10 @@ fn emit_exit(id: &str, exit_code: Option<i32>, state_revision: u64, is_companion
     }
 }
 
+pub(crate) fn emit_closed(id: &str) {
+    emit(CLOSED_EVENT, SessionClosed { session_id: id.to_owned() });
+}
+
 fn emit<T: Serialize + Clone>(event: &str, payload: T) {
     if let Some(app) = APP.get() {
         let _ = app.emit(event, payload);
@@ -2017,4 +2038,15 @@ mod remote_state_tests {
         shutdown();
     }
 
+    #[test]
+    fn close_with_cleanup_is_idempotent_when_session_already_closed() {
+        let _guard = lock_for_tests();
+        let mut cleaned = false;
+        close_with_cleanup("already-closed-from-mobile", || {
+            cleaned = true;
+            Ok(())
+        })
+        .expect("closing an already-absent session must succeed idempotently");
+        assert!(cleaned);
+    }
 }

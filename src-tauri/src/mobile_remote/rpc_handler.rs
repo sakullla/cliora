@@ -744,7 +744,24 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
             Ok(RpcResponse::PtyGrid(grid))
         }
         RpcRequest::PtyClose { session_id } => {
-            crate::session_host::close(&session_id).map_err(map_pty_error)?;
+            let remote_id = crate::session_host::remote_session_id(&session_id);
+            let remote_target_id = crate::session_host::list()
+                .into_iter()
+                .find(|item| item.id == session_id)
+                .and_then(|item| item.project_id)
+                .and_then(|id| id.strip_prefix("remote:").map(str::to_owned))
+                .and_then(|project_id| {
+                    crate::launch::resolve_remote_project_ref(&ctx.db, &project_id, false)
+                        .ok()
+                        .map(|resolved| resolved.target.id)
+                });
+            crate::session_host::close_with_cleanup(&session_id, || {
+                if let (Some(remote_id), Some(target_id)) = (&remote_id, &remote_target_id) {
+                    crate::launch::forget_remote_session(&ctx.db, target_id, remote_id)?;
+                }
+                crate::workbench_restore::forget(&ctx.db, &session_id)
+            })
+            .map_err(map_pty_error)?;
             Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
 

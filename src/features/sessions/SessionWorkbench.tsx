@@ -9,7 +9,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useLaunchSettings } from '../home/useLaunchSettings';
-import { acp, getRemoteHostResults, getRemoteIdentity, localSessionPrompt, mobileRemote, native, nativeAvailable, onAcpDependencyChanged, onAcpEvent, SESSION_CREATED_EVENT, SESSION_GRID_EVENT } from '../../lib/native';
+import { acp, getRemoteHostResults, getRemoteIdentity, localSessionPrompt, mobileRemote, native, nativeAvailable, onAcpDependencyChanged, onAcpEvent, SESSION_CLOSED_EVENT, SESSION_CREATED_EVENT, SESSION_GRID_EVENT } from '../../lib/native';
 import { normalizeSessionGridEvent, type PtyGridState, type SessionGridEvent } from '../../types/mobileRemote';
 import { deleteAcpLaunchPreset, listAcpLaunchPresets, saveAcpLaunchPreset } from '../../lib/acpPresetsApi';
 import { promptSecretTokens } from '../../lib/secretCommands';
@@ -3189,6 +3189,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         return updated;
       });
     }).then((stop) => { if (alive) stops.push(stop); else stop(); }).catch(() => {});
+    void listen<{ sessionId: string }>(SESSION_CLOSED_EVENT, (event) => {
+      if (!alive || !event.payload?.sessionId) return;
+      handleExternalSessionClosedRef.current(event.payload.sessionId);
+    }).then((stop) => { if (alive) stops.push(stop); else stop(); }).catch(() => {});
     void listen<WorkbenchExit>('cliora:session-exit', (event) => {
       if (!alive || retiredSessionIds.current.has(event.payload.sessionId) || companionTerminalIds.current.has(event.payload.sessionId)) return;
       if (soundEnabledRef.current) playWorkbenchChime('exit');
@@ -3987,6 +3991,18 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }, [sessions]);
 
   /** Permanently close a session without running Worktree preflight (used after confirmation/dialog). */
+  const handleExternalSessionClosedRef = useRef<(sessionId: string) => void>(() => {});
+  handleExternalSessionClosedRef.current = (sessionId: string) => {
+    const known = acpStore.known(sessionId) || allSessionsRef.current.some((item) => item.id === sessionId);
+    if (!known && retiredSessionIds.current.has(sessionId)) return;
+    const order = arrangedSessions.map((item) => item.id);
+    forgetSession(sessionId);
+    const closed = new Set([sessionId]);
+    const rest = sessionsRef.current.filter((item) => item.id !== sessionId);
+    setSessions((current) => current.filter((item) => item.id !== sessionId));
+    setSelectedId((current) => selectionAfterClose(current, closed, order, rest));
+  };
+
   async function performCloseSessionNow(session: WorkbenchSession) {
     if (conversationOf(session.id)) {
       await closeConversation(session);

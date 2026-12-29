@@ -735,11 +735,69 @@ fn is_terminal_background_state(state: &str) -> bool {
             | "canceled"
             | "failed"
             | "error"
+            | "errored"
             | "idle"
             | "released"
             | "finished"
             | "closed"
+            | "shutdown"
+            | "not_found"
+            | "notfound"
     )
+}
+
+/// Extract the child session suffix from a compound `<parent>:subagent:<child>`
+/// background/session identifier emitted by some ACP agents (e.g. Codex).
+fn subagent_id_tail(id: &str) -> Option<&str> {
+    let (_, tail) = id.trim().rsplit_once(":subagent:")?;
+    let tail = tail.trim();
+    (!tail.is_empty()).then_some(tail)
+}
+
+/// Returns `true` when a background item's `id` or `session` refers to `target`
+/// either verbatim or via `<parent>:subagent:<child>` suffix equivalence.
+fn background_id_matches(item_id: &str, item_session: Option<&str>, target: &str) -> bool {
+    let target = target.trim();
+    if target.is_empty() {
+        return false;
+    }
+    let target_tail = subagent_id_tail(target);
+    let matches_str = |candidate: &str| {
+        let candidate = candidate.trim();
+        if candidate.is_empty() {
+            return false;
+        }
+        if candidate == target {
+            return true;
+        }
+        let cand_tail = subagent_id_tail(candidate);
+        if cand_tail == Some(target) || target_tail == Some(candidate) {
+            return true;
+        }
+        cand_tail.is_some() && cand_tail == target_tail
+    };
+    matches_str(item_id) || item_session.is_some_and(matches_str)
+}
+
+fn subagent_matches_background_id(sub: &AcpSubagent, bg_id: &str, bg_session: Option<&str>) -> bool {
+    background_id_matches(bg_id, bg_session, &sub.session_id)
+        || sub
+            .reference_session_id
+            .as_deref()
+            .is_some_and(|ref_id| background_id_matches(bg_id, bg_session, ref_id))
+}
+
+fn subagent_display_title(sub: &AcpSubagent) -> Option<&str> {
+    [
+        sub.title.as_deref(),
+        sub.role.as_deref(),
+        sub.agent_type.as_deref(),
+        sub.description.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|text| !text.is_empty())
 }
 
 fn normalize_subagent_match_text(text: Option<&str>) -> Option<String> {
@@ -2154,8 +2212,16 @@ impl Session {
         if native.as_deref() == Some(sent) {
             return Scope::Root;
         }
-        if guard(&self.children).contains_key(sent) {
-            return Scope::Child(sent.to_owned());
+        {
+            let children = guard(&self.children);
+            if children.contains_key(sent) {
+                return Scope::Child(sent.to_owned());
+            }
+            if let Some(tail) = subagent_id_tail(sent) {
+                if children.contains_key(tail) {
+                    return Scope::Child(tail.to_owned());
+                }
+            }
         }
         if native.is_none() {
             Scope::Root
@@ -2646,6 +2712,32 @@ impl Session {
             Scope::Root => None,
             Scope::Child(child) => Some(child),
             Scope::Foreign => {
+                // If an agent emits a terminal `state_update` for a compound
+                // `<root>:subagent:<child>` session that was only ever listed in
+                // `background` (not registered in `children`), prune it so it
+                // cannot remain stuck in "running".
+                let sent = params.get("sessionId").and_then(Value::as_str).unwrap_or_default();
+                let native = guard(&self.native_session_id).clone();
+                let owned_compound = native
+                    .as_deref()
+                    .and_then(|root| sent.strip_prefix(root))
+                    .and_then(|rest| rest.strip_prefix(":subagent:"))
+                    .is_some_and(|tail| !tail.trim().is_empty());
+                if owned_compound {
+                    let update = params.get("update").unwrap_or(&Value::Null);
+                    let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
+                    let state = update
+                        .get("state")
+                        .and_then(|s| s.as_str().or_else(|| s.get("state").and_then(Value::as_str)))
+                        .unwrap_or_default();
+                    if matches!(kind, "state_update" | "subagent_state_update")
+                        && is_terminal_background_state(state)
+                        && self.prune_background_item(sent)
+                    {
+                        self.publish_status();
+                        return;
+                    }
+                }
                 self.diagnostic("收到其他会话的更新，已忽略");
                 return;
             }
@@ -3958,6 +4050,8 @@ impl Session {
                     (entry, migrated)
                 };
                 let final_state = entry.state.clone();
+                let display_title = subagent_display_title(&entry).map(ToOwned::to_owned);
+                let ref_session_id = entry.reference_session_id.clone();
                 if let Some(cid) = call_id {
                     self.record_projected_tool(
                         subagent,
@@ -3978,6 +4072,15 @@ impl Session {
                 }
                 if final_state.as_deref().is_some_and(is_terminal_background_state) {
                     self.settle_subagent_terminal(&target_session_id, final_state.as_deref());
+                } else if let Some(title) = display_title.as_deref() {
+                    let state_str = final_state.as_deref().unwrap_or("running");
+                    let mut enriched = self.enrich_background_item(&target_session_id, "session", title, state_str);
+                    if let Some(ref_id) = ref_session_id.as_deref().filter(|r| *r != target_session_id.as_str()) {
+                        enriched |= self.enrich_background_item(ref_id, "session", title, state_str);
+                    }
+                    if enriched {
+                        self.publish_status();
+                    }
                 }
                 suppress_tool
             }
@@ -4720,7 +4823,9 @@ impl Session {
                             state = call.status.to_owned();
                         }
                     }
-                    AcpTimelineItem::Subagent(sub) if sub.session_id == id => {
+                    AcpTimelineItem::Subagent(sub)
+                        if subagent_matches_background_id(sub, &id, session.as_deref()) =>
+                    {
                         if sub.state.as_deref().is_some_and(is_terminal_background_state) {
                             ended = true;
                             break;
@@ -4728,8 +4833,8 @@ impl Session {
                         if kind == "other" {
                             kind = "session";
                         }
-                        if title.is_empty() {
-                            if let Some(sub_title) = sub.title.as_deref().filter(|t| !t.is_empty()) {
+                        if title.is_empty() || title == id || subagent_id_tail(&title).is_some() {
+                            if let Some(sub_title) = subagent_display_title(sub) {
                                 title = timeline::cap(sub_title, 300).0;
                             }
                         }
@@ -4738,9 +4843,7 @@ impl Session {
                                 state = sub_state.to_owned();
                             }
                         }
-                        if session.is_none() {
-                            session = Some(sub.session_id.clone());
-                        }
+                        session = Some(sub.session_id.clone());
                     }
                     _ => {}
                 }
@@ -4748,8 +4851,12 @@ impl Session {
             if ended {
                 continue;
             }
-            if kind == "other" && (id.starts_with("exec-") || id.starts_with("term-") || id.starts_with("cmd-")) {
-                kind = "terminal";
+            if kind == "other" {
+                if subagent_id_tail(&id).is_some() {
+                    kind = "session";
+                } else if id.starts_with("exec-") || id.starts_with("term-") || id.starts_with("cmd-") {
+                    kind = "terminal";
+                }
             }
             items.push(AcpBackgroundItem { kind, id, title, state, session });
         }
@@ -4760,33 +4867,41 @@ impl Session {
     }
 
     fn prune_background_item(&self, id: &str) -> bool {
-        if id.is_empty() {
+        if id.trim().is_empty() {
             return false;
         }
         let mut background = guard(&self.background);
         let before = background.items.len();
-        background.items.retain(|item| item.id != id && item.session.as_deref() != Some(id));
+        background
+            .items
+            .retain(|item| !background_id_matches(&item.id, item.session.as_deref(), id));
         background.items.len() != before
     }
 
     fn enrich_background_item(&self, id: &str, kind: &'static str, title: &str, state: &str) -> bool {
-        if id.is_empty() {
+        if id.trim().is_empty() {
             return false;
         }
         let mut background = guard(&self.background);
         let mut changed = false;
         for item in &mut background.items {
-            if item.id == id || item.session.as_deref() == Some(id) {
+            if background_id_matches(&item.id, item.session.as_deref(), id) {
                 if item.kind == "other" && kind != "other" {
                     item.kind = kind;
                     changed = true;
                 }
-                if item.title.is_empty() && !title.is_empty() {
+                if (item.title.is_empty() || item.title == item.id || subagent_id_tail(&item.title).is_some())
+                    && !title.is_empty()
+                {
                     item.title = timeline::cap(title, 300).0;
                     changed = true;
                 }
                 if item.state.is_empty() && !state.is_empty() && !is_terminal_background_state(state) {
                     item.state = timeline::cap(state, 100).0;
+                    changed = true;
+                }
+                if kind == "session" && item.session.as_deref() != Some(id) && subagent_id_tail(id).is_none() {
+                    item.session = Some(id.to_owned());
                     changed = true;
                 }
             }
@@ -5500,7 +5615,7 @@ impl Session {
                 .clone()
         };
         let _order = self.order();
-        let (item, final_state, migrated_provisional) = {
+        let (item, final_state, display_title, ref_session_id, migrated_provisional) = {
             let mut timeline = guard(&self.timeline);
             let mut merged = update.as_object().cloned().unwrap_or_default();
             if update_kind == "subagent_spawned" && !merged.contains_key("state") {
@@ -5516,7 +5631,9 @@ impl Session {
             }
             let entry = timeline.patch_subagent(child, parent.as_deref(), &turn_id, &Value::Object(merged));
             let final_state = entry.state.clone();
-            (AcpTimelineItem::Subagent(entry), final_state, migrated)
+            let display_title = subagent_display_title(&entry).map(ToOwned::to_owned);
+            let ref_session_id = entry.reference_session_id.clone();
+            (AcpTimelineItem::Subagent(entry), final_state, display_title, ref_session_id, migrated)
         };
         if migrated_provisional {
             self.trim_timeline();
@@ -5526,6 +5643,15 @@ impl Session {
         }
         if final_state.as_deref().is_some_and(is_terminal_background_state) {
             self.settle_subagent_terminal(child, final_state.as_deref());
+        } else if let Some(title) = display_title.as_deref() {
+            let state_str = final_state.as_deref().unwrap_or("running");
+            let mut enriched = self.enrich_background_item(child, "session", title, state_str);
+            if let Some(ref_id) = ref_session_id.as_deref().filter(|r| *r != child) {
+                enriched |= self.enrich_background_item(ref_id, "session", title, state_str);
+            }
+            if enriched {
+                self.publish_status();
+            }
         }
     }
 
@@ -6045,10 +6171,15 @@ impl Session {
             }
             collapsed
         };
-        if !collapsed && self.prune_background_item(child) {
-            self.publish_status();
-        } else if collapsed {
-            let _ = self.prune_background_item(child);
+        let ref_session_id = match guard(&self.timeline).get(&timeline::subagent_item_id(child)) {
+            Some(AcpTimelineItem::Subagent(sub)) => sub.reference_session_id.clone(),
+            _ => None,
+        };
+        let mut pruned = self.prune_background_item(child);
+        if let Some(ref_id) = ref_session_id.as_deref().filter(|r| *r != child) {
+            pruned |= self.prune_background_item(ref_id);
+        }
+        if collapsed || pruned {
             self.publish_status();
         }
         self.withdraw_subagent_pending(child);
@@ -8107,6 +8238,7 @@ pub fn close(id: &str) -> Result<(), String> {
         detach(id);
     }
     let _ = crate::session_host::close_for_owner(id);
+    crate::session_host::emit_closed(id);
     Ok(())
 }
 
@@ -11671,6 +11803,154 @@ mod refinement_tests {
             assert_eq!(sub.state.as_deref(), Some("completed"), "{sid} should settle to completed");
             assert_eq!(sub.summary, format!("Done {}", idx + 1));
         }
+
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn codex_compound_subagent_background_items_enrich_and_prune_on_settlement() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(&agent, &init, json!({ "protocolVersion": 2, "agentCapabilities": {} }));
+            let created = agent.next_line();
+            reply(&agent, &created, json!({ "sessionId": "root-codex" }));
+
+            let p1 = agent.next_line();
+            assert_eq!(p1["method"], "session/prompt");
+            reply(&agent, &p1, json!({}));
+
+            // Spawn two subagents.
+            update(
+                &agent,
+                "root-codex",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "spawn-1",
+                    "title": "spawn_agent",
+                    "status": "completed",
+                    "rawInput": { "tool": "spawn_agent", "nickname": "Researcher" },
+                    "rawOutput": { "receiverThreadId": "child-1" }
+                }),
+            );
+            update(
+                &agent,
+                "root-codex",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "spawn-2",
+                    "title": "spawn_agent",
+                    "status": "completed",
+                    "rawInput": { "tool": "spawn_agent", "nickname": "Verifier" },
+                    "rawOutput": { "receiverThreadId": "child-2" }
+                }),
+            );
+            // Agent reports compound `<root>:subagent:<child>` background entries (including an untracked child-3).
+            update(
+                &agent,
+                "root-codex",
+                json!({
+                    "sessionUpdate": "background_update",
+                    "background": [
+                        { "kind": "session", "id": "root-codex:subagent:child-1", "state": "running" },
+                        { "kind": "session", "id": "root-codex:subagent:child-2", "state": "running" },
+                        { "kind": "session", "id": "root-codex:subagent:child-3", "state": "running" }
+                    ]
+                }),
+            );
+            update(&agent, "root-codex", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+
+            // Turn 2: wait settles both child-1 and child-2 via Codex externally-tagged AgentStatus;
+            // child-3 settles via compound sessionId state_update; stale background_update re-lists child-1.
+            let p2 = agent.next_line();
+            assert_eq!(p2["method"], "session/prompt");
+            reply(&agent, &p2, json!({}));
+            update(
+                &agent,
+                "root-codex",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "wait-all",
+                    "title": "wait",
+                    "status": "completed",
+                    "rawInput": { "tool": "wait", "receiverThreadIds": ["child-1", "child-2"] },
+                    "rawOutput": {
+                        "agentsStates": {
+                            "child-1": { "completed": "Found API contract" },
+                            "child-2": { "errored": "Timed out" }
+                        }
+                    }
+                }),
+            );
+            update(
+                &agent,
+                "root-codex:subagent:child-3",
+                json!({ "sessionUpdate": "state_update", "state": "idle" }),
+            );
+            // Stale background report re-advertising finished child-1 must be filtered out.
+            update(
+                &agent,
+                "root-codex",
+                json!({
+                    "sessionUpdate": "background_update",
+                    "background": [
+                        { "kind": "session", "id": "root-codex:subagent:child-1", "state": "running" }
+                    ]
+                }),
+            );
+            update(&agent, "root-codex", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let mut start = spec(directory.path());
+        start.tool_id = "codex".into();
+        start.protocol = ProtocolPreference::Auto;
+        let snap = open(start, io).unwrap();
+
+        prompt(&snap.id, "Launch subagents").unwrap();
+        wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+        let mid = snapshot_of(&snap.id);
+        assert_eq!(mid.background.items.len(), 3);
+        let bg1 = mid
+            .background
+            .items
+            .iter()
+            .find(|item| item.id == "root-codex:subagent:child-1")
+            .expect("missing child-1 background item");
+        assert_eq!(bg1.kind, "session");
+        assert_eq!(bg1.title, "Researcher");
+        assert_eq!(bg1.session.as_deref(), Some("child-1"));
+
+        prompt(&snap.id, "Wait for subagents").unwrap();
+        wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+        let after = snapshot_of(&snap.id);
+        assert!(
+            after.background.items.is_empty(),
+            "settled compound subagents should be pruned and not re-added, got: {:?}",
+            after.background.items
+        );
+        let sub1 = after
+            .timeline
+            .iter()
+            .find_map(|item| match item {
+                AcpTimelineItem::Subagent(s) if s.session_id == "child-1" => Some(s),
+                _ => None,
+            })
+            .expect("missing child-1 timeline item");
+        assert_eq!(sub1.state.as_deref(), Some("idle"));
+        assert_eq!(sub1.summary, "Found API contract");
+        let sub2 = after
+            .timeline
+            .iter()
+            .find_map(|item| match item {
+                AcpTimelineItem::Subagent(s) if s.session_id == "child-2" => Some(s),
+                _ => None,
+            })
+            .expect("missing child-2 timeline item");
+        assert_eq!(sub2.state.as_deref(), Some("failed"));
+        assert_eq!(sub2.summary, "Timed out");
 
         close(&snap.id).unwrap();
         worker.join().unwrap();
