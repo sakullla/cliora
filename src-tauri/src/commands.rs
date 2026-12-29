@@ -4552,10 +4552,17 @@ pub async fn acp_start_custom_agent(
             protected_keys.push(var.key.clone());
         }
         let resolved_user_env = app.state::<AppState>().with_database(&app, |db| {
-            launch::resolve_user_environment(
+            let (ws_id, repo_id) = opts
+                .project_id
+                .as_deref()
+                .and_then(|pid| crate::env_vars::resolve_project_scope(db, pid).ok())
+                .unwrap_or((None, None));
+            launch::resolve_user_environment_for_context(
                 Some(db),
                 &AppCredentialStore,
                 opts.environment.as_ref(),
+                ws_id.as_deref(),
+                repo_id.as_deref(),
                 &protected_keys,
             )
             .map_err(native_error)
@@ -9772,6 +9779,20 @@ pub async fn record_env_group_usage(
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
         crate::env_vars::record_usage(&db, "local", &id, favorite, used.unwrap_or(false))
+            .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_env_group_auto_attach(
+    app: AppHandle,
+    id: String,
+    auto_attach: bool,
+) -> Result<crate::env_vars::EnvGroupDocument, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::env_vars::set_auto_attach(&db, &AppCredentialStore, &id, auto_attach)
             .map_err(native_error)
     })
     .await

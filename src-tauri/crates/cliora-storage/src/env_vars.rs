@@ -96,7 +96,7 @@ pub struct EnvEntryDraft {
 }
 
 /// Create/update payload for an environment variable group.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EnvGroupDraft {
     #[serde(default)]
@@ -111,6 +111,8 @@ pub struct EnvGroupDraft {
     #[serde(default)]
     pub entries: Vec<EnvEntryDraft>,
     #[serde(default)]
+    pub auto_attach: bool,
+    #[serde(default)]
     pub expected_version: Option<u64>,
 }
 
@@ -124,6 +126,8 @@ pub struct EnvGroupDocument {
     pub scope: EnvScope,
     pub tags: Vec<String>,
     pub entries: Vec<EnvEntryView>,
+    #[serde(default)]
+    pub auto_attach: bool,
     pub version: u64,
     pub updated_at: u64,
 }
@@ -141,6 +145,8 @@ pub struct EnvGroupSummary {
     pub entry_count: usize,
     pub secret_count: usize,
     pub missing_secret_count: usize,
+    #[serde(default)]
+    pub auto_attach: bool,
     pub version: u64,
     pub updated_at: u64,
     pub favorite: bool,
@@ -159,6 +165,7 @@ pub struct EnvGroupQuery {
     pub include_other_scopes: bool,
     pub favorites_only: bool,
     pub recent_only: bool,
+    pub auto_attach_only: bool,
     pub offset: usize,
     pub limit: usize,
 }
@@ -168,6 +175,8 @@ pub struct EnvGroupQuery {
 pub struct EnvGroupPage {
     pub items: Vec<EnvGroupSummary>,
     pub total: usize,
+    #[serde(default)]
+    pub default_count: usize,
     pub next_offset: Option<usize>,
     pub tags: Vec<String>,
 }
@@ -197,6 +206,8 @@ pub struct PortableEnvGroup {
     pub tags: Vec<String>,
     #[serde(default)]
     pub entries: Vec<PortableEnvEntry>,
+    #[serde(default)]
+    pub auto_attach: bool,
     #[serde(default)]
     pub updated_at: u64,
 }
@@ -260,6 +271,7 @@ pub struct RawEnvGroup {
     pub scope: EnvScope,
     pub tags: Vec<String>,
     pub entries: Vec<StoredEnvEntry>,
+    pub auto_attach: bool,
     pub version: u64,
     pub updated_at: u64,
 }
@@ -418,6 +430,7 @@ struct RawRowFields {
     scope_json: String,
     tags_json: String,
     entries_json: String,
+    auto_attach: bool,
     version: i64,
     updated_at: i64,
 }
@@ -431,8 +444,9 @@ impl RawRowFields {
             scope_json: row.get(3)?,
             tags_json: row.get(4)?,
             entries_json: row.get(5)?,
-            version: row.get(6)?,
-            updated_at: row.get(7)?,
+            auto_attach: row.get::<_, i64>(6)? != 0,
+            version: row.get(7)?,
+            updated_at: row.get(8)?,
         })
     }
 
@@ -450,6 +464,7 @@ impl RawRowFields {
             scope,
             tags,
             entries,
+            auto_attach: self.auto_attach,
             version: self.version.max(0) as u64,
             updated_at: self.updated_at.max(0) as u64,
         })
@@ -459,7 +474,7 @@ impl RawRowFields {
 fn read_raw_on(conn: &Connection, id: &str) -> Result<Option<RawEnvGroup>, String> {
     let row = conn
         .query_row(
-            "SELECT id,name,description,scope_json,tags_json,entries_json,version,updated_at
+            "SELECT id,name,description,scope_json,tags_json,entries_json,auto_attach,version,updated_at
              FROM env_groups WHERE id=?1",
             [id],
             RawRowFields::from_row,
@@ -472,7 +487,7 @@ fn read_raw_on(conn: &Connection, id: &str) -> Result<Option<RawEnvGroup>, Strin
 fn list_raw_on(conn: &Connection) -> Result<Vec<RawEnvGroup>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT id,name,description,scope_json,tags_json,entries_json,version,updated_at
+            "SELECT id,name,description,scope_json,tags_json,entries_json,auto_attach,version,updated_at
              FROM env_groups ORDER BY updated_at DESC, name COLLATE NOCASE, id",
         )
         .map_err(sql)?;
@@ -528,6 +543,7 @@ fn to_document(raw: RawEnvGroup, store: &dyn CredentialStore) -> EnvGroupDocumen
         scope: raw.scope,
         tags: raw.tags,
         entries,
+        auto_attach: raw.auto_attach,
         version: raw.version,
         updated_at: raw.updated_at,
     }
@@ -621,6 +637,7 @@ pub fn query(
         Ok((groups, usage))
     })?;
 
+    let default_count = groups.iter().filter(|group| group.auto_attach).count();
     let needle = query.search.trim().to_lowercase();
     let mut matched: Vec<RawEnvGroup> = groups
         .into_iter()
@@ -631,6 +648,7 @@ pub fn query(
             scope_matches(&group.scope, query)
                 && (!query.favorites_only || favorite)
                 && (!query.recent_only || last_used > 0)
+                && (!query.auto_attach_only || group.auto_attach)
                 && query
                     .tags
                     .iter()
@@ -646,7 +664,9 @@ pub fn query(
         let fb = ub.is_some_and(|u| u.favorite);
         let la = ua.map_or(0, |u| u.last_used);
         let lb = ub.map_or(0, |u| u.last_used);
-        fb.cmp(&fa)
+        b.auto_attach
+            .cmp(&a.auto_attach)
+            .then_with(|| fb.cmp(&fa))
             .then_with(|| scope_priority(&b.scope, query).cmp(&scope_priority(&a.scope, query)))
             .then_with(|| lb.cmp(&la))
             .then_with(|| b.updated_at.cmp(&a.updated_at))
@@ -699,6 +719,7 @@ pub fn query(
                 keys,
                 secret_count,
                 missing_secret_count,
+                auto_attach: group.auto_attach,
                 version: group.version,
                 updated_at: group.updated_at,
                 favorite: used.is_some_and(|u| u.favorite),
@@ -711,6 +732,7 @@ pub fn query(
     Ok(EnvGroupPage {
         items,
         total,
+        default_count,
         next_offset: (next < total).then_some(next),
         tags,
     })
@@ -889,8 +911,8 @@ pub fn save_with_scope_hook(
                 .execute(
                     "UPDATE env_groups
                      SET name=?2, description=?3, scope_json=?4, tags_json=?5, entries_json=?6,
-                         version=version+1, updated_at=?7
-                     WHERE id=?1 AND version=?8",
+                         auto_attach=?7, version=version+1, updated_at=?8
+                     WHERE id=?1 AND version=?9",
                     params![
                         id,
                         name,
@@ -898,6 +920,7 @@ pub fn save_with_scope_hook(
                         scope_json,
                         tags_json,
                         entries_json,
+                        i64::from(draft.auto_attach),
                         now,
                         version as i64
                     ],
@@ -909,9 +932,18 @@ pub fn save_with_scope_hook(
         } else {
             tx.execute(
                 "INSERT INTO env_groups
-                   (id, name, description, scope_json, tags_json, entries_json, version, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
-                params![id, name, description, scope_json, tags_json, entries_json, now],
+                   (id, name, description, scope_json, tags_json, entries_json, auto_attach, version, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)",
+                params![
+                    id,
+                    name,
+                    description,
+                    scope_json,
+                    tags_json,
+                    entries_json,
+                    i64::from(draft.auto_attach),
+                    now
+                ],
             )
             .map_err(sql)?;
         }
@@ -987,6 +1019,107 @@ pub fn delete_on(tx: &Transaction<'_>, id: &str) -> Result<Vec<String>, String> 
     tx.execute("DELETE FROM env_groups WHERE id=?1", [id])
         .map_err(sql)?;
     Ok(refs)
+}
+
+/// Toggles whether an environment variable group is default-attached to new sessions.
+pub fn set_auto_attach(
+    db: &Database,
+    store: &dyn CredentialStore,
+    id: &str,
+    auto_attach: bool,
+) -> Result<EnvGroupDocument, String> {
+    let raw = db.with_connection(|conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let Some(existing) = read_raw_on(&tx, id)? else {
+            return Err("环境变量组已不存在".into());
+        };
+        if existing.auto_attach != auto_attach {
+            let now = timestamp() as i64;
+            tx.execute(
+                "UPDATE env_groups
+                 SET auto_attach=?2, version=version+1, updated_at=?3
+                 WHERE id=?1",
+                params![id, i64::from(auto_attach), now],
+            )
+            .map_err(sql)?;
+        }
+        let updated = read_raw_on(&tx, id)?.ok_or_else(|| "环境变量组保存后读取失败".to_owned())?;
+        tx.commit().map_err(sql)?;
+        Ok(updated)
+    })?;
+    Ok(to_document(raw, store))
+}
+
+/// Returns the ordered list of `auto_attach` group IDs applicable to the given
+/// launch context. Order is least-specific to most-specific (`Global` -> `Workspace` -> `Repository`)
+/// so more specific scopes override broader defaults deterministically.
+pub fn default_group_ids(
+    db: &Database,
+    workspace_id: Option<&str>,
+    repository_id: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let groups = db.with_read_connection(list_raw_on)?;
+    let mut applicable: Vec<(u8, String, String)> = groups
+        .into_iter()
+        .filter(|group| group.auto_attach)
+        .filter_map(|group| {
+            let tier = match &group.scope {
+                EnvScope::Global => Some(0),
+                EnvScope::Workspace { workspace_id: wid }
+                    if workspace_id == Some(wid.as_str()) =>
+                {
+                    Some(1)
+                }
+                EnvScope::Repository { repository_id: rid }
+                    if repository_id == Some(rid.as_str()) =>
+                {
+                    Some(2)
+                }
+                _ => None,
+            }?;
+            Some((tier, group.name.to_lowercase(), group.id))
+        })
+        .collect();
+    applicable.sort();
+    Ok(applicable.into_iter().map(|(_, _, id)| id).collect())
+}
+
+/// Resolves `(workspace_id, repository_id)` for a legacy `project_id`, if mapped.
+pub fn resolve_project_scope(
+    db: &Database,
+    project_id: &str,
+) -> Result<(Option<String>, Option<String>), String> {
+    db.with_read_connection(|conn| {
+        if let Some((ws, repo)) = conn
+            .query_row(
+                "SELECT workspace_id, repository_id FROM workspace_legacy_map WHERE project_id=?1",
+                [project_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(sql)?
+        {
+            return Ok((Some(ws), Some(repo)));
+        }
+        if let Some((ws, repo)) = conn
+            .query_row(
+                "SELECT wm.workspace_id, wl.repository_id
+                 FROM workspace_locations wl
+                 LEFT JOIN workspace_members wm ON wm.repository_id = wl.repository_id
+                 WHERE wl.native_project_id=?1
+                 LIMIT 1",
+                [project_id],
+                |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(sql)?
+        {
+            return Ok((ws, Some(repo)));
+        }
+        Ok((None, None))
+    })
 }
 
 pub fn record_usage(
@@ -1085,6 +1218,7 @@ pub fn list_portable_on(conn: &Connection) -> Result<Vec<PortableEnvGroup>, Stri
                     }
                 })
                 .collect(),
+            auto_attach: row.auto_attach,
             updated_at: row.updated_at,
         })
         .collect())
@@ -1195,14 +1329,15 @@ pub fn restore_portable_on(
     };
     tx.execute(
         "INSERT INTO env_groups
-           (id, name, description, scope_json, tags_json, entries_json, version, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)
+           (id, name, description, scope_json, tags_json, entries_json, auto_attach, version, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)
          ON CONFLICT(id) DO UPDATE SET
            name=excluded.name,
            description=excluded.description,
            scope_json=excluded.scope_json,
            tags_json=excluded.tags_json,
            entries_json=excluded.entries_json,
+           auto_attach=excluded.auto_attach,
            version=env_groups.version + 1,
            updated_at=excluded.updated_at",
         params![
@@ -1212,6 +1347,7 @@ pub fn restore_portable_on(
             json(&portable.scope)?,
             json(&portable.tags)?,
             json(&stored_entries)?,
+            i64::from(portable.auto_attach),
             now
         ],
     )
@@ -1303,6 +1439,7 @@ mod tests {
                         value: Some("top-secret-xyz".into()),
                     },
                 ],
+                auto_attach: false,
                 expected_version: None,
             },
         )
@@ -1373,6 +1510,7 @@ mod tests {
                 scope: EnvScope::Global,
                 tags: vec![],
                 entries: vec![],
+                auto_attach: false,
                 expected_version: Some(99),
             },
         );
@@ -1400,6 +1538,7 @@ mod tests {
                         value: None,
                     },
                 ],
+                auto_attach: false,
                 expected_version: Some(1),
             },
         )
@@ -1426,6 +1565,7 @@ mod tests {
                     secret: false,
                     value: Some("now-plain".into()),
                 }],
+                auto_attach: false,
                 expected_version: Some(2),
             },
         )
@@ -1448,6 +1588,7 @@ mod tests {
                     secret: true,
                     value: Some("secret-2".into()),
                 }],
+                auto_attach: false,
                 expected_version: Some(3),
             },
         )
@@ -1485,6 +1626,7 @@ mod tests {
                         value: Some("second-val".into()),
                     },
                 ],
+                auto_attach: false,
                 expected_version: None,
             },
         )
@@ -1529,6 +1671,7 @@ mod tests {
                         value: Some("2".into()),
                     },
                 ],
+                auto_attach: false,
                 expected_version: None,
             },
         );
@@ -1560,6 +1703,7 @@ mod tests {
                         value: Some("never-exported-secret".into()),
                     },
                 ],
+                auto_attach: false,
                 expected_version: None,
             },
         )
@@ -1619,6 +1763,7 @@ mod tests {
                         value: Some("device-b-local-secret".into()),
                     },
                 ],
+                auto_attach: false,
                 expected_version: Some(restored.version),
             },
         )
@@ -1678,6 +1823,7 @@ mod tests {
                 scope: EnvScope::Global,
                 tags: vec![],
                 entries: vec![],
+                auto_attach: false,
                 expected_version: None,
             },
         )
@@ -1694,6 +1840,7 @@ mod tests {
                 },
                 tags: vec![],
                 entries: vec![],
+                auto_attach: false,
                 expected_version: None,
             },
         )
@@ -1710,6 +1857,7 @@ mod tests {
                 },
                 tags: vec![],
                 entries: vec![],
+                auto_attach: false,
                 expected_version: None,
             },
         )
@@ -1743,5 +1891,102 @@ mod tests {
         assert_eq!(fav_page.items[0].id, g_global.id);
         assert!(fav_page.items[0].favorite);
         assert!(fav_page.items[0].last_used > 0);
+    }
+
+    #[test]
+    fn auto_attach_toggle_scope_resolution_and_portable_roundtrip() {
+        let (_dir, db) = temp_db();
+        let store = MemoryStore::default();
+        db.with_connection(|conn| {
+            conn.execute("INSERT INTO workspace_projects(id, name) VALUES ('ws-1', 'WS')", [])
+                .map_err(|e| e.to_string())?;
+            conn.execute("INSERT INTO workspace_repositories(id, name) VALUES ('repo-1', 'Repo')", [])
+                .map_err(|e| e.to_string())?;
+            conn.execute("INSERT INTO workspace_members(workspace_id, repository_id) VALUES ('ws-1', 'repo-1')", [])
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+
+        let g_global = save(
+            &db,
+            &store,
+            &EnvGroupDraft {
+                name: "Global Default".into(),
+                scope: EnvScope::Global,
+                auto_attach: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(g_global.auto_attach);
+
+        let g_ws = save(
+            &db,
+            &store,
+            &EnvGroupDraft {
+                name: "WS Default".into(),
+                scope: EnvScope::Workspace { workspace_id: "ws-1".into() },
+                auto_attach: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let g_repo = save(
+            &db,
+            &store,
+            &EnvGroupDraft {
+                name: "Repo Default".into(),
+                scope: EnvScope::Repository { repository_id: "repo-1".into() },
+                auto_attach: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Toggle workspace group to auto_attach via set_auto_attach.
+        let toggled = set_auto_attach(&db, &store, &g_ws.id, true).unwrap();
+        assert!(toggled.auto_attach);
+        assert_eq!(toggled.version, 2);
+
+        // Default resolution order: Global -> Workspace -> Repository.
+        assert_eq!(
+            default_group_ids(&db, Some("ws-1"), Some("repo-1")).unwrap(),
+            vec![g_global.id.clone(), g_ws.id.clone(), g_repo.id.clone()]
+        );
+        // Unrelated workspace gets Global only.
+        assert_eq!(
+            default_group_ids(&db, Some("ws-other"), None).unwrap(),
+            vec![g_global.id.clone()]
+        );
+
+        // Query filter `auto_attach_only` and `default_count`.
+        let only_defaults = query(
+            &db,
+            &store,
+            &EnvGroupQuery {
+                include_other_scopes: true,
+                auto_attach_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(only_defaults.total, 3);
+        assert_eq!(only_defaults.default_count, 3);
+
+        // Portable export/restore preserves `auto_attach`.
+        let portable = db.with_read_connection(list_portable_on).unwrap();
+        let exported_global = portable.iter().find(|g| g.id == g_global.id).unwrap();
+        assert!(exported_global.auto_attach);
+        let (_dir_b, db_b) = temp_db();
+        db_b.with_connection(|conn| {
+            let tx = conn.transaction().unwrap();
+            restore_portable_on(&tx, exported_global)?;
+            tx.commit().unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let restored = get(&db_b, &store, &g_global.id, None).unwrap();
+        assert!(restored.auto_attach);
     }
 }

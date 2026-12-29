@@ -28,7 +28,7 @@ pub const WRITE_SLICE: Duration = Duration::from_millis(50);
 /// Background work goes on after this long even when requests keep arriving.
 const YIELD_LIMIT: Duration = Duration::from_millis(250);
 
-pub const LATEST_VERSION: u32 = 45;
+pub const LATEST_VERSION: u32 = 46;
 
 impl Database {
     /// Independent consumers can read a configured desktop without creating or migrating its DB.
@@ -1093,6 +1093,23 @@ impl Database {
             tx.execute_batch("PRAGMA user_version = 45;")?;
             tx.commit()?;
         }
+        if version < 46 {
+            // Allow environment variable groups to be marked as default-attached for new sessions.
+            let tx = connection.transaction()?;
+            let has_column: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('env_groups') WHERE name = 'auto_attach')",
+                    [],
+                    |row| row.get(0),
+                )?;
+            if !has_column {
+                tx.execute_batch(
+                    "ALTER TABLE env_groups ADD COLUMN auto_attach INTEGER NOT NULL DEFAULT 0;",
+                )?;
+            }
+            tx.execute_batch("PRAGMA user_version = 46;")?;
+            tx.commit()?;
+        }
         let now = timestamp_secs();
         prune_secret_audit(&connection, now)?;
         prune_mobile_remote_audit(&connection, i64::try_from(now).unwrap_or(0))?;
@@ -1321,6 +1338,16 @@ pub fn prune_mobile_remote_audit(conn: &Connection, now: i64) -> rusqlite::Resul
 }
 
 pub fn remove_later_fixture_tables(conn: &Connection, target_version: u32) -> rusqlite::Result<()> {
+    if target_version == 45 {
+        let has_column: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('env_groups') WHERE name = 'auto_attach')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_column {
+            conn.execute_batch("ALTER TABLE env_groups DROP COLUMN auto_attach;")?;
+        }
+    }
     if target_version < 45 {
         conn.execute_batch("DROP TABLE IF EXISTS env_group_usage; DROP TABLE IF EXISTS env_groups;")?;
     }
@@ -1959,6 +1986,47 @@ mod tests {
                 .query_row("SELECT COUNT(*) FROM env_group_usage", [], |row| row.get(0))
                 .map_err(|error| error.to_string())?;
             assert_eq!(usage_count, 0);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn v45_database_migrates_to_v46_with_env_group_auto_attach() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cliora-v45.db");
+        {
+            let db = Database::open(&path).unwrap();
+            db.with_connection(|conn| {
+                super::remove_later_fixture_tables(conn, 45)
+                    .map_err(|error| error.to_string())?;
+                conn.execute(
+                    "INSERT INTO env_groups (id, name, description, scope_json, tags_json, entries_json, version, updated_at)
+                     VALUES ('grp-v45', 'Legacy Group', '', '{\"kind\":\"global\"}', '[]', '[]', 1, 10)",
+                    [],
+                )
+                .map_err(|error| error.to_string())?;
+                conn.execute_batch("PRAGMA user_version = 45;")
+                    .map_err(|error| error.to_string())?;
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        let db = Database::open(&path).unwrap();
+        db.with_connection(|conn| {
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(version, LATEST_VERSION);
+            let auto_attach: i64 = conn
+                .query_row(
+                    "SELECT auto_attach FROM env_groups WHERE id = 'grp-v45'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            assert_eq!(auto_attach, 0);
             Ok(())
         })
         .unwrap();

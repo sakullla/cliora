@@ -7,6 +7,7 @@ type MockEnvGroup = {
   scope: { kind: 'global' } | { kind: 'workspace'; workspaceId: string } | { kind: 'repository'; repositoryId: string };
   tags: string[];
   entries: Array<{ key: string; secret: boolean; value?: string; secretStatus?: 'available' | 'missing' | 'unreadable' }>;
+  autoAttach: boolean;
   version: number;
   updatedAt: number;
   favorite: boolean;
@@ -51,6 +52,7 @@ async function installEnvHarness(
           { key: 'SHARED_FLAG', secret: false, value: 'from-base' },
           { key: 'SECRET_TOKEN', secret: true, secretStatus: 'available' },
         ],
+        autoAttach: false,
         version: 1,
         updatedAt: 1790758800,
         favorite: true,
@@ -66,6 +68,7 @@ async function installEnvHarness(
           { key: 'SHARED_FLAG', secret: false, value: 'from-repo' },
           { key: 'REPO_ONLY', secret: false, value: 'enabled' },
         ],
+        autoAttach: false,
         version: 1,
         updatedAt: 1790758900,
         favorite: false,
@@ -80,6 +83,7 @@ async function installEnvHarness(
         entries: [
           { key: 'ONLY_SECRET', secret: true, secretStatus: 'available' },
         ],
+        autoAttach: false,
         version: 1,
         updatedAt: 1790758700,
         favorite: false,
@@ -432,11 +436,17 @@ async function installEnvHarness(
         if (command === 'query_env_groups') {
           const q = (args.query ?? {}) as Record<string, unknown>;
           const needle = String(q.search ?? '').trim().toLowerCase();
-          const matched = envGroups.filter((g) => !needle
-            || g.name.toLowerCase().includes(needle)
-            || g.description.toLowerCase().includes(needle)
-            || g.tags.some((t) => t.toLowerCase().includes(needle))
-            || g.entries.some((e) => e.key.toLowerCase().includes(needle)));
+          const autoAttachOnly = Boolean(q.autoAttachOnly);
+          const favoritesOnly = Boolean(q.favoritesOnly);
+          const recentOnly = Boolean(q.recentOnly);
+          const matched = envGroups.filter((g) => (!autoAttachOnly || g.autoAttach)
+            && (!favoritesOnly || g.favorite)
+            && (!recentOnly || g.lastUsed > 0)
+            && (!needle
+              || g.name.toLowerCase().includes(needle)
+              || g.description.toLowerCase().includes(needle)
+              || g.tags.some((t) => t.toLowerCase().includes(needle))
+              || g.entries.some((e) => e.key.toLowerCase().includes(needle))));
           return {
             items: matched.map((g) => ({
               id: g.id,
@@ -448,12 +458,14 @@ async function installEnvHarness(
               entryCount: g.entries.length,
               secretCount: g.entries.filter((e) => e.secret).length,
               missingSecretCount: g.entries.filter((e) => e.secret && e.secretStatus !== 'available').length,
+              autoAttach: g.autoAttach,
               version: g.version,
               updatedAt: g.updatedAt,
               favorite: g.favorite,
               lastUsed: g.lastUsed,
             })),
             total: matched.length,
+            defaultCount: envGroups.filter((g) => g.autoAttach).length,
             nextOffset: null,
             tags: [...new Set(envGroups.flatMap((g) => g.tags))].sort(),
           };
@@ -470,6 +482,27 @@ async function installEnvHarness(
             entries: g.entries.map((e) => e.secret
               ? { key: e.key, secret: true, secretStatus: e.secretStatus ?? 'available' }
               : { key: e.key, secret: false, value: e.value ?? '' }),
+            autoAttach: g.autoAttach,
+            version: g.version,
+            updatedAt: g.updatedAt,
+          };
+        }
+        if (command === 'set_env_group_auto_attach') {
+          const g = envGroups.find((item) => item.id === args.id);
+          if (!g) throw { message: '环境变量组不存在' };
+          g.autoAttach = Boolean(args.autoAttach);
+          g.version += 1;
+          g.updatedAt = Math.floor(Date.now() / 1000);
+          return {
+            id: g.id,
+            name: g.name,
+            description: g.description,
+            scope: g.scope,
+            tags: g.tags,
+            entries: g.entries.map((e) => e.secret
+              ? { key: e.key, secret: true, secretStatus: e.secretStatus ?? 'available' }
+              : { key: e.key, secret: false, value: e.value ?? '' }),
+            autoAttach: g.autoAttach,
             version: g.version,
             updatedAt: g.updatedAt,
           };
@@ -495,6 +528,7 @@ async function installEnvHarness(
             description: string;
             scope: MockEnvGroup['scope'];
             tags: string[];
+            autoAttach?: boolean;
             entries: Array<{ key: string; secret: boolean; value?: string | null }>;
           };
           const id = draft.id || `env-created-${envGroups.length + 1}`;
@@ -516,6 +550,7 @@ async function installEnvHarness(
             scope: draft.scope,
             tags: draft.tags,
             entries,
+            autoAttach: Boolean(draft.autoAttach),
             version: (existing?.version ?? 0) + 1,
             updatedAt: Math.floor(Date.now() / 1000),
             favorite: existing?.favorite ?? false,
@@ -530,6 +565,7 @@ async function installEnvHarness(
             scope: next.scope,
             tags: next.tags,
             entries: next.entries,
+            autoAttach: next.autoAttach,
             version: next.version,
             updatedAt: next.updatedAt,
           };
@@ -571,7 +607,7 @@ test('Library Environment Variables: CRUD, secret masking/on-demand reveal, .env
   await expect(panel).not.toContainText('TOP-SECRET-VALUE-999');
 
   // Open edit dialog, reveal stored secret on demand via reveal_env_group_secret, and verify reveal does NOT dirty the draft.
-  await panel.getByRole('button', { name: '修改', exact: true }).click();
+  await panel.locator('[data-env-group-id="env-1"]').getByRole('button', { name: '修改', exact: true }).click();
   const editDialog = page.getByRole('dialog', { name: '编辑环境变量组' });
   await expect(editDialog).toBeVisible();
   await editDialog.getByRole('button', { name: '显示敏感值' }).click();
@@ -581,7 +617,7 @@ test('Library Environment Variables: CRUD, secret masking/on-demand reveal, .env
   await expect(editDialog).toBeHidden();
 
   // Re-open edit dialog and test real Rust optimistic-lock conflict + reload recovery button.
-  await panel.getByRole('button', { name: '修改', exact: true }).click();
+  await panel.locator('[data-env-group-id="env-1"]').getByRole('button', { name: '修改', exact: true }).click();
   await expect(editDialog).toBeVisible();
   await page.evaluate(() => {
     (window as unknown as { __setConflictOnNextSave: (v: boolean) => void }).__setConflictOnNextSave(true);
@@ -599,8 +635,7 @@ test('Library Environment Variables: CRUD, secret masking/on-demand reveal, .env
   await expect(editDialog).toBeHidden();
 
   // Verify deleting a group's sole stored secret row AND renaming a stored secret row's key.
-  await panel.locator('[data-env-group-id="env-sole-secret"]').click();
-  await panel.getByRole('button', { name: '修改', exact: true }).click();
+  await panel.locator('[data-env-group-id="env-sole-secret"]').getByRole('button', { name: '修改', exact: true }).click();
   await expect(editDialog).toBeVisible();
   const soleRow = editDialog.locator('[data-env-editor-row]').first();
   // Renaming the stored secret key without filling a value must be rejected client-side and not call reveal with the unsaved key.
@@ -785,5 +820,58 @@ test('SessionEnvPicker wires Home (HomeComposer, WorkspaceBrowser, ProjectLaunch
     groupIds: ['env-2'],
     inlineOverrides: [],
   });
+  expect(errors).toEqual([]);
+});
+
+test('Environment group default-attach toggles cleanly in Library and auto-attaches in SessionEnvPicker with per-launch override', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  await installEnvHarness(page);
+
+  await page.goto('/');
+  await page.getByRole('button', { name: '资料库' }).click();
+  await page.getByRole('tab', { name: '环境变量', exact: true }).click();
+
+  const panel = page.locator('[data-env-library]');
+  const row1 = panel.locator('[data-env-group-id="env-1"]');
+  await expect(row1).toBeVisible();
+
+  // Toggle env-1 as default-attached directly from the row action.
+  await row1.locator('[data-env-auto-attach-toggle="env-1"]').click();
+  await expect(row1.locator('[data-env-default-badge]')).toBeVisible();
+
+  // Switch to the "默认添加" filter tab and verify only env-1 appears.
+  await panel.getByRole('tab', { name: /默认添加/ }).click();
+  await expect(panel.locator('[data-env-group-id="env-1"]')).toBeVisible();
+  await expect(panel.locator('[data-env-group-id="env-2"]')).toHaveCount(0);
+
+  // Navigate to Home -> HomeComposer's SessionEnvPicker automatically pre-selects env-1!
+  await page.getByRole('button', { name: '首页' }).click();
+  const homeComposer = page.locator('[data-home-composer]');
+  await expect(homeComposer.locator('[data-session-env-trigger]')).toHaveAttribute('data-active', 'true');
+
+  // Open WorkbenchLauncher via "More" and verify env-1 is forwarded to launch_cli automatically.
+  await homeComposer.getByRole('button', { name: '更多' }).click();
+  await expect(page.locator('[data-launcher-submit]')).toBeVisible();
+  await page.locator('[data-launcher-submit]').click();
+
+  const recordedAfterDefault = await page.evaluate(() =>
+    (window as unknown as { __envCalls: Array<{ command: string; args: Record<string, unknown> }> }).__envCalls,
+  );
+  const autoLaunch = recordedAfterDefault.filter((c) => c.command === 'launch_cli').at(-1);
+  expect((autoLaunch?.args.request as Record<string, unknown>)?.environment).toEqual({
+    groupIds: ['env-1'],
+    inlineOverrides: [],
+  });
+
+  // Back to Home: user explicitly clears env selection for one launch -> sends explicit empty selection.
+  await page.getByRole('button', { name: '首页' }).click();
+  await homeComposer.locator('[data-session-env-trigger]').click();
+  const popover = page.locator('[data-session-env-popover]');
+  await expect(popover).toBeVisible();
+  await popover.getByRole('button', { name: '清空' }).click();
+  await expect(popover.getByRole('button', { name: '恢复默认' })).toBeVisible();
+  await popover.getByRole('button', { name: '完成' }).click();
+  await expect(homeComposer.locator('[data-session-env-trigger]')).not.toHaveAttribute('data-active', 'true');
   expect(errors).toEqual([]);
 });

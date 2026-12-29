@@ -937,13 +937,31 @@ pub(crate) fn reserved_environment_keys() -> Vec<String> {
 ///   host base environment -> selected library groups in order -> inline overrides
 /// while blocking immediately on missing/unreadable secret values and filtering out
 /// every key in `protected_keys` (preserving managed account/connection/adapter isolation).
-pub fn resolve_user_environment(
+///
+/// When `selection` is `None`, automatically resolves `auto_attach` default groups
+/// matching `(workspace_id, repository_id)` (Global -> Workspace -> Repository).
+/// When `selection` is `Some(...)` (including an explicitly empty selection), honors
+/// the caller's explicit choice without injecting defaults.
+pub fn resolve_user_environment_for_context(
     db: Option<&Database>,
     store: &dyn CredentialStore,
     selection: Option<&LaunchEnvironmentSelection>,
+    workspace_id: Option<&str>,
+    repository_id: Option<&str>,
     protected_keys: &[String],
 ) -> Result<ResolvedUserEnvironment, String> {
-    let Some(selection) = selection.filter(|sel| !sel.is_empty()) else {
+    let default_selection = match (selection, db) {
+        (None, Some(db)) => {
+            let ids = crate::env_vars::default_group_ids(db, workspace_id, repository_id)?;
+            (!ids.is_empty()).then_some(LaunchEnvironmentSelection {
+                group_ids: ids,
+                inline_overrides: Vec::new(),
+            })
+        }
+        _ => None,
+    };
+    let effective = selection.or(default_selection.as_ref());
+    let Some(selection) = effective.filter(|sel| !sel.is_empty()) else {
         return Ok(ResolvedUserEnvironment::default());
     };
 
@@ -1053,6 +1071,15 @@ pub fn resolve_user_environment(
         },
         group_ids,
     })
+}
+
+pub fn resolve_user_environment(
+    db: Option<&Database>,
+    store: &dyn CredentialStore,
+    selection: Option<&LaunchEnvironmentSelection>,
+    protected_keys: &[String],
+) -> Result<ResolvedUserEnvironment, String> {
+    resolve_user_environment_for_context(db, store, selection, None, None, protected_keys)
 }
 
 fn remote_user_env_shell(user_environment: &[(String, String)]) -> Result<String, String> {
@@ -3336,10 +3363,17 @@ fn plan_with_stage_at(
             protected_keys.push(key.clone());
         }
     }
-    let resolved_user_env = resolve_user_environment(
+    let (scope_ws, scope_repo) = request
+        .project_id
+        .as_deref()
+        .and_then(|pid| crate::env_vars::resolve_project_scope(db, pid).ok())
+        .unwrap_or((None, None));
+    let resolved_user_env = resolve_user_environment_for_context(
         Some(db),
         &AppCredentialStore,
         request.environment.as_ref(),
+        scope_ws.as_deref(),
+        scope_repo.as_deref(),
         &protected_keys,
     )
     .map_err(|message| LaunchPlanError::new(LaunchStage::Configuration, message))?;
@@ -4808,6 +4842,7 @@ mod conversation_resume_tests {
                     EnvEntryDraft { key: "SHARED".into(), secret: false, value: Some("from-a".into()) },
                     EnvEntryDraft { key: "API_SECRET".into(), secret: true, value: Some("secret-from-a".into()) },
                 ],
+                auto_attach: false,
                 expected_version: None,
             },
         )
@@ -4827,6 +4862,7 @@ mod conversation_resume_tests {
                     EnvEntryDraft { key: "OPENAI_API_KEY".into(), secret: true, value: Some("hijack-key".into()) },
                     EnvEntryDraft { key: "NO_COLOR".into(), secret: false, value: Some("1".into()) },
                 ],
+                auto_attach: false,
                 expected_version: None,
             },
         )
@@ -4894,6 +4930,30 @@ mod conversation_resume_tests {
         )
         .unwrap_err();
         assert!(imported_err.contains("尚未填写值"), "{imported_err}");
+
+        // Marking Group A as auto_attach makes `selection: None` inject it automatically,
+        // while an explicit empty selection `Some(empty)` opts out for that launch.
+        env_vars::set_auto_attach(&db, &store, &grp_a.id, true).unwrap();
+        let auto_resolved =
+            resolve_user_environment_for_context(Some(&db), &store, None, None, None, &protected)
+                .unwrap();
+        assert_eq!(auto_resolved.group_ids, vec![grp_a.id.clone()]);
+        assert!(auto_resolved
+            .variables
+            .iter()
+            .any(|(k, v)| k == "APP_ENV" && v == "dev"));
+
+        let opted_out = resolve_user_environment_for_context(
+            Some(&db),
+            &store,
+            Some(&LaunchEnvironmentSelection::default()),
+            None,
+            None,
+            &protected,
+        )
+        .unwrap();
+        assert!(opted_out.group_ids.is_empty());
+        assert!(opted_out.variables.is_empty());
     }
 
     #[test]

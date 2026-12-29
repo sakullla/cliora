@@ -117,7 +117,9 @@ export function normalizeEnvironmentSelection(
       secret: Boolean(row.secret),
     });
   }
-  if (groupIds.length === 0 && inlineOverrides.length === 0) return undefined;
+  if (groupIds.length === 0 && inlineOverrides.length === 0) {
+    return selection.explicit ? { groupIds: [], inlineOverrides: [] } : undefined;
+  }
   return { groupIds, inlineOverrides };
 }
 
@@ -148,6 +150,9 @@ export function rankEnvGroupsForContext(
   context?: EnvScopeContext | null,
 ): EnvGroupSummary[] {
   return [...groups].sort((a, b) => {
+    const aa = Boolean(a.autoAttach);
+    const ab = Boolean(b.autoAttach);
+    if (aa !== ab) return aa ? -1 : 1;
     const pa = envScopePriority(a.scope, context);
     const pb = envScopePriority(b.scope, context);
     if (pa !== pb) return pa - pb;
@@ -156,6 +161,33 @@ export function rankEnvGroupsForContext(
     if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
     return a.name.localeCompare(b.name);
   });
+}
+
+/**
+ * Returns default-attached group IDs applicable to `context`, ordered from
+ * broadest to most specific (`global` -> `workspace` -> `repository`) so
+ * narrower scopes override broader defaults deterministically.
+ */
+export function defaultEnvGroupIdsForContext(
+  groups: readonly EnvGroupSummary[],
+  context?: EnvScopeContext | null,
+): string[] {
+  const tierOf = (scope: EnvScope): number | null => {
+    if (scope.kind === 'global') return 0;
+    if (scope.kind === 'workspace' && context?.workspaceId && scope.workspaceId === context.workspaceId) return 1;
+    if (scope.kind === 'repository' && context?.repositoryId && scope.repositoryId === context.repositoryId) return 2;
+    return null;
+  };
+  return groups
+    .filter((group) => Boolean(group.autoAttach))
+    .map((group) => ({ group, tier: tierOf(group.scope) }))
+    .filter((entry): entry is { group: EnvGroupSummary; tier: number } => entry.tier !== null)
+    .sort((a, b) => {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      const nameCmp = a.group.name.toLowerCase().localeCompare(b.group.name.toLowerCase());
+      return nameCmp !== 0 ? nameCmp : a.group.id.localeCompare(b.group.id);
+    })
+    .map((entry) => entry.group.id);
 }
 
 export type MergedEnvKeyPreview = {

@@ -31,6 +31,7 @@ export type EnvGroupDraft = {
   scope: EnvScope;
   tags: string[];
   entries: EnvEntryDraft[];
+  autoAttach?: boolean;
   expectedVersion?: number | null;
 };
 
@@ -42,6 +43,7 @@ export type EnvGroupDocument = {
   scope: EnvScope;
   tags: string[];
   entries: EnvEntryView[];
+  autoAttach?: boolean;
   version: number;
   updatedAt: number;
 };
@@ -57,6 +59,7 @@ export type EnvGroupSummary = {
   entryCount: number;
   secretCount: number;
   missingSecretCount: number;
+  autoAttach?: boolean;
   version: number;
   updatedAt: number;
   favorite: boolean;
@@ -73,6 +76,7 @@ export type EnvGroupQuery = {
   includeOtherScopes?: boolean;
   favoritesOnly?: boolean;
   recentOnly?: boolean;
+  autoAttachOnly?: boolean;
   offset?: number;
   limit?: number;
 };
@@ -80,6 +84,7 @@ export type EnvGroupQuery = {
 export type EnvGroupPage = {
   items: EnvGroupSummary[];
   total: number;
+  defaultCount?: number;
   nextOffset: number | null;
   tags: string[];
 };
@@ -95,6 +100,8 @@ export type InlineEnvOverride = {
 export type LaunchEnvironmentSelection = {
   groupIds: string[];
   inlineOverrides: InlineEnvOverride[];
+  /** Client-only marker: true when the user explicitly edited or cleared defaults for this launch. */
+  explicit?: boolean;
 };
 
 /** Non-secret key metadata surfaced in `LaunchPreview` and `LaunchResult`. */

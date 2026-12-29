@@ -6,6 +6,7 @@ import {
   ENV_GROUPS_CHANGED,
   buildMaskedEnvPreview,
   countEnvironmentSelection,
+  defaultEnvGroupIdsForContext,
   emptyEnvironmentSelection,
   envScopePriority,
   isValidEnvKey,
@@ -42,6 +43,7 @@ export function SessionEnvPicker({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [groups, setGroups] = useState<EnvGroupSummary[]>([]);
+  const [defaultGroupIds, setDefaultGroupIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [search, setSearch] = useState('');
@@ -51,7 +53,48 @@ export function SessionEnvPicker({
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
   const selection: LaunchEnvironmentSelection = value ?? emptyEnvironmentSelection();
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const appliedDefaultsRef = useRef<string[]>([]);
   const counts = countEnvironmentSelection(selection);
+
+  const sameIds = (left: readonly string[], right: readonly string[]) =>
+    left.length === right.length && left.every((item, idx) => item === right[idx]);
+
+  const applyDefaultsIfUntouched = useCallback((nextDefaults: string[]) => {
+    setDefaultGroupIds(nextDefaults);
+    const current = selectionRef.current;
+    if (current.explicit || current.inlineOverrides.length > 0) return;
+    const untouched = current.groupIds.length === 0 || sameIds(current.groupIds, appliedDefaultsRef.current);
+    if (!untouched) return;
+    if (!sameIds(current.groupIds, nextDefaults)) {
+      appliedDefaultsRef.current = nextDefaults;
+      onChangeRef.current({ groupIds: nextDefaults, inlineOverrides: [] });
+    } else {
+      appliedDefaultsRef.current = nextDefaults;
+    }
+  }, []);
+
+  const loadDefaults = useCallback(async () => {
+    if (!nativeAvailable) return;
+    try {
+      const page = await native.queryEnvGroups({
+        workspaceId: context?.workspaceId ?? null,
+        repositoryId: context?.repositoryId ?? null,
+        includeOtherScopes: true,
+        autoAttachOnly: true,
+        offset: 0,
+        limit: 100,
+      });
+      const items = Array.isArray(page?.items) ? page.items : [];
+      const nextDefaults = defaultEnvGroupIdsForContext(items, context);
+      applyDefaultsIfUntouched(nextDefaults);
+    } catch {
+      // Non-blocking: backend still enforces auto-attach defaults when selection is omitted.
+    }
+  }, [context?.workspaceId, context?.repositoryId, applyDefaultsIfUntouched]);
 
   const loadGroups = useCallback(async () => {
     if (!nativeAvailable) return;
@@ -65,13 +108,19 @@ export function SessionEnvPicker({
         offset: 0,
         limit: 100,
       });
-      setGroups(Array.isArray(page?.items) ? page.items : []);
+      const items = Array.isArray(page?.items) ? page.items : [];
+      setGroups(items);
+      applyDefaultsIfUntouched(defaultEnvGroupIdsForContext(items, context));
     } catch {
       setLoadError(t('library.envPicker.loadFailed'));
     } finally {
       setLoading(false);
     }
-  }, [context?.workspaceId, context?.repositoryId, t]);
+  }, [context?.workspaceId, context?.repositoryId, t, applyDefaultsIfUntouched]);
+
+  useEffect(() => {
+    void loadDefaults();
+  }, [loadDefaults]);
 
   useEffect(() => {
     if (!open) return;
@@ -81,10 +130,11 @@ export function SessionEnvPicker({
   useEffect(() => {
     const handleChanged = () => {
       if (open) void loadGroups();
+      else void loadDefaults();
     };
     window.addEventListener(ENV_GROUPS_CHANGED, handleChanged);
     return () => window.removeEventListener(ENV_GROUPS_CHANGED, handleChanged);
-  }, [open, loadGroups]);
+  }, [open, loadGroups, loadDefaults]);
 
   const updatePosition = useCallback(() => {
     const trigger = triggerRef.current;
@@ -173,13 +223,14 @@ export function SessionEnvPicker({
     const groupIds = exists
       ? selection.groupIds.filter((item) => item !== id)
       : [...selection.groupIds, id];
-    onChange({ ...selection, groupIds });
+    onChange({ ...selection, groupIds, explicit: true });
   }
 
   function addInlineRow() {
     onChange({
       ...selection,
       inlineOverrides: [...selection.inlineOverrides, { key: '', value: '', secret: false }],
+      explicit: true,
     });
   }
 
@@ -187,6 +238,7 @@ export function SessionEnvPicker({
     onChange({
       ...selection,
       inlineOverrides: selection.inlineOverrides.map((row, i) => (i === index ? { ...row, ...patch } : row)),
+      explicit: true,
     });
   }
 
@@ -194,12 +246,23 @@ export function SessionEnvPicker({
     onChange({
       ...selection,
       inlineOverrides: selection.inlineOverrides.filter((_, i) => i !== index),
+      explicit: true,
     });
   }
 
   function clearAll() {
-    onChange(emptyEnvironmentSelection());
+    onChange(defaultGroupIds.length > 0
+      ? { groupIds: [], inlineOverrides: [], explicit: true }
+      : emptyEnvironmentSelection());
   }
+
+  function restoreDefaults() {
+    appliedDefaultsRef.current = defaultGroupIds;
+    onChange({ groupIds: defaultGroupIds, inlineOverrides: [] });
+  }
+
+  const defaultsDiffer = defaultGroupIds.length > 0
+    && (!sameIds(selection.groupIds, defaultGroupIds) || selection.inlineOverrides.length > 0);
 
   const triggerText = counts.total > 0
     ? t('library.envPicker.triggerCount', { count: counts.total })
@@ -308,7 +371,8 @@ export function SessionEnvPicker({
                         <span className={styles.groupCopy}>
                           <span className={styles.groupNameRow}>
                             <span className={styles.groupName}>{group.name}</span>
-                            {recommended && <Badge tone="accent">{t('library.envPicker.recommendedBadge')}</Badge>}
+                            {group.autoAttach && <Badge tone="accent">{t('library.envPicker.defaultBadge')}</Badge>}
+                            {recommended && !group.autoAttach && <Badge tone="accent">{t('library.envPicker.recommendedBadge')}</Badge>}
                             {group.missingSecretCount > 0 && (
                               <Badge tone="warning">
                                 {t('library.env.missingSecretBadge', { count: group.missingSecretCount })}
@@ -419,6 +483,11 @@ export function SessionEnvPicker({
               {counts.inlineCount > 0 ? t('library.envPicker.inlineCountSummary', { count: counts.inlineCount }) : ''}
             </span>
             <div className={styles.footActions}>
+              {defaultsDiffer && (
+                <Button size="sm" variant="ghost" onClick={restoreDefaults}>
+                  {t('library.envPicker.restoreDefaults')}
+                </Button>
+              )}
               {counts.total > 0 && (
                 <Button size="sm" variant="ghost" onClick={clearAll}>
                   {t('library.envPicker.clearAll')}

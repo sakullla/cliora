@@ -401,6 +401,7 @@ mod tests {
             },
             tags: Vec::new(),
             entries: Vec::new(),
+            auto_attach: false,
             updated_at: 0,
         };
         let repo_group = PortableEnvGroup {
@@ -412,6 +413,7 @@ mod tests {
             },
             tags: Vec::new(),
             entries: Vec::new(),
+            auto_attach: false,
             updated_at: 0,
         };
         let snapshot = PortableSnapshot {

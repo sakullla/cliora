@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   buildMaskedEnvPreview,
   countEnvironmentSelection,
+  defaultEnvGroupIdsForContext,
   envScopeValue,
   extractSkippedProtectedKeys,
   formatSkippedProtectedKeysNotice,
@@ -54,6 +55,11 @@ test('parseDotEnvText and isValidEnvKey handle quotes, export, comments, duplica
 test('normalizeEnvironmentSelection and countEnvironmentSelection preserve backward-compatible empty payloads', () => {
   assert.equal(normalizeEnvironmentSelection(null), undefined);
   assert.equal(normalizeEnvironmentSelection({ groupIds: ['  '], inlineOverrides: [{ key: '  ', value: 'x' }] }), undefined);
+  // Explicit empty selection preserves intent to skip auto-attached default groups for one launch.
+  assert.deepEqual(
+    normalizeEnvironmentSelection({ groupIds: [], inlineOverrides: [], explicit: true }),
+    { groupIds: [], inlineOverrides: [] },
+  );
 
   const normalized = normalizeEnvironmentSelection({
     groupIds: [' g1 ', 'g2', 'g1'],
@@ -122,6 +128,20 @@ test('rankEnvGroupsForContext and buildMaskedEnvPreview enforce scope priority a
   const ranked = rankEnvGroupsForContext(groups, { workspaceId: 'ws-1', repositoryId: 'repo-1' });
   assert.deepEqual(ranked.map((g) => g.id), ['g-repo', 'g-ws', 'g-global', 'g-all-secret', 'g-other']);
 
+  const withDefaults = groups.map((g) => ({
+    ...g,
+    autoAttach: g.id === 'g-global' || g.id === 'g-ws' || g.id === 'g-repo' || g.id === 'g-other',
+  }));
+  // Default resolution order is broadest -> narrowest so more specific scopes override broader defaults.
+  assert.deepEqual(
+    defaultEnvGroupIdsForContext(withDefaults, { workspaceId: 'ws-1', repositoryId: 'repo-1' }),
+    ['g-global', 'g-ws', 'g-repo'],
+  );
+  assert.deepEqual(
+    defaultEnvGroupIdsForContext(withDefaults, null),
+    ['g-global'],
+  );
+
   const preview = buildMaskedEnvPreview(groups, {
     groupIds: ['g-global', 'g-ws', 'g-all-secret'],
     inlineOverrides: [{ key: 'SHARED', value: 'override-secret', secret: true }, { key: 'TEMP', value: '1', secret: false }],
@@ -146,6 +166,7 @@ test('env group IPC wrappers and SessionEnvPicker are wired into every launch an
     'save_env_group',
     'delete_env_group',
     'record_env_group_usage',
+    'set_env_group_auto_attach',
     'reveal_env_group_secret',
   ]) {
     assert.ok(nativeTs.includes(`'${cmd}'`), `native.ts must expose ${cmd}`);

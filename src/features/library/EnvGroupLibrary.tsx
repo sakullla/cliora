@@ -5,6 +5,8 @@ import { FOCUS_REFRESH_INTERVAL, WORKSPACES_CHANGED } from '../../lib/workspaceE
 import { confirmAction } from '../../lib/confirm';
 import { formatFailure } from '../../lib/feedback';
 import { saveShortcutHint } from '../../lib/shortcut';
+import { writeClipboard } from '../../lib/clipboard';
+import { useToastContext, useToasts } from '../../lib/toast';
 import { GuideDialog } from '../../components/GuideDialog';
 import { SearchField } from '../../components/SearchField';
 import { FilterSelect } from '../../components/FilterSelect';
@@ -12,10 +14,9 @@ import { Icon } from '../../components/Icon';
 import { EmptyState } from '../../components/EmptyState';
 import { StatusBanner } from '../../components/StatusBanner';
 import { RowMenu } from '../../components/RowMenu';
-import { Badge, Button, FilterChip, IconButton, InlineMeta, StatePanel } from '../../components/ui';
+import { Badge, Button, FilterChip, IconButton, InlineMeta, StatePanel, Switch } from '../../components/ui';
 import { PromptTagInput, mergeTags } from '../prompts/PromptTagInput';
 import { scopeLabel, scopeOptions } from '../prompts/promptScope';
-import { LibraryDetail, LibrarySplit, useLibraryCurrent } from './LibrarySplit';
 import {
   ENV_GROUPS_CHANGED,
   envScopeValue,
@@ -36,6 +37,8 @@ import type {
   EnvSecretStatus,
 } from '../../types/envVars';
 import styles from './EnvGroupLibrary.module.css';
+
+type ViewMode = 'all' | 'defaults' | 'favorites' | 'recent';
 
 type EditorRow = {
   uid: string;
@@ -59,6 +62,7 @@ type EditorDraft = {
   description: string;
   scope: EnvScope;
   tags: string[];
+  autoAttach: boolean;
   rows: EditorRow[];
   expectedVersion: number | null;
 };
@@ -101,6 +105,7 @@ function fromDocument(doc: EnvGroupDocument): EditorDraft {
     description: doc.description,
     scope: doc.scope,
     tags: [...doc.tags],
+    autoAttach: Boolean(doc.autoAttach),
     rows: doc.entries.length > 0
       ? doc.entries.map((entry) => ({
           uid: nextUid(),
@@ -125,6 +130,7 @@ function snapshotDraft(draft: EditorDraft, pendingTag: string): string {
     description: draft.description,
     scope: draft.scope,
     tags: mergeTags(draft.tags, pendingTag),
+    autoAttach: draft.autoAttach,
     rows: draft.rows.map((row) => ({
       key: row.key,
       // Revealing an untouched stored secret populates row.value for viewing only and must not dirty the draft.
@@ -133,6 +139,19 @@ function snapshotDraft(draft: EditorDraft, pendingTag: string): string {
       touched: row.touched,
     })),
   });
+}
+
+function formatDotEnvValue(value: string): string {
+  if (/[\s#"'\n\r\t\\]/.test(value) || value === '') {
+    const escaped = value
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"')
+      .replace(/\n/g, '\\n')
+      .replace(/\r/g, '\\r')
+      .replace(/\t/g, '\\t');
+    return `"${escaped}"`;
+  }
+  return value;
 }
 
 export function EnvGroupLibrary({
@@ -151,26 +170,35 @@ export function EnvGroupLibrary({
   onCountChange: (count: number) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const sharedToasts = useToastContext();
+  const fallbackToasts = useToasts();
+  const toasts = sharedToasts ?? fallbackToasts;
+
   const [search, setSearch] = useState('');
   const [scopeFilter, setScopeFilter] = useState('*');
   const [tagFilter, setTagFilter] = useState('');
-  const [mode, setMode] = useState<'all' | 'favorites' | 'recent'>('all');
-  const [page, setPage] = useState<EnvGroupPage>({ items: [], total: 0, nextOffset: null, tags: [] });
+  const [mode, setMode] = useState<ViewMode>('all');
+  const [page, setPage] = useState<EnvGroupPage>({ items: [], total: 0, defaultCount: 0, nextOffset: null, tags: [] });
+  const [allCount, setAllCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(nativeAvailable);
   const [loaded, setLoaded] = useState(false);
   const [listError, setListError] = useState('');
   const [workspaces, setWorkspaces] = useState<BusinessWorkspace[]>([]);
+
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const userCollapsed = useRef(false);
   const [detailDoc, setDetailDoc] = useState<EnvGroupDocument | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
+
   const [draft, setDraft] = useState<EditorDraft | null>(null);
   const [tagText, setTagText] = useState('');
   const [savedSnapshot, setSavedSnapshot] = useState('');
   const [busy, setBusy] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
   const [dialogError, setDialogError] = useState('');
   const [dialogConflict, setDialogConflict] = useState(false);
   const [dialogNotice, setDialogNotice] = useState('');
-  const [pageNotice, setPageNotice] = useState('');
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
 
@@ -205,13 +233,22 @@ export function EnvGroupLibrary({
         includeOtherScopes: true,
         favoritesOnly: mode === 'favorites',
         recentOnly: mode === 'recent',
+        autoAttachOnly: mode === 'defaults',
         offset: 0,
         limit: 100,
       });
       if (!mounted.current || generation !== queryGeneration.current) return;
       setPage(next);
       setLoaded(true);
-      if (!filtering) onCountChange(next.total);
+      if (!filtering) {
+        setAllCount(next.total);
+        onCountChange(next.total);
+      }
+      setExpandedId((prev) => {
+        if (prev && next.items.some((item) => item.id === prev)) return prev;
+        if (!userCollapsed.current && next.items.length > 0) return next.items[0].id;
+        return null;
+      });
     } catch (error) {
       if (!mounted.current || generation !== queryGeneration.current) return;
       setListError(formatFailure(error, t('library.env.readFailed'), t('library.env.retry')));
@@ -254,7 +291,10 @@ export function EnvGroupLibrary({
     };
   }, [active]);
 
-  const [current, pickCurrent] = useLibraryCurrent(page.items);
+  const expandedItem = useMemo(
+    () => (expandedId ? page.items.find((item) => item.id === expandedId) ?? null : null),
+    [expandedId, page.items],
+  );
 
   const loadDetail = useCallback(async (id: string) => {
     if (!nativeAvailable) return;
@@ -274,13 +314,13 @@ export function EnvGroupLibrary({
   }, [t]);
 
   useEffect(() => {
-    if (!active || !current?.id) {
+    if (!active || !expandedItem?.id) {
       setDetailDoc(null);
       setDetailError('');
       return;
     }
-    void loadDetail(current.id);
-  }, [active, current?.id, current?.version, loadDetail]);
+    void loadDetail(expandedItem.id);
+  }, [active, expandedItem?.id, expandedItem?.version, loadDetail]);
 
   const canDiscard = useCallback(async () => {
     return !dirty || await confirmAction(t('library.env.discardConfirm'), () => mounted.current);
@@ -294,6 +334,7 @@ export function EnvGroupLibrary({
       description: '',
       scope: scopeFilter === '*' ? { kind: 'global' } : parseEnvScopeValue(scopeFilter),
       tags: [],
+      autoAttach: mode === 'defaults',
       rows: [emptyRow()],
       expectedVersion: null,
     };
@@ -305,7 +346,7 @@ export function EnvGroupLibrary({
     setDialogNotice('');
     setPasteOpen(false);
     setPasteText('');
-  }, [busy, canDiscard, scopeFilter]);
+  }, [busy, canDiscard, scopeFilter, mode]);
 
   const startEdit = useCallback(async (summary: EnvGroupSummary) => {
     if (busy || !await canDiscard()) return;
@@ -386,6 +427,7 @@ export function EnvGroupLibrary({
         description: currentDraft.description.trim(),
         scope: currentDraft.scope,
         tags: finalTags,
+        autoAttach: currentDraft.autoAttach,
         entries,
         expectedVersion: currentDraft.expectedVersion,
       },
@@ -410,10 +452,11 @@ export function EnvGroupLibrary({
       setDraft(null);
       setTagText('');
       setSavedSnapshot('');
-      setPageNotice(t('library.env.saved'));
+      userCollapsed.current = false;
+      setExpandedId(saved.id);
+      toasts.showNotice(t('library.env.saved'));
       notifyEnvGroupsChanged();
       await loadList();
-      pickCurrent(saved.id);
     } catch (err) {
       if (!mounted.current) return;
       const conflict = isEnvGroupConflictError(err);
@@ -463,7 +506,8 @@ export function EnvGroupLibrary({
         setSavedSnapshot('');
       }
       if (detailDoc?.id === id) setDetailDoc(null);
-      setPageNotice(t('library.env.deleted'));
+      if (expandedId === id) setExpandedId(null);
+      toasts.showNotice(t('library.env.deleted'));
       notifyEnvGroupsChanged();
       await loadList();
     } catch (err) {
@@ -473,6 +517,38 @@ export function EnvGroupLibrary({
       else setListError(msg);
     } finally {
       if (mounted.current) setBusy(false);
+    }
+  }
+
+  async function toggleAutoAttach(summary: EnvGroupSummary, nextValue?: boolean) {
+    if (togglingId) return;
+    const target = nextValue ?? !summary.autoAttach;
+    setTogglingId(summary.id);
+    try {
+      const updated = await native.setEnvGroupAutoAttach(summary.id, target);
+      if (!mounted.current) return;
+      setPage((prev) => {
+        const delta = target ? (summary.autoAttach ? 0 : 1) : (summary.autoAttach ? -1 : 0);
+        const items = prev.items.map((item) => item.id === summary.id
+          ? { ...item, autoAttach: Boolean(updated.autoAttach), version: updated.version, updatedAt: updated.updatedAt }
+          : item);
+        return {
+          ...prev,
+          defaultCount: Math.max(0, (prev.defaultCount ?? items.filter((item) => item.autoAttach).length) + delta),
+          items: mode === 'defaults' && !target ? items.filter((item) => item.id !== summary.id) : items,
+        };
+      });
+      if (detailDoc?.id === summary.id) {
+        setDetailDoc(updated);
+      }
+      toasts.showNotice(
+        t(target ? 'library.env.autoAttachEnabledNotice' : 'library.env.autoAttachDisabledNotice', { name: summary.name }),
+      );
+      notifyEnvGroupsChanged();
+    } catch (err) {
+      if (mounted.current) setListError(formatFailure(err, t('library.env.saveFailed'), ''));
+    } finally {
+      if (mounted.current) setTogglingId(null);
     }
   }
 
@@ -490,6 +566,32 @@ export function EnvGroupLibrary({
     }
   }
 
+  async function copyPlainValue(key: string, value: string) {
+    const ok = await writeClipboard(value);
+    if (!mounted.current) return;
+    if (ok) toasts.showNotice(t('library.env.copiedValue', { key }));
+    else toasts.showError(t('library.env.copyFailed'));
+  }
+
+  async function copyGroupAsDotEnv(summary: EnvGroupSummary) {
+    try {
+      const doc = detailDoc?.id === summary.id ? detailDoc : await native.getEnvGroup(summary.id);
+      if (!mounted.current) return;
+      const plain = doc.entries.filter((entry) => !entry.secret);
+      if (plain.length === 0) {
+        toasts.showNotice(t('library.env.copiedDotEnvEmpty'));
+        return;
+      }
+      const lines = plain.map((entry) => `${entry.key}=${formatDotEnvValue(entry.value ?? '')}`).join('\n');
+      const ok = await writeClipboard(lines);
+      if (!mounted.current) return;
+      if (ok) toasts.showNotice(t('library.env.copiedDotEnv', { count: plain.length }));
+      else toasts.showError(t('library.env.copyFailed'));
+    } catch (err) {
+      if (mounted.current) setListError(formatFailure(err, t('library.env.readFailed'), ''));
+    }
+  }
+
   async function toggleRevealRow(row: EditorRow) {
     if (!draft) return;
     if (row.revealed) {
@@ -501,7 +603,6 @@ export function EnvGroupLibrary({
       } : prev);
       return;
     }
-    // If stored on disk under its original key and untouched, fetch plaintext on demand from CredentialStore via IPC.
     if (draft.id && isBoundToStoredSecret(row) && !row.touched && row.originalKey) {
       const revealKey = row.originalKey;
       setDraft((prev) => prev ? {
@@ -585,6 +686,8 @@ export function EnvGroupLibrary({
     () => [...new Set([...(page.tags ?? []), ...(tagFilter ? [tagFilter] : [])])].sort(),
     [page.tags, tagFilter],
   );
+  const defaultCount = page.defaultCount ?? page.items.filter((item) => item.autoAttach).length;
+  const totalCount = allCount ?? page.total;
 
   function clearFilters() {
     setSearch('');
@@ -593,38 +696,15 @@ export function EnvGroupLibrary({
     setMode('all');
   }
 
-  function listState() {
-    if (loading && !loaded) return <StatePanel state="loading" rows={6} twoLine />;
-    if (!loaded && listError) {
-      return (
-        <EmptyState
-          state="error"
-          title={t('library.env.loadFailedTitle')}
-          detail={listError}
-          action={<Button icon={<Icon name="refresh" size={14} />} onClick={() => void loadList()}>{t('library.env.retry')}</Button>}
-        />
-      );
-    }
-    if (page.items.length === 0 && !filtering) {
-      return (
-        <EmptyState
-          icon="sliders"
-          title={t('library.env.emptyTitle')}
-          detail={t('library.env.emptyDetail')}
-          action={<Button icon={<Icon name="plus" size={14} />} onClick={() => void startCreate()}>{t('library.env.newGroup')}</Button>}
-        />
-      );
-    }
-    if (page.items.length === 0) {
-      return (
-        <StatePanel
-          state="no-results"
-          title={t('library.env.noResults')}
-          action={<Button onClick={clearFilters}>{t('library.env.clearFilters')}</Button>}
-        />
-      );
-    }
-    return null;
+  function toggleExpand(id: string) {
+    setExpandedId((prev) => {
+      if (prev === id) {
+        userCollapsed.current = true;
+        return null;
+      }
+      userCollapsed.current = false;
+      return id;
+    });
   }
 
   const formatDate = (seconds: number) => {
@@ -638,18 +718,33 @@ export function EnvGroupLibrary({
     });
   };
 
-  function rowMenu(summary: EnvGroupSummary, inList = false) {
+  function rowMenu(summary: EnvGroupSummary, isExpanded: boolean) {
     return (
       <RowMenu label={t('tools.workspace.moreActions')}>
-        {inList && (
-          <button type="button" role="menuitem" onClick={() => void startEdit(summary)}>
-            <Icon name="pencil" size={14} />
-            <span>{t('tools.workspace.edit')}</span>
-          </button>
-        )}
+        <button type="button" role="menuitem" onClick={() => toggleExpand(summary.id)}>
+          <Icon name={isExpanded ? 'chevronUp' : 'chevronDown'} size={14} />
+          <span>{t(isExpanded ? 'library.env.collapseVariables' : 'library.env.expandVariables')}</span>
+        </button>
+        <button type="button" role="menuitem" onClick={() => void startEdit(summary)}>
+          <Icon name="pencil" size={14} />
+          <span>{t('tools.workspace.edit')}</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          disabled={togglingId === summary.id}
+          onClick={() => void toggleAutoAttach(summary)}
+        >
+          <Icon name="check" size={14} />
+          <span>{t(summary.autoAttach ? 'library.env.autoAttachUnset' : 'library.env.autoAttachSet')}</span>
+        </button>
         <button type="button" role="menuitem" onClick={() => void toggleFavorite(summary)}>
           <Icon name="star" size={14} />
           <span>{t(summary.favorite ? 'library.env.favoriteRemove' : 'library.env.favoriteAdd')}</span>
+        </button>
+        <button type="button" role="menuitem" onClick={() => void copyGroupAsDotEnv(summary)}>
+          <Icon name="copy" size={14} />
+          <span>{t('library.env.copyDotEnv')}</span>
         </button>
         <button
           type="button"
@@ -665,18 +760,10 @@ export function EnvGroupLibrary({
     );
   }
 
-  const activeDoc = detailDoc && current && detailDoc.id === current.id ? detailDoc : null;
-  const hasMissingSecrets = (activeDoc?.entries.some((entry) => entry.secret && entry.secretStatus === 'missing'))
-    || (current ? current.missingSecretCount > 0 : false);
-  const hasUnreadableSecrets = activeDoc?.entries.some((entry) => entry.secret && entry.secretStatus === 'unreadable') ?? false;
-
   return (
-    <div className={styles.library} data-env-library>
+    <section className={styles.vault} data-env-library="" aria-label={t('library.env.listAria')}>
       {remoteTargetId !== 'local' && (
         <StatusBanner tone="warning">{t('library.env.remoteNotice')}</StatusBanner>
-      )}
-      {pageNotice && (
-        <StatusBanner tone="success">{pageNotice}</StatusBanner>
       )}
       {loaded && listError && (
         <StatusBanner
@@ -687,203 +774,302 @@ export function EnvGroupLibrary({
         </StatusBanner>
       )}
 
-      <LibrarySplit
-        label={t('library.env.listAria')}
-        busy={loading}
-        currentId={current?.id ?? null}
-        onPick={pickCurrent}
-        onEdit={(id) => {
-          const match = page.items.find((item) => item.id === id);
-          if (match) void startEdit(match);
-        }}
-        state={active ? listState() : undefined}
-        tools={
-          <>
-            <div className={styles.toolbar}>
-              <SearchField
-                className={styles.toolbarSearch}
-                label={t('library.env.searchLabel')}
-                value={search}
-                onChange={setSearch}
-                placeholder={t('library.env.searchPlaceholder')}
-              />
-              <IconButton
-                size="sm"
-                className={styles.modeToggle}
-                aria-pressed={mode === 'favorites'}
-                aria-label={t('library.env.favoritesMode')}
-                title={t('library.env.favoritesMode')}
-                icon={<Icon name="star" size={14} />}
-                onClick={() => setMode((prev) => prev === 'favorites' ? 'all' : 'favorites')}
-              />
-              <IconButton
-                size="sm"
-                className={styles.modeToggle}
-                aria-pressed={mode === 'recent'}
-                aria-label={t('library.env.recentMode')}
-                title={t('library.env.recentMode')}
-                icon={<Icon name="clock" size={14} />}
-                onClick={() => setMode((prev) => prev === 'recent' ? 'all' : 'recent')}
-              />
-            </div>
-            <div className={styles.toolbarPicks}>
-              <FilterSelect
-                label={t('library.env.scopeFilter')}
-                value={scopeFilter}
-                triggerDetail={false}
-                options={[{ value: '*', label: t('prompts.allScopes') }, ...options]}
-                searchLabel={t('home.launcher.searchLabel')}
-                onChange={setScopeFilter}
-              />
-              <FilterSelect
-                label={t('library.env.tagFilter')}
-                value={tagFilter}
-                options={[
-                  { value: '', label: t('library.env.allTags') },
-                  ...tagOptions.map((tag) => ({ value: tag, label: tag })),
-                ]}
-                searchLabel={t('library.page.searchTags')}
-                onChange={setTagFilter}
-              />
-            </div>
-            {filtering && page.items.length > 0 && (
-              <div className={styles.resultBar}>
-                {mode !== 'all' && (
-                  <FilterChip size="sm" active onClick={() => setMode('all')}>
-                    <span>{t(mode === 'favorites' ? 'library.env.favoritesMode' : 'library.env.recentMode')}</span>
-                    <Icon name="close" size={12} />
-                  </FilterChip>
-                )}
-                {tagFilter && (
-                  <FilterChip size="sm" active onClick={() => setTagFilter('')}>
-                    <span>#{tagFilter}</span>
-                    <Icon name="close" size={12} />
-                  </FilterChip>
-                )}
-                <Button variant="ghost" size="sm" onClick={clearFilters}>
-                  {t('library.env.clearFilters')}
-                </Button>
-              </div>
-            )}
-          </>
-        }
-        rows={active ? page.items.map((item) => ({
-          id: item.id,
-          title: item.name,
-          leading: <Icon name={item.secretCount > 0 ? 'lock' : 'sliders'} size={16} />,
-          meta: (
-            <InlineMeta
-              items={[
-                { content: scopeLabel(item.scope, workspaces, t), keep: item.scope.kind === 'global', shrink: item.scope.kind !== 'global' },
-                { content: t('library.env.entryCount', { count: item.entryCount }), keep: true },
-                item.secretCount > 0 && { content: t('library.env.secretCount', { count: item.secretCount }), keep: true },
-                item.missingSecretCount > 0 && { content: t('library.env.missingSecretBadge', { count: item.missingSecretCount }), keep: true },
-              ]}
-            />
-          ),
-          actions: (
-            <>
-              <IconButton
-                size="sm"
-                className={styles.favorite}
-                aria-pressed={item.favorite}
-                aria-label={t(item.favorite ? 'library.env.favoriteRemove' : 'library.env.favoriteAdd')}
-                icon={<Icon name="star" size={14} />}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void toggleFavorite(item);
-                }}
-              />
-              {rowMenu(item, true)}
-            </>
-          ),
-          data: { 'data-env-group-id': item.id },
-        })) : []}
-      >
-        {current && (
-          <LibraryDetail
-            key={current.id}
-            title={current.name}
-            actions={
-              <>
-                <IconButton
-                  size="sm"
-                  className={styles.favorite}
-                  aria-pressed={current.favorite}
-                  aria-label={t(current.favorite ? 'library.env.favoriteRemove' : 'library.env.favoriteAdd')}
-                  icon={<Icon name="star" size={14} />}
-                  onClick={() => void toggleFavorite(current)}
-                />
-                <Button
-                  size="sm"
-                  icon={<Icon name="pencil" size={14} />}
-                  onClick={() => void startEdit(current)}
-                >
-                  {t('tools.workspace.edit')}
-                </Button>
-                {rowMenu(current)}
-              </>
-            }
-            meta={
-              <InlineMeta
-                items={[
-                  { content: scopeLabel(current.scope, workspaces, t), keep: true },
-                  ...current.tags.map((tag) => ({ content: `#${tag}`, keep: tag.length <= 24 })),
-                  current.updatedAt ? { content: formatDate(current.updatedAt), keep: true } : null,
-                ]}
-              />
-            }
+      <div className={styles.head}>
+        <div className={styles.tabs} role="tablist" aria-label={t('library.env.listAria')}>
+          <button
+            type="button"
+            role="tab"
+            className={styles.tab}
+            aria-selected={mode === 'all'}
+            onClick={() => setMode('all')}
           >
-            <div className={styles.detailBody} data-env-detail={current.id}>
-              {current.description && <p className={styles.description}>{current.description}</p>}
-              {hasMissingSecrets && (
-                <p className={styles.warning} role="status">{t('library.env.missingSecretHint')}</p>
-              )}
-              {hasUnreadableSecrets && (
-                <p className={styles.error} role="alert">{t('library.env.unreadableSecretHint')}</p>
-              )}
-              {detailError && (
-                <p className={styles.error} role="alert">{detailError}</p>
-              )}
-              {detailLoading && !activeDoc ? (
-                <StatePanel state="loading" rows={3} />
-              ) : activeDoc && activeDoc.entries.length > 0 ? (
-                <div className={styles.varTable} role="list" aria-label={t('library.env.detailVariables')}>
-                  {activeDoc.entries.map((entry) => (
-                    <div key={entry.key} className={styles.varRow} role="listitem" data-env-entry={entry.key}>
-                      <span className={styles.varKey} title={entry.key}>{entry.key}</span>
-                      {entry.secret ? (
-                        <span className={styles.varValMasked} data-secret-masked="true">
-                          {t('library.env.maskedValue')}
+            <span>{t('library.env.allMode')}</span>
+            {loaded && <span className={styles.tabCount}>{totalCount}</span>}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className={styles.tab}
+            aria-selected={mode === 'defaults'}
+            onClick={() => setMode('defaults')}
+          >
+            <span>{t('library.env.defaultsMode')}</span>
+            {defaultCount > 0 && <span className={styles.tabCount}>{defaultCount}</span>}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className={styles.tab}
+            aria-selected={mode === 'favorites'}
+            onClick={() => setMode('favorites')}
+          >
+            <span>{t('library.env.favoritesMode')}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className={styles.tab}
+            aria-selected={mode === 'recent'}
+            onClick={() => setMode('recent')}
+          >
+            <span>{t('library.env.recentMode')}</span>
+          </button>
+        </div>
+        <p className={styles.headHint}>{t('library.env.viewHint')}</p>
+      </div>
+
+      <div className={styles.controls}>
+        <SearchField
+          className={styles.searchField}
+          label={t('library.env.searchLabel')}
+          value={search}
+          onChange={setSearch}
+          placeholder={t('library.env.searchPlaceholder')}
+        />
+        <div className={styles.filterGroup}>
+          <FilterSelect
+            label={t('library.env.scopeFilter')}
+            value={scopeFilter}
+            triggerDetail={false}
+            options={[{ value: '*', label: t('prompts.allScopes') }, ...options]}
+            searchLabel={t('home.launcher.searchLabel')}
+            onChange={setScopeFilter}
+          />
+          {(tagOptions.length > 0 || tagFilter) && (
+            <FilterSelect
+              label={t('library.env.tagFilter')}
+              value={tagFilter}
+              options={[
+                { value: '', label: t('library.env.allTags') },
+                ...tagOptions.map((tag) => ({ value: tag, label: tag })),
+              ]}
+              searchLabel={t('library.page.searchTags')}
+              onChange={setTagFilter}
+            />
+          )}
+        </div>
+      </div>
+
+      {filtering && page.items.length > 0 && (
+        <div className={styles.activeFilters}>
+          {tagFilter && (
+            <FilterChip size="sm" active onClick={() => setTagFilter('')}>
+              <span>#{tagFilter}</span>
+              <Icon name="close" size={12} />
+            </FilterChip>
+          )}
+          <Button variant="ghost" size="sm" onClick={clearFilters}>
+            {t('library.env.clearFilters')}
+          </Button>
+        </div>
+      )}
+
+      {loading && !loaded ? (
+        <StatePanel state="loading" rows={5} twoLine />
+      ) : !loaded && listError ? (
+        <EmptyState
+          state="error"
+          title={t('library.env.loadFailedTitle')}
+          detail={listError}
+          action={<Button icon={<Icon name="refresh" size={14} />} onClick={() => void loadList()}>{t('library.env.retry')}</Button>}
+        />
+      ) : page.items.length === 0 && !filtering ? (
+        <EmptyState
+          icon="sliders"
+          title={t('library.env.emptyTitle')}
+          detail={t('library.env.emptyDetail')}
+          action={<Button icon={<Icon name="plus" size={14} />} onClick={() => void startCreate()}>{t('library.env.newGroup')}</Button>}
+        />
+      ) : page.items.length === 0 ? (
+        <StatePanel
+          state="no-results"
+          title={t('library.env.noResults')}
+          action={<Button onClick={clearFilters}>{t('library.env.clearFilters')}</Button>}
+        />
+      ) : (
+        <ul className={styles.list} aria-label={t('library.env.listAria')} aria-busy={loading || undefined}>
+          {page.items.map((item) => {
+            const isExpanded = expandedId === item.id;
+            const activeDoc = isExpanded && detailDoc?.id === item.id ? detailDoc : null;
+            const hasMissingSecrets = (activeDoc?.entries.some((entry) => entry.secret && entry.secretStatus === 'missing'))
+              || item.missingSecretCount > 0;
+            const hasUnreadableSecrets = activeDoc?.entries.some((entry) => entry.secret && entry.secretStatus === 'unreadable') ?? false;
+            const keyPreview = item.keys.slice(0, 5).join(', ');
+            const keyExtra = item.keys.length > 5 ? ` +${item.keys.length - 5}` : '';
+
+            return (
+              <li
+                key={item.id}
+                className={styles.item}
+                data-env-group-id={item.id}
+                data-auto-attach={item.autoAttach ? 'true' : undefined}
+                data-open={isExpanded || undefined}
+              >
+                <div className={styles.itemMain}>
+                  <button
+                    type="button"
+                    className={styles.rowTrigger}
+                    aria-expanded={isExpanded}
+                    onClick={() => toggleExpand(item.id)}
+                  >
+                    <Icon name="chevronRight" size={14} className={styles.chevron} />
+                    <span className={styles.rowCopy}>
+                      <span className={styles.rowTitleLine}>
+                        <span className={styles.rowTitle} data-card-title="" title={item.name}>{item.name}</span>
+                        {item.favorite && (
+                          <span className={styles.favoriteMark} aria-label={t('library.env.favoritesMode')}>
+                            <Icon name="star" size={12} />
+                          </span>
+                        )}
+                        <span className={styles.rowTags}>
+                          {item.autoAttach && (
+                            <span className={styles.pill} data-tone="accent" data-env-default-badge="">
+                              <Icon name="check" size={11} />
+                              <span>{t('library.env.autoAttachBadge')}</span>
+                            </span>
+                          )}
+                          <span className={styles.pill}>{scopeLabel(item.scope, workspaces, t)}</span>
+                          <span className={styles.pill}>{t('library.env.entryCount', { count: item.entryCount })}</span>
+                          {item.secretCount > 0 && (
+                            <span className={styles.pill}>
+                              <Icon name="lock" size={11} />
+                              <span>{t('library.env.secretCount', { count: item.secretCount })}</span>
+                            </span>
+                          )}
+                          {item.missingSecretCount > 0 && (
+                            <span className={styles.pill} data-tone="warning">
+                              {t('library.env.missingSecretBadge', { count: item.missingSecretCount })}
+                            </span>
+                          )}
                         </span>
-                      ) : (
-                        <span className={styles.varVal} title={entry.value ?? ''}>
-                          {entry.value ?? ''}
+                      </span>
+                      {(item.description || keyPreview) && (
+                        <span className={styles.rowSub}>
+                          {item.description ? item.description : <span className={styles.rowKeys}>{keyPreview}{keyExtra}</span>}
                         </span>
                       )}
-                      {entry.secret ? (
-                        <Badge
-                          tone={entry.secretStatus === 'available' ? 'success' : entry.secretStatus === 'missing' ? 'warning' : 'danger'}
-                        >
-                          {t(
-                            entry.secretStatus === 'available'
-                              ? 'library.env.statusAvailable'
-                              : entry.secretStatus === 'missing'
-                                ? 'library.env.statusMissing'
-                                : 'library.env.statusUnreadable',
-                          )}
-                        </Badge>
-                      ) : null}
-                    </div>
-                  ))}
+                    </span>
+                  </button>
+
+                  <div className={styles.itemActions}>
+                    {!isExpanded && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        data-hover-action=""
+                        data-env-auto-attach-toggle={item.id}
+                        disabled={togglingId === item.id}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void toggleAutoAttach(item);
+                        }}
+                      >
+                        {t(item.autoAttach ? 'library.env.autoAttachUnset' : 'library.env.autoAttachSet')}
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      data-hover-action=""
+                      icon={<Icon name="pencil" size={13} />}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void startEdit(item);
+                      }}
+                    >
+                      {t('tools.workspace.edit')}
+                    </Button>
+                    {rowMenu(item, isExpanded)}
+                  </div>
                 </div>
-              ) : (
-                <p className={styles.emptyEntries}>{t('library.env.emptyEntries')}</p>
-              )}
-            </div>
-          </LibraryDetail>
-        )}
-      </LibrarySplit>
+
+                {isExpanded && (
+                  <div className={styles.sheet} data-env-detail={item.id}>
+                    <div className={styles.sheetMeta}>
+                      <div className={styles.sheetCopy}>
+                        <InlineMeta
+                          items={[
+                            { content: scopeLabel(item.scope, workspaces, t), keep: true },
+                            ...item.tags.map((tag) => ({ content: `#${tag}`, keep: tag.length <= 24 })),
+                            item.updatedAt ? { content: formatDate(item.updatedAt), keep: true } : null,
+                          ]}
+                        />
+                      </div>
+                      <label className={styles.sheetSwitch}>
+                        <span>{t('library.env.autoAttachBadge')}</span>
+                        <Switch
+                          checked={Boolean(item.autoAttach)}
+                          data-env-auto-attach-toggle={item.id}
+                          aria-label={t('library.env.autoAttachFieldLabel')}
+                          disabled={togglingId === item.id}
+                          onChange={(checked) => void toggleAutoAttach(item, checked)}
+                        />
+                      </label>
+                    </div>
+
+                    {hasMissingSecrets && (
+                      <p className={styles.warning} role="status">{t('library.env.missingSecretHint')}</p>
+                    )}
+                    {hasUnreadableSecrets && (
+                      <p className={styles.error} role="alert">{t('library.env.unreadableSecretHint')}</p>
+                    )}
+                    {detailError && (
+                      <p className={styles.error} role="alert">{detailError}</p>
+                    )}
+
+                    {detailLoading && !activeDoc ? (
+                      <StatePanel state="loading" rows={2} />
+                    ) : activeDoc && activeDoc.entries.length > 0 ? (
+                      <div className={styles.varList} role="list" aria-label={t('library.env.detailVariables')}>
+                        {activeDoc.entries.map((entry) => (
+                          <div key={entry.key} className={styles.varRow} role="listitem" data-env-entry={entry.key}>
+                            <span className={styles.varKey} title={entry.key}>{entry.key}</span>
+                            {entry.secret ? (
+                              <span className={styles.varValMasked} data-secret-masked="true">
+                                {t('library.env.maskedValue')}
+                              </span>
+                            ) : (
+                              <span className={styles.varVal} title={entry.value ?? ''}>
+                                {entry.value ?? ''}
+                              </span>
+                            )}
+                            <span className={styles.varTrail}>
+                              {entry.secret ? (
+                                <Badge
+                                  tone={entry.secretStatus === 'available' ? 'success' : entry.secretStatus === 'missing' ? 'warning' : 'danger'}
+                                >
+                                  {t(
+                                    entry.secretStatus === 'available'
+                                      ? 'library.env.statusAvailable'
+                                      : entry.secretStatus === 'missing'
+                                        ? 'library.env.statusMissing'
+                                        : 'library.env.statusUnreadable',
+                                  )}
+                                </Badge>
+                              ) : (
+                                <IconButton
+                                  size="sm"
+                                  className={styles.varCopyBtn}
+                                  aria-label={t('library.env.copyValue')}
+                                  title={t('library.env.copyValue')}
+                                  icon={<Icon name="copy" size={13} />}
+                                  onClick={() => void copyPlainValue(entry.key, entry.value ?? '')}
+                                />
+                              )}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className={styles.emptyEntries}>{t('library.env.emptyEntries')}</p>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
 
       <GuideDialog
         wide
@@ -974,6 +1160,19 @@ export function EnvGroupLibrary({
                   disabled={busy}
                 />
               </div>
+            </div>
+
+            <div className={styles.defaultToggleCard}>
+              <div className={styles.defaultToggleText}>
+                <strong>{t('library.env.autoAttachFieldLabel')}</strong>
+                <span>{t('library.env.autoAttachFieldHint')}</span>
+              </div>
+              <Switch
+                checked={draft.autoAttach}
+                aria-label={t('library.env.autoAttachFieldLabel')}
+                disabled={busy}
+                onChange={(checked) => setDraft({ ...draft, autoAttach: checked })}
+              />
             </div>
 
             <section className={styles.entriesSection}>
@@ -1166,6 +1365,6 @@ export function EnvGroupLibrary({
           </div>
         )}
       </GuideDialog>
-    </div>
+    </section>
   );
 }

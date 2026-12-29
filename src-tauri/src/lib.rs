@@ -353,6 +353,7 @@ pub fn run() {
             commands::save_env_group,
             commands::delete_env_group,
             commands::record_env_group_usage,
+            commands::set_env_group_auto_attach,
             commands::reveal_env_group_secret,
             commands::list_prompt_secrets,
             commands::list_prompt_secret_page,
