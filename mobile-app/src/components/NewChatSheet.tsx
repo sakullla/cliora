@@ -492,7 +492,8 @@ export function NewChatSheet({
       const failure = normalizeCommandError(err);
       const fileCode = attachmentErrorCode(err);
       const again = refusedFiles(err);
-      if (again) attachments.markRefused(again);
+      if (again) await attachments.markRefused(again);
+      else if (launchOutcomeUnknown(failure)) attachments.markOffered();
       // An earlier start whose answer was lost has used them: there may be a session already.
       if (fileCode === 'attachment_already_sent') {
         launchState.set(host, { starting: false, problem: { kind: 'unknown' } });

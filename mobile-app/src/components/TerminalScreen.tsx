@@ -9,6 +9,12 @@ import { useErrorText } from '../i18n/errorText';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
 import { remoteRpc } from '../lib/mobileClient';
+import {
+  notificationPreferencesRevision,
+  sessionMuted,
+  setSessionMuted,
+  subscribeNotificationPreferences,
+} from '../lib/notificationPreferences';
 import { mobileSessionStore, usePtyLiveOutput, usePtyReconnectReplay } from '../lib/mobileSessionStore';
 import {
   buildPtyAccessorySequence,
@@ -157,6 +163,8 @@ export default function TerminalScreen({
   const [note, setNote] = useState('');
   const draft = useSyncExternalStore(subscribeTerminalDrafts, () => readTerminalDraft(hostId, sessionId));
   const [sending, setSending] = useState(false);
+  useSyncExternalStore(subscribeNotificationPreferences, notificationPreferencesRevision);
+  const muted = sessionMuted(hostId, { id: sessionId });
 
   const [widthMode, setWidthMode] = useState<PtyWidthMode>('desktop');
   const [widthBusy, setWidthBusy] = useState(false);
@@ -979,6 +987,15 @@ export default function TerminalScreen({
               disabled={!canTakeWidth}
               onChange={() => void handleToggleWidthMode()}
               testId="terminal-width-toggle"
+            />
+          )}
+          {(isRunning || muted) && (
+            <SwitchRow
+              title={t('chat.mute')}
+              note={t('chat.muteHint')}
+              checked={muted}
+              onChange={(next) => setSessionMuted(hostId, { id: sessionId, terminal: true }, next)}
+              testId="terminal-mute"
             />
           )}
           <div className={styles.fontRow}>

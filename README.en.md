@@ -40,7 +40,7 @@ Running several AI CLIs at once usually means one config file per tool, hand-edi
 | --- | --- |
 | Start a task | Choose a project and tool on Home, then type your request. Use `@` to mention files or `/` to pick a command. |
 | Find a session or command | Press `Ctrl+K`. In a focused terminal on Windows or Linux, press `Ctrl+Shift+K`. On macOS, use `⌘K` throughout. |
-| Compare two sessions | Open the split menu in the workbench title bar, choose **Add pane**, then search for the other session. Double-click a pane title to enlarge it or restore the layout. |
+| Compare two sessions | Open **More → Pane layout** in the workbench title bar, choose **Add pane**, then search for the other session. Double-click a pane title to enlarge it or restore the layout. |
 | Revisit a conversation | Search by title or message in Records. Open a result, step through matches, then return to your previous reading position. |
 | Adjust environment variables for one launch | Choose **… → Environment variables** in the configuration toolbar or the conversation header in Records. Manage reusable groups in the Library. |
 
@@ -48,7 +48,9 @@ Running several AI CLIs at once usually means one config file per tool, hand-edi
 
 ## Features
 
-**Workbench** – run CLIs inside the app, many at once; choose tool, folder, normal or YOLO mode and an initial prompt, optionally in a fresh Git worktree; find, split, quick input, paste images/files; run CLIs on remote hosts over SSH.
+**Workbench** – run CLIs inside the app, many at once; choose tool, folder, normal or YOLO mode and an initial prompt, optionally in a fresh Git worktree; quick input in the title bar, find, split, paste images/files; run CLIs on remote hosts over SSH.
+
+**On the phone** – pair a web app (PWA) or the phone app with your computer to read, answer and approve sessions and to use terminals, directly or through your own tunnel or relay, without a cloud account; unread results and the sessions of all paired computers in one list; short replies, recently sent messages, quoting selected text, photos and files; terminal input with several lines; alerts and background push by type, muted sessions, and no session names in notifications unless you turn them on. Files sent from the phone are kept in a private folder outside your repositories and deleted 24 hours after an upload that was not sent, 7 days after the session was closed, or together with its history. Verified in Chromium with a simulated computer only: iOS and Android devices and the push services of browsers are unverified.
 
 **Profiles and accounts** – named profiles per CLI with shared common settings; model lists fetched from the provider; connectivity checks that do not call billable inference; multiple OAuth accounts (e.g. Codex, OpenCode, Pi) bound to profiles; encrypted backups before every native file write, with external edits detected first.
 

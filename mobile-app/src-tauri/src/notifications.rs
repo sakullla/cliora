@@ -1367,6 +1367,17 @@ mod tests {
         assert_eq!(muted.iter().map(|item| item.kind.as_str()).collect::<Vec<_>>(), ["approval", "answer"]);
         assert!(!serde_json::to_string(&muted).unwrap().contains("Nightly"));
 
+        // A terminal has no native id: its own is what the phone keeps.
+        router.set_context(
+            serde_json::from_value(json!({ "mutedSessionsByHost": { "h": ["pty-1"] } })).unwrap(),
+        );
+        for session_id in ["pty-1", "pty-2"] {
+            let exit = RemoteEvent::PtyExit { session_id: session_id.into(), exit_code: Some(2), state_revision: None };
+            router.handle_remote_event("h", "Mac", &exit);
+        }
+        let exits = recorder.take_all();
+        assert_eq!(exits.iter().map(|item| item.session_id.as_deref()).collect::<Vec<_>>(), [Some("pty-2")]);
+
         let named = sent(json!({ "mutedByHost": {}, "showSessionNames": true, "locale": "en" }));
         assert_eq!(named.len(), 4);
         let item = &named[2];

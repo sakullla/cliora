@@ -146,11 +146,11 @@ test('enlarging by button or double click is temporary and preserves pane order,
 
   await slot.locator('[data-pane-head] strong').dblclick();
   await expect(canvas).toHaveAttribute('data-grid-enlarged', ids[1]);
-  await page.keyboard.press('Control+Alt+ArrowLeft');
+  await page.keyboard.press('ControlOrMeta+Alt+ArrowLeft');
   await expect(canvas).toHaveAttribute('data-grid-topology', '4g');
   await expect(page.locator(`[data-pane-session="${ids[0]}"]`)).toHaveAttribute('data-focused', 'true');
   await slot.locator('[data-pane-head] strong').dblclick();
-  await page.keyboard.press('Control+Shift+d');
+  await page.keyboard.press('ControlOrMeta+Shift+d');
   await expect.poll(positions).toEqual(before);
   await slot.locator('[data-pane-head] strong').dblclick();
   await page.setViewportSize({ width: 720, height: 480 });

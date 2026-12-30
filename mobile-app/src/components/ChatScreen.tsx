@@ -33,7 +33,7 @@ import {
   type ReadingAnchor,
 } from '../models/companionModels';
 import { checkSubmission, composerDraft, sendRejected } from '../models/composerDraft';
-import { admitFiles, refusedFiles, removeFile, retryFile, startUploads, type DraftFileStore } from '../models/draftFiles';
+import { admitFiles, markRefused, refusedFiles, removeFile, retryFile, startUploads, type DraftFileStore } from '../models/draftFiles';
 import { holdRows, quoteText } from '../models/quoteText';
 import { formatListTime, type HomeRow, type NextPendingTarget } from '../models/homeModel';
 import { appendDraftReference } from '../models/workspaceFilesModel';
@@ -546,12 +546,12 @@ function Conversation({
   }), [draftStore]);
 
   /** Tells why the message was refused. Files that the computer no longer has are marked, to be uploaded again. */
-  const tellRefused = useCallback((err: unknown) => {
+  const tellRefused = useCallback(async (err: unknown) => {
     const again = refusedFiles(err);
-    if (again) draftStore.setDraftFiles((files) => files.map((file) => ({ ...file, state: 'failed', problem: again })));
+    if (again) await markRefused(fileStore, again, hostId);
     const code = attachmentErrorCode(err);
     onToast(code ? t(`chat.file.problem.${code}`) : errorText(err));
-  }, [draftStore, errorText, onToast, t]);
+  }, [fileStore, hostId, errorText, onToast, t]);
 
   const handleSend = useCallback(
     // `resent` is the text of an earlier turn, which leaves the draft alone.
@@ -568,7 +568,7 @@ function Conversation({
         const rejected = attachmentErrorCode(err) !== null || sendRejected(normalizeCommandError(err).code);
         draftStore.finish(sub, rejected ? 'release' : 'unknown');
         // An unknown result is asked about above the message box.
-        if (rejected) tellRefused(err);
+        if (rejected) await tellRefused(err);
       } finally {
         setSending(false);
       }
@@ -589,7 +589,7 @@ function Conversation({
         const rejected = attachmentErrorCode(err) !== null || sendRejected(normalizeCommandError(err).code);
         draftStore.finish(sub, rejected ? 'release' : 'unknown');
         // An unknown result is asked about above the message box.
-        if (rejected) tellRefused(err);
+        if (rejected) await tellRefused(err);
       } finally {
         setSending(false);
       }

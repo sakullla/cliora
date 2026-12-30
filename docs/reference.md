@@ -197,6 +197,17 @@ The offline run checks that the acceptance prompt holds only synthetic reference
 
 Limits: masking applies to text the broker returns, not to a CLI that reads a value and writes it somewhere else; the local transport trusts the current user's other processes (R9); and only the recorded macOS `codex` run has real CLI, protocol and model-call evidence, so every other target—and Windows/Linux native behavior—remains `unverified` with its missing condition.
 
+## Files and push for the phone
+
+| | |
+| --- | --- |
+| Storage | `<local data folder>/sakullla/cliora-uploads/<random id>/`, one folder per file with a manifest that keeps the original name. Unix: folders 0700, files 0600. Never executed, unpacked or overwritten. |
+| Limits | 5 MiB per file, 8 pictures and files per message, 200 MiB per phone that were not sent. |
+| Deleted | Not sent: after 24 hours. Session closed: after 7 days. Session history deleted: at once. Files of a queued message are kept. Checked at the start and every hour. |
+| Push | Filtered per subscription by kind and muted sessions. It holds the computer, the kind of event and, only if chosen on the phone, the session name. Revoking a phone deletes its subscriptions. |
+
+Tested on macOS with synthetic data. The storage on Windows and Linux, phones and the push services of browsers are unverified until evidence is recorded. More in [`mobile-app/README.md`](../mobile-app/README.md).
+
 ## Module boundaries
 
 - `src/types/domain.ts` and `src-tauri/src/domain.rs`: stable tool IDs and bootstrap types. Add feature DTOs on both sides before exposing a command.

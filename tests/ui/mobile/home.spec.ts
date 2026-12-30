@@ -1436,6 +1436,48 @@ test('a muted session is marked at home, completes in silence and still asks', a
   await expect.poll(() => notices(page)).toEqual([['Cliora · Studio-Linux', '等待表单 / 回答']]);
 });
 
+test('a muted terminal is marked at home, ends in silence and leaves nothing behind', async ({ page }) => {
+  await watchNotices(page);
+  let listed = true;
+  const { desktop, hostId } = await openPairedPwa(page, (summary) => {
+    if (!listed) summary.pty_sessions = [];
+  });
+  const row = page.getByTestId('terminal-row-pty-hidden');
+  const exit = () => desktop.emitRemote({ event: 'pty_exit', data: { session_id: 'pty-hidden', exit_code: 2 } });
+  const failures = async () => (await notices(page)).filter(([, body]) => body.includes('失败'));
+  await row.click();
+  await page.getByTestId('terminal-more-btn').click();
+  const mute = page.getByTestId('terminal-mute');
+  await expect(mute).toContainText('批准和回答仍会提醒');
+  await mute.click();
+  await expect(mute).toHaveAttribute('aria-checked', 'true');
+  await closeSheet(page, 'terminal-more-sheet');
+  await page.getByTestId('terminal-back').click();
+  await expect(row).toContainText('已静音');
+  exit();
+  desktop.emitRemote({ event: 'pty_exit', data: { session_id: 'pty-other', exit_code: 2 } });
+  await expect.poll(failures).toHaveLength(1);
+
+  await page.reload();
+  await expect(row).toContainText('已静音');
+  const kept = () => page.evaluate((id) => localStorage.getItem(`cliora.mobile.notifications.muted.${id}`), hostId);
+  expect(await kept()).toContain('pty-hidden');
+  listed = false;
+  await page.reload();
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  await expect(row).toHaveCount(0);
+  await expect.poll(kept).toBeNull();
+});
+
+test('a muted session of another computer that waits says so', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', hostBPending: true, hostBPermission: 'control' });
+  await page.addInitScript(() => localStorage.setItem('cliora.mobile.notifications.muted.host-macmini',
+    JSON.stringify([{ key: 'native-b', id: 'acp-hostb-1' }])));
+  await page.goto(baseUrl);
+  await expect(page.locator('[data-testid^="pending-cross-host-host-macmini-"]')).toContainText('已静音');
+  await expect(page.getByTestId('conversation-row-acp-main')).not.toContainText('已静音');
+});
+
 test('a push for a terminal opens the terminal, also from a desktop that does not say what it is', async ({ page }) => {
   await installBridge(page, { pendingMode: 'none' });
   for (const kind of ['&sessionKind=pty', '&sessionKind=acp', '']) {

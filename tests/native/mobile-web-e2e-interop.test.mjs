@@ -1048,6 +1048,9 @@ test('Real Rust cliora-mobile-relay serves mobile-app/dist and completes full We
     masterSecret,
     '--web-dir',
     webDir,
+    // This test fetches every built asset at once, more than the default burst per IP.
+    '--rate-limit-burst',
+    '1000',
   ]);
   const [relayHost, relayPortStr] = relay.listeningAddr.split(':');
   const relayPort = Number(relayPortStr);

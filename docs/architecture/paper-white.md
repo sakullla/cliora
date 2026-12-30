@@ -28,7 +28,7 @@ Sizes above are the standard density. Compact and relaxed restate the same token
 
 The session list belongs to the workbench. Every other page has the wide sidebar with a name beside each icon (`--nav-rail-w`, 240px), not a narrow bar of icons; only the user folds it. A page draws no sidebar of its own.
 
-The title bar of a session shows, in this order: icon, name, project and branch, YOLO; at the end the inbox when something waits, changes with their count, split, More. Everything else is in More. A new conversation has its input at the bottom from the start, with its words in the middle of the free room; the first message does not move the input.
+The title bar of a session shows, in this order: icon, name, project and branch, YOLO; at the end the inbox when something waits, changes with their count, quick input, More. Quick input is there for a running terminal only: an icon with its name, the icon alone in a narrow window, and a dot while it is closed over an unsent draft. Everything else is in More, also the pane layout, which stands there from two sessions on with the number of panes or why they are folded. Its panel opens at the More button and gives the focus back to it. Only "restore" of an enlarged pane comes into the title bar by itself. A new conversation has its input at the bottom from the start, with its words in the middle of the free room; the first message does not move the input.
 
 ## The tools page
 
@@ -45,6 +45,12 @@ The bar of a quota shows what is left. On a row a quota is one line that ends wi
 - A page is a `Page` with a `PageHeader` from `components/ui`: back, one title, at most one text action and the More menu. Lists are `ListGroup` and `ListRow`, choices are `Select`, secondary actions are `MoreMenu`. A row is a name, one quiet line and one value at the end. Rows, groups and sheets have no frames, rules or badges, and a menu has no icons.
 - At most one filled button is on the screen. In the wide layout the list keeps a filled "New session" only while nothing is open beside it.
 - What waits for the person comes first: on the home page as a group with the request in its row, in a conversation in the place of the message box. A command that may be outdated is not shown: when the computer speaks and nothing in the list looks different, the command is hidden until the next summary. Only while the computer keeps speaking, after three summaries in a row, it stays and the list is read again and again instead, at least 350 ms apart; a session that moved has its command read again, and the text stays meanwhile only if three reads in a row found the same one.
+- Unread is a heavier name and one dot at the end of the row, and a screen reader hears the word. It never changes the order or the number on the app icon. A muted session says so in its note, wherever it is listed.
+- With several computers the list can show all of them; each row then begins its note with the computer. One computer that is away is one line above the list and does not hide the others.
+- What fills the message box never sends and never replaces a draft: short replies, recently sent messages, prompts, dictation and quotes go behind what is there.
+- A file shows its name, its progress and its own reason when it fails, with the retry beside it. Only the file that failed is asked for again.
+- The bar for selected text lies above the message box, not at the selection, where the menu of the system is.
+- The input of a terminal grows to a quarter of the screen. Lines that would run one by one are confirmed first.
 - Every touch target is 44px. A field is at least 16px, so that iOS does not zoom.
 - An error says what happened and what to do, on the page it belongs to. A message for something that is no longer on the screen is a toast. A long toast stays longer and can be closed, one with an action is a way there. An operation without an answer is "result unknown" and is checked, never called failed.
 - A toast lies inside the part of the page that scrolls, above a request, the message box and the button at the bottom, and follows their height and the keyboard. Such a part is marked `data-toast-room`; every new page that does not use `Page` needs the mark. A sheet or menu that lifts the toast is marked `data-toast-floor`. An open sheet dims it.

@@ -197,7 +197,7 @@ for (const [tab, create] of [['提示词', '新建提示词'], ['长期规则', 
     await title.fill('标题'.repeat(75));
     await editor.click();
     await page.keyboard.insertText('one two');
-    await page.keyboard.press('Control+Shift+ArrowLeft');
+    await page.keyboard.press(process.platform === 'darwin' ? 'Alt+Shift+ArrowLeft' : 'Control+Shift+ArrowLeft');
     await expand.click();
     await expect(editor).toBeFocused();
     await expect(save).toBeEnabled();
@@ -210,7 +210,7 @@ for (const [tab, create] of [['提示词', '新建提示词'], ['长期规则', 
     await page.keyboard.press('Escape');
     await expect(title).toHaveValue('标题'.repeat(75));
     await expect(editor).toBeFocused();
-    await page.keyboard.press('Control+z');
+    await page.keyboard.press('ControlOrMeta+z');
     await expect.poll(body).toBe('one two');
     await expect(save).toBeInViewport({ ratio: 1 });
   });

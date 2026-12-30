@@ -68,7 +68,14 @@ export type HomeSecret = {
   hostName: string | null;
 };
 
-export type HostAttention = { hostId: string; hostName: string; item: AttentionGroup; revision?: number };
+export type HostAttention = {
+  hostId: string;
+  hostName: string;
+  item: AttentionGroup;
+  revision?: number;
+  /** Ids and native ids of the sessions of that computer that are muted. */
+  muted?: ReadonlySet<string>;
+};
 
 export type HomeList = {
   needsYou: HomeRow[];
@@ -223,7 +230,9 @@ function toSecret(item: AttentionGroup, hostName: string | null, prefix: string)
   };
 }
 
-function rowFromAttention(item: AttentionGroup, other: HostAttention | null, revision: number): HomeRow | null {
+function rowFromAttention(
+  item: AttentionGroup, other: HostAttention | null, revision: number, muted?: ReadonlySet<string>,
+): HomeRow | null {
   const need = needOf(item);
   if (!need || !item.session_id) return null;
   const kind = item.session_kind === 'pty' ? 'pty' : 'acp';
@@ -243,7 +252,7 @@ function rowFromAttention(item: AttentionGroup, other: HostAttention | null, rev
     running: false,
     ended: false,
     unread: false,
-    muted: false,
+    muted: muted?.has(item.session_id) ?? false,
     offline: false,
     hostLabel: null,
     time: null,
@@ -341,7 +350,7 @@ export function buildHomeList(input: HomeListInput): HomeList {
       running: false,
       ended: !terminal.running,
       unread: unread?.has(`pty|${terminal.id}`) ?? false,
-      muted: false,
+      muted: muted?.has(terminal.id) ?? false,
       offline: !live,
       hostLabel: null,
       time: terminal.startedAt || null,
@@ -352,13 +361,13 @@ export function buildHomeList(input: HomeListInput): HomeList {
   // A request can arrive before the session is in the list.
   for (const rest of items.values()) {
     const item = strongest(rest);
-    const row = item && rowFromAttention(item, null, revision);
+    const row = item && rowFromAttention(item, null, revision, muted);
     if (row) rows.push(row);
   }
 
   const others = new Map<string, HomeRow>();
   for (const entry of otherHosts) {
-    const row = rowFromAttention(entry.item, entry, entry.revision ?? 0);
+    const row = rowFromAttention(entry.item, entry, entry.revision ?? 0, entry.muted);
     if (!row) continue;
     const known = others.get(row.key);
     if (!known || (known.need === 'failure' && row.need !== 'failure')) others.set(row.key, row);

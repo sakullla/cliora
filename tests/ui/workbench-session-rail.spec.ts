@@ -62,7 +62,7 @@ test('the list menu exposes filters, clearing a search preserves the filter and 
   await expect(tab(page, 'a')).toBeVisible();
   await menu(page).click();
   await page.locator('[data-rail-filter=star]').click();
-  await page.keyboard.press('Control+Shift+b');
+  await page.keyboard.press('ControlOrMeta+Shift+b');
   await expect(tab(page, 'a')).toBeVisible();
   await expect(query).toBeHidden();
 });

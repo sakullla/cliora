@@ -99,8 +99,8 @@ for (const [name, storage] of [['browser storage', memory()], ['blocked storage'
     globalThis.localStorage = storage;
     try {
       setSessionMuted('a', { id: 's1' }, true);
-      followMutedSessions('a', [{ id: 's1', nativeId: 'n1' }, { id: 's2', nativeId: 'n2' }]);
-      followMutedSessions('a', [{ id: 's9', nativeId: 'n1' }, { id: 's1', nativeId: 'n3' }]);
+      followMutedSessions('a', [{ id: 's1', nativeId: 'n1' }, { id: 's2', nativeId: 'n2' }], []);
+      followMutedSessions('a', [{ id: 's9', nativeId: 'n1' }, { id: 's1', nativeId: 'n3' }], []);
       assert.ok(sessionMuted('a', { id: 's9' }));
       assert.equal(sessionMuted('a', { id: 's1', nativeId: 'n3' }), false);
       assert.equal(sessionMuted('b', { id: 's9', nativeId: 'n1' }), false);
@@ -127,6 +127,38 @@ for (const [name, storage] of [['browser storage', memory()], ['blocked storage'
     }
   });
 }
+
+test('a muted terminal is silent in the web engine and forgotten once the computer no longer lists it', async () => {
+  globalThis.localStorage = memory();
+  const engine = new WebCompanionEngine();
+  const received = [];
+  engine.subscribeLocalNotifications(({ kind, sessionId }) => received.push(`${sessionId} ${kind}`));
+  const slot = { live: {}, status: { hostName: 'Studio', routeAttempts: [] } };
+  engine.slots.set('h', slot);
+  let seq = 0;
+  const exit = (session_id) => engine.handleLiveRemoteEvent(slot, 'h', ++seq, { event: 'pty_exit', data: { session_id, exit_code: 2 } });
+  try {
+    setSessionMuted('h', { id: 'pty-1', terminal: true }, true);
+    setSessionMuted('h', { id: 'chat' }, true);
+    await engine.invoke('mobile_set_notification_context', { context: {
+      mutedByHost: {}, mutedSessionsByHost: { h: mutedSessionIds('h') }, focusedHostId: null, focusedSessionId: null,
+    } });
+    exit('pty-1');
+    exit('pty-2');
+    engine.dispatchLocalNotification('', '', 'approval', 'pty-1', 'pty', 'h');
+    assert.deepEqual(received, ['pty-2 failure', 'pty-1 approval']);
+
+    followMutedSessions('h', [], [{ id: 'pty-1' }]);
+    assert.deepEqual(pushPreferences('h').muted_sessions, ['pty-1', 'chat'], 'an ended terminal that is still listed');
+    adoptPushPreferences('h', pushPreferences('h'));
+    followMutedSessions('h', [], []);
+    assert.deepEqual(pushPreferences('h').muted_sessions, ['chat'], 'a conversation can come back');
+  } finally {
+    engine.slots.clear();
+    engine.dispose();
+    delete globalThis.localStorage;
+  }
+});
 
 const listed = (turn_id, outcome = 'end_turn', more = {}) => ({
   id: 's', title: 'Nightly {{cliora-secret:KEY}}\nbuild', native_id: 'native', state: 'ready', seq: 1,

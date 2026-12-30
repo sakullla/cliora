@@ -6,6 +6,8 @@
  *   node scripts/capture-mobile.mjs --dist <build> --out <folder> --size all --theme all --locale all
  *   node scripts/capture-mobile.mjs --compare <folder of an earlier run>
  *
+ * `--strict` also fails on scenes that could not be drawn; without it a build that lacks a control may skip them.
+ *
  * It is Chromium with a simulated desktop: not evidence for iOS, Android or a real keyboard.
  */
 import fs from 'node:fs';
@@ -191,6 +193,41 @@ const terminalScene = { ...quiet, rpcResults: { pty_replay: { kind: 'pty_replay'
   owner: { mode: 'desktop' }, truncated: false,
 } } } };
 const openTerminal = (ui) => ui.tap('terminal-row-pty-hidden');
+/** `mode` ends the output of the terminal: with it the tool takes several lines as one piece. */
+const terminalEnding = (mode) => ({ ...quiet, rpcResults: { pty_replay: { kind: 'pty_replay', payload: {
+  ...terminalScene.rpcResults.pty_replay.payload,
+  data_base64: Buffer.from(terminalOutput + mode).toString('base64'), end_offset: Buffer.byteLength(terminalOutput + mode),
+} } } });
+const typeLines = async (ui) => {
+  await openTerminal(ui);
+  await ui.type('terminal-input', 'cd services/api\nnpm run lint\nnpm run test:unit\ngit status --short');
+};
+const muteHere = async (ui, menu, toggle, sheet, back) => {
+  await ui.path(menu, toggle);
+  await ui.page.getByTestId(`${sheet}-close`).press('Enter');
+  await ui.page.getByTestId(back).click();
+  await ui.see('home-screen');
+};
+/** A browser that `hostName` pushes to. */
+const pushFrom = async (ui, hostId, hostName) => {
+  await ui.page.evaluate(([id, name]) => {
+    const subscription = {
+      endpoint: 'https://push.example/1', options: { applicationServerKey: null },
+      getKey: () => new Uint8Array([1, 2, 3]).buffer, unsubscribe: async () => true,
+    };
+    const registration = { pushManager: { getSubscription: async () => subscription, subscribe: async () => subscription } };
+    Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: {
+      ready: Promise.resolve(registration), getRegistration: async () => registration, addEventListener() {}, removeEventListener() {},
+    } });
+    window.Notification = { permission: 'granted', requestPermission: async () => 'granted' };
+    localStorage.setItem('cliora.mobile.notifications.pushOwner', JSON.stringify({
+      hostId: id, hostName: name, endpoint: subscription.endpoint, confirmed: true,
+    }));
+  }, [hostId, hostName]);
+  await openSettings(ui);
+  await ui.tap('settings-open-notifications');
+  await ui.page.getByTestId('settings-webpush-section').getByText(hostName).first().waitFor();
+};
 const openSettings = (ui) => ui.tap('home-settings-btn');
 const openSearch = async (ui) => {
   await ui.tap('home-search-btn');
@@ -226,6 +263,9 @@ const settings = {
     ],
   },
 };
+const pushing = { ...settings, webPushStatus: {
+  enabled: true, supported: true, vapid_public_key: 'BAAA', subscribed: true, subscription_count: 1, relay_push_available: true,
+} };
 
 /*
  * One entry is one picture. `open` walks from home by test id; `tap` takes several ids, the first one present
@@ -237,10 +277,13 @@ const scenes = [
   { name: 'home-unread', options: { ...quiet, extraSessions: 6 }, optional: true, open: finishSome },
   { name: 'home-muted', options: quiet, optional: true, open: async (ui) => {
     await openChat(ui);
-    await ui.path('chat-menu-btn', 'menu-action-mute');
-    await ui.page.getByTestId('session-menu-sheet-close').press('Enter');
-    await ui.page.getByTestId('chat-back-btn').click();
-    await ui.see('home-screen');
+    await muteHere(ui, 'chat-menu-btn', 'menu-action-mute', 'session-menu-sheet', 'chat-back-btn');
+    await openTerminal(ui);
+    await muteHere(ui, 'terminal-more-btn', 'terminal-mute', 'terminal-more-sheet', 'terminal-back');
+  } },
+  { name: 'home-unread-only', options: { ...quiet, extraSessions: 6 }, optional: true, open: async (ui) => {
+    await finishSome(ui);
+    await ui.path('home-filter', 'home-filter-unread');
   } },
   { name: 'home-all', options: twoComputers, optional: true, open: async (ui) => { await showAll(ui); await finishSome(ui); } },
   { name: 'home-all-offline', options: twoComputers, optional: true, open: async (ui) => {
@@ -453,6 +496,13 @@ const scenes = [
     await ui.type('terminal-search-input', 'session');
     await ui.page.locator('[data-testid="terminal-search-copy"]:enabled').waitFor();
   } },
+  { name: 'terminal-lines', options: terminalEnding('\x1b[?2004h'), optional: true, open: typeLines },
+  { name: 'terminal-lines-confirm', options: terminalScene, optional: true, open: async (ui) => {
+    await typeLines(ui);
+    await ui.tap('terminal-send');
+    await ui.see('terminal-lines-sheet');
+  } },
+  { name: 'terminal-add', options: terminalScene, optional: true, open: async (ui) => { await openTerminal(ui); await ui.tap('terminal-add-btn'); } },
   { name: 'terminal-more', options: quiet, optional: true, open: async (ui) => { await openTerminal(ui); await ui.tap('terminal-more-btn'); } },
   { name: 'terminal-shortcuts', options: quiet, open: async (ui) => { await openTerminal(ui); await ui.tap('terminal-shortcuts-btn'); } },
   { name: 'terminal-close', options: quiet, optional: true, open: async (ui) => { await openTerminal(ui); await ui.path('terminal-more-btn', 'terminal-close-btn'); } },
@@ -465,6 +515,8 @@ const scenes = [
   { name: 'settings-host-remove', options: settings, optional: true, open: async (ui) => { await openHostPage(ui); await ui.tap('settings-host-remove'); } },
   { name: 'settings-notifications', options: settings, optional: true, scroll: true, open: async (ui) => { await openSettings(ui); await ui.tap('settings-open-notifications'); } },
   { name: 'settings-notifications-off', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.path('settings-open-notifications', 'settings-notif-device'); } },
+  { name: 'settings-notifications-push', options: pushing, optional: true, scroll: true, open: (ui) => pushFrom(ui, 'host-studio', 'Studio-Linux') },
+  { name: 'settings-notifications-push-elsewhere', options: pushing, optional: true, scroll: true, open: (ui) => pushFrom(ui, 'host-macmini', 'MacMini-Build') },
   { name: 'settings-appearance', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.tap('settings-open-appearance'); } },
   { name: 'settings-quick-replies', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.tap('settings-open-quick-replies'); } },
   { name: 'settings-quick-reply-edit', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.path('settings-open-quick-replies', 'quick-reply-edit-1'); } },
@@ -648,5 +700,6 @@ console.log(`${shots.length} pictures in ${args.out}`);
 console.log(`overflow ${overflow.length}, more than one primary button ${crowded.length}, small touch targets ${small.length}, skipped ${skipped.length}, failed ${failures.length}`);
 for (const shot of overflow) console.log(`overflow  ${shot.file} ${shot.overflow}px`);
 if (args.strict) for (const shot of [...new Set([...crowded, ...small])]) console.log(`${shot.file}  ${notes(shot)}`);
+if (args.strict) for (const id of skipped) console.log(`skipped  ${id}`);
 for (const failure of failures) console.error(`failed  ${failure.id}: ${failure.error}`);
-process.exitCode = failures.length || overflow.length || (args.strict && (crowded.length || small.length)) ? 1 : 0;
+process.exitCode = failures.length || overflow.length || (args.strict && (crowded.length || small.length || skipped.length)) ? 1 : 0;

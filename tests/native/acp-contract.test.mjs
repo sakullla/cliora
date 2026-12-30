@@ -88,7 +88,8 @@ function rustStructs() {
       const field = lines[index].match(/^\s*pub (\w+):/);
       if (!field) continue;
       const attribute = lines[index - 1]?.match(/#\[serde\(rename = "(\w+)"\)\]/);
-      if (lines[index - 1]?.includes('#[serde(flatten)]')) continue;
+      // A skipped field never leaves the desktop, so the frontend has no type for it.
+      if (/#\[serde\((?:flatten|skip)\)\]/.test(lines[index - 1] ?? '')) continue;
       fields.push(attribute ? attribute[1] : camel(field[1]));
     }
     structs.set(match[3], sorted(fields));

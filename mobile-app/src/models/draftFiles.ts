@@ -31,6 +31,8 @@ export type DraftFile = {
   received: number;
   state: 'waiting' | 'uploading' | 'ready' | 'failed';
   problem: FileProblem | null;
+  /** Part of a start without an answer: the computer may have used it. */
+  offered?: boolean;
 };
 
 /** Where the files of one draft are kept. */
@@ -90,6 +92,10 @@ const START_OVER = new Set<FileProblem>([
   'attachment_unavailable', 'attachment_invalid',
 ]);
 
+const ask = (file: DraftFile, offset: number, data: string): AttachmentUploadChunk => ({
+  upload_id: file.id, name: file.name, mime_type: file.mimeType, total_bytes: file.size, offset, data_base64: data,
+});
+
 const running = new Map<string, Promise<void>>();
 /** One file after another per computer: approvals and messages share the line. */
 const lines = new Map<string, Promise<void>>();
@@ -130,9 +136,7 @@ async function upload(store: DraftFileStore, id: string, hostId: string | null, 
     if (!find()) break;
     try {
       asked = true;
-      const answer = await transport.upload({
-        upload_id: id, name: file.name, mime_type: file.mimeType, total_bytes: file.size, offset, data_base64: data,
-      }, hostId);
+      const answer = await transport.upload(ask(file, offset, data), hostId);
       repeated = false;
       stalled = answer.received_bytes > offset ? 0 : stalled + 1;
       if (answer.complete) patch({ state: 'ready', received: file.size });
@@ -153,11 +157,18 @@ async function upload(store: DraftFileStore, id: string, hostId: string | null, 
 
 /** Tries one file again. It goes on where the computer stopped receiving, if that is possible. */
 export function retryFile(store: DraftFileStore, id: string, hostId: string | null, transport: UploadTransport = remote) {
-  store.write((files) => files.map((file) => {
-    if (file.id !== id || file.state !== 'failed') return file;
-    const again = file.problem && START_OVER.has(file.problem) ? { id: newUploadId(), received: 0 } : {};
-    return { ...file, ...again, state: 'waiting', problem: null };
-  }));
+  const file = store.read().find((item) => item.id === id);
+  if (file?.state !== 'failed') return;
+  const anew = file.problem !== null && START_OVER.has(file.problem);
+  if (anew) {
+    // What is left of the old upload would count against the space of this phone. It goes before the new one comes.
+    const line = hostId ?? '';
+    lines.set(line, (lines.get(line) ?? Promise.resolve())
+      .then(() => transport.discard(id, hostId)).then(() => {}, () => {}));
+  }
+  store.write((files) => files.map((item) => (item.id !== id ? item : {
+    ...item, ...(anew && { id: newUploadId(), received: 0, offered: false }), state: 'waiting', problem: null,
+  })));
   startUploads(store, hostId, transport);
 }
 
@@ -172,10 +183,47 @@ export function removeFile(store: DraftFileStore, id: string, hostId: string | n
 
 /** The same file for another computer, which knows nothing of the upload. */
 export const forOtherComputer = (file: DraftFile): DraftFile =>
-  ({ ...file, id: newUploadId(), received: 0, state: 'waiting', problem: null });
+  ({ ...file, id: newUploadId(), received: 0, offered: false, state: 'waiting', problem: null });
 
-/** The computer refused a message because of its files: they have to be uploaded again. Null for any other reason. */
+/** The computer refused a message because of one of its files. Null for any other reason. */
 export function refusedFiles(error: unknown): AttachmentErrorCode | null {
   const code = attachmentErrorCode(error);
   return code && START_OVER.has(code) ? code : null;
+}
+
+/**
+ * Marks the files that made the computer refuse a message. It does not name them, so each one is asked for with its
+ * last byte again: for an upload that is gone this creates nothing, and for one that is there it changes nothing.
+ */
+export async function markRefused(
+  store: DraftFileStore, problem: AttachmentErrorCode, hostId: string | null, transport: UploadTransport = remote,
+): Promise<void> {
+  const ready = store.read().filter((file) => file.state === 'ready');
+  const found = new Map<string, FileProblem>();
+  let unanswered = false;
+  if (problem === 'attachment_already_sent') {
+    for (const file of ready) if (file.offered) found.set(file.id, problem);
+  } else {
+    // At offset 0 a single byte would be a new upload.
+    await Promise.all(ready.filter((file) => file.size > 1).map(async (file) => {
+      try {
+        const last = new Uint8Array(await file.blob.slice(file.size - 1).arrayBuffer());
+        const answer = await transport.upload(ask(file, file.size - 1, encodeBase64(last)), hostId);
+        if (!answer.complete) found.set(file.id, answer.received_bytes ? 'attachment_incomplete' : 'attachment_not_found');
+      } catch (error) {
+        const known = attachmentErrorCode(error);
+        if (known) found.set(file.id, START_OVER.has(known) ? known : problem);
+        else unanswered = true;
+      }
+    }));
+  }
+  if (!found.size) {
+    // The next try asks again.
+    if (unanswered) return;
+    // None admits to it: only new uploads get further.
+    const tiny = problem === 'attachment_already_sent' ? [] : ready.filter((file) => file.size <= 1);
+    for (const file of tiny.length ? tiny : ready) found.set(file.id, problem);
+  }
+  store.write((files) => files.map((file) => (file.state === 'ready' && found.has(file.id)
+    ? { ...file, state: 'failed', problem: found.get(file.id)! } : file)));
 }

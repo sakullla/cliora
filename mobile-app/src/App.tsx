@@ -698,12 +698,15 @@ function CompanionAppInner() {
     }
   }, []);
 
+  /** A list of the computer was just stored, a summary or the whole snapshot of an older one. */
+  const followMuted = useCallback((hostId: string, sessions: Array<{ id: string; nativeId?: string | null }>) =>
+    followMutedSessions(hostId, sessions, mobileSessionStore.getPtySessionList(hostId)), []);
   /** Compares the summary that was just stored with what this phone has read. */
   const noteSummary = useCallback((hostId: string) => {
     const sessions = mobileSessionStore.getAcpSummaries(hostId);
     readState.observe(hostId, sessions, mobileSessionStore.getPtySessionList(hostId));
-    followMutedSessions(hostId, sessions.map((session) => ({ id: session.id, nativeId: session.native_id })));
-  }, []);
+    followMuted(hostId, sessions.map((session) => ({ id: session.id, nativeId: session.native_id })));
+  }, [followMuted]);
   /** A terminal is news only when it ends. */
   const noteTerminal = useCallback((hostId: string, sessionId: string) => {
     const session = mobileSessionStore.getPtySession(hostId, sessionId);
@@ -949,6 +952,7 @@ function CompanionAppInner() {
             attention: nextAttn,
             secret_notices: nextSecrets,
           });
+          followMuted(hid, snap.acp_sessions.map((session) => ({ id: session.id, nativeId: session.nativeSessionId })));
           const snapshotSummaries: AcpSessionSummary[] = (snap.acp_sessions ?? []).map((s) => ({
             id: s.id,
             tool_id: s.toolId,
@@ -982,7 +986,7 @@ function CompanionAppInner() {
         if (loadingWorkbenchRef.current === req) loadingWorkbenchRef.current = null;
       }
     },
-    [hydrateOfflineCacheIfNeeded, noteSummary, refreshAcpSnapshot, settleDoubt],
+    [followMuted, hydrateOfflineCacheIfNeeded, noteSummary, refreshAcpSnapshot, settleDoubt],
   );
 
   /**
@@ -1009,9 +1013,10 @@ function CompanionAppInner() {
       if (!wanted()) return { full: true };
       if (snap.host_id !== hostId || !Array.isArray(snap.acp_sessions)) throw new Error('wrong_summary');
       mobileSessionStore.applyWorkbenchSnapshot(hostId, snap);
+      followMuted(hostId, snap.acp_sessions.map((session) => ({ id: session.id, nativeId: session.nativeSessionId })));
       return { full: true };
     }
-  }, [noteSummary]);
+  }, [followMuted, noteSummary]);
   const homeVisible = pageVisible && !bootstrapping
     && (route.screen === 'home' || (viewportWidth >= 900 && !railCollapsed));
   const connectedOthers = useMemo(() => hosts.filter((host) => host.hostId !== activeHostId && host.enabled !== false
@@ -1935,6 +1940,7 @@ function CompanionAppInner() {
       if (host.hostId === activeHostId || host.enabled === false) continue;
       const st = connectionStatusByHost[host.hostId];
       if (!st || st.state !== 'connected') continue;
+      const muted = new Set(mutedSessionIds(host.hostId));
       const grouped = groupAttention(
         buildPinnedAttentionList(
           attentionByHost[host.hostId] ?? [],
@@ -1943,11 +1949,12 @@ function CompanionAppInner() {
         ),
       );
       for (const item of grouped) {
-        list.push({ hostId: host.hostId, hostName: host.hostName, item, revision: attentionRevisions[host.hostId] ?? 0 });
+        list.push({ hostId: host.hostId, hostName: host.hostName, item, revision: attentionRevisions[host.hostId] ?? 0, muted });
       }
     }
     return list;
-  }, [hosts, activeHostId, connectionStatusByHost, attentionByHost, secretNoticesByHost, attentionRevisions]);
+    // `notificationRevision` stands for the muted sessions.
+  }, [hosts, activeHostId, connectionStatusByHost, attentionByHost, secretNoticesByHost, attentionRevisions, notificationRevision]);
 
   const totalPending = Object.values(attentionCountByHost).reduce((a, b) => a + b, 0);
   useEffect(() => {

@@ -119,8 +119,9 @@ export function setSessionNamesShown(shown: boolean) {
 export const MAX_MUTED_SESSIONS = 200;
 
 /** `key` is the session id of the CLI, which survives a restore, or `id` where none is known. */
-type MutedSession = { key: string; id: string };
-type KnownSession = { id: string; nativeId?: string | null };
+type MutedSession = { key: string; id: string; terminal?: true };
+/** A terminal has no other id than its own and is gone for good once the host no longer lists it. */
+type KnownSession = { id: string; nativeId?: string | null; terminal?: boolean };
 
 function mutedOf(hostId: string): MutedSession[] {
   try {
@@ -146,7 +147,8 @@ export function sessionMuted(hostId: string, session: KnownSession): boolean {
 /** A muted session reports neither its completion nor its failure. Approvals and questions still come. */
 export function setSessionMuted(hostId: string, session: KnownSession, muted: boolean) {
   const others = mutedOf(hostId).filter((item) => !isSession(item, session));
-  saveMuted(hostId, muted ? [...others, { key: session.nativeId || session.id, id: session.id }] : others);
+  const { id, nativeId, terminal } = session;
+  saveMuted(hostId, muted ? [...others, { key: nativeId || id, id, ...(terminal && { terminal }) }] : others);
 }
 
 /** Every id under which a muted session of this host may appear. */
@@ -154,11 +156,17 @@ export function mutedSessionIds(hostId: string): string[] {
   return [...new Set(mutedOf(hostId).flatMap(({ key, id }) => [key, id]))];
 }
 
-/** What the host lists now: a restored session has a new id, and the CLI may have named one since it was muted. */
-export function followMutedSessions(hostId: string, sessions: readonly KnownSession[]) {
+/**
+ * What the host lists now: a restored session has a new id, and the CLI may have named one since it was muted.
+ * Terminals that are no longer among `terminals` are forgotten.
+ */
+export function followMutedSessions(
+  hostId: string, sessions: readonly KnownSession[], terminals: readonly { id: string }[],
+) {
   const muted = mutedOf(hostId);
   if (muted.length === 0) return;
-  saveMuted(hostId, muted.map((item) => {
+  saveMuted(hostId, muted.filter((item) => !item.terminal || terminals.some(({ id }) => id === item.id)).map((item) => {
+    if (item.terminal) return item;
     const session = sessions.find((known) => known.nativeId && item.key === known.nativeId)
       ?? sessions.find((known) => isSession(item, known));
     return session ? { key: session.nativeId || item.key, id: session.id } : item;

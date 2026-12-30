@@ -65,6 +65,18 @@ test('requests come before failures, this desktop before others, and the order i
   assert.deepEqual(order(build({ ...input, sessions: [...input.sessions].reverse(), attention: [...input.attention].reverse(), otherHosts: [...input.otherHosts].reverse() })), expected);
 });
 
+test('a muted session says so wherever it is listed: a terminal, another computer, a request before its session', () => {
+  const muted = new Set(['pty', 'early', 'far']);
+  const far = groupAttention([item('far', 'approval'), item('loud', 'approval')])
+    .map((entry) => ({ hostId: 'h2', hostName: 'Mac', item: entry, muted }));
+  const list = build({
+    terminals: ['pty', 'other'].map((id) => ({ id, toolId: 'grok', directory: '/srv/x', running: true, startedAt: 1 })),
+    attention: [item('early', 'answer')], otherHosts: far, muted,
+  });
+  assert.deepEqual([...list.needsYou, ...list.recent].filter((row) => row.muted).map((row) => row.sessionId).sort(),
+    ['early', 'far', 'pty']);
+});
+
 test('recent: running first, ended last, then time; a session without a time uses what the phone saw', () => {
   const at = (iso) => ({ info: { title: 't', updatedAt: iso } });
   const list = build({

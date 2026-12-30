@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  admitFiles, forOtherComputer, refusedFiles, removeFile, retryFile, startUploads, uploadProblem,
+  admitFiles, forOtherComputer, markRefused, refusedFiles, removeFile, retryFile, startUploads, uploadProblem,
 } from '../../mobile-app/src/models/draftFiles.ts';
 
 const CHUNK = 256 * 1024;
@@ -127,6 +127,57 @@ test('a file for another computer starts anew under another id', () => {
   const moved = forOtherComputer({ ...file, state: 'ready', received: 10 });
   assert.notEqual(moved.id, file.id);
   assert.deepEqual([moved.state, moved.received, moved.blob], ['waiting', 0, file.blob]);
+});
+
+const uploaded = async (host, ...sizes) => {
+  const store = draft(...sizes);
+  startUploads(store, 'h', host);
+  await until(() => states(store).every((state) => state === 'ready'));
+  return store;
+};
+
+test('only the file that is gone fails; its retry drops the old upload before the new one comes', async () => {
+  const host = computer();
+  const store = await uploaded(host, 10, CHUNK + 5, 10);
+  const ids = store.read().map(({ id }) => id);
+  host.held.delete(ids[1]);
+  await markRefused(store, 'attachment_not_found', 'h', host);
+  assert.deepEqual(states(store), ['ready', 'failed', 'ready']);
+  assert.equal(store.read()[1].problem, 'attachment_not_found');
+  assert.equal(host.held.has(ids[1]), false, 'asking creates nothing');
+  const from = host.log.length;
+  retryFile(store, ids[1], 'h', host);
+  await until(() => states(store).join() === 'ready,ready,ready');
+  const anew = store.read()[1].id;
+  assert.deepEqual(host.log.slice(from).map((entry) => entry.discard ?? entry.id), [ids[1], anew, anew]);
+  assert.deepEqual([...host.held.keys()].sort(), [ids[0], anew, ids[2]].sort());
+});
+
+test('a refusal that no file explains asks for all of them, a lost line for none', async () => {
+  let offline = false;
+  const host = computer(async () => { if (offline) throw { code: 'host_offline', message: 'offline', retryable: true }; });
+  const store = await uploaded(host, 10, 1);
+  offline = true;
+  await markRefused(store, 'attachment_not_found', 'h', host);
+  assert.deepEqual(states(store), ['ready', 'ready']);
+  offline = false;
+  await markRefused(store, 'attachment_not_found', 'h', host);
+  assert.deepEqual(states(store), ['ready', 'failed'], 'one byte cannot be asked for');
+  await markRefused(store, 'attachment_not_found', 'h', host);
+  assert.deepEqual(states(store), ['failed', 'failed']);
+});
+
+test('files of a start without an answer are the used ones, not those added since', async () => {
+  const host = computer();
+  const store = await uploaded(host, 10, 10);
+  store.write(([a, b]) => [{ ...a, offered: true }, b]);
+  const [used] = store.read().map(({ id }) => id);
+  await markRefused(store, 'attachment_already_sent', 'h', host);
+  assert.deepEqual(states(store), ['failed', 'ready']);
+  retryFile(store, used, 'h', host);
+  await until(() => states(store).join() === 'ready,ready');
+  await markRefused(store, 'attachment_already_sent', 'h', host);
+  assert.deepEqual(states(store), ['failed', 'failed'], 'the new upload was offered to nobody');
 });
 
 test('every refusal has a reason of its own', () => {

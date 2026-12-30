@@ -1229,11 +1229,15 @@ test('short replies are absent while a turn runs', async ({ page }) => {
 
 const own = (id: string, text: string) => ({ kind: 'message', id, role: 'user', text, truncated: false, turnId: id, subagent: null });
 
+/** The caret is placed a frame after a text was filled in, which would undo the selection that `fill` makes first. */
+const caretPlaced = (page: Page) => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+
 test('recently sent messages go behind the draft, reach further back on request, and ArrowUp brings the last one', async ({ page }) => {
   await openChat(page, { historyPage: 6, timeline: Array.from({ length: 26 }, (_, i) => own(`own-${i}`, `Message ${i}`)) });
   const input = page.getByTestId('chat-composer-input');
   await input.press('ArrowUp');
   await expect(input).toHaveValue('Message 25');
+  await caretPlaced(page);
   await input.fill('My draft');
   await input.press('ArrowUp');
   await expect(input).toHaveValue('My draft');
@@ -1253,6 +1257,7 @@ test('recently sent messages go behind the draft, reach further back on request,
   await expect(page.getByTestId('recent-load-earlier')).toHaveCount(0);
   await rows.nth(1).click();
   await expect(input).toHaveValue('My draft\nMessage 24');
+  await caretPlaced(page);
 
   // The list of commands keeps its own arrows.
   await input.fill('/');

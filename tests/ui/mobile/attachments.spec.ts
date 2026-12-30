@@ -161,6 +161,51 @@ test('a file that the computer no longer has is uploaded again before the messag
   expect(stored[0].sent).toBe(true);
 });
 
+const forget = (page: Page, id: string) => page.evaluate((upload_id) => (window as any).__CLIORA_MOBILE_BRIDGE__.invoke('mobile_send_rpc', {
+  request: { method: 'acp_attachment_discard', params: { upload_id } },
+}), id);
+const threeFiles = [file('a.txt', 20), file('gone.log', 300 * KIB), file('c.txt', 20)];
+/** One of three files is gone: it alone fails, is uploaded again under a new id, and its old upload is dropped. */
+async function onlyTheMissingOne(page: Page, send: string) {
+  const files = page.locator('[data-kind="file"]');
+  await expect(page.locator('[data-kind="file"][data-state="ready"]')).toHaveCount(3);
+  const before = await uploads(page);
+  await forget(page, before[1].id);
+  await page.getByTestId(send).click();
+  await expect(item(page, 1)).toHaveAttribute('data-state', 'failed');
+  await expect(item(page, 1).getByRole('alert')).toContainText('电脑上已没有这个文件');
+  expect(await files.evaluateAll((all) => all.map((one) => one.getAttribute('data-state')))).toEqual(['ready', 'failed', 'ready']);
+  await expect(page.getByTestId(send)).toBeDisabled();
+  const sent = (await chunks(page)).length;
+  await page.getByTestId('draft-file-retry-1').click();
+  await expect(item(page, 1)).toHaveAttribute('data-state', 'ready');
+  expect((await chunks(page)).slice(sent).map(({ name }) => name)).toEqual(['gone.log', 'gone.log']);
+  expect((await calls(page, 'acp_attachment_discard')).map((call: any) => call.params.upload_id)).toEqual([before[1].id, before[1].id]);
+  await page.getByTestId(send).click();
+  await expect.poll(async () => (await uploads(page)).map(({ name, sent: used }) => [name, used]).sort())
+    .toEqual([['a.txt', true], ['c.txt', true], ['gone.log', true]]);
+  expect((await uploads(page)).map(({ id }) => id)).toEqual(expect.arrayContaining([before[0].id, before[2].id]));
+}
+
+for (const state of ['ready', 'running'] as const) {
+  test(`one of three files is gone: a message to a session that is ${state} asks for that one only`, async ({ page }) => {
+    await openChat(page, { sessionState: state });
+    await page.getByTestId('chat-composer-input').fill('Compare these');
+    await page.getByTestId('composer-file-input').setInputFiles(threeFiles);
+    await onlyTheMissingOne(page, state === 'ready' ? 'composer-send-btn' : 'composer-queue-btn');
+    await expect(page.locator('[data-kind="file"]')).toHaveCount(0);
+  });
+}
+
+test('one of three files is gone: a new session asks for that one only', async ({ page }) => {
+  await openNew(page);
+  await page.getByTestId('home-new-chat-fab').click();
+  await page.getByTestId('new-chat-prompt-input').fill('Compare these');
+  await page.getByTestId('new-chat-file-input').setInputFiles(threeFiles);
+  await onlyTheMissingOne(page, 'new-chat-submit-btn');
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+});
+
 test('"add" opens the camera where there is one, and says why a session elsewhere takes no files', async ({ page }) => {
   await page.addInitScript(() => {
     if (!('capture' in HTMLInputElement.prototype)) {

@@ -840,6 +840,22 @@ test('the kinds and the session names go to the desktop that pushes, and its ans
   expect(count).toBe(4);
 });
 
+test('while another computer pushes, the page says that its types apply', async ({ page }) => {
+  await installPush(page, { subscribed: 'host-macmini' });
+  await openNotifications(page);
+  await expect(pushGroup(page)).toContainText('现在由 MacMini-Build 推送。后台推送使用 MacMini-Build 的提醒类型');
+  await expect.poll(() => keptChoices(page, 'host-macmini')).toEqual(everyKind);
+  await page.getByTestId('settings-notif-completed').click();
+  await expect(page.getByTestId('settings-notif-completed')).toHaveAttribute('aria-checked', 'false');
+  // Deliberate window in which nothing may be sent.
+  await page.waitForTimeout(300);
+  expect(await keptChoices(page, 'host-macmini')).toEqual(everyKind);
+  await back(page);
+  await useHost(page, 'host-macmini');
+  await openNotifications(page);
+  await expect(pushGroup(page)).toContainText('使用同样的提醒类型');
+});
+
 test('push choices that did not arrive are explained and sent again', async ({ page }) => {
   await installPush(page, { subscribed: 'host-studio' });
   await openNotifications(page);

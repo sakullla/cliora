@@ -284,7 +284,10 @@ export function WebPushGroup({
   };
 
   const follows = typeof push === 'object' && push.followsChoices;
-  const kindsNote = t(follows ? 'settings.webPushSameKinds' : 'settings.webPushKinds');
+  /** The computer whose kinds decide, when they are not the ones listed above. */
+  const elsewhere = [owner, unconfirmed?.owner].find((item) => item && item.hostId !== hostId);
+  const kindsNote = !follows ? t('settings.webPushKinds')
+    : elsewhere ? t('settings.webPushOtherKinds', { name: elsewhere.hostName }) : t('settings.webPushSameKinds');
 
   const unconfirmedRow = () => {
     // The row of the host in use already says that it is offline or read-only, or lacks push.

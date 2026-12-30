@@ -2,7 +2,7 @@ import { useCallback, useEffect } from 'react';
 import { MAX_AGGREGATE_ENCODED_IMAGE_BYTES } from '../../lib/imageAttachmentCompressor';
 import { MAX_MESSAGE_ATTACHMENTS, type AttachmentErrorCode } from '../../lib/mobileClient';
 import {
-  admitFiles, forOtherComputer, removeFile, retryFile, startUploads, type DraftFile, type DraftFileStore,
+  admitFiles, forOtherComputer, markRefused, removeFile, retryFile, startUploads, type DraftFile, type DraftFileStore,
 } from '../../models/draftFiles';
 import { isPicture, readPictures, type DraftImage } from '../../models/draftPictures';
 import type { RemoteAcpAttachment } from '../../types/companion';
@@ -104,9 +104,10 @@ export function useDraftAttachments(hostId: string | null) {
     },
     /** The session was started with them: they belong to it now. */
     sent: () => store.set(key, EMPTY),
-    /** The computer no longer has the files, or not for this start: each one can be uploaded again. */
-    markRefused: (problem: AttachmentErrorCode) =>
-      filesOf(key).write((all) => all.map((file) => ({ ...file, state: 'failed', problem }))),
+    /** The start had no answer: a session may have taken the files. */
+    markOffered: () => filesOf(key).write((all) => all.map((file) => ({ ...file, offered: true }))),
+    /** The computer no longer has some of the files, or not for this start: those can be uploaded again. */
+    markRefused: (problem: AttachmentErrorCode) => markRefused(filesOf(key), problem, hostId),
     forRequest: (): RemoteAcpAttachment[] => [
       ...store.get(key).images.map((item) => ({
         type: 'image' as const, mime_type: item.mimeType, data_base64: item.dataBase64,

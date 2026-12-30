@@ -128,19 +128,21 @@ export function ChatComposer({
 
   /* ---------- Draft ---------- */
 
-  const placeCaret = useCallback((at: number, focus: boolean) => {
+  const placeCaret = useCallback((at: number, focus: boolean, text: string) => {
     caretRef.current = at;
     setCaret(at);
     requestAnimationFrame(() => {
       const input = inputRef.current;
       if (!input) return;
       if (focus) input.focus();
+      // What was typed since has moved the caret already.
+      if (input.value !== text) return;
       if (document.activeElement === input) input.setSelectionRange(at, at);
     });
   }, []);
   const setDraft = useCallback((text: string, at: number, focus: boolean) => {
     onDraftTextChange(text);
-    placeCaret(at, focus);
+    placeCaret(at, focus, text);
   }, [onDraftTextChange, placeCaret]);
 
   /**
@@ -149,6 +151,7 @@ export function ChatComposer({
    */
   const insert = useCallback((text: string, separator: ' ' | '\n', focus = false) => {
     let caretAfter = 0;
+    let next = '';
     onDraftTextChange((draft) => {
       const saved = separator === '\n' ? insertion.current : null;
       const at = saved && saved.draft === draft ? saved.at
@@ -158,20 +161,20 @@ export function ChatComposer({
       const lead = before && !/\s$/.test(before) ? separator : '';
       const trail = after && !/^\s/.test(after) ? separator : '';
       caretAfter = before.length + lead.length + text.length;
-      return `${before}${lead}${text}${trail}${after}`;
+      next = `${before}${lead}${text}${trail}${after}`;
+      return next;
     });
-    placeCaret(caretAfter, focus);
+    placeCaret(caretAfter, focus, next);
   }, [onDraftTextChange, placeCaret]);
 
   /** Fills in a short reply or an earlier message. What is already written stays in front of it. */
   const append = useCallback((text: string) => {
-    let end = 0;
+    let next = '';
     onDraftTextChange((draft) => {
-      const next = appendToDraft(draft, text);
-      end = next.length;
+      next = appendToDraft(draft, text);
       return next;
     });
-    placeCaret(end, true);
+    placeCaret(next.length, true, next);
   }, [onDraftTextChange, placeCaret]);
 
   useLayoutEffect(() => {
