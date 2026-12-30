@@ -10,7 +10,7 @@
 
 [下载最新版](https://github.com/sakullla/cliora/releases/latest) · [English](README.en.md) · [技术参考](docs/reference.md) · 搭档：[Twiglane 枝序](https://github.com/sakullla/Twiglane)
 
-![Cliora 工作台：多个 AI CLI 会话并排运行](docs/screenshots/workbench.png)
+![Cliora 工作台里并排打开的 Codex 和 Claude Code 会话](docs/screenshots/workbench.png)
 
 </div>
 
@@ -26,13 +26,25 @@
 
 ## 截图
 
-| 首页：常用目录、最近会话与受管理工具 | 记录：搜索和阅读历史会话 |
+| 首页的项目与进行中的会话 | 记录里的提问目录与对话正文 |
 | --- | --- |
 | ![首页](docs/screenshots/home.png) | ![会话记录](docs/screenshots/sessions.png) |
 
 ![用量统计：Token、估算费用、调用次数与趋势](docs/screenshots/usage.png)
 
-> 截图使用合成的模拟数据，不包含真实账号、密钥或会话。
+> 截图来自 Chromium 中的合成数据，不包含真实账号、密钥或会话。
+
+## 常用操作
+
+| 想做什么 | 从哪里开始 |
+| --- | --- |
+| 直接开始任务 | 在首页选好项目和工具，输入任务。输入 `@` 引用文件，输入 `/` 选命令。 |
+| 查找会话或命令 | 按 `Ctrl+K`。Windows 和 Linux 的终端获得焦点时用 `Ctrl+Shift+K`，macOS 用 `⌘K`。 |
+| 并排查看两个会话 | 在工作台标题栏打开「分屏 → 添加窗格」，搜索并选中另一个会话。双击窗格标题可以临时放大或恢复。 |
+| 找回一段对话 | 在「记录」搜索标题或正文。打开结果后，可以逐条查看命中内容，也可以返回原来的阅读位置。 |
+| 临时调整环境变量 | 在「工具 → 配置」的工具栏或「记录」的会话标题栏打开「… → 环境变量」。在「资料库 → 环境变量」管理可复用的变量组。 |
+
+**Codex 终端**会在新建或恢复会话时，将选中的普通变量通过本次启动参数传给 shell。参数可能出现在系统进程列表中，请将密钥和密码标记为「敏感」。敏感变量只通过进程环境传递，Codex 的 shell 策略可能限制读取。修改变量后需要重新启动会话，Cliora 不会改写全局配置。
 
 ## 功能一览
 

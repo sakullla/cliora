@@ -10,7 +10,7 @@ Launch, configure, switch and revisit Codex, Claude Code, OpenCode, Kimi Code an
 
 [Download](https://github.com/sakullla/cliora/releases/latest) · [中文](README.md) · [Technical reference](docs/reference.md) · Companion app: [Twiglane](https://github.com/sakullla/Twiglane)
 
-![Cliora workbench: several AI CLI sessions side by side](docs/screenshots/workbench.png)
+![Codex and Claude Code side by side in the Cliora workbench](docs/screenshots/workbench-en.png)
 
 </div>
 
@@ -26,13 +26,25 @@ Running several AI CLIs at once usually means one config file per tool, hand-edi
 
 ## Screenshots
 
-| Home: projects, recent sessions and managed tools | Records: search and read past sessions |
+| Projects and active sessions on Home | Questions and conversation history in Records |
 | --- | --- |
-| ![Home](docs/screenshots/home.png) | ![Sessions](docs/screenshots/sessions.png) |
+| ![Home](docs/screenshots/home-en.png) | ![Sessions](docs/screenshots/sessions-en.png) |
 
-![Usage: tokens, estimated cost, calls and trends](docs/screenshots/usage.png)
+![Usage trends for tokens, estimated costs and requests](docs/screenshots/usage-en.png)
 
-> Screenshots use synthetic mock data; no real accounts, keys or sessions. The UI is shown in Chinese; English is available in Settings.
+> These Chromium screenshots use synthetic data. They contain no real accounts, keys or sessions.
+
+## Everyday tasks
+
+| Task | Where to start |
+| --- | --- |
+| Start a task | Choose a project and tool on Home, then type your request. Use `@` to mention files or `/` to pick a command. |
+| Find a session or command | Press `Ctrl+K`. In a focused terminal on Windows or Linux, press `Ctrl+Shift+K`. On macOS, use `⌘K` throughout. |
+| Compare two sessions | Open the split menu in the workbench title bar, choose **Add pane**, then search for the other session. Double-click a pane title to enlarge it or restore the layout. |
+| Revisit a conversation | Search by title or message in Records. Open a result, step through matches, then return to your previous reading position. |
+| Adjust environment variables for one launch | Choose **… → Environment variables** in the configuration toolbar or the conversation header in Records. Manage reusable groups in the Library. |
+
+**Codex terminals** pass selected ordinary variables to the shell through launch arguments when starting or resuming a session. These arguments may appear in the system process list. Mark keys and passwords as sensitive. Sensitive values travel only through the process environment and may be filtered by Codex's shell policy. Restart the session after changing variables. Cliora leaves your global configuration intact.
 
 ## Features
 
