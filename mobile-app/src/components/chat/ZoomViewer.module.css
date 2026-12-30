@@ -1,0 +1,110 @@
+/* Fullscreen pinch/pan lightbox */
+.overlay {
+  position: fixed;
+  inset: var(--vvt, 0px) 0 auto;
+  height: var(--vvh, 100dvh);
+  z-index: var(--z-modal);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
+}
+
+.toolbar {
+  flex: none;
+  min-height: 52px;
+  padding: 0 calc(var(--safe-right) + var(--space-2)) 0 calc(var(--safe-left) + var(--space-3));
+  border-bottom: 1px solid var(--line-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.toolbarTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+
+.controls {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+
+.toolBtn {
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  padding: 0 var(--space-2);
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-lg);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+
+.toolBtn:active {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.stage {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  place-items: center;
+  touch-action: none;
+  container-type: size;
+  background: var(--bg);
+  user-select: none;
+  cursor: grab;
+}
+
+.stage[data-dragging='true'] {
+  cursor: grabbing;
+}
+
+.canvas {
+  transform-origin: center center;
+  will-change: transform;
+  max-width: 100%;
+  max-height: 100%;
+  pointer-events: none;
+}
+
+.canvas svg {
+  max-width: 96cqw;
+  max-height: 96cqh;
+  height: auto;
+  display: block;
+}
+
+.canvas img {
+  display: block;
+  max-width: 100cqw;
+  max-height: 100cqh;
+  object-fit: contain;
+}
+
+.toolBtn:disabled { opacity: 0.45; }
+
+.pages {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  min-height: var(--touch-min);
+  font-size: var(--fs-control);
+  font-variant-numeric: tabular-nums;
+}

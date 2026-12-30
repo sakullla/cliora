@@ -36,12 +36,14 @@ export type BottomSheetProps = {
   role?: 'dialog' | 'alertdialog';
   testId?: string;
   headerAction?: React.ReactNode;
+  /** A short action row that stays in reach while the body scrolls. */
+  footer?: React.ReactNode;
   children: React.ReactNode;
 };
 
 /**
  * A sheet is a drag handle, a title and its content. A tap beside it, a swipe down, Escape and the system
- * back all close it. The close button is there for screen readers and the keyboard and shows on focus only.
+ * back all close it. The close button remains visible on touch screens and while the body scrolls.
  */
 export function BottomSheet({
   open,
@@ -53,6 +55,7 @@ export function BottomSheet({
   role = 'dialog',
   testId,
   headerAction,
+  footer,
   children,
 }: BottomSheetProps) {
   const { t } = useMobileI18n();
@@ -69,8 +72,7 @@ export function BottomSheet({
     BACK_PRIORITY.MODAL_OVERLAY,
     open,
     () => {
-      if (!dismissibleRef.current) return false;
-      onCloseRef.current();
+      if (dismissibleRef.current) onCloseRef.current();
       return true;
     },
     { swipeBack: false, id: testId ?? 'bottom-sheet' },
@@ -85,17 +87,26 @@ export function BottomSheet({
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (openSheetStack.at(-1) !== sheetId) return;
-      if (event.key === 'Escape' && dismissibleRef.current) {
-        if (event.isComposing || (event as { keyCode?: number }).keyCode === 229) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        onCloseRef.current();
+        if (dismissibleRef.current) onCloseRef.current();
+      } else if (event.key === 'Tab' && el) {
+        const controls = [...el.querySelectorAll<HTMLElement>(
+          'button, input, textarea, select, a[href], summary, [tabindex], [contenteditable="true"]',
+        )].filter(node => node.tabIndex >= 0 && !node.matches(':disabled') && !node.closest('[inert]') && node.getClientRects().length);
+        const index = controls.indexOf(document.activeElement as HTMLElement);
+        if (index < 0 || (event.shiftKey ? index === 0 : index === controls.length - 1)) {
+          event.preventDefault();
+          (controls[event.shiftKey ? controls.length - 1 : 0] ?? el).focus();
+        }
       }
     };
 
-    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keydown', onKeyDown);
     return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keydown', onKeyDown);
       if (openSheetStack.at(-1) === sheetId && prev instanceof HTMLElement && prev.isConnected) {
         prev.focus({ preventScroll: true });
       }
@@ -143,6 +154,10 @@ export function BottomSheet({
 
     const onTouchStart = (e: TouchEvent) => {
       if (!dismissibleRef.current || e.touches.length !== 1) {
+        reset();
+        return;
+      }
+      if (e.target instanceof Element && e.target.closest('textarea, input, [contenteditable="true"], [data-sheet-no-drag]')) {
         reset();
         return;
       }
@@ -256,30 +271,31 @@ export function BottomSheet({
             : undefined
         }
       >
-        {dismissible && (
-          <button
-            type="button"
-            className={styles.closeBtn}
-            onClick={onClose}
-            aria-label={t('common.close')}
-            data-testid={testId ? `${testId}-close` : undefined}
-          >
-            <IconX size={20} />
-          </button>
-        )}
         <div className={styles.handleBar} data-sheet-drag-handle="true" aria-hidden="true">
           <span className={styles.handle} />
         </div>
-        {(title || headerAction) && (
+        {(title || headerAction || dismissible) && (
           <div className={styles.header} data-sheet-drag-handle="true">
+            {dismissible && (
+              <button
+                type="button"
+                className={styles.closeBtn}
+                onClick={onClose}
+                aria-label={t('common.close')}
+                data-testid={testId ? `${testId}-close` : undefined}
+              >
+                <IconX size={20} />
+              </button>
+            )}
             <div className={styles.headerText}>
-              {title && <h2 className={styles.title}>{title}</h2>}
+              {title && <h2 className={styles.title} title={title}>{title}</h2>}
               {subtitle && <p className={styles.subtitle}>{subtitle}</p>}
             </div>
             {headerAction && <div className={styles.headerActions}>{headerAction}</div>}
           </div>
         )}
         <div className={styles.body}>{children}</div>
+        {footer && <div className={styles.footer}>{footer}</div>}
       </div>
     </div>,
     document.body,

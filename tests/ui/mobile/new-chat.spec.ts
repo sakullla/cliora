@@ -373,7 +373,7 @@ test('a hundred projects: last used first, only the visible ones drawn, found by
   await page.goto(baseUrl);
   await page.getByTestId('home-new-chat-fab').click();
   await page.getByTestId('new-chat-project').click();
-  const rows = page.locator('[data-testid^="new-chat-project-"]:not(input)');
+  const rows = page.getByTestId('new-chat-places').locator('[data-index] > button');
   await expect(rows.first()).toContainText('/srv/customers/north/site');
   await expect(rows.nth(1)).toContainText('/srv/customers/south/site');
   await expect(rows.nth(2)).toContainText('app-99');
@@ -386,8 +386,141 @@ test('a hundred projects: last used first, only the visible ones drawn, found by
   await page.getByTestId('new-chat-project-search').fill('site south');
   await expect(rows).toHaveCount(1);
   await expect(rows).toBeInViewport({ ratio: 1 });
-  await rows.click();
+  await expect(rows.locator('mark').filter({ hasText: 'south' })).toHaveCount(1);
+  await page.getByTestId('new-chat-project-search-clear').click();
+  await expect(rows.first()).toContainText('/srv/customers/north/site');
+  const query = page.getByTestId('new-chat-project-search');
+  await query.dispatchEvent('compositionstart');
+  await query.fill('site south');
+  await query.press('Enter');
+  await expect(query).toBeVisible();
+  await query.dispatchEvent('compositionend');
+  await query.press('Enter');
   await expect(page.getByTestId('new-chat-project')).toContainText('/srv/customers/south/site');
+});
+
+test('keyboard room, editing a selection with a template, tool lookup and changing the launch directory', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  const adapters = Array.from({ length: 12 }, (_, i) => tool(`cli-${i}`, { name: `Agent ${i}`, acpYoloSupported: true }));
+  await installBridge(page, { pendingMode: 'none', mockVisualViewport: true, allowPersistentRules: true, rpcResults: catalog({ adapters }) });
+  await page.goto(baseUrl);
+  await page.getByTestId('home-new-chat-fab').click();
+  const input = page.getByTestId('new-chat-prompt-input');
+  await expect(page.getByTestId('new-chat-tool')).toBeVisible();
+  await page.evaluate(() => (window as any).__SET_VISUAL_VIEWPORT__(320));
+  await expect.poll(async () => (await page.getByTestId('new-chat-submit-btn').boundingBox())!.y).toBeLessThan(280);
+  await expect(page.getByTestId('new-chat-resume-quick')).toBeInViewport({ ratio: 1 });
+  await expect(input).toBeInViewport({ ratio: 1 });
+  const compactHeight = (await input.boundingBox())!.height;
+  await page.getByTestId('new-chat-expand').click();
+  await expect.poll(async () => (await input.boundingBox())!.height).toBeGreaterThan(compactHeight + 32);
+  await input.fill('Before replace after');
+  await input.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(7, 14));
+  await page.getByTestId('new-chat-prompt-picker-btn').click();
+  await page.getByTestId('new-chat-prompt-tpl-tpl-sec').click();
+  await expect(input).toHaveValue(/^Before Run deploy .* safely\. after$/);
+  await expect(input).toBeFocused();
+  await back(page);
+  await expect(page.getByTestId('new-chat-tool')).toBeVisible();
+  await page.evaluate(() => (window as any).__SET_VISUAL_VIEWPORT__(640));
+  await page.getByTestId('new-chat-tool').click();
+  const search = page.getByTestId('new-chat-tool-search');
+  await search.fill('cli-11');
+  await expect(page.getByTestId('new-chat-tool-cli-11').locator('mark')).toHaveText('cli-11');
+  await search.press('Enter');
+  await expect(page.getByTestId('new-chat-tool')).toContainText('Agent 11');
+  await openOptions(page);
+  await page.getByTestId('new-chat-yolo').click();
+  await back(page);
+  await expect(page.getByTestId('new-chat-yolo-notice')).toBeVisible();
+  await page.getByTestId('new-chat-project').click();
+  await page.getByTestId('new-chat-project-older').click();
+  await expect(page.getByTestId('new-chat-yolo-notice')).toHaveCount(0);
+  await expect(input).toHaveValue(/^Before Run deploy .* safely\. after$/);
+  expect(await launches(page)).toHaveLength(0);
+});
+
+test('folder search uses the current listing, retries an error and accepts a single quoted Windows path', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', rpcResults: catalog() });
+  await page.addInitScript(() => {
+    const bridge = (window as any).__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    let failOnce = true;
+    bridge.invoke = async (cmd: string, args: any) => {
+      const result = await invoke(cmd, args);
+      if (cmd === 'mobile_send_rpc' && args.request.method === 'list_directories') {
+        if (failOnce) {
+          failOnce = false;
+          throw { code: 'invalid_request', message: 'Directory unavailable' };
+        }
+        const parent = result.payload.parent;
+        if (parent === '/home/dev') result.payload.items = Array.from({ length: 10 }, (_, i) => parent + '/app-' + i);
+      }
+      return result;
+    };
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('home-new-chat-fab').click();
+  const project = page.getByTestId('new-chat-project');
+  await project.click();
+  await page.getByTestId('new-chat-browse-btn').click();
+  await page.getByTestId('new-chat-folder-retry').click();
+  const query = page.getByTestId('new-chat-folder-search');
+  await query.fill('app-6');
+  await expect(page.getByTestId('new-chat-folders').locator('mark')).toHaveText('app-6');
+  await query.press('Enter');
+  await expect(page.getByTestId('new-chat-folder-path')).toHaveText('/home/dev/app-6');
+  await page.getByTestId('new-chat-folder-up').click();
+  await expect(query).toHaveValue('');
+  await back(page);
+  await page.getByTestId('new-chat-path-btn').click();
+  const field = page.getByTestId('new-chat-custom-path');
+  const use = page.getByTestId('new-chat-path-use');
+  const paste = (value: string) => field.evaluate((el: HTMLInputElement, value) => {
+    el.select();
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', value);
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  }, value);
+  await paste('one\ntwo');
+  await expect(use).toBeDisabled();
+  await paste('"D:\\Project Files"');
+  await expect(field).toHaveValue('D:\\Project Files');
+  await use.click();
+  await expect(project).toContainText('D:\\Project Files');
+});
+
+test('resume from the compose page keeps the draft, reads beyond fifty items and goes back one level', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await page.addInitScript(() => {
+    const bridge = (window as any).__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    bridge.invoke = async (cmd: string, args: any) => {
+      const result = await invoke(cmd, args);
+      if (cmd === 'mobile_send_rpc' && args.request.method === 'overview_history_list') {
+        const { offset, limit } = args.request.params;
+        const first = result.payload.items[0];
+        result.payload.items = Array.from({ length: 58 }, (_, i) => ({
+          ...first, id: 'hist-' + i, nativeId: 'past-' + i, title: 'Previous session ' + i,
+        })).slice(offset, offset + limit);
+      }
+      return result;
+    };
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('home-new-chat-fab').click();
+  const input = page.getByTestId('new-chat-prompt-input');
+  await input.fill('Continue the review');
+  const resume = page.getByTestId('new-chat-resume-quick');
+  await resume.click();
+  await back(page);
+  await expect(input).toHaveValue('Continue the review');
+  await resume.click();
+  await page.getByTestId('new-chat-resume-more').click();
+  await page.getByTestId('new-chat-resume-item-hist-57').click();
+  await expect(page.getByTestId('new-chat-resume-banner')).toContainText('Previous session 57');
+  await expect(input).toHaveValue('Continue the review');
+  expect(await launches(page)).toHaveLength(0);
 });
 
 test('each desktop keeps its own draft, also after a reload', async ({ page }) => {
@@ -584,6 +717,28 @@ const switchHost = async (page: Page, host: string) => {
   await page.getByTestId('host-switcher-pill').click();
   await page.getByTestId(`host-switch-${host}`).click();
 };
+
+test('pasting into a new chat adds the image and a preview never removes or sends it', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await page.goto(baseUrl);
+  await page.getByTestId('home-new-chat-fab').click();
+  const input = page.getByTestId('new-chat-prompt-input');
+  await input.fill('Keep this draft');
+  await input.evaluate((node, bytes) => {
+    const files = new DataTransfer();
+    files.items.add(new File([new Uint8Array(bytes)], 'pasted.png', { type: 'image/png' }));
+    node.dispatchEvent(new ClipboardEvent('paste', { cancelable: true, bubbles: true, clipboardData: files }));
+  }, [...PIXEL]);
+  await page.getByTestId('new-chat-attachment-preview-0').click();
+  await expect(page.getByTestId('media-lightbox')).toContainText('pasted.png');
+  await page.goBack();
+  await expect(page.getByTestId('media-lightbox')).toHaveCount(0);
+  await expect(input).toHaveValue('Keep this draft');
+  await expect(page.getByTestId('new-chat-attachment-list')).toContainText('pasted.png');
+  await page.getByTestId('new-chat-attachment-remove-0').click();
+  await expect(page.getByTestId('new-chat-attachment-list')).toHaveCount(0);
+  expect(await launches(page)).toHaveLength(0);
+});
 
 test('an image that is still processed holds the start back and is then sent', async ({ page }) => {
   await installBridge(page, { pendingMode: 'none' });

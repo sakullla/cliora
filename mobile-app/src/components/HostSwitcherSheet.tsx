@@ -3,6 +3,7 @@ import type { ConnectionStatus, HostProfileSummary } from '../types/companion';
 import { BottomSheet } from './BottomSheet';
 import { IconCheck, IconPlus } from './Icons';
 import { ListGroup, ListRow } from './ui';
+import { useHostFilter } from './useHostFilter';
 import styles from './HostSwitcherSheet.module.css';
 
 type HostSwitcherSheetProps = {
@@ -30,11 +31,13 @@ export function HostSwitcherSheet({
   onClose,
 }: HostSwitcherSheetProps) {
   const { t } = useMobileI18n();
+  const filter = useHostFilter(hosts, open);
 
   return (
     <BottomSheet open={open} onClose={onClose} title={t('home.switchHostTitle')} testId="host-switcher-sheet">
+      {filter.search}
       <ListGroup>
-        {hosts.map((host) => {
+        {filter.rows.map((host) => {
           const active = host.hostId === activeHostId;
           const status = connectionStatusByHost[host.hostId] ?? (active ? connectionStatus : null);
           const state = host.enabled === false ? 'disabled' : status?.state ?? 'host_offline';
@@ -50,8 +53,7 @@ export function HostSwitcherSheet({
             <ListRow
               key={host.hostId}
               icon={<span className={styles.dot} data-conn-state={state} />}
-              title={host.hostName}
-              note={note || undefined}
+              {...filter.identity(host, note)}
               current={active}
               end={(waiting > 0 || active) && (
                 <span className={styles.end}>

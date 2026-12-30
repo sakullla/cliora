@@ -1,0 +1,213 @@
+.measures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+}
+
+.measures button {
+  min-height: var(--touch-min);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-0_5);
+  border-radius: var(--radius-lg);
+  padding: var(--space-2);
+  font-size: var(--fs-caption);
+  line-height: 1.35;
+  text-align: start;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+.measures strong {
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-heading);
+  color: var(--text);
+  letter-spacing: -0.02em;
+}
+
+.measures [aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--accent-ink);
+}
+
+.measures [aria-pressed="true"] strong {
+  color: inherit;
+}
+
+.caution {
+  font-size: var(--fs-control);
+  color: var(--warning);
+  margin-bottom: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.totals,
+.head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: var(--touch-min);
+  font-size: var(--fs-control);
+  color: var(--text-3);
+}
+
+.totals span:last-child,
+.more {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--accent-ink);
+  font-weight: var(--fw-medium);
+}
+
+.trend {
+  margin-top: var(--space-1);
+  margin-bottom: var(--space-3);
+}
+
+.plot {
+  position: relative;
+  height: calc(2 * var(--touch-min));
+}
+
+.bars,
+.plot input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.plot input {
+  appearance: none;
+  margin: 0;
+  opacity: 0;
+  cursor: ew-resize;
+  touch-action: pan-y;
+}
+
+.plot input::-webkit-slider-thumb {
+  appearance: none;
+  width: calc(100% / var(--bar-count));
+  height: var(--touch-min);
+}
+
+.plot input::-moz-range-thumb {
+  width: calc(100% / var(--bar-count));
+  height: var(--touch-min);
+}
+
+.plot:focus-within {
+  outline: var(--focus-ring);
+  outline-offset: var(--space-1);
+  border-radius: var(--radius);
+}
+
+.bars {
+  display: flex;
+  justify-content: space-evenly;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.bars span {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--radius-xs);
+}
+
+.bars i {
+  width: 82%;
+  max-width: var(--space-8);
+  min-height: var(--space-0_5);
+  background: var(--accent-bright);
+  opacity: 0.54;
+  border-radius: var(--radius-xs);
+}
+
+.bars span[data-empty] i {
+  background: var(--text-3);
+}
+
+.bars span[data-selected] {
+  background: var(--selected);
+}
+
+.bars span[data-selected] i {
+  background: var(--accent);
+  opacity: 1;
+}
+
+.readout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--fs-control);
+  color: var(--text-2);
+}
+
+.readout b {
+  margin-left: var(--space-2);
+  color: var(--text);
+}
+
+.head > button {
+  font-weight: var(--fw-semibold);
+}
+
+.groups [role="search"] {
+  margin: var(--space-1) 0;
+}
+
+.more {
+  min-height: var(--touch-min);
+  font-size: var(--fs-control);
+  justify-content: center;
+  width: 100%;
+}
+
+.none {
+  color: var(--text-3);
+  padding: var(--space-4) 0;
+  text-align: center;
+}
+
+.detail {
+  margin: var(--space-1) 0;
+}
+
+.detail > div {
+  min-height: var(--touch-min);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  color: var(--text-2);
+}
+
+.detail dd {
+  margin: 0;
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.detail > div:first-child {
+  font-size: var(--fs-heading);
+}
+
+.detail > div:first-child dd {
+  color: var(--accent-ink);
+}

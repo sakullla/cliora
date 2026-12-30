@@ -36,6 +36,15 @@ export function stepTitle(entry: ProcessRichEntry, directory: string, t: Transla
   }
 }
 
+/** Search the same title and output that a step can show in the conversation. */
+export function stepSearchText(entry: ProcessRichEntry, directory: string, t: Translate) {
+  const title = stepTitle(entry, directory, t);
+  if (entry.kind === 'tool') return [title, entry.output?.text, ...(entry.content ?? [])
+    .map(part => part.type === 'text' ? part.text : part.type === 'diff' ? part.path : '')].filter(Boolean).join('\n');
+  if (entry.kind === 'message') return visibleMessageText(entry) || title;
+  return title;
+}
+
 /** What the search inside a conversation looks at. */
 export function segmentSearchText(segment: TimelineSegment, directory: string, t: Translate): string {
   switch (segment.kind) {
@@ -57,11 +66,7 @@ export function segmentSearchText(segment: TimelineSegment, directory: string, t
       return segment.items.map(visibleMessageText).join('\n');
     case 'process':
       return processRichEntries(segment)
-        .map((entry) => {
-          const title = stepTitle(entry, directory, t);
-          if (entry.kind === 'tool') return `${title} ${entry.output?.text ?? ''}`;
-          return entry.kind === 'message' ? `${title} ${entry.text}` : title;
-        })
+        .map(entry => stepSearchText(entry, directory, t))
         .join('\n');
     case 'subagent':
       return [subagentTitle(segment), segment.item.title, segment.item.description, segment.item.summary]

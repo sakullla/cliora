@@ -3,6 +3,9 @@ import styles from './List.module.css';
 
 type ListGroupProps = {
   title?: string;
+  count?: string;
+  rowsClassName?: string;
+  inset?: boolean;
   /** One sentence below the rows. */
   note?: ReactNode;
   children: ReactNode;
@@ -10,12 +13,12 @@ type ListGroupProps = {
 };
 
 /** Rows that belong together. Space separates groups: no frame, no rules between rows. */
-export function ListGroup({ title, note, children, testId }: ListGroupProps) {
+export function ListGroup({ title, count, inset, note, rowsClassName, children, testId }: ListGroupProps) {
   const titleId = useId();
   return (
-    <section className={styles.group} aria-labelledby={title ? titleId : undefined} data-testid={testId}>
-      {title && <h2 id={titleId} className={styles.groupTitle}>{title}</h2>}
-      <div className={styles.rows}>{children}</div>
+    <section className={styles.group} aria-labelledby={title ? titleId : undefined} data-testid={testId} data-inset={inset || undefined}>
+      {title && <h2 id={titleId} className={styles.groupTitle}>{title}{count && <span>{count}</span>}</h2>}
+      <div className={`${styles.rows} ${rowsClassName ?? ''}`}>{children}</div>
       {note && <p className={styles.groupNote}>{note}</p>}
     </section>
   );
@@ -23,6 +26,7 @@ export function ListGroup({ title, note, children, testId }: ListGroupProps) {
 
 type ListRowProps = {
   title: ReactNode;
+  wrapTitle?: boolean;
   /** The second line. */
   note?: ReactNode;
   /** Shows the whole note over several lines, for an explanation. Lists of sessions or files keep one line. */
@@ -40,12 +44,12 @@ type ListRowProps = {
   testId?: string;
 };
 
-export function ListRow({ title, note, wrapNote, icon, end, onClick, disabled, danger, current, testId }: ListRowProps) {
+export function ListRow({ title, wrapTitle, note, wrapNote, icon, end, onClick, disabled, danger, current, testId }: ListRowProps) {
   const content = (
     <>
       {icon && <span className={styles.icon}>{icon}</span>}
       <span className={styles.text}>
-        <span className={styles.title}>{title}</span>
+        <span className={styles.title} data-wrap={wrapTitle || undefined}>{title}</span>
         {note && <span className={wrapNote ? styles.noteWrap : styles.note}>{note}</span>}
       </span>
       {end && <span className={styles.end}>{end}</span>}

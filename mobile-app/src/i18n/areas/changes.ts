@@ -144,6 +144,13 @@ export const changesZh = {
   'git.conflictAborted': '合并有冲突，已自动中止，目标工作树没有变化：',
   'git.keepConflictsHandoff': '保留冲突并交给 AI',
   'git.conflictHandedOff': '已保留冲突，说明已写入对话草稿',
+  'changes.filterFiles': '搜索文件名或路径',
+  'changes.withNotes': '有批注',
+  'changes.filtered': '{{count}} / {{total}} 个文件',
+  'changes.clearFilters': '清除筛选',
+  'changes.noMatch': '没有匹配的文件',
+  'changes.find': '搜索可见代码',
+  'changes.matchingLines': '第 {{current}} / {{total}} 个匹配行',
 } as const;
 
 export const changesEn: Record<keyof typeof changesZh, string> = {
@@ -290,4 +297,11 @@ export const changesEn: Record<keyof typeof changesZh, string> = {
   'git.conflictAborted': 'The merge had conflicts and was aborted. The target worktree is unchanged:',
   'git.keepConflictsHandoff': 'Keep conflicts for the AI',
   'git.conflictHandedOff': 'Conflicts kept. The instructions are in the chat draft.',
+  'changes.filterFiles': 'Find a file or path',
+  'changes.withNotes': 'With notes',
+  'changes.filtered': '{{count}} of {{total}} files',
+  'changes.clearFilters': 'Clear filters',
+  'changes.noMatch': 'No matching files',
+  'changes.find': 'Find in visible code',
+  'changes.matchingLines': 'Matching line {{current}} of {{total}}',
 };

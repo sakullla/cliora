@@ -176,6 +176,7 @@ function acpMetaSignature(snap: AcpSessionSnapshot): string {
     snap.toolId,
     snap.directory,
     snap.info?.title ?? '',
+    snap.nativeSessionId ?? '',
     snap.customTitle ?? '',
     snap.archived ? '1' : '0',
     String(snap.pending?.length ?? 0),
@@ -920,7 +921,7 @@ export class MobileSessionStore {
       delete cache.endedSessions[snap.id];
     }
     this.maybeRecordObservedConfig(hostId, snap);
-    if (prevSig !== acpMetaSignature(snap) || !wasHydrated) {
+    if (prevSig !== acpMetaSignature(snap) || !wasHydrated || prevHistory?.hasMoreHistory !== nextPagination.hasMoreHistory) {
       this.rebuildAcpList(hostId);
       this.emitSet(this.acpListListeners.get(hostId));
     }
@@ -990,6 +991,10 @@ export class MobileSessionStore {
       cache.acpSessions[sessionId] = nextSnap;
     }
     this.setHistoryPagination(cache, hostId, sessionId, nextPagination);
+    if (prevPagination?.hasMoreHistory && !nextPagination.hasMoreHistory) {
+      this.rebuildAcpList(hostId);
+      this.emitSet(this.acpListListeners.get(hostId));
+    }
     if (changed) {
       this.emitSet(this.acpSessionListeners.get(this.sessionKey(hostId, sessionId)));
     }

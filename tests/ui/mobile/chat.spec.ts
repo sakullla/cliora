@@ -232,6 +232,49 @@ test('closing a session asks first', async ({ page }) => {
 
 const step = (content: string, status: string) => ({ content, status, priority: 'medium' });
 
+test('a long draft with pictures and a queue keeps both send modes and the conversation above the keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await openChat(page, {
+    mockVisualViewport: true, sessionState: 'running', initialQueue: [{ id: 'q-1', text: 'Read this' }],
+    snapshot: {
+      plan: [step('Review the plan', 'in_progress'), step('Fix the tests', 'pending')],
+      background: { known: true, items: [{ kind: 'tool', id: 'bg', title: 'Read code', state: 'running', session: null }] },
+    },
+  });
+  const input = page.getByTestId('chat-composer-input');
+  const draft = 'Keep a few lines of text here.\n'.repeat(10);
+  await page.getByTestId('composer-image-input').setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: PNG });
+  await expect(page.getByTestId('composer-image-strip').locator('img')).toHaveCount(1);
+  await input.fill(draft);
+  for (const height of [340, 268, 640]) {
+    await page.evaluate(h => (window as any).__SET_VISUAL_VIEWPORT__(h), height);
+    await expect.poll(() => page.getByTestId('chat-screen').evaluate(el => el.clientHeight)).toBe(height);
+    const boxes = await page.evaluate(() => Object.fromEntries([
+      'chat-scroll-container', 'composer-queue-strip', 'composer-steer-toggle', 'composer-mode-queue',
+      'composer-image-strip', 'chat-composer-input', 'composer-queue-btn', 'composer-stop-btn',
+    ].map(id => {
+      const el = document.querySelector(`[data-testid="${id}"]`)!;
+      const { top, bottom, height, left, right } = el.getBoundingClientRect();
+      return [id, { top, bottom, height, left, right }];
+    })));
+    expect(boxes['chat-scroll-container'].height, JSON.stringify(boxes)).toBeGreaterThanOrEqual(54);
+    for (const box of Object.values(boxes)) {
+      expect(box.top).toBeGreaterThanOrEqual(0);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.bottom).toBeLessThanOrEqual(height);
+      expect(box.left).toBeGreaterThanOrEqual(0);
+      expect(box.right).toBeLessThanOrEqual(360);
+    }
+    await expect(input).toHaveValue(draft);
+  }
+  await page.getByTestId('chat-plan-line').click();
+  await expect(page.getByTestId('chat-plan-sheet')).toBeVisible();
+  await closeSheet(page, 'chat-plan-sheet');
+  await page.getByTestId('composer-steer-toggle').click();
+  await expect(page.getByTestId('composer-steer-toggle')).toHaveAttribute('aria-checked', 'true');
+  await expect(input).toHaveValue(draft);
+});
+
 test('a plan is one line until every step is completed or skipped, and stays while one has failed', async ({ page }) => {
   await openChat(page, { snapshot: { plan: [step('Read tests', 'completed'), step('Move checks', 'in_progress'), step('Update notes', 'pending')] } });
   const line = page.getByTestId('chat-plan-line');
@@ -351,8 +394,134 @@ test('queued messages can be edited, moved and removed', async ({ page }) => {
   await page.getByTestId('queue-down-q-1').click();
   await expect(page.locator('[data-testid^="queue-item-"]').first()).toContainText('Second');
   await page.getByTestId('queue-remove-q-1').click();
+  expect(await calls(page, 'acp_queue_remove')).toHaveLength(0);
+  await page.getByTestId('queue-remove-confirm').click();
   await expect(page.getByTestId('queue-item-q-1')).toHaveCount(0);
 });
+
+test('the queue shows attachment-only and computer edits, pauses, preserves whitespace and rescues a changed edit', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await openChat(page, {
+    sessionState: 'running', mockVisualViewport: true,
+    initialQueue: [
+      { id: 'pic', text: '', attachments: [{ kind: 'image', name: 'layout.png' }] },
+      { id: 'q2', text: 'From my computer', editing: true },
+    ],
+  });
+  const draft = page.getByTestId('chat-composer-input');
+  await draft.fill('Draft');
+  await page.getByTestId('composer-queue-strip').click();
+  const pause = page.getByTestId('queue-pause-toggle-btn');
+  await pause.click();
+  await expect(pause).toHaveAttribute('aria-checked', 'true');
+  await page.getByTestId('queue-open-q2').click();
+  await expect(page.getByTestId('queue-edit-q2')).toHaveCount(0);
+  const picture = page.getByTestId('queue-open-pic');
+  await expect(picture).toContainText('layout.png');
+  await picture.click();
+  const edit = page.getByTestId('queue-edit-pic');
+  const input = page.getByTestId('queue-edit-input-pic');
+  await edit.click();
+  await input.fill('  Check this\n');
+  await page.evaluate(() => (window as any).__SET_VISUAL_VIEWPORT__(290));
+  const save = page.getByTestId('queue-save-pic');
+  await expect.poll(async () => {
+    const box = (await save.boundingBox())!;
+    return box.y + box.height;
+  }).toBeLessThanOrEqual(290);
+  await input.press('Control+Enter');
+  await expect(picture).toContainText('Check this');
+  expect((await calls(page, 'acp_queue_update'))[0].params.text).toBe('  Check this\n');
+  await page.evaluate(() => (window as any).__SET_VISUAL_VIEWPORT__(640));
+  await edit.click();
+  await input.fill('Latest text');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('queue-discard')).toBeVisible();
+  await page.getByTestId('chat-queue-sheet').getByRole('button', { name: '继续编辑' }).click();
+  await expect(input).toHaveValue('Latest text');
+  await emit(page, 30, { kind: 'queue', queue: { items: [], paused: false, error: '' } });
+  await page.getByTestId('queue-recover').click();
+  await expect(draft).toHaveValue('Draft\n\nLatest text');
+  expect(await calls(page, 'acp_queue_update')).toHaveLength(1);
+  expect(await calls(page, 'acp_queue_send_now')).toHaveLength(0);
+});
+
+test('thumbnails open a gallery, including at their center, and remove is a separate target', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await openChat(page);
+  await page.getByTestId('chat-composer-input').fill('A draft');
+  await page.getByTestId('composer-image-input').setInputFiles([
+    { name: 'review.png', mimeType: 'image/png', buffer: PNG },
+    { name: 'next.png', mimeType: 'image/png', buffer: PNG },
+  ]);
+  const strip = page.getByTestId('composer-image-strip');
+  const preview = strip.getByRole('button', { name: /预览图片 review/ });
+  const remove = strip.getByRole('button', { name: /移除图片 review/ });
+  await expect(strip.locator('img')).toHaveCount(2);
+  const a = (await preview.boundingBox())!;
+  const b = (await remove.boundingBox())!;
+  expect(a.x + a.width).toBeLessThanOrEqual(b.x);
+  expect(Math.min(a.width, a.height, b.width, b.height)).toBeGreaterThanOrEqual(44);
+  await preview.locator('img').click();
+  const box = page.getByTestId('media-lightbox');
+  await expect(box).toContainText('review.png');
+  await expect(page.getByTestId('media-lightbox-close')).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(box).toContainText('next.png');
+  await expect(box).toContainText('2 / 2');
+  await page.getByTestId('media-zoom-in').click();
+  await expect(page.getByTestId('media-zoom-reset')).toHaveText('125%');
+  await page.getByTestId('media-previous').click();
+  await expect(box).toContainText('review.png');
+  await expect(page.getByTestId('media-zoom-reset')).toHaveText('100%');
+  await page.mouse.move(280, 250);
+  await page.mouse.down();
+  await page.mouse.move(95, 247, { steps: 6 });
+  await page.mouse.up();
+  await expect(box).toContainText('next.png');
+  await page.keyboard.press('Escape');
+  await expect(preview).toBeFocused();
+  await expect(strip.locator('img')).toHaveCount(2);
+  await remove.click();
+  await expect(strip.locator('img')).toHaveCount(1);
+  await expect(strip).toContainText('next.png');
+  await expect(page.getByTestId('chat-composer-input')).toHaveValue('A draft');
+  expect(await calls(page, 'acp_send_prompt')).toHaveLength(0);
+  await assertNoHorizontalOverflow(page, 'image-strip');
+});
+
+for (const run of [false, true]) {
+  test(`a picture being read blocks ${run ? 'queueing' : 'sending'} and cancellation cannot append it later`, async ({ page }) => {
+    await page.addInitScript(() => {
+      const read = FileReader.prototype.readAsDataURL;
+      const held: Array<() => void> = [];
+      FileReader.prototype.readAsDataURL = function (file) { held.push(() => read.call(this, file)); };
+      (window as any).finishReading = () => { for (const next of held.splice(0)) next(); };
+    });
+    await openChat(page, { sessionState: run ? 'running' : 'ready' });
+    const method = run ? 'acp_queue_add' : 'acp_send_prompt';
+    const input = page.getByTestId('chat-composer-input');
+    const send = page.getByTestId(run ? 'composer-queue-btn' : 'composer-send-btn');
+    const files = page.getByTestId('composer-image-input');
+    await input.fill('Include this');
+    await files.setInputFiles({ name: 'first.png', mimeType: 'image/png', buffer: PNG });
+    await expect(send).toBeDisabled();
+    await input.press('Control+Enter');
+    await page.getByTestId('composer-image-processing').getByRole('button').click();
+    await expect(send).toBeEnabled();
+    await files.setInputFiles({ name: 'actual.png', mimeType: 'image/png', buffer: PNG });
+    await expect(send).toBeDisabled();
+    await page.evaluate(() => (window as any).finishReading());
+    const strip = page.getByTestId('composer-image-strip');
+    await expect(strip).toContainText('actual.png');
+    await expect(strip.locator('img')).toHaveCount(1);
+    expect(await calls(page, method)).toHaveLength(0);
+    await send.click();
+    await expect.poll(() => calls(page, method)).toHaveLength(1);
+    const [delivery] = await calls(page, method);
+    expect(delivery.params.attachments).toHaveLength(1);
+  });
+}
 
 test('a picture and the text of a draft stay while a request is answered', async ({ page }) => {
   await installBridge(page, { pendingMode: 'access' });
@@ -417,6 +586,116 @@ async function switchTo(page: Page, id: string) {
   await page.getByTestId(`conversation-row-${id}`).dispatchEvent('click');
   await expect(page.getByTestId('chat-title')).toContainText(id === 'acp-main' ? 'Authz Refactor' : 'Fix the flaky upload test');
 }
+
+test('the file and command buttons keep the caret and cancel without inserting a temporary token', async ({ page }) => {
+  await openChat(page);
+  const input = page.getByTestId('chat-composer-input');
+  const choose = async (kind: string) => {
+    await page.getByTestId('composer-add-btn').click();
+    await page.getByTestId('composer-' + kind + '-btn').click();
+    await expect(page.getByTestId('composer-picker')).toBeVisible();
+  };
+  await input.fill('先检查再测试');
+  await input.evaluate((el: HTMLTextAreaElement) => { el.setSelectionRange(3, 3); });
+  await choose('mention');
+  await expect(input).toHaveValue('先检查再测试');
+  await page.getByTestId('composer-picker-close').click();
+  await expect(input).toHaveValue('先检查再测试');
+  await choose('mention');
+  const search = page.getByTestId('composer-picker-input');
+  await search.fill('auth');
+  await page.getByTestId('mention-file-src/authz.rs').click();
+  await expect(input).toHaveValue('先检查 @src/authz.rs 再测试');
+  await choose('command');
+  await search.fill('compact');
+  await search.press('Enter');
+  await expect(input).toHaveValue('/compact 先检查 @src/authz.rs 再测试');
+  expect(await calls(page, 'acp_send_prompt')).toHaveLength(0);
+});
+
+test('inline mentions never accept an earlier file list, recover errors and quote paths', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await page.addInitScript(() => {
+    const win = window as any;
+    const bridge = win.__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    bridge.invoke = async (cmd: string, args: any) => {
+      const result = await invoke(cmd, args);
+      if (cmd === 'mobile_send_rpc' && args.request.method === 'acp_list_files') {
+        const q = args.request.params.query;
+        if (q === 'slow') await new Promise(resolve => { win.done = resolve; });
+        if (q === 'final' && !win.failedOnce) {
+          win.failedOnce = true;
+          throw { message: 'Try later', code: 'internal_error' };
+        }
+        result.payload.files.files = [q + '/test file.rs'];
+      }
+      return result;
+    };
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('conversation-row-acp-main').click();
+  const input = page.getByTestId('chat-composer-input');
+  await input.fill('Check @first');
+  await expect(page.getByTestId('mention-file-first/test file.rs')).toBeVisible();
+  await input.fill('Check @slow');
+  await expect(page.getByTestId('mention-file-first/test file.rs')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => typeof (window as any).done)).toBe('function');
+  await input.fill('Check @final');
+  await page.getByTestId('composer-files-retry').click();
+  await expect(page.getByTestId('mention-file-final/test file.rs')).toBeVisible();
+  await page.evaluate(() => (window as any).done());
+  await input.dispatchEvent('compositionstart');
+  await expect(page.getByTestId('mention-menu')).toHaveCount(0);
+  await input.dispatchEvent('compositionend');
+  await expect(page.getByTestId('mention-file-final/test file.rs')).toBeVisible();
+  await input.press('Enter');
+  await expect(input).toHaveValue('Check @"final/test file.rs" ');
+});
+
+test('a changed template needs another selection, and cancelling a delayed insert leaves the draft alone', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await page.addInitScript(() => {
+    const win = window as any;
+    const bridge = win.__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    let reads = 0;
+    bridge.invoke = async (cmd: string, args: any) => {
+      const result = await invoke(cmd, args);
+      if (cmd === 'mobile_send_rpc' && args.request.method === 'prompts_get') {
+        if (++reads === 1) result.payload.updated_at++;
+        if (reads === 2) await new Promise(resolve => { win.reply = resolve; });
+      }
+      return result;
+    };
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('conversation-row-acp-main').click();
+  const input = page.getByTestId('chat-composer-input');
+  await input.fill('Keep my draft');
+  const open = async () => {
+    await page.getByTestId('composer-add-btn').click();
+    await page.getByTestId('composer-prompts-btn').click();
+  };
+  await open();
+  const option = page.getByTestId('prompt-insert-tpl-sec');
+  await expect(option).not.toContainText('cliora-secret:');
+  await option.click();
+  const sheet = page.getByTestId('prompt-picker-sheet');
+  await expect(sheet.getByRole('alert')).toBeVisible();
+  await expect(option).toBeDisabled();
+  await expect(input).toHaveValue('Keep my draft');
+  await sheet.getByRole('alert').getByRole('button').click();
+  await option.click();
+  await expect.poll(() => page.evaluate(() => typeof (window as any).reply)).toBe('function');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await page.evaluate(() => (window as any).reply());
+  await open();
+  await expect(input).toHaveValue('Keep my draft');
+  await option.click();
+  await expect(input).toHaveValue(/^Keep my draft\nRun deploy with token/);
+});
 
 test('a prompt that arrives after another conversation was opened goes into the draft it was chosen for', async ({ page }) => {
   await openWide(page);
@@ -500,8 +779,14 @@ test('draft, picture, queue, reading place and the changes beside it are there a
   await page.getByTestId('chat-back-btn').click();
   await expect(page.getByTestId('chat-screen')).toHaveCount(0);
   await switchTo(page, 'acp-main');
+  await expect(page.getByTestId('chat-changes-pane')).toBeVisible();
   await expect.poll(async () => (await place()).index).toBe(before.index);
   await expect.poll(async () => Math.abs((await place()).y - before.y)).toBeLessThanOrEqual(2);
+  await page.getByTestId('chat-changes-btn').click();
+  await page.getByTestId('chat-back-btn').click();
+  await switchTo(page, 'acp-main');
+  await expect(input).toBeVisible();
+  await expect(page.getByTestId('chat-changes-pane')).toHaveCount(0);
 });
 
 /** Speech recognition that hears what the test says. */
@@ -794,6 +1079,59 @@ test('run status line reflects live running and compacting phases and disappears
     },
   });
   await expect(page.getByTestId('chat-run-status')).toHaveCount(0);
+});
+
+test('search reveals a collapsed step, locates a deep match and keeps it selected while replies arrive', async ({ page }) => {
+  await openChat(page, { longTimelineCount: 72, sessionState: 'running', timeline: [
+    { kind: 'message', role: 'user', id: 'm-late-ask', turnId: 'turn-late', subagent: null, text: 'Check the docs', truncated: false },
+    { kind: 'message', role: 'agent', id: 'm-late-reply', turnId: 'turn-late', subagent: null, truncated: false,
+      text: 'An initial paragraph.\n\n'.repeat(80) + 'Deep match phrase\n\n' + 'A final paragraph.\n\n'.repeat(30) },
+  ] });
+  await openSearch(page);
+  const search = page.getByTestId('chat-search-input');
+  const active = page.getByTestId('chat-timeline').locator('[data-search-active]');
+  await search.fill('policy');
+  await expect(active.locator('[data-testid^="process-toggle-"]')).toHaveAttribute('aria-expanded', 'false');
+  await expect(active.locator('mark').first()).toBeInViewport();
+  await page.getByTestId('chat-search-next').click();
+  await expect(active).toContainText('verified policy boundaries');
+  await search.fill('Deep match');
+  await expect(active.locator('mark').first()).toBeInViewport();
+  await emit(page, 11, {
+    kind: 'chunk', messageId: 'm-later', role: 'agent', turnId: 'turn-stream', truncated: false, subagent: null,
+    text: 'Deep match arrives again.',
+  });
+  await expect(page.getByTestId('chat-search-count')).toContainText('1 / 2');
+  await expect(active).toContainText('Deep match phrase');
+  await expect(active.locator('mark').first()).toBeInViewport();
+  await page.getByTestId('chat-search-next').click();
+  await expect(active).toContainText('arrives again');
+  await expect(active.locator('mark').first()).toBeInViewport();
+});
+
+test('the chat title opens the current turn and finds prompts past the excerpt or by number', async ({ page }) => {
+  await openChat(page, { longTimelineCount: 120, timeline: [
+    { kind: 'message', role: 'user', id: 'm-last', turnId: 'turn-last', subagent: null,
+      text: 'Context for the question. '.repeat(15) + 'Search past excerpt', truncated: false },
+  ] });
+  const title = page.getByTestId('chat-title-details');
+  const sheet = page.getByTestId('turn-outline-sheet');
+  const search = page.getByTestId('outline-search');
+  await expect.poll(() => fromEnd(page)).toBeLessThanOrEqual(2);
+  await title.click();
+  await expect(sheet.locator('[aria-current]')).toBeInViewport();
+  await search.fill('past excerpt');
+  await expect(sheet.locator('mark')).toContainText('past excerpt');
+  await search.fill('ALPHA_MARKER_42');
+  await search.press('Enter');
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByText('Needle keyword ALPHA_MARKER_42')).toBeInViewport();
+  await title.click();
+  await expect(search).toHaveValue('');
+  await search.fill('#1');
+  await expect(sheet.locator('[data-testid^="outline-turn-"]')).toHaveCount(1);
+  await search.press('Enter');
+  await expect(page.getByText('Refactor auth middleware and verify tests')).toBeInViewport();
 });
 
 test('turn outline lists turns with status and jumps to an earlier turn in a virtualized conversation', async ({ page }) => {

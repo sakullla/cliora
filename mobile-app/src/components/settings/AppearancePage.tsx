@@ -22,19 +22,34 @@ export function AppearancePage({ value, onChange, onBack }: AppearancePageProps)
   return (
     <Page header={<PageHeader title={t('settings.appearance')} onBack={onBack} backTestId="settings-back-btn" />}>
       <ListGroup title={t('settings.themeSection')}>
-        <div role="radiogroup" aria-label={t('settings.themeSection')}>
-          {THEMES.map((option) => (
+        <div role="radiogroup" aria-label={t('settings.themeSection')} className={styles.themeChoices}>
+          {THEMES.map((option, index) => (
             <button
               key={option}
               type="button"
               role="radio"
               aria-checked={option === value}
-              className={styles.choice}
+              className={styles.themeChoice}
+              tabIndex={option === value ? 0 : -1}
+              onKeyDown={event => {
+                const delta = ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : ['ArrowRight', 'ArrowDown'].includes(event.key) ? 1 : 0;
+                if (!delta) return;
+                event.preventDefault();
+                const next = (THEMES.length + index + delta) % THEMES.length;
+                onChange(THEMES[next]);
+                event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus();
+              }}
               onClick={() => onChange(option)}
               data-testid={`settings-theme-${option}`}
             >
-              <span>{t(`theme.${option}`)}</span>
-              {option === value && <IconCheck size={20} />}
+              <span className={styles.preview} data-option={option} aria-hidden="true">
+                <span className={styles.previewLight} />
+                <span className={styles.previewDark} />
+              </span>
+              <span className={styles.choiceName}>
+                {option === value && <IconCheck size={16} />}
+                {t(`theme.${option}`)}
+              </span>
             </button>
           ))}
         </div>

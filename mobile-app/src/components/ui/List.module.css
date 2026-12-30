@@ -3,11 +3,46 @@
 }
 
 .groupTitle {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
   padding-bottom: var(--space-1_5);
-  font-size: var(--fs-caption);
-  font-weight: var(--fw-medium);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.01em;
+  color: var(--text-2);
+}
+
+.groupTitle > span {
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--fw-regular);
   color: var(--text-3);
+}
+
+.group[data-inset] .rows {
+  margin-inline: 0;
+  padding: var(--space-1);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+}
+
+.group[data-inset] .row {
+  gap: var(--space-2_5);
+  min-height: var(--space-12);
+}
+
+.group[data-inset] .row:focus-visible {
+  outline-offset: -2px;
+}
+
+.group[data-inset] .title {
+  color: var(--text);
+}
+
+.group[data-inset] .end {
+  max-width: 32%;
+  font-size: var(--fs-caption);
 }
 
 .groupNote {
@@ -81,6 +116,11 @@ button.row:active:not(:disabled) {
 .title {
   font-size: var(--fs-body);
   font-weight: var(--fw-medium);
+}
+
+.title[data-wrap] {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .note,

@@ -1,29 +1,23 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PwaInstall } from '../hooks/usePwaInstall';
 import { useMobileI18n, type MobileMessageKey } from '../i18n/mobileI18n';
-import { mobileSessionStore } from '../lib/mobileSessionStore';
 import { isIosBrowser, isStandaloneDisplayMode } from '../lib/pwaServiceWorker';
 import {
-  buildPinnedAttentionList,
   classifyConnectionReason,
   extractDirectoryBasename,
   formatToolDisplayName,
-  groupAttention,
   isLanOnlyEndpoints,
   type AdapterCatalogLookupInput,
   type CapabilitySet,
 } from '../models/companionModels';
-import { buildHomeList, formatListTime, type HomeList, type HomeRow, type HostAttention } from '../models/homeModel';
+import { formatListTime, type HomeList, type HomeRow } from '../models/homeModel';
 import type {
-  AcpSessionSnapshot,
-  AttentionItem,
   ConnectionStatus,
   HostProfileSummary,
   RemoteSessionIndexEntry,
-  SecretApprovalReadonlyNotice,
-  WorkbenchSession,
 } from '../types/companion';
 import { BottomSheet } from './BottomSheet';
+import { CompanionGraphic } from './home/CompanionGraphic';
 import { SecretRow, SessionRow } from './home/HomeRows';
 import { usePendingDetails } from './home/usePendingDetails';
 import { usePullToRefresh } from './home/usePullToRefresh';
@@ -33,28 +27,37 @@ import {
   IconPanelRight,
   IconPlus,
   IconSettings,
+  IconSearch,
+  IconCamera,
 } from './Icons';
 import { InstallEntry } from './InstallEntry';
 import { ToolIcon } from './ToolIcon';
-import { Button, IconButton, ListGroup, ListRow, MoreMenu, Page, PageHeader } from './ui';
+import { Button, IconButton, ListGroup, ListRow, MoreMenu, Page, PageHeader, Select } from './ui';
 import styles from './HomeScreen.module.css';
 
+type RecentFilter = 'all' | 'chat' | 'terminal' | 'running' | 'ended';
+export type HomePosition = { filter: RecentFilter; scroll: number; requests: string[] };
+
+function inRecentFilter(row: HomeRow, filter: RecentFilter) {
+  switch (filter) {
+    case 'chat': return row.kind === 'acp';
+    case 'terminal': return row.kind === 'pty';
+    case 'running': return row.running;
+    case 'ended': return row.ended;
+    case 'all': return true;
+  }
+}
+
 type HomeScreenProps = {
+  positions: Map<string, HomePosition>;
   pwaInstall: PwaInstall;
   bootstrapping: boolean;
   hosts: HostProfileSummary[];
   activeHost: HostProfileSummary | null;
   connectionStatus: ConnectionStatus;
   syncState: 'pending' | 'ready' | 'failed';
-  attention: AttentionItem[];
-  /** Moves when the desktop reports other waiting requests than before. */
-  attentionRevision: number;
   /** The desktop spoke since the last summary, and a request may have been replaced by one that looks the same. */
   attentionDoubted: boolean;
-  secretNotices: SecretApprovalReadonlyNotice[];
-  otherHostsAttention: HostAttention[];
-  sessions: readonly AcpSessionSnapshot[];
-  terminals: readonly WorkbenchSession[];
   unattachedRemote: readonly RemoteSessionIndexEntry[];
   attachingId: string | null;
   adapterCatalog?: AdapterCatalogLookupInput;
@@ -74,7 +77,7 @@ type HomeScreenProps = {
   onAttachRemote: (entry: RemoteSessionIndexEntry) => void;
   onOpenNewChat: () => void;
   /** Pre-computed home list when lifted into App.tsx (avoids duplicate derivation). */
-  homeList?: HomeList;
+  homeList: HomeList;
   /** Timestamp (ms) of the local offline read-only cache currently displayed, or null when live. */
   offlineCacheAt?: number | null;
   /** Another page is open beside the list. */
@@ -115,21 +118,16 @@ function StatusLine({ text, action, onAction, testId, actionTestId }: StatusLine
 export function HomeScreen(props: HomeScreenProps) {
   const {
     activeHost,
-    attention,
-    attentionRevision,
     connectionStatus,
     hosts,
-    otherHostsAttention,
-    secretNotices,
-    sessions,
     syncState,
-    terminals,
   } = props;
   const { t, locale } = useMobileI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [sheet, setSheet] = useState<'archived' | 'remote' | null>(null);
 
   const hostId = activeHost?.hostId ?? null;
+  const [filter, setFilter] = useState<RecentFilter>(() => hostId ? props.positions.get(hostId)?.filter ?? 'all' : 'all');
   const disabled = activeHost?.enabled === false;
   const reason = classifyConnectionReason(connectionStatus.reason, {
     routeAttempts: connectionStatus.routeAttempts,
@@ -143,22 +141,53 @@ export function HomeScreen(props: HomeScreenProps) {
 
   useEffect(() => setSheet(null), [hostId]);
 
-  const computedList = useMemo(() => (
-    props.homeList ?? buildHomeList({
-      sessions,
-      terminals,
-      attention: live ? groupAttention(buildPinnedAttentionList(attention, secretNotices, 'local')) : [],
-      otherHosts: otherHostsAttention,
-      live,
-      activity: mobileSessionStore.getAcpActivity(hostId),
-      versions: mobileSessionStore.getAcpVersions(hostId),
-      revision: attentionRevision,
-    })
-  ), [props.homeList, sessions, terminals, attention, attentionRevision, secretNotices, otherHostsAttention, live, hostId]);
-  const list = props.homeList ?? computedList;
+  const list = props.homeList;
 
   const details = usePendingDetails(hostId, list.needsYou, online, props.currentSessionId ?? null, props.attentionDoubted);
   const pull = usePullToRefresh(scrollRef, online && syncState !== 'pending', props.onRefreshConversations);
+
+  const filterOptions = [
+    { value: 'all', label: t('home.filterAll') },
+    { value: 'chat', label: t('home.filterChats') },
+    { value: 'terminal', label: t('home.filterTerminals') },
+    { value: 'running', label: t('home.filterRunning') },
+    { value: 'ended', label: t('home.filterEnded') },
+  ] as const;
+  const shown = list.recent.filter(row => inRecentFilter(row, filter));
+  const choices = filterOptions.flatMap(option => {
+    const count = option.value === 'all' ? list.recent.length : list.recent.filter(row => inRecentFilter(row, option.value)).length;
+    if (option.value !== 'all' && option.value !== filter && (count === 0 || count === list.recent.length)) return [];
+    return [{ ...option, note: t('home.recentCount', { count }) }];
+  });
+  const waiting = list.needsYou.reduce((total, item) => total + item.count, list.secrets.length);
+  const requestKeys = [
+    ...list.needsYou.map(item => JSON.stringify([item.key, item.attentionId, item.need, item.count])),
+    ...list.secrets.map(item => item.key),
+  ];
+  const position = useRef<HomePosition>({ filter, scroll: 0, requests: [] });
+  const restored = useRef(false);
+  useLayoutEffect(() => {
+    position.current.filter = filter;
+    position.current.requests = requestKeys;
+    const scroller = scrollRef.current;
+    if (!hostId || !scroller || restored.current || syncState === 'pending') return;
+    restored.current = true;
+    const saved = props.positions.get(hostId);
+    if (saved && !requestKeys.some(key => !saved.requests.includes(key))) scroller.scrollTop = saved.scroll;
+  });
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    return () => {
+      if (hostId && scroller && restored.current) {
+        props.positions.set(hostId, { ...position.current, scroll: scroller.scrollTop });
+      }
+    };
+  }, [hostId, props.positions]);
+
+  function changeFilter(next: RecentFilter) {
+    setFilter(next);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }
 
   const settingsButton = (
     <IconButton label={t('home.settings')} onClick={props.onOpenSettings} testId="home-settings-btn">
@@ -181,9 +210,11 @@ export function HomeScreen(props: HomeScreenProps) {
       <Page header={<PageHeader title="Cliora" actions={settingsButton} />} testId="home-screen">
         {update}
         <div className={styles.welcome}>
-          <IconBrandLeaf size={48} />
+          <CompanionGraphic />
+          <h2>{t('home.welcomeTitle')}</h2>
           <p>{t(standaloneIos ? 'install.standalone' : 'home.welcome')}</p>
           <Button variant="primary" block onClick={props.onOpenPair} data-testid="home-pair-desktop-btn">
+            <IconCamera size={20} />
             {t('home.pairBtn')}
           </Button>
         </div>
@@ -217,7 +248,7 @@ export function HomeScreen(props: HomeScreenProps) {
       }}
     />
   );
-  const needsYou = list.needsYou.length + list.secrets.length > 0;
+  const needsYou = waiting > 0;
   const offlineCacheTime = !online && props.offlineCacheAt
     ? formatListTime(props.offlineCacheAt, Date.now(), locale, t('home.yesterday'))
     : '';
@@ -231,7 +262,8 @@ export function HomeScreen(props: HomeScreenProps) {
           type="button"
           className={styles.host}
           onClick={props.onOpenHostSwitcher}
-          aria-label={`${t('home.switchHostTitle')}: ${activeHost?.hostName ?? ''}`}
+          aria-label={[activeHost?.hostName, t(online ? 'home.switchOnline' : 'home.switchOffline'), t('home.switchHostTitle')].filter(Boolean).join(' · ')}
+          aria-haspopup="dialog"
           data-testid="host-switcher-pill"
         >
           <span className={styles.dot} data-conn-state={revoked ? 'revoked' : state} aria-hidden="true" />
@@ -279,6 +311,25 @@ export function HomeScreen(props: HomeScreenProps) {
   return (
     <section className={styles.page} data-testid="home-screen">
       {header}
+      {activeHost && (
+        <div className={styles.quick}>
+          <button type="button" onClick={props.onOpenSearch} className={styles.search} data-testid="home-search-btn">
+            <IconSearch size={18} />
+            <span>{t('search.placeholder')}</span>
+          </button>
+          {choices.length > 1 && (
+            <div className={styles.filter}>
+              <Select
+                label={t('home.recentFilter')}
+                value={filter}
+                options={choices}
+                onChange={changeFilter}
+                testId="home-filter"
+              />
+            </div>
+          )}
+        </div>
+      )}
       <div className={styles.scroll} ref={scrollRef} data-toast-room data-testid="home-scroll">
         <div className={styles.pull} style={{ height: pull.distance }} aria-hidden="true">
           {pull.distance > 0 && <span>{t(pull.ready ? 'home.pullRelease' : 'home.pullDown')}</span>}
@@ -302,21 +353,33 @@ export function HomeScreen(props: HomeScreenProps) {
         {props.handoffUnavailable && <StatusLine text={t('home.targetGone')} testId="home-target-gone" />}
 
         {needsYou && (
-          <ListGroup title={t('home.needsYou')} testId="pending-approvals-strip">
+          <ListGroup inset title={t('home.needsYou')} count={t('home.needCount', { count: waiting })} testId="pending-approvals-strip">
             {list.needsYou.map(row)}
             {list.secrets.map((secret) => <SecretRow key={secret.key} secret={secret} />)}
           </ListGroup>
         )}
-        {list.recent.length > 0 ? (
-          <ListGroup title={needsYou ? t('home.recent') : undefined} testId="conversation-list">
-            {list.recent.map(row)}
+        {shown.length > 0 ? (
+          <ListGroup inset title={t('home.recent')} count={t('home.recentCount', { count: shown.length })} testId="conversation-list">
+            {shown.map(row)}
           </ListGroup>
         ) : loading ? (
           <p className={styles.quiet} role="status">{t('common.loading')}</p>
-        ) : !needsYou && !connectionLine && (
+        ) : filter !== 'all' ? (
+          <div className={styles.empty}>
+            <p>{t('home.noMatches')}</p>
+            <Button onClick={() => changeFilter('all')} data-testid="home-clear-filter">{t('home.resetFilter')}</Button>
+          </div>
+        ) : !needsYou && !connectionLine ? (
           <div className={styles.empty} data-testid="home-empty-sessions">
-            <p>{t('home.noConversations')}</p>
+            <IconBrandLeaf size={48} />
+            <h2>{t('home.noConversations')}</h2>
             <p className={styles.quiet}>{t('home.emptyHint')}</p>
+          </div>
+        ) : !needsYou && state === 'host_offline' && !revoked && !disabled && (
+          <div className={styles.empty} data-testid="home-offline-help">
+            <CompanionGraphic offline />
+            <p className={styles.quiet}>{t('home.offlineHelp')}</p>
+            {hosts.length > 1 && <Button onClick={props.onOpenHostSwitcher}>{t('home.otherComputer')}</Button>}
           </div>
         )}
         <InstallEntry state={props.pwaInstall} />

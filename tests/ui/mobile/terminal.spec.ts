@@ -105,6 +105,90 @@ test('the hint about wide lines shows once, copying confirms itself, and reload 
   await expect.poll(replays).toBe(before + 1);
 });
 
+test('finding wrapped output pans to the actual cells, copies the logical line and follows new results', async ({ page }) => {
+  const line = '检查'.repeat(18) + '    Needle crosses the line';
+  const output = [line, 'needle again', ...Array.from({ length: 40 }, (_, i) => 'Contents of line ' + i)].join('\r\n');
+  const end = Buffer.byteLength(output);
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText: (text: string) => { (window as any).copied = text; return Promise.resolve(); },
+    } });
+  });
+  await installBridge(page, { pendingMode: 'none', mockVisualViewport: true, rpcResults: {
+    pty_replay: { kind: 'pty_replay', payload: {
+      session_id: 'pty-hidden', data_base64: Buffer.from(output).toString('base64'), start_offset: 0, end_offset: end,
+      cols: 80, rows: 24, owner: { mode: 'desktop' }, truncated: false,
+    } },
+  } });
+  await page.goto(baseUrl);
+  await page.getByTestId('terminal-row-pty-hidden').click();
+  const input = page.getByTestId('terminal-input');
+  await input.fill('keep the draft');
+  await expect(page.getByTestId('terminal-dimensions')).toContainText('80 × 24');
+  await input.press('Control+f');
+  const find = page.getByTestId('terminal-search-input');
+  const count = page.getByTestId('terminal-search-count');
+  await page.evaluate(() => (window as any).__SET_VISUAL_VIEWPORT__(320));
+  await find.fill('Needle');
+  await expect(count).toHaveText('1/2');
+  const viewport = page.getByTestId('terminal-viewport');
+  await expect.poll(() => viewport.evaluate(el => el.scrollLeft)).toBeGreaterThan(150);
+  await expect(viewport.locator('.xterm-selection > div').first()).toBeInViewport();
+  await page.getByTestId('terminal-search-copy').click();
+  await expect.poll(() => page.evaluate(() => (window as any).copied)).toBe(line);
+  await page.getByTestId('terminal-search-case').click();
+  await expect(count).toHaveText('1/1');
+  await page.evaluate(offset => (window as any).__MOBILE_TEST__.emitEvent({
+    kind: 'remote_event', payload: { host_id: 'host-studio', seq: 20, event: { event: 'pty_output', data: {
+      session_id: 'pty-hidden', offset, data_base64: btoa('\r\nNeedle on the next line'),
+    } } },
+  }), end);
+  await expect(count).toHaveText('1/2');
+  await find.press('Enter');
+  await expect(count).toHaveText('2/2');
+  await expect(viewport.locator('.xterm-selection > div').first()).toBeInViewport();
+  await page.getByTestId('terminal-search-copy').click();
+  await expect.poll(() => page.evaluate(() => (window as any).copied)).toBe('Needle on the next line');
+  await find.press('Escape');
+  await expect(find).toHaveValue('');
+  await find.press('Escape');
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('keep the draft');
+  await assertNoHorizontalOverflow(page, 'find in a wide terminal');
+});
+
+test('terminal command history filters, fills without sending, clears locally and declines a multiline paste', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await page.goto(baseUrl);
+  await page.getByTestId('terminal-row-pty-hidden').click();
+  const input = page.getByTestId('terminal-input');
+  for (const command of ['git status --short', 'git diff']) {
+    await input.fill(command);
+    await input.press('Enter');
+    await expect(input).toHaveValue('');
+  }
+  await page.getByTestId('terminal-history-btn').click();
+  const search = page.getByTestId('terminal-history-search');
+  await search.fill('short git');
+  await expect(page.getByTestId('terminal-history-item-1').locator('mark')).toHaveCount(2);
+  await search.press('Enter');
+  await expect(input).toHaveValue('git status --short');
+  await page.getByTestId('terminal-history-btn').click();
+  await page.getByTestId('terminal-history-clear').click();
+  await expect(page.getByTestId('terminal-history-btn')).toHaveCount(0);
+  const accepted = await input.evaluate(el => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', 'pwd\nls');
+    return el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  });
+  expect(accepted).toBe(false);
+  await expect(page.getByTestId('terminal-note')).toContainText('单行命令');
+  await expect(input).toHaveValue('git status --short');
+  expect(await page.evaluate(() => (window as any).__MOBILE_TEST__.getRpcLog()
+    .filter((item: any) => item.method === 'pty_write_input').length)).toBe(2);
+});
+
 test('a read-only terminal offers no input, no width change and no closing', async ({ page }) => {
   await installBridge(page, { pendingMode: 'none', permission: 'readonly' });
   await page.goto(baseUrl);

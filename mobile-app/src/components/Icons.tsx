@@ -21,6 +21,15 @@ function BaseIcon({ size = 16, children, ...props }: IconProps) {
   );
 }
 
+export function IconSearch(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <circle cx="10.5" cy="10.5" r="7" />
+      <path d="m16 16 5 5" />
+    </BaseIcon>
+  );
+}
+
 export function IconCamera(props: IconProps) {
   return (
     <BaseIcon {...props}>
@@ -331,6 +340,49 @@ export function IconMaximize(props: IconProps) {
       <polyline points="9 21 3 21 3 15" />
       <line x1="21" y1="3" x2="14" y2="10" />
       <line x1="3" y1="21" x2="10" y2="14" />
+    </BaseIcon>
+  );
+}
+
+export function IconComputer(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <rect x="2" y="3" width="20" height="14" rx="2.5" />
+      <path d="M12 17v4M8 21h8" />
+    </BaseIcon>
+  );
+}
+
+export function IconNotification(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M6 10V8a6 6 0 0 1 12 0v2c0 4 2.5 5 2.5 6.5H3.5C3.5 15 6 14 6 10ZM9.5 20a3.1 3.1 0 0 0 5 0" />
+    </BaseIcon>
+  );
+}
+
+export function IconPhone(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <rect x="5" y="2" width="14" height="20" rx="3" />
+      <path d="M10 18.5h4" />
+    </BaseIcon>
+  );
+}
+
+export function IconLanguage(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M2 5h12M8 2v3m4 0c-1 5-4 8-9 11M5 9c1.2 2.5 3 4 5 5m2 7 5-12 5 12m-8.5-3h7" />
+    </BaseIcon>
+  );
+}
+
+export function IconContrast(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor" />
     </BaseIcon>
   );
 }

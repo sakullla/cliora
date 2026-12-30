@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import { mobileApi } from '../../lib/mobileClient';
-import type { ConnectionStatus, HostProfileSummary, RouteAttemptSummary, TransportKind } from '../../types/companion';
+import type { ConnectionStatus, HostProfileSummary, RouteAttemptSummary } from '../../types/companion';
 import { BottomSheet } from '../BottomSheet';
-import { IconTrash } from '../Icons';
+import { RouteEditor } from './RouteEditor';
 import type { SettingsScreenProps } from '../SettingsScreen';
-import { Button, IconButton, ListGroup, ListRow, Page, PageHeader, Select, SwitchRow } from '../ui';
+import { Button, ListGroup, ListRow, Page, PageHeader, SwitchRow } from '../ui';
 import { hostProblem, hostState, hostSummary } from './hostState';
 import styles from './settings.module.css';
 import { stopHostPush } from './webPush';
@@ -21,17 +21,6 @@ type HostPageProps = Pick<
   /** Called after the host is gone, also when this page was left while that happened. */
   onRemoved: () => void;
 };
-
-const TRANSPORTS: TransportKind[] = ['lan', 'tailscale', 'tunnel', 'relay'];
-
-function isWsUrl(raw: string): boolean {
-  try {
-    const url = new URL(raw);
-    return (url.protocol === 'ws:' || url.protocol === 'wss:') && Boolean(url.hostname);
-  } catch {
-    return false;
-  }
-}
 
 export function HostPage({
   host, status, hosts, activeHostId, onBack, onSelectHost, onConnectHost, onToggleHostEnabled, onUpdateHostEndpoints,
@@ -199,13 +188,9 @@ export function HostPage({
         />
       </ListGroup>
 
-      <BottomSheet
-        open={sheet === 'routes'}
-        onClose={() => setSheet(null)}
-        title={t('settings.routes')}
-        testId="settings-routes-sheet"
-      >
+      {sheet === 'routes' && (
         <RouteEditor
+          onClose={() => setSheet(null)}
           host={host}
           onSave={async (endpoints) => {
             await onUpdateHostEndpoints(host.hostId, endpoints);
@@ -213,7 +198,7 @@ export function HostPage({
             onToast(t('settings.routesSaved'));
           }}
         />
-      </BottomSheet>
+      )}
 
       <BottomSheet
         open={sheet === 'diagnostics'}
@@ -258,86 +243,6 @@ export function HostPage({
         </div>
       </BottomSheet>
     </Page>
-  );
-}
-
-type RouteEditorProps = {
-  host: HostProfileSummary;
-  onSave: (endpoints: Array<{ kind: TransportKind; url: string; priority: number }>) => Promise<void>;
-};
-
-/** Mounted with the sheet, so every opening starts from the saved addresses. */
-function RouteEditor({ host, onSave }: RouteEditorProps) {
-  const { t } = useMobileI18n();
-  const errorText = useErrorText();
-  const [rows, setRows] = useState(() => host.endpoints.map(({ kind, url }, id) => ({ id, kind, url })));
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const change = (id: number, patch: { kind?: TransportKind; url?: string }) => {
-    setError(null);
-    setRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
-  };
-
-  const save = async () => {
-    const filled = rows.map((row) => ({ kind: row.kind, url: row.url.trim() })).filter((row) => row.url);
-    if (!filled.length) return setError(t('hosts.routeErrorEmpty'));
-    if (filled.some((row) => !isWsUrl(row.url))) return setError(t('hosts.routeErrorScheme'));
-    setBusy(true);
-    try {
-      await onSave(filled.map((row, priority) => ({ ...row, priority })));
-    } catch (err) {
-      setError(errorText(err));
-      setBusy(false);
-    }
-  };
-
-  return (
-    <form className={styles.stack} onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      {rows.map((row) => (
-        <div key={row.id} className={styles.route} data-testid="settings-route">
-          <div className={styles.routeHead}>
-            <Select
-              label={t('hosts.routeKindLabel')}
-              value={row.kind}
-              options={TRANSPORTS.map((value) => ({ value, label: t(`transport.${value}`) }))}
-              onChange={(kind) => change(row.id, { kind })}
-            />
-            <IconButton
-              label={t('common.delete')}
-              onClick={() => { setError(null); setRows((prev) => prev.filter(({ id }) => id !== row.id)); }}
-            >
-              <IconTrash size={18} />
-            </IconButton>
-          </div>
-          <input
-            className={styles.field}
-            type="text"
-            inputMode="url"
-            autoCapitalize="off"
-            autoCorrect="off"
-            spellCheck={false}
-            value={row.url}
-            onChange={(event) => change(row.id, { url: event.target.value })}
-            aria-label={t('hosts.routeUrlLabel')}
-            placeholder="ws://192.168.1.20:37219/ws"
-          />
-        </div>
-      ))}
-      {error && <p className={styles.error} role="alert">{error}</p>}
-      <div className={styles.actions}>
-        <Button
-          onClick={() => setRows((prev) => [
-            ...prev, { id: Math.max(-1, ...prev.map(({ id }) => id)) + 1, kind: 'lan', url: '' },
-          ])}
-          data-testid="settings-route-add"
-        >
-          {t('settings.addRoute')}
-        </Button>
-        <Button type="submit" variant="primary" disabled={busy} data-testid="settings-routes-save">
-          {t('common.save')}
-        </Button>
-      </div>
-    </form>
   );
 }
 

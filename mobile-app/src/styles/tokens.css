@@ -13,30 +13,30 @@
 
   /* Cool slate frame and white surfaces */
   --bg: #f3f5f9;
-  --sidebar: #f3f5f9;
+  --sidebar: #eef2f8;
   --surface: #ffffff;
-  --surface-2: #f7f9fc;
-  --surface-3: #edf1f7;
+  --surface-2: #f5f7fb;
+  --surface-3: #eaf0f7;
   --surface-raised: #ffffff;
   --surface-glass: rgb(255 255 255 / 92%);
   --overlay: rgb(15 23 42 / 36%);
 
   /* Text hierarchy (WCAG >= 4.5:1 on every reading surface) */
   --text: #0f172a;
-  --text-2: #475569;
-  --text-3: #566376;
+  --text-2: #40506a;
+  --text-3: #515e74;
 
   /* Translucent hairlines & interactive surfaces */
   --line-subtle: rgb(15 23 42 / 5.5%);
-  --line: rgb(15 23 42 / 8.5%);
+  --line: rgb(15 23 42 / 10%);
   --line-strong: rgb(15 23 42 / 14%);
-  --control-line: rgb(15 23 42 / 12%);
+  --control-line: rgb(15 23 42 / 15%);
   --control-line-hover: rgb(15 23 42 / 24%);
   --surface-hover: color-mix(in srgb, var(--text) 3.2%, var(--surface));
   --surface-pressed: color-mix(in srgb, var(--text) 6%, var(--surface));
   --row-hover: rgb(15 23 42 / 4.2%);
-  --selected: #e2ecfc;
-  --selected-hover: #d6e4fb;
+  --selected: #dbe6fa;
+  --selected-hover: #d3e1fa;
 
   /* Cobalt: the primary action, focus and links. Never a running or online state. */
   --accent: #3b5bdb;
@@ -73,11 +73,11 @@
   /* Chat / ACP consumer studio surfaces, code/diff, and 8-token syntax palette */
   --acp-canvas: #ffffff;
   --acp-surface: #ffffff;
-  --acp-surface-subtle: #f7f9fc;
+  --acp-surface-subtle: #f5f7fb;
   --acp-drawer-bg: #ffffff;
   --acp-composer-bg: #ffffff;
-  --acp-composer-border: rgb(15 23 42 / 12%);
-  --acp-composer-border-focus: rgb(59 91 219 / 55%);
+  --acp-composer-border: rgb(15 23 42 / 15%);
+  --acp-composer-border-focus: rgb(59 91 219 / 72%);
   --acp-composer-shadow: 0 3px 14px -4px rgb(15 23 42 / 8%), 0 1px 2px rgb(15 23 42 / 4%);
   --acp-composer-shadow-focus: 0 6px 20px -4px rgb(59 91 219 / 14%), 0 0 0 3px rgb(59 91 219 / 12%);
   --acp-approval-bg: #ffffff;
@@ -85,7 +85,7 @@
   --acp-approval-shadow: 0 6px 18px -4px rgb(15 23 42 / 10%), 0 1px 3px rgb(15 23 42 / 5%);
   --acp-process-bg: transparent;
   --acp-process-hover: rgb(15 23 42 / 3.8%);
-  --acp-user-bg: #f1f5fb;
+  --acp-user-bg: #ecf1fa;
   --acp-user-border: rgb(15 23 42 / 6%);
   --acp-code-bg: #f8fafc;
   --acp-code-head: #eef2f8;
@@ -98,11 +98,11 @@
   --acp-diff-hunk-bg: #f1f5f9;
   --acp-syn-keyword: #6d28d9;
   --acp-syn-string: #047857;
-  --acp-syn-comment: #566376;
+  --acp-syn-comment: #515e74;
   --acp-syn-number: #9a4a06;
   --acp-syn-type: #0369a1;
   --acp-syn-func: #2b44b8;
-  --acp-syn-attr: #475569;
+  --acp-syn-attr: #40506a;
   --acp-syn-punct: #526072;
   --acp-waiting: var(--warning);
   --acp-failed: var(--danger);
@@ -112,10 +112,15 @@
   --acp-sticky-fade: linear-gradient(to bottom, transparent, var(--acp-canvas));
 
   --switch-thumb: #ffffff;
-  --tool-logo-pale: #f7f9fc;
+  --tool-logo-pale: #f5f7fb;
+  /* The two halves of the system theme sample are independent of the current theme. */
+  --sample-light: #eaf0f7;
+  --sample-light-ink: #40506a;
+  --sample-dark: #1d2431;
+  --sample-dark-ink: #dce5f4;
 
   /* Toast & inverse badge surfaces */
-  --toast-bg: #1c2230;
+  --toast-bg: #1d2431;
   --toast-ink: #f1f5f9;
 
   /* Typography scale */
@@ -155,11 +160,11 @@
   /* Precision radii */
   --radius-2xs: 2px;
   --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 14px;
-  --radius-2xl: 16px;
+  --radius-sm: 7px;
+  --radius: 9px;
+  --radius-lg: 14px;
+  --radius-xl: 16px;
+  --radius-2xl: 18px;
   --radius-pill: 999px;
   --radius-logo: 22%;
   --acp-card-radius: var(--radius-lg);
@@ -210,26 +215,26 @@
   --bg: #0e1118;
   --sidebar: #0e1118;
   --surface: #151a24;
-  --surface-2: #1c2230;
-  --surface-3: #252d3f;
-  --surface-raised: #1e2536;
+  --surface-2: #1d2431;
+  --surface-3: #273042;
+  --surface-raised: #202838;
   --surface-glass: rgb(21 26 36 / 92%);
   --overlay: rgb(4 6 12 / 64%);
 
   --text: #f1f5f9;
-  --text-2: #b8c4d9;
-  --text-3: #99a7bf;
+  --text-2: #c1cde2;
+  --text-3: #a2afc6;
 
   --line-subtle: rgb(255 255 255 / 5.5%);
-  --line: rgb(255 255 255 / 8.5%);
+  --line: rgb(255 255 255 / 10%);
   --line-strong: rgb(255 255 255 / 14%);
-  --control-line: rgb(255 255 255 / 11.5%);
+  --control-line: rgb(255 255 255 / 15%);
   --control-line-hover: rgb(255 255 255 / 22%);
   --surface-hover: color-mix(in srgb, var(--text) 4.5%, var(--surface));
   --surface-pressed: color-mix(in srgb, var(--text) 8%, var(--surface));
   --row-hover: rgb(255 255 255 / 5%);
-  --selected: #222f4a;
-  --selected-hover: #293857;
+  --selected: #25344f;
+  --selected-hover: #2a3a59;
 
   --accent: #7fa0ff;
   --accent-hover: #97b3ff;
@@ -241,7 +246,7 @@
   --accent-ring: rgb(127 160 255 / 22%);
   --selection: #263759;
 
-  --danger: #fb7185;
+  --danger: #ff8595;
   --danger-soft: #331620;
   --danger-line: rgb(251 113 133 / 28%);
   --on-danger: #29070f;
@@ -260,40 +265,40 @@
   --info-line: rgb(96 165 250 / 26%);
 
   --acp-canvas: #151a24;
-  --acp-surface: #1e2536;
-  --acp-surface-subtle: #1c2230;
+  --acp-surface: #202838;
+  --acp-surface-subtle: #1d2431;
   --acp-drawer-bg: #151a24;
-  --acp-composer-bg: #1c2230;
-  --acp-composer-border: rgb(255 255 255 / 11%);
-  --acp-composer-border-focus: rgb(127 160 255 / 55%);
+  --acp-composer-bg: #1d2431;
+  --acp-composer-border: rgb(255 255 255 / 15%);
+  --acp-composer-border-focus: rgb(127 160 255 / 76%);
   --acp-composer-shadow: 0 6px 24px -8px rgb(0 0 0 / 52%), 0 1px 2px rgb(0 0 0 / 28%);
   --acp-composer-shadow-focus: 0 8px 28px -8px rgb(0 0 0 / 60%), 0 0 0 3px rgb(127 160 255 / 16%);
-  --acp-approval-bg: #1e2536;
+  --acp-approval-bg: #202838;
   --acp-approval-border: rgb(245 176 65 / 32%);
   --acp-approval-shadow: 0 8px 24px -6px rgb(0 0 0 / 50%);
   --acp-process-bg: transparent;
   --acp-process-hover: rgb(255 255 255 / 4.8%);
-  --acp-user-bg: #212a3d;
+  --acp-user-bg: #253148;
   --acp-user-border: rgb(255 255 255 / 6%);
   --acp-code-bg: #10141d;
-  --acp-code-head: #1c2230;
+  --acp-code-head: #1d2431;
   --acp-diff-add-bg: #0f251e;
   --acp-diff-del-bg: #2b151c;
   --acp-diff-add-ink: #6ee7b7;
   --acp-diff-del-ink: #fda4af;
   --acp-diff-add-word: #164333;
   --acp-diff-del-word: #4d1e2b;
-  --acp-diff-hunk-bg: #1e2536;
+  --acp-diff-hunk-bg: #202838;
   --acp-syn-keyword: #c4b5fd;
   --acp-syn-string: #6ee7b7;
-  --acp-syn-comment: #99a7bf;
+  --acp-syn-comment: #a2afc6;
   --acp-syn-number: #fcd34d;
   --acp-syn-type: #67e8f9;
   --acp-syn-func: #93c5fd;
   --acp-syn-attr: #cbd5e1;
   --acp-syn-punct: #94a3b8;
 
-  --toast-bg: #252d3f;
+  --toast-bg: #273042;
   --toast-ink: #f1f5f9;
 
   --shadow-xs: 0 1px 2px rgb(0 0 0 / 24%);

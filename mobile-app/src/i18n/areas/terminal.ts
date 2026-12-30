@@ -37,6 +37,15 @@ export const terminalZh = {
   'terminal.historyNote': '仅保存在当前会话内存中，关闭终端后自动清除。',
   'terminal.openLinkTitle': '打开链接？',
   'terminal.openLinkAction': '在新窗口打开',
+  'terminal.matchCase': '区分大小写',
+  'terminal.copyLine': '复制整行',
+  'terminal.lineCopied': '已复制整行',
+  'terminal.computerGrid': '电脑宽度',
+  'terminal.phoneGrid': '手机宽度',
+  'terminal.findHistory': '查找近期命令',
+  'terminal.clearHistory': '清除记录',
+  'terminal.pasteLines': '粘贴内容含有多行或控制字符，请改用单行命令。',
+  'terminal.lineChanged': '这行输出已变化，请确认后重新复制。',
 } as const;
 
 export const terminalEn: Record<keyof typeof terminalZh, string> = {
@@ -76,4 +85,13 @@ export const terminalEn: Record<keyof typeof terminalZh, string> = {
   'terminal.historyNote': 'Kept in memory for this session only and cleared on close.',
   'terminal.openLinkTitle': 'Open link?',
   'terminal.openLinkAction': 'Open in new tab',
+  'terminal.matchCase': 'Match case',
+  'terminal.copyLine': 'Copy line',
+  'terminal.lineCopied': 'Line copied',
+  'terminal.computerGrid': 'Computer width',
+  'terminal.phoneGrid': 'Phone width',
+  'terminal.findHistory': 'Search recent commands',
+  'terminal.clearHistory': 'Clear history',
+  'terminal.pasteLines': 'Paste a single command without line breaks or control characters.',
+  'terminal.lineChanged': 'The line changed. Check the output and copy again.',
 };

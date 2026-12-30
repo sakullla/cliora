@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ReactNode, Ref } from 'react';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import { IconChevronLeft } from '../Icons';
 import styles from './Page.module.css';
@@ -56,6 +56,8 @@ export function IconButton({ label, onClick, disabled, testId, children }: IconB
 }
 
 type PageProps = {
+  scrollRef?: Ref<HTMLDivElement>;
+  contentClassName?: string;
   header: ReactNode;
   children: ReactNode;
   /** Stays below the scrolling content and above the keyboard: the one primary button. */
@@ -64,11 +66,11 @@ type PageProps = {
 };
 
 /** A full screen inside the app shell: header, scrolling content, optional footer. */
-export function Page({ header, children, footer, testId }: PageProps) {
+export function Page({ header, scrollRef, contentClassName, children, footer, testId }: PageProps) {
   return (
     <section className={styles.page} data-testid={testId}>
       {header}
-      <div className={styles.content} data-toast-room>{children}</div>
+      <div ref={scrollRef} className={`${styles.content} ${contentClassName ?? ''}`} data-toast-room>{children}</div>
       {footer && <div className={styles.footer}>{footer}</div>}
     </section>
   );

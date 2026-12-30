@@ -68,6 +68,9 @@ export function saveTerminalFontSize(size: number, storage?: DraftStorageLike | 
 
 export type TerminalBufferLineLike = {
   translateToString: (trimRight?: boolean) => string;
+  isWrapped?: boolean;
+  length?: number;
+  getCell?: (col: number) => { getChars(): string; getWidth(): number } | undefined;
 };
 
 export type TerminalBufferLike = {
@@ -76,15 +79,45 @@ export type TerminalBufferLike = {
 };
 
 export type TerminalSearchMatch = {
-  /** 0-based line index in `buffer.active`. */
+  /** Physical line, column and selection length in terminal cells, all zero-based. */
   line: number;
-  /** 0-based column index in the line text. */
   col: number;
-  /** Match length in characters. */
   length: number;
 };
 
 export const TERMINAL_SEARCH_MAX_MATCHES = 2000;
+
+/** xterm selects cells. JS string offsets also count surrogate halves and combining marks. */
+export function terminalColumn(
+  line: TerminalBufferLineLike, offset: number, end = false, foldCase = false,
+): number {
+  if (!line.getCell || !line.length || offset <= 0) return offset;
+  let index = 0;
+  for (let col = 0; col < line.length;) {
+    const cell = line.getCell(col);
+    if (!cell) break;
+    const width = Math.max(1, cell.getWidth());
+    const chars = cell.getChars() || ' ';
+    const next = index + (foldCase ? chars.toLowerCase() : chars).length;
+    if (offset === index) return col;
+    if (offset < next) return end ? col + width : col;
+    col += width;
+    index = next;
+  }
+  return line.length;
+}
+
+export function terminalLogicalLine(buffer: TerminalBufferLike, row: number): string {
+  let start = row;
+  while (start > 0 && buffer.getLine(start)?.isWrapped) start--;
+  let value = '';
+  for (let i = start; i < buffer.length; i++) {
+    const wraps = i + 1 < buffer.length && buffer.getLine(i + 1)?.isWrapped;
+    value += buffer.getLine(i)?.translateToString(!wraps) ?? '';
+    if (!wraps) break;
+  }
+  return value;
+}
 
 export function searchTerminalBuffer(
   buffer: TerminalBufferLike | null | undefined,
@@ -93,25 +126,47 @@ export function searchTerminalBuffer(
 ): TerminalSearchMatch[] {
   const trimmed = query.trim();
   if (!buffer || !trimmed) return [];
-  const caseSensitive = options?.caseSensitive === true;
+  const fold = !options?.caseSensitive;
   const maxMatches = Math.max(1, options?.maxMatches ?? TERMINAL_SEARCH_MAX_MATCHES);
-  const needle = caseSensitive ? trimmed : trimmed.toLowerCase();
+  const needle = fold ? trimmed.toLowerCase() : trimmed;
   const matches: TerminalSearchMatch[] = [];
+  // A soft-wrapped command remains one line, including a hit that crosses the right margin.
+  // Translate once per row. Read individual cells only on a matching row with non-ASCII text.
+  let parts: { row: TerminalBufferLineLike; line: number; text: string; at: number; cells: number }[] = [];
+  let units = 0;
+  let cells = 0;
+  for (let line = 0; line < buffer.length; line++) {
+    const row = buffer.getLine(line);
+    if (!row) continue;
+    const wraps = line + 1 < buffer.length && buffer.getLine(line + 1)?.isWrapped;
+    const text = row.translateToString(!wraps);
+    const part = fold ? text.toLowerCase() : text;
+    parts.push({ row, line, text, at: units, cells });
+    units += part.length;
+    cells += row.length ?? text.length;
+    if (wraps) continue;
 
-  for (let lineIdx = 0; lineIdx < buffer.length; lineIdx += 1) {
-    const line = buffer.getLine(lineIdx);
-    if (!line) continue;
-    const text = line.translateToString(true);
-    if (!text) continue;
-    const haystack = caseSensitive ? text : text.toLowerCase();
-    let offset = 0;
-    while (offset <= haystack.length - needle.length) {
-      const idx = haystack.indexOf(needle, offset);
-      if (idx === -1) break;
-      matches.push({ line: lineIdx, col: idx, length: trimmed.length });
+    const joined = parts.length === 1 ? part : parts.map(item => fold ? item.text.toLowerCase() : item.text).join('');
+    let first = 0;
+    const cellAt = (item: typeof parts[number], index: number, end: boolean) => {
+      const offset = index - item.at;
+      return /[^\x00-\x7f]/.test(item.text) ? terminalColumn(item.row, offset, end, fold) : offset;
+    };
+    for (let at = joined.indexOf(needle); at !== -1; at = joined.indexOf(needle, at + needle.length)) {
+      while (first + 1 < parts.length && parts[first + 1].at <= at) first++;
+      let last = first;
+      const after = at + needle.length;
+      while (last + 1 < parts.length && parts[last + 1].at < after) last++;
+      const start = parts[first];
+      const end = parts[last];
+      const col = cellAt(start, at, false);
+      const length = end.cells - start.cells + cellAt(end, after, true) - col;
+      matches.push({ line: start.line, col, length });
       if (matches.length >= maxMatches) return matches;
-      offset = idx + needle.length;
     }
+    parts = [];
+    units = 0;
+    cells = 0;
   }
   return matches;
 }

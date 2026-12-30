@@ -53,8 +53,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-1) var(--space-4) var(--space-2);
+  gap: var(--space-2);
+  padding: 0 var(--space-2) 0 var(--space-4);
   flex-shrink: 0;
 }
 
@@ -64,6 +64,11 @@
 }
 
 .title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
   font-size: var(--fs-heading);
   font-weight: var(--fw-semibold);
   color: var(--text);
@@ -88,28 +93,39 @@
 }
 
 .closeBtn {
-  position: absolute;
-  top: var(--space-2);
-  right: var(--space-2);
-  z-index: var(--z-base);
+  order: 1;
+  flex: none;
   width: var(--touch-min);
   height: var(--touch-min);
   display: grid;
   place-items: center;
   border-radius: var(--radius-pill);
-  background: var(--surface-3);
+  color: var(--text-2);
+  transition: color var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+
+.closeBtn:active {
+  background: var(--surface-pressed);
   color: var(--text);
 }
 
-/* Clipped, not hidden: assistive technology and Tab still reach it, a finger does not. */
-.closeBtn:not(:focus-visible) {
-  clip-path: inset(50%);
+@media (hover: hover) {
+  .closeBtn:hover { background: var(--row-hover); color: var(--text); }
+}
+
+.footer {
+  flex: none;
+  max-height: 42%;
+  overflow-y: auto;
+  padding: var(--space-2) var(--space-4) var(--space-1);
+  overscroll-behavior: contain;
 }
 
 .body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   padding: var(--space-2) var(--space-4) var(--space-3);
 }
@@ -136,7 +152,7 @@
   }
 
   .header {
-    padding-top: var(--space-3_5);
+    padding-top: var(--space-2_5);
   }
 }
 

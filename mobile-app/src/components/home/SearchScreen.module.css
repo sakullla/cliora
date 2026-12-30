@@ -7,29 +7,14 @@
   padding: var(--safe-top) calc(var(--safe-right) + var(--space-3)) 0 calc(var(--safe-left) + var(--space-1));
 }
 
-.input {
-  flex: 1;
-  min-width: 0;
-  height: var(--touch-min);
-  padding: 0 var(--space-1);
-  border: 0;
-  background: transparent;
-  /* Below 16px iOS zooms the page into the field. */
-  font-size: max(16px, var(--fs-body));
-  color: var(--text);
+.filters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
 }
-
-.input:focus {
-  outline: none;
-}
-
-.input::placeholder {
-  color: var(--text-3);
-}
-
-.input::-webkit-search-cancel-button {
-  display: none;
-}
+.filters > button { min-width: var(--touch-min); max-width: 49%; }
+.more { padding-top: var(--space-4); }
 
 .results {
   padding-top: var(--space-3);
@@ -41,6 +26,7 @@
 }
 
 .failed {
+  padding-block: var(--space-3);
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -55,13 +41,47 @@
 }
 
 .empty {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
   padding: var(--space-12) 0;
   text-align: center;
   font-size: var(--fs-control);
   color: var(--text-3);
 }
 
+.find {
+  position: sticky;
+  top: calc(var(--space-2) * -1);
+  z-index: var(--z-sticky);
+  display: flex;
+  align-items: center;
+  padding-block: var(--space-1);
+  background: var(--surface);
+}
+.find > [role="search"] { background: var(--surface-3); }
+.term {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.matchCount {
+  flex: none;
+  margin-inline-start: var(--space-2);
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+}
+.hit { background: var(--accent-soft); color: var(--accent-ink); }
+.message[data-active] .hit { background: var(--warning-soft); color: var(--warning); font-weight: var(--fw-semibold); }
 .messages {
+  padding-top: var(--space-2);
+  grid-template-columns: minmax(0, 1fr);
+  user-select: text;
+  -webkit-user-select: text;
   display: grid;
   gap: var(--space-5);
   padding-bottom: var(--space-4);
@@ -72,7 +92,14 @@
   gap: var(--space-1);
 }
 
+.message[data-role="user"] {
+  background: var(--surface-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-lg);
+}
+
 .message > span {
+  font-weight: var(--fw-semibold);
   font-size: var(--fs-control);
   color: var(--text-3);
 }
@@ -83,10 +110,21 @@
   line-height: 1.6;
 }
 
-/* The action stays in reach below a long conversation. */
-.action {
-  position: sticky;
-  bottom: calc(var(--space-2) * -1);
-  padding: var(--space-3) 0 var(--space-1);
-  background: var(--surface);
+.message .original {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  max-width: 100%;
+  white-space: normal;
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-control);
+  border-color: transparent;
+  padding-inline: var(--space-1);
 }
+.message:has(.original) {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+}
+.message:has(.original) > p { grid-column: 1 / -1; }
+.message .original:disabled { opacity: 1; }

@@ -146,6 +146,102 @@ test('R4: changes review scopes, line comments added to draft without auto-send,
   await expect(page.getByTestId('changes-git-pr-btn')).toHaveCount(0);
 });
 
+test('the change filter follows a rename, keeps its scope and steps only through matching files', async ({ page }) => {
+  const files = list().acp_get_worktree_diff.payload.diff.files.map(entry => ({
+    ...entry, oldPath: entry.status === 'rename' ? 'src/legacy/env.rs' : null,
+  }));
+  await openChanges(page, { rpcResults: { ...list({ files }), ...fileDiff() } });
+  const query = page.getByTestId('changes-filter');
+  const summary = page.getByTestId('changes-summary');
+  await expect(summary).toHaveText('10 个文件+40−10');
+  await query.fill('SRC\\legacy\\env config');
+  const renamed = page.getByTestId('changes-file-src/config.rs');
+  await expect(renamed).toContainText('src/legacy/env.rs');
+  await expect(renamed.locator('mark').filter({ hasText: 'env' })).toHaveCount(1);
+  await query.press('Enter');
+  await expect(page.getByTestId('changes-file-path')).toContainText('src/legacy/env.rs');
+  await page.getByTestId('changes-diff-back-btn').click();
+  await query.fill('AUTHZ rs');
+  await expect(summary).toHaveText('2 / 10 个文件+8−2');
+  await page.getByTestId('changes-scope').click();
+  await page.getByTestId('changes-scope-worktree').click();
+  await expect(query).toHaveValue('');
+  await page.getByTestId('changes-scope').click();
+  await page.getByTestId('changes-scope-all').click();
+  await expect(query).toHaveValue('AUTHZ rs');
+  await page.getByTestId('changes-file-src/authz.rs').click();
+  await expect(page.getByTestId('changes-file-counter')).toHaveText('文件 1 / 2');
+  await page.getByTestId('changes-next-hunk-btn').click();
+  await page.getByTestId('changes-next-hunk-btn').click();
+  await expect(page.getByTestId('changes-file-counter')).toHaveText('文件 2 / 2');
+  expect((await calls(page, 'acp_get_worktree_file_diff')).at(-1).path).toEqual('tests/authz_test.rs');
+  await assertNoHorizontalOverflow(page, 'filtered changes');
+});
+
+test('filtering changes does not turn a hidden note into an orphan or lose an unsaved line', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 480 });
+  await openChanges(page, { rpcResults: { ...list(), ...fileDiff() } });
+  await page.getByTestId('changes-file-src/authz.rs').click();
+  await row(page, 'line 5 changed').click();
+  await page.getByTestId('changes-comment-input').fill('Keep this edit');
+  await page.getByTestId('changes-diff-back-btn').click();
+  await page.getByTestId('changes-filter').fill('README');
+  await page.getByTestId('changes-noted').click();
+  await expect(page.getByTestId('changes-filter-empty')).toBeVisible();
+  await expect(page.getByTestId('changes-unsaved-notes')).toHaveCount(0);
+  await page.getByTestId('changes-filter-clear').click();
+  await expect(page.getByTestId('changes-file-list').getByRole('button')).toHaveCount(1);
+  await page.getByTestId('changes-file-src/authz.rs').click();
+  await expect(page.getByTestId('changes-comment-input')).toHaveValue('Keep this edit');
+  await assertNoHorizontalOverflow(page, 'unsaved change');
+});
+
+test('find in changes counts visible lines, follows the keyboard, and keeps an open note', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 320 });
+  await openChanges(page, { rpcResults: { ...list(), ...fileDiff() } });
+  await page.getByTestId('changes-file-src/authz.rs').click();
+  await row(page, 'line 5 changed').click();
+  await page.getByTestId('changes-comment-input').fill('A local review');
+  await page.getByTestId('changes-find').click();
+  const input = page.getByTestId('diff-search-input');
+  const current = page.locator('[data-current-match] mark');
+  await expect(input).toBeFocused();
+  await input.fill('line 27');
+  await expect(page.getByTestId('diff-search-count')).toHaveText('没有匹配');
+  await input.fill('CHANGED');
+  await expect(page.getByTestId('diff-search-count')).toContainText('1 / 2');
+  await input.press('Enter');
+  await expect(page.getByTestId('diff-search-count')).toContainText('2 / 2');
+  await expect(current).toBeInViewport({ ratio: 1 });
+  await expect(row(page, 'line 70 changed')).toHaveAttribute('data-current-match', 'true');
+  await input.press('Shift+F3');
+  await expect(row(page, 'line 5 changed')).toHaveAttribute('data-current-match', 'true');
+  await input.press('Escape');
+  await expect(input).toHaveValue('');
+  await input.press('Escape');
+  await expect(input).toHaveCount(0);
+  await expect(page.getByTestId('changes-comment-input')).toHaveValue('A local review');
+  await expect(page.getByTestId('changes-comment-save-btn')).toBeInViewport({ ratio: 1 });
+});
+
+test('a long unwrapped line reveals its first match on the right without double-counting it', async ({ page }) => {
+  const newText = 'x'.repeat(130) + ' NeedLE needle';
+  await page.setViewportSize({ width: 320, height: 520 });
+  await openChanges(page, { rpcResults: { ...list(), ...fileDiff({ oldText: '', newText }, { baseText: '', currentText: newText }) } });
+  await page.getByTestId('changes-file-src/authz.rs').click();
+  await page.getByTestId('changes-more').click();
+  await page.getByTestId('changes-more-wrap').click();
+  await page.getByTestId('changes-find').press('Control+f');
+  await page.getByTestId('diff-search-input').fill('needle');
+  await expect(page.getByTestId('diff-search-count')).toContainText('1 / 1');
+  const hits = page.locator('[data-current-match] mark');
+  await expect(hits).toHaveCount(2);
+  await expect(hits.first()).toBeInViewport({ ratio: 1 });
+  await page.getByTestId('diff-search-close').click();
+  await expect(page.getByTestId('changes-lines')).toContainText(newText);
+  await assertNoHorizontalOverflow(page, 'no wrap after search');
+});
+
 test('R7: rows name file, folder and line counts, and ten files are read without going back to the list', async ({ page }) => {
   await openChanges(page, { rpcResults: { ...list(), ...fileDiff() } });
   const added = page.getByTestId('changes-file-docs/authorization.md');

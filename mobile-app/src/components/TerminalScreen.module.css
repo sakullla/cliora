@@ -1,6 +1,7 @@
 .screen {
   --term-bg: var(--surface);
   height: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg);
@@ -13,9 +14,23 @@
 }
 
 .name {
+  display: grid;
+  font-size: var(--fs-title);
+  line-height: 1.3;
+  min-width: 0;
+}
+
+.name > span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.name > :last-child {
+  font-weight: var(--fw-regular);
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
 }
 
 .stage {
@@ -143,8 +158,9 @@
 }
 
 .keyBtnArmed {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--selected);
+  color: var(--accent-ink);
+  font-weight: var(--fw-semibold);
 }
 
 .announce {
@@ -275,31 +291,43 @@
   min-height: var(--header-h);
   padding: var(--safe-top) calc(var(--safe-right) + var(--space-1)) 0
     calc(var(--safe-left) + var(--space-3));
+  padding-top: calc(var(--safe-top) + var(--space-1));
+}
+
+.searchRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+}
+
+.findOption {
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  background: var(--bg);
+  min-height: var(--touch-min);
+  padding-inline: var(--space-2);
+  font-size: var(--fs-control);
+  color: var(--accent-ink);
 }
 
-.searchInput {
-  flex: 1;
-  min-width: 0;
-  height: var(--touch-min);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--control-line);
-  border-radius: var(--radius-lg);
+.findOption[aria-pressed='false'], .findOption:disabled { color: var(--text-3); }
+.findOption[aria-pressed='true'] { font-weight: var(--fw-semibold); text-decoration: underline; }
+
+.historySearch {
+  position: sticky;
+  top: calc(-1 * var(--space-2));
+  z-index: var(--z-sticky);
+  padding-block: var(--space-2);
   background: var(--surface);
-  font-size: 16px;
-  color: var(--text);
 }
 
-.searchInput:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.searchInput::-webkit-search-cancel-button {
-  display: none;
+.historySearch > div { background: var(--surface-2); }
+.command {
+  font: var(--fs-control)/1.5 var(--font-mono);
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .searchCount {

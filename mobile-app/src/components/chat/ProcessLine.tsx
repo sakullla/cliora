@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { MatchedText } from '@cliora/components/MatchedText';
 import { activityCommandTitle, resolveSubagentOutcome } from '@cliora/features/sessions/acp/acpView';
 import {
   processRichEntries,
@@ -10,7 +11,7 @@ import type { AcpToolCall } from '@cliora/types/acp';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import { IconChevronDown } from '../Icons';
 import type { InspectedStep } from './StepDetail';
-import { stepTitle } from './timelineText';
+import { stepSearchText, stepTitle } from './timelineText';
 import styles from './Process.module.css';
 
 type Inspect = (step: InspectedStep) => void;
@@ -22,11 +23,13 @@ const openedBySession = new Map<string, Set<string>>();
 export function ProcessLine({
   memoryKey,
   segment,
+  query,
   directory,
   onInspect,
   onBeforeToggle,
 }: {
   memoryKey: string;
+  query: string;
   segment: Extract<TimelineSegment, { kind: 'process' }>;
   directory: string;
   onInspect: Inspect;
@@ -36,6 +39,20 @@ export function ProcessLine({
   const [, redraw] = useState(0);
   const open = openedBySession.get(memoryKey)?.has(segment.id) ?? false;
   const entries = useMemo(() => processRichEntries(segment), [segment]);
+  const needle = query.trim().toLowerCase();
+  const matches = useMemo(() => {
+    const excerpts = new Map<ProcessRichEntry, string>();
+    if (!needle) return excerpts;
+    for (const entry of entries) {
+      const text = stepSearchText(entry, directory, t);
+      const from = text.toLowerCase().indexOf(needle);
+      if (from < 0) continue;
+      const start = Math.max(0, from - 38);
+      const end = Math.min(text.length, from + needle.length + 52);
+      excerpts.set(entry, (start ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : ''));
+    }
+    return excerpts;
+  }, [entries, directory, needle, t]);
   const { activity, summary } = segment;
   // A request that waits is told by the area at the bottom, not here as well.
   const live = !segment.ended && activity !== null && activity.kind !== 'waiting';
@@ -43,8 +60,10 @@ export function ProcessLine({
   const toggle = () => {
     onBeforeToggle();
     const opened = openedBySession.get(memoryKey) ?? new Set<string>();
-    openedBySession.set(memoryKey, opened);
     if (!opened.delete(segment.id)) opened.add(segment.id);
+    openedBySession.delete(memoryKey);
+    if (opened.size) openedBySession.set(memoryKey, opened);
+    if (openedBySession.size > 64) openedBySession.delete(openedBySession.keys().next().value!);
     redraw((count) => count + 1);
   };
 
@@ -75,11 +94,23 @@ export function ProcessLine({
         {summary.failed > 0 && <span className={styles.failed}>{t('chat.processFailed', { count: summary.failed })}</span>}
         <IconChevronDown size={14} className={open ? styles.caretOpen : styles.caret} />
       </button>
-      {open && (
+      {(open || matches.size > 0) && (
         <div className={styles.steps} data-testid={`process-body-${segment.id}`}>
-          {entries.map((entry, index) => (
-            <Step key={'id' in entry ? entry.id : index} entry={entry} directory={directory} turnOpen={!segment.ended} onInspect={onInspect} />
-          ))}
+          {entries.map((entry, index) => {
+            const key = 'id' in entry ? entry.id : index;
+            const excerpt = matches.get(entry);
+            if (!excerpt) return open ? (
+              <Step key={key} entry={entry} directory={directory} turnOpen={!segment.ended} onInspect={onInspect} />
+            ) : null;
+            const target: InspectedStep | null = entry.kind === 'tool' ? { kind: 'tool', item: entry }
+              : entry.kind === 'message' ? { kind: 'thought', text: entry.text }
+                : entry.kind === 'subagent' ? { kind: 'subagent', segment: entry } : null;
+            const text = <MatchedText text={excerpt} query={query.trim()} literal className={styles.hit} />;
+            return target ? (
+              <button key={key} type="button" className={styles.excerpt} onClick={() => onInspect(target)}
+                data-testid={`process-step-${key}`}>{text}</button>
+            ) : <p key={key} className={styles.excerpt}>{text}</p>;
+          })}
         </div>
       )}
     </div>

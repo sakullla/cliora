@@ -91,17 +91,6 @@
   color: var(--text);
 }
 
-.wideEmpty {
-  flex: 1;
-  display: grid;
-  place-items: center;
-  padding: var(--space-8);
-  background: var(--surface);
-  text-align: center;
-  font-size: var(--fs-body);
-  color: var(--text-3);
-}
-
 .loadingScreen {
   flex: 1;
   display: flex;

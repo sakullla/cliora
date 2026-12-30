@@ -53,6 +53,8 @@ import {
   sanitizeSafeHttpUrl,
   saveTerminalFontSize,
   searchTerminalBuffer,
+  terminalLogicalLine,
+  terminalColumn,
   stepSearchIndex,
   TERMINAL_FONT_SIZE_DEFAULT,
   TERMINAL_FONT_SIZE_MAX,
@@ -513,6 +515,23 @@ test('R7: searchTerminalBuffer scans large scrollback, matches case-insensitivel
   assert.equal(stepSearchIndex(0, 3, -1), 2);
   assert.equal(stepSearchIndex(2, 3, 1), 0);
   assert.equal(stepSearchIndex(0, 0, 1), 0);
+});
+
+test('terminal search maps wide cells, accents and case expansion across physical rows only at soft wraps', () => {
+  const line = (cells, wrapped = false) => ({
+    isWrapped: wrapped, length: cells.length,
+    translateToString: () => cells.filter(Boolean).join(''),
+    getCell: i => ({ getChars: () => cells[i] ?? '', getWidth: () => cells[i + 1] === null ? 2 : 1 }),
+  });
+  const lines = [line(['中', null, 'e\u0301', 'A', 'B']), line(['C', '文', null, 'D', 'E'], true), line(['İ', 'F'])];
+  const buffer = { length: lines.length, getLine: i => lines[i] };
+  assert.equal(terminalLogicalLine(buffer, 1), '中e\u0301ABC文DE');
+  assert.equal(terminalColumn(lines[0], 1), 2);
+  assert.deepEqual(searchTerminalBuffer(buffer, 'ABC文'), [{ line: 0, col: 3, length: 5 }]);
+  assert.deepEqual(searchTerminalBuffer(buffer, 'e\u0301'), [{ line: 0, col: 2, length: 1 }]);
+  assert.deepEqual(searchTerminalBuffer(buffer, '文'), [{ line: 1, col: 1, length: 2 }]);
+  assert.deepEqual(searchTerminalBuffer(buffer, 'f'), [{ line: 2, col: 1, length: 1 }]);
+  assert.deepEqual(searchTerminalBuffer(buffer, 'Eİ'), []);
 });
 
 test('R7: extractSafeHttpLinks and sanitizeSafeHttpUrl allow only http/https and block dangerous schemes', () => {

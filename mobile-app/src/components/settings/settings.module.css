@@ -1,3 +1,106 @@
+.settingRows > button > span:first-child {
+  flex-basis: var(--space-7);
+  color: var(--accent-ink);
+}
+
+.settingRows > button > span:last-child {
+  font-variant-numeric: tabular-nums;
+}
+
+.risk {
+  color: var(--warning);
+}
+
+.value {
+  display: block;
+  white-space: normal;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+.themeChoices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-1);
+}
+
+.themeChoice {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-lg);
+  font-size: var(--fs-control);
+  color: var(--text-2);
+}
+
+.themeChoice[aria-checked="true"] {
+  background: var(--selected);
+  color: var(--accent-ink);
+  font-weight: var(--fw-semibold);
+}
+
+.choiceName {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+}
+
+.choiceName svg {
+  flex: none;
+}
+
+.preview {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  border-radius: var(--radius);
+  aspect-ratio: 1.45;
+}
+
+.previewLight,
+.previewDark {
+  position: absolute;
+  inset: 0;
+  background: var(--sample-light);
+  color: var(--sample-light-ink);
+}
+
+.previewDark {
+  background: var(--sample-dark);
+  color: var(--sample-dark-ink);
+}
+
+.preview[data-option="light"] .previewDark,
+.preview[data-option="dark"] .previewLight {
+  display: none;
+}
+
+.preview[data-option="system"] .previewDark {
+  clip-path: polygon(55% 0, 100% 0, 100% 100%, 40% 100%);
+}
+
+.preview span::before,
+.preview span::after {
+  position: absolute;
+  content: "";
+  border-radius: var(--radius-pill);
+  left: 12%;
+  top: 19%;
+  width: 52%;
+  height: 10%;
+  background: currentColor;
+}
+
+.preview span::after {
+  top: 43%;
+  width: 76%;
+  height: 8%;
+  opacity: 0.48;
+  box-shadow: 0 var(--space-2_5) currentColor;
+}
+
 .choice {
   width: calc(100% + var(--space-4));
   margin-inline: calc(var(--space-2) * -1);
@@ -145,6 +248,28 @@ textarea.field {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.field[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.routeTools {
+  display: flex;
+  flex: none;
+  margin-left: auto;
+}
+
+.routeActions {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.routeActions p {
+  max-height: calc(2 * var(--touch-min));
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
 
 .mono {

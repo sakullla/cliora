@@ -198,6 +198,49 @@ async function switchPhone(page: Page, on: boolean) {
   await expect(device).toBeEnabled();
 }
 
+test('addresses stay editable on validation failure, keep their priority and ask before discarding', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 480 });
+  await installBridge(page, { pendingMode: 'none' });
+  await page.goto(baseUrl);
+  await openSettings(page, 'settings-open-hosts', 'settings-host-host-studio', 'settings-host-routes');
+  const fields = page.getByTestId('settings-routes-sheet').getByLabel('WebSocket 地址');
+  const saved = await fields.first().inputValue();
+  await page.getByTestId('settings-route-add').click();
+  await expect(fields.nth(1)).toBeFocused();
+  await fields.nth(1).fill(saved);
+  await page.getByTestId('settings-routes-save').click();
+  await expect(page.getByRole('alert')).toContainText('相同地址');
+  await expect(fields.nth(1)).toHaveAttribute('aria-invalid', 'true');
+  await fields.nth(1).fill('ws://192.168.1.9:37219/ws');
+  await page.getByTestId('settings-route-up').last().click();
+  await expect(fields.first()).toHaveValue('ws://192.168.1.9:37219/ws');
+  await page.getByTestId('settings-routes-sheet-close').click();
+  await page.getByTestId('settings-route-keep').click();
+  await expect(fields.first()).toHaveValue('ws://192.168.1.9:37219/ws');
+  await page.getByTestId('settings-routes-save').click();
+  await expect(page.getByTestId('settings-routes-sheet')).toHaveCount(0);
+  await page.getByTestId('settings-host-routes').click();
+  await expect(fields.first()).toHaveValue('ws://192.168.1.9:37219/ws');
+  await expect(fields.nth(1)).toHaveValue(saved);
+  await page.getByTestId('settings-route-delete').first().click();
+  await page.keyboard.press('Escape');
+  await page.getByTestId('settings-route-discard').click();
+  await page.getByTestId('settings-host-routes').click();
+  await expect(fields).toHaveCount(3);
+  await assertNoHorizontalOverflow(page, 'saved addresses');
+});
+
+test('the appearance samples are a keyboard-accessible single choice', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await page.goto(baseUrl);
+  await openSettings(page, 'settings-open-appearance');
+  await page.getByTestId('settings-theme-system').press('ArrowLeft');
+  await expect(page.getByTestId('settings-theme-dark')).toBeFocused();
+  await expect(page.getByTestId('settings-theme-dark')).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByTestId('settings-theme-system')).toHaveAttribute('aria-checked', 'true');
+});
+
 test('the first screen fits a phone, shows every current value, and Back leaves one level at a time', async ({ page }) => {
   await installBridge(page, { pendingMode: 'none' });
   await page.goto(baseUrl);

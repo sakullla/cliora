@@ -15,6 +15,7 @@ import type {
   ProfileBackupImportResult,
 } from '../types/companion';
 import { InstallEntry } from './InstallEntry';
+import { IconComputer, IconContrast, IconLanguage, IconNotification, IconPhone } from './Icons';
 import { useMobileTheme } from './MobileThemeProvider';
 import { AppearancePage } from './settings/AppearancePage';
 import { ChoicePage } from './settings/ChoicePage';
@@ -22,6 +23,7 @@ import { DevicePage } from './settings/DevicePage';
 import { HostPage } from './settings/HostPage';
 import { HostsPage } from './settings/HostsPage';
 import { NotificationsPage } from './settings/NotificationsPage';
+import styles from './settings/settings.module.css';
 import { ListGroup, ListRow, Page, PageHeader } from './ui';
 
 export type SettingsScreenProps = {
@@ -164,36 +166,47 @@ export function SettingsScreen(props: SettingsScreenProps) {
         return (
           <Page header={<PageHeader title={t('settings.title')} onBack={onBack} backTestId="settings-back-btn" />}>
             <InstallEntry state={props.pwaInstall} settings />
-            <ListGroup>
+            <ListGroup inset rowsClassName={styles.settingRows}>
               <ListRow
+                icon={<IconComputer size={21} />}
                 title={t('settings.hosts')}
+                note={activeHost?.hostName}
                 end={hosts.length ? t('hosts.onlineCount', { online, total: hosts.length }) : t('settings.noHostsShort')}
                 onClick={() => onOpenPage({ page: 'hosts' })}
                 testId="settings-open-hosts"
               />
               <ListRow
+                icon={<IconNotification size={21} />}
                 title={t('settings.notifications')}
-                end={notifications}
+                end={<span className={styles.value}>{notifications}</span>}
                 onClick={() => onOpenPage({ page: 'notifications' })}
                 testId="settings-open-notifications"
               />
+            </ListGroup>
+            <ListGroup inset rowsClassName={styles.settingRows}>
               <ListRow
+                icon={<IconContrast size={21} />}
                 title={t('settings.appearance')}
                 end={t(`theme.${themePreference}`)}
                 onClick={() => onOpenPage({ page: 'appearance' })}
                 testId="settings-open-appearance"
               />
               <ListRow
+                icon={<IconLanguage size={21} />}
                 title={t('settings.language')}
                 end={LANGUAGES[locale]}
                 onClick={() => onOpenPage({ page: 'language' })}
                 testId="settings-open-language"
               />
+            </ListGroup>
+            <ListGroup inset rowsClassName={styles.settingRows}>
               <ListRow
+                icon={<IconPhone size={21} />}
                 title={t('settings.device')}
-                note={storageRisk && t('settings.storageRiskShort')}
+                wrapTitle
+                note={storageRisk && <span className={styles.risk}>{t('settings.storageRiskShort')}</span>}
                 wrapNote
-                end={identity?.deviceName}
+                end={identity?.deviceName && <span className={styles.value}>{identity.deviceName}</span>}
                 onClick={() => onOpenPage({ page: 'device' })}
                 testId="settings-open-device"
               />

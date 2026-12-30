@@ -1,3 +1,11 @@
+.filter {
+  display: grid;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+  text-align: center;
+  color: var(--text-3);
+}
+
 .dot,
 .add {
   width: 20px;

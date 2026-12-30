@@ -28,6 +28,10 @@
   white-space: nowrap;
 }
 
+@container conversation (max-height: 440px) {
+  :global([data-keyboard-open='true']) .line { display: none; }
+}
+
 .meta {
   flex: none;
   margin-left: auto;

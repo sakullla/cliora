@@ -4,13 +4,16 @@
  */
 
 import { acpIsLive } from '../../../src/features/sessions/acpSession.ts';
+import { promptName, railTaskTitle, sessionNames, type SessionNameInput } from '../../../src/features/sessions/railTitle.ts';
 import type { AcpSessionSnapshot, UsageMetric, WorkbenchSession } from '../types/companion.ts';
 import {
   classifyQuotaItem,
   classifyQuotaProgressTone,
   extractDirectoryBasename,
   formatShortSessionId,
+  formatToolDisplayName,
   waitingForUser,
+  type AdapterCatalogLookupInput,
   type AttentionGroup,
 } from './companionModels.ts';
 
@@ -120,6 +123,9 @@ export function findNextPendingRow(
 type HomeListInput = {
   sessions: readonly AcpSessionSnapshot[];
   terminals: readonly WorkbenchSession[];
+  adapterCatalog?: AdapterCatalogLookupInput;
+  /** A cached or paged tail does not necessarily contain the first question. */
+  hasBeginning?: (id: string) => boolean;
   /** Grouped items of the active desktop; empty while it is offline. */
   attention: readonly AttentionGroup[];
   otherHosts: readonly HostAttention[];
@@ -136,6 +142,48 @@ const NEED_ORDER: Record<HomeNeed, number> = { approval: 0, answer: 0, auth: 0, 
 
 function sessionKey(kind: 'acp' | 'pty', sessionId: string, hostId?: string): string {
   return `${hostId ?? ''}|${kind}|${sessionId}`;
+}
+
+function titlesFor({ sessions, terminals, adapterCatalog, hasBeginning }: HomeListInput) {
+  const inputs: SessionNameInput[] = [];
+  for (const session of sessions) {
+    const toolName = formatToolDisplayName(session.toolId, adapterCatalog) || session.toolId;
+    const title = railTaskTitle(session.info?.title || '', toolName, [session.directory]);
+    const first = !title && !session.customTitle && hasBeginning?.(session.id)
+      ? session.timeline.find(item => item.kind === 'message' && item.role === 'user' && !item.subagent) : undefined;
+    inputs.push({
+      id: sessionKey('acp', session.id),
+      group: session.directory,
+      toolName,
+      custom: session.customTitle ?? undefined,
+      titles: [title, first?.kind === 'message' ? promptName(first.text) : ''],
+      marks: [formatShortSessionId(session.id)],
+    });
+  }
+  for (const session of terminals) {
+    const started = session.startedAt;
+    const mark = formatShortSessionId(session.remoteSessionId || session.id);
+    inputs.push({
+      id: sessionKey('pty', session.id),
+      group: session.directory,
+      toolName: formatToolDisplayName(session.toolId, adapterCatalog) || session.toolId,
+      titles: [],
+      marks: !started || session.remoteSessionId ? [mark] : [
+        new Date(started).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }), mark,
+      ],
+    });
+  }
+  return sessionNames(inputs);
+}
+
+/** Only the active computer can supply the title of the session in the detail pane. */
+export function homeSessionTitle(list: HomeList, kind: HomeRow['kind'], id: string) {
+  const key = sessionKey(kind, id);
+  for (const rows of [list.needsYou, list.recent, list.archived]) {
+    const row = rows.find(item => item.key === key);
+    if (row) return row.title;
+  }
+  return null;
 }
 
 function needOf(item: AttentionGroup): HomeNeed | null {
@@ -197,6 +245,7 @@ function groupBySession(items: readonly AttentionGroup[]): Map<string, Attention
  */
 export function buildHomeList(input: HomeListInput): HomeList {
   const { sessions, terminals, attention, otherHosts, live, activity = {}, versions = {}, revision = 0 } = input;
+  const names = titlesFor(input);
   const items = groupBySession(attention);
   const rows: HomeRow[] = [];
   const archived: HomeRow[] = [];
@@ -221,7 +270,7 @@ export function buildHomeList(input: HomeListInput): HomeList {
       sessionId: session.id,
       otherHost: null,
       toolId: session.toolId,
-      title: session.customTitle || session.info?.title || project || formatShortSessionId(session.id),
+      title: names.get(key) ?? null,
       project,
       need,
       count,
@@ -246,10 +295,10 @@ export function buildHomeList(input: HomeListInput): HomeList {
       sessionId: terminal.id,
       otherHost: null,
       toolId: terminal.toolId,
-      title: null,
+      title: names.get(key) ?? null,
       project: extractDirectoryBasename(terminal.directory, formatShortSessionId(terminal.id)),
       need: item ? needOf(item) : null,
-      count: 1,
+      count: Math.max(1, item?.pending_count ?? 0),
       attentionId: item?.item_id ?? null,
       revision,
       seq: 0,

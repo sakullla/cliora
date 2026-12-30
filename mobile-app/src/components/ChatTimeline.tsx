@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { MatchedText } from '@cliora/components/MatchedText';
 import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual';
 import { acpCanForkAt, acpRetryTarget, type AcpRetryTarget } from '@cliora/features/sessions/acp/acpSummary';
 import { visibleMessageText } from '@cliora/features/sessions/acp/acpView';
@@ -220,25 +221,40 @@ export const ChatTimeline = memo(function ChatTimeline({
     if (measuredBySession.size > MAX_MEASURED) measuredBySession.delete(measuredBySession.keys().next().value!);
   }, [memoryKey, virtualizer]);
 
-  useEffect(() => {
-    if (activeMatch == null || activeMatch >= segments.length) return;
-    if (virtual) virtualizer.scrollToIndex(activeMatch, { align: 'center' });
-    else {
-      scrollElementRef.current
-        ?.querySelector(`[data-segment-index="${activeMatch}"]`)
-        ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    }
-  }, [activeMatch, searchScrollToken, virtual, segments.length, scrollElementRef, virtualizer]);
+  // A reply may span many screens. First mount its virtual row, then reveal the text, not the middle of the reply.
+  useLayoutEffect(() => {
+    const host = scrollElementRef.current;
+    if (!host || activeMatch == null) return;
+    const selector = `[data-segment-index="${activeMatch}"]`;
+    if (virtual && !host.querySelector(selector)) virtualizer.scrollToIndex(activeMatch, { align: 'start' });
+    let frame = 0;
+    let tries = 0;
+    const reveal = () => {
+      const row = host.querySelector(selector);
+      if (!row && ++tries < 12) {
+        frame = requestAnimationFrame(reveal);
+        return;
+      }
+      if (!row) return;
+      const target = row.querySelector('mark') ?? row;
+      const box = target.getBoundingClientRect();
+      const viewport = host.getBoundingClientRect();
+      const offset = box.height <= host.clientHeight ? (host.clientHeight - box.height) / 2 : 0;
+      host.scrollTop += box.top - viewport.top - offset;
+    };
+    frame = requestAnimationFrame(reveal);
+    return () => cancelAnimationFrame(frame);
+  }, [activeMatch, searchScrollToken, virtual, scrollElementRef, virtualizer]);
 
   useEffect(() => {
-    if (!jumpTarget || jumpTarget.index < 0 || jumpTarget.index >= segments.length) return;
+    if (!jumpTarget || jumpTarget.index < 0 || activeMatch != null) return;
     if (virtual) virtualizer.scrollToIndex(jumpTarget.index, { align: 'start' });
     else {
       scrollElementRef.current
         ?.querySelector(`[data-segment-index="${jumpTarget.index}"]`)
         ?.scrollIntoView({ block: 'start', behavior: 'smooth' });
     }
-  }, [jumpTarget, virtual, segments.length, scrollElementRef, virtualizer]);
+  }, [jumpTarget, virtual, activeMatch, scrollElementRef, virtualizer]);
 
   const toggleMessage = useCallback((id: string) => {
     onHoldPlace();
@@ -290,7 +306,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       case 'tool':
         return <ToolLine tool={item} directory={snapshot.directory} onInspect={onInspectStep} />;
       case 'notice':
-        return <p className={item.level === 'error' ? styles.noteError : styles.note}>{item.text}</p>;
+        return <p className={item.level === 'error' ? styles.noteError : styles.note}><MatchedText text={item.text} query={searchQuery.trim()} literal /></p>;
       case 'compaction':
         return <CompactionRow item={item} searchQuery={searchQuery} onHoldPlace={onHoldPlace} onToast={onToast} />;
       case 'turn': {
@@ -336,6 +352,7 @@ export const ChatTimeline = memo(function ChatTimeline({
         <ProcessLine
           memoryKey={memoryKey}
           segment={seg}
+          query={searchQuery}
           directory={snapshot.directory}
           onInspect={onInspectStep}
           onBeforeToggle={onHoldPlace}
@@ -350,7 +367,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       return seg.items.map((tool) => <ToolLine key={tool.id} tool={tool} directory={snapshot.directory} onInspect={onInspectStep} />);
     }
     if (seg.kind === 'startup') {
-      return <MarkdownProse text={seg.items.map((item) => visibleMessageText(item).trim()).filter(Boolean).join('\n\n')} onToast={onToast} />;
+      return <MarkdownProse searchQuery={searchQuery} text={seg.items.map((item) => visibleMessageText(item).trim()).filter(Boolean).join('\n\n')} onToast={onToast} />;
     }
     return renderItem(seg.item);
   };

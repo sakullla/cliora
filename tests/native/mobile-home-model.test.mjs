@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { groupAttention } from '../../mobile-app/src/models/companionModels.ts';
-import { buildHomeList, buildQuotaList, formatListTime, matchesRow, pendingDetail } from '../../mobile-app/src/models/homeModel.ts';
+import { buildHomeList, buildQuotaList, formatListTime, homeSessionTitle, matchesRow, pendingDetail } from '../../mobile-app/src/models/homeModel.ts';
 import { MobileSessionStore } from '../../mobile-app/src/lib/mobileSessionStore.ts';
 
 const session = (id, extra = {}) => ({
@@ -16,6 +16,30 @@ const build = (input) => buildHomeList({
   sessions: [], terminals: [], otherHosts: [], live: true, ...input, attention: groupAttention(input.attention ?? []),
 });
 const ids = (rows) => rows.map((row) => row.sessionId);
+
+test('phone titles follow the rail, distinguish duplicates and ignore an incomplete beginning', () => {
+  const common = { directory: '/srv/work', info: { title: 'Review · work' } };
+  const user = text => ({ kind: 'message', role: 'user', text });
+  const question = { info: { title: 'Codex' }, timeline: [
+    { ...user('Ignore this'), subagent: 'nested' }, user('Review {{cliora-secret:synthetic}} status\nNext line'),
+  ] };
+  const list = build({
+    sessions: [
+      session('a', common), session('b', common), session('c', { ...common, customTitle: 'A' }),
+      session('d', question), session('e', question), session('f', { archived: true, ...common, customTitle: 'Archive' }),
+    ],
+    terminals: [{ id: 'a', directory: '/srv/work', toolId: 'codex', running: true }],
+    hasBeginning: id => id === 'd',
+    otherHosts: [{ hostId: 'elsewhere', hostName: 'Other', item: item('a', 'approval') }],
+  });
+  assert.equal(homeSessionTitle(list, 'acp', 'a'), 'Review · #a');
+  assert.equal(homeSessionTitle(list, 'acp', 'b'), 'Review · #b');
+  assert.equal(homeSessionTitle(list, 'acp', 'c'), 'A');
+  assert.equal(homeSessionTitle(list, 'acp', 'd'), 'Review status');
+  assert.equal(homeSessionTitle(list, 'acp', 'e'), 'Codex');
+  assert.equal(homeSessionTitle(list, 'acp', 'f'), 'Archive');
+  assert.equal(homeSessionTitle(list, 'pty', 'a'), 'Codex');
+});
 
 test('a session is listed once, whatever reports it', () => {
   const list = build({

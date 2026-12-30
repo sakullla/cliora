@@ -116,14 +116,17 @@ for (const runtime of ['iOS Home Screen', 'native WebView'] as const) {
     const preview = page.getByTestId('pair-preview-card');
     const name = native ? 'Workstation-New' : 'QR Fixture';
     await expect(preview).toContainText(name);
-    const scanned = await page.getByTestId('pair-uri-input').inputValue();
-    expect(scanned).toMatch(/cliora-pair:\/\/v2\/|#pair=/);
+    await expect(page.getByTestId('pair-uri-input')).toHaveCount(0);
+    await expect(preview).not.toContainText(/cliora-pair:\/\/v2\/|#pair=/);
+    const fingerprint = await preview.locator('code').innerText();
+    expect(fingerprint).toBeTruthy();
     expect(await page.evaluate(() => (window as any).__testCamera.active)).toBe(false);
-    await page.getByTestId('pair-uri-input').fill('');
+    await page.getByTestId('pair-replace').click();
+    await expect(page.getByTestId('pair-uri-input')).toHaveValue('');
     await expect(preview).toHaveCount(0);
     await page.getByTestId('pair-image-input').setInputFiles({ name: 'qr.png', mimeType: 'image/png', buffer: qr });
     await expect(preview).toContainText(name);
-    await expect(page.getByTestId('pair-uri-input')).toHaveValue(scanned);
+    await expect(preview.locator('code')).toHaveText(fingerprint);
     await expect(page.getByTestId('pair-submit-btn')).toBeEnabled();
   });
 }
@@ -148,6 +151,7 @@ test('relay page explains a tunnel mismatch after QR launch and never offers sho
   expect(contacts).toBe(0);
   await page.getByTestId('pair-submit-btn').click();
   await expect(page.getByTestId('pair-error')).toContainText('外部隧道指向了中继服务');
+  await page.getByTestId('pair-replace').click();
   const input = page.getByTestId('pair-uri-input');
   await expect(input).toHaveAttribute('placeholder', /完整配对链接/);
   await expect(page.getByTestId('pairing-sheet')).not.toContainText('8 位短码');
@@ -316,4 +320,80 @@ test('a refused camera explains what to do and leaves the link field usable', as
   await expect(page.getByTestId('pairing-sheet')).toContainText('摄像头权限被拒绝');
   await expect(page.getByTestId('pair-scan-btn')).toBeEnabled();
   await expect(page.getByTestId('pair-uri-input')).toBeEditable();
+});
+
+test('a late clipboard read cannot replace a new entry or make a short code connect in one step', async ({ page }) => {
+  await installBridge(page, { paired: false });
+  await page.addInitScript(() => {
+    const win = window as any;
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      readText: () => new Promise(resolve => { win.completePaste = resolve; }),
+    } });
+    win.checks = [];
+    const bridge = win.__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    bridge.invoke = (cmd: string, args: any) => {
+      if (cmd === 'mobile_inspect_pairing_uri') win.checks.push(args.uri);
+      return invoke(cmd, args);
+    };
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('home-pair-desktop-btn').click();
+  const input = page.getByTestId('pair-uri-input');
+  await page.getByTestId('pair-paste-btn').click();
+  await input.fill('ABCD-1');
+  await expect(page.getByTestId('pairing-sheet')).toContainText('5 / 8');
+  await page.evaluate(() => (window as any).completePaste('cliora-pair://v2/stale'));
+  await expect(input).toHaveValue('ABCD-1');
+  await input.fill('ABCD-1234');
+  await input.press('Enter');
+  await expect(page.getByTestId('pair-preview-card')).toContainText('Workstation-New');
+  await expect(input).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).checks)).toEqual(['cliora-pair://v2/redeemed-ABCD-1234']);
+  await expect(page.getByTestId('pair-submit-btn')).toBeEnabled();
+});
+
+test('an expiring preview stops offering Connect and lets the user replace it', async ({ page }) => {
+  await installBridge(page, { paired: false });
+  await page.clock.install();
+  await page.goto(baseUrl);
+  await page.getByTestId('home-pair-desktop-btn').click();
+  await page.getByTestId('pair-uri-input').fill('cliora-pair://v2/soon-expired');
+  await expect(page.getByTestId('pair-preview-card').getByRole('timer')).toContainText(/(5:00|4:59)/);
+  await page.clock.fastForward(301_000);
+  await expect(page.getByTestId('pair-error')).toContainText('已过期');
+  await expect(page.getByTestId('pair-submit-btn')).toHaveCount(0);
+  await page.getByTestId('pair-replace').click();
+  await expect(page.getByTestId('pair-uri-input')).toHaveValue('');
+  await expect(page.getByTestId('pair-error')).toHaveCount(0);
+  await expect(page.getByTestId('pair-scan-btn')).toBeEnabled();
+});
+
+test('confirming a computer once locks its identity until pairing answers', async ({ page }) => {
+  await installBridge(page, { paired: false });
+  await page.addInitScript(() => {
+    const win = window as any;
+    const bridge = win.__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    win.pairs = 0;
+    bridge.invoke = async (cmd: string, args: any) => {
+      if (cmd === 'mobile_pair_host') {
+        win.pairs++;
+        await new Promise(resolve => { win.finishPair = resolve; });
+      }
+      return invoke(cmd, args);
+    };
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('home-pair-desktop-btn').click();
+  await page.getByTestId('pair-uri-input').fill('cliora-pair://v2/connect-once');
+  const submit = page.getByTestId('pair-submit-btn');
+  await expect(submit).toBeEnabled();
+  await submit.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  await expect(submit).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('pair-replace')).toBeDisabled();
+  expect(await page.evaluate(() => (window as any).pairs)).toBe(1);
+  await page.evaluate(() => (window as any).finishPair());
+  await expect(page.getByTestId('host-switcher-pill')).toContainText('Workstation-New');
 });

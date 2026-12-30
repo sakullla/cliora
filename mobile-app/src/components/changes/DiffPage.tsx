@@ -1,4 +1,5 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { MatchedText } from '@cliora/components/MatchedText';
 import {
   ACP_DIFF_COMMENTS_MAX,
   addDiffComment,
@@ -16,13 +17,15 @@ import {
   type HighlightRun,
 } from '../../lib/codeHighlight';
 import type { DiffReviewScope } from '../../models/diffReviewHelper';
-import { IconChevronDown, IconChevronUp } from '../Icons';
-import { Button, PageHeader } from '../ui';
+import { IconChevronDown, IconChevronUp, IconSearch } from '../Icons';
+import { Button, IconButton, PageHeader } from '../ui';
+import { SearchBar } from '../ui/SearchBar';
 import { reviewStep } from './changesModel';
 import { Note, NoteEditor } from './LineNotes';
 import { NotesBar, Notice, State, UndoNotice, type ReviewNotes } from './parts';
 import { useReasonText } from './text';
 import { useFileDiff } from './useFileDiff';
+import { useDiffFind } from './useDiffFind';
 import { useNoteDraft, type Line } from './useNoteDraft';
 import type { Rewind } from './useRewind';
 import styles from './Changes.module.css';
@@ -45,27 +48,31 @@ type DiffLineProps = {
   runs: readonly HighlightRun[] | null;
   /** Belongs to the change the counter names. */
   here: boolean;
+  term: string;
+  activeHit: boolean;
   /** The one line that Tab reaches; arrow keys move on from it. */
   tabStop: boolean;
   onOpen: (index: number) => void;
   onFocus: (index: number) => void;
 };
 
-const DiffLine = memo(function DiffLine({ row, index, runs, here, tabStop, onOpen, onFocus }: DiffLineProps) {
-  const content = row.pieces?.length
-    ? overlayDiffPieces(row.pieces, runs).map((seg, at) => {
-      const inner = seg.className ? <span className={seg.className}>{seg.text}</span> : seg.text;
-      return seg.changed
-        ? <mark key={at} className={styles.word}>{inner}</mark>
-        : <Fragment key={at}>{inner}</Fragment>;
-    })
-    : runs && runs.length > 0
-      ? runs.map((run, at) => (
-        run.className
-          ? <span key={at} className={run.className}>{run.text}</span>
-          : <Fragment key={at}>{run.text}</Fragment>
-      ))
-      : row.text || ' ';
+const DiffLine = memo(function DiffLine({ row, index, runs, here, term, activeHit, tabStop, onOpen, onFocus }: DiffLineProps) {
+  const content = term
+    ? <MatchedText text={row.text} query={term} className={styles.match} literal />
+    : row.pieces?.length
+      ? overlayDiffPieces(row.pieces, runs).map((seg, at) => {
+        const inner = seg.className ? <span className={seg.className}>{seg.text}</span> : seg.text;
+        return seg.changed
+          ? <mark key={at} className={styles.word}>{inner}</mark>
+          : <Fragment key={at}>{inner}</Fragment>;
+      })
+      : runs && runs.length > 0
+        ? runs.map((run, at) => (
+          run.className
+            ? <span key={at} className={run.className}>{run.text}</span>
+            : <Fragment key={at}>{run.text}</Fragment>
+        ))
+        : row.text || ' ';
 
   return (
     <div
@@ -75,6 +82,7 @@ const DiffLine = memo(function DiffLine({ row, index, runs, here, tabStop, onOpe
       onClick={() => { if (!window.getSelection()?.toString()) onOpen(index); }}
       onFocus={() => onFocus(index)}
       data-row={index}
+      data-current-match={activeHit || undefined}
       data-testid={`changes-diff-row-${index}`}
     >
       <span role="rowheader" className={styles.number}>{lineOf(row)?.line}</span>
@@ -178,6 +186,7 @@ export function DiffPage({
   const readable = Boolean(file?.texts) && !diff?.tooLarge && !file?.worktree.isBinary
     && !(scope === 'turn' && file?.review && !file.review.available);
   const rows = readable && diff ? diff.rows : NO_ROWS;
+  const find = useDiffFind(rows, scroller);
   const hunks = useMemo(() => extractDiffHunks(rows), [rows]);
   const current = Math.min(hunkIndex, Math.max(0, hunks.length - 1));
   const hunkOfRow = (index: number) => hunks.find((hunk) => index >= hunk.startRowIndex && index <= hunk.endRowIndex);
@@ -258,6 +267,7 @@ export function DiffPage({
     const row = rows[index];
     const line = row && row.kind !== 'skip' ? lineOf(row) : null;
     if (!line) return;
+    if (find.open) find.close();
     if (openLine) {
       if (openRow === index && !draft.text.current.trim()) return closeEditor();
       // A tap on another line moves an unfinished note there instead of dropping it.
@@ -287,8 +297,8 @@ export function DiffPage({
   // the line disappears. A held tap brings it back into view as well.
   const loaded = Boolean(file);
   useEffect(() => {
-    if (draft.target) scroller.current?.querySelector('[data-note-editor]')?.scrollIntoView({ block: 'nearest' });
-  }, [draft.target, editorAway, loaded, held]);
+    if (draft.target && !find.open) scroller.current?.querySelector('[data-note-editor]')?.scrollIntoView({ block: 'nearest' });
+  }, [draft.target, editorAway, loaded, held, find.open]);
 
   // The keyboard takes half of the page away, after the editor was brought into view.
   useEffect(() => {
@@ -386,9 +396,9 @@ export function DiffPage({
     if (file.worktree.isBinary) return <State title={t('changes.binary')} testId="changes-binary" />;
     if (!file.texts || diff?.tooLarge) return <State title={t('changes.tooLarge')} testId="changes-too-large" />;
     if (!rows.length) return <State title={t('changes.noTextChange')} testId="changes-no-text-change" />;
-    const tabStop = focusRow !== null && rows[focusRow] && rows[focusRow].kind !== 'skip'
+    const tabStop = find.index ?? (focusRow !== null && rows[focusRow] && rows[focusRow].kind !== 'skip'
       ? focusRow
-      : rows.findIndex((row) => row.kind !== 'skip');
+      : rows.findIndex((row) => row.kind !== 'skip'));
     return (
       <>
         {file.worktree.truncated && <Notice testId="changes-truncated">{t('changes.truncated')}</Notice>}
@@ -412,6 +422,8 @@ export function DiffPage({
                 row={row}
                 index={index}
                 runs={runsForRow(row)}
+                term={find.matched.has(index) ? find.term : ''}
+                activeHit={find.index === index}
                 here={Boolean(hunk && index >= hunk.startRowIndex && index <= hunk.endRowIndex)}
                 tabStop={index === tabStop}
                 onOpen={open}
@@ -439,7 +451,18 @@ export function DiffPage({
 
   return (
     <section className={styles.diffPage} data-testid="changes-diff-view">
-      <PageHeader title={title} onBack={onBack} backTestId="changes-diff-back-btn" actions={headerActions} />
+      {find.open ? <SearchBar target="diff" {...find.bar} /> : (
+        <PageHeader title={title} onBack={onBack} backTestId="changes-diff-back-btn" actions={(
+          <>
+            {rows.length > 0 && (
+              <IconButton label={t('changes.find')} onClick={find.show} testId="changes-find">
+                <IconSearch size={20} />
+              </IconButton>
+            )}
+            {headerActions}
+          </>
+        )} />
+      )}
       <main
         ref={scroller}
         className={styles.diffBody}
@@ -470,34 +493,36 @@ export function DiffPage({
         {renderBody()}
       </main>
 
-      <footer className={styles.diffFooter}>
-        {!writing && <>
-          <UndoNotice rewind={rewind} path={path} />
-          <NotesBar notes={notes} testId="changes-diff-add-draft-btn" />
-          <nav className={styles.steps} aria-label={t('changes.stepsLabel')} data-testid="changes-hunk-nav">
-            <button type="button" className={styles.step} disabled={!previous} onClick={() => go(-1)} data-testid="changes-prev-hunk-btn">
-              <IconChevronUp size={18} />
-              {previous?.kind === 'file' ? t('changes.prevFile') : t('changes.prevHunk')}
-            </button>
-            <span className={styles.position} role="status">
-              {hunks.length > 0 && (
-                <span data-testid="changes-hunk-counter">
-                  {t('changes.hunkIndex', { current: current + 1, total: hunks.length })}
-                </span>
-              )}
-              {fileIndex >= 0 && paths.length > 1 && (
-                <span data-testid="changes-file-counter">
-                  {t('changes.fileIndex', { current: fileIndex + 1, total: paths.length })}
-                </span>
-              )}
-            </span>
-            <button type="button" className={styles.step} disabled={!next} onClick={() => go(1)} data-testid="changes-next-hunk-btn">
-              {next?.kind === 'file' ? t('changes.nextFile') : t('changes.nextHunk')}
-              <IconChevronDown size={18} />
-            </button>
-          </nav>
-        </>}
-      </footer>
+      {!find.open && (
+        <footer className={styles.diffFooter}>
+          {!writing && <>
+            <UndoNotice rewind={rewind} path={path} />
+            <NotesBar notes={notes} testId="changes-diff-add-draft-btn" />
+            <nav className={styles.steps} aria-label={t('changes.stepsLabel')} data-testid="changes-hunk-nav">
+              <button type="button" className={styles.step} disabled={!previous} onClick={() => go(-1)} data-testid="changes-prev-hunk-btn">
+                <IconChevronUp size={18} />
+                {previous?.kind === 'file' ? t('changes.prevFile') : t('changes.prevHunk')}
+              </button>
+              <span className={styles.position} role="status">
+                {hunks.length > 0 && (
+                  <span data-testid="changes-hunk-counter">
+                    {t('changes.hunkIndex', { current: current + 1, total: hunks.length })}
+                  </span>
+                )}
+                {fileIndex >= 0 && paths.length > 1 && (
+                  <span data-testid="changes-file-counter">
+                    {t('changes.fileIndex', { current: fileIndex + 1, total: paths.length })}
+                  </span>
+                )}
+              </span>
+              <button type="button" className={styles.step} disabled={!next} onClick={() => go(1)} data-testid="changes-next-hunk-btn">
+                {next?.kind === 'file' ? t('changes.nextFile') : t('changes.nextHunk')}
+                <IconChevronDown size={18} />
+              </button>
+            </nav>
+          </>}
+        </footer>
+      )}
     </section>
   );
 }

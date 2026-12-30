@@ -11,6 +11,7 @@ export type HarnessOptions = {
   webHostId?: string;
   nativeScannerUnavailable?: boolean;
   emptyUntilRestored?: boolean;
+  noTerminals?: boolean;
   paired?: boolean;
   permission?: 'control' | 'readonly';
   allowPersistentRules?: boolean;
@@ -23,7 +24,7 @@ export type HarnessOptions = {
   sendPromptTimeout?: 'none' | 'timeout_delivered' | 'timeout_absent';
   longTimelineCount?: number;
   includeRichMediaAndSubagent?: boolean;
-  initialQueue?: Array<{ id: string; text: string }>;
+  initialQueue?: Array<{ id: string; text: string; attachments?: Array<{ kind: string; name: string }>; editing?: boolean }>;
   includeRemoteAndWorktree?: boolean;
   worktreeDiffError?: boolean;
   emptyWorktreeDiff?: boolean;
@@ -962,8 +963,8 @@ export function createHarness(opts: HarnessOptions) {
               endpoints: [{ kind: 'lan', url: 'ws://192.168.1.99:37219/ws', priority: 0 }],
               relayRoomId: null,
               hasRelayToken: false,
-              issuedAt: 1765600000,
-              expiresAt: 1765600300,
+              issuedAt: Math.floor(Date.now() / 1000),
+              expiresAt: Math.floor(Date.now() / 1000) + 300,
             };
           case 'mobile_pair_host': {
             const newHost = {
@@ -1090,7 +1091,7 @@ export function createHarness(opts: HarnessOptions) {
                       },
                       ...extraSessions,
                     ],
-                    pty_sessions: [
+                    pty_sessions: opts.noTerminals ? [] : [
                       {
                         id: 'pty-hidden',
                         toolId: 'claude',
@@ -1376,6 +1377,11 @@ export function createHarness(opts: HarnessOptions) {
               case 'acp_queue_remove': {
                 acpMain.seq += 1;
                 acpMain.queue.items = acpMain.queue.items.filter((it: any) => it.id !== params.item_id);
+                return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+              }
+              case 'acp_queue_set_paused': {
+                acpMain.seq += 1;
+                acpMain.queue.paused = params.paused;
                 return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
               }
               case 'acp_queue_send_now': {

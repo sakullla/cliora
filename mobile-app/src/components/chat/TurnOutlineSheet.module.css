@@ -1,3 +1,19 @@
+.tools {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  position: sticky;
+  top: calc(-1 * var(--space-2));
+  padding-block: var(--space-2);
+  background: var(--surface);
+  z-index: var(--z-sticky);
+}
+.tools > [role="search"] { background: var(--surface-2); }
+.tools > button { max-width: 43%; }
+.empty { padding-block: var(--space-4); color: var(--text-3); text-align: center; }
+.row[aria-current] { background: var(--selected); }
+.row[aria-current] .prompt { font-weight: var(--fw-semibold); }
+
 .earlier {
   width: 100%;
   min-height: var(--touch-min);
@@ -22,7 +38,7 @@
 .row {
   width: 100%;
   min-height: var(--touch-min);
-  padding: var(--space-2) var(--space-2);
+  padding: var(--space-2);
   border-radius: var(--radius-lg);
   display: flex;
   align-items: flex-start;

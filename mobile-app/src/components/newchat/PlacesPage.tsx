@@ -1,10 +1,11 @@
 import { useLayoutEffect, useMemo, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { MatchedText } from '@cliora/components/MatchedText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import { filterLaunchPlaces, type LaunchPlace } from '../../models/launcherModels';
 import { BottomSheet } from '../BottomSheet';
 import { IconFolder } from '../Icons';
-import { Button, ListRow, Page, PageHeader } from '../ui';
+import { Button, ListRow, Page, PageHeader, SearchField } from '../ui';
 import styles from '../NewChatSheet.module.css';
 
 type PlacesPageProps = {
@@ -24,6 +25,7 @@ export function PlacesPage({ places, currentKey, path, onPick, onPath, onBrowse,
   const [query, setQuery] = useState('');
   const [typing, setTyping] = useState(false);
   const [draft, setDraft] = useState(path);
+  const [invalid, setInvalid] = useState(false);
   const [list, setList] = useState<HTMLDivElement | null>(null);
   const [margin, setMargin] = useState(0);
   const shown = useMemo(() => filterLaunchPlaces(places, query), [places, query]);
@@ -52,24 +54,27 @@ export function PlacesPage({ places, currentKey, path, onPick, onPath, onBrowse,
       footer={(
         <div className={styles.placeActions}>
           <Button onClick={onBrowse} data-testid="new-chat-browse-btn">{t('newChat.browse')}</Button>
-          <Button onClick={() => setTyping(true)} data-testid="new-chat-path-btn">{t('newChat.typePath')}</Button>
+          <Button onClick={() => { setInvalid(false); setTyping(true); }} data-testid="new-chat-path-btn">{t('newChat.typePath')}</Button>
         </div>
       )}
     >
       <div data-testid="new-chat-places">
         {places.length > 0 && (
           <div className={styles.searchBar}>
-            <input
-              type="search"
-              className={styles.field}
+            <SearchField
               value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
+              onChange={value => {
+                setQuery(value);
                 area?.scrollTo({ top: 0 });
               }}
-              placeholder={t('newChat.searchProjects')}
-              aria-label={t('newChat.searchProjects')}
-              data-testid="new-chat-project-search"
+              onKeyDown={event => {
+                if (event.key === 'Enter' && shown.length === 1 && shown[0].available) {
+                  event.preventDefault();
+                  onPick(shown[0]);
+                }
+              }}
+              label={t('newChat.searchProjects')}
+              testId="new-chat-project-search"
             />
           </div>
         )}
@@ -88,9 +93,9 @@ export function PlacesPage({ places, currentKey, path, onPick, onPath, onBrowse,
                 style={{ transform: `translateY(${row.start - margin}px)` }}
               >
                 <ListRow
-                  title={place.name}
-                  note={place.available ? place.path : t('newChat.folderMissing', { path: place.path })}
-                  wrapNote={place.duplicate || !place.available}
+                  title={<MatchedText text={place.name} query={query} />}
+                  note={<MatchedText text={place.available ? place.path : t('newChat.folderMissing', { path: place.path })} query={query} />}
+                  wrapNote={place.duplicate || !place.available || !!query.trim()}
                   icon={<IconFolder size={20} />}
                   current={place.key === currentKey}
                   disabled={!place.available}
@@ -113,7 +118,7 @@ export function PlacesPage({ places, currentKey, path, onPick, onPath, onBrowse,
           className={styles.stack}
           onSubmit={(event) => {
             event.preventDefault();
-            if (draft.trim()) onPath(draft.trim());
+            if (!invalid && draft.trim()) onPath(draft.trim());
           }}
         >
           <input
@@ -121,14 +126,31 @@ export function PlacesPage({ places, currentKey, path, onPick, onPath, onBrowse,
             className={styles.field}
             aria-label={t('launch.customDirPathLabel')}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => { setInvalid(false); setDraft(e.target.value); }}
+            onPaste={event => {
+              const path = event.clipboardData.getData('text/plain').trim();
+              if (/[\r\n\0]/.test(path)) {
+                event.preventDefault();
+                setInvalid(true);
+                return;
+              }
+              const field = event.currentTarget;
+              if (field.selectionStart === 0 && field.selectionEnd === field.value.length && /^"[^"]+"$/.test(path)) {
+                event.preventDefault();
+                setInvalid(false);
+                setDraft(path.slice(1, -1));
+              } else setInvalid(false);
+            }}
+            aria-invalid={invalid}
+            onFocus={event => event.currentTarget.select()}
             placeholder={t('newChat.customPathPlaceholder')}
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
             data-testid="new-chat-custom-path"
           />
-          <Button type="submit" variant="primary" block disabled={!draft.trim()} data-testid="new-chat-path-use">
+          {invalid && <p className={styles.problem} role="alert">{t('newChat.invalidPath')}</p>}
+          <Button type="submit" variant="primary" block disabled={invalid || !draft.trim()} data-testid="new-chat-path-use">
             {t('newChat.usePath')}
           </Button>
         </form>

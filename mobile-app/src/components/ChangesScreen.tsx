@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { matchesWords, searchWords } from '@cliora/components/MatchedText';
 import {
   commentsToSend,
   countCommentsByPath,
@@ -16,7 +17,7 @@ import { composerDraft } from '../models/composerDraft';
 import { DIFF_REVIEW_SCOPES, type DiffReviewScope } from '../models/diffReviewHelper';
 import type { AcpCheckpointList, AcpWorktreeChanges } from '../types/companion';
 import { DiffPage } from './changes/DiffPage';
-import { FileListPage } from './changes/FileListPage';
+import { FileListPage, type FileFilter } from './changes/FileListPage';
 import { GitPage } from './changes/GitPage';
 import { CheckpointSheet, RewindSheet } from './changes/RewindSheets';
 import { filesOfLastTurn } from './changes/changesModel';
@@ -89,7 +90,8 @@ function Changes({
   const [notice, setNotice] = useState<string | null>(null);
   /** Counts own changes, such as a rewind, on top of the refreshes the conversation asks for. */
   const [revision, setRevision] = useState(0);
-  const listScroll = useRef(0);
+  const [filters, setFilters] = useState<Partial<Record<DiffReviewScope, FileFilter>>>({});
+  const listScroll = { turn: useRef(0), all: useRef(0), worktree: useRef(0) };
   const filesSequence = useRef(0);
   const checkpointsSequence = useRef(0);
   const alive = useRef(true);
@@ -176,6 +178,19 @@ function Changes({
     [comments, directory],
   );
   const sendable = useMemo(() => commentsToSend(comments), [comments]);
+  const filter = filters[scope] ?? { query: '', noted: false };
+  const words = searchWords(filter.query.replaceAll('\\', '/'));
+  const noteCount = (path: string) => {
+    const key = normalizeReviewPath(path, directory);
+    return { total: counts.get(key) ?? 0, stale: stalePaths.has(key), unsaved: hasUnsavedNote(commentKey, path) };
+  };
+  const noted = (path: string) => {
+    const { total, unsaved } = noteCount(path);
+    return total > 0 || unsaved;
+  };
+  const visible = files.filter(file => (!filter.noted || noted(file.path)) && matchesWords(
+    words, file.path.replaceAll('\\', '/'), file.oldPath?.replaceAll('\\', '/'),
+  ));
 
   const insertNotes = () => {
     const markdown = formatDiffReviewComments(sendable, directory);
@@ -242,6 +257,7 @@ function Changes({
     if (view.kind === 'git') return <GitPage git={git} caps={caps} embedded={embedded} headerActions={expand} onBack={() => setView({ kind: 'list' })} />;
     if (view.kind === 'file') {
       const labels = disambiguateDiffPaths(paths.includes(view.path) ? paths : [...paths, view.path]);
+      const entry = files.find(file => file.path === view.path);
       return (
         <DiffPage
           key={view.path}
@@ -249,8 +265,8 @@ function Changes({
           hostId={hostId}
           path={view.path}
           title={labels.get(view.path)?.basename ?? view.path}
-          note={fileNote(view.path, files.find((file) => file.path === view.path)?.status ?? '')}
-          paths={paths}
+          note={fileNote(view.path, entry?.status ?? '', entry?.oldPath ? [entry.oldPath] : [])}
+          paths={visible.map(file => file.path)}
           startAt={view.at}
           scope={scope}
           scopeSelect={scopeSelect}
@@ -277,23 +293,25 @@ function Changes({
     }
     return (
       <FileListPage
+        key={scope}
         changes={changes}
-        files={files}
+        files={visible}
+        total={files.length}
+        hasNotes={paths.some(noted)}
+        filter={filter}
+        onFilter={value => setFilters(current => ({ ...current, [scope]: value }))}
         narrowed={turn !== null}
         turnUnknown={scope === 'turn' && !turn && Boolean(checkpoints || checkpointsError)}
         turnSettled={Boolean(turn?.recorded && !turn.files.length)}
         error={error}
         scopeSelect={scopeSelect}
-        noteCount={(path) => {
-          const key = normalizeReviewPath(path, directory);
-          return { total: counts.get(key) ?? 0, stale: stalePaths.has(key), unsaved: hasUnsavedNote(commentKey, path) };
-        }}
+        noteCount={noteCount}
         unsavedElsewhere={changes || error ? unsavedNotePaths(commentKey).filter((path) => !paths.includes(path)) : []}
         notes={notes}
         rewind={rewind}
         notice={notice}
         headerActions={menu([], () => void refresh())}
-        scrollTop={listScroll}
+        scrollTop={listScroll[scope]}
         onRefresh={refresh}
         onOpen={(path) => setView({ kind: 'file', path, at: 'first' })}
         onGit={() => setView({ kind: 'git' })}

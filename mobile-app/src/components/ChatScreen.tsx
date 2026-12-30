@@ -48,13 +48,14 @@ import { MediaLightbox } from './chat/MediaLightbox';
 import { PlanLine, PlanSheet } from './chat/PlanLine';
 import { QueueSheet, type QueueActions } from './chat/QueueSheet';
 import { RunStatusLine } from './chat/RunStatusLine';
-import { SearchBar } from './chat/SearchBar';
+import { SearchBar } from './ui/SearchBar';
 import { SessionMenu } from './chat/SessionMenu';
 import { StepDetail, type InspectedStep } from './chat/StepDetail';
 import { TurnOutlineSheet } from './chat/TurnOutlineSheet';
 import { segmentKey, segmentSearchText } from './chat/timelineText';
 import { useTextSelected } from './chat/useTextSelected';
-import { IconArrowDown, IconMoreHorizontal } from './Icons';
+import { IconArrowDown, IconChevronDown, IconMoreHorizontal } from './Icons';
+import { ToolIcon } from './ToolIcon';
 import { Button, IconButton, PageHeader } from './ui';
 import bars from './chat/Bars.module.css';
 import styles from './ChatScreen.module.css';
@@ -77,6 +78,7 @@ export type ChatChangesSlotProps = {
 };
 
 type ChatScreenProps = {
+  sessionTitle: string | null;
   hostId: string | null;
   snapshot: AcpSessionSnapshot;
   connectionStatus: ConnectionStatus;
@@ -88,6 +90,8 @@ type ChatScreenProps = {
   historyPagination?: AcpHistoryPagination;
   readingPositions: Map<string, number>;
   readingAnchors: Map<string, ReadingAnchor>;
+  /** The computers on which the reader left Changes beside the conversation in this app run. */
+  splitChangesHosts: Set<string>;
   wideSplit?: boolean;
   /** Next actionable pending session across the active or other connected computers (R5). */
   nextPending?: NextPendingTarget | null;
@@ -123,7 +127,7 @@ export function ChatScreen(props: ChatScreenProps) {
     };
   }, [hostId]);
   // The changes beside a wide conversation are a part of the layout and stay for the next one.
-  const changesPane = useRef<ChangesPane>({ open: false, expanded: false });
+  const changesPane = useRef<ChangesPane>({ open: props.splitChangesHosts.has(hostId || 'default'), expanded: false });
   return (
     <Conversation
       key={`${hostId || 'default'}\0${snapshot.id}`}
@@ -138,6 +142,7 @@ export function ChatScreen(props: ChatScreenProps) {
 function Conversation({
   hostId,
   snapshot,
+  sessionTitle,
   connectionStatus,
   secretNotices,
   capabilities,
@@ -147,6 +152,7 @@ function Conversation({
   historyPagination,
   readingPositions,
   readingAnchors,
+  splitChangesHosts,
   wideSplit = false,
   nextPending = null,
   onOpenNextPending,
@@ -176,7 +182,7 @@ function Conversation({
 
   const toolName = formatToolDisplayName(snapshot.toolId, adapterCatalog) || snapshot.toolId;
   const project = extractDirectoryBasename(snapshot.directory, formatShortSessionId(snapshot.id) || snapshot.id);
-  const title = snapshot.customTitle || snapshot.info?.title || project;
+  const title = sessionTitle || toolName;
 
   // A message that comes after this page was left names the conversation it belongs to.
   const shownRef = useRef(true);
@@ -195,9 +201,13 @@ function Conversation({
   const [changesOpen, setChangesOpen] = useState(wideSplit && changesPane.current.open);
   const [changesExpanded, setChangesExpanded] = useState(wideSplit && changesPane.current.expanded);
   const [filesOpen, setFilesOpen] = useState(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     changesPane.current = { open: changesOpen, expanded: changesExpanded };
-  }, [changesPane, changesOpen, changesExpanded]);
+    // Keep the reading width on return from Home. A narrow overlay or full-screen expansion is transient.
+    if (!wideSplit) return;
+    if (changesOpen) splitChangesHosts.add(hostKey);
+    else splitChangesHosts.delete(hostKey);
+  }, [changesPane, changesOpen, changesExpanded, hostKey, splitChangesHosts, wideSplit]);
   const changesBtnRef = useRef<HTMLButtonElement | null>(null);
   const changesTriggerRef = useRef<HTMLElement | null>(null);
   const splitChangesRef = useRef<HTMLElement | null>(null);
@@ -211,7 +221,7 @@ function Conversation({
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchCursor, setSearchCursor] = useState(0);
+  const [searchAnchor, setSearchAnchor] = useState<string | null>(null);
   const [searchToken, setSearchToken] = useState(0);
   const [jumpTarget, setJumpTarget] = useState<{ index: number; token: number } | null>(null);
   const textSelected = useTextSelected();
@@ -262,6 +272,7 @@ function Conversation({
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
+    setSearchAnchor(null);
     setSearchQuery('');
   }, []);
 
@@ -287,7 +298,11 @@ function Conversation({
   /* ---------- Rows and search ---------- */
 
   const segments = useMemo(() => buildChatSegments(snapshot), [snapshot]);
-  const turns = useMemo(() => extractTurnOutline(snapshot), [snapshot]);
+  const [readingTurn, setReadingTurn] = useState<string | null>(null);
+  const hasTurns = snapshot.timeline.some(item => item.kind === 'message' && item.role === 'user' && !item.subagent);
+  // Change stats scan the whole conversation, so compute them only while a menu needs them.
+  const turns = useMemo(() => activeSheet === 'menu' || activeSheet === 'outline' ? extractTurnOutline(snapshot) : [],
+    [activeSheet, snapshot]);
   const jumpToTurn = useCallback((turn: TurnOutlineItem) => {
     const index = segments.findIndex((seg) => seg.kind === 'item' && seg.item.id === turn.itemId);
     setActiveSheet(null);
@@ -301,19 +316,20 @@ function Conversation({
     return segments.flatMap((segment, index) =>
       segmentSearchText(segment, snapshot.directory, t).toLowerCase().includes(query) ? [index] : []);
   }, [segments, snapshot.directory, searchQuery, t]);
-  const activeMatch = searchOpen && searchMatches.length > 0
-    ? searchMatches[Math.min(searchCursor, searchMatches.length - 1)]
-    : null;
-
-  useEffect(() => {
-    setSearchCursor(0);
-    setSearchToken((count) => count + 1);
-  }, [searchQuery, searchMatches.length]);
+  // Match by stable message or process id. Streaming and older pages may add hits on either side.
+  const searchCursor = searchAnchor
+    ? Math.max(0, searchMatches.findIndex(i => segmentKey(segments[i]) === searchAnchor)) : 0;
+  const activeMatch = searchOpen ? searchMatches[searchCursor] ?? null : null;
+  const activeId = activeMatch == null ? null : segmentKey(segments[activeMatch]);
+  useLayoutEffect(() => {
+    if (activeId && activeId !== searchAnchor) setSearchAnchor(activeId);
+  }, [activeId, searchAnchor]);
 
   const stepSearch = (delta: 1 | -1) => {
     if (searchMatches.length === 0) return;
-    setSearchCursor((at) => (at + delta + searchMatches.length) % searchMatches.length);
-    setSearchToken((count) => count + 1);
+    const next = (searchCursor + delta + searchMatches.length) % searchMatches.length;
+    setSearchAnchor(segmentKey(segments[searchMatches[next]]));
+    setSearchToken(count => count + 1);
   };
 
   /* ---------- Changes & project files beside or over the conversation ---------- */
@@ -425,6 +441,27 @@ function Conversation({
       if (!chatPaneHiddenRef.current) readingPositions.set(readingKey, top);
     },
   });
+
+  function openOutline() {
+    const host = scrollRef.current;
+    let last = segments.length - 1;
+    if (host && !pinnedToBottom) {
+      const top = host.getBoundingClientRect().top;
+      const row = [...host.querySelectorAll<HTMLElement>('[data-segment-index]')]
+        .find(node => node.getBoundingClientRect().bottom > top);
+      if (row) last = Number(row.dataset.segmentIndex);
+    }
+    let currentId: string | null = null;
+    for (let i = last; i >= 0; i -= 1) {
+      const segment = segments[i];
+      if (segment?.kind === 'item' && segment.item.kind === 'message' && segment.item.role === 'user' && !segment.item.subagent) {
+        currentId = segment.item.id;
+        break;
+      }
+    }
+    setReadingTurn(currentId);
+    setActiveSheet('outline');
+  }
 
   // The conversation stays mounted below the changes and comes back at the same place.
   const wasHiddenRef = useRef(false);
@@ -693,7 +730,7 @@ function Conversation({
     setPaused: async (paused) => void await act(() => remoteRpc.acpQueueSetPaused(snapshot.id, paused, hostId)),
     update: (id, text) => act(() => remoteRpc.acpQueueUpdate(snapshot.id, id, text, hostId)),
     move: async (id, delta) => void await act(() => remoteRpc.acpQueueReorder(snapshot.id, id, delta, hostId)),
-    remove: async (id) => void await act(() => remoteRpc.acpQueueRemove(snapshot.id, id, hostId)),
+    remove: id => act(() => remoteRpc.acpQueueRemove(snapshot.id, id, hostId)),
     sendNow: async (id, steer) => void await act(() => remoteRpc.acpQueueSendNow(
       snapshot.id,
       id,
@@ -796,14 +833,30 @@ function Conversation({
           total={searchMatches.length}
           canLoadMore={Boolean(historyPagination?.hasMoreHistory)}
           loading={loadingEarlier}
-          onQuery={setSearchQuery}
+          onQuery={value => {
+            setSearchQuery(value);
+            setSearchAnchor(null);
+            setSearchToken(count => count + 1);
+          }}
           onStep={stepSearch}
           onLoadMore={() => void loadEarlier()}
           onClose={closeSearch}
         />
       ) : (
         <PageHeader
-          title={title}
+          title={(
+            <button type="button" className={styles.identity} aria-haspopup="dialog"
+              aria-label={`${title} · ${project} · ${t(hasTurns ? 'chat.outline' : 'common.more')}`}
+              onClick={hasTurns ? openOutline : () => setActiveSheet('menu')}
+              data-testid="chat-title-details">
+              <ToolIcon toolId={snapshot.toolId} size={24} />
+              <span className={styles.identityText}>
+                <span>{title}</span>
+                <span>{[project, toolName].filter(name => name && name !== title).join(' · ') || toolName}</span>
+              </span>
+              <IconChevronDown size={15} />
+            </button>
+          )}
           onBack={onBack}
           backTestId="chat-back-btn"
           titleTestId="chat-title"
@@ -834,15 +887,17 @@ function Conversation({
         />
       )}
 
-      <PlanLine snapshot={snapshot} />
-      <BackgroundLine
-        hostId={hostId}
-        snapshot={snapshot}
-        capabilities={capabilities}
-        onInspect={setInspectedStep}
-        onActionDone={refresh}
-        onToast={onToast}
-      />
+      <div className={styles.activity}>
+        <PlanLine snapshot={snapshot} />
+        <BackgroundLine
+          hostId={hostId}
+          snapshot={snapshot}
+          capabilities={capabilities}
+          onInspect={setInspectedStep}
+          onActionDone={refresh}
+          onToast={onToast}
+        />
+      </div>
 
       <div className={styles.timelineHost} data-toast-room>
         <div ref={scrollRef} className={styles.timelineScroll} data-testid="chat-scroll-container">
@@ -1047,7 +1102,6 @@ function Conversation({
           onDraftTextChange={draftStore.setDraftText}
           onAddImages={(added) => draftStore.setDraftImages((images) => [...images, ...added])}
           onRemoveImage={(id) => draftStore.setDraftImages((images) => images.filter((image) => image.id !== id))}
-          onPreviewImage={setPreviewMedia}
           onSend={(text, attachments) => handleSend(text, attachments).then(backToRequests)}
           onQueueOrSteer={(text, attachments, action) => handleQueueOrSteer(text, attachments, action).then(backToRequests)}
           onStop={stop}
@@ -1071,8 +1125,8 @@ function Conversation({
         onClose={() => setActiveSheet(null)}
         onOpenChanges={() => openChanges(null)}
         onOpenFiles={openFiles}
-        onSearch={() => setSearchOpen(true)}
-        onOpenOutline={() => setActiveSheet('outline')}
+        onSearch={() => { setJumpTarget(null); setSearchOpen(true); }}
+        onOpenOutline={openOutline}
         onShowPlan={() => setActiveSheet('plan')}
         onRename={(name) => void actAndClose(() => remoteRpc.acpRenameSession(snapshot.id, name, hostId))}
         onPermissionMode={(mode) => void act(() => remoteRpc.acpSetPermissionProfile(snapshot.id, mode, hostId))}
@@ -1086,6 +1140,8 @@ function Conversation({
       <TurnOutlineSheet
         open={activeSheet === 'outline'}
         turns={turns}
+        currentId={readingTurn}
+        timeline={snapshot.timeline}
         canLoadMore={Boolean(historyPagination?.hasMoreHistory)}
         loadingMore={loadingEarlier}
         onLoadMore={() => void loadEarlier()}
@@ -1099,6 +1155,7 @@ function Conversation({
         steer={steerable}
         busy={busy}
         actions={queueActions}
+        onRecover={sending || draft.submission ? undefined : addToDraft}
         onClose={() => setActiveSheet(null)}
       />
       <BottomSheet

@@ -41,6 +41,8 @@
 }
 
 .hostName {
+  font-family: var(--font-display);
+  font-size: var(--fs-heading);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -63,6 +65,47 @@
   background: var(--wait);
 }
 
+.quick {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-1) calc(var(--safe-right) + var(--space-4)) var(--space-2)
+    calc(var(--safe-left) + var(--space-4));
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  flex: 1;
+  padding-inline: var(--space-3);
+  text-align: start;
+  font-size: var(--fs-body);
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  color: var(--text-3);
+  transition: background-color var(--fast) var(--ease);
+}
+
+.search > svg { flex: none; }
+.search > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search:active { background: var(--surface-pressed); }
+@media (hover: hover) {
+  .search:hover { background: var(--surface-hover); }
+}
+.filter { min-width: var(--touch-min); max-width: 42%; }
+.filter > button { min-width: var(--touch-min); margin: 0; }
+
 .scroll {
   flex: 1;
   min-height: 0;
@@ -74,7 +117,7 @@
 }
 
 .scroll > section + section {
-  margin-top: var(--space-7);
+  margin-top: var(--space-5);
 }
 
 .pull {
@@ -119,17 +162,30 @@
   text-align: center;
 }
 
-.scroll > .quiet,
-.empty {
+.scroll > .quiet {
   padding: var(--space-12) var(--space-6);
 }
 
 .empty {
   display: grid;
-  gap: var(--space-1);
+  justify-items: center;
+  gap: var(--space-2);
+  padding: var(--space-10) var(--space-4);
+  max-width: 360px;
+  margin-inline: auto;
   text-align: center;
   color: var(--text-2);
+  text-wrap: balance;
 }
+
+.empty h2 {
+  font-size: var(--fs-heading);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+
+.empty > svg:not([width]) { width: min(208px, 62%); margin-block: var(--space-2); }
+.empty .quiet { line-height: 1.65; font-size: var(--fs-body); }
 
 .footer {
   flex: none;
@@ -147,20 +203,25 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--space-6);
-  min-height: 60vh;
-  max-width: 340px;
-  margin: 0 auto;
+  gap: var(--space-3);
+  min-height: min(72dvh, 620px);
+  max-width: 348px;
+  padding-block: var(--space-5);
+  margin-inline: auto;
   text-align: center;
 }
 
-.welcome > svg {
-  color: var(--accent);
-}
-
+.welcome > svg { width: min(240px, 72%); margin-bottom: var(--space-4); }
+.welcome h2 { font-family: var(--font-display); font-size: var(--fs-page); line-height: 1.3; }
 .welcome > p {
-  text-wrap: balance;
-  font-size: var(--fs-heading);
-  line-height: 1.55;
-  color: var(--text);
+  text-wrap: pretty;
+  font-size: var(--fs-body);
+  line-height: 1.7;
+  color: var(--text-2);
+}
+.welcome > button { margin-top: var(--space-4); }
+@media (max-height: 540px) {
+  .welcome, .empty { padding-block: var(--space-2); }
+  .welcome > svg, .empty > svg:not([width]) { width: min(160px, 44%); margin: 0; }
+  .welcome > button { margin-top: var(--space-1); }
 }

@@ -1,3 +1,4 @@
+import type { DraftImage } from './draftPictures';
 import type { AcpSessionSnapshot } from '../types/companion';
 import {
   clearSessionDraft,
@@ -9,7 +10,6 @@ import {
 
 export const MOBILE_DRAFT_STATE_PREFIX = 'cliora.mobile.draftState.';
 
-type DraftImage = { id: string; name: string; mimeType: string; dataBase64: string; size: number };
 type DraftFile = { id: string; name: string; path: string };
 type Submission = {
   text: string;

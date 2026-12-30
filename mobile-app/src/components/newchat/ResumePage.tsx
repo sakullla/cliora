@@ -1,93 +1,78 @@
-import { useEffect, useState } from 'react';
-import { useErrorText } from '../../i18n/errorText';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { MatchedText } from '@cliora/components/MatchedText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
-import { remoteRpc } from '../../lib/mobileClient';
-import { extractDirectoryBasename } from '../../models/companionModels';
+import { extractDirectoryBasename, formatToolDisplayName, type AdapterCatalogLookupInput } from '../../models/companionModels';
 import type { HistorySession } from '../../types/companion';
+import { useHistorySearch } from '../home/useHistorySearch';
 import { ToolIcon } from '../ToolIcon';
-import { Button, ListRow, Page, PageHeader } from '../ui';
+import { Button, ListGroup, ListRow, Page, PageHeader, SearchField, Select } from '../ui';
 import styles from '../NewChatSheet.module.css';
 
 type ResumePageProps = {
   hostId: string;
-  currentId: string | null;
+  current: HistorySession | null;
+  catalog?: AdapterCatalogLookupInput;
+  online: boolean;
   onPick: (session: HistorySession) => void;
   onBack: () => void;
 };
 
-/** Saved sessions that can be continued. Reading them is left to the search on the home page. */
-export function ResumePage({ hostId, currentId, onPick, onBack }: ResumePageProps) {
+/** Use the same search, retry window and tool scope as history on the home page. */
+export function ResumePage({ hostId, current, catalog, online, onPick, onBack }: ResumePageProps) {
   const { t, formatTimestamp } = useMobileI18n();
-  const errorText = useErrorText();
   const [query, setQuery] = useState('');
-  const [items, setItems] = useState<HistorySession[]>([]);
-  const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading');
-  const [error, setError] = useState('');
-  const [retry, setRetry] = useState(0);
-
-  useEffect(() => {
-    let alive = true;
-    setState('loading');
-    const timer = window.setTimeout(() => {
-      void remoteRpc
-        .overviewHistoryList({ query: query.trim() || null, limit: 30, offset: 0 }, hostId)
-        .then((res) => {
-          if (!alive) return;
-          setItems((res.items ?? []).filter((item) => Boolean(item.nativeId)));
-          setState('ready');
-        })
-        .catch((err) => {
-          if (!alive) return;
-          setError(errorText(err));
-          setState('failed');
-        });
-    }, query ? 250 : 0);
-    return () => {
-      alive = false;
-      window.clearTimeout(timer);
-    };
-  }, [hostId, query, retry]);
+  const [tool, setTool] = useState('all');
+  const [composing, setComposing] = useState(false);
+  const scroll = useRef<HTMLDivElement>(null);
+  const history = useHistorySearch(hostId, online, query, tool, composing);
+  const items = history.items.filter(item => item.nativeId);
+  const nameOf = (id: string) => formatToolDisplayName(id, catalog) || id;
+  useLayoutEffect(() => { scroll.current?.scrollTo({ top: 0 }); }, [query, tool]);
 
   return (
-    <Page
-      testId="new-chat-sheet"
-      header={<PageHeader title={t('newChat.resume')} onBack={onBack} backTestId="new-chat-back-btn" />}
-    >
+    <Page testId="new-chat-sheet" scrollRef={scroll}
+      header={<PageHeader title={t('newChat.resume')} onBack={onBack} backTestId="new-chat-back-btn" />}>
       <div data-testid="new-chat-resume-section">
         <div className={styles.searchBar}>
-          <input
-            type="search"
-            className={styles.field}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t('newChat.searchHistory')}
-            aria-label={t('newChat.searchHistory')}
-            data-testid="new-chat-resume-search"
-          />
+          <SearchField value={query} onChange={setQuery} label={t('newChat.searchHistory')}
+            onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+            onBlur={() => setComposing(false)} testId="new-chat-resume-search" />
+          {history.tools.length > 1 && (
+            <Select label={t('search.tool')} value={tool}
+              options={[{ value: 'all', label: t('search.allTools') }, ...history.tools.map(id => ({ value: id, label: nameOf(id) }))]}
+              onChange={setTool} testId="new-chat-resume-tool" />
+          )}
         </div>
-        {state === 'failed' ? (
-          <div className={styles.stack} role="alert">
-            <p className={styles.empty}>{error}</p>
-            <Button onClick={() => setRetry((n) => n + 1)}>{t('common.retry')}</Button>
-          </div>
-        ) : state === 'loading' && items.length === 0 ? (
-          <p className={styles.empty} role="status">{t('common.loading')}</p>
-        ) : items.length === 0 ? (
-          <p className={styles.empty}>{t('newChat.noHistory')}</p>
-        ) : (
-          items.map((item) => (
-            <ListRow
-              key={item.id}
-              title={item.title || item.nativeId}
-              note={extractDirectoryBasename(item.cwd)}
-              icon={<ToolIcon toolId={item.toolId} size={24} />}
-              end={item.updatedAt ? formatTimestamp(item.updatedAt) : undefined}
-              current={item.nativeId === currentId}
-              onClick={() => onPick(item)}
-              testId={`new-chat-resume-item-${item.id}`}
-            />
-          ))
+        {items.length > 0 && !composing && (
+          <ListGroup title={history.cached ? t('search.cached') : undefined}>
+            {items.map(item => {
+              const place = extractDirectoryBasename(item.cwd);
+              return (
+                <ListRow
+                  key={JSON.stringify([item.toolId, item.id])}
+                  title={<MatchedText text={item.title || item.nativeId || item.id} query={query} />}
+                  note={<MatchedText text={[nameOf(item.toolId), place].filter(Boolean).join(' · ')} query={query} />}
+                  icon={<ToolIcon toolId={item.toolId} size={24} />}
+                  end={item.updatedAt ? formatTimestamp(item.updatedAt) : undefined}
+                  current={item.nativeId === current?.nativeId && item.toolId === current.toolId}
+                  onClick={() => onPick(item)}
+                  testId={`new-chat-resume-item-${item.id}`}
+                />
+              );
+            })}
+          </ListGroup>
         )}
+        {history.failed ? (
+          <div className={styles.stack} role="alert">
+            <p className={styles.empty}>{history.failed}</p>
+            <Button onClick={history.retry}>{t('common.retry')}</Button>
+          </div>
+        ) : history.loading || composing ? (
+          <p className={styles.empty} role="status">{t('common.loading')}</p>
+        ) : history.more ? (
+          <Button block onClick={history.loadMore} data-testid="new-chat-resume-more">{t('search.loadMore')}</Button>
+        ) : history.capped ? <p className={styles.empty}>{t('search.refine')}</p>
+          : !items.length && <p className={styles.empty}>{t(query.trim() ? 'chat.searchNoMatches' : 'newChat.noHistory')}</p>}
       </div>
     </Page>
   );

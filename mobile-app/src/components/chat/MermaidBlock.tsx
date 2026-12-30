@@ -1,25 +1,19 @@
 import {
   Fragment,
   memo,
-  useCallback,
   useEffect,
-  useRef,
   useState,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
-import { createPortal } from 'react-dom';
 import { sanitizeMermaidSvg } from '@cliora/lib/mathGuard';
 import { useMobileI18n } from '../../i18n/mobileI18n';
-import { BACK_PRIORITY, useBackHandler } from '../../lib/backNavigation';
+import { ZoomViewer } from './ZoomViewer';
 import { copyTextToClipboard } from '../clipboard';
-import { IconCheck, IconCopy, IconMaximize, IconX } from '../Icons';
+import { IconCheck, IconCopy, IconMaximize } from '../Icons';
 import styles from './MermaidBlock.module.css';
 
 const MAX_MERMAID_SOURCE_LENGTH = 30_000;
 const MAX_MERMAID_CACHE = 32;
-const MIN_SCALE = 0.5;
-const MAX_SCALE = 4;
 
 const svgCache = new Map<string, string>();
 let mermaidModulePromise: Promise<typeof import('mermaid')> | null = null;
@@ -116,212 +110,6 @@ function highlightSource(text: string, query: string): ReactNode {
   }
   if (from < text.length) parts.push(<Fragment key="end">{text.slice(from)}</Fragment>);
   return parts;
-}
-
-function clampScale(next: number): number {
-  return Math.max(MIN_SCALE, Math.min(MAX_SCALE, Math.round(next * 100) / 100));
-}
-
-function MermaidLightbox({ svg, onClose }: { svg: string; onClose: () => void }) {
-  const { t } = useMobileI18n();
-  const [scale, setScale] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [dragging, setDragging] = useState(false);
-
-  const closeRef = useRef<HTMLButtonElement | null>(null);
-  const stageRef = useRef<HTMLDivElement | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  const pointersRef = useRef(new Map<number, { x: number; y: number }>());
-  const pinchStartRef = useRef<{ dist: number; scale: number } | null>(null);
-  const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
-  const lastTapRef = useRef(0);
-  const scaleRef = useRef(scale);
-  scaleRef.current = scale;
-  const panRef = useRef(pan);
-  panRef.current = pan;
-
-  useBackHandler(BACK_PRIORITY.LIGHTBOX, true, () => {
-    onCloseRef.current();
-    return true;
-  }, { id: 'mermaid-lightbox' });
-
-  const zoomBy = useCallback((delta: number) => {
-    setScale((cur) => clampScale(cur + delta));
-  }, []);
-
-  const resetView = useCallback(() => {
-    setScale(1);
-    setPan({ x: 0, y: 0 });
-  }, []);
-
-  useEffect(() => {
-    const before = document.activeElement;
-    closeRef.current?.focus({ preventScroll: true });
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        onCloseRef.current();
-      } else if (event.key === '+' || event.key === '=') {
-        event.preventDefault();
-        zoomBy(0.25);
-      } else if (event.key === '-') {
-        event.preventDefault();
-        zoomBy(-0.25);
-      } else if (event.key === '0') {
-        event.preventDefault();
-        resetView();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
-      if (before instanceof HTMLElement && before.isConnected) before.focus({ preventScroll: true });
-    };
-  }, [resetView, zoomBy]);
-
-  useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage) return undefined;
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      if (event.deltaY) zoomBy(event.deltaY < 0 ? 0.15 : -0.15);
-    };
-    stage.addEventListener('wheel', onWheel, { passive: false });
-    return () => stage.removeEventListener('wheel', onWheel);
-  }, [zoomBy]);
-
-  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    event.currentTarget.setPointerCapture(event.pointerId);
-    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
-
-    if (pointersRef.current.size === 2) {
-      const [a, b] = Array.from(pointersRef.current.values());
-      pinchStartRef.current = { dist: Math.hypot(b.x - a.x, b.y - a.y) || 1, scale: scaleRef.current };
-      dragStartRef.current = null;
-      setDragging(false);
-      return;
-    }
-
-    if (pointersRef.current.size === 1) {
-      const now = performance.now();
-      if (now - lastTapRef.current < 280) {
-        lastTapRef.current = 0;
-        if (scaleRef.current > 1.1) resetView();
-        else setScale(2);
-        return;
-      }
-      lastTapRef.current = now;
-      dragStartRef.current = {
-        x: event.clientX,
-        y: event.clientY,
-        panX: panRef.current.x,
-        panY: panRef.current.y,
-      };
-      setDragging(true);
-    }
-  };
-
-  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!pointersRef.current.has(event.pointerId)) return;
-    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
-
-    if (pointersRef.current.size === 2 && pinchStartRef.current) {
-      const [a, b] = Array.from(pointersRef.current.values());
-      const dist = Math.hypot(b.x - a.x, b.y - a.y);
-      setScale(clampScale(pinchStartRef.current.scale * (dist / pinchStartRef.current.dist)));
-      return;
-    }
-
-    const start = dragStartRef.current;
-    if (start && pointersRef.current.size === 1) {
-      setPan({ x: start.panX + (event.clientX - start.x), y: start.panY + (event.clientY - start.y) });
-    }
-  };
-
-  const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-    pointersRef.current.delete(event.pointerId);
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    if (pointersRef.current.size < 2) pinchStartRef.current = null;
-    if (pointersRef.current.size === 0) {
-      dragStartRef.current = null;
-      setDragging(false);
-    }
-  };
-
-  return createPortal(
-    <div
-      className={styles.overlay}
-      role="dialog"
-      aria-modal="true"
-      aria-label={t('chat.mermaid.previewTitle')}
-      data-testid="mermaid-lightbox"
-    >
-      <div className={styles.toolbar}>
-        <span className={styles.toolbarTitle}>{t('chat.mermaid.previewTitle')}</span>
-        <div className={styles.controls}>
-          <button
-            type="button"
-            className={styles.toolBtn}
-            aria-label={t('chat.mermaid.zoomOut')}
-            onClick={() => zoomBy(-0.25)}
-            data-testid="mermaid-zoom-out"
-          >
-            −
-          </button>
-          <button
-            type="button"
-            className={styles.toolBtn}
-            aria-label={t('chat.mermaid.zoomReset')}
-            onClick={resetView}
-            data-testid="mermaid-zoom-reset"
-          >
-            {`${Math.round(scale * 100)}%`}
-          </button>
-          <button
-            type="button"
-            className={styles.toolBtn}
-            aria-label={t('chat.mermaid.zoomIn')}
-            onClick={() => zoomBy(0.25)}
-            data-testid="mermaid-zoom-in"
-          >
-            +
-          </button>
-          <button
-            ref={closeRef}
-            type="button"
-            className={styles.toolBtn}
-            aria-label={t('common.close')}
-            onClick={onClose}
-            data-testid="mermaid-lightbox-close"
-          >
-            <IconX size={20} />
-          </button>
-        </div>
-      </div>
-      <div
-        ref={stageRef}
-        className={styles.stage}
-        data-dragging={dragging ? 'true' : undefined}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-      >
-        <div
-          className={styles.canvas}
-          style={{ transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})` }}
-          dangerouslySetInnerHTML={{ __html: svg }}
-        />
-      </div>
-    </div>,
-    document.body,
-  );
 }
 
 type RenderState =
@@ -508,7 +296,9 @@ export const MermaidBlock = memo(function MermaidBlock({
       )}
 
       {lightboxOpen && currentState.svg && (
-        <MermaidLightbox svg={currentState.svg} onClose={() => setLightboxOpen(false)} />
+        <ZoomViewer kind="mermaid" title={t('chat.mermaid.previewTitle')} onClose={() => setLightboxOpen(false)}>
+          <div dangerouslySetInnerHTML={{ __html: currentState.svg }} />
+        </ZoomViewer>
       )}
     </div>
   );

@@ -14,6 +14,7 @@ import {
 import {
   classifyPairingError,
   classifyPairingInput,
+  formatRemainingCountdown,
   isLanOnlyEndpoints,
 } from '../models/companionModels';
 import type {
@@ -25,8 +26,8 @@ import type {
 import { BottomSheet } from './BottomSheet';
 import { readTextFromClipboard } from './clipboard';
 import { createWebQrScanner } from '../lib/webQrScanner';
-import { IconCamera } from './Icons';
-import { Button } from './ui';
+import { IconCamera, IconCopy, IconImage, IconLock, IconX } from './Icons';
+import { Button, IconButton } from './ui';
 import styles from './PairingSheet.module.css';
 
 type PairingSheetProps = {
@@ -59,6 +60,8 @@ export function PairingSheet({
   const [scanNotice, setScanNotice] = useState<string | null>(null);
   const [cameraDenied, setCameraDenied] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [readingPhoto, setReadingPhoto] = useState(false);
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
   const [webScanning, setWebScanning] = useState(false);
   /** Why the code in the field cannot be used. It lasts until another check, which every input starts. */
   const [checkError, setCheckError] = useState<string | null>(null);
@@ -67,6 +70,9 @@ export function PairingSheet({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const pasteSerial = useRef(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const submittingRef = useRef(false);
   const webVideoRef = useRef<HTMLVideoElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const webStreamRef = useRef<MediaStream | null>(null);
@@ -109,6 +115,7 @@ export function PairingSheet({
     }
     if (mountedRef.current) {
       setWebScanning(false);
+      setReadingPhoto(false);
       setScanning(false);
     }
   }, []);
@@ -144,10 +151,38 @@ export function PairingSheet({
   const shortCodeAllowed = pairingOrigin === 'web';
   const classified = useMemo(() => classifyPairingInput(uri), [uri]);
   const unsupportedCode = classified.kind === 'short_code' && pairingOrigin !== null && !shortCodeAllowed;
-  const visibleError = unsupportedCode ? t('pair.error.short_code_unsupported_origin') : error ?? checkError;
+  const partial = shortCodeAllowed && classified.kind === 'unknown'
+    && /^(?:[a-z0-9]{1,3}|[a-z0-9]{4}[-\s]?[a-z0-9]{0,3})$/i.test(classified.normalized);
+  const expires = preview?.expiresAt ?? 0;
+  const expired = expires > 0 && expires <= now;
+  const remaining = formatRemainingCountdown(expires, now);
+  const visibleError = unsupportedCode ? t('pair.error.short_code_unsupported_origin')
+    : expired && !submitting ? t('pair.error.pairing_expired') : error ?? checkError;
+
+  useEffect(() => {
+    if (!open || !expires || expired) return;
+    const tick = () => setNow(Math.floor(Date.now() / 1000));
+    const timer = window.setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [open, expires, expired]);
+
+  useEffect(() => {
+    const stopWhenHidden = () => {
+      if (document.hidden && webActiveRef.current) stopWebScanner();
+    };
+    document.addEventListener('visibilitychange', stopWhenHidden);
+    return () => document.removeEventListener('visibilitychange', stopWhenHidden);
+  }, [stopWebScanner]);
 
   const changeInput = (value: string) => {
-    if (value !== uri) setPreview(null);
+    pasteSerial.current += 1;
+    if (linkRef.current?.uri !== value) linkRef.current = null;
+    setPreview(null);
+    setScanNotice(null);
     setUri(value);
     setError(null);
     setCheckError(null);
@@ -159,12 +194,13 @@ export function PairingSheet({
     if (!open) return;
     // This only reads the code. A valid one does not mean that the connection succeeded, so the
     // connection error stays until a new input or another attempt.
-    if (classified.kind === 'empty' || classified.kind === 'short_code') return;
+    if (classified.kind === 'empty' || classified.kind === 'short_code' || partial) return;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
         const info = await mobileApi.inspectPairingUri(classified.normalized);
         if (cancelled) return;
+        setNow(Math.floor(Date.now() / 1000));
         setPreview(info);
         setCheckError(null);
       } catch (err) {
@@ -180,7 +216,7 @@ export function PairingSheet({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, classified.kind, classified.normalized, checkRound, t]);
+  }, [open, classified.kind, classified.normalized, partial, checkRound, t]);
 
   const startWebQrScanner = async () => {
     if (typeof window === 'undefined' || !window.isSecureContext) {
@@ -221,6 +257,10 @@ export function PairingSheet({
       return;
     }
     webStreamRef.current = stream;
+    if (document.hidden) {
+      stopWebScanner();
+      return;
+    }
     webActiveRef.current = true;
     setWebScanning(true);
 
@@ -251,7 +291,10 @@ export function PairingSheet({
   };
 
   const scanImage = async (file: File) => {
+    if (submittingRef.current) return;
+    pasteSerial.current += 1;
     stopWebScanner();
+    setReadingPhoto(true);
     const requestId = ++reqIdRef.current;
     setScanning(true);
     setScanNotice(null);
@@ -270,11 +313,15 @@ export function PairingSheet({
       if (reqIdRef.current === requestId) setScanNotice(t('pair.scanImageFailed'));
     } finally {
       URL.revokeObjectURL(url);
-      if (reqIdRef.current === requestId) setScanning(false);
+      if (reqIdRef.current === requestId) {
+        setReadingPhoto(false);
+        setScanning(false);
+      }
     }
   };
 
   const handleScanQr = async () => {
+    pasteSerial.current += 1;
     setScanNotice(null);
     setCameraDenied(false);
     setError(null);
@@ -315,8 +362,7 @@ export function PairingSheet({
 
   const handleCancelScan = async () => {
     stopWebScanner();
-    if (!isWebCompanionRuntime()) await cancelNativeQrScan();
-    setScanning(false);
+    if (!readingPhoto && !webScanning && !isWebCompanionRuntime()) await cancelNativeQrScan();
   };
 
   useBackHandler(
@@ -331,7 +377,9 @@ export function PairingSheet({
 
   const handlePaste = async () => {
     setScanNotice(null);
+    const serial = ++pasteSerial.current;
     const res = await readTextFromClipboard();
+    if (serial !== pasteSerial.current || !mountedRef.current || !openRef.current) return;
     if (!res.ok) {
       setScanNotice(t('common.pasteFailed'));
       return;
@@ -345,11 +393,18 @@ export function PairingSheet({
   };
 
   const handlePair = async () => {
-    if (classified.kind === 'empty') return;
+    if (submittingRef.current || scanning || classified.kind === 'empty') return;
+    if (classified.kind !== 'short_code' && !preview) return;
+    if (preview && preview.expiresAt > 0 && preview.expiresAt <= Math.floor(Date.now() / 1000)) {
+      setNow(Math.floor(Date.now() / 1000));
+      return;
+    }
     if (classified.kind === 'short_code' && !shortCodeAllowed) {
       setError(t('pair.error.short_code_unsupported_origin'));
       return;
     }
+    submittingRef.current = true;
+    pasteSerial.current += 1;
     setSubmitting(true);
     setError(null);
     try {
@@ -362,8 +417,7 @@ export function PairingSheet({
             ? { kind: redeemed.targetSessionKind ?? 'acp', sessionId: redeemed.targetSessionId }
             : null,
         };
-        setPreview(null);
-        setUri(redeemed.uri);
+        changeInput(redeemed.uri);
         return;
       }
       const targetUri = classified.normalized;
@@ -382,41 +436,131 @@ export function PairingSheet({
       const code = classifyPairingError(norm, { lanOnly });
       setError(t(`pair.error.${code}` as Parameters<typeof t>[0]));
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
 
-  // One filled button at a time: scan first, connect once the code is recognised.
-  const canConnect = classified.kind === 'short_code' ? shortCodeAllowed : preview !== null;
-  const checking = classified.kind !== 'empty' && !canConnect && !visibleError;
   const busy = scanning || submitting;
+  const shortCode = classified.kind === 'short_code' && shortCodeAllowed;
+  const checking = !partial && classified.kind !== 'empty' && !shortCode && !preview && !visibleError;
+  const inputLabel = shortCodeAllowed ? t('pair.inputPlaceholder') : t('pair.uriPlaceholderNative');
+  const changeCode = () => {
+    changeInput('');
+    inputRef.current?.focus({ preventScroll: true });
+  };
+
+  const action = scanning ? (
+    <Button block onClick={() => void handleCancelScan()} data-testid="pair-cancel-scan">{t('common.cancel')}</Button>
+  ) : (preview && !expired) || shortCode || checking || submitting ? (
+    <Button
+      variant="primary"
+      block
+      disabled={busy || checking}
+      onClick={() => void handlePair()}
+      data-testid="pair-submit-btn"
+    >
+      {checking || (submitting && shortCode) ? t('pair.checking')
+        : submitting ? t('pair.connectingBtn') : shortCode ? t('pair.nextBtn') : t('pair.connectBtn')}
+    </Button>
+  ) : (
+    <Button variant="primary" block onClick={() => void handleScanQr()} data-testid="pair-scan-btn">
+      <IconCamera size={20} />
+      {t(classified.kind === 'empty' || partial ? 'pair.scanBtn' : 'pair.rescanBtn')}
+    </Button>
+  );
 
   return (
     <BottomSheet
       open={open}
+      dismissible={!submitting}
       onClose={() => {
-        stopWebScanner();
-        onClose();
+        if (submittingRef.current) return;
+        if (scanning) void handleCancelScan();
+        else onClose();
       }}
-      title={t('pair.oneStepTitle')}
+      title={t(preview && !scanning ? 'pair.verify' : 'pair.oneStepTitle')}
       testId="pairing-sheet"
+      footer={action}
     >
       <div className={styles.stack}>
-        {webScanning ? (
-          <div className={styles.scannerBox}>
-            <video ref={webVideoRef} className={styles.video} playsInline muted autoPlay />
-          </div>
+        {scanning ? (
+          <>
+            {webScanning && (
+              <div className={styles.scannerBox}>
+                <video ref={webVideoRef} className={styles.video} playsInline muted autoPlay />
+              </div>
+            )}
+            <p className={styles.hint} role="status">
+              {t(readingPhoto ? 'pair.readImage' : webScanning ? 'pair.scanGuide' : 'pair.scanWaiting')}
+            </p>
+          </>
         ) : preview ? (
           <div className={styles.preview} data-testid="pair-preview-card">
             <strong>{preview.hostName}</strong>
-            <code>{preview.hostFingerprint}</code>
-            <p>{t('pair.compareFingerprint')}</p>
+            <div className={styles.fingerprint}>
+              <span><IconLock size={16} />{t('pair.fingerprint')}</span>
+              <code dir="ltr">{preview.hostFingerprint}</code>
+              <p>{t('pair.compareFingerprint')}</p>
+            </div>
+            <div className={styles.links}>
+              <button type="button" className={styles.link} disabled={busy} onClick={changeCode} data-testid="pair-replace">
+                {t('pair.replace')}
+              </button>
+              {!expired && remaining && <span role="timer">{t('pair.expiresIn', { time: remaining })}</span>}
+            </div>
           </div>
-        ) : classified.kind === 'empty' && (
-          <p className={styles.hint}>{t('pair.where')}</p>
+        ) : (
+          <>
+            <p className={styles.hint}>{t('pair.where')}</p>
+            <div className={styles.other}>
+              <div className={styles.inputRow}>
+                <input
+                  ref={inputRef}
+                  className={styles.input}
+                  readOnly={busy}
+                  value={uri}
+                  onChange={(event) => changeInput(event.target.value)}
+                  placeholder={inputLabel}
+                  aria-label={inputLabel}
+                  aria-invalid={!!visibleError}
+                  aria-describedby={visibleError ? 'pair-problem' : undefined}
+                  data-link={classified.kind === 'web_url' || classified.kind === 'uri' || undefined}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  autoComplete="off"
+                  spellCheck={false}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                      event.preventDefault();
+                      if (shortCode) void handlePair();
+                      else inputRef.current?.blur();
+                    }
+                  }}
+                  data-testid="pair-uri-input"
+                />
+                {uri && <IconButton label={t('pair.clear')} onClick={changeCode} disabled={busy} testId="pair-clear">
+                  <IconX size={18} />
+                </IconButton>}
+              </div>
+              {partial && <p role="status" className={styles.hint}>
+                {t('pair.shortProgress', { count: classified.normalized.replace(/[-\s]/g, '').length })}
+              </p>}
+              <div className={styles.links}>
+                <button type="button" className={styles.link} disabled={busy} onClick={() => void handlePaste()}
+                  data-testid="pair-paste-btn">
+                  <IconCopy size={18} />{t('common.paste')}
+                </button>
+                <button type="button" className={styles.link} disabled={busy}
+                  onClick={() => imageInputRef.current?.click()}>
+                  <IconImage size={18} />{t('pair.scanImage')}
+                </button>
+              </div>
+            </div>
+          </>
         )}
 
-        {scanNotice && (
+        {!scanning && scanNotice && (
           <div className={styles.hint} role="status">
             <p>{scanNotice}</p>
             {cameraDenied && !isWebCompanionRuntime() && (
@@ -426,70 +570,13 @@ export function PairingSheet({
             )}
           </div>
         )}
-        {visibleError && (
-          <p className={styles.error} role="alert" data-testid="pair-error">{visibleError}</p>
-        )}
-
-        {webScanning ? (
-          <Button block onClick={() => void handleCancelScan()}>{t('common.cancel')}</Button>
-        ) : (
-          <>
-            {(canConnect || checking) && (
-              <Button
-                variant="primary"
-                block
-                disabled={!canConnect || busy}
-                onClick={() => void handlePair()}
-                data-testid="pair-submit-btn"
-              >
-                {submitting ? t('pair.connectingBtn')
-                  : classified.kind === 'short_code' ? t('pair.nextBtn') : t('pair.connectBtn')}
-              </Button>
-            )}
-            {(!(canConnect || checking) || visibleError || scanNotice) && (
-              <Button
-                variant={canConnect || checking ? 'secondary' : 'primary'}
-                block
-                disabled={busy}
-                onClick={() => void handleScanQr()}
-                data-testid="pair-scan-btn"
-              >
-                <IconCamera size={20} />
-                {t(classified.kind === 'empty' ? 'pair.scanBtn' : 'pair.rescanBtn')}
-              </Button>
-            )}
-
-            <div className={styles.other}>
-              <input
-                className={`${styles.input} ${preview ? styles.inputQuiet : ''}`}
-                readOnly={busy}
-                value={uri}
-                onChange={(e) => changeInput(e.target.value)}
-                placeholder={shortCodeAllowed ? t('pair.inputPlaceholder') : t('pair.uriPlaceholderNative')}
-                aria-label={shortCodeAllowed ? t('pair.inputPlaceholder') : t('pair.uriPlaceholderNative')}
-                autoCapitalize="off"
-                autoCorrect="off"
-                autoComplete="off"
-                spellCheck={false}
-                data-testid="pair-uri-input"
-              />
-              {!preview && <div className={styles.links}>
-                <button type="button" className={styles.link} disabled={busy} onClick={() => void handlePaste()}
-                  data-testid="pair-paste-btn">
-                  {t('common.paste')}
-                </button>
-                <button type="button" className={styles.link} disabled={busy}
-                  onClick={() => imageInputRef.current?.click()}>
-                  {t('pair.scanImage')}
-                </button>
-              </div>}
-            </div>
-          </>
+        {!scanning && visibleError && (
+          <p className={styles.error} role="alert" id="pair-problem" data-testid="pair-error">{visibleError}</p>
         )}
         <input hidden type="file" accept="image/*" ref={imageInputRef} data-testid="pair-image-input"
-          onChange={(e) => {
-            const file = e.currentTarget.files?.[0];
-            e.currentTarget.value = '';
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
             if (file) void scanImage(file);
           }} />
       </div>

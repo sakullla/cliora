@@ -57,7 +57,7 @@ import {
   type ReadingAnchor,
   type ScreenRoute as AppRoute,
 } from './models/companionModels';
-import { buildHomeList, findNextPendingRow, type HomeRow, type HostAttention } from './models/homeModel';
+import { buildHomeList, findNextPendingRow, homeSessionTitle, type HomeRow, type HostAttention } from './models/homeModel';
 import { loadLaunchDraft, saveLaunchDraft } from './models/launcherModels';
 import type {
   AcpSessionSnapshot,
@@ -84,7 +84,7 @@ import type {
 } from './types/companion';
 import { ChatScreen } from './components/ChatScreen';
 import { SearchScreen, type SearchState } from './components/home/SearchScreen';
-import { HomeScreen } from './components/HomeScreen';
+import { HomeScreen, type HomePosition } from './components/HomeScreen';
 import { HostSwitcherSheet } from './components/HostSwitcherSheet';
 import {
   IconChevronLeft,
@@ -94,6 +94,7 @@ import { dropRequestMarks } from './models/approvalModel';
 import { MobileThemeProvider } from './components/MobileThemeProvider';
 import { NewChatSheet, type InitialResumeTarget } from './components/NewChatSheet';
 import { OverviewScreen } from './components/OverviewScreen';
+import { WideHome } from './components/home/WideHome';
 import { PairingSheet } from './components/PairingSheet';
 import { SettingsScreen } from './components/SettingsScreen';
 import { syncWebPushIfNeeded } from './components/settings/webPush';
@@ -330,6 +331,7 @@ function CompanionAppInner() {
   const [route, setRoute] = useState<ScreenRoute>({ screen: 'home' });
   /** The search lies over home, so whatever is opened from it leads back to it. */
   const [search, setSearch] = useState<SearchState | null>(null);
+  const homePositions = useRef(new Map<string, HomePosition>());
   const pwaInstall = usePwaInstall();
   const [bootstrapping, setBootstrapping] = useState(true);
   const [syncState, setSyncState] = useState<'pending' | 'ready' | 'failed'>('pending');
@@ -406,6 +408,7 @@ function CompanionAppInner() {
   const pwaSwRef = useRef<PwaSwHandle | null>(null);
   const readingPositionsRef = useRef(new Map<string, number>());
   const readingAnchorsRef = useRef(new Map<string, ReadingAnchor>());
+  const splitChangesHosts = useRef(new Set<string>());
 
   const closeToast = useCallback(() => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -1731,6 +1734,9 @@ function CompanionAppInner() {
     () => buildHomeList({
       sessions: acpSessions,
       terminals,
+      adapterCatalog: launchCatalog?.adapters,
+      hasBeginning: id => mobileSessionStore.isLiveHydratedSession(activeHostId, id)
+        && !mobileSessionStore.getAcpHistoryPagination(activeHostId, id).hasMoreHistory,
       attention: activeHostLive ? groupAttention(buildPinnedAttentionList(attention, secretNotices, 'local')) : [],
       otherHosts: otherHostsAttention,
       live: activeHostLive,
@@ -1738,7 +1744,7 @@ function CompanionAppInner() {
       versions: mobileSessionStore.getAcpVersions(activeHostId),
       revision: activeHostRevision,
     }),
-    [acpSessions, terminals, attention, secretNotices, otherHostsAttention, activeHostLive, activeHostId, activeHostRevision],
+    [acpSessions, terminals, attention, secretNotices, otherHostsAttention, activeHostLive, activeHostId, activeHostRevision, launchCatalog?.adapters],
   );
 
   const nextPending = useMemo(
@@ -2042,19 +2048,15 @@ function CompanionAppInner() {
 
   const renderHomeScreen = (railMode: boolean) => (
     <HomeScreen
+      key={activeHostId}
+      positions={homePositions.current}
       pwaInstall={bootstrapping || pairSheetOpen || route.screen !== 'home' ? null : pwaInstall}
       bootstrapping={bootstrapping}
       hosts={hosts}
       activeHost={activeHost}
       connectionStatus={connectionStatus}
       syncState={syncState}
-      attention={attention}
-      attentionRevision={(activeHostId && attentionRevisions[activeHostId]) || 0}
       attentionDoubted={activeHostId !== null && doubtedHost === activeHostId}
-      secretNotices={secretNotices}
-      otherHostsAttention={otherHostsAttention}
-      sessions={acpSessions}
-      terminals={terminals}
       unattachedRemote={unattachedRemote}
       attachingId={attachingId}
       adapterCatalog={launchCatalog?.adapters ?? null}
@@ -2133,7 +2135,12 @@ function CompanionAppInner() {
             {route.screen === 'home' && !searching && !showWideRail && renderHomeScreen(false)}
 
             {route.screen === 'home' && !searching && showWideRail && (
-              <div className={styles.wideEmpty} data-toast-room data-testid="wide-empty-canvas">{t('home.wideEmpty')}</div>
+              <WideHome
+                name={activeHost?.hostName}
+                online={activeHostLive}
+                list={homeList}
+                onSearch={() => setSearch({ query: '', toolId: 'all' })}
+              />
             )}
 
             {searching && (
@@ -2143,7 +2150,7 @@ function CompanionAppInner() {
                 online={connectionStatus.state === 'connected' && !activeHostDisabled}
                 canResume={capabilities.canControl}
                 sessions={acpSessions}
-                terminals={terminals}
+                homeList={homeList}
                 adapterCatalog={launchCatalog?.adapters ?? null}
                 search={search}
                 onChange={setSearch}
@@ -2155,10 +2162,10 @@ function CompanionAppInner() {
 
             {route.screen === 'overview' && (
               <OverviewScreen
+                key={activeHostId}
                 hostId={activeHostId}
                 connectionStatus={connectionStatus}
                 onBack={goBack}
-                onToast={notify}
               />
             )}
 
@@ -2200,6 +2207,7 @@ function CompanionAppInner() {
               key={`${activeHostId ?? ''}:${newChatNonce}`}
               open={route.screen === 'newChat'}
               hostId={activeHostId}
+              computerName={activeHost?.hostName}
               catalog={launchCatalog}
               capabilities={capabilities}
               initialResume={route.screen === 'newChat' ? route.resume : null}
@@ -2219,6 +2227,7 @@ function CompanionAppInner() {
                   hostId={activeHostId}
                   sessionId={route.sessionId}
                   session={terminals.find((s) => s.id === route.sessionId)}
+                  sessionTitle={homeSessionTitle(homeList, 'pty', route.sessionId)}
                   capabilities={capabilities}
                   refresh={ptyRefresh}
                   onClosed={handleTerminalClosed}
@@ -2230,8 +2239,10 @@ function CompanionAppInner() {
 
             {route.screen === 'chat' && (
               <ConnectedChat
+                key={activeHostId}
                 hostId={activeHostId}
                 sessionId={route.sessionId}
+                sessionTitle={homeSessionTitle(homeList, 'acp', route.sessionId)}
                 loadingLabel={t('common.loading')}
                 connectionStatus={connectionStatus}
                 secretNotices={secretNotices}
@@ -2241,6 +2252,7 @@ function CompanionAppInner() {
                 worktreeRefreshToken={worktreeRefreshTokens[route.sessionId] ?? 0}
                 readingPositions={readingPositionsRef.current}
                 readingAnchors={readingAnchorsRef.current}
+                splitChangesHosts={splitChangesHosts.current}
                 wideSplit={isWideSplit}
                 nextPending={nextPending}
                 onOpenNextPending={(row) => void handleOpenRow(row)}

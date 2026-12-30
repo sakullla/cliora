@@ -36,19 +36,21 @@ import type {
   RemoteAcpInitialSetting,
   RemoteLaunchInteraction,
 } from '../types/companion';
-import { BottomSheet } from './BottomSheet';
+import { ToolPicker } from './newchat/ToolPicker';
 import { DirectoryPicker } from './DirectoryPicker';
-import { IconBookOpen, IconFolder, IconImage, IconMic, IconMicOff, IconSliders, IconX } from './Icons';
+import { IconBookOpen, IconChevronDown, IconComputer, IconFolder, IconImage, IconMaximize, IconMic, IconMicOff, IconSliders, IconX } from './Icons';
 import { OptionsPage } from './newchat/OptionsPage';
 import { PlacesPage } from './newchat/PlacesPage';
-import { PromptPicker } from './newchat/PromptPicker';
+import { PromptSheet } from './chat/PromptSheet';
 import { ResumePage } from './newchat/ResumePage';
 import { launchState } from './newchat/launchState';
 import { useDictation } from './newchat/useDictation';
+import { clipboardPictures } from '../models/draftPictures';
+import { DraftPictures } from './DraftPictures';
 import { useDraftImages } from './newchat/useDraftImages';
 import { useWorktree } from './newchat/useWorktree';
 import { ToolIcon } from './ToolIcon';
-import { Button, IconButton, ListRow, Page, PageHeader, Select } from './ui';
+import { Button, IconButton, ListGroup, ListRow, Page, PageHeader, Select } from './ui';
 import styles from './NewChatSheet.module.css';
 
 export type InitialResumeTarget = {
@@ -62,6 +64,7 @@ export type InitialResumeTarget = {
 type NewChatSheetProps = {
   open: boolean;
   hostId: string | null;
+  computerName?: string;
   catalog: LaunchCatalogPayload | null;
   capabilities: CapabilitySet;
   initialResume?: InitialResumeTarget | null;
@@ -73,9 +76,9 @@ type NewChatSheetProps = {
 };
 
 /** `browse` lies above `places` and `resume` above `options`: Back goes one level up. */
-type View = 'compose' | 'places' | 'browse' | 'options' | 'resume';
+type View = 'compose' | 'places' | 'browse' | 'options' | 'resume' | 'history';
 const PARENT: Record<View, View> = {
-  compose: 'compose', places: 'compose', options: 'compose', browse: 'places', resume: 'options',
+  compose: 'compose', places: 'compose', options: 'compose', browse: 'places', resume: 'options', history: 'compose',
 };
 
 function resumeTarget(target: InitialResumeTarget): HistorySession {
@@ -121,6 +124,7 @@ function recentSessions(hostId: string | null) {
 export function NewChatSheet({
   open,
   hostId,
+  computerName,
   catalog,
   capabilities,
   initialResume = null,
@@ -145,6 +149,7 @@ export function NewChatSheet({
   const [settings, setSettings] = useState<RemoteAcpInitialSetting[]>([]);
   const [yoloFor, setYoloFor] = useState<string | null>(null);
 
+  const [expanded, setExpanded] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [promptsOpen, setPromptsOpen] = useState(false);
   const host = hostId ?? '';
@@ -156,6 +161,26 @@ export function NewChatSheet({
   }, [host]);
   const textRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const insertion = useRef<{ draft: string; start: number; end: number } | null>(null);
+  const insertPrompt = (body: string) => {
+    const selection = insertion.current;
+    const field = textRef.current;
+    if (!field || launchState.get(host).starting) return;
+    const old = field.value;
+    const span = selection?.draft === old ? selection : { start: old.length, end: old.length };
+    const before = old.slice(0, span.start);
+    const after = old.slice(span.end);
+    const lead = before && !/\s$/.test(before) ? '\n\n' : '';
+    const trail = after && !/^\s/.test(after) ? '\n\n' : '';
+    const inserted = before + lead + body;
+    const next = inserted + trail + after;
+    setText(next);
+    requestAnimationFrame(() => {
+      if (textRef.current !== field || field.value !== next) return;
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(inserted.length, inserted.length);
+    });
+  };
 
   const dictation = useDictation((spoken) =>
     setText((prev) => (!prev || /\s$/.test(prev) || /^\s/.test(spoken) ? prev + spoken : `${prev} ${spoken}`)));
@@ -193,7 +218,7 @@ export function NewChatSheet({
   // YOLO holds for exactly this tool, kind of session and place of execution. Any change clears it.
   const yoloSupported = supportsLaunchYolo(tool, interaction);
   const yoloAllowed = capabilities.canLaunchYolo && yoloSupported;
-  const yoloKey = tool ? JSON.stringify([tool.id, interaction, targetId, resume?.id ?? null]) : null;
+  const yoloKey = tool ? JSON.stringify([tool.id, interaction, targetId, resume?.id ?? directory]) : null;
   const yolo = yoloAllowed && yoloFor !== null && yoloFor === yoloKey;
   useEffect(() => {
     if (yoloFor !== null && !yolo) setYoloFor(null);
@@ -241,6 +266,7 @@ export function NewChatSheet({
 
   useEffect(() => {
     setView('compose');
+    setExpanded(false);
     setResume(open && initialResume ? resumeTarget(initialResume) : null);
     setResumeMode(null);
     setYoloFor(null);
@@ -263,6 +289,11 @@ export function NewChatSheet({
   useLayoutEffect(() => {
     if (open) textRef.current?.focus({ preventScroll: true });
   }, [open]);
+
+  useLayoutEffect(() => {
+    const field = textRef.current;
+    if (field && field.selectionStart === field.value.length) field.scrollTop = field.scrollHeight;
+  }, [expanded, view]);
 
   // The draft was used up, perhaps by a start from before this page was left and opened again.
   const seenFinished = useRef(finished);
@@ -442,6 +473,10 @@ export function NewChatSheet({
     swipeBack: true, id: 'new-chat-level-2',
   });
 
+  useBackHandler(BACK_PRIORITY.SESSION_SUBVIEW, open && view === 'compose' && expanded, () => setExpanded(false), {
+    swipeBack: true, id: 'new-chat-editor',
+  });
+
   if (!open) return null;
 
   const presets = interaction === 'acp' ? catalog?.presets ?? [] : [];
@@ -475,8 +510,9 @@ export function NewChatSheet({
       />
     );
   }
-  if (view === 'resume' && hostId) {
-    return <ResumePage hostId={hostId} currentId={resume?.nativeId ?? null} onPick={pickResume} onBack={back} />;
+  if ((view === 'resume' || view === 'history') && hostId) {
+    return <ResumePage hostId={hostId} current={resume} catalog={catalog?.adapters}
+      online={capabilities.isConnected} onPick={pickResume} onBack={back} />;
   }
   if (view === 'options' && ready) {
     return (
@@ -590,7 +626,7 @@ export function NewChatSheet({
   if (imagesRefused && blocker?.code !== 'pty_attachments_unsupported') {
     notices.push({ id: 'images', text: t('newChat.imagesResume'), action: [t('launch.guard.clearImages'), images.clear] });
   }
-  if (images.error) notices.push({ id: 'attach', text: images.error, tone: 'problem' });
+  if (images.error) notices.push({ id: 'attach', text: images.error, tone: 'problem', dismiss: { run: images.dismissError } });
   if (dictation.notice) {
     notices.push({ id: 'voice-notice', text: dictation.notice, tone: 'problem', dismiss: { run: clearNotice } });
   }
@@ -615,15 +651,23 @@ export function NewChatSheet({
     });
   }
 
+  const computer = computerName || t('common.local');
+  const where = resume ? extractDirectoryBasename(resume.cwd) : place?.name ?? extractDirectoryBasename(directory);
+  const editorTitle = [where, tool?.name].filter(Boolean).join(' · ');
   return (
     <Page
       testId="new-chat-sheet"
+      contentClassName={styles.writingArea}
       header={(
         <PageHeader
-          title={t('newChat.title')}
-          onBack={onClose}
+          title={expanded && editorTitle ? editorTitle : t('newChat.title')}
+          onBack={expanded ? () => setExpanded(false) : onClose}
           backTestId="new-chat-back-btn"
-          actions={(
+          actions={expanded ? (
+            <button className={styles.link} type="button" onClick={() => setExpanded(false)} data-testid="new-chat-collapse">
+              {t('newChat.doneEditing')}
+            </button>
+          ) : (
             <>
               <Select<RemoteLaunchInteraction>
                 label={t('newChat.kind')}
@@ -650,72 +694,56 @@ export function NewChatSheet({
       )}
       footer={(
         <div className={styles.dock}>
-          {notices.map((notice) => (
-            <div
-              key={notice.id}
-              className={`${styles.notice} ${notice.tone ? styles[notice.tone] : ''} ${notice.dismiss?.label ? styles.stacked : ''}`}
-              role={notice.tone === 'problem' ? 'alert' : 'status'}
-              data-testid={`new-chat-${notice.id}`}
-            >
-              <span>{notice.text}</span>
-              {notice.action && (
-                <button
-                  type="button"
-                  className={styles.link}
-                  disabled={submitting || (notice.id === 'problem' && problem?.kind === 'compat' && !canStart)}
-                  onClick={notice.action[1]}
-                  data-testid={notice.id === 'problem' && problem?.kind === 'compat'
-                    ? 'new-chat-basic-compat-btn'
-                    : `new-chat-${notice.id}-action`}
-                >
-                  {notice.action[0]}
-                </button>
-              )}
-              {notice.dismiss && (notice.dismiss.label ? (
-                <button
-                  type="button"
-                  className={styles.link}
-                  onClick={notice.dismiss.run}
-                  data-testid={`new-chat-${notice.id}-dismiss`}
-                >
-                  {notice.dismiss.label}
-                </button>
-              ) : (
-                <IconButton
-                  label={t('common.close')}
-                  onClick={notice.dismiss.run}
-                  testId={`new-chat-${notice.id}-dismiss`}
-                >
-                  <IconX size={16} />
-                </IconButton>
-              ))}
-            </div>
-          ))}
-          {dictation.listening && (
-            <div className={styles.notice} role="status" data-testid="new-chat-voice-status">
-              <span className={styles.listening} aria-hidden="true" />
-              <span>{dictation.interim || t('newChat.listening')}</span>
-            </div>
-          )}
-          {images.images.length > 0 && (
-            <div className={styles.images} data-testid="new-chat-attachment-list">
-              {images.images.map((item, index) => (
-                <div key={item.id} className={styles.image}>
-                  <img src={`data:${item.mimeType};base64,${item.dataBase64}`} alt={item.name} />
+          <div className={styles.notices}>
+            {notices.map((notice) => (
+              <div
+                key={notice.id}
+                className={`${styles.notice} ${notice.tone ? styles[notice.tone] : ''} ${notice.dismiss?.label ? styles.stacked : ''}`}
+                role={notice.tone === 'problem' ? 'alert' : 'status'}
+                data-testid={`new-chat-${notice.id}`}
+              >
+                <span>{notice.text}</span>
+                {notice.action && (
                   <button
                     type="button"
-                    className={styles.imageRemove}
-                    aria-label={`${t('launch.removeImage')} ${item.name}`}
-                    disabled={submitting || images.processing}
-                    onClick={() => images.remove(item.id)}
-                    data-testid={`new-chat-attachment-remove-${index}`}
+                    className={styles.link}
+                    disabled={submitting || (notice.id === 'problem' && problem?.kind === 'compat' && !canStart)}
+                    onClick={notice.action[1]}
+                    data-testid={notice.id === 'problem' && problem?.kind === 'compat'
+                      ? 'new-chat-basic-compat-btn'
+                      : `new-chat-${notice.id}-action`}
                   >
-                    <span><IconX size={12} /></span>
+                    {notice.action[0]}
                   </button>
-                </div>
-              ))}
-            </div>
-          )}
+                )}
+                {notice.dismiss && (notice.dismiss.label ? (
+                  <button
+                    type="button"
+                    className={styles.link}
+                    onClick={notice.dismiss.run}
+                    data-testid={`new-chat-${notice.id}-dismiss`}
+                  >
+                    {notice.dismiss.label}
+                  </button>
+                ) : (
+                  <IconButton
+                    label={t('common.close')}
+                    onClick={notice.dismiss.run}
+                    testId={`new-chat-${notice.id}-dismiss`}
+                  >
+                    <IconX size={16} />
+                  </IconButton>
+                ))}
+              </div>
+            ))}
+            {dictation.listening && (
+              <div className={styles.notice} role="status" data-testid="new-chat-voice-status">
+                <span className={styles.listening} aria-hidden="true" />
+                <span>{dictation.interim || t('newChat.listening')}</span>
+              </div>
+            )}
+          </div>
+          <DraftPictures launch images={images.images} disabled={submitting || images.processing} onRemove={images.remove} />
           <div className={styles.bar}>
             {interaction === 'acp' && !resume && (
               <>
@@ -744,7 +772,11 @@ export function NewChatSheet({
             )}
             <IconButton
               label={t('prompt.insertButtonLabel')}
-              onClick={() => setPromptsOpen(true)}
+              onClick={() => {
+                const field = textRef.current;
+                if (field) insertion.current = { draft: field.value, start: field.selectionStart, end: field.selectionEnd };
+                setPromptsOpen(true);
+              }}
               disabled={submitting || !capabilities.isConnected}
               testId="new-chat-prompt-picker-btn"
             >
@@ -773,8 +805,18 @@ export function NewChatSheet({
         </div>
       )}
     >
-      <div className={styles.compose}>
-        {resume ? (
+      <div className={styles.compose} data-expanded={expanded || undefined}>
+        <div className={styles.targetLine}>
+          <span className={styles.computer} title={computer} aria-label={t('newChat.target', { computer })}>
+            <IconComputer size={17} />
+            <span>{computer}</span>
+          </span>
+          {!expanded && !resume && hostId && (
+            <button type="button" className={styles.link} onClick={() => setView('history')}
+              disabled={submitting} data-testid="new-chat-resume-quick">{t('newChat.pastShort')}</button>
+          )}
+        </div>
+        {!expanded && (resume ? (
           <div className={styles.resume} data-testid="new-chat-resume-banner">
             <ListRow
               title={resume.title || resume.nativeId}
@@ -792,14 +834,15 @@ export function NewChatSheet({
             </button>
           </div>
         ) : (
-          <div className={styles.rows}>
+          <ListGroup inset rowsClassName={styles.destinations}>
             <ListRow
               title={ready
                 ? place?.name ?? (extractDirectoryBasename(directory) || directory || t('newChat.chooseProject'))
                 : t(catalogState === 'failed' ? 'newChat.project' : 'newChat.loading')}
-              note={ready ? directory || undefined : undefined}
+              note={ready && directory ? <span className={styles.directory}>{directory}</span> : undefined}
               wrapNote={place?.duplicate}
-              icon={<IconFolder size={20} />}
+              icon={<IconFolder size={24} />}
+              end={<IconChevronDown size={16} />}
               disabled={!ready || submitting}
               onClick={() => setView('places')}
               testId="new-chat-project"
@@ -807,15 +850,16 @@ export function NewChatSheet({
             {tool && ready && (
               <ListRow
                 title={tool.name}
-                icon={<ToolIcon toolId={tool.id} size={20} />}
+                icon={<ToolIcon toolId={tool.id} size={24} />}
+                end={<IconChevronDown size={16} />}
                 disabled={submitting}
                 onClick={() => setToolsOpen(true)}
                 testId="new-chat-tool"
               />
             )}
-          </div>
-        )}
-        {ready && changed && (
+          </ListGroup>
+        ))}
+        {ready && changed && !expanded && (
           <button
             type="button"
             className={styles.changed}
@@ -827,51 +871,63 @@ export function NewChatSheet({
             {changed}
           </button>
         )}
-        <textarea
-          ref={textRef}
-          className={styles.message}
-          value={text}
-          readOnly={submitting}
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && canStart) {
+        <div className={styles.editor}>
+          <div className={styles.messageTools}>
+            <span>{t('newChat.prompt')}</span>
+            {text && <span className={styles.count}>{t('newChat.draftLength', { count: Array.from(text).length })}</span>}
+            {!expanded && (
+              <IconButton label={t('newChat.expandEditor')} testId="new-chat-expand" onClick={() => {
+                setExpanded(true);
+                textRef.current?.focus({ preventScroll: true });
+              }}><IconMaximize size={18} /></IconButton>
+            )}
+          </div>
+          <textarea
+            ref={textRef}
+            rows={1}
+            className={styles.message}
+            value={text}
+            readOnly={submitting}
+            onChange={(event) => setText(event.target.value)}
+            onPaste={event => {
+              if (submitting || resume || interaction !== 'acp') return;
+              const files = clipboardPictures(event.clipboardData);
+              if (!files.length) return;
               event.preventDefault();
-              void start();
-            }
-          }}
-          placeholder={t(resume
-            ? 'newChat.resumePlaceholder'
-            : interaction === 'acp' ? 'newChat.promptPlaceholder' : 'newChat.promptPlaceholderTerminal')}
-          aria-label={t('newChat.prompt')}
-          data-testid="new-chat-prompt-input"
-        />
+              void images.add(files);
+            }}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && canStart) {
+                event.preventDefault();
+                void start();
+              }
+            }}
+            placeholder={t(resume
+              ? 'newChat.resumePlaceholder'
+              : interaction === 'acp' ? 'newChat.promptPlaceholder' : 'newChat.promptPlaceholderTerminal')}
+            aria-label={t('newChat.prompt')}
+            data-testid="new-chat-prompt-input"
+          />
+        </div>
       </div>
 
-      <BottomSheet open={toolsOpen} onClose={() => setToolsOpen(false)} title={t('newChat.agent')} testId="new-chat-tools">
-        <div className={styles.sheetRows}>
-          {tools.map((item) => (
-            <ListRow
-              key={item.id}
-              title={item.name}
-              icon={<ToolIcon toolId={item.id} size={24} />}
-              current={item.id === tool?.id}
-              onClick={() => {
-                setToolsOpen(false);
-                if (item.id !== tool?.id) {
-                  setYoloFor(null);
-                  change({ toolId: item.id });
-                }
-              }}
-              testId={`new-chat-tool-${item.id}`}
-            />
-          ))}
-        </div>
-      </BottomSheet>
-      <PromptPicker
+      {toolsOpen && (
+        <ToolPicker tools={tools} current={tool?.id} onClose={() => setToolsOpen(false)}
+          onPick={id => {
+            setToolsOpen(false);
+            if (id !== tool?.id) {
+              setYoloFor(null);
+              change({ toolId: id });
+            }
+          }} />
+      )}
+      <PromptSheet
+        launch
+        connected={capabilities.isConnected}
         open={promptsOpen}
         hostId={hostId}
-        onInsert={(body) => setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${body}` : body))}
+        onInsert={insertPrompt}
         onClose={() => setPromptsOpen(false)}
       />
     </Page>

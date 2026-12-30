@@ -105,7 +105,7 @@ test('beside the wide list a new session returns to the open conversation, and t
   await expect(page.getByTestId('wide-empty-canvas')).toBeVisible();
 });
 
-test('a sheet closes by tap beside it, swipe, Back, Escape and a button for the keyboard and screen readers', async ({ page }) => {
+test('a sheet closes by tap beside it, swipe, Back, Escape and a visible close button with keyboard focus containment', async ({ page }) => {
   await installBridge(page, { pendingMode: 'none' });
   await page.goto(baseUrl);
   const sheet = page.getByTestId('host-switcher-sheet');
@@ -133,10 +133,14 @@ test('a sheet closes by tap beside it, swipe, Back, Escape and a button for the 
 
   await open();
   const close = sheet.getByRole('button', { name: '关闭' });
-  await expect(close).toHaveCSS('clip-path', 'inset(50%)');
+  await expect(close).toBeInViewport();
+  await expect(close).toHaveCSS('clip-path', 'none');
   await page.keyboard.press('Tab');
   await expect(close).toBeFocused();
-  await expect(close).toHaveCSS('clip-path', 'none');
+  await page.keyboard.press('Shift+Tab');
+  await expect(sheet.locator('button:enabled').last()).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(close).toBeFocused();
   const box = await close.boundingBox();
   expect(Math.min(box!.width, box!.height)).toBeGreaterThanOrEqual(44);
   await closeSheet(page, 'host-switcher-sheet');

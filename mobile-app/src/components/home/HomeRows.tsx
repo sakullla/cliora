@@ -1,3 +1,4 @@
+import { MatchedText } from '@cliora/components/MatchedText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import { formatToolDisplayName, type AdapterCatalogLookupInput } from '../../models/companionModels';
 import { formatListTime, type HomeRow, type HomeSecret } from '../../models/homeModel';
@@ -20,11 +21,12 @@ type SessionRowProps = {
   detail?: string;
   adapterCatalog?: AdapterCatalogLookupInput;
   current?: boolean;
+  query?: string;
   onOpen: (row: HomeRow) => void;
 };
 
 /** One session, in the home list, the archive and the search. */
-export function SessionRow({ row, detail, adapterCatalog, current, onOpen }: SessionRowProps) {
+export function SessionRow({ row, detail, adapterCatalog, current, query = '', onOpen }: SessionRowProps) {
   const { t, locale } = useMobileI18n();
   const tool = formatToolDisplayName(row.toolId, adapterCatalog) || row.toolId;
   const title = row.title ?? tool;
@@ -34,26 +36,27 @@ export function SessionRow({ row, detail, adapterCatalog, current, onOpen }: Ses
     row.project && row.project !== title ? row.project : row.kind === 'acp' && tool,
   ].filter(Boolean).join(' · ');
 
-  let note = <>{place}</>;
+  const location = <MatchedText text={place} query={query} />;
+  let note = location;
   if (row.need) {
     const words = t(NEED_TEXT[row.need][row.count > 1 ? 1 : 0], { count: row.count });
     note = (
       <>
         {row.otherHost && `${row.otherHost.hostName} · `}
         <span className={row.need === 'failure' ? styles.failed : styles.waiting}>{words}</span>
-        {detail ? `${t('home.need.colon')}${detail}` : place && ` · ${place}`}
+        {detail ? `${t('home.need.colon')}${detail}` : place && <> · {location}</>}
       </>
     );
   } else if (row.running) {
-    note = <><span className={styles.live} aria-hidden="true" />{t('wb.state.running')}{place && ` · ${place}`}</>;
+    note = <><span className={styles.live} aria-hidden="true" />{t('wb.state.running')}{place && <> · {location}</>}</>;
   } else if (row.ended) {
-    note = <>{t('wb.state.closed')}{place && ` · ${place}`}</>;
+    note = <>{t('wb.state.closed')}{place && <> · {location}</>}</>;
   }
 
   const button = (
     <ListRow
       icon={<ToolIcon toolId={row.toolId} size={32} />}
-      title={title}
+      title={<MatchedText text={title} query={query} />}
       note={note}
       end={formatListTime(row.time, Date.now(), locale, t('home.yesterday')) || undefined}
       current={current}

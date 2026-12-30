@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { MatchedText } from '@cliora/components/MatchedText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import type { AcpWorktreeChanges } from '../../types/companion';
 import { IconRefresh } from '../Icons';
-import { Button, ListGroup, ListRow, Page, PageHeader } from '../ui';
+import { Button, ListGroup, ListRow, Page, PageHeader, SearchField } from '../ui';
 import { splitPath } from './changesModel';
 import { NotesBar, Notice, State, UndoNotice, useFileNote, type ReviewNotes } from './parts';
 import { canReadAgain, useReasonText } from './text';
@@ -10,9 +11,15 @@ import type { Rewind } from './useRewind';
 import { usePullToRefresh } from './usePullToRefresh';
 import styles from './Changes.module.css';
 
+export type FileFilter = { query: string; noted: boolean };
+
 type FileListPageProps = {
   changes: AcpWorktreeChanges | null;
   files: AcpWorktreeChanges['files'];
+  total: number;
+  hasNotes: boolean;
+  filter: FileFilter;
+  onFilter: (filter: FileFilter) => void;
   /** The scope hides files, so the counts of the whole working tree do not fit. */
   narrowed: boolean;
   /** Only this turn was asked for, and its files are not known. */
@@ -46,6 +53,7 @@ export function LineCounts({ added, removed }: { added: number | null; removed: 
 }
 
 export function FileListPage({
+  total, hasNotes, filter, onFilter,
   changes, files, narrowed, turnUnknown, turnSettled, error, scopeSelect, noteCount, unsavedElsewhere, notes, rewind, notice, headerActions, scrollTop,
   onRefresh, onOpen, onGit, onBack,
 }: FileListPageProps) {
@@ -55,6 +63,20 @@ export function FileListPage({
   const content = useRef<HTMLDivElement>(null);
   const pull = usePullToRefresh(content, onRefresh);
   const ready = changes !== null;
+  const highlight = filter.query.replace(/[\\/]+/g, ' ').trim();
+  const filtered = Boolean(filter.noted || filter.query.trim());
+  const showFilters = total > 5 || hasNotes || filter.noted || Boolean(filter.query);
+  const update = (next: FileFilter) => {
+    const scroller = content.current?.parentElement;
+    if (scroller) scroller.scrollTop = 0;
+    onFilter(next);
+  };
+  // Unknown line counts must not contribute a false zero to a total.
+  const totals = !narrowed && !changes?.truncated && files.length > 0
+    && files.every(file => file.additions != null && file.deletions != null)
+    ? files.reduce((sum, file) => ({
+      added: sum.added + file.additions!, removed: sum.removed + file.deletions!,
+    }), { added: 0, removed: 0 }) : null;
 
   // Coming back from a file continues where the list was left.
   useLayoutEffect(() => {
@@ -124,28 +146,69 @@ export function FileListPage({
           <>
             <div className={styles.scopeRow}>
               {scopeSelect}
-              {files.length > 0 && <span className={styles.muted}>{t('changes.fileCount', { count: files.length })}</span>}
+              {total > 0 && (
+                <div className={styles.fileSummary} role="status" data-testid="changes-summary">
+                  {filtered ? t('changes.filtered', { count: files.length, total }) : t('changes.fileCount', { count: total })}
+                  {totals && <LineCounts {...totals} />}
+                </div>
+              )}
             </div>
+            {showFilters && total > 0 && (
+              <div className={styles.filters}>
+                <SearchField
+                  label={t('changes.filterFiles')}
+                  value={filter.query}
+                  testId="changes-filter"
+                  onChange={query => update({ ...filter, query })}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && files.length === 1) {
+                      event.preventDefault();
+                      onOpen(files[0].path);
+                    }
+                  }}
+                />
+                {(hasNotes || filter.noted) && (
+                  <button
+                    type="button"
+                    className={styles.noted}
+                    aria-pressed={filter.noted}
+                    onClick={() => update({ ...filter, noted: !filter.noted })}
+                    data-testid="changes-noted"
+                  >{t('changes.withNotes')}</button>
+                )}
+              </div>
+            )}
             {turnUnknown && files.length > 0 && <Notice testId="changes-turn-unknown">{t('changes.turnUnknown')}</Notice>}
-            {files.length === 0 ? (
+            {!files.length && total > 0 ? (
+              <State
+                title={t('changes.noMatch')}
+                detail={changes.truncated && t('changes.listTruncated', { count: changes.files.length })}
+                action={<Button onClick={() => update({ query: '', noted: false })}>{t('changes.clearFilters')}</Button>}
+                testId="changes-filter-empty"
+              />
+            ) : files.length === 0 ? (
               <State
                 title={turnSettled ? t('changes.turnSettled') : narrowed ? t('changes.emptyTurn') : t('changes.empty')}
                 detail={turnSettled ? t('changes.turnSettledHint') : narrowed ? undefined : t('changes.emptyHint')}
                 testId="changes-empty"
               />
             ) : (
-              <ListGroup testId="changes-file-list" note={changes.truncated && t('changes.listTruncated', { count: files.length })}>
+              <ListGroup testId="changes-file-list" note={changes.truncated && t('changes.listTruncated', { count: changes.files.length })}>
                 {files.map((file) => {
                   const count = noteCount(file.path);
                   const extra = [
                     ...(count.unsaved ? [t('changes.noteUnsaved')] : []),
                     ...(count.total ? [count.stale ? t('changes.notesStale') : t('changes.noteCount', { count: count.total })] : []),
+                    ...(file.oldPath ? [file.oldPath.replaceAll('\\', '/')] : []),
                   ];
+                  const note = fileNote(file.path, file.status, extra);
                   return (
                     <ListRow
                       key={file.path}
-                      title={splitPath(file.path).name}
-                      note={fileNote(file.path, file.status, extra)}
+                      title={<MatchedText text={splitPath(file.path).name} query={highlight} />}
+                      wrapTitle={Boolean(highlight)}
+                      note={note && <MatchedText text={note} query={highlight} />}
+                      wrapNote={Boolean(highlight || file.oldPath)}
                       end={!narrowed && <LineCounts added={file.additions} removed={file.deletions} />}
                       onClick={() => onOpen(file.path)}
                       testId={`changes-file-${file.path}`}

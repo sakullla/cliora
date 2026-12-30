@@ -126,6 +126,20 @@ test('R7: adaptive layout across 360/390/768/1024/1280 viewports with live resiz
   await assertNoHorizontalOverflow(page, 'chat-390-after-resize');
 });
 
+test('the wide home names the computer and slash opens search only outside sheets', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await installBridge(page, { pendingMode: 'none' });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('wide-empty-canvas')).toContainText('Studio-Linux');
+  await page.getByTestId('home-more-btn').click();
+  await page.keyboard.press('/');
+  await expect(page.getByTestId('search-input')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('/');
+  await expect(page.getByTestId('search-input')).toBeFocused();
+  await expect(page.getByTestId('search-input')).toHaveValue('');
+});
+
 test('the wide list is the same list, marks the open session and leaves one primary button', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 });
   await installBridge(page, { extraSessions: 6, extraWaiting: 1 });

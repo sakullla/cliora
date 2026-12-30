@@ -16,6 +16,29 @@ async function patchBridge(page: Page, patch: (cmd: string, args: any, answer: a
   }`);
 }
 
+test('computers with the same name can be distinguished by fingerprint both in settings and when switching', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await patchBridge(page, async (cmd, _args, answer) => {
+    const result = await answer();
+    if (cmd === 'mobile_list_hosts') result.hosts = result.hosts.map((host: any) => ({ ...host, hostName: 'Studio' }));
+    return result;
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('host-switcher-pill').click();
+  const filter = page.getByTestId('host-filter');
+  await expect(page.getByTestId('host-switch-host-macmini')).toContainText('0002');
+  await filter.fill('studio 0001');
+  await expect(page.getByTestId('host-switch-host-macmini')).toHaveCount(0);
+  await expect(page.getByTestId('host-switch-host-studio')).toContainText('0001');
+  await page.getByTestId('host-switcher-sheet-close').click();
+  await page.getByTestId('home-settings-btn').click();
+  await page.getByTestId('settings-open-hosts').click();
+  await expect(filter).toHaveValue('');
+  await filter.fill('0002');
+  await expect(page.getByTestId('settings-host-host-studio')).toHaveCount(0);
+  await expect(page.getByTestId('settings-host-host-macmini')).toContainText('0002');
+});
+
 test('the archive belongs to one desktop and is out of the list', async ({ page }) => {
   const { hostId: firstId } = await openPairedPwa(page, (summary) => {
     summary.acp_sessions.push({ ...summary.acp_sessions[0], id: 'old', archived: true, pending_count: 0, state: 'ready' });
@@ -328,6 +351,132 @@ test('remote sessions are attached from More', async ({ page }) => {
   await expect(page.getByTestId('home-screen')).toHaveCount(0);
 });
 
+test('the recent filter keeps requests in sight and remembers its place through a round trip', async ({ page }) => {
+  await installBridge(page, { extraSessions: 36, includeSecretNotice: true });
+  await page.goto(baseUrl);
+  const scroll = page.getByTestId('home-scroll');
+  const strip = page.getByTestId('pending-approvals-strip');
+  const filter = page.getByTestId('home-filter');
+  await expect(strip).toContainText('3 项');
+  await filter.click();
+  await page.getByTestId('home-filter-terminal').click();
+  await expect(strip.getByTestId('conversation-row-acp-main')).toBeVisible();
+  await expect(strip.getByTestId('secret-readonly-notice')).toBeVisible();
+  await expect(page.getByTestId('terminal-row-pty-hidden')).toBeVisible();
+  await expect(page.getByTestId('conversation-row-acp-extra-1')).toHaveCount(0);
+  await filter.click();
+  await page.getByTestId('home-filter-chat').click();
+  await expect(page.getByTestId('terminal-row-pty-hidden')).toHaveCount(0);
+  await scroll.evaluate(el => { el.scrollTop = 950; });
+  await page.getByTestId('home-search-btn').click();
+  await expect(page.getByTestId('search-input')).toBeFocused();
+  await page.getByTestId('search-back-btn').click();
+  await expect(page.getByTestId('terminal-row-pty-hidden')).toHaveCount(0);
+  await expect.poll(() => scroll.evaluate(el => el.scrollTop)).toBe(950);
+  await assertNoHorizontalOverflow(page, 'home-filtered');
+});
+
+test('partial history pages retry from the same offset, while earlier matches stay readable', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await patchBridge(page, async (cmd, args, answer, win) => {
+    const result = await answer();
+    if (cmd !== 'mobile_send_rpc' || args.request.method !== 'overview_history_list') return result;
+    const { offset, limit } = args.request.params;
+    const fail = offset === 50 && !win.failedOnce;
+    if (fail) win.failedOnce = true;
+    const count = Math.min(limit, (fail ? 54 : 72) - offset);
+    const items = Array.from({ length: count }, (_, i) => ({
+      ...result.payload.items[0], id: 'page-' + (offset + i), nativeId: String(offset + i),
+    }));
+    result.payload = { items, total: offset + count, failures: fail ? [{ message: 'Retry this page' }] : [] };
+    return result;
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('home-search-btn').click();
+  await page.getByTestId('search-scope').click();
+  await page.getByTestId('search-scope-history').click();
+  await expect(page.getByTestId('search-open')).toHaveCount(0);
+  const rows = page.getByTestId('search-history').locator('[data-testid^="history-item-"]');
+  await expect(rows).toHaveCount(50);
+  await page.getByTestId('history-load-more').click();
+  await expect(rows).toHaveCount(54);
+  await page.getByRole('alert').getByRole('button', { name: '重试' }).click();
+  await expect(rows).toHaveCount(72);
+  await expect(page.getByTestId('history-item-page-71')).toBeVisible();
+  await expect(page.getByTestId('history-load-more')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__MOBILE_TEST__.getRpcLog()
+    .filter((entry: any) => entry.method === 'overview_history_list').map((entry: any) => entry.params.offset))).toEqual([0, 50, 50]);
+});
+
+test('a saved prompt folds attached context and reveals a match in the original on the phone', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await patchBridge(page, async (cmd, args, answer) => {
+    const result = await answer();
+    if (cmd === 'mobile_send_rpc' && args.request.method === 'overview_history_list') {
+      result.payload.items[0].toolId = 'antigravity';
+    }
+    if (cmd === 'mobile_send_rpc' && args.request.method === 'overview_history_detail') {
+      result.payload.detail.messages[0].text = '<USER_REQUEST>\nCheck routes\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nOffice context\n</ADDITIONAL_METADATA>';
+    }
+    return result;
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('home-search-btn').click();
+  await page.getByTestId('history-item-hist-1').click();
+  const messages = page.getByTestId('history-messages');
+  const toggle = messages.getByTestId('history-original');
+  await expect(messages).toContainText('Check routes');
+  await expect(messages).not.toContainText('Office context');
+  await toggle.click();
+  await expect(messages).toContainText('Office context');
+  await toggle.click();
+  await page.getByTestId('history-find').click();
+  await page.getByTestId('history-query').fill('office');
+  await expect(messages.locator('mark')).toHaveText('Office');
+  await expect(toggle).toBeDisabled();
+  await page.getByTestId('history-query').fill('routes');
+  await expect(messages).not.toContainText('Office context');
+});
+
+test('matching native ids from other tools survive search and the reader steps through matching messages', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await patchBridge(page, async (cmd, args, answer) => {
+    const result = await answer();
+    if (cmd === 'mobile_send_rpc' && args.request.method === 'overview_history_list') {
+      const saved = { ...result.payload.items[0], nativeId: 'native-1' };
+      result.payload.items = [saved, { ...saved, id: 'other', toolId: 'codex' }];
+    }
+    return result;
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('conversation-row-acp-main').click();
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+  await page.goBack();
+  await page.getByTestId('home-search-btn').click();
+  await page.getByTestId('search-input').fill('audit');
+  await expect(page.getByTestId('history-item-other')).toBeVisible();
+  await expect(page.getByTestId('history-item-hist-1')).toHaveCount(0);
+  await page.getByTestId('search-scope').click();
+  await page.getByTestId('search-scope-history').click();
+  await page.getByTestId('history-item-hist-1').click();
+  const messages = page.getByTestId('history-messages');
+  await expect(messages.locator('mark')).toHaveCount(2);
+  await expect(page.getByTestId('history-matches')).toHaveText('1 / 2');
+  await page.getByTestId('history-next').click();
+  await expect(messages.locator('[data-active=true]')).toContainText('Completed audit');
+  await page.getByTestId('history-find').click();
+  const input = page.getByTestId('history-query');
+  await input.fill('routes');
+  await expect(page.getByTestId('history-matches')).toHaveText('1 / 1');
+  await input.press('Escape');
+  await expect(input).toHaveValue('');
+  await input.press('Escape');
+  await expect(input).toHaveCount(0);
+  await expect(page.getByTestId('history-restore-btn')).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('search-input')).toHaveValue('audit');
+});
+
 test('search finds open sessions and history, filters by tool, reads and resumes', async ({ page }) => {
   await installBridge(page, { pendingMode: 'none', extraSessions: 6 });
   await page.goto(baseUrl);
@@ -397,6 +546,112 @@ test('quota and usage are one page: what needs attention first, one retry per CL
   await page.getByTestId('overview-usage-period-30').click();
   await expect(page.getByTestId('overview-usage-kpis')).toContainText('120 次请求');
   await expect(page.getByTestId('overview-usage-period')).toContainText('30 天');
+});
+
+test('overview shows what remains, identifies a stale reading and keeps paused quota read only', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await patchBridge(page, async (cmd, _args, answer) => {
+    const result = await answer();
+    if (cmd === 'mobile_get_overview') {
+      const item = result.snapshot.quota_items.find((row: any) => row.cache?.success);
+      result.snapshot.quota_items = [item, {
+        ...item, name: 'Paused', toolId: 'paused', queryId: 'paused', enabled: false,
+      }, {
+        ...item, name: 'Last valid', toolId: 'previous', queryId: 'previous',
+        cache: { ...item.cache, errors: [{ code: 'timeout', message: 'Unreachable' }] },
+      }];
+    }
+    return result;
+  });
+  await page.goto(baseUrl);
+  await more(page, 'overview');
+  await expect(page.getByTestId('overview-quota-card-previous')).toContainText('显示上次结果');
+  const row = page.getByTestId('overview-quota-row-claude');
+  await expect(row).toContainText('剩余 70%');
+  await expect(row.locator('[style*="width: 70%"]')).toHaveCount(1);
+  await row.click();
+  await expect(page.getByTestId('overview-quota-sheet').locator('[style*="width: 70%"]')).toHaveCount(1);
+  await expect(page.getByTestId('overview-refresh-tool')).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await page.getByTestId('overview-quota-row-paused').click();
+  await expect(page.getByTestId('overview-quota-sheet')).toContainText('已暂停查询');
+  await expect(page.getByTestId('overview-refresh-tool')).toHaveCount(0);
+});
+
+test('usage trends, breakdown and model names remain readable with incomplete costs on a small screen', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 480 });
+  const totals = (n: number) => ({
+    total: n * 10000, cacheRead: n * 1000, input: n * 6000, cacheWrite: n * 1000, output: n * 2000,
+    sessions: n, requests: n * 2, cost: n === 1 ? null : 0.05 * (20 - n),
+  });
+  await installBridge(page, { pendingMode: 'none', rpcResults: {
+    overview_usage_report: { kind: 'overview_usage_report', payload: { report: {
+      bucket: 'day', currency: 'USD', mixedCurrency: true,
+      totals: { ...totals(7), unpricedTokens: 10000, unknownRequestRecords: 1 },
+      timeline: [1, 3, 2].map((n, i) => ({ start: 1765555500000 + i * 86400000, totals: totals(n) })),
+      byTool: [{ key: 'agent', label: 'Agent', totals: totals(7) }],
+      byModel: Array.from({ length: 15 }, (_, i) => ({
+        key: String(i), toolId: 'test-agent', label: 'Provider Model ' + String(i + 1).padStart(2, '0'), totals: totals(i + 1),
+      })),
+    } } },
+  } });
+  await page.goto(baseUrl);
+  await more(page, 'overview');
+  const summary = page.getByTestId('overview-usage-kpis');
+  await expect(summary).toContainText('尚未定价');
+  await expect(summary).toContainText('仅合计 USD');
+  await expect(summary).toContainText('仅统计已知数据');
+  await page.getByTestId('overview-usage-by').click();
+  await page.getByTestId('overview-usage-by-byModel').click();
+  const rows = page.getByTestId('overview-usage-list').getByRole('button');
+  await expect(rows).toHaveCount(8);
+  await expect(rows.first()).toContainText('Provider Model 15');
+  await page.getByTestId('overview-usage-cost').click();
+  await expect(rows.first()).toContainText('Provider Model 02');
+  const readout = page.getByTestId('overview-trend-value');
+  await expect(readout).toContainText('$0.90');
+  await page.getByTestId('overview-previous').click();
+  await expect(readout).toContainText('$0.85');
+  await page.getByTestId('overview-usage-cursor').press('Home');
+  await expect(readout).toContainText('—');
+  await expect(page.getByTestId('overview-previous')).toBeDisabled();
+  await page.getByTestId('overview-usage-more').click();
+  await expect(rows).toHaveCount(15);
+  await page.getByTestId('overview-usage-filter').fill('01 agent');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('—');
+  await rows.first().click();
+  const sheet = page.getByTestId('overview-usage-detail');
+  await expect(sheet).toContainText('10,000');
+  await expect(sheet).toContainText('1,000');
+  await assertNoHorizontalOverflow(page, 'usage detail');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('overview-usage-filter')).toHaveValue('01 agent');
+});
+
+test('an unsuccessful usage period switch retries the chosen range in place', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await patchBridge(page, async (cmd, args, answer, win) => {
+    if (cmd === 'mobile_send_rpc' && args.request.method === 'overview_usage_report' && args.request.params.days === 30 && !win.refused) {
+      win.refused = true;
+      throw { code: 'rpc_timeout', message: 'Timeout' };
+    }
+    return await answer();
+  });
+  await page.goto(baseUrl);
+  await more(page, 'overview');
+  const period = page.getByTestId('overview-usage-period');
+  await expect(period).toHaveText('近 7 天');
+  await period.click();
+  await page.getByTestId('overview-usage-period-30').click();
+  const failure = page.getByTestId('overview-usage-error');
+  await expect(failure).toBeVisible();
+  await expect(period).toHaveText('近 7 天');
+  await expect(page.getByTestId('overview-usage-kpis')).toContainText('42 次请求');
+  await failure.getByRole('button').click();
+  await expect(failure).toHaveCount(0);
+  await expect(period).toHaveText('近 30 天');
+  await expect(page.getByTestId('overview-usage-kpis')).toContainText('120 次请求');
 });
 
 /** The usage inside a snapshot has no limit in time: 900 requests, against 42 in the last 7 days. */

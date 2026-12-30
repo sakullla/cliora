@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { MatchedText, matchesWords, searchWords } from '@cliora/components/MatchedText';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
@@ -24,27 +25,25 @@ import {
   loadTerminalFontSize,
   sanitizeSafeHttpUrl,
   saveTerminalFontSize,
-  searchTerminalBuffer,
-  stepSearchIndex,
+  terminalColumn,
   TERMINAL_FONT_SIZE_MAX,
   TERMINAL_FONT_SIZE_MIN,
   TerminalCommandHistory,
-  type TerminalSearchMatch,
 } from '../models/terminalTools';
 import type { PtyGridState, WorkbenchSession } from '../types/companion';
 import { BottomSheet } from './BottomSheet';
 import { copyTextToClipboard } from './clipboard';
 import {
   IconArrowUp,
-  IconChevronDown,
+  IconSearch,
   IconChevronUp,
   IconKeyboard,
   IconMoreHorizontal,
-  IconX,
 } from './Icons';
 import { useMobileTheme } from './MobileThemeProvider';
 import { ToolIcon } from './ToolIcon';
-import { Button, IconButton, ListGroup, ListRow, PageHeader, SwitchRow } from './ui';
+import { TerminalFindBar } from './TerminalFindBar';
+import { Button, IconButton, ListGroup, ListRow, PageHeader, SearchField, SwitchRow } from './ui';
 import styles from './TerminalScreen.module.css';
 
 /** Whose columns the terminal has. Only `mobile` lets this phone resize the terminal of the desktop. */
@@ -54,6 +53,7 @@ type Props = {
   hostId: string;
   sessionId: string;
   session?: WorkbenchSession;
+  sessionTitle: string | null;
   capabilities: CapabilitySet;
   refresh: number;
   onClosed?: (sessionId: string) => void;
@@ -93,6 +93,7 @@ export default function TerminalScreen({
   hostId,
   sessionId,
   session,
+  sessionTitle,
   capabilities,
   refresh,
   onClosed,
@@ -135,9 +136,8 @@ export default function TerminalScreen({
   const [closing, setClosing] = useState(false);
 
   const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchMatches, setSearchMatches] = useState<TerminalSearchMatch[]>([]);
-  const [searchCursor, setSearchCursor] = useState(0);
+  const [historyQuery, setHistoryQuery] = useState('');
+  const restoreInput = useRef(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyItems, setHistoryItems] = useState<string[]>([]);
   const [pendingLink, setPendingLink] = useState<string | null>(null);
@@ -152,13 +152,34 @@ export default function TerminalScreen({
   const canTakeWidth = ready && capabilities.canTakePtyWidth && isRunning && !widthBusy;
   const anySheetOpen = moreOpen || shortcutsOpen || closeConfirmOpen || historyOpen || pendingLink !== null;
 
+  const openSearch = useCallback(() => {
+    if (!ready) return;
+    restoreInput.current = document.activeElement === inputRef.current;
+    setMoreOpen(false);
+    setNote('');
+    setAltArmed(false);
+    setCtrlArmed(false);
+    setSearchOpen(true);
+  }, [ready]);
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
-    setSearchQuery('');
-    setSearchMatches([]);
-    setSearchCursor(0);
     terminal.current?.clearSelection();
+    if (restoreInput.current) requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
   }, []);
+
+  useEffect(() => {
+    if (anySheetOpen) return;
+    const find = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && !event.altKey) {
+        event.preventDefault();
+        if (searchOpen) document.querySelector<HTMLInputElement>('[data-terminal-find]')?.select();
+        else openSearch();
+      }
+    };
+    window.addEventListener('keydown', find);
+    return () => window.removeEventListener('keydown', find);
+  }, [anySheetOpen, searchOpen, openSearch]);
 
   useBackHandler(
     BACK_PRIORITY.SESSION_SUBVIEW,
@@ -238,7 +259,8 @@ export default function TerminalScreen({
     const linkDisposable = term.registerLinkProvider({
       provideLinks(bufferLineNumber, callback) {
         const line = term.buffer.active.getLine(bufferLineNumber - 1);
-        const text = line?.translateToString(true) ?? '';
+        if (!line) return callback(undefined);
+        const text = line.translateToString(true);
         const found = extractSafeHttpLinks(text);
         if (found.length === 0) {
           callback(undefined);
@@ -247,8 +269,8 @@ export default function TerminalScreen({
         callback(
           found.map((link) => ({
             range: {
-              start: { x: link.startCol + 1, y: bufferLineNumber },
-              end: { x: link.endCol, y: bufferLineNumber },
+              start: { x: terminalColumn(line, link.startCol) + 1, y: bufferLineNumber },
+              end: { x: terminalColumn(line, link.endCol, true), y: bufferLineNumber },
             },
             text: link.url,
             decorations: { pointerCursor: true, underline: true },
@@ -301,52 +323,6 @@ export default function TerminalScreen({
     if (!term) return;
     term.options.fontSize = fontSize;
   }, [fontSize]);
-
-  const focusMatch = useCallback((matches: readonly TerminalSearchMatch[], index: number) => {
-    const term = terminal.current;
-    if (!term) return;
-    const match = matches[index];
-    if (!match) {
-      term.clearSelection();
-      return;
-    }
-    term.scrollToLine(match.line);
-    term.select(match.col, match.line, match.length);
-  }, []);
-
-  // Re-run buffer search when search bar opens or query changes.
-  useEffect(() => {
-    if (!searchOpen) return;
-    const term = terminal.current;
-    if (!term || !searchQuery.trim()) {
-      setSearchMatches([]);
-      setSearchCursor(0);
-      term?.clearSelection();
-      return;
-    }
-    const matches = searchTerminalBuffer(term.buffer.active, searchQuery);
-    setSearchMatches(matches);
-    setSearchCursor(0);
-    focusMatch(matches, 0);
-  }, [searchOpen, searchQuery, ready, focusMatch]);
-
-  const stepBufferSearch = useCallback(
-    (delta: 1 | -1) => {
-      const term = terminal.current;
-      if (!term || !searchQuery.trim()) return;
-      const matches = searchTerminalBuffer(term.buffer.active, searchQuery);
-      setSearchMatches(matches);
-      if (matches.length === 0) {
-        setSearchCursor(0);
-        term.clearSelection();
-        return;
-      }
-      const next = stepSearchIndex(searchCursor, matches.length, delta);
-      setSearchCursor(next);
-      focusMatch(matches, next);
-    },
-    [searchQuery, searchCursor, focusMatch],
-  );
 
   // Propose safe mobile cols/rows for current viewport & fontSize
   const computeTargetMobileDims = useCallback((): { cols: number; rows: number } => {
@@ -527,7 +503,7 @@ export default function TerminalScreen({
         setSending(false);
       }
     },
-    [writable, sessionId, hostId, t],
+    [writable, sessionId, hostId, t, errorText],
   );
 
   const sendWithModifiers = useCallback(
@@ -568,6 +544,28 @@ export default function TerminalScreen({
     }
   };
 
+  const historyWords = searchWords(historyQuery);
+  const shownHistory = historyItems.map((command, index) => ({ command, index }))
+    .filter(item => matchesWords(historyWords, item.command));
+  const restoreHistory = (command: string) => {
+    setDraft(command);
+    historyRef.current.resetNavigation();
+    setHistoryOpen(false);
+    requestAnimationFrame(() => {
+      const field = inputRef.current;
+      if (!field) return;
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(command.length, command.length);
+      field.scrollLeft = field.scrollWidth;
+    });
+  };
+  const project = session && extractDirectoryBasename(session.directory);
+  const title = sessionTitle || project || t('newChat.terminal');
+  const geometry = gridState ? `${gridState.cols} × ${gridState.rows}` : null;
+  const subtitle = [
+    t(widthMode === 'mobile' ? 'terminal.phoneGrid' : 'terminal.computerGrid'),
+    geometry, project !== title && project,
+  ].filter(Boolean).join(' · ');
   const primaryKeys = PTY_ACCESSORY_KEY_ITEMS.filter((k) => k.primary);
   const secondaryKeys = PTY_ACCESSORY_KEY_ITEMS.filter((k) => !k.primary && !k.modifier);
 
@@ -582,75 +580,31 @@ export default function TerminalScreen({
 
   return (
     <div className={styles.screen} data-testid="terminal-screen" data-width-mode={widthMode}>
-      {searchOpen ? (
-        <div className={styles.searchBar} role="search" data-testid="terminal-search-bar">
-          <input
-            type="search"
-            className={styles.searchInput}
-            value={searchQuery}
-            autoFocus
-            placeholder={t('terminal.searchPlaceholder')}
-            aria-label={t('terminal.findOutput')}
-            onChange={(event) => setSearchQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                stepBufferSearch(event.shiftKey ? -1 : 1);
-              } else if (event.key === 'Escape') {
-                event.preventDefault();
-                closeSearch();
-              }
-            }}
-            data-testid="terminal-search-input"
-          />
-          {searchQuery.trim() && (
-            <span className={styles.searchCount} role="status" data-testid="terminal-search-count">
-              {searchMatches.length > 0
-                ? t('terminal.searchCount', {
-                  current: Math.min(searchCursor + 1, searchMatches.length),
-                  total: searchMatches.length,
-                })
-                : t('terminal.searchNoMatches')}
-            </span>
-          )}
-          <IconButton
-            label={t('terminal.searchPrev')}
-            disabled={searchMatches.length === 0}
-            onClick={() => stepBufferSearch(-1)}
-            testId="terminal-search-prev"
-          >
-            <IconChevronUp size={20} />
-          </IconButton>
-          <IconButton
-            label={t('terminal.searchNext')}
-            disabled={searchMatches.length === 0}
-            onClick={() => stepBufferSearch(1)}
-            testId="terminal-search-next"
-          >
-            <IconChevronDown size={20} />
-          </IconButton>
-          <IconButton label={t('common.close')} onClick={closeSearch} testId="terminal-search-close">
-            <IconX size={20} />
-          </IconButton>
-        </div>
+      {searchOpen && terminal.current ? (
+        <TerminalFindBar term={terminal.current} viewport={viewportRef} onClose={closeSearch} onNote={setNote} />
       ) : (
         <PageHeader
-          title={
+          title={(
             <span className={styles.title}>
-              {session && <ToolIcon toolId={session.toolId} size={22} />}
+              {session && <ToolIcon toolId={session.toolId} size={24} />}
               <span className={styles.name}>
-                {(session && extractDirectoryBasename(session.directory)) || t('newChat.terminal')}
+                <span>{title}</span>
+                <span data-testid="terminal-dimensions">{subtitle}</span>
               </span>
             </span>
-          }
+          )}
           onBack={onBack}
           backTestId="terminal-back"
-          actions={
-            <IconButton label={t('common.more')} onClick={() => setMoreOpen(true)} testId="terminal-more-btn">
-              <IconMoreHorizontal size={22} />
-            </IconButton>
-          }
+          actions={(
+            <>
+              <IconButton label={t('terminal.findOutput')} onClick={openSearch} disabled={!ready} testId="terminal-find">
+                <IconSearch size={20} />
+              </IconButton>
+              <IconButton label={t('common.more')} onClick={() => setMoreOpen(true)} testId="terminal-more-btn">
+                <IconMoreHorizontal size={22} />
+              </IconButton>
+            </>
+          )}
         />
       )}
 
@@ -658,7 +612,7 @@ export default function TerminalScreen({
         <div ref={viewportRef} className={styles.viewport} data-testid="terminal-viewport">
           <div ref={mount} className={widthMode === 'mobile' ? styles.mountMobile : styles.mount} />
         </div>
-        {away && (
+        {away && !searchOpen && (
           <button type="button" className={styles.jump} onClick={toLatest} data-testid="terminal-jump-btn">
             {t('chat.jumpBottom')}
           </button>
@@ -670,7 +624,7 @@ export default function TerminalScreen({
 
       {error && <div role="alert" className={styles.error}>{error}</div>}
 
-      {blocked ? (
+      {searchOpen ? null : blocked ? (
         <p className={styles.blocked} data-testid="terminal-blocked">{blocked}</p>
       ) : (
         <>
@@ -746,7 +700,7 @@ export default function TerminalScreen({
               <IconButton
                 label={t('terminal.historyButton')}
                 disabled={!ready || !capabilities.canWritePty || !isRunning}
-                onClick={() => setHistoryOpen(true)}
+                onClick={() => { setHistoryQuery(''); setHistoryOpen(true); }}
                 testId="terminal-history-btn"
               >
                 <IconChevronUp size={20} />
@@ -759,6 +713,17 @@ export default function TerminalScreen({
               data-testid="terminal-input"
               autoCapitalize="off"
               autoCorrect="off"
+              autoComplete="off"
+              onPaste={event => {
+                const pasted = event.clipboardData.getData('text/plain');
+                const line = pasted.replace(/\r?\n$/, '');
+                if (/[\x00-\x1f\x7f]/.test(line)) {
+                  event.preventDefault();
+                  setNote(t('terminal.pasteLines'));
+                }
+                setCtrlArmed(false);
+                setAltArmed(false);
+              }}
               spellCheck={false}
               aria-label={t('pty.inputPlaceholder')}
               placeholder={t('pty.inputPlaceholder')}
@@ -788,7 +753,8 @@ export default function TerminalScreen({
               onChange={(event) => {
                 const nextVal = event.target.value;
                 if (!composingRef.current && (ctrlArmed || altArmed) && nextVal.length === draft.length + 1) {
-                  const addedChar = nextVal.slice(-1);
+                  const end = event.currentTarget.selectionStart ?? nextVal.length;
+                  const addedChar = nextVal.slice(Math.max(0, end - 1), end);
                   if (addedChar.length === 1) {
                     sendWithModifiers(addedChar);
                     return;
@@ -851,10 +817,7 @@ export default function TerminalScreen({
           <ListRow
             title={t('terminal.findOutput')}
             disabled={!ready}
-            onClick={() => {
-              setMoreOpen(false);
-              setSearchOpen(true);
-            }}
+            onClick={openSearch}
             testId="terminal-find-btn"
           />
           <ListRow
@@ -930,21 +893,33 @@ export default function TerminalScreen({
         onClose={() => setHistoryOpen(false)}
         title={t('terminal.historyTitle')}
         testId="terminal-history-sheet"
+        footer={(
+          <Button block onClick={() => {
+            historyRef.current.clear();
+            setHistoryItems([]);
+            setHistoryOpen(false);
+          }} data-testid="terminal-history-clear">{t('terminal.clearHistory')}</Button>
+        )}
       >
+        <div className={styles.historySearch}>
+          <SearchField value={historyQuery} onChange={setHistoryQuery} label={t('terminal.findHistory')}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && shownHistory.length === 1) {
+                event.preventDefault();
+                restoreHistory(shownHistory[0].command);
+              }
+            }}
+            testId="terminal-history-search" />
+        </div>
         <ListGroup note={t('terminal.historyNote')}>
-          {historyItems.map((command, index) => (
-            <ListRow
-              key={`${index}-${command}`}
-              title={command}
-              onClick={() => {
-                setDraft(command);
-                historyRef.current.resetNavigation();
-                setHistoryOpen(false);
-                requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
-              }}
+          {shownHistory.map(({ command, index }) => (
+            <ListRow key={index}
+              title={<span className={styles.command}><MatchedText text={command} query={historyQuery} /></span>}
+              onClick={() => restoreHistory(command)}
               testId={`terminal-history-item-${index}`}
             />
           ))}
+          {!shownHistory.length && <p className={styles.closeText} role="status">{t('terminal.searchNoMatches')}</p>}
         </ListGroup>
       </BottomSheet>
 
