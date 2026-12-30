@@ -52,6 +52,10 @@ const STAGE_LABELS = {
   acpDetailViewHint: '详细过程提示',
   menuAppearance: '阅读与终端外观',
   menuShortcuts: '键盘快捷键',
+  acpPlan: '查看计划',
+  interrupt: '发送 Ctrl+C',
+  gridLayout: '分屏布局',
+  focusMode: '专注模式',
   findLabel: '查找对话内容',
   findShortcut: 'Ctrl+Shift+F',
   closeLabel: '关闭会话',
@@ -251,6 +255,7 @@ test("workbench stage, row, and conversation target menus prune dividers and cla
   let openedMobile = 0;
   let openedFind = 0;
   let openedHandoff = 0;
+  let openedGrid = 0;
   const nodes = buildStageMoreMenu({
     isAcp: true,
     acpIsLive: true,
@@ -267,8 +272,11 @@ test("workbench stage, row, and conversation target menus prune dividers and cla
     canCompanionTerminal: true,
     companionOpen: true,
     canContinueOnMobile: true,
+    finishedPlan: '3/3',
+    gridLayout: { badge: '2', panes: '2 个窗格', hint: '' },
     labels: STAGE_LABELS,
     callbacks: {
+      onGridLayout: () => { openedGrid += 1; },
       onRevokeGrants: () => { revoked += 1; },
       onFind: () => { openedFind += 1; },
       onToggleCompanionTerminal: () => { toggledCompanion += 1; },
@@ -280,7 +288,10 @@ test("workbench stage, row, and conversation target menus prune dividers and cla
   const submenus = nodes.filter((node) => node.kind === 'submenu');
   assert.deepEqual(submenus.map((s) => s.id), ['stage-create-submenu', 'stage-more-submenu']);
   assert.ok(nodes.some((node) => node.kind === 'divider'));
-  assert.ok(countTopLevelEntries(nodes) <= 8);
+  // Everything a conversation can offer at once still fits level 1.
+  assert.equal(countTopLevelEntries(nodes), 9);
+  const icons = nodes.filter((node) => node.kind !== 'divider').map((node) => node.icon);
+  assert.equal(new Set(icons).size, icons.length);
 
   const allActions = flattenMenuActions(nodes);
   const byId = new Map(allActions.map((item) => [item.id, item]));
@@ -299,6 +310,11 @@ test("workbench stage, row, and conversation target menus prune dividers and cla
   assert.equal(byId.get('companion-terminal')?.shortcut, 'Ctrl+`');
   byId.get('companion-terminal')?.onSelect?.();
   assert.equal(toggledCompanion, 1);
+
+  const grid = byId.get('grid-layout');
+  assert.deepEqual([grid?.badge, grid?.ariaDescription, grid?.detail, grid?.title], ['2', '2 个窗格', undefined, undefined]);
+  grid?.onSelect?.();
+  assert.equal(openedGrid, 1);
 
   assert.equal(byId.get('mobile-handoff')?.dataAttrs?.['data-stage-menu-mobile'], '');
   byId.get('mobile-handoff')?.onSelect?.();
@@ -345,6 +361,9 @@ test("workbench stage, row, and conversation target menus prune dividers and cla
     busy: false,
     isRemote: false,
     canHandoff: false,
+    canInterrupt: true,
+    canCompanionTerminal: true,
+    gridLayout: { badge: '1/4', panes: '当前显示 1 个窗格，共 4 个', hint: '窗口较窄', collapsed: true },
     labels: STAGE_LABELS,
   });
 
@@ -356,6 +375,11 @@ test("workbench stage, row, and conversation target menus prune dividers and cla
   assert.ok(topIds.includes('terminal-clone'));
   assert.ok(topIds.includes('stage-more-submenu'));
   const terminalActionIds = new Set(flattenMenuActions(terminalNodes).map((a) => a.id));
+  assert.ok(terminalActionIds.has('terminal-interrupt'));
+  // The quick input has its own button in the title bar and is not repeated here.
+  assert.ok(!terminalActionIds.has('quick-input'));
+  const collapsed = flattenMenuActions(terminalNodes).find((action) => action.id === 'grid-layout');
+  assert.deepEqual([collapsed?.badge, collapsed?.detail], ['1/4', '窗口较窄']);
   assert.ok(!terminalActionIds.has('acp-diagnostics'));
   assert.ok(!terminalActionIds.has('acp-revoke-grants'));
   assert.ok(!terminalActionIds.has('worktree-setup'));
@@ -376,6 +400,8 @@ test("workbench stage, row, and conversation target menus prune dividers and cla
   const remoteActions = flattenMenuActions(remoteAcpNodes);
   assert.ok(remoteActions.some((action) => action.id === 'acp-summary' && action.dataAttrs?.['data-acp-menu-summary'] === ''));
   assert.ok(!remoteActions.some((action) => action.id === 'acp-fork'));
+  // One session and no split: there is no layout to choose.
+  assert.ok(!remoteActions.some((action) => action.id === 'grid-layout'));
   assert.ok(!remoteActions.some((action) => action.id === 'acp-revoke-grants'));
   })();
 

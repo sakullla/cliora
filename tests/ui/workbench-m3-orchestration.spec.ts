@@ -1,5 +1,6 @@
 import { expect, freshPage, test } from './sharedPage';
 import { installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
+import { chooseGridLayout, openGridPicker, openStageMenuGridEntry } from './stageMenu';
 
 test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13 Compare)', () => {
   freshPage('viewport resize tests 1440px -> 720px -> 1440px grid collapse & auto-restore');
@@ -21,35 +22,43 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     const canvas = page.locator('[data-grid-topology]');
     await expect(canvas).toHaveAttribute('data-grid-topology', '1');
 
-    // Single-pane picker trigger is a borderless wireframe icon button without text clutter (R12).
-    const gridTrigger = page.locator('[data-grid-picker-trigger]');
-    await expect(gridTrigger.locator('svg[data-topology-glyph="2h"]')).toBeVisible();
-    await expect(gridTrigger.locator('[data-grid-picker-badge]')).toHaveCount(0);
+    // The title bar has no layout button: More names the layout and says how many panes it shows.
+    const more = page.locator('[data-tool="more"]');
+    const expectEntry = async (text: string, description?: string) => {
+      const entry = await openStageMenuGridEntry(page);
+      await expect(entry).toHaveText(text);
+      if (description) {
+        await expect(entry).toHaveAttribute('aria-description', description);
+        expect(await entry.locator('[class*="menuCount"]').evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+      }
+      expect(await page.locator('[data-workbench-menu="root"]').getByRole('menuitem').count()).toBeLessThanOrEqual(9);
+      await page.keyboard.press('Escape');
+      await expect(more).toBeFocused();
+    };
+    await expect(page.locator('header [data-topology-glyph]')).toHaveCount(0);
+    await expectEntry('分屏布局');
 
     // Open Grid Layout Picker and switch to 2-pane vertical (2v).
-    await gridTrigger.click();
-    const popover = page.locator('[data-grid-picker-popover]');
+    const popover = await openGridPicker(page);
     await expect(popover).toBeVisible();
     await expect(popover.locator('svg[data-topology-glyph]')).toHaveCount(7);
     await page.locator('[data-grid-topology-option="2v"]').click();
     await expect(canvas).toHaveAttribute('data-grid-topology', '2v');
     await expect(page.locator('[data-pane-session]:visible')).toHaveCount(2);
-    await expect(gridTrigger).toHaveAttribute('data-active', 'true');
-    await expect(gridTrigger.locator('[data-grid-picker-badge]')).toHaveText('2');
+    await expect(more).toBeFocused();
+    await expectEntry('分屏布局2', '2 个窗格');
 
     // Switch to 3-pane (1 main + 2 stacked: 3m).
-    await gridTrigger.click();
-    await page.locator('[data-grid-topology-option="3m"]').click();
+    await chooseGridLayout(page, '3m');
     await expect(canvas).toHaveAttribute('data-grid-topology', '3m');
     await expect(page.locator('[data-pane-session]:visible')).toHaveCount(3);
-    await expect(gridTrigger.locator('[data-grid-picker-badge]')).toHaveText('3');
+    await expectEntry('分屏布局3', '3 个窗格');
 
     // Switch to 4-pane 2x2 grid (4g), mixing ACP & PTY panes freely.
-    await gridTrigger.click();
-    await page.locator('[data-grid-topology-option="4g"]').click();
+    await chooseGridLayout(page, '4g');
     await expect(canvas).toHaveAttribute('data-grid-topology', '4g');
     await expect(page.locator('[data-pane-session]:visible')).toHaveCount(4);
-    await expect(gridTrigger.locator('[data-grid-picker-badge]')).toHaveText('4');
+    await expectEntry('分屏布局4', '4 个窗格');
 
     // Zero horizontal overflow in 4-pane grid.
     const overflowWide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -72,8 +81,8 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     await page.setViewportSize({ width: 720, height: 800 });
     await expect(canvas).toHaveAttribute('data-grid-topology', '1');
     await expect(canvas).toHaveAttribute('data-grid-collapsed', 'true');
-    await expect(gridTrigger).toHaveAttribute('data-collapsed', 'true');
-    await expect(gridTrigger.locator('[data-grid-picker-badge]')).toHaveText('1/4');
+    // The entry says why the split is folded, in a line of its own.
+    await expectEntry('分屏布局窗口较窄，暂时只显示当前会话。拉宽后恢复分屏。1/4', '当前显示 1 个窗格，共 4 个');
     await expect(page.locator('[data-pane-session]:visible')).toHaveCount(1);
     const overflowNarrow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflowNarrow).toBeLessThanOrEqual(1);

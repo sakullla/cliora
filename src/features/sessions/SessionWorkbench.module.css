@@ -1845,7 +1845,8 @@
 /* A choice that needs a sentence keeps it under its name. */
 .contextMenu button > .menuText { display: grid; flex: 1 1 auto; min-width: 0; gap: var(--space-0_5); padding-block: var(--space-1_5); white-space: normal; }
 .contextMenu button:has(> .menuText) { align-items: start; }
-.contextMenu button:has(> .menuText) > svg { margin-top: var(--space-2); }
+.contextMenu button:has(> .menuText) > svg,
+.contextMenu button:has(> .menuText) > .menuCount { margin-top: var(--space-2); }
 .menuText > span { min-width: 0; overflow-wrap: anywhere; }
 .menuText > small { min-width: 0; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.45; overflow-wrap: anywhere; }
 .menuEllipsis { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1855,6 +1856,7 @@
 .menuCount { margin-left: auto; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; line-height: 16px; }
 .menuCount[data-tone='accent'] { background: var(--surface-3); color: var(--text); }
 .menuCount[data-tone='warning'] { background: var(--warning-soft); color: var(--warning); }
+.contextMenu button > .menuCount { flex: none; }
 .menuCount + .menuCheck,
 .menuCount + .menuChevron { margin-left: var(--space-1); }
 .menuError { margin: 0; padding: var(--space-0_5) var(--space-2_5) var(--space-1); color: var(--danger); font-size: 12px; }

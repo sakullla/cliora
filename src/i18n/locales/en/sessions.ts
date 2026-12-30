@@ -2284,7 +2284,6 @@ export default {
   acpPermissionProfileActiveBadge: 'Active',
   // R10: Flexible 2–4 pane grid layout
   gridLayoutTitle: 'Pane layout',
-  gridLayoutHint: 'Change pane layout',
   gridPaneCountBadge: '{{count}} panes',
   gridCollapsedBadge: '1 pane ({{count}} saved)',
   gridCollapsedHint: 'Only the current session fits. Widen the window to restore the split.',

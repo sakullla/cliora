@@ -62,7 +62,7 @@ import type { LaunchStage, Theme } from '../../types/domain';
 import { WorktreeCloseDialog } from './WorktreeCloseDialog';
 import { useWorktreeCleanup } from './useWorktreeCleanup';
 import { sameInspection } from './worktreeInspection';
-import { TOPOLOGY_LABEL_KEY, WorkbenchGridPicker } from './grid/WorkbenchGrid';
+import { describeGridLayout, gridLayoutAvailable, TOPOLOGY_LABEL_KEY, WorkbenchGridPicker } from './grid/WorkbenchGrid';
 import gridStyles from './grid/WorkbenchGrid.module.css';
 import {
   addPaneToGrid,
@@ -1430,6 +1430,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const findRefreshTimer = useRef(0);
 
   const [composerOpen, setComposerOpen] = useState(false);
+  const [gridPickerOpen, setGridPickerOpen] = useState(false);
+  const stageMoreRef = useRef<HTMLButtonElement>(null);
   const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>({});
   const [composerHistory, setComposerHistory] = useState<Record<string, string[]>>({});
   const [composerSendingIds, setComposerSendingIds] = useState<Set<string>>(() => new Set());
@@ -8010,6 +8012,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   ).length);
   // A pending selection has no input target until that identity has been listed.
   const stageSession = selected;
+  const canPickGrid = gridLayoutAvailable(effectiveGrid, hostRailSessions.length);
+  // The layout panel belongs to the title bar: it goes with it, and never comes back by itself.
+  const gridPickerShown = gridPickerOpen && active && !launcherOpen && !!stageSession && canPickGrid;
+  useEffect(() => {
+    if (gridPickerOpen && !gridPickerShown) setGridPickerOpen(false);
+  }, [gridPickerOpen, gridPickerShown]);
 
   const railDocked = !!railHost;
   const showRail = !focusMode && !(showEmpty && !listError);
@@ -8864,9 +8872,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               </div>
               <div className={styles.stageTail}>
                 <div className={`${styles.terminalActions} ${styles.stageTools}`} role="toolbar" aria-label={t('sessions.terminalMenu')}>
-                  {/* The bar keeps changes, split and More. The quick input shows here only while it is open or holds a draft. */}
-                  {!currentIsAcp && current.running && (composerOpen || hasComposerDraft) && <span className={styles.actionGroup}>
-                    <Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.composerTrigger}`} data-has-draft={hasComposerDraft || undefined} aria-label={t('sessions.composerShort')} aria-pressed={composerOpen} title={(hasComposerDraft ? `${t('sessions.composerShort')} · ${t('sessions.composerDraftReady')}` : t('sessions.composerShort')) + ` (${modLabel}+Shift+M)`} onClick={() => toggleComposer()} icon={<Icon name="pencil" size={14} />}><span className={styles.toolLabel}>{t('sessions.composerShort')}</span>{hasComposerDraft && <span className={styles.composerDraftDot} aria-hidden="true" />}</Button>
+                  {/* The bar keeps the quick input of a running terminal, changes and More, which also opens the pane layout. */}
+                  {!currentIsAcp && current.running && <span className={styles.actionGroup}>
+                    <Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.composerTrigger}`} data-stage-quick-input="" data-has-draft={hasComposerDraft || undefined} aria-label={t('sessions.composerShort')} aria-pressed={composerOpen} title={(hasComposerDraft ? `${t('sessions.composerShort')} · ${t('sessions.composerDraftReady')}` : t('sessions.composerShort')) + ` (${modLabel}+Shift+M)`} onClick={() => toggleComposer()} icon={<Icon name="pencil" size={14} />}><span className={styles.toolLabel}>{t('sessions.composerShort')}</span>{hasComposerDraft && <span className={styles.composerDraftDot} aria-hidden="true" />}</Button>
                   </span>}
                   {current.running && writeRecoveryNeeded && <span className={styles.actionGroup}><Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.reattachBtn}`} aria-label={t('common.remoteWrite.open')} title={t('common.remoteWrite.unknown')} disabled={!!busy} onClick={() => requestWriteRecovery(remoteTargetId)} icon={<Icon name="alert" size={14} />}><span className={styles.toolLabel}>{t('common.remoteWrite.open')}</span></Button></span>}
                   <span className={styles.actionGroup}>
@@ -8915,6 +8923,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       >{!tightFrame && t('sessions.restorePanes')}</Button>
                     )}
                     <WorkbenchGridPicker
+                      open={gridPickerShown}
+                      onOpenChange={setGridPickerOpen}
+                      anchorRef={stageMoreRef}
                       effective={effectiveGrid}
                       sessions={hostRailSessions}
                       canAddPane={splitRoom && scopedSessions.length > (effectiveGrid.multiPane ? effectiveGrid.visiblePanes.length : 1) && (effectiveGrid.multiPane ? effectiveGrid.visiblePanes.length : 1) < 4}
@@ -8923,7 +8934,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       onFocusNextPane={() => focusGridDirection('next')}
                     />
                     {focusMode && <IconButton size="sm" className={`${styles.toolButton} ${styles.focusBtn}`} aria-pressed={focusMode} aria-label={t('sessions.exitFocusMode')} title={t('sessions.exitFocusMode')} onClick={() => setFocusMode((value) => !value)} icon={<Icon name="minimize" size={15} />} />}
-                    <IconButton size="sm" className={styles.toolButton} data-tool="more" aria-label={t('sessions.moreActions')} title={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={16} />} />
+                    <IconButton ref={stageMoreRef} size="sm" className={styles.toolButton} data-tool="more" aria-label={t('sessions.moreActions')} title={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={16} />} />
                   </span>
                 </div>
               </div>
@@ -9785,12 +9796,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           canCompanionTerminal: isLocalSession,
           companionOpen,
           canContinueOnMobile: nativeAvailable && !!onOpenMobileHandoff,
-          terminalInput: !conversation && session.running ? { open: composerOpen && selectedId === session.id, draft: !!composerDrafts[session.id]?.trim() } : undefined,
+          canInterrupt: !conversation && session.running,
+          gridLayout: canPickGrid
+            ? { ...describeGridLayout(effectiveGrid, hostRailSessions.length, t), collapsed: effectiveGrid.collapsedByWidth }
+            : undefined,
           focusMode,
           labels: {
-            quickInput: t('sessions.composerShort'),
-            quickInputShortcut: `${modLabel}+Shift+M`,
             interrupt: t('sessions.sendInterrupt'),
+            gridLayout: t('sessions.gridLayoutTitle'),
             focusMode: focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode'),
             focusHint: stageWindowChrome ? undefined : t('sessions.focusHint'),
             acpPlan: t('sessions.acpPlanView'),
@@ -9825,8 +9838,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             closeHint: conversation ? t('sessions.acpCloseHint') : undefined,
           },
           callbacks: {
-            onQuickInput: () => { selectSession(session.id, false); toggleComposer(); },
             onInterrupt: () => { void sendToSession(session, '\x03'); },
+            onGridLayout: () => setGridPickerOpen(true),
             onToggleFocusMode: () => setFocusMode((value) => !value),
             onHistory: () => openConversationDialog((acpHandle) => acpHandle.openHistory()),
             onFork: () => openConversationDialog((acpHandle) => {

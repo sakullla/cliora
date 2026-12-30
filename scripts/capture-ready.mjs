@@ -53,6 +53,13 @@ export async function settleCapture(page) {
   });
 }
 
+/** Applies a pane layout through the title bar's More menu, where the layout panel opens from. */
+export async function chooseGridLayout(page, topology) {
+  await page.locator('[data-tool="more"]').click();
+  await page.locator('[data-workbench-menu="root"] [data-stage-menu-grid]').click();
+  await page.locator(`[data-grid-topology-option="${topology}"]`).click();
+}
+
 /** Give each scene one theme per requested width, with both themes represented in the gallery. */
 export function sceneTheme(themes, widths, width, index) {
   return themes[(widths.indexOf(width) + index) % themes.length];

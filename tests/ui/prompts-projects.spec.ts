@@ -2,7 +2,7 @@ import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { installWorkspaceFixtures } from '../../scripts/capture-workspace-fixtures.mjs';
 import { installPromptFixtureBridge, installRichPromptFixtures } from '../../scripts/capture-prompt-fixtures.mjs';
-import { stageMenuAction } from './stageMenu';
+import { toggleQuickInput } from './stageMenu';
 
 async function install(page: Page, remote = false, { theme = 'light', language = 'zh' } = {}) {
   await page.addInitScript(({ remote, theme, language }) => {
@@ -41,7 +41,7 @@ async function composer(page: Page) {
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.locator('[data-session-id="s-a"]').click();
   const stage = page.getByRole('region', { name: '当前会话' });
-  await stageMenuAction(page, /^快捷输入/);
+  await toggleQuickInput(page);
   return stage.getByRole('region', { name: '多行输入与提示词投递' });
 }
 

@@ -2284,7 +2284,6 @@ export default {
   acpPermissionProfileActiveBadge: '当前',
   // R10: 2–4 栏灵活网格分屏
   gridLayoutTitle: '分屏布局',
-  gridLayoutHint: '切换分屏布局',
   gridPaneCountBadge: '{{count}} 个窗格',
   gridCollapsedBadge: '当前显示 1 个窗格，共 {{count}} 个',
   gridCollapsedHint: '窗口较窄，暂时只显示当前会话。拉宽后恢复分屏。',

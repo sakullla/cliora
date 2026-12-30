@@ -2,17 +2,15 @@ import type { Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { draftCaretSettled } from './loadApp';
 import { activeTerminalTheme, installPlatformFixture, installWorkbenchMock, openedUrls, openWorkbench, readScroll, resetWrites, workbenchRoot, writeLog, writes } from './workbenchMock';
-import { stageMenuAction } from './stageMenu';
+import { chooseGridLayout, openGridPicker, openStageMenuGridEntry, stageMenuAction, toggleQuickInput } from './stageMenu';
 
 test.beforeEach(async ({ page }) => {
   await installPlatformFixture(page);
 });
 
 async function toggleSplitViaStageMenu(page: Page) {
-  const trigger = page.locator('[data-grid-picker-trigger]');
-  const active = (await trigger.getAttribute('data-active')) === 'true';
-  await trigger.click();
-  await page.locator(`[data-grid-topology-option="${active ? '1' : '2h'}"]`).click();
+  const split = await page.locator('[data-pane-head]:visible').count() > 1;
+  await chooseGridLayout(page, split ? '1' : '2h');
 }
 
 /**
@@ -50,7 +48,7 @@ test('terminal and quick input preserve session order while another session stay
   });
   await input.press('b');
   await input.press('Enter');
-  await stageMenuAction(page, /^快捷输入/);
+  await toggleQuickInput(page);
   const composer = page.getByRole('region', { name: '多行输入与提示词投递' });
   await composer.locator('textarea').fill('quick-command');
   await composer.getByRole('button', { name: '发送', exact: true }).click();
@@ -1022,7 +1020,7 @@ test('quick input prepares a reference using only local authorization metadata',
       return invoke(command, args);
     };
   });
-  await stageMenuAction(page, /^快捷输入/);
+  await toggleQuickInput(page);
   const composer = page.getByRole('region', { name: '多行输入与提示词投递' });
   const reference = '{{cliora-secret:1f1f1f1f-aaaa-4bbb-8ccc-dddddddddddd}}';
   await composer.getByRole('textbox').fill(`部署前读取 ${reference}\n其余步骤照旧。`);
@@ -1462,3 +1460,116 @@ test('R2/R8: project-bound and standalone sessions in the same directory merge, 
   });
   await expect.poll(latestAttentionCount).toBe(0);
 });
+
+test('the title bar keeps the quick input of a running terminal and leaves the pane layout to More', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 800 });
+  await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
+  await openWorkbench(page);
+  const bar = page.getByRole('region', { name: '当前会话' }).locator('header').first();
+  const quick = bar.locator('[data-stage-quick-input]');
+  const more = bar.locator('[data-tool="more"]');
+  const panel = page.locator('[data-grid-picker-popover]');
+  const canvas = page.locator('[data-grid-topology]');
+
+  await test.step('one click opens and closes the quick input, and a kept draft is marked', async () => {
+    await expect(quick).toHaveAttribute('aria-pressed', 'false');
+    await expect(quick).not.toHaveAttribute('data-has-draft');
+    await quick.click();
+    const draft = page.getByRole('region', { name: '多行输入与提示词投递' }).getByRole('textbox');
+    await expect(draft).toBeFocused();
+    await expect(quick).toHaveAttribute('aria-pressed', 'true');
+    await draft.fill('稍后发送');
+    await quick.click();
+    await expect(draft).toHaveCount(0);
+    await expect(quick).toHaveAttribute('data-has-draft', 'true');
+  });
+
+  await test.step('More does not repeat the quick input and still sends Ctrl+C', async () => {
+    await more.click();
+    const menu = page.locator('[data-workbench-menu="root"]');
+    await expect(menu.getByRole('menuitem', { name: /快捷输入/ })).toHaveCount(0);
+    await resetWrites(page);
+    await menu.locator('[data-stage-menu-interrupt]').click();
+    await expect.poll(() => writes(page)).toEqual(['\u0003']);
+  });
+
+  await test.step('the layout panel works from the keyboard and gives the focus back to More', async () => {
+    await expect(bar.locator('[data-topology-glyph]')).toHaveCount(0);
+    await (await openStageMenuGridEntry(page)).press('Enter');
+    await expect(panel.locator('[data-grid-topology-option="1"]')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+    await expect(more).toBeFocused();
+    await (await openStageMenuGridEntry(page)).press('Enter');
+    await page.keyboard.press('ArrowDown');
+    await expect(panel.locator('[data-grid-topology-option="2h"]')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(canvas).toHaveAttribute('data-grid-topology', '2h');
+    await expect(more).toBeFocused();
+    // More never stands open together with the panel it opened.
+    await openGridPicker(page);
+    await more.click();
+    await expect(panel).toHaveCount(0);
+    await expect(page.locator('[data-workbench-menu="root"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    const focused = page.locator('[data-pane-session][data-focused="true"]');
+    const before = await focused.getAttribute('data-pane-session');
+    await (await openGridPicker(page)).locator('[data-grid-next-pane]').click();
+    await expect(panel).toHaveCount(0);
+    await expect(focused).not.toHaveAttribute('data-pane-session', before!);
+    // The menu of the terminal surface reaches the same panel, under the same button.
+    await page.locator('.xterm-screen:visible').first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '会话操作…' }).click();
+    await page.locator('[data-stage-menu-grid]').click();
+    await expect(panel).toBeVisible();
+    const [box, anchor] = [(await panel.boundingBox())!, (await more.boundingBox())!];
+    expect(box.y).toBeGreaterThanOrEqual(anchor.y + anchor.height);
+    expect(Math.abs(box.x + box.width - (anchor.x + anchor.width))).toBeLessThanOrEqual(9);
+    await page.keyboard.press('Escape');
+    await expect(more).toBeFocused();
+    await chooseGridLayout(page, '1');
+    await expect(canvas).toHaveAttribute('data-grid-topology', '1');
+  });
+
+  await test.step('an ended terminal has no quick input', async () => {
+    await page.getByRole('tab', { name: /Codex/ }).click();
+    await expect(quick).toBeVisible();
+    await page.evaluate(() => (window as unknown as { __exit: (code: number) => void }).__exit(0));
+    await expect(quick).toHaveCount(0);
+  });
+});
+
+for (const locale of ['zh', 'en'] as const) {
+  test(`the title bar fits its quick input and a readable name at both widths and themes (${locale})`, async ({ page }) => {
+    await page.addInitScript((language) => {
+      localStorage.setItem('cliora:language', language);
+      Object.assign(window, { __twoSessions: true });
+    }, locale);
+    await page.setViewportSize({ width: 1360, height: 800 });
+    await openWorkbench(page, locale === 'en');
+    await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\x1b]0;Write the export API | work\x07'));
+    const bar = page.locator('header[class*="stageBar"]');
+    const quick = bar.locator('[data-stage-quick-input]');
+    await expect(bar.locator('h2')).toContainText('Write the export API');
+    await expect(quick).toHaveAccessibleName(locale === 'en' ? 'Quick input' : '快捷输入');
+    for (const width of [1360, 720]) {
+      await page.setViewportSize({ width, height: 800 });
+      const label = quick.getByText(locale === 'en' ? 'Quick input' : '快捷输入', { exact: true });
+      await expect(label).toBeVisible({ visible: width === 1360 });
+      for (const theme of ['light', 'dark']) {
+        await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+        await expect.poll(() => bar.evaluate((element) => {
+          const frame = element.getBoundingClientRect();
+          const buttons = [...element.querySelectorAll('button')].map((node) => node.getBoundingClientRect()).filter((box) => box.width > 0);
+          const name = element.querySelector('h2')!.getBoundingClientRect();
+          const tools = element.querySelector('[role="toolbar"]')!.getBoundingClientRect();
+          return {
+            inside: buttons.every((box) => box.left >= frame.left - 1 && box.right <= frame.right + 1 && box.right <= innerWidth),
+            page: document.documentElement.scrollWidth <= innerWidth,
+            name: name.width >= 120 && name.right <= tools.left,
+          };
+        }), `${width} ${theme}`).toEqual({ inside: true, page: true, name: true });
+      }
+    }
+  });
+}

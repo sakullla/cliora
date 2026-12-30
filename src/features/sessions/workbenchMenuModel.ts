@@ -73,9 +73,8 @@ export type SubmenuPosition = MenuPoint & {
 };
 
 export type StageMoreMenuLabels = {
-  quickInput?: string;
-  quickInputShortcut?: string;
   interrupt?: string;
+  gridLayout?: string;
   focusMode?: string;
   focusHint?: string;
   acpHistoryOpen: string;
@@ -113,8 +112,8 @@ export type StageMoreMenuLabels = {
 };
 
 export type StageMoreMenuCallbacks = {
-  onQuickInput?: () => void;
   onInterrupt?: () => void;
+  onGridLayout?: () => void;
   onToggleFocusMode?: () => void;
   onHistory?: () => void;
   onFork?: () => void;
@@ -163,8 +162,18 @@ export type StageMoreMenuContext = {
   canCompanionTerminal?: boolean;
   companionOpen?: boolean;
   canContinueOnMobile?: boolean;
-  /** A running terminal: its quick input and Ctrl+C. Absent for a conversation. */
-  terminalInput?: { open: boolean; draft: boolean };
+  /** A running terminal takes Ctrl+C from here; its quick input is in the title bar. */
+  canInterrupt?: boolean;
+  /** The pane layout, present once there are two sessions or a split. */
+  gridLayout?: {
+    /** Panes on screen ("2"), or on screen and saved while the window is too narrow ("1/4"). */
+    badge?: string;
+    /** The badge in words. */
+    panes?: string;
+    hint?: string;
+    /** The window is too narrow for the split, which the entry then says in a line of its own. */
+    collapsed?: boolean;
+  };
   focusMode?: boolean;
   labels: StageMoreMenuLabels;
   callbacks?: StageMoreMenuCallbacks;
@@ -287,7 +296,7 @@ export type StageMenuGroup = typeof STAGE_MENU_GROUPS[number];
  * - Separates responsibilities cleanly from the session-rail menu and visible top-bar controls
  *   (removes split, global inbox, outline, Twiglane, worktree setup, copy path, open folder,
  *   pin/rename/archive, clone-beside, auto-approve, delete-history, and end-turn).
- * - Holds what the one-line title bar has no room for: quick input, Ctrl+C and focus mode.
+ * - Holds what the one-line title bar has no room for: Ctrl+C, the pane layout and focus mode.
  * - Keeps level 1 concise (<= 9 entries) and eliminates the old 18-item catch-all submenu.
  * - Every icon is used at most once across the menu.
  */
@@ -311,20 +320,7 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
       onSelect: callbacks?.onFind,
     });
   }
-  if (ctx.terminalInput && labels.quickInput) {
-    nodes.push({
-      kind: 'action',
-      id: 'quick-input',
-      label: labels.quickInput,
-      icon: 'pencil',
-      checked: ctx.terminalInput.open,
-      ariaPressed: ctx.terminalInput.open,
-      shortcut: labels.quickInputShortcut,
-      dataAttrs: { 'data-stage-menu-quick-input': '' },
-      onSelect: callbacks?.onQuickInput,
-    });
-  }
-  if (ctx.terminalInput && labels.interrupt) {
+  if (ctx.canInterrupt && labels.interrupt) {
     nodes.push({
       kind: 'action',
       id: 'terminal-interrupt',
@@ -458,6 +454,22 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
       shortcut: labels.companionTerminalShortcut,
       dataAttrs: { 'data-stage-menu-companion': '' },
       onSelect: callbacks?.onToggleCompanionTerminal,
+    });
+  }
+
+  if (ctx.gridLayout && labels.gridLayout) {
+    const { badge, panes, hint, collapsed } = ctx.gridLayout;
+    nodes.push({
+      kind: 'action',
+      id: 'grid-layout',
+      label: labels.gridLayout,
+      detail: collapsed ? hint : undefined,
+      icon: 'columns',
+      badge,
+      ariaDescription: panes,
+      title: hint || undefined,
+      dataAttrs: { 'data-stage-menu-grid': '' },
+      onSelect: callbacks?.onGridLayout,
     });
   }
 

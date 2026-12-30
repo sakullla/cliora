@@ -147,14 +147,15 @@ test('session rail groups, searches, pins, renames, switches sessions, and remov
   await railSearch.fill('');
   await expect(betaTab).toBeVisible();
 
-  // Redesigned stage menu (R13): <= 8 level-1 items, 2 concise submenus (New & derive, View & settings), no duplicate controls.
+  // Redesigned stage menu (R13): <= 9 level-1 items, 2 concise submenus (New & derive, View & settings), no duplicate controls.
   await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '更多终端操作', exact: true }).click();
   const rootMenu = page.locator('[data-workbench-menu="root"]');
   await expect(rootMenu).toBeVisible();
   const topLevelCount = await rootMenu.getByRole('menuitem').count();
-  expect(topLevelCount).toBeLessThanOrEqual(8);
+  expect(topLevelCount).toBeLessThanOrEqual(9);
+  await expect(rootMenu.getByRole('menuitem', { name: '分屏布局', exact: true })).toBeVisible();
   await expect(rootMenu.locator('[aria-haspopup="menu"]')).toHaveCount(2);
-  await expect(rootMenu.getByRole('menuitem', { name: /自动批准|删除历史会话|结束本轮|整理与视图|标记已审阅|折叠会话|分屏|全局待办|大纲|管理工作树|重命名|归档/ })).toHaveCount(0);
+  await expect(rootMenu.getByRole('menuitem', { name: /自动批准|删除历史会话|结束本轮|整理与视图|标记已审阅|折叠会话|全局待办|大纲|管理工作树|重命名|归档/ })).toHaveCount(0);
   await rootMenu.locator('[data-workbench-menu-more]').click();
   const subMenu = page.locator('[data-workbench-menu="submenu"]');
   await expect(subMenu).toBeVisible();

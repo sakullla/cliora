@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { agentMessage, installAcpMock, openWorkbench, snapshot } from './acpMock';
+import { openGridPicker } from './stageMenu';
 
 const conversation = (id: string, title: string, folder: string, text = '') => snapshot({
   id, directory: `C:/sample/${folder}`,
@@ -133,14 +134,13 @@ test('the split picker searches by project, adds an exact session, swaps and rep
     conversation('c', '整理报告', 'three'), conversation('d', '发布指南', 'four'),
   ] });
   await openWorkbench(page);
-  const trigger = page.locator('[data-grid-picker-trigger]');
   const add = page.locator('[data-grid-add-pane]');
   const search = page.locator('[data-pane-picker] input');
   const draft = (id: string) => page.locator(`[data-acp-body="${id}"] [data-acp-input-wrap] textarea`);
   const pane = (id: string) => page.locator(`[data-pane-session="${id}"] [data-pane-index]`);
   await tab(page, 'a').click();
   await draft('a').fill('保留这份草稿');
-  await trigger.click();
+  await openGridPicker(page);
   await add.click();
   await expect(search).toBeFocused();
   await expect(page.locator('[data-pane-choice=a]')).toHaveCount(0);
@@ -153,7 +153,7 @@ test('the split picker searches by project, adds an exact session, swaps and rep
   await expect(pane('c')).toHaveText('2');
   await expect(draft('c')).toBeFocused();
   await expect(page.locator('[data-acp-body=a]')).toHaveCSS('opacity', '1');
-  await trigger.click();
+  await openGridPicker(page);
   const replace = page.locator('[data-grid-replace=a]');
   await replace.click();
   await search.fill('no match');
@@ -166,7 +166,7 @@ test('the split picker searches by project, adds an exact session, swaps and rep
   await page.locator('[data-pane-choice=c]').click();
   await expect(pane('a')).toHaveText('2');
   await expect(pane('c')).toHaveText('1');
-  await trigger.click();
+  await openGridPicker(page);
   await replace.click();
   await search.fill('指南');
   await search.press('ArrowDown');

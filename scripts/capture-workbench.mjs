@@ -7,6 +7,7 @@ import { installPromptFixtureBridge } from './capture-prompt-fixtures.mjs';
 import {
   browserLocale, captureLanguage, captureText, captureViewport, findOverflow, isMainModule, localeOut, localeSuffix, openPage, parseCaptureArgs, planSkips, planTasks,
   previousCaptureCleanup, resolveCaptureLocales, runPool, settleCapture, startPreview, writeGallery,
+  chooseGridLayout,
 } from './capture-ready.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -595,10 +596,9 @@ export const workbenchScenes = [
   { name: 'workbench-active', title: '工作台 · 活跃 PTY 终端与项目分组会话栏', state: 'active PTY session & project-grouped rail', fixedTheme: 'dark', run: async (page, { t }) => { await page.locator('.xterm-screen').first().waitFor(); } },
   {
     name: 'workbench-split', title: '工作台 · 双窗格分屏协作', state: 'split pane workbench',
-    wideOnly: { minWidth: 1024, reason: '分屏按钮只在工作台框体宽度 ≥860px 时出现（SessionWorkbench splitRoom），窄于此时已有分屏会自动收起；720px 窗口没有分屏形态可截' },
+    wideOnly: { minWidth: 1024, reason: '分屏只在工作台框体宽度 ≥860px 时展开（SessionWorkbench splitRoom），窄于此时会自动收起；720px 窗口没有分屏形态可截' },
     run: async (page, { t }) => {
-      await page.locator('[data-grid-picker-trigger]').click();
-      await page.locator('[data-grid-topology-option="2h"]').click();
+      await chooseGridLayout(page, '2h');
       await page.getByRole('tab', { name: /Claude Code/ }).click();
       const screens = page.locator('.xterm-screen');
       await screens.nth(1).waitFor();
@@ -729,8 +729,7 @@ export const workbenchScenes = [
     name: 'workbench-quick-input', title: '工作台 · 终端快捷输入', state: 'quick input: target, prompts, 更多 and search in one line', prompts: true, fixedTheme: 'dark',
     run: async (page, { t }) => {
       await page.locator('.xterm-screen').first().waitFor();
-      await page.locator('[data-tool="more"]').click();
-      await page.locator('[data-workbench-menu="root"]').getByRole('menuitem', { name: t.contains('快捷输入') }).click();
+      await page.locator('[data-stage-quick-input]').click();
       await page.getByRole('region', { name: t('多行输入与提示词投递') }).getByRole('textbox').fill('先核对滚动用例\n再运行 npm run verify\n最后列出失败项');
     },
   },

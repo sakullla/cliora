@@ -1,6 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { agentMessage, installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
+import { chooseGridLayout } from './stageMenu';
 
 const gridSize = { width: 1160, height: 480 };
 const main = '[data-acp-body="a1"]';
@@ -39,8 +40,7 @@ async function showGrid(page: Page, first = running()) {
   });
   await openWorkbench(page);
   await page.evaluate(() => { document.documentElement.dataset.density = 'relaxed'; });
-  await page.locator('[data-grid-picker-trigger]').click();
-  await page.locator('[data-grid-topology-option="4g"]').click();
+  await chooseGridLayout(page, '4g');
   await expect(page.locator('[data-pane-head]')).toHaveCount(4);
   return page.locator(main);
 }
