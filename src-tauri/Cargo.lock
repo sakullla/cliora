@@ -624,7 +624,7 @@ dependencies = [
 
 [[package]]
 name = "cliora"
-version = "0.4.301"
+version = "0.4.302"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -695,7 +695,7 @@ dependencies = [
 
 [[package]]
 name = "cliora-acp-core"
-version = "0.4.301"
+version = "0.4.302"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -714,7 +714,7 @@ dependencies = [
 
 [[package]]
 name = "cliora-core"
-version = "0.4.301"
+version = "0.4.302"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -740,7 +740,7 @@ dependencies = [
 
 [[package]]
 name = "cliora-mobile-relay"
-version = "0.4.301"
+version = "0.4.302"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -759,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "cliora-remote-core"
-version = "0.4.301"
+version = "0.4.302"
 dependencies = [
  "base64 0.23.1",
  "cliora-core",
@@ -782,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "cliora-storage"
-version = "0.4.301"
+version = "0.4.302"
 dependencies = [
  "cliora-core",
  "rusqlite",
@@ -2820,7 +2820,7 @@ dependencies = [
 
 [[package]]
 name = "mobile-protocol"
-version = "0.4.301"
+version = "0.4.302"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",
