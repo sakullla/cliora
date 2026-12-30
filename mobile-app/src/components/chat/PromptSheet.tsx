@@ -16,6 +16,8 @@ type Props = {
   onClose: () => void;
   onToast?: (message: string) => void;
   launch?: boolean;
+  /** For a terminal, which would get the placeholder of a secret as typed text: such prompts cannot be chosen. */
+  refuseSecrets?: boolean;
 };
 
 type Page = { key: string; items: RemotePromptSummary[]; total: number; error?: string };
@@ -23,7 +25,7 @@ const FIRST = 30;
 const MAX = 100;
 
 /** Only the chosen template is read. Secret references remain placeholders, including in the draft. */
-export function PromptSheet({ open, hostId, connected, onInsert, onClose, onToast, launch }: Props) {
+export function PromptSheet({ open, hostId, connected, onInsert, onClose, onToast, launch, refuseSecrets }: Props) {
   const { t } = useMobileI18n();
   const errorText = useErrorText();
   const [query, setQuery] = useState('');
@@ -82,7 +84,7 @@ export function PromptSheet({ open, hostId, connected, onInsert, onClose, onToas
   }
 
   async function insert(item: RemotePromptSummary) {
-    if (!hostId || inserting || !current || problem?.stale) return;
+    if (!hostId || inserting || !current || problem?.stale || (refuseSecrets && item.has_secret_refs)) return;
     const ticket = ++request.current;
     setInserting(item.id);
     setProblem(null);
@@ -95,6 +97,10 @@ export function PromptSheet({ open, hostId, connected, onInsert, onClose, onToas
       if (ticket !== request.current) return;
       if (prompt.id !== item.id || prompt.updated_at !== item.updated_at || prompt.has_secret_refs !== item.has_secret_refs) {
         failed(t('chat.templateChanged'), true);
+        return;
+      }
+      if (refuseSecrets && prompt.body.includes('{{cliora-secret:')) {
+        failed(t('terminal.promptSecret'), false);
         return;
       }
       if (!prompt.body.trim()) {
@@ -142,14 +148,15 @@ export function PromptSheet({ open, hostId, connected, onInsert, onClose, onToas
         {t(term ? 'chat.searchNoMatches' : 'chat.promptsEmpty')}
       </p>}
       {items.length > 0 && (
-        <ListGroup note={items.some(item => item.has_secret_refs) ? t('chat.promptsSecretNotice') : undefined}>
+        <ListGroup rowsClassName={refuseSecrets ? styles.refusing : undefined} note={!refuseSecrets && items.some(item => item.has_secret_refs) ? t('chat.promptsSecretNotice') : undefined}>
           {items.map(item => (
             <ListRow
               key={item.id}
               title={<MatchedText text={item.title} query={term} />}
-              note={item.has_secret_refs ? t('prompt.secretRefsBadge') : <MatchedText text={item.preview} query={term} />}
+              note={item.has_secret_refs ? t(refuseSecrets ? 'terminal.promptSecret' : 'prompt.secretRefsBadge') : <MatchedText text={item.preview} query={term} />}
               end={inserting === item.id ? t('common.loading') : undefined}
-              disabled={!!inserting || problem?.stale}
+              wrapNote={refuseSecrets && item.has_secret_refs}
+              disabled={!!inserting || problem?.stale || (refuseSecrets && item.has_secret_refs)}
               onClick={() => void insert(item)}
               testId={launch ? `new-chat-prompt-tpl-${item.id}` : `prompt-insert-${item.id}`}
             />

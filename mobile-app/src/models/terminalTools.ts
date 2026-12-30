@@ -4,6 +4,7 @@
  * - Scrollback buffer search (supports 5000+ lines)
  * - Safe http/https link detection (rejects javascript:/data:/file: etc.)
  * - Session-only in-memory command history (bounded, deduplicated, never persisted)
+ * - Cleaning, wrapping and counting the lines of what is sent
  *
  * Zero DOM / xterm runtime dependencies so Node 26 native tests execute every helper directly.
  */
@@ -276,7 +277,8 @@ export class TerminalCommandHistory {
 
   /** Records a non-empty command at the front (most recent first), deduplicating earlier copies. */
   record(command: string): void {
-    const clean = command.trim();
+    // The first line of several may be indented for a reason.
+    const clean = command.includes('\n') ? command.trimEnd() : command.trim();
     if (!clean) return;
     this.items = [clean, ...this.items.filter((entry) => entry !== clean)].slice(0, this.maxItems);
     this.resetNavigation();
@@ -316,4 +318,36 @@ export class TerminalCommandHistory {
     this.items = [];
     this.resetNavigation();
   }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Input of one or more lines
+// ---------------------------------------------------------------------------
+
+/** C0 without tab and line feed, DEL, and C1, whose U+009B starts a sequence as ESC [ does. */
+const INPUT_CONTROLS_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+
+/** Keeps lines and tabs. `removed` says that control characters were taken out. */
+export function cleanTerminalInput(raw: string): { text: string; removed: boolean } {
+  const lines = raw.replace(/\r\n?/g, '\n');
+  const text = lines.replace(INPUT_CONTROLS_RE, '');
+  return { text, removed: text !== lines };
+}
+
+/**
+ * What the send button writes to the terminal. With bracketed paste, several lines (or a tab, which would complete
+ * a name) arrive as one paste and one Enter, in the format of the quick input on the desktop. Without it every
+ * line is a command of its own: `lines` counts them, and more than one needs a confirmation.
+ */
+export function terminalSubmission(draft: string, bracketedPaste: boolean): { data: string; lines: number } {
+  // The Enter at the end stands for a last line break.
+  const text = cleanTerminalInput(draft).text.replace(/\n$/, '');
+  if (bracketedPaste && /[\n\t]/.test(text)) return { data: `\x1b[200~${text}\x1b[201~\r`, lines: 1 };
+  return { data: `${text.replace(/\n/g, '\r')}\r`, lines: text.split('\n').length };
+}
+
+/** Up in the first line and down in the last one reach the command history. Elsewhere they move the caret. */
+export function reachesHistory(key: 'ArrowUp' | 'ArrowDown', text: string, start: number, end: number): boolean {
+  if (start !== end) return false;
+  return !(key === 'ArrowUp' ? text.slice(0, start) : text.slice(end)).includes('\n');
 }

@@ -21,3 +21,5 @@
   color: var(--danger);
 }
 .error > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* The row says why it cannot be chosen, so its words stay readable. */
+.refusing button:disabled { opacity: 1; color: var(--text-3); }

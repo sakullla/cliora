@@ -44,7 +44,11 @@ export const terminalZh = {
   'terminal.phoneGrid': '手机宽度',
   'terminal.findHistory': '查找近期命令',
   'terminal.clearHistory': '清除记录',
-  'terminal.pasteLines': '粘贴内容含有多行或控制字符，请改用单行命令。',
+  'terminal.controlsRemoved': '已移除控制字符。',
+  'terminal.linesTitle': '将逐行执行 {{count}} 行？',
+  'terminal.linesBody': '这个终端不支持整段粘贴。每行会依次作为一条命令执行，前面的行出错也不会停下。',
+  'terminal.linesRun': '逐行执行',
+  'terminal.promptSecret': '含密钥引用，请在电脑上使用。',
   'terminal.lineChanged': '这行输出已变化，请确认后重新复制。',
 } as const;
 
@@ -92,6 +96,10 @@ export const terminalEn: Record<keyof typeof terminalZh, string> = {
   'terminal.phoneGrid': 'Phone width',
   'terminal.findHistory': 'Search recent commands',
   'terminal.clearHistory': 'Clear history',
-  'terminal.pasteLines': 'Paste a single command without line breaks or control characters.',
+  'terminal.controlsRemoved': 'Control characters were removed.',
+  'terminal.linesTitle': 'Run {{count}} lines one by one?',
+  'terminal.linesBody': 'This terminal does not accept a paste as one piece. Each line runs as a command of its own, even if an earlier one fails.',
+  'terminal.linesRun': 'Run line by line',
+  'terminal.promptSecret': 'Contains secret references. Use it on the computer.',
   'terminal.lineChanged': 'The line changed. Check the output and copy again.',
 };

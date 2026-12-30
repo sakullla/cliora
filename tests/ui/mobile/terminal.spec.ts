@@ -1,4 +1,6 @@
+import type { Page } from '@playwright/test';
 import { assertNoHorizontalOverflow, baseUrl, closeSheet, expect, installBridge, test } from './fixtures';
+import type { HarnessOptions } from './harness';
 
 test('R3: terminal dual width mode, latched Ctrl+C, font size controls, and 2-step close', async ({
   page,
@@ -158,7 +160,7 @@ test('finding wrapped output pans to the actual cells, copies the logical line a
   await assertNoHorizontalOverflow(page, 'find in a wide terminal');
 });
 
-test('terminal command history filters, fills without sending, clears locally and declines a multiline paste', async ({ page }) => {
+test('terminal command history filters, fills without sending, and clears locally', async ({ page }) => {
   await installBridge(page, { pendingMode: 'none' });
   await page.goto(baseUrl);
   await page.getByTestId('terminal-row-pty-hidden').click();
@@ -177,16 +179,243 @@ test('terminal command history filters, fills without sending, clears locally an
   await page.getByTestId('terminal-history-btn').click();
   await page.getByTestId('terminal-history-clear').click();
   await expect(page.getByTestId('terminal-history-btn')).toHaveCount(0);
-  const accepted = await input.evaluate(el => {
-    const clipboardData = new DataTransfer();
-    clipboardData.setData('text/plain', 'pwd\nls');
-    return el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
-  });
-  expect(accepted).toBe(false);
-  await expect(page.getByTestId('terminal-note')).toContainText('单行命令');
-  await expect(input).toHaveValue('git status --short');
   expect(await page.evaluate(() => (window as any).__MOBILE_TEST__.getRpcLog()
     .filter((item: any) => item.method === 'pty_write_input').length)).toBe(2);
+});
+
+/** Opens the terminal with this output on its screen. */
+async function openTerminal(page: Page, output = 'ready> ', options: HarnessOptions = {}) {
+  await installBridge(page, { pendingMode: 'none', ...options, rpcResults: {
+    pty_replay: { kind: 'pty_replay', payload: {
+      session_id: 'pty-hidden', data_base64: Buffer.from(output).toString('base64'), start_offset: 0,
+      end_offset: Buffer.byteLength(output), cols: 80, rows: 24, owner: { mode: 'desktop' }, truncated: false,
+    } },
+    ...options.rpcResults,
+  } });
+  await page.goto(baseUrl);
+  await page.getByTestId('terminal-row-pty-hidden').click();
+  await expect(page.getByTestId('terminal-input')).toBeEnabled();
+  return page.getByTestId('terminal-input');
+}
+
+const written = (page: Page) => page.evaluate(() => (window as any).__MOBILE_TEST__.getRpcLog()
+  .filter((item: any) => item.method === 'pty_write_input')
+  .map((item: any) => new TextDecoder().decode(Uint8Array.from(atob(item.params.data_base64), (c) => c.charCodeAt(0)))));
+
+const paste = (page: Page, text: string) => page.getByTestId('terminal-input').evaluate((el, value) => {
+  (el as HTMLElement).focus();
+  const clipboardData = new DataTransfer();
+  clipboardData.setData('text/plain', value);
+  el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+}, text);
+
+const FIVE = 'one\n  two\n\tthree\nfour\nfive';
+const BRACKETED = '\x1b[?2004hready> ';
+
+test('five pasted lines are one submission where the terminal takes a paste as one piece', async ({ page }) => {
+  // The mode comes at the end of a long screen: it counts only once all of it was parsed.
+  const input = await openTerminal(page, 'line of output\r\n'.repeat(20_000) + BRACKETED);
+  await paste(page, FIVE.replaceAll('\n', '\r\n'));
+  await expect(input).toHaveValue(FIVE);
+  await page.getByTestId('terminal-send').click();
+  await expect(input).toHaveValue('');
+  expect(await written(page)).toEqual([`\x1b[200~${FIVE}\x1b[201~\r`]);
+  await expect(page.getByTestId('terminal-lines-sheet')).toHaveCount(0);
+});
+
+test('without that mode the lines wait for a confirmation, and cancelling keeps them', async ({ page }) => {
+  const input = await openTerminal(page, `${BRACKETED}\x1b[?2004l`);
+  await paste(page, FIVE);
+  await input.press('Enter');
+  const sheet = page.getByTestId('terminal-lines-sheet');
+  await expect(sheet).toContainText('将逐行执行 5 行');
+  await page.getByTestId('terminal-lines-cancel-btn').click();
+  await expect(sheet).toHaveCount(0);
+  await expect(input).toHaveValue(FIVE);
+  expect(await written(page)).toEqual([]);
+  await input.press('Enter');
+  await page.getByTestId('terminal-lines-run-btn').click();
+  await expect(input).toHaveValue('');
+  expect(await written(page)).toEqual([`${FIVE.replaceAll('\n', '\r')}\r`]);
+});
+
+test('a paste loses its control characters with a note, can be undone, and cannot end the paste early', async ({ page }) => {
+  const input = await openTerminal(page, BRACKETED);
+  await input.fill('echo ');
+  await paste(page, 'pwd\n');
+  await expect(input).toHaveValue('echo pwd');
+  await expect(page.getByTestId('terminal-note')).not.toContainText('控制字符');
+  await input.press('ControlOrMeta+z');
+  await expect(input).toHaveValue('echo ');
+  await paste(page, 'a\n\x1b[201~\x07b');
+  await expect(page.getByTestId('terminal-note')).toContainText('已移除控制字符');
+  await expect(input).toHaveValue('echo a\n[201~b');
+  await input.press('Enter');
+  await expect(input).toHaveValue('');
+  expect(await written(page)).toEqual(['\x1b[200~echo a\n[201~b\x1b[201~\r']);
+});
+
+test('one pasted character does not become a shortcut of a held key', async ({ page }) => {
+  const input = await openTerminal(page);
+  await page.getByTestId('terminal-key-ctrl').click();
+  await paste(page, 'c');
+  await expect(input).toHaveValue('c');
+  await expect(page.getByTestId('terminal-key-ctrl')).toHaveAttribute('aria-pressed', 'false');
+  expect(await written(page)).toEqual([]);
+});
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 640 }]) {
+  test(`the input grows to a quarter of a ${viewport.width}x${viewport.height} screen and then scrolls`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const input = await openTerminal(page);
+    const height = async () => (await input.boundingBox())!.height;
+    expect(await height()).toBe(44);
+    await input.press('Shift+Enter');
+    await expect(input).toHaveValue('\n');
+    await expect.poll(height).toBe(66);
+    await input.fill(Array.from({ length: 40 }, (_, n) => `line ${n}`).join('\n'));
+    await expect.poll(height).toBeCloseTo(viewport.height / 4, 0);
+    expect(await input.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    await assertNoHorizontalOverflow(page, 'many lines');
+    // It wraps at another place after a rotation.
+    await input.fill('a long command '.repeat(6));
+    await page.setViewportSize({ width: 900, height: 844 });
+    await expect.poll(() => input.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
+    await input.fill('');
+    await expect.poll(height).toBe(44);
+  });
+}
+
+test('Enter does not send while a word is composed or from the keyboard on the screen', async ({ page }) => {
+  const input = await openTerminal(page, 'ready> ', { mockVisualViewport: true });
+  await input.fill('ni');
+  await input.evaluate((el) => {
+    el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    // Safari ends the composition before the key that ended it.
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 229, bubbles: true, cancelable: true }));
+    // Android names no key.
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: '', bubbles: true, cancelable: true }));
+  });
+  await page.evaluate(() => (window as any).__SET_VISUAL_VIEWPORT__(420));
+  await expect(page.locator('html')).toHaveAttribute('data-keyboard-open', 'true');
+  await input.press('Enter');
+  await expect(input).toHaveValue('ni\n');
+  expect(await written(page)).toEqual([]);
+  await page.evaluate(() => (window as any).__SET_VISUAL_VIEWPORT__(844));
+  await expect(page.locator('html')).toHaveAttribute('data-keyboard-open', 'false');
+  await input.press('Enter');
+  await expect(input).toHaveValue('');
+  expect(await written(page)).toEqual(['ni\r']);
+});
+
+test('the arrows move through the lines first and through the history at their ends', async ({ page }) => {
+  const input = await openTerminal(page, BRACKETED);
+  for (const command of ['first', 'a\nb']) {
+    await input.fill(command);
+    await input.press('Enter');
+    await expect(input).toHaveValue('');
+  }
+  await input.fill('draft');
+  await input.press('ArrowUp');
+  await expect(input).toHaveValue('a\nb');
+  await input.press('ArrowUp');
+  await expect(input).toHaveValue('a\nb');
+  await input.press('ArrowUp');
+  await expect(input).toHaveValue('first');
+  await input.press('ArrowDown');
+  await input.press('ArrowDown');
+  await expect(input).toHaveValue('draft');
+});
+
+test('prompts and dictation fill the input only, and a prompt with a secret says why it cannot', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as any).SpeechRecognition = class {
+      onresult: any; onend: any;
+      start() { (window as any).heard = (transcript: string, isFinal: boolean) =>
+        this.onresult?.({ resultIndex: 0, results: [Object.assign([{ transcript }], { isFinal })] }); }
+      stop() {}
+      abort() {}
+    };
+  });
+  const base = { tags: [], favorite: false, updated_at: 1 };
+  const input = await openTerminal(page, BRACKETED, { rpcResults: {
+    prompts_list: { kind: 'prompts_list', payload: { total: 2, items: [
+      { ...base, id: 'plain', title: 'Check', preview: 'Check it', has_secret_refs: false },
+      { ...base, id: 'secret', title: 'Deploy', preview: 'x', has_secret_refs: true },
+    ] } },
+    prompts_get: { kind: 'prompts_get', payload: { ...base, id: 'plain', title: 'Check', body: 'Check it\nthen stop', has_secret_refs: false } },
+  } });
+  await input.fill('now');
+  await page.getByTestId('terminal-add-btn').click();
+  await page.getByTestId('terminal-prompts-btn').click();
+  await expect(page.getByTestId('prompt-insert-secret')).toBeDisabled();
+  await expect(page.getByTestId('prompt-insert-secret')).toContainText('请在电脑上使用');
+  await page.getByTestId('prompt-insert-plain').click();
+  await expect(input).toHaveValue('now\nCheck it\nthen stop');
+
+  await page.getByTestId('terminal-add-btn').click();
+  await page.getByTestId('terminal-voice-btn').click();
+  await page.evaluate(() => (window as any).heard('and report', false));
+  await expect(page.getByTestId('terminal-voice-strip')).toContainText('and report');
+  await expect(page.getByTestId('terminal-send')).toBeDisabled();
+  await page.getByTestId('terminal-voice-stop').click();
+  await expect(input).toHaveValue('now\nCheck it\nthen stop and report');
+  await expect(page.getByTestId('terminal-send')).toBeEnabled();
+  expect(await written(page)).toEqual([]);
+});
+
+test('an unsent command survives leaving the page, is never stored, and ends with a reload or the terminal', async ({ page }) => {
+  const input = await openTerminal(page);
+  const reopen = async () => {
+    await page.getByTestId('terminal-back').click();
+    await page.getByTestId('terminal-row-pty-hidden').click();
+    await expect(input).toBeEnabled();
+  };
+  await input.fill('hunter2\nsecond line');
+  await page.getByTestId('terminal-back').click();
+  await page.getByTestId('conversation-row-acp-main').click();
+  await expect(page.getByTestId('chat-composer-input')).toBeVisible();
+  await expect(page.getByTestId('chat-composer-input')).toHaveValue('');
+  await page.getByTestId('chat-back-btn').click();
+  await page.getByTestId('terminal-row-pty-hidden').click();
+  await expect(input).toHaveValue('hunter2\nsecond line');
+  await expect.poll(async () => (await input.boundingBox())!.height).toBe(66);
+  expect(await page.evaluate(async () => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]))).not.toContain('hunter2');
+  await page.reload();
+  await page.getByTestId('terminal-row-pty-hidden').click();
+  await expect(input).toBeEnabled();
+  await expect(input).toHaveValue('');
+
+  // The process ends while another page is open, and a terminal of the same id starts again.
+  await input.fill('hunter2');
+  await reopen();
+  await expect(input).toHaveValue('hunter2');
+  await page.getByTestId('terminal-back').click();
+  const emit = (seq: number, event: unknown) => page.evaluate(([n, value]) => (window as any).__MOBILE_TEST__.emitEvent({
+    kind: 'remote_event', payload: { host_id: 'host-studio', seq: n, event: value },
+  }), [seq, event] as const);
+  const session = await page.evaluate(async () => (await (window as any).__CLIORA_MOBILE_BRIDGE__.invoke('mobile_send_rpc', {
+    request: { method: 'workbench_summary', params: {} }, hostId: 'host-studio',
+  })).payload.pty_sessions[0]);
+  const restart = (seq: number) => emit(seq, { event: 'pty_state', data: { session_id: 'pty-hidden', session } });
+  await emit(20, { event: 'pty_exit', data: { session_id: 'pty-hidden', exit_code: 0 } });
+  await restart(21);
+  await page.getByTestId('terminal-row-pty-hidden').click();
+  await expect(input).toBeEnabled();
+  await expect(input).toHaveValue('');
+
+  // The same when it is closed from here.
+  await input.fill('hunter2');
+  await page.getByTestId('terminal-more-btn').click();
+  await page.getByTestId('terminal-close-btn').click();
+  await page.getByTestId('terminal-close-confirm-btn').click();
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  await restart(22);
+  await page.getByTestId('terminal-row-pty-hidden').click();
+  await expect(input).toBeEnabled();
+  await expect(input).toHaveValue('');
 });
 
 test('a read-only terminal offers no input, no width change and no closing', async ({ page }) => {
