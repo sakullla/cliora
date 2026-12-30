@@ -94,6 +94,66 @@ test('the divider preserves reading room and restores the chosen width after nar
   await expect(rows(page).first()).toBeFocused();
 });
 
+// Resize observers run once per frame, after layout. Two frames later every focus change they cause is done.
+const settled = (page: Page) => page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+
+test('narrowing hands the focus to the document when the browser dropped it, or when the divider had it', async ({ page }) => {
+  await open(page, 'MCP', 1600);
+  await rows(page).first().click();
+  const separator = shell(page).getByRole('separator');
+  await expect(separator).toBeVisible();
+  // The browser can clear the focus of the hidden list before the observer runs. Clearing it here fixes the order.
+  await rows(page).first().focus();
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await page.setViewportSize({ width: 880, height: 710 });
+  await expect(search(page)).toBeHidden();
+  await expect(pane(page)).toBeFocused();
+  await page.setViewportSize({ width: 1600, height: 840 });
+  await expect(separator).toBeVisible();
+  await separator.focus();
+  await page.setViewportSize({ width: 880, height: 710 });
+  await expect(pane(page)).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(rows(page).first()).toBeFocused();
+});
+
+test('narrowing leaves the focus alone when it is outside the list, and so does showing a hidden page again', async ({ page }) => {
+  await open(page, 'MCP', 1600);
+  await rows(page).first().click();
+  const separator = shell(page).getByRole('separator');
+  const tab = page.getByRole('tab', { name: 'MCP', exact: true });
+  await expect(separator).toBeVisible();
+  await tab.focus();
+  await page.setViewportSize({ width: 880, height: 710 });
+  await expect(search(page)).toBeHidden();
+  await settled(page);
+  await expect(tab).toBeFocused();
+
+  // The whole page hides, the window narrows meanwhile, and the page returns with the reader only.
+  await page.setViewportSize({ width: 1600, height: 840 });
+  await expect(separator).toBeVisible();
+  await settled(page);
+  await tab.blur();
+  await shell(page).evaluate(element => { element.style.display = 'none'; });
+  await settled(page);
+  await page.setViewportSize({ width: 880, height: 710 });
+  await settled(page);
+  await shell(page).evaluate(element => { element.style.display = ''; });
+  await expect(pane(page)).toBeVisible();
+  await expect(search(page)).toBeHidden();
+  await settled(page);
+  await expect(page.locator('body')).toBeFocused();
+});
+
+test('a list without an open document keeps the focus on its row while the window narrows', async ({ page }) => {
+  await open(page, 'MCP', 1600);
+  await rows(page).nth(1).focus();
+  await page.setViewportSize({ width: 880, height: 710 });
+  await settled(page);
+  await expect(rows(page).nth(1)).toBeFocused();
+  await expect(pane(page)).toHaveCount(0);
+});
+
 test('a short window opens directly on usable rows and keeps the actions above the list footer', async ({ page }) => {
   await open(page, 'Plugins', 780, 480, 'en');
   await expect(rows(page).nth(1)).toBeInViewport({ ratio: .99 });

@@ -108,10 +108,18 @@ export function DocumentWorkspace({ label, toolbarLabel, heading, subtitle, coun
     };
     measure();
     const list = listPane.current;
+    let listShown = !!list?.clientWidth;
     const observer = new ResizeObserver(() => {
       measure();
-      const active = node.ownerDocument.activeElement;
-      if (pane.current && !list?.clientWidth && active && (list?.contains(active) || active.matches(`.${styles.resizer}`))) {
+      // Without room for the reader either, the whole page is hidden and nothing changed places.
+      if (!pane.current?.clientWidth) { listShown = !!list?.clientWidth; return; }
+      const hidden = listShown && !list?.clientWidth;
+      listShown = !!list?.clientWidth;
+      if (!hidden) return;
+      // The browser may have taken the focus from the hidden list already; then it is on the body.
+      const owner = node.ownerDocument;
+      const active = owner.activeElement;
+      if (!active || active === owner.body || list?.contains(active) || active.matches(`.${styles.resizer}`)) {
         pane.current.focus({ preventScroll: true });
       }
     });
