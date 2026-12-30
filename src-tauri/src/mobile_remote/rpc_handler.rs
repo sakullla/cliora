@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use mobile_protocol::{
-    sanitize_notification_text, AcpHunkRevertOutcomePayload, AcpRevertOutcomePayload,
+    sanitize_notification_text, AcpHunkRevertOutcomePayload, AcpReplyMarker, AcpRevertOutcomePayload,
     AcpSessionSummary, AcpUndoOutcomePayload, ActionAckPayload, AuditEventKind, AuditOutcome,
     BatchPermissionDecision, BatchPermissionItemResult, BatchPermissionItemStatus,
     DevicePermission, ElicitationAction, ErrorCode, HostStatusPayload, LaunchCatalogPayload,
@@ -12,18 +12,20 @@ use mobile_protocol::{
     RemoteGitMergeMode, RemoteLaunchInteraction, RemoteLaunchMode, RemoteLaunchRequest,
     RemoteNotifyChannelStatus, RemotePermissionProfile, RemotePromptDocument, RemotePromptSummary,
     RewindTarget, RpcErrorPayload, RpcRequest, RpcResponse, RpcResult, SubscribeResult,
-    TransportKind, WorkbenchSnapshotPayload, WorkbenchSummaryPayload, PROTOCOL_NAME,
+    TransportKind, WorkbenchSnapshotPayload, WorkbenchSummaryPayload, FEATURE_ATTACHMENT_UPLOAD,
+    FEATURE_REPLY_MARKER, MAX_MESSAGE_ATTACHMENTS, PROTOCOL_NAME,
 };
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use crate::acp::checkpoint::AcpHunkRange;
 use crate::acp::queue::{GuidePrompt, QueueOp, QueuedAttachment};
-use crate::acp::AcpAttachment;
+use crate::acp::{AcpAttachment, AcpUploadRef};
 use crate::adapters::LaunchMode;
 use crate::credentials::{AppCredentialStore, CredentialStore};
 use crate::database::Database;
 use crate::history::HistoryFilter;
+use crate::mobile_remote::attachments;
 use crate::mobile_remote::attention::{
     build_remote_project_host_map, collect_live_attention_with_db, resolve_pty_remote_host,
     RemoteProjectHostMap,
@@ -252,9 +254,10 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
             text,
             attachments,
         } => {
-            let mapped = map_attachments(&attachments);
-            crate::acp::prompt_with(&session_id, &text, &mapped, None)
-                .map_err(map_session_error)?;
+            let prepared = prepare_attachments(ctx, &attachments)?;
+            send_with_uploads(&session_id, &prepared.uploads, || {
+                crate::acp::prompt_with(&session_id, &text, &prepared.mapped, None)
+            })?;
             Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
         }
         RpcRequest::AcpStopTurn { session_id } => {
@@ -473,8 +476,7 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
             text,
             attachments,
         } => {
-            let labels = build_queue_labels(&attachments);
-            let mapped = map_attachments(&attachments);
+            let PreparedAttachments { mapped, labels, uploads } = prepare_attachments(ctx, &attachments)?;
             let op = match action {
                 Some(action) => QueueOp::Guide {
                     turn_id: action.turn_id,
@@ -483,8 +485,37 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
                 },
                 None => QueueOp::Add { text, attachments: mapped, labels, immediate: false },
             };
-            crate::acp::queue(&session_id, op).map_err(map_session_error)?;
+            send_with_uploads(&session_id, &uploads, || crate::acp::queue(&session_id, op))?;
             Ok(RpcResponse::ActionAck(simple_ack(true, false, None)))
+        }
+        RpcRequest::AcpAttachmentUpload {
+            upload_id,
+            name,
+            mime_type,
+            total_bytes,
+            offset,
+            data_base64,
+        } => {
+            let progress = attachments::store()?.append(
+                &ctx.device_id,
+                &attachments::Chunk {
+                    upload_id: &upload_id,
+                    name: &name,
+                    mime_type: &mime_type,
+                    total_bytes,
+                    offset,
+                    data_base64: &data_base64,
+                },
+                unix_now_secs(),
+            )?;
+            if progress.complete {
+                audit_allowed(ctx, AuditEventKind::ApprovalSubmitted, "acp_attachment_upload", None);
+            }
+            Ok(RpcResponse::AcpAttachmentUpload(progress))
+        }
+        RpcRequest::AcpAttachmentDiscard { upload_id } => {
+            let removed = attachments::store()?.discard(&ctx.device_id, &upload_id)?;
+            Ok(RpcResponse::ActionAck(simple_ack(removed, !removed, None)))
         }
         RpcRequest::AcpQueueUpdate {
             session_id,
@@ -1001,7 +1032,18 @@ fn handle_host_status(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayload> 
         keep_awake_enabled: cfg.keep_awake,
         transport: ctx.transport,
         server_time: unix_now_secs(),
+        features: host_features(),
     }))
+}
+
+/// What this desktop offers beyond the base protocol. The phone hides a function whose name is
+/// missing instead of guessing from an error.
+fn host_features() -> Vec<String> {
+    let mut features = vec![FEATURE_REPLY_MARKER.to_owned()];
+    if attachments::available() {
+        features.push(FEATURE_ATTACHMENT_UPLOAD.to_owned());
+    }
+    features
 }
 
 fn handle_subscribe(
@@ -1046,7 +1088,7 @@ fn handle_workbench_summary(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPay
         .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
     let attn = collect_live_attention_with_db(Some(&ctx.db));
     let remote_hosts = build_remote_project_host_map(&ctx.db);
-    let acp_list = crate::acp::list();
+    let acp_list = crate::acp::list_digests();
     let pty_list = crate::session_host::list();
     let pty_grids = crate::session_host::list_grid_states();
 
@@ -1074,7 +1116,7 @@ fn handle_workbench_summary(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPay
         secret_notices: attn.secret_notices,
         acp_sessions: acp_list
             .iter()
-            .map(|snap| build_acp_session_summary(&ctx.db, snap, meta_map.get(&snap.id), now))
+            .map(|digest| build_acp_session_summary(&ctx.db, digest, meta_map.get(&digest.id), now))
             .collect(),
         pty_sessions: pty_list
             .into_iter()
@@ -1087,64 +1129,50 @@ fn handle_workbench_summary(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPay
 
 fn build_acp_session_summary(
     db: &Database,
-    snap: &crate::acp::AcpSessionSnapshot,
+    digest: &crate::acp::AcpSessionDigest,
     meta: Option<&RemoteSessionMeta>,
     fallback_updated_at: u64,
 ) -> AcpSessionSummary {
-    let live_profile = crate::acp::permission_profile(&snap.id)
-        .map(from_acp_permission_profile)
-        .unwrap_or_else(|_| {
-            let snap_profile = from_acp_permission_profile(snap.permission_profile);
-            if snap_profile != RemotePermissionProfile::Manual {
-                snap_profile
-            } else {
-                load_session_permission_profile(db, &snap.id)
-                    .filter(|p| *p != RemotePermissionProfile::AutoYolo || snap.auto_approve)
-                    .unwrap_or(snap_profile)
-            }
-        });
-    let permission_profile_locked =
-        snap.permission_profile_locked || (snap.auto_approve && !snap.auto_approve_toggle);
-    let last_message_preview = snap.timeline.iter().rev().find_map(|item| {
-        if let crate::acp::AcpTimelineItem::Message(msg) = item {
-            if msg.role == "thought" {
-                return None;
-            }
-            let cleaned = msg.text.trim();
-            if cleaned.is_empty() {
-                return None;
-            }
-            let preview: String = cleaned.chars().take(140).collect();
-            Some(preview)
-        } else {
-            None
-        }
-    });
-    let updated_at = snap
-        .info
+    let profile = from_acp_permission_profile(digest.permission_profile);
+    let permission_profile = if profile != RemotePermissionProfile::Manual || crate::acp::is_held(&digest.id) {
+        profile
+    } else {
+        load_session_permission_profile(db, &digest.id)
+            .filter(|p| *p != RemotePermissionProfile::AutoYolo || digest.auto_approve)
+            .unwrap_or(profile)
+    };
+    let updated_at = digest
         .updated_at
         .as_deref()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .and_then(|dt| u64::try_from(dt.timestamp()).ok())
         .unwrap_or(fallback_updated_at);
     AcpSessionSummary {
-        id: snap.id.clone(),
-        tool_id: snap.tool_id.clone(),
-        project_id: snap.project_id.clone(),
-        directory: snap.directory.clone(),
-        state: snap.state.to_owned(),
-        title: snap.info.title.clone(),
+        id: digest.id.clone(),
+        tool_id: digest.tool_id.clone(),
+        project_id: digest.project_id.clone(),
+        directory: digest.directory.clone(),
+        state: digest.state.to_owned(),
+        title: digest.title.clone(),
         custom_title: meta.and_then(|m| m.custom_title.clone()),
         archived: meta.is_some_and(|m| m.archived),
-        pending_count: snap.pending.len(),
-        timeline_count: snap.timeline.len(),
-        last_message_preview,
-        seq: snap.seq,
+        pending_count: digest.pending_count,
+        timeline_count: digest.timeline_count,
+        last_message_preview: digest.last_message_preview.clone(),
+        seq: digest.seq,
         updated_at,
-        has_ssh_owner: snap.has_ssh_owner,
-        end_reason: snap.end_reason.to_owned(),
-        permission_profile: live_profile,
-        permission_profile_locked,
+        has_ssh_owner: digest.has_ssh_owner,
+        end_reason: digest.end_reason.to_owned(),
+        permission_profile,
+        permission_profile_locked: digest.permission_profile_locked
+            || (digest.auto_approve && !digest.auto_approve_toggle),
+        native_id: digest.native_id.clone(),
+        reply_marker: Some(AcpReplyMarker {
+            message_id: digest.reply.message_id.clone(),
+            length: digest.reply.length as u64,
+            outcome: digest.reply.outcome.to_owned(),
+            turn_id: digest.reply.turn_id.clone(),
+        }),
     }
 }
 
@@ -1837,9 +1865,10 @@ fn resolve_workspace_binding(
 }
 
 fn build_launch_envelope_with_workspace(
-    db: &Database,
+    ctx: &RpcContext,
     request: RemoteLaunchRequest,
 ) -> Result<(crate::launch::LaunchEnvelope, Option<ResolvedWorkspaceBinding>), RpcErrorPayload> {
+    let db: &Database = &ctx.db;
     let interaction = match request.interaction {
         RemoteLaunchInteraction::Acp => crate::launch::InteractionMode::Acp,
         RemoteLaunchInteraction::Terminal => crate::launch::InteractionMode::Terminal,
@@ -1936,7 +1965,8 @@ fn build_launch_envelope_with_workspace(
     };
 
     // Map initial attachments (strictly ACP-only; never silently drop).
-    let initial_attachments = map_attachments(&request.initial_attachments);
+    let PreparedAttachments { mapped: initial_attachments, uploads, .. } =
+        prepare_attachments(ctx, &request.initial_attachments)?;
     if !initial_attachments.is_empty() && interaction != crate::launch::InteractionMode::Acp {
         return Err(RpcErrorPayload::new(
             ErrorCode::InvalidRequest,
@@ -1999,6 +2029,9 @@ fn build_launch_envelope_with_workspace(
         || req_project_id
             .as_deref()
             .is_some_and(|id| id.starts_with("remote:"));
+    if is_remote && !uploads.is_empty() {
+        return Err(uploads_unsupported());
+    }
 
     if !is_remote {
         if let Some(raw_dir) = directory.as_deref() {
@@ -2169,7 +2202,17 @@ fn build_launch_envelope_with_workspace(
     Ok((envelope, workspace_binding))
 }
 
+/// Launch a conversation. Its uploaded files are taken before it starts, so a launch the phone
+/// repeats after a timeout cannot start a second conversation with them.
 fn handle_launch_session(
+    ctx: &RpcContext,
+    request: RemoteLaunchRequest,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let uploads = claim_uploads(ctx, &request.initial_attachments)?;
+    start_with_uploads(&uploads, "sessionId", || launch_session(ctx, request))
+}
+
+fn launch_session(
     ctx: &RpcContext,
     request: RemoteLaunchRequest,
 ) -> Result<RpcResponse, RpcErrorPayload> {
@@ -2187,7 +2230,7 @@ fn handle_launch_session(
             ));
         }
     }
-    let (envelope, workspace_binding) = build_launch_envelope_with_workspace(&ctx.db, request)?;
+    let (envelope, workspace_binding) = build_launch_envelope_with_workspace(ctx, request)?;
     if let Some(custom_id) = envelope
         .request
         .tool_id
@@ -2211,81 +2254,8 @@ fn handle_launch_session(
                 "Desktop launch host is unavailable in headless test mode",
             ));
         };
-        let agent = crate::acp::custom_agents::load(&ctx.db, custom_id)
-            .map_err(|err| RpcErrorPayload::new(ErrorCode::NotFound, err))?;
-        let dir = envelope
-            .request
-            .directory
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                agent
-                    .cwd
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(std::path::PathBuf::from)
-            })
-            .or_else(dirs::home_dir)
-            .ok_or_else(|| {
-                RpcErrorPayload::new(ErrorCode::InvalidRequest, "请选择有效的本地工作区目录")
-            })?;
-        if !dir.is_dir() {
-            return Err(RpcErrorPayload::new(
-                ErrorCode::InvalidRequest,
-                "请选择有效的本地工作区目录",
-            ));
-        }
-        let spec = crate::acp::custom_agents::build_acp_start(
-            &agent,
-            &crate::credentials::AppCredentialStore,
-            dir,
-            envelope.request.project_id.clone(),
-            envelope.request.mode,
-            envelope
-                .protocol
-                .unwrap_or(crate::acp::ProtocolPreference::Auto),
-            envelope.request.initial_prompt.clone(),
-            envelope.resume_native_id.clone(),
-            crate::acp::SessionEnvironment::default(),
-        )
-        .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err))?;
-        let snap = crate::acp::start(spec, None, None)
-            .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
-        if let Some(binding) = workspace_binding {
-            let resolved_dir = if snap.directory.trim().is_empty() {
-                binding.directory
-            } else {
-                snap.directory.clone()
-            };
-            let _ = crate::workspaces::remember_session(
-                &ctx.db,
-                &crate::workspaces::SessionContext {
-                    session_id: snap.id.clone(),
-                    workspace_id: binding.workspace_id,
-                    repository_id: binding.repository_id,
-                    host_id: binding.host_id,
-                    directory: normalize_display_path(&resolved_dir),
-                },
-            );
-        }
-        let result = crate::launch::LaunchResult {
-            tool_id: envelope.request.tool_id,
-            project_id: envelope.request.project_id,
-            mode: envelope.request.mode,
-            terminal: crate::launch::TerminalId::Workbench,
-            interaction: crate::launch::InteractionMode::Acp,
-            status: "started",
-            session_id: Some(snap.id),
-            remote_session_id: None,
-            warnings: Vec::new(),
-            env_summary: None,
-        };
-        return Ok(RpcResponse::LaunchResult {
-            result: to_json(&result)?,
-        });
+        let custom_id = custom_id.to_owned();
+        return launch_custom_agent(ctx, &custom_id, envelope, workspace_binding);
     }
     let Some(app) = &ctx.app else {
         return Err(RpcErrorPayload::new(
@@ -2322,6 +2292,89 @@ fn handle_launch_session(
             },
         );
     }
+    Ok(RpcResponse::LaunchResult {
+        result: to_json(&result)?,
+    })
+}
+
+fn launch_custom_agent(
+    ctx: &RpcContext,
+    custom_id: &str,
+    envelope: crate::launch::LaunchEnvelope,
+    workspace_binding: Option<ResolvedWorkspaceBinding>,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let agent = crate::acp::custom_agents::load(&ctx.db, custom_id)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::NotFound, err))?;
+    let dir = envelope
+        .request
+        .directory
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            agent
+                .cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from)
+        })
+        .or_else(dirs::home_dir)
+        .ok_or_else(|| {
+            RpcErrorPayload::new(ErrorCode::InvalidRequest, "请选择有效的本地工作区目录")
+        })?;
+    if !dir.is_dir() {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            "请选择有效的本地工作区目录",
+        ));
+    }
+    let spec = crate::acp::custom_agents::build_acp_start(
+        &agent,
+        &crate::credentials::AppCredentialStore,
+        dir,
+        envelope.request.project_id.clone(),
+        envelope.request.mode,
+        envelope
+            .protocol
+            .unwrap_or(crate::acp::ProtocolPreference::Auto),
+        envelope.request.initial_prompt.clone(),
+        envelope.resume_native_id.clone(),
+        crate::acp::SessionEnvironment::default(),
+    )
+    .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err))?;
+    let snap = crate::acp::start_with_attachments(spec, envelope.initial_attachments, None, None)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+    if let Some(binding) = workspace_binding {
+        let resolved_dir = if snap.directory.trim().is_empty() {
+            binding.directory
+        } else {
+            snap.directory.clone()
+        };
+        let _ = crate::workspaces::remember_session(
+            &ctx.db,
+            &crate::workspaces::SessionContext {
+                session_id: snap.id.clone(),
+                workspace_id: binding.workspace_id,
+                repository_id: binding.repository_id,
+                host_id: binding.host_id,
+                directory: normalize_display_path(&resolved_dir),
+            },
+        );
+    }
+    let result = crate::launch::LaunchResult {
+        tool_id: envelope.request.tool_id,
+        project_id: envelope.request.project_id,
+        mode: envelope.request.mode,
+        terminal: crate::launch::TerminalId::Workbench,
+        interaction: crate::launch::InteractionMode::Acp,
+        status: "started",
+        session_id: Some(snap.id),
+        remote_session_id: None,
+        warnings: Vec::new(),
+        env_summary: None,
+    };
     Ok(RpcResponse::LaunchResult {
         result: to_json(&result)?,
     })
@@ -3121,6 +3174,7 @@ fn handle_acp_history_delete(
         ));
     }
     crate::acp::delete_native_session(session_id, trimmed).map_err(map_session_error)?;
+    attachments::conversation_deleted(&ctx.db, session_id, trimmed);
     audit_allowed(
         ctx,
         AuditEventKind::ApprovalSubmitted,
@@ -3362,48 +3416,121 @@ fn ensure_control_permission(
     Ok(())
 }
 
-fn map_attachments(items: &[RemoteAcpAttachment]) -> Vec<AcpAttachment> {
-    items
-        .iter()
-        .map(|item| match item {
-            RemoteAcpAttachment::Image {
-                mime_type,
-                data_base64,
-            } => AcpAttachment::Image {
-                mime_type: mime_type.clone(),
-                data_base64: data_base64.clone(),
-            },
-            RemoteAcpAttachment::Audio {
-                mime_type,
-                data_base64,
-            } => AcpAttachment::Audio {
-                mime_type: mime_type.clone(),
-                data_base64: data_base64.clone(),
-            },
-            RemoteAcpAttachment::File { path } => AcpAttachment::File { path: path.clone() },
-        })
-        .collect()
+/// The attachments of one message, ready to be sent.
+struct PreparedAttachments {
+    mapped: Vec<AcpAttachment>,
+    labels: Vec<QueuedAttachment>,
+    /// The uploads among them, by the store's own id.
+    uploads: Vec<String>,
 }
 
-fn build_queue_labels(items: &[RemoteAcpAttachment]) -> Vec<QueuedAttachment> {
-    items
-        .iter()
-        .enumerate()
-        .map(|(idx, item)| match item {
-            RemoteAcpAttachment::Image { mime_type, .. } => QueuedAttachment {
-                kind: "image".to_owned(),
-                name: format!("image-{} ({mime_type})", idx + 1),
-            },
-            RemoteAcpAttachment::Audio { mime_type, .. } => QueuedAttachment {
-                kind: "audio".to_owned(),
-                name: format!("audio-{} ({mime_type})", idx + 1),
-            },
-            RemoteAcpAttachment::File { path } => QueuedAttachment {
-                kind: "file".to_owned(),
-                name: path.clone(),
-            },
-        })
-        .collect()
+fn prepare_attachments(ctx: &RpcContext, items: &[RemoteAcpAttachment]) -> Result<PreparedAttachments, RpcErrorPayload> {
+    let counted = items.iter().filter(|item| !matches!(item, RemoteAcpAttachment::Audio { .. })).count();
+    if counted > MAX_MESSAGE_ATTACHMENTS {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            format!("attachment_limit: 一条消息的图片和文件合计最多 {MAX_MESSAGE_ATTACHMENTS} 个"),
+        ));
+    }
+    let mut prepared = PreparedAttachments { mapped: Vec::new(), labels: Vec::new(), uploads: Vec::new() };
+    for (index, item) in items.iter().enumerate() {
+        let position = index + 1;
+        let (attachment, kind, name) = match item {
+            RemoteAcpAttachment::Image { mime_type, data_base64 } => (
+                AcpAttachment::Image { mime_type: mime_type.clone(), data_base64: data_base64.clone() },
+                "image",
+                format!("image-{position} ({mime_type})"),
+            ),
+            RemoteAcpAttachment::Audio { mime_type, data_base64 } => (
+                AcpAttachment::Audio { mime_type: mime_type.clone(), data_base64: data_base64.clone() },
+                "audio",
+                format!("audio-{position} ({mime_type})"),
+            ),
+            RemoteAcpAttachment::File { path } => {
+                (AcpAttachment::File { path: path.clone(), upload: None }, "file", path.clone())
+            }
+            RemoteAcpAttachment::Uploaded { upload_id } => {
+                let store = attachments::store()?;
+                let stored = store.claim(&ctx.device_id, upload_id)?;
+                // An older desktop reading a saved queue sees the path only.
+                let path = crate::safe_fs::display(&store.resolve(&stored.id)?.path);
+                prepared.uploads.push(stored.id.clone());
+                let upload = AcpUploadRef { id: stored.id, name: stored.name.clone() };
+                (AcpAttachment::File { path, upload: Some(upload) }, "file", stored.name)
+            }
+        };
+        prepared.mapped.push(attachment);
+        prepared.labels.push(QueuedAttachment { kind: kind.to_owned(), name });
+    }
+    Ok(prepared)
+}
+
+/// The store ids of the uploads among `items`, checked against this device.
+fn claim_uploads(ctx: &RpcContext, items: &[RemoteAcpAttachment]) -> Result<Vec<String>, RpcErrorPayload> {
+    let mut ids = Vec::new();
+    for item in items {
+        if let RemoteAcpAttachment::Uploaded { upload_id } = item {
+            ids.push(attachments::store()?.claim(&ctx.device_id, upload_id)?.id);
+        }
+    }
+    Ok(ids)
+}
+
+fn uploads_unsupported() -> RpcErrorPayload {
+    RpcErrorPayload::new(
+        ErrorCode::UnsupportedCapability,
+        "attachment_unsupported_session: SSH 主机和远程端点上的会话不支持文件",
+    )
+}
+
+/// Send or queue a message in a live conversation. Its uploads belong to that conversation from
+/// here on; when the message is refused they can be sent again.
+fn send_with_uploads<T>(
+    session_id: &str,
+    uploads: &[String],
+    send: impl FnOnce() -> Result<T, String>,
+) -> Result<T, RpcErrorPayload> {
+    if uploads.is_empty() {
+        return send().map_err(map_session_error);
+    }
+    let owner = crate::acp::upload_owner(session_id)
+        .map_err(map_session_error)?
+        .ok_or_else(uploads_unsupported)?;
+    let store = attachments::store()?;
+    let bound = store.bind(uploads, &owner)?;
+    send().map_err(|error| {
+        store.release(&bound);
+        map_session_error(error)
+    })
+}
+
+/// Start a conversation that sends `uploads` first. They are taken under a temporary owner until
+/// the answer names the new conversation in `id_field`.
+fn start_with_uploads(
+    uploads: &[String],
+    id_field: &str,
+    start: impl FnOnce() -> Result<RpcResponse, RpcErrorPayload>,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    if uploads.is_empty() {
+        return start();
+    }
+    let store = attachments::store()?;
+    let pending = attachments::Owner {
+        session_id: format!("launch-{}", uuid::Uuid::new_v4()),
+        ..Default::default()
+    };
+    let bound = store.bind(uploads, &pending)?;
+    let response = start().inspect_err(|_| store.release(&bound))?;
+    let started = match &response {
+        RpcResponse::LaunchResult { result } => Some(result),
+        RpcResponse::AcpSnapshot { session, .. } => Some(session),
+        _ => None,
+    };
+    let session_id = started.and_then(|value| value.get(id_field)).and_then(Value::as_str);
+    if let Some(owner) = session_id.and_then(|id| crate::acp::upload_owner(id).ok().flatten()) {
+        store.move_session(&pending.session_id, &owner);
+    }
+    Ok(response)
 }
 
 fn elicitation_action_str(action: ElicitationAction) -> &'static str {
@@ -3519,13 +3646,22 @@ fn handle_acp_fork_session(
     message_id: Option<&str>,
     initial_prompt: Option<RemoteAcpForkPrompt>,
 ) -> Result<RpcResponse, RpcErrorPayload> {
-    let initial = initial_prompt.map(|prompt| crate::acp::AcpForkPrompt {
-        text: prompt.text,
-        attachments: map_attachments(&prompt.attachments),
-    });
-    let target = crate::acp::fork_session_prepare(session_id, source_native_id, message_id, initial)
-        .map_err(map_fork_error)?;
-    finalize_fork_target(ctx, target)
+    let (initial, uploads) = match initial_prompt {
+        Some(prompt) => {
+            let prepared = prepare_attachments(ctx, &prompt.attachments)?;
+            let initial = crate::acp::AcpForkPrompt { text: prompt.text, attachments: prepared.mapped };
+            (Some(initial), prepared.uploads)
+        }
+        None => (None, Vec::new()),
+    };
+    if !uploads.is_empty() && crate::acp::upload_owner(session_id).map_err(map_session_error)?.is_none() {
+        return Err(uploads_unsupported());
+    }
+    start_with_uploads(&uploads, "id", || {
+        let target = crate::acp::fork_session_prepare(session_id, source_native_id, message_id, initial)
+            .map_err(map_fork_error)?;
+        finalize_fork_target(ctx, target)
+    })
 }
 
 fn finalize_fork_target(
@@ -3713,6 +3849,160 @@ mod tests {
             let error = super::handle_launch_session(&ctx, request).unwrap_err();
             assert_eq!(error.code, ErrorCode::UnsupportedCapability);
         }
+    }
+
+    fn upload_request(id: &str, name: &str, content: &[u8]) -> RpcRequest {
+        use base64::Engine;
+        RpcRequest::AcpAttachmentUpload {
+            upload_id: id.to_owned(),
+            name: name.to_owned(),
+            mime_type: "text/plain".to_owned(),
+            total_bytes: content.len() as u64,
+            offset: 0,
+            data_base64: base64::engine::general_purpose::STANDARD.encode(content),
+        }
+    }
+
+    #[test]
+    fn host_status_names_its_features() {
+        let ctx = make_ctx(setup_db_with_devices());
+        let RpcResponse::HostStatus(status) = super::handle_host_status(&ctx).unwrap() else {
+            panic!("expected a host status");
+        };
+        assert_eq!(status.protocol, "cliora-remote-v2");
+        assert_eq!(status.features, ["reply_marker", "attachment_upload"]);
+    }
+
+    #[tokio::test]
+    async fn uploads_need_control_and_belong_to_the_device() {
+        let db = setup_db_with_devices();
+        for request in [
+            upload_request("authz-upload", "a.log", b"abc"),
+            RpcRequest::AcpAttachmentDiscard { upload_id: "authz-upload".to_owned() },
+        ] {
+            let action = request.method_name();
+            let bytes = serde_json::to_vec(&WireMessage::Request { id: 5, request }).unwrap();
+            let rejection = parse_and_authorize(&db, "dev-ro", TransportKind::Lan, &bytes)
+                .err()
+                .expect("a read-only device is refused");
+            assert_eq!(rejection.error.code, ErrorCode::ForbiddenReadOnly);
+            assert!(!rejection.disconnect);
+            assert!(list_audit(&db, 10).unwrap().iter().any(|entry| {
+                entry.outcome == AuditOutcome::Denied && entry.action.as_deref() == Some(action)
+            }));
+            assert!(parse_and_authorize(&db, "dev-ctl", TransportKind::Lan, &bytes).is_ok());
+        }
+
+        let ctx = make_ctx(db);
+        let RpcResult::Ok { data: RpcResponse::AcpAttachmentUpload(done) } =
+            dispatch_rpc(ctx.clone(), upload_request("authz-upload", "a.log", b"abc")).await
+        else {
+            panic!("expected upload progress");
+        };
+        assert!(done.complete && done.received_bytes == 3);
+        let discard = |device: &str| {
+            let ctx = RpcContext { device_id: device.to_owned(), ..ctx.clone() };
+            dispatch_rpc(ctx, RpcRequest::AcpAttachmentDiscard { upload_id: "authz-upload".to_owned() })
+        };
+        for (device, settled) in [("another-phone", false), ("dev-ctl", true), ("dev-ctl", false)] {
+            let RpcResult::Ok { data: RpcResponse::ActionAck(ack) } = discard(device).await else {
+                panic!("expected an acknowledgement");
+            };
+            assert_eq!((ack.settled, ack.already_settled), (settled, !settled), "{device}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_launch_checks_its_uploads_before_it_starts_anything() {
+        let ctx = make_ctx(setup_db_with_devices());
+        let tool = ctx.db.preferences().unwrap().managed_tools[0].stable_id();
+        dispatch_rpc(ctx.clone(), upload_request("launch-upload", "a.log", b"abc")).await;
+        let launch = |uploads: Vec<&str>, target: Option<&str>| {
+            let attachments: Vec<_> = uploads.iter().map(|id| json!({ "type": "uploaded", "upload_id": id })).collect();
+            let request = serde_json::from_value(json!({
+                "tool_id": tool, "interaction": "acp", "target_id": target, "initial_attachments": attachments,
+            }))
+            .unwrap();
+            super::handle_launch_session(&ctx, request).unwrap_err()
+        };
+        assert_eq!(launch(vec!["never-uploaded"], None).code, ErrorCode::NotFound);
+        let ssh = launch(vec!["launch-upload"], Some("some-ssh-host"));
+        assert_eq!(ssh.code, ErrorCode::UnsupportedCapability);
+        assert!(ssh.message.starts_with("attachment_unsupported_session"), "{}", ssh.message);
+        let many = launch(vec!["launch-upload"; 9], None);
+        assert!(many.message.starts_with("attachment_limit"), "{}", many.message);
+        // Every refusal gave the upload back: it can still be removed.
+        let RpcResult::Ok { data: RpcResponse::ActionAck(ack) } =
+            dispatch_rpc(ctx.clone(), RpcRequest::AcpAttachmentDiscard { upload_id: "launch-upload".to_owned() }).await
+        else {
+            panic!("expected an acknowledgement");
+        };
+        assert!(ack.settled);
+    }
+
+    /// A custom agent is a real process; this one is a shell script that keeps the prompt it got.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_custom_agent_receives_the_files_of_a_new_conversation() {
+        let temp = tempfile::tempdir().unwrap();
+        let received = temp.path().join("prompt.json");
+        let script = temp.path().join("agent.sh");
+        std::fs::write(
+            &script,
+            r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"protocolVersion":1,"agentCapabilities":{}}}' ;;
+    *'"method":"session/new"'*) echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessionId":"custom-1"}}' ;;
+    *'"method":"session/prompt"'*) printf '%s' "$line" > "$1"; echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"stopReason":"end_turn"}}' ;;
+  esac
+done
+"#,
+        )
+        .unwrap();
+        let ctx = make_ctx(setup_db_with_devices());
+        let agent = crate::acp::custom_agents::save(
+            &ctx.db,
+            serde_json::from_value(json!({
+                "name": "Script", "command": "/bin/sh", "enabled": true, "confirmed": true,
+                "args": [script.display().to_string(), received.display().to_string()],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        dispatch_rpc(ctx.clone(), upload_request("custom-upload", "报告 1.log", b"abc")).await;
+        let request = || -> mobile_protocol::RemoteLaunchRequest {
+            serde_json::from_value(json!({
+                "tool_id": format!("{}{}", crate::acp::custom_agents::CUSTOM_TOOL_ID_PREFIX, agent.id),
+                "interaction": "acp", "directory": temp.path(), "initial_prompt": "看这个文件",
+                "initial_attachments": [{ "type": "uploaded", "upload_id": "custom-upload" }],
+            }))
+            .unwrap()
+        };
+        let uploads = super::claim_uploads(&ctx, &request().initial_attachments).unwrap();
+        let start = || {
+            super::start_with_uploads(&uploads, "sessionId", || {
+                let (envelope, binding) = super::build_launch_envelope_with_workspace(&ctx, request())?;
+                super::launch_custom_agent(&ctx, &agent.id, envelope, binding)
+            })
+        };
+        let RpcResponse::LaunchResult { result } = start().unwrap() else {
+            panic!("expected a launch result");
+        };
+        let session = result["sessionId"].as_str().unwrap();
+        for _ in 0..500 {
+            if received.exists() && crate::acp::snapshot(session).is_ok_and(|snap| snap.state == "ready") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let prompt: serde_json::Value = serde_json::from_slice(&std::fs::read(&received).unwrap()).unwrap();
+        let blocks = prompt["params"]["prompt"].as_array().unwrap();
+        assert_eq!(blocks[0]["text"], "看这个文件");
+        assert_eq!((&blocks[1]["type"], &blocks[1]["name"]), (&json!("resource_link"), &json!("报告 1.log")));
+        // The phone did not see the answer and launches again: no second conversation.
+        assert_eq!(start().unwrap_err().code, ErrorCode::Conflict);
+        crate::acp::close(session).unwrap();
     }
 
     #[test]

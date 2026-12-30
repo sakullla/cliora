@@ -345,6 +345,13 @@ fn v2_rpcs_events_authz_and_desensitized_push_fields_roundtrip() {
                 end_reason: String::new(),
                 permission_profile: RemotePermissionProfile::Manual,
                 permission_profile_locked: false,
+                native_id: Some("native-1".to_owned()),
+                reply_marker: Some(mobile_protocol::AcpReplyMarker {
+                    message_id: Some("message-7".to_owned()),
+                    length: 17,
+                    outcome: "end_turn".to_owned(),
+                    turn_id: Some("turn-6".to_owned()),
+                }),
             }],
             pty_sessions: vec![],
             pty_grids: vec![],

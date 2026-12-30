@@ -81,8 +81,8 @@ pub use relay::{
 };
 pub use rpc::{
     classify_forbidden_raw_method, sort_attention_items, AccessDecision, AcpCatchUpPayload,
-    AcpHunkRevertOutcomePayload, AcpRevertOutcomePayload, AcpSessionSummary, AcpUndoOutcomePayload,
-    ActionAckPayload, AttentionItem, AttentionKind, BatchPermissionDecision,
+    AcpHunkRevertOutcomePayload, AcpReplyMarker, AcpRevertOutcomePayload, AcpSessionSummary, AcpUndoOutcomePayload,
+    ActionAckPayload, AttachmentUploadPayload, AttentionItem, AttentionKind, BatchPermissionDecision,
     BatchPermissionItemResult, BatchPermissionItemStatus, ConnectionState,
     ElicitationAction, HostStatusPayload, HunkRange, LaunchCatalogPayload, OfflineOverviewCache,
     OverviewSnapshotPayload, PtyGridState, PtyReplayPayload, PtyWidthOwner, RemoteAcpAttachment,
@@ -90,5 +90,7 @@ pub use rpc::{
     RemoteLaunchMode, RemoteLaunchRequest, RemoteNotifyChannelStatus, RemotePermissionProfile,
     RemotePromptDocument, RemotePromptSummary, RewindTarget, RpcRequest, RpcResponse, RpcResult,
     SecretApprovalReadonlyNotice, SessionKind, SubscribeResult, TurnAction, WebPushStatusPayload,
-    WireMessage, WorkbenchSnapshotPayload, WorkbenchSummaryPayload,
+    WireMessage, WorkbenchSnapshotPayload, WorkbenchSummaryPayload, ATTACHMENT_CHUNK_BYTES,
+    FEATURE_ATTACHMENT_UPLOAD, FEATURE_REPLY_MARKER, MAX_ATTACHMENT_FILE_BYTES,
+    MAX_DEVICE_UNSENT_BYTES, MAX_MESSAGE_ATTACHMENTS,
 };

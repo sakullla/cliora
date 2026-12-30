@@ -263,6 +263,7 @@ fn handle_mock_rpc(
                 keep_awake_enabled: true,
                 transport,
                 server_time: now,
+                features: vec!["attachment_upload".to_owned()],
             }),
         },
         RpcRequest::Subscribe {
@@ -428,6 +429,27 @@ fn handle_mock_rpc(
                 "error": null
             })),
         },
+        RpcRequest::AcpAttachmentUpload {
+            upload_id,
+            total_bytes,
+            offset,
+            data_base64,
+            ..
+        } => {
+            use base64::Engine;
+            let chunk = base64::engine::general_purpose::STANDARD
+                .decode(data_base64)
+                .expect("chunk is base64");
+            let received_bytes = offset + chunk.len() as u64;
+            RpcResult::Ok {
+                data: RpcResponse::AcpAttachmentUpload(mobile_protocol::AttachmentUploadPayload {
+                    upload_id,
+                    received_bytes,
+                    total_bytes,
+                    complete: received_bytes == total_bytes,
+                }),
+            }
+        }
         RpcRequest::PromptsList { query, limit } => {
             let q = query.unwrap_or_default().to_ascii_lowercase();
             let mut items = vec![mobile_protocol::RemotePromptSummary {
@@ -846,6 +868,7 @@ async fn encrypted_pairing_and_rpc_roundtrip_through_live_relay() {
         RpcResponse::HostStatus(payload) => {
             assert_eq!(payload.host_name, "Studio Mac");
             assert_eq!(payload.transport, TransportKind::Relay);
+            assert_eq!(payload.features, ["attachment_upload"]);
         }
         other => panic!("unexpected response: {other:?}"),
     }
@@ -2000,6 +2023,27 @@ async fn e2e_launcher_catalog_directories_and_worktree_preview_roundtrip() {
         }
         other => panic!("expected AcpSubagentHistory, got {other:?}"),
     }
+
+    // A file chunk of the largest size, requested by the page as JSON like every other RPC.
+    let request: RpcRequest = serde_json::from_value(json!({
+        "method": "acp_attachment_upload",
+        "params": {
+            "upload_id": "upload-01", "name": "日志 1.log", "mime_type": "text/plain",
+            "total_bytes": mobile_protocol::ATTACHMENT_CHUNK_BYTES, "offset": 0,
+            "data_base64": "AAAA".repeat(mobile_protocol::ATTACHMENT_CHUNK_BYTES / 3) + "AA==",
+        }
+    }))
+    .expect("the page's request is understood");
+    let progress = manager
+        .send_rpc(request)
+        .await
+        .expect("acp_attachment_upload over E2EE");
+    assert_eq!(
+        serde_json::to_value(&progress).unwrap(),
+        json!({ "kind": "acp_attachment_upload", "payload": {
+            "upload_id": "upload-01", "received_bytes": 262144, "total_bytes": 262144, "complete": true
+        }})
+    );
 
     let prompts = manager
         .send_rpc(RpcRequest::PromptsList {

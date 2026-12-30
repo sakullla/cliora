@@ -227,6 +227,11 @@ pub fn run() {
                 let _ = commands::sync_background_tick(&sync_handle);
                 std::thread::sleep(std::time::Duration::from_secs(60));
             });
+            let upload_handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                commands::upload_cleanup_tick(&upload_handle);
+                std::thread::sleep(std::time::Duration::from_secs(60 * 60));
+            });
             // ADR-4：启动后延迟自动检查一次更新，失败（网络/渠道不可用）静默忽略。
             let update_handle = app.handle().clone();
             std::thread::spawn(move || {

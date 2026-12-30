@@ -9,6 +9,7 @@
 //! - Desensitized Webhook/ntfy/Bark offline notifier (`notify`)
 //! - Independent remote keep-awake hold (`power::set_remote_keep_awake`)
 
+pub mod attachments;
 pub mod attention;
 pub mod authz;
 pub mod diagnose;

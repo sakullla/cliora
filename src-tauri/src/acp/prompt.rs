@@ -15,6 +15,11 @@
 //!   limit, the file header must match its extension, and a file outside the
 //!   directory needs the same approval.
 //!
+//! - A file a paired phone uploaded is named by the upload store's own id. The
+//!   user attached it from a device with control permission, so sending it opens
+//!   no approval card; the agent gains no grant from it and asks as usual when
+//!   it reads the file itself later. It is shown and linked by its own name.
+//!
 //! The timeline keeps only labels: image data and file contents never enter
 //! the snapshot.
 
@@ -28,6 +33,7 @@ use serde_json::{json, Value};
 use super::access::AccessKind;
 use super::timeline::AcpAttachmentLabel;
 use super::{guard, Session};
+use crate::mobile_remote::attachments::{self, StoredFile};
 use crate::safe_fs::{self, Expect};
 
 /// The most images one prompt carries.
@@ -57,8 +63,40 @@ pub enum AcpAttachment {
     /// A recording the user attached. Sent only to an agent that declared
     /// accepting audio.
     Audio { mime_type: String, data_base64: String },
-    /// A file: absolute, or relative to the session directory.
-    File { path: String },
+    /// A file: absolute, or relative to the session directory. `upload` is set
+    /// for a file a paired phone uploaded: the store resolves it from that id
+    /// and `path` is not read. Kept beside `path` so that an older version
+    /// reading a saved queue still sees an ordinary file.
+    File { path: String, upload: Option<AcpUploadRef> },
+}
+
+/// An uploaded file (`mobile_remote::attachments`): the store's id and the
+/// file's own name.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpUploadRef {
+    pub id: String,
+    pub name: String,
+}
+
+impl AcpAttachment {
+    pub(crate) fn upload_id(&self) -> Option<&str> {
+        match self {
+            Self::File { upload: Some(upload), .. } => Some(&upload.id),
+            _ => None,
+        }
+    }
+
+    /// The name of a file attachment before it is resolved.
+    pub(super) fn file_name(path: &str, upload: Option<&AcpUploadRef>) -> String {
+        upload.map_or_else(|| path.replace('\\', "/"), |upload| upload.name.clone())
+    }
+}
+
+fn stored_upload(upload: &AcpUploadRef) -> Result<StoredFile, String> {
+    attachments::store()
+        .and_then(|store| store.resolve(&upload.id))
+        .map_err(|error| format!("无法附带文件 {}：{}", upload.name, error.detail))
 }
 
 /// The media type a file reference announces, for the common text formats.
@@ -213,7 +251,10 @@ impl Session {
                         return Err("音频内容与声明的格式不符".into());
                     }
                 }
-                AcpAttachment::File { path } => {
+                AcpAttachment::File { upload: Some(upload), .. } => {
+                    stored_upload(upload)?;
+                }
+                AcpAttachment::File { path, upload: None } => {
                     if path.trim().is_empty() {
                         return Err("附件文件路径为空".into());
                     }
@@ -229,7 +270,7 @@ impl Session {
     pub(super) fn preflight_guide_attachments(&self, attachments: &[AcpAttachment]) -> Result<(), String> {
         self.check_attachments(attachments)?;
         for attachment in attachments {
-            if let AcpAttachment::File { path } = attachment {
+            if let AcpAttachment::File { path, upload: None } = attachment {
                 let target = safe_fs::resolve_target(&self.directory, &self.requested_path(path), Expect::File)
                     .map_err(|error| format!("无法附带文件 {path}：{error}"))?;
                 file_uri(target.path())?;
@@ -263,8 +304,14 @@ impl Session {
                     blocks.push(json!({ "type": "audio", "mimeType": mime_type, "data": data_base64 }));
                     labels.push(AcpAttachmentLabel { kind: "audio", name: mime_type.clone(), delivery: None });
                 }
-                AcpAttachment::File { path } => {
-                    let (block, label) = self.file_block(path, embed)?;
+                AcpAttachment::File { path, upload } => {
+                    let (block, label) = match upload {
+                        Some(upload) => {
+                            let file = stored_upload(upload)?;
+                            content_block(&file.path, file.size, file.name.clone(), file.name, embed)?
+                        }
+                        None => self.file_block(path, embed)?,
+                    };
                     blocks.push(block);
                     labels.push(label);
                 }
@@ -493,28 +540,34 @@ impl Session {
             .approve_path(AccessKind::Read, Expect::File, None, &requested_path, None)
             .map_err(|error| format!("无法附带文件 {requested}：{error}"))?;
         let metadata = std::fs::metadata(&path).map_err(|error| format!("无法读取文件 {requested}：{error}"))?;
-        let uri = file_uri(&path)?;
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(requested).to_owned();
         let shown = safe_fs::canonical_root(&self.directory)
             .ok()
             .and_then(|root| path.strip_prefix(&root).ok().map(|relative| relative.to_string_lossy().replace('\\', "/")))
             .unwrap_or_else(|| safe_fs::display(&path));
-        let mime = file_mime(&path);
-        if embed && metadata.len() <= MAX_EMBEDDED_BYTES {
-            // Only text is embedded; anything else (binary, not UTF-8) is linked.
-            if let Ok(text) = safe_fs::read_text(&path, None, None, MAX_EMBEDDED_BYTES) {
-                let mut resource = json!({ "uri": uri, "text": text });
-                resource["mimeType"] = Value::String(mime.unwrap_or("text/plain").to_owned());
-                return Ok((
-                    json!({ "type": "resource", "resource": resource }),
-                    AcpAttachmentLabel { kind: "file", name: shown, delivery: Some("embedded") },
-                ));
-            }
-        }
-        let mut link = json!({ "type": "resource_link", "uri": uri, "name": name, "size": metadata.len() });
-        if let Some(mime) = mime {
-            link["mimeType"] = Value::String(mime.to_owned());
-        }
-        Ok((link, AcpAttachmentLabel { kind: "file", name: shown, delivery: Some("link") }))
+        content_block(&path, metadata.len(), name, shown, embed)
     }
+}
+
+/// A resolved file as a content block: embedded text or a link called `name`,
+/// and its label `shown` in the timeline.
+fn content_block(path: &Path, size: u64, name: String, shown: String, embed: bool) -> Result<(Value, AcpAttachmentLabel), String> {
+    let uri = file_uri(path)?;
+    let mime = file_mime(Path::new(&name));
+    if embed && size <= MAX_EMBEDDED_BYTES {
+        // Only text is embedded; anything else (binary, not UTF-8) is linked.
+        if let Ok(text) = safe_fs::read_text(path, None, None, MAX_EMBEDDED_BYTES) {
+            let mut resource = json!({ "uri": uri, "text": text });
+            resource["mimeType"] = Value::String(mime.unwrap_or("text/plain").to_owned());
+            return Ok((
+                json!({ "type": "resource", "resource": resource }),
+                AcpAttachmentLabel { kind: "file", name: shown, delivery: Some("embedded") },
+            ));
+        }
+    }
+    let mut link = json!({ "type": "resource_link", "uri": uri, "name": name, "size": size });
+    if let Some(mime) = mime {
+        link["mimeType"] = Value::String(mime.to_owned());
+    }
+    Ok((link, AcpAttachmentLabel { kind: "file", name: shown, delivery: Some("link") }))
 }

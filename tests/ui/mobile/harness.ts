@@ -76,6 +76,10 @@ export type HarnessOptions = {
   /** The whole answer of a method, for example `{ git_delivery_status: { kind, payload } }`. */
   rpcResults?: Record<string, unknown>;
   rpcErrors?: Record<string, { code: string; message: string; retryable?: boolean }>;
+  /** A desktop from before `features`: no reply markers or native ids, and the newer methods are unknown to it. */
+  legacyHost?: boolean;
+  /** Replaces the features the desktop names. */
+  features?: string[];
 };
 
 // Native tests install this in the page. Web tests run it in the test process
@@ -672,7 +676,79 @@ export function createHarness(opts: HarnessOptions) {
         ]
       : [];
 
+    // What the agent last produced, per conversation. `finishReply` changes it as a turn on the desktop would.
+    const endedTurns = new Map<string, { turnId: string; outcome: string; messageId?: string; length?: number }>();
+    const summarize = (sessions: any[]) => opts.legacyHost ? sessions : sessions.map((session) => {
+      const ended = endedTurns.get(session.id);
+      const reply = session.id === acpMain.id
+        ? acpMain.timeline.findLast((item: any) => item.kind === 'message' && item.role === 'agent' && !item.subagent)
+        : null;
+      return {
+        ...session,
+        native_id: session.id === acpMain.id ? acpMain.nativeSessionId : `native-${session.id}`,
+        reply_marker: {
+          message_id: reply?.id ?? ended?.messageId ?? `reply-${session.id}`,
+          length: reply?.text.length ?? ended?.length ?? 24,
+          outcome: ended?.outcome ?? 'end_turn',
+          turn_id: ended?.turnId ?? 'turn-1',
+        },
+      };
+    });
+
+    // Uploaded files by the id the page chose, with the rules of mobile_remote/attachments.rs.
+    const uploads = new Map<string, { name: string; total: number; bytes: string; sent: boolean }>();
+    const refuse = (code: string, message: string) => ({ code, message, retryable: false });
+    const checkUploads = (attachments: any[] = []) => {
+      if (attachments.filter((item) => item.type !== 'audio').length > 8) {
+        throw refuse('invalid_request', 'attachment_limit: at most 8');
+      }
+      return attachments.map((item) => {
+        if (item.type !== 'uploaded') return { type: item.type, name: item.path ?? item.mime_type };
+        const upload = opts.legacyHost ? undefined : uploads.get(item.upload_id);
+        if (!upload) throw refuse('not_found', 'attachment_not_found: upload again');
+        if (upload.bytes.length < upload.total) throw refuse('invalid_request', 'attachment_incomplete: not finished');
+        return { type: 'file', name: upload.name };
+      });
+    };
+    const markSent = (attachments: any[] = []) => {
+      for (const item of attachments) if (item.type === 'uploaded') uploads.get(item.upload_id)!.sent = true;
+    };
+
     win.__MOBILE_TEST__ = {
+      /** What arrived so far: name, size and content of every upload. */
+      getUploads: () => [...uploads].map(([id, upload]) => ({ id, ...upload, received: upload.bytes.length })),
+      /** A turn of a conversation ends on the desktop, with `text` as its reply when given. */
+      finishReply: (sessionId: string, { text = '', outcome = 'end_turn' }: { text?: string; outcome?: string } = {}) => {
+        const previous = endedTurns.get(sessionId);
+        const turnId = `turn-done-${endedTurns.size + 1}-${Number(previous?.turnId.split('-').pop() ?? 0) + 1}`;
+        endedTurns.set(sessionId, {
+          turnId, outcome,
+          messageId: text ? `reply-${turnId}` : previous?.messageId,
+          length: text ? text.length : previous?.length,
+        });
+        const target: any = sessionId === acpMain.id ? acpMain : extraSessions.find((session) => session.id === sessionId);
+        if (target) {
+          target.state = 'ready';
+          target.seq += 1;
+        }
+        if (target === acpMain) {
+          acpMain.lastTurnReason = outcome;
+          if (text) {
+            acpMain.timeline.push({
+              kind: 'message', id: `reply-${turnId}`, role: 'agent', text, truncated: false, turnId, subagent: null,
+            });
+          }
+        }
+        const event = { event: 'attention_updated', data: { items: attentionItems, secret_notices: secretNotices } };
+        if (win.__MOBILE_TEST__.emitRemote) win.__MOBILE_TEST__.emitRemote(event);
+        else {
+          for (const fn of listeners) {
+            fn({ kind: 'remote_event', payload: {
+              host_id: sessionId === 'acp-hostb-1' ? hostB.hostId : activeHostId ?? hostA.hostId, event,
+            } });
+          }
+        }
+      },
       launchTools: [
         { id: 'missing', name: 'Missing', installed: false, acpSupported: true },
         { id: 'terminal', name: 'Terminal', installed: true, acpSupported: false, yoloSupported: true },
@@ -999,8 +1075,63 @@ export function createHarness(opts: HarnessOptions) {
             rpcLog.push({ method, params, hostId: args.hostId ?? null });
             if (opts.rpcErrors?.[method]) throw opts.rpcErrors[method];
             if (opts.rpcResults?.[method]) return structuredClone(opts.rpcResults[method]);
+            if (opts.legacyHost && ['acp_attachment_upload', 'acp_attachment_discard', 'web_push_set_preferences'].includes(method)) {
+              throw refuse('invalid_request', `Invalid wire request payload: unknown variant \`${method}\`, expected one of \`host_status\``);
+            }
 
             switch (method) {
+              case 'host_status': {
+                const host = (args.hostId ?? activeHostId) === hostB.hostId ? hostB : hostA;
+                return {
+                  kind: 'host_status',
+                  payload: {
+                    host_id: opts.webHostId ?? host.hostId,
+                    host_name: host.hostName,
+                    protocol: 'cliora-remote-v2',
+                    app_version: opts.legacyHost ? '0.4.302' : '0.4.303',
+                    permission: host.permission,
+                    allow_persistent_rules: host.allowPersistentRules,
+                    keep_awake_enabled: true,
+                    transport: host.lastTransport,
+                    server_time: Math.floor(Date.now() / 1000),
+                    ...(opts.legacyHost ? {} : { features: opts.features ?? ['reply_marker', 'attachment_upload'] }),
+                  },
+                };
+              }
+              case 'acp_attachment_upload': {
+                const { upload_id: id, name, total_bytes: total, offset, data_base64: data } = params;
+                if (total < 1) throw refuse('invalid_request', 'attachment_empty: the file is empty');
+                if (total > 5 * 1024 * 1024) throw refuse('invalid_request', 'attachment_too_large: at most 5 MiB');
+                const chunk = atob(data);
+                if (!chunk.length || chunk.length > 256 * 1024 || offset + chunk.length > total) {
+                  throw refuse('invalid_request', 'attachment_invalid: wrong chunk');
+                }
+                let upload = uploads.get(id);
+                if (!upload && offset === 0) {
+                  upload = { name: name.split(/[\\/]/).pop() || 'file', total, bytes: '', sent: false };
+                  uploads.set(id, upload);
+                }
+                const received = upload?.bytes.length ?? 0;
+                if (upload && offset <= received) {
+                  const overlap = Math.min(received - offset, chunk.length);
+                  if (upload.total !== total || upload.bytes.slice(offset, offset + overlap) !== chunk.slice(0, overlap)) {
+                    throw refuse('conflict', 'attachment_content_mismatch: different content');
+                  }
+                  upload.bytes += chunk.slice(overlap);
+                }
+                const now = upload?.bytes.length ?? 0;
+                return {
+                  kind: 'acp_attachment_upload',
+                  payload: { upload_id: id, received_bytes: now, total_bytes: total, complete: now === total },
+                };
+              }
+              case 'acp_attachment_discard': {
+                if (uploads.get(params.upload_id)?.sent) {
+                  throw refuse('conflict', 'attachment_already_sent: part of a message');
+                }
+                const removed = uploads.delete(params.upload_id);
+                return { kind: 'action_ack', payload: { settled: removed, already_settled: !removed } };
+              }
               case 'workbench_summary': {
                 const targetHid = args.hostId ?? activeHostId ?? hostA.hostId;
                 if (targetHid === hostB.hostId && opts.hostBPending) {
@@ -1029,7 +1160,7 @@ export function createHarness(opts: HarnessOptions) {
                       generated_at: 1765600000,
                       attention: hostBAttn,
                       secret_notices: [],
-                      acp_sessions: [
+                      acp_sessions: summarize([
                         {
                           id: 'acp-hostb-1',
                           tool_id: 'codex',
@@ -1049,7 +1180,7 @@ export function createHarness(opts: HarnessOptions) {
                           permission_profile: 'manual',
                           permission_profile_locked: false,
                         },
-                      ],
+                      ]),
                       pty_sessions: [],
                       pty_grids: [],
                       unattached_remote_sessions: [],
@@ -1069,7 +1200,7 @@ export function createHarness(opts: HarnessOptions) {
                     generated_at: 1765600000,
                     attention: liveAttention,
                     secret_notices: secretNotices,
-                    acp_sessions: opts.emptyUntilRestored && !win.desktopRestored ? [] : [
+                    acp_sessions: summarize(opts.emptyUntilRestored && !win.desktopRestored ? [] : [
                       {
                         id: acpMain.id,
                         tool_id: acpMain.toolId,
@@ -1090,7 +1221,7 @@ export function createHarness(opts: HarnessOptions) {
                         permission_profile_locked: acpMain.permissionProfileLocked,
                       },
                       ...extraSessions,
-                    ],
+                    ]),
                     pty_sessions: opts.noTerminals ? [] : [
                       {
                         id: 'pty-hidden',
@@ -1287,6 +1418,7 @@ export function createHarness(opts: HarnessOptions) {
                 return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
               }
               case 'acp_send_prompt': {
+                const attachments = checkUploads(params.attachments);
                 if (
                   opts.sendPromptTimeout &&
                   opts.sendPromptTimeout !== 'none' &&
@@ -1309,6 +1441,7 @@ export function createHarness(opts: HarnessOptions) {
                   }
                   throw { code: 'timeout', message: 'Request timed out', retryable: true };
                 }
+                markSent(params.attachments);
                 acpMain.seq += 1;
                 acpMain.timeline.push({
                   kind: 'message',
@@ -1318,6 +1451,7 @@ export function createHarness(opts: HarnessOptions) {
                   truncated: false,
                   turnId: 'turn-2',
                   subagent: null,
+                  ...(attachments.length ? { attachments } : {}),
                 });
                 return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
               }
@@ -1351,8 +1485,12 @@ export function createHarness(opts: HarnessOptions) {
                   },
                 };
               case 'acp_queue_add': {
+                const attachments = checkUploads(params.attachments).map(({ type, name }) => ({ kind: type, name }));
+                markSent(params.attachments);
                 acpMain.seq += 1;
-                acpMain.queue.items.push({ id: `q-${acpMain.seq}`, text: params.text });
+                acpMain.queue.items.push({
+                  id: `q-${acpMain.seq}`, text: params.text, ...(attachments.length ? { attachments } : {}),
+                });
                 return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
               }
               case 'acp_queue_update': {
@@ -1855,6 +1993,11 @@ export function createHarness(opts: HarnessOptions) {
                 if (win.__MOBILE_TEST__.failAcp && params.request.interaction === 'acp') {
                   throw { code: 'invalid_request', message: 'Bridge unavailable', retryable: false };
                 }
+                checkUploads(params.request.initial_attachments);
+                if (params.request.initial_attachments?.some((item: any) => item.type === 'uploaded' && uploads.get(item.upload_id)!.sent)) {
+                  throw refuse('conflict', 'attachment_already_sent: used by another conversation');
+                }
+                markSent(params.request.initial_attachments);
                 return {
                   kind: 'launch_result',
                   payload: {

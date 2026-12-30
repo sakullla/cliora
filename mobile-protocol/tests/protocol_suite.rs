@@ -1385,6 +1385,7 @@ fn rpc_event_attention_and_secret_notice_roundtrips() {
                     keep_awake_enabled: true,
                     transport: TransportKind::Lan,
                     server_time: 1_765_002_100,
+                    features: vec!["reply_marker".to_owned(), "later_feature".to_owned()],
                 }),
             },
         },
@@ -1695,6 +1696,17 @@ fn rpc_method_names_match_serde_tags_for_all_variants() {
             session_id: "s".to_owned(),
             text: "hi".to_owned(),
             attachments: vec![],
+        },
+        RpcRequest::AcpAttachmentUpload {
+            upload_id: "upload-0001".to_owned(),
+            name: "a.log".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            total_bytes: 1,
+            offset: 0,
+            data_base64: "YQ==".to_owned(),
+        },
+        RpcRequest::AcpAttachmentDiscard {
+            upload_id: "upload-0001".to_owned(),
         },
         RpcRequest::AcpStopTurn {
             session_id: "s".to_owned(),

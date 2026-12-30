@@ -163,7 +163,28 @@ pub enum RemoteAcpAttachment {
     File {
         path: String,
     },
+    /// A file this device uploaded with `RpcRequest::AcpAttachmentUpload`. The host looks it up by
+    /// device and `upload_id`; no storage path ever crosses the wire. Only sent to a host whose
+    /// `HostStatusPayload::features` contains `FEATURE_ATTACHMENT_UPLOAD`.
+    Uploaded {
+        upload_id: String,
+    },
 }
+
+/// `HostStatusPayload::features`: `AcpSessionSummary` carries `reply_marker` and `native_id`.
+pub const FEATURE_REPLY_MARKER: &str = "reply_marker";
+/// `HostStatusPayload::features`: `acp_attachment_upload`, `acp_attachment_discard` and
+/// `RemoteAcpAttachment::Uploaded` are available.
+pub const FEATURE_ATTACHMENT_UPLOAD: &str = "attachment_upload";
+
+/// Largest decoded chunk of one `RpcRequest::AcpAttachmentUpload`.
+pub const ATTACHMENT_CHUNK_BYTES: usize = 256 * 1024;
+/// Largest uploaded file.
+pub const MAX_ATTACHMENT_FILE_BYTES: u64 = 5 * 1024 * 1024;
+/// Most uploaded bytes one device may hold on the host without having sent them.
+pub const MAX_DEVICE_UNSENT_BYTES: u64 = 200 * 1024 * 1024;
+/// Most pictures and files together in one message.
+pub const MAX_MESSAGE_ATTACHMENTS: usize = 8;
 
 /// Initial prompt sent once a forked ACP session has been resumed (R7, ADR-3).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -567,6 +588,25 @@ pub enum RpcRequest {
         #[serde(default)]
         attachments: Vec<RemoteAcpAttachment>,
     },
+    /// Upload one chunk of a file (Control). The answer states how many bytes the host holds, so
+    /// an interrupted upload continues from there. The same bytes at the same place are accepted
+    /// again; different bytes are a `conflict`. An `offset` past what the host holds writes nothing
+    /// and only reports the position to continue from.
+    AcpAttachmentUpload {
+        /// Chosen by the phone: 8 to 64 characters of `[A-Za-z0-9_-]`.
+        upload_id: String,
+        /// The file's own name, for display only.
+        name: String,
+        #[serde(default)]
+        mime_type: String,
+        total_bytes: u64,
+        offset: u64,
+        data_base64: String,
+    },
+    /// Cancel an upload or remove an uploaded file that was not sent (Control, idempotent).
+    AcpAttachmentDiscard {
+        upload_id: String,
+    },
     AcpQueueUpdate {
         session_id: String,
         item_id: String,
@@ -886,6 +926,8 @@ impl RpcRequest {
             Self::AcpRespondAccess { .. } => "acp_respond_access",
             Self::AcpRespondElicitation { .. } => "acp_respond_elicitation",
             Self::AcpQueueAdd { .. } => "acp_queue_add",
+            Self::AcpAttachmentUpload { .. } => "acp_attachment_upload",
+            Self::AcpAttachmentDiscard { .. } => "acp_attachment_discard",
             Self::AcpQueueUpdate { .. } => "acp_queue_update",
             Self::AcpQueueRemove { .. } => "acp_queue_remove",
             Self::AcpQueueSetPaused { .. } => "acp_queue_set_paused",
@@ -990,6 +1032,8 @@ impl RpcRequest {
             | Self::AcpRespondAccess { .. }
             | Self::AcpRespondElicitation { .. }
             | Self::AcpQueueAdd { .. }
+            | Self::AcpAttachmentUpload { .. }
+            | Self::AcpAttachmentDiscard { .. }
             | Self::AcpQueueUpdate { .. }
             | Self::AcpQueueRemove { .. }
             | Self::AcpQueueSetPaused { .. }
@@ -1101,6 +1145,30 @@ pub struct HostStatusPayload {
     pub keep_awake_enabled: bool,
     pub transport: TransportKind,
     pub server_time: u64,
+    /// Optional capabilities of this host (`FEATURE_*`). Absent on hosts that predate it; unknown
+    /// names are ignored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+}
+
+/// What the agent last produced in a conversation, compared for equality by the phone to tell
+/// whether there is something new to read. The user's own messages, renaming and archiving leave
+/// it unchanged; a new reply and the end of a turn change it.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AcpReplyMarker {
+    /// The last reply of the conversation itself, not of a subagent. Absent before the first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    /// Length of that reply as the host holds it, in bytes. Grows while the reply streams.
+    #[serde(default)]
+    pub length: u64,
+    /// How the last turn ended (`end_turn`, `failed`, `cancelled`, ...). Empty while no turn has
+    /// ended since the conversation was opened or restored.
+    #[serde(default)]
+    pub outcome: String,
+    /// The turn that ended last, so a turn that ends without a reply still changes the marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
 }
 
 /// Result returned after registering live event subscriptions & catch-up cursors.
@@ -1144,6 +1212,22 @@ pub struct AcpSessionSummary {
     pub permission_profile: RemotePermissionProfile,
     #[serde(default)]
     pub permission_profile_locked: bool,
+    /// The agent's own session id. It stays the same when a restore gives the conversation a new
+    /// `id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_marker: Option<AcpReplyMarker>,
+}
+
+/// How much of an uploaded file the host holds, returned by `RpcRequest::AcpAttachmentUpload`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AttachmentUploadPayload {
+    pub upload_id: String,
+    pub received_bytes: u64,
+    pub total_bytes: u64,
+    /// The whole file arrived and can be sent as `RemoteAcpAttachment::Uploaded`.
+    pub complete: bool,
 }
 
 /// Lightweight authoritative workbench home summary omitting full ACP timelines (R6, R9).
@@ -1401,6 +1485,7 @@ pub enum RpcResponse {
         rule: serde_json::Value,
     },
     ActionAck(ActionAckPayload),
+    AcpAttachmentUpload(AttachmentUploadPayload),
     PtySessions {
         sessions: Vec<serde_json::Value>,
     },

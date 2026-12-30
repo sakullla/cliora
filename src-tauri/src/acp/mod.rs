@@ -120,7 +120,7 @@ pub use protocol::{
     sanitize_initial_settings, AcpConnectionDescriptor, AcpDowngradeReason, AcpInitialSetting, InitialSettingSelector, McpServerSpec,
     McpTransportKind, ProtocolPreference, SessionEnvironment, SystemPromptMode, SystemPromptSpec, WireVersion,
 };
-pub use prompt::{AcpAttachment, AcpImageFile};
+pub use prompt::{AcpAttachment, AcpImageFile, AcpUploadRef};
 pub use services::AcpClientServices;
 pub use transport::{AcpEndpointSettings, EndpointAuthMode, EndpointKind, EndpointSummary, TransportError, TransportStatus};
 pub use terminal::{AcpTerminal, AcpTerminalExit};
@@ -5723,8 +5723,8 @@ impl Session {
                 AcpAttachment::Audio { mime_type, .. } => {
                     AcpAttachmentLabel { kind: "audio", name: mime_type.clone(), delivery: None }
                 }
-                AcpAttachment::File { path } => {
-                    AcpAttachmentLabel { kind: "file", name: path.replace('\\', "/"), delivery: None }
+                AcpAttachment::File { path, upload } => {
+                    AcpAttachmentLabel { kind: "file", name: AcpAttachment::file_name(path, upload.as_ref()), delivery: None }
                 }
             })
             .collect();
@@ -7507,6 +7507,156 @@ pub fn list() -> Vec<AcpSessionSnapshot> {
     snapshots
 }
 
+/// One conversation as the phone's home page lists it, read without cloning
+/// the timeline.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AcpSessionDigest {
+    pub id: String,
+    pub tool_id: String,
+    pub project_id: Option<String>,
+    pub directory: String,
+    pub state: &'static str,
+    pub title: Option<String>,
+    pub updated_at: Option<String>,
+    pub pending_count: usize,
+    pub timeline_count: usize,
+    pub last_message_preview: Option<String>,
+    pub seq: u64,
+    pub has_ssh_owner: bool,
+    pub end_reason: &'static str,
+    pub auto_approve: bool,
+    pub auto_approve_toggle: bool,
+    pub permission_profile: AcpPermissionProfile,
+    pub permission_profile_locked: bool,
+    pub native_id: Option<String>,
+    pub reply: AcpReplyState,
+}
+
+/// What the agent last produced: its last own reply and how the last turn
+/// ended. The user's messages, a rename or the archive flag are not part of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AcpReplyState {
+    pub message_id: Option<String>,
+    pub length: usize,
+    pub outcome: &'static str,
+    pub turn_id: Option<String>,
+}
+
+/// The beginning of the last message that is not a thought.
+fn message_preview(items: &[AcpTimelineItem]) -> Option<String> {
+    items.iter().rev().find_map(|item| match item {
+        AcpTimelineItem::Message(message) if message.role != "thought" => {
+            let text = message.text.trim();
+            (!text.is_empty()).then(|| text.chars().take(140).collect())
+        }
+        _ => None,
+    })
+}
+
+fn reply_state(items: &[AcpTimelineItem], last_turn_reason: &'static str, end_reason: &'static str) -> AcpReplyState {
+    let reply = items.iter().rev().find_map(|item| match item {
+        AcpTimelineItem::Message(message) if message.role == "agent" && message.subagent.is_none() => Some(message),
+        _ => None,
+    });
+    let turn_id = items.iter().rev().find_map(|item| match item {
+        AcpTimelineItem::Turn(turn) => Some(turn.turn_id.clone()),
+        _ => None,
+    });
+    AcpReplyState {
+        message_id: reply.map(|message| message.id.clone()),
+        length: reply.map_or(0, |message| message.text.len()),
+        // A conversation that broke off between turns failed as well.
+        outcome: if matches!(end_reason, "failed" | "exited") { end_reason } else { last_turn_reason },
+        turn_id,
+    }
+}
+
+impl Session {
+    /// Read under the publication order like `snapshot`, but by reference: a
+    /// long conversation costs no copy. It is not a snapshot the window holds,
+    /// so the outbox is not told about it.
+    fn digest(&self) -> AcpSessionDigest {
+        let _order = self.order();
+        let state = *guard(&self.state);
+        let pending_count = self.pending_ids().len();
+        let last_turn_reason = *guard(&self.last_turn_reason);
+        let end_reason = *guard(&self.end_reason);
+        let (title, updated_at) = {
+            let info = guard(&self.info);
+            (info.title.clone(), info.updated_at.clone())
+        };
+        let (timeline_count, last_message_preview, reply) = {
+            let timeline = guard(&self.timeline);
+            let items = timeline.items();
+            (items.len(), message_preview(items), reply_state(items, last_turn_reason, end_reason))
+        };
+        AcpSessionDigest {
+            id: self.id.clone(),
+            tool_id: self.tool_id.clone(),
+            project_id: self.project_id.clone(),
+            directory: self.directory.display().to_string(),
+            state,
+            title,
+            updated_at,
+            pending_count,
+            timeline_count,
+            last_message_preview,
+            seq: self.seq.load(Ordering::SeqCst),
+            has_ssh_owner: self.ssh_owner.is_some(),
+            end_reason,
+            auto_approve: self.yolo(),
+            auto_approve_toggle: self.auto_approve_toggle,
+            permission_profile: self.permission_profile(),
+            permission_profile_locked: self.permission_profile_locked,
+            native_id: guard(&self.native_session_id).clone(),
+            reply,
+        }
+    }
+}
+
+/// Every conversation for the phone's home page, in the order of `list`.
+pub(crate) fn list_digests() -> Vec<AcpSessionDigest> {
+    let handles: Vec<Arc<Session>> = sessions().values().cloned().collect();
+    let mut digests: Vec<_> = handles.iter().map(|session| session.digest()).collect();
+    digests.sort_by(|left, right| left.id.cmp(&right.id));
+    digests
+}
+
+/// The conversation an uploaded file is sent in. Refused for one that runs on
+/// an SSH host or an endpoint: it cannot read this machine's files.
+pub(crate) fn upload_owner(id: &str) -> Result<Option<crate::mobile_remote::attachments::Owner>, String> {
+    let session = lookup(id)?;
+    Ok(session.is_local().then(|| session.as_upload_owner()))
+}
+
+/// Every conversation the host holds, for the clean-up of uploaded files.
+pub(crate) fn upload_owners() -> Vec<crate::mobile_remote::attachments::Owner> {
+    let handles: Vec<Arc<Session>> = sessions().values().cloned().collect();
+    handles.iter().map(|session| session.as_upload_owner()).collect()
+}
+
+/// The uploaded files waiting in a prompt: queued, or the first prompt of a
+/// conversation that still waits for a login.
+pub(crate) fn queued_upload_ids() -> Vec<String> {
+    let handles: Vec<Arc<Session>> = sessions().values().cloned().collect();
+    let mut ids = Vec::new();
+    for session in handles {
+        ids.extend(guard(&session.queue).upload_ids().map(ToOwned::to_owned));
+        ids.extend(guard(&session.initial_attachments).iter().filter_map(AcpAttachment::upload_id).map(ToOwned::to_owned));
+    }
+    ids
+}
+
+impl Session {
+    fn as_upload_owner(&self) -> crate::mobile_remote::attachments::Owner {
+        crate::mobile_remote::attachments::Owner {
+            session_id: self.id.clone(),
+            tool_id: self.tool_id.clone(),
+            native_id: guard(&self.native_session_id).clone(),
+        }
+    }
+}
+
 /// Minimal identity of a live SSH-hosted ACP conversation, used by remote
 /// review commands without cloning the full timeline snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -7624,6 +7774,11 @@ pub(crate) fn running_local_directories() -> Vec<(String, PathBuf)> {
 
 pub(crate) fn is_live(id: &str) -> bool {
     sessions().get(id).is_some_and(|session| !matches!(*guard(&session.state), "closed" | "failed"))
+}
+
+/// Whether the host holds this conversation, live or ended.
+pub(crate) fn is_held(id: &str) -> bool {
+    sessions().contains_key(id)
 }
 
 pub fn snapshot(id: &str) -> Result<AcpSessionSnapshot, String> {

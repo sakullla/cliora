@@ -2070,6 +2070,15 @@ test('Real loopback Direct WS E2EE interop for T2 incremental RPCs (drives, suba
               },
             });
             break;
+          case 'acp_attachment_upload': {
+            const { upload_id, offset, total_bytes, data_base64 } = wire.request.params;
+            const received_bytes = offset + decodeBase64(data_base64).length;
+            sendOk({
+              kind: 'acp_attachment_upload',
+              payload: { upload_id, received_bytes, total_bytes, complete: received_bytes === total_bytes },
+            });
+            break;
+          }
           case 'prompts_list':
             sendOk({
               kind: 'prompts_list',
@@ -2180,6 +2189,27 @@ test('Real loopback Direct WS E2EE interop for T2 incremental RPCs (drives, suba
     });
     assert.equal(sub.payload.sessionId, 'child-9');
     assert.equal(sub.payload.totalItems, 1);
+
+    // Two full chunks of incompressible bytes fit the frame limit and keep their positions.
+    const file = crypto.randomBytes(512 * 1024);
+    for (const offset of [0, 256 * 1024]) {
+      const progress = await engine.invoke('mobile_send_rpc', {
+        hostId,
+        request: {
+          method: 'acp_attachment_upload',
+          params: {
+            upload_id: 'upload-01', name: '日志 1.log', mime_type: 'text/plain', total_bytes: file.length, offset,
+            data_base64: file.subarray(offset, offset + 256 * 1024).toString('base64'),
+          },
+        },
+      });
+      assert.deepEqual(progress, {
+        kind: 'acp_attachment_upload',
+        payload: {
+          upload_id: 'upload-01', received_bytes: offset + 256 * 1024, total_bytes: file.length, complete: offset > 0,
+        },
+      });
+    }
 
     const plist = await engine.invoke('mobile_send_rpc', {
       hostId,

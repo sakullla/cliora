@@ -2,6 +2,8 @@ import type { TurnAction } from '@cliora/lib/acpSendPolicy';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
+  AttachmentUploadChunk,
+  AttachmentUploadPayload,
   AccessDecision,
   AcpCancelWorkItemKind,
   AcpCheckpointList,
@@ -39,6 +41,7 @@ import type {
   HistorySession,
   HostListResponse,
   HostProfileSummary,
+  HostFeature,
   HostStatusPayload,
   HostSyncCursors,
   LaunchCatalogPayload,
@@ -169,6 +172,43 @@ export function isUnsupportedHostMethodError(err: unknown): boolean {
     msg.includes('invalid wire request payload') ||
     msg.includes('unknown rpc method')
   );
+}
+
+/** Whether the desktop names `feature` in its status. An older one names none: hide the function then. */
+export function hostSupports(
+  status: Pick<HostStatusPayload, 'features'> | null | undefined,
+  feature: HostFeature,
+): boolean {
+  return Array.isArray(status?.features) && status.features.includes(feature);
+}
+
+/** The largest decoded chunk of `acpAttachmentUpload`. Mirrors `mobile_protocol::ATTACHMENT_CHUNK_BYTES`. */
+export const ATTACHMENT_CHUNK_BYTES = 256 * 1024;
+/** Mirrors `mobile_protocol::MAX_ATTACHMENT_FILE_BYTES`. */
+export const MAX_ATTACHMENT_FILE_BYTES = 5 * 1024 * 1024;
+/** Pictures and files together in one message. Mirrors `mobile_protocol::MAX_MESSAGE_ATTACHMENTS`. */
+export const MAX_MESSAGE_ATTACHMENTS = 8;
+
+const ATTACHMENT_ERRORS = [
+  'attachment_invalid',
+  'attachment_empty',
+  'attachment_too_large',
+  'attachment_quota_exceeded',
+  'attachment_content_mismatch',
+  'attachment_not_found',
+  'attachment_incomplete',
+  'attachment_already_sent',
+  'attachment_limit',
+  'attachment_unsupported_session',
+  'attachment_storage_failed',
+  'attachment_unavailable',
+] as const;
+export type AttachmentErrorCode = (typeof ATTACHMENT_ERRORS)[number];
+
+/** Why the desktop refused an uploaded file or a message with one. Its message starts with the code. */
+export function attachmentErrorCode(err: unknown): AttachmentErrorCode | null {
+  const code = normalizeCommandError(err).message.split(':', 1)[0];
+  return ATTACHMENT_ERRORS.find((known) => known === code) ?? null;
 }
 
 function getInjectedBridge(): MobileCompanionBridge | null {
@@ -1120,6 +1160,29 @@ export const remoteRpc = {
         method: 'acp_queue_add',
         params: { session_id: sessionId, text, attachments, ...(action && { action: { turn_id: action.turnId, interrupt: action.interrupt } }) },
       }, hostId),
+      'action_ack',
+    ),
+
+  /** Send one chunk. The answer says where to continue, also after a repeated chunk or a gap. */
+  acpAttachmentUpload: async (
+    chunk: AttachmentUploadChunk,
+    hostId?: string | null,
+  ): Promise<AttachmentUploadPayload> =>
+    expectKind(
+      await mobileApi.sendRpc({ method: 'acp_attachment_upload', params: chunk }, hostId),
+      'acp_attachment_upload',
+    ),
+
+  /** Cancel an upload or remove a file that was not sent. Repeating it is harmless. */
+  acpAttachmentDiscard: async (
+    uploadId: string,
+    hostId?: string | null,
+  ): Promise<ActionAckPayload> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        { method: 'acp_attachment_discard', params: { upload_id: uploadId } },
+        hostId,
+      ),
       'action_ack',
     ),
 

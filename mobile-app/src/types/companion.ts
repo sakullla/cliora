@@ -562,6 +562,39 @@ export type OfflineOverviewCache = {
   snapshot: OverviewSnapshotPayload;
 };
 
+/** Names in `HostStatusPayload.features`. A desktop that predates a name does not send it; ignore unknown ones. */
+export type HostFeature = 'reply_marker' | 'attachment_upload' | 'push_preferences';
+
+/**
+ * Mirrors `mobile_protocol::AcpReplyMarker`: what the agent last produced, compared for equality only. Sending a
+ * message, renaming and archiving leave it unchanged. `outcome` is empty while no turn has ended since the desktop
+ * opened or restored the conversation.
+ */
+export type AcpReplyMarker = {
+  message_id?: string | null;
+  length: number;
+  outcome: string;
+  turn_id?: string | null;
+};
+
+/** Mirrors `mobile_protocol::AttachmentUploadPayload`: continue the upload at `received_bytes`. */
+export type AttachmentUploadPayload = {
+  upload_id: string;
+  received_bytes: number;
+  total_bytes: number;
+  complete: boolean;
+};
+
+/** One chunk of an upload. `upload_id` is chosen here: 8 to 64 characters of `[A-Za-z0-9_-]`. */
+export type AttachmentUploadChunk = {
+  upload_id: string;
+  name: string;
+  mime_type: string;
+  total_bytes: number;
+  offset: number;
+  data_base64: string;
+};
+
 /** Mirrors `mobile_protocol::AcpSessionSummary` (lightweight home metadata without full timeline). */
 export type AcpSessionSummary = {
   id: string;
@@ -581,6 +614,10 @@ export type AcpSessionSummary = {
   end_reason: string;
   permission_profile: AcpPermissionProfile;
   permission_profile_locked: boolean;
+  /** The agent's own session id; it survives a restore that changes `id`. Absent on older desktops. */
+  native_id?: string | null;
+  /** Absent on older desktops. */
+  reply_marker?: AcpReplyMarker | null;
 };
 
 /** Mirrors `mobile_protocol::WorkbenchSummaryPayload` (R6, R9). */
@@ -667,6 +704,8 @@ export type HostStatusPayload = {
   keep_awake_enabled: boolean;
   transport: TransportKind;
   server_time: number;
+  /** Optional capabilities, see `HostFeature`. Absent on older desktops. */
+  features?: string[];
 };
 
 export type AcpRevertOutcomePayload = {
@@ -815,6 +854,8 @@ export type RpcRequest =
       params: { session_id: string; request_id: string; action: ElicitationAction; content?: Record<string, unknown> | null };
     }
   | { method: 'acp_queue_add'; params: { session_id: string; action?: { turn_id: string; interrupt: boolean }; text: string; attachments: RemoteAcpAttachment[] } }
+  | { method: 'acp_attachment_upload'; params: AttachmentUploadChunk }
+  | { method: 'acp_attachment_discard'; params: { upload_id: string } }
   | { method: 'acp_queue_update'; params: { session_id: string; item_id: string; text: string } }
   | { method: 'acp_queue_remove'; params: { session_id: string; item_id: string } }
   | { method: 'acp_queue_set_paused'; params: { session_id: string; paused: boolean } }
@@ -961,6 +1002,7 @@ export type RpcResponse =
   | { kind: 'acp_undo_result'; payload: AcpUndoOutcomePayload }
   | { kind: 'acp_permission_rule'; payload: { rule: Record<string, unknown> } }
   | { kind: 'action_ack'; payload: ActionAckPayload }
+  | { kind: 'acp_attachment_upload'; payload: AttachmentUploadPayload }
   | { kind: 'pty_sessions'; payload: { sessions: WorkbenchSession[] } }
   | { kind: 'pty_replay'; payload: PtyReplayPayload }
   | { kind: 'pty_grid'; payload: PtyGridState }

@@ -136,6 +136,25 @@ fn m2_rpcs_roundtrip_and_method_names() {
             AuthzTier::Control,
         ),
         (
+            RpcRequest::AcpAttachmentUpload {
+                upload_id: "upload-0001".into(),
+                name: "日志 100%.log".into(),
+                mime_type: "text/plain".into(),
+                total_bytes: 3,
+                offset: 0,
+                data_base64: "YWJj".into(),
+            },
+            "acp_attachment_upload",
+            AuthzTier::Control,
+        ),
+        (
+            RpcRequest::AcpAttachmentDiscard {
+                upload_id: "upload-0001".into(),
+            },
+            "acp_attachment_discard",
+            AuthzTier::Control,
+        ),
+        (
             RpcRequest::WebPushStatus,
             "web_push_status",
             AuthzTier::ReadOnly,
@@ -458,4 +477,72 @@ fn mdns_wire_codec_roundtrip_and_privacy() {
     let parsed = decode_host_announcement(&pkt, None).expect("parse announcement");
     assert_eq!(parsed, rec);
     assert!(parsed.matches_host_id("0123456789abcdef0123456789abcdef"));
+}
+
+/// Old and new sides read each other: fields one side does not know are ignored, fields it misses
+/// fall back, and the protocol version stays the same.
+#[test]
+fn features_markers_and_uploads_are_optional_in_both_directions() {
+    use mobile_protocol::{
+        AcpSessionSummary, AttachmentUploadPayload, HostStatusPayload, RemoteAcpAttachment,
+        RpcResponse, PROTOCOL_VERSION,
+    };
+    assert_eq!(PROTOCOL_VERSION, 2);
+
+    let old_status = json!({
+        "host_id": "h", "host_name": "Mac", "protocol": "cliora-remote-v2", "app_version": "0.4.302",
+        "permission": "control", "allow_persistent_rules": false, "keep_awake_enabled": true,
+        "transport": "lan", "server_time": 1
+    });
+    let mut status: HostStatusPayload = serde_json::from_value(old_status.clone()).unwrap();
+    assert!(status.features.is_empty());
+    assert_eq!(
+        serde_json::to_value(&status).unwrap(),
+        old_status,
+        "a host without features writes what an older one wrote"
+    );
+    status.features = vec!["reply_marker".into(), "attachment_upload".into()];
+    let mut newer = serde_json::to_value(&status).unwrap();
+    assert_eq!(newer["features"], json!(["reply_marker", "attachment_upload"]));
+    newer["features"] = json!(["something_newer"]);
+    newer["unknown_field"] = json!({ "nested": true });
+    let read: HostStatusPayload = serde_json::from_value(newer).unwrap();
+    assert_eq!(read.features, ["something_newer"]);
+
+    let old_summary = json!({
+        "id": "s1", "tool_id": "codex", "directory": "/repo", "state": "ready", "seq": 4
+    });
+    let summary: AcpSessionSummary = serde_json::from_value(old_summary).unwrap();
+    assert!(summary.reply_marker.is_none() && summary.native_id.is_none());
+    let written = serde_json::to_value(&summary).unwrap();
+    assert!(written.get("reply_marker").is_none() && written.get("native_id").is_none());
+    let marked: AcpSessionSummary = serde_json::from_value(json!({
+        "id": "s1", "tool_id": "codex", "directory": "/repo", "state": "ready", "seq": 4,
+        "native_id": "n1",
+        "reply_marker": { "message_id": "m1", "length": 12, "outcome": "end_turn", "later": 1 }
+    }))
+    .unwrap();
+    let marker = marked.reply_marker.unwrap();
+    assert_eq!((marker.length, marker.outcome.as_str(), marker.turn_id), (12, "end_turn", None));
+
+    let uploaded = RemoteAcpAttachment::Uploaded { upload_id: "upload-0001".into() };
+    let wire = serde_json::to_value(&uploaded).unwrap();
+    assert_eq!(wire, json!({ "type": "uploaded", "upload_id": "upload-0001" }));
+    assert_eq!(serde_json::from_value::<RemoteAcpAttachment>(wire).unwrap(), uploaded);
+    // A path smuggled in beside the id is not part of the message.
+    let smuggled: RemoteAcpAttachment = serde_json::from_value(
+        json!({ "type": "uploaded", "upload_id": "upload-0001", "path": "/etc/passwd" }),
+    )
+    .unwrap();
+    assert_eq!(smuggled, uploaded);
+
+    let answer = RpcResponse::AcpAttachmentUpload(AttachmentUploadPayload {
+        upload_id: "upload-0001".into(),
+        received_bytes: 3,
+        total_bytes: 3,
+        complete: true,
+    });
+    let wire = serde_json::to_value(&answer).unwrap();
+    assert_eq!(wire["kind"], "acp_attachment_upload");
+    assert_eq!(serde_json::from_value::<RpcResponse>(wire).unwrap(), answer);
 }

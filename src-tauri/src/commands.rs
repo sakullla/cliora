@@ -4313,8 +4313,24 @@ pub async fn acp_native_sessions(session_id: String, cursor: Option<String>) -> 
 
 /// Delete one native session from the agent's history (declared capability only).
 #[tauri::command]
-pub async fn acp_delete_native_session(session_id: String, native_id: String) -> Result<(), ApiError> {
-    blocking(move || crate::acp::delete_native_session(&session_id, &native_id).map_err(native_error)).await
+pub async fn acp_delete_native_session(app: AppHandle, session_id: String, native_id: String) -> Result<(), ApiError> {
+    blocking(move || {
+        crate::acp::delete_native_session(&session_id, &native_id).map_err(native_error)?;
+        if let Some(db) = app_database(&app) {
+            crate::mobile_remote::attachments::conversation_deleted(&db, &session_id, &native_id);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Remove files phones uploaded that are past their retention.
+pub(crate) fn upload_cleanup_tick(app: &AppHandle) {
+    if let Some(db) = app_database(app) {
+        if let Err(error) = crate::mobile_remote::attachments::sweep_now(&db) {
+            eprintln!("手机附件清理未完成：{error}");
+        }
+    }
 }
 
 /// Stop the current turn only. The turn stays open until the agent reports its

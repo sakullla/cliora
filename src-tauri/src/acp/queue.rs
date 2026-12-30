@@ -144,6 +144,11 @@ pub struct AcpQueue {
 }
 
 impl QueueState {
+    /// The uploaded files the waiting prompts carry.
+    pub(crate) fn upload_ids(&self) -> impl Iterator<Item = &str> {
+        self.items.iter().flat_map(|item| &item.attachments).filter_map(AcpAttachment::upload_id)
+    }
+
     pub fn view(&self) -> AcpQueue {
         self.view_with(SteerMode::InterruptFallback, false)
     }

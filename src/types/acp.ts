@@ -56,7 +56,11 @@ export type AcpAttachmentLabel = {
 export type AcpAttachment =
   | { type: 'image'; mimeType: string; dataBase64: string }
   | { type: 'audio'; mimeType: string; dataBase64: string }
-  | { type: 'file'; path: string };
+  /** `upload` marks a file a paired phone uploaded: the host resolves it by that id, not by `path`. */
+  | { type: 'file'; path: string; upload?: AcpUploadRef | null };
+
+/** A file a paired phone uploaded: the host's id for it and the file's own name. */
+export type AcpUploadRef = { id: string; name: string };
 
 /** The prompt a fork sends first once the forked session has been resumed: an edited
  *  message, or the original one again (ADR-4). Refused before anything is forked when it

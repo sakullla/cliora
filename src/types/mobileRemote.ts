@@ -164,7 +164,9 @@ export type SecretApprovalReadonlyNotice = {
 export type RemoteAcpAttachment =
   | { type: 'image'; mime_type: string; data_base64: string }
   | { type: 'audio'; mime_type: string; data_base64: string }
-  | { type: 'file'; path: string };
+  | { type: 'file'; path: string }
+  /** A file uploaded with `acp_attachment_upload`; only for a host with the `attachment_upload` feature. */
+  | { type: 'uploaded'; upload_id: string };
 
 export type BatchPermissionDecision = {
   request_id: string;

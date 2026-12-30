@@ -218,7 +218,29 @@ fn saved_baseline(db: &Database, id: &str) -> Result<Option<crate::session_basel
 
 pub fn forget(db: &Database, id: &str) -> Result<(), String> {
     db.with_connection(|conn| conn.execute("DELETE FROM app_settings WHERE key IN (?1, ?2, ?3)",
-        [format!("{PREFIX}{id}"), format!("{QUEUE_PREFIX}{id}"), format!("{}{id}", crate::acp::drafts::KEY_PREFIX)]).map(|_| ()).map_err(|error| error.to_string()))
+        [format!("{PREFIX}{id}"), format!("{QUEUE_PREFIX}{id}"), format!("{}{id}", crate::acp::drafts::KEY_PREFIX)]).map(|_| ()).map_err(|error| error.to_string()))?;
+    // Files a phone uploaded for this conversation have their retention left.
+    // A restore moves them to the new tab before it forgets the old one.
+    crate::mobile_remote::attachments::session_closed(id);
+    Ok(())
+}
+
+/// The uploaded files the stored queues carry: a conversation that is not
+/// restored yet still needs them.
+pub(crate) fn queued_upload_ids(db: &Database) -> Result<HashSet<String>, String> {
+    db.with_read_connection(|conn| {
+        let mut statement = conn.prepare("SELECT value FROM app_settings WHERE substr(key,1,?1)=?2").map_err(|error| error.to_string())?;
+        let rows = statement.query_map(rusqlite::params![QUEUE_PREFIX.len() as i64, QUEUE_PREFIX], |row| row.get::<_, String>(0)).map_err(|error| error.to_string())?;
+        let mut ids = HashSet::new();
+        for text in rows {
+            let text = text.map_err(|error| error.to_string())?;
+            // An unreadable queue is not restored either (`load_queue`).
+            if let Ok(state) = serde_json::from_str::<crate::acp::queue::QueueState>(&text) {
+                ids.extend(state.upload_ids().map(str::to_owned));
+            }
+        }
+        Ok(ids)
+    })
 }
 
 /// Keep a local conversation's waiting prompts; an empty queue leaves nothing.
@@ -301,6 +323,9 @@ pub fn remap_grid_layout(db: &Database, restored: &HashMap<String, String>) -> R
 /// The user closed a conversation tab: end the agent and drop its restore
 /// record once the end is confirmed. A failed SSH call keeps the recovery key.
 pub fn close_conversation(db: &Database, id: &str) -> Result<(), String> {
+    // Known only while the conversation is live, and needed when its history
+    // entry is deleted later.
+    crate::mobile_remote::attachments::note_native(id, crate::acp::native_session_id(id).as_deref());
     crate::acp::close(id)?;
     forget(db, id)
 }
@@ -980,6 +1005,12 @@ fn restore_conversation_items(
                 let _ = forget(db, &id);
                 return Err(error);
             }
+            let owner = |session_id: &str| crate::mobile_remote::attachments::Owner {
+                session_id: session_id.to_owned(),
+                tool_id: session.tool_id.clone(),
+                native_id: resume.1.clone(),
+            };
+            crate::mobile_remote::attachments::session_restored(&session.id, &owner(&id));
             let cleanup = if session.ssh_owner.is_some() {
                 crate::acp::detach(&session.id);
                 Ok(())
@@ -990,6 +1021,7 @@ fn restore_conversation_items(
             };
             if let Err(error) = cleanup.and_then(|()| forget(db, &session.id)) {
                 discard_attempt();
+                crate::mobile_remote::attachments::session_restored(&id, &owner(&session.id));
                 let _ = forget(db, &id);
                 return Err(error);
             }
@@ -1030,6 +1062,29 @@ mod tests {
         assert_eq!(list(&db).unwrap()[0].id, "tab");
         forget(&db, "tab").unwrap();
         assert!(list(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn uploads_in_a_stored_queue_are_found_until_the_record_is_forgotten() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("restore.db")).unwrap();
+        let session: SavedSession = serde_json::from_str(
+            r#"{"id":"tab","toolId":"codex","projectId":null,"directory":"/work","mode":"normal","interaction":"acp","startedAt":1,"stoppedAt":null,"nativeId":"n1","accountId":null,"contextId":null}"#,
+        )
+        .unwrap();
+        save(&db, &session).unwrap();
+        let queue: crate::acp::queue::QueueState = serde_json::from_value(serde_json::json!({ "items": [{
+            "id": "q1", "text": "看", "attachments": [
+                { "type": "file", "path": "/work/plain.txt" },
+                { "type": "file", "path": "/uploads/x/y.log", "upload": { "id": "stored-1", "name": "日志.log" } },
+            ],
+        }] }))
+        .unwrap();
+        save_queue(&db, "tab", &queue).unwrap();
+        assert_eq!(load_queue(&db, "tab").unwrap(), Some(queue));
+        assert_eq!(queued_upload_ids(&db).unwrap(), HashSet::from(["stored-1".to_owned()]));
+        forget(&db, "tab").unwrap();
+        assert!(queued_upload_ids(&db).unwrap().is_empty());
     }
 
     /// A record stored while MCP values were still written loses them on the

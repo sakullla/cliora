@@ -4194,6 +4194,8 @@ test('all remoteRpc helpers explicitly forward hostId, applyDiscoveredHostRoute 
           switch (method) {
             case 'acp_get_media':
               return { kind: 'acp_media', payload: { mime_type: 'image/png', data_base64: '' } };
+            case 'acp_attachment_upload':
+              return { kind: 'acp_attachment_upload', payload: { upload_id: 'upload-01', received_bytes: 1, total_bytes: 1, complete: true } };
             case 'acp_list_files':
               return { kind: 'acp_files', payload: { files: { files: [], truncated: false } } };
             case 'acp_subagent_history':
@@ -4250,6 +4252,8 @@ test('all remoteRpc helpers explicitly forward hostId, applyDiscoveredHostRoute 
     await remoteRpc.acpForkSession('s1', { sourceNativeId: 'n1' }, h);
     await remoteRpc.acpRespondAccess('s1', 'req-1', 'once', h);
     await remoteRpc.acpRespondElicitation('s1', 'req-2', 'accept', {}, h);
+    await remoteRpc.acpAttachmentUpload({ upload_id: 'upload-01', name: 'a', mime_type: '', total_bytes: 1, offset: 0, data_base64: 'YQ==' }, h);
+    await remoteRpc.acpAttachmentDiscard('upload-01', h);
     await remoteRpc.acpQueueUpdate('s1', 'q1', 'edited', h);
     await remoteRpc.acpQueueRemove('s1', 'q1', h);
     await remoteRpc.acpQueueSetPaused('s1', true, h);
@@ -4270,7 +4274,7 @@ test('all remoteRpc helpers explicitly forward hostId, applyDiscoveredHostRoute 
     await remoteRpc.overviewHistoryDetail('h1', 'claude', h);
     await remoteRpc.overviewUsageReport(7, h);
 
-    assert.equal(recorded.length, 34);
+    assert.equal(recorded.length, 36);
     for (const entry of recorded) {
       assert.equal(entry.cmd, 'mobile_send_rpc');
       assert.equal(entry.args.hostId, h, `missing hostId for ${entry.args?.request?.method}`);
@@ -4635,5 +4639,65 @@ test('WebCompanionEngine Relay Pong timeout closes blackholed waiting_room and a
     assert.equal(engine.getConnectionStatus().state, 'connected');
   } finally {
     engine.dispose();
+  }
+});
+
+test('features, reply markers and uploads are read from a newer desktop and absent on an older one', async () => {
+  const { createHarness } = await import('../ui/mobile/harness.ts');
+  const { attachmentErrorCode, hostSupports, isUnsupportedHostMethodError } = await import('../../mobile-app/src/lib/mobileClient.ts');
+  const previousWindow = globalThis.window;
+  const use = (desktop) => {
+    globalThis.window = {
+      __CLIORA_MOBILE_BRIDGE__: {
+        invoke: async (_cmd, args) => {
+          const answer = await desktop.reply(args.request);
+          if (answer.status === 'err') throw answer.error;
+          return answer.data;
+        },
+      },
+    };
+    return desktop;
+  };
+  const chunk = (offset, text, total = 6) => ({
+    upload_id: 'upload-01', name: '../日志 1.log', mime_type: 'text/plain', total_bytes: total, offset, data_base64: btoa(text),
+  });
+  const markerOf = async () => (await remoteRpc.workbenchSummary('h')).acp_sessions[0].reply_marker;
+  const refusal = (promise) => promise.then(() => assert.fail('expected a refusal'), (error) => error);
+  try {
+    const desktop = use(createHarness({ webHostId: 'h' }));
+    const status = await remoteRpc.hostStatus('h');
+    assert.ok(hostSupports(status, 'reply_marker') && hostSupports(status, 'attachment_upload'));
+    assert.equal(hostSupports(status, 'push_preferences'), false);
+
+    const first = await markerOf();
+    await remoteRpc.acpSendPrompt('acp-main', 'my own message', [], 'h');
+    assert.deepEqual(await markerOf(), first, 'an own message leaves the marker alone');
+    desktop.finishReply('acp-main', { text: 'a new reply' });
+    const replied = await markerOf();
+    assert.notDeepEqual(replied, first);
+    desktop.finishReply('acp-main', { outcome: 'failed' });
+    assert.equal((await markerOf()).outcome, 'failed');
+
+    assert.equal((await remoteRpc.acpAttachmentUpload(chunk(0, 'abc'), 'h')).received_bytes, 3);
+    assert.equal((await remoteRpc.acpAttachmentUpload(chunk(0, 'abc'), 'h')).received_bytes, 3);
+    assert.equal(attachmentErrorCode(await refusal(remoteRpc.acpAttachmentUpload(chunk(0, 'xyz'), 'h'))), 'attachment_content_mismatch');
+    const uploaded = [{ type: 'uploaded', upload_id: 'upload-01' }];
+    assert.equal(attachmentErrorCode(await refusal(remoteRpc.acpSendPrompt('acp-main', 'see', uploaded, 'h'))), 'attachment_incomplete');
+    assert.equal((await remoteRpc.acpAttachmentUpload(chunk(3, 'def'), 'h')).complete, true);
+    await remoteRpc.acpSendPrompt('acp-main', 'see', uploaded, 'h');
+    assert.deepEqual(desktop.getUploads().map(({ name, bytes }) => [name, bytes]), [['日志 1.log', 'abcdef']]);
+    assert.equal(attachmentErrorCode(await refusal(remoteRpc.acpAttachmentDiscard('upload-01', 'h'))), 'attachment_already_sent');
+    assert.equal(attachmentErrorCode(new Error('something else')), null);
+
+    use(createHarness({ webHostId: 'h', legacyHost: true }));
+    const legacy = await remoteRpc.hostStatus('h');
+    assert.equal('features' in legacy, false);
+    assert.equal(hostSupports(legacy, 'reply_marker'), false);
+    const session = (await remoteRpc.workbenchSummary('h')).acp_sessions[0];
+    assert.equal('reply_marker' in session || 'native_id' in session, false);
+    assert.ok(isUnsupportedHostMethodError(await refusal(remoteRpc.acpAttachmentUpload(chunk(0, 'abc'), 'h'))));
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
   }
 });
