@@ -12,7 +12,7 @@ import { Badge, Button, Card, StatusBadge, Switch } from '../../components/ui';
 import styles from './Sync.module.css';
 import { ConflictCenter } from './ConflictCenter';
 import { SettingsSubView } from './SettingsLayout';
-import { MIN_PASSPHRASE, Metric, Notice, PassphraseField, TextField, TransferList, endpointHost, relativeTime, useKindLabel } from './syncParts';
+import { MIN_PASSPHRASE, Metric, Notice, PassphraseField, TextField, TransferList, endpointHost, relativeTime, useKindLabel, webdavAddressError } from './syncParts';
 
 const PREVIEW_LIMIT = 4;
 const PHASES = ['connect', 'compare', 'transfer', 'apply'] as const;
@@ -97,45 +97,127 @@ function sameDirectory(left: string, right: string) {
   return normalize(left) === normalize(right);
 }
 
-export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { active: boolean; editing: boolean; onEdit: (editing: boolean) => void; revision?: number }) {
+function failureText(reason: unknown, fallback: string) {
+  if (typeof reason === 'string') return reason.trim() || fallback;
+  if (reason && typeof reason === 'object' && 'message' in reason && typeof reason.message === 'string') return reason.message.trim() || fallback;
+  return fallback;
+}
+
+export function WebdavSettings({ active, editing, onEdit, busy, setBusy, revision = 0 }: {
+  active: boolean;
+  editing: boolean;
+  onEdit: (editing: boolean) => void;
+  busy: boolean;
+  setBusy: (value: boolean) => void;
+  revision?: number;
+}) {
   const { t, i18n } = useTranslation();
   const kindLabel = useKindLabel();
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [setup, setSetup] = useState<WebdavSetup>(emptySetup());
-  const [busy, setBusy] = useState(false);
   const [center, setCenter] = useState<{ open: boolean; focusKey: string | null }>({ open: false, focusKey: null });
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [run, setRun] = useState<SyncRun | null>(null);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [localOnlyExpanded, setLocalOnlyExpanded] = useState(false);
+  const issuePanel = useRef<HTMLElement>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
-  useEffect(() => {
-    if (!active || !nativeAvailable) return;
-    let alive = true;
-    void native.getWebdavStatus().then((next) => {
-      if (!alive) return;
-      setStatus(next);
-      if (next.endpoint) setSetup((old) => ({ ...old, endpoint: next.endpoint ?? '', enabled: next.enabled, encryptionPassword: '', previousEncryptionPassword: '' }));
-    }).catch((reason: { message?: string }) => { if (alive) setError(reason.message ?? t('settings.webdav.statusFailed')); });
-    void native.listProjects().then((next) => {
-      if (!alive) return;
+  const [readError, setReadError] = useState('');
+  const [projectError, setProjectError] = useState('');
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const statusGeneration = useRef(0);
+  const projectGeneration = useRef(0);
+  const editorTrigger = useRef<HTMLButtonElement>(null);
+  const focusTrigger = useRef(false);
+
+  async function loadProjects() {
+    const request = ++projectGeneration.current;
+    setProjectsLoading(true);
+    setProjectError('');
+    try {
+      const next = await native.listProjects();
+      if (projectGeneration.current !== request) return;
       setProjects(next);
       setProjectsLoaded(true);
-    }).catch(() => { if (alive) setProjectsLoaded(true); });
-    return () => { alive = false; };
+    } catch {
+      if (projectGeneration.current !== request) return;
+      setProjectsLoaded(false);
+      setProjects([]);
+      setProjectError(t('settings.webdav.projectsFailed'));
+    } finally {
+      if (projectGeneration.current === request) setProjectsLoading(false);
+    }
+  }
+
+  async function refreshStatus() {
+    const request = ++statusGeneration.current;
+    try {
+      const next = await native.getWebdavStatus();
+      if (statusGeneration.current !== request) return;
+      setReadError('');
+      setStatus(next);
+    } catch (reason) {
+      if (statusGeneration.current === request) setReadError(failureText(reason, t('settings.webdav.statusFailed')));
+    }
+  }
+
+  useEffect(() => {
+    if (!active || !nativeAvailable) return;
+    void refreshStatus();
+    void loadProjects();
+    return () => {
+      statusGeneration.current += 1;
+      projectGeneration.current += 1;
+    };
   }, [active, revision]);
 
-  async function configure() {
+  useEffect(() => {
+    if (!editing && active && focusTrigger.current && !busy && !run?.open) {
+      focusTrigger.current = false;
+      editorTrigger.current?.focus();
+    }
+  }, [editing, active, busy, run?.open]);
+
+  function beginAction() {
+    statusGeneration.current += 1;
+    setBusy(true);
+    setReadError('');
+    setError('');
+    setMessage('');
+  }
+
+  function editSetup() {
+    if (busy || !status) return;
+    setSetup(emptySetup(status.endpoint ?? '', status.configured ? status.enabled : true));
+    setError('');
+    setMessage('');
+    onEdit(true);
+  }
+
+  function cancelSetup() {
     if (busy) return;
-    setBusy(true); setError(''); setMessage('');
+    setSetup(emptySetup());
+    setError('');
+    focusTrigger.current = true;
+    onEdit(false);
+  }
+
+  function updateSetup(patch: Partial<WebdavSetup>) {
+    setError('');
+    setSetup((current) => ({ ...current, ...patch }));
+  }
+
+  async function configure() {
+    if (!canSave) return;
+    beginAction();
     try {
       // An empty encryption password tells the engine to use the connection password.
-      const request = { ...setup, encryptionPassword: '', previousEncryptionPassword: '' };
+      const request = { ...setup, endpoint: setup.endpoint.trim(), username: setup.username.trim(), encryptionPassword: '', previousEncryptionPassword: '' };
       let next = await native.configureWebdav(request);
       if ('replacementSpaceId' in next) {
         const accepted = await confirmAction(t('settings.webdav.replaceSpaceDetail', { endpoint: request.endpoint }), () => mounted.current, {
@@ -145,19 +227,19 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
         next = await native.configureWebdav({ ...request, confirmedSpaceId: next.replacementSpaceId });
         if ('replacementSpaceId' in next) throw new Error(t('settings.webdav.configureFailed'));
       }
-      setStatus(next); onEdit(false);
+      setStatus(next); setReadError(''); onEdit(false);
       setSetup(emptySetup(next.endpoint ?? '', next.enabled));
       setMessage(t('settings.webdav.configured'));
       if (next.enabled) await executeSync();
-    } catch (reason) { setError((reason as { message?: string }).message ?? t('settings.webdav.configureFailed')); }
+    } catch (reason) { setError(failureText(reason, t('settings.webdav.configureFailed'))); }
     finally { setBusy(false); }
   }
 
   async function toggleEnabled() {
     if (busy || !status) return;
-    setBusy(true); setError('');
+    beginAction();
     try { setStatus(await native.setWebdavEnabled(!status.enabled)); }
-    catch (reason) { setError((reason as { message?: string }).message ?? t('settings.webdav.toggleFailed')); }
+    catch (reason) { setError(failureText(reason, t('settings.webdav.toggleFailed'))); }
     finally { setBusy(false); }
   }
 
@@ -187,9 +269,9 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
       return next;
     } catch (reason) {
       if (mounted.current) {
-        setError((reason as { message?: string }).message ?? t('settings.webdav.syncFailed'));
+        setError(failureText(reason, t('settings.webdav.syncFailed')));
         setRun(null);
-        void native.getWebdavStatus().then((next) => { if (mounted.current) setStatus(next); }).catch(() => {});
+        await refreshStatus();
       }
       return null;
     } finally { stop?.(); }
@@ -197,7 +279,7 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
 
   async function syncNow() {
     if (busy) return;
-    setBusy(true); setError(''); setMessage('');
+    beginAction();
     try { await executeSync(); }
     finally { if (mounted.current) setBusy(false); }
   }
@@ -214,52 +296,49 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
     if (busy) return false;
     if (deleted && !await confirmAction(t('settings.webdav.confirmDelete'), () => mounted.current, { title: t('settings.webdav.confirmDeleteTitle'), confirmLabel: t('settings.webdav.deleteLocal'), destructive: true })) return false;
     const label = status?.conflicts.find(item => item.key === key)?.label ?? '';
-    setBusy(true); setError(''); setMessage('');
+    beginAction();
     try {
       setStatus(await native.resolveWebdavConflict(key, versionId));
       if (options.announce !== false) setMessage(deleted ? t('settings.webdav.acceptedDelete', { label }) : versionId ? t('settings.webdav.usedRemote', { label }) : t('settings.webdav.keptLocal', { label }));
       return true;
     }
-    catch (reason) { setError((reason as { message?: string }).message ?? t('settings.webdav.resolveFailed')); return false; }
+    catch (reason) {
+      await refreshStatus();
+      throw new Error(failureText(reason, t('settings.webdav.resolveFailed')));
+    }
     finally { setBusy(false); }
   }
 
   async function chooseDirectory(project: Project) {
     if (busy) return;
-    const picked = await open({ title: t('settings.webdav.chooseDirectoryTitle'), directory: true, multiple: false });
-    if (typeof picked !== 'string') return;
-    setBusy(true); setError('');
+    beginAction();
     try {
+      const picked = await open({ title: t('settings.webdav.chooseDirectoryTitle'), directory: true, multiple: false });
+      if (typeof picked !== 'string' || !mounted.current) return;
       const updated = await native.relinkProject(project.id, picked);
       setProjects((current) => current.map((item) => item.id === updated.id ? updated : item));
-      setStatus(await native.getWebdavStatus());
       setMessage(t('settings.webdav.directoryLinked', { name: updated.name }));
-    } catch (reason) { setError((reason as { message?: string }).message ?? t('settings.webdav.relinkFailed')); }
-    finally { setBusy(false); }
+      await refreshStatus();
+    } catch (reason) {
+      setError(failureText(reason, t('settings.webdav.relinkFailed')));
+      await refreshStatus();
+    } finally { setBusy(false); }
   }
 
   function blockerCleared(next: SyncStatus | null | undefined, key: string) {
     return !!next && Array.isArray(next.blockers) && !next.blockers.some((item) => item.key === key);
   }
 
-  async function refreshStatus() {
-    try {
-      const next = await native.getWebdavStatus();
-      if (mounted.current) setStatus(next);
-    } catch { /* The action error stays visible when status cannot be refreshed. */ }
-  }
-
   async function retryStatus() {
     if (busy) return;
-    setBusy(true); setError('');
-    try { setStatus(await native.getWebdavStatus()); }
-    catch (reason) { setError((reason as { message?: string }).message ?? t('settings.webdav.statusFailed')); }
+    beginAction();
+    try { await refreshStatus(); }
     finally { if (mounted.current) setBusy(false); }
   }
 
   async function retryNative(blocker: RestoreBlocker) {
     if (busy) return;
-    setBusy(true); setError(''); setMessage('');
+    beginAction();
     try {
       const next = await native.retryRestoreBlocker(blocker.key);
       if (blockerCleared(next, blocker.key)) {
@@ -293,7 +372,7 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
   async function relogin(blocker: RestoreBlocker) {
     if (busy) return;
     const id = blocker.key.startsWith('account:') ? blocker.key.slice('account:'.length) : '';
-    setBusy(true); setError(''); setMessage('');
+    beginAction();
     try {
       const accounts = await native.listAccounts();
       const account = accounts.find((item) => item.id === id);
@@ -314,7 +393,7 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
       }
       setMessage(t('settings.webdav.reloginStarted'));
     } catch (reason) {
-      setError((reason as { message?: string }).message ?? t('settings.webdav.reloginFailed'));
+      setError(failureText(reason, t('settings.webdav.reloginFailed')));
       await refreshStatus();
     } finally { setBusy(false); }
   }
@@ -327,15 +406,15 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
       setError(t('settings.webdav.writeFailed'));
       return;
     }
-    setBusy(true); setError(''); setMessage('');
+    beginAction();
     try {
       const updated = await native.relinkProject(project.id, project.path);
       setProjects((current) => current.map((item) => item.id === updated.id ? updated : item));
-      setStatus(await native.getWebdavStatus());
+      await refreshStatus();
       setMessage(t('settings.webdav.directoryWritten', { label: blocker.label }));
     } catch (reason) {
-      setError((reason as { message?: string }).message ?? t('settings.webdav.writeFailed'));
-      void native.getWebdavStatus().then((next) => { if (mounted.current) setStatus(next); }).catch(() => {});
+      setError(failureText(reason, t('settings.webdav.writeFailed')));
+      await refreshStatus();
     } finally { setBusy(false); }
   }
 
@@ -378,18 +457,19 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
 
   function summary(activity: Activity, conflictCount: number, localOnlyCount = 0) {
     const moved = Math.max(activity.uploaded + activity.downloaded, activity.transfers.length);
-    const headline = conflictCount > 0 && moved === 0
-      ? t('settings.webdav.conflictsLeft', { count: conflictCount })
-      : moved === 0
-        ? t('settings.webdav.alreadyAligned')
-        : t('settings.webdav.syncedSome', { count: moved });
+    if (moved === 0 && applyCount + conflictCount > 0) return {
+      moved,
+      headline: conflictCount ? t('settings.webdav.conflictsLeft', { count: conflictCount }) : t('settings.webdav.blockerOnly', { count: applyCount }),
+      detail: t('settings.webdav.conflictOnly', { count: activity.compared }),
+    };
+    const headline = moved === 0 ? t('settings.webdav.alreadyAligned') : t('settings.webdav.syncedSome', { count: moved });
     const detail = moved === 0
       ? (activity.compared > 0 ? t('settings.webdav.alreadyAlignedDetail', { count: activity.compared }) : t('settings.webdav.emptyTransfer'))
       : t('settings.webdav.syncedSomeDetail', { downloaded: activity.downloaded, uploaded: activity.uploaded });
     if (localOnlyCount > 0) return {
       moved,
       headline: t('settings.webdav.syncLimited', { count: localOnlyCount }),
-      detail: t('settings.webdav.syncLimitedDetail', { count: localOnlyCount, downloaded: activity.downloaded, uploaded: activity.uploaded }) + (conflictCount ? ` ${t('settings.webdav.conflictsLeft', { count: conflictCount })}` : ''),
+      detail: t('settings.webdav.syncLimitedDetail', { count: localOnlyCount, downloaded: activity.downloaded, uploaded: activity.uploaded }),
     };
     return { moved, headline, detail };
   }
@@ -415,12 +495,26 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
     </div>;
   }
 
-  function resultView(activity: Activity | null, headline: string, detail: string, conflictCount: number, moved: number, onClose: () => void) {
+  function resultActions(onClose: () => void) {
+    return <>
+      {itemIssues && <Button onClick={onClose}>{t('settings.webdav.progressClose')}</Button>}
+      <Button variant="primary" data-dialog-save onClick={() => {
+        onClose();
+        if (conflicts.length) setCenter({ open: true, focusKey: conflicts[0].key });
+        else if (applyCount) requestAnimationFrame(() => {
+          issuePanel.current?.focus({ preventScroll: true });
+          issuePanel.current?.scrollIntoView({ block: 'start' });
+        });
+      }}>{t(conflicts.length ? 'settings.webdav.showConflicts' : applyCount ? 'settings.webdav.actionNext' : 'settings.webdav.progressClose')}</Button>
+    </>;
+  }
+
+  function resultView(activity: Activity | null, headline: string, detail: string, conflictCount: number, moved: number) {
     const received = activity?.transfers.filter((item) => item.direction === 'download') ?? [];
     const sent = activity?.transfers.filter((item) => item.direction !== 'download') ?? [];
     return <div className={`sync-dialog sync-activity ${styles.dialogBody}`}>
       <div className={styles.result}>
-        <span className={styles.resultMark} data-tone={conflictCount > 0 ? 'warn' : undefined} aria-hidden="true"><Icon name={conflictCount > 0 ? 'alert' : 'check'} size={24} /></span>
+        <span className={styles.resultMark} data-tone={itemIssues ? 'warn' : undefined} aria-hidden="true"><Icon name={itemIssues ? 'alert' : 'check'} size={24} /></span>
         <div className={styles.resultCopy}>
           <p className={styles.headline}>{headline}</p>
           <p className={styles.detail}>{detail}</p>
@@ -430,7 +524,7 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
       {conflictCount > 0 && moved > 0 && <p className={styles.note}><Icon name="alert" size={14} />{t('settings.webdav.conflictsLeft', { count: conflictCount })}</p>}
       {!!received.length && <div className={styles.group}><h3><span>{t('settings.webdav.receivedTitle')}</span><Badge>{received.length}</Badge></h3><TransferList items={received} /></div>}
       {!!sent.length && <div className={styles.group}><h3><span>{t('settings.webdav.uploadedTitle')}</span><Badge>{sent.length}</Badge></h3><TransferList items={sent} /></div>}
-      <div className={styles.dialogFoot}><Button variant="primary" data-dialog-save onClick={onClose}>{t('settings.webdav.progressClose')}</Button></div>
+      {applyCount > 0 && (moved > 0 || conflictCount > 0) && <p className={styles.note}>{t('settings.webdav.blockerOnly', { count: applyCount })}</p>}
     </div>;
   }
 
@@ -455,14 +549,15 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
       ? t('settings.webdav.issueWhyConflicts', { count: conflicts.length })
       : t('settings.webdav.issueWhyApply', { count: applyCount });
   const passwordShort = setup.authPassword.length < MIN_PASSPHRASE;
-  const canSave = nativeAvailable && !busy && !!setup.endpoint && !!setup.username && !passwordShort;
+  const addressError = webdavAddressError(setup.endpoint);
+  const canSave = nativeAvailable && !busy && !!setup.endpoint.trim() && !addressError && !!setup.username.trim() && !passwordShort;
   const last = status?.lastSuccess ? relativeTime(status.lastSuccess, i18n.language) : null;
   const host = endpointHost(status?.endpoint);
   const activity = activityOf(status);
   const activitySummary = activity ? summary(activity, conflicts.length, localOnly.length) : null;
   const hiddenTransfers = Math.max(0, (activity?.transfers.length ?? 0) - PREVIEW_LIMIT);
   const receiptAt = status?.receipt?.at ? relativeTime(status.receipt.at, i18n.language) : null;
-  const resultActivity = run?.result ? activityOf(run.result) : null;
+  const resultActivity = run?.result ? activityOf(run.result) ?? { compared: 0, uploaded: 0, downloaded: 0, transfers: [] } : null;
   const resultSummary = resultActivity ? summary(resultActivity, run?.result?.conflicts.length ?? 0, run?.result?.localOnly?.length ?? 0) : null;
   const phaseLabels = [t('settings.webdav.phaseConnect'), t('settings.webdav.phaseCompare'), t('settings.webdav.phaseTransfer'), t('settings.webdav.phaseApply')];
   const tone = !status?.configured ? 'idle' : status.lastError ? 'danger' : !status.enabled ? 'paused' : itemIssues ? 'warning' : 'ok';
@@ -473,18 +568,19 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
   </span>;
 
   return <section className={styles.column} id="webdav-sync-section" aria-label={t('settings.webdav.title')}>
-    {editing ? <SettingsSubView title={status?.configured ? t('settings.webdav.editTitle') : t('settings.webdav.configure')} hint={t('settings.webdav.dialogHint')}
-      onBack={() => onEdit(false)} backDisabled={busy}>
+    {editing ? <SettingsSubView title={status?.configured ? t('settings.webdav.editTitle') : t('settings.webdav.configure')} hint={t('settings.webdav.securityNote')}
+      onBack={cancelSetup} backDisabled={busy}>
       <form className={`sync-dialog ${styles.dialogBody}`} onSubmit={(event) => { event.preventDefault(); if (canSave) void configure(); }}>
-        <TextField label={t('settings.webdav.endpoint')} icon="globe" type="url" value={setup.endpoint} placeholder="https://dav.example.com/cliora/" autoComplete="url" hint={t('settings.webdav.endpointHint')} autoFocus={!setup.endpoint} onChange={(event) => setSetup({ ...setup, endpoint: event.target.value })} />
-        <TextField label={t('settings.webdav.username')} icon="user" value={setup.username} autoComplete="username" autoFocus={!!setup.endpoint} onChange={(event) => setSetup({ ...setup, username: event.target.value })} />
-        <PassphraseField label={t('settings.webdav.password')} value={setup.authPassword} autoComplete="new-password" placeholder={t('settings.webdav.passwordPlaceholder')} meter
-          hint={passwordShort ? t('settings.webdav.passwordMore', { count: Math.max(0, MIN_PASSPHRASE - setup.authPassword.length) }) : t('settings.webdav.passwordOk')}
-          onChange={(value) => setSetup({ ...setup, authPassword: value, encryptionPassword: '', previousEncryptionPassword: '' })} />
-        <div className={styles.callout}><Icon name="shield" size={16} /><span>{t('settings.webdav.securityNote')}</span></div>
-        {error && <Notice tone="error">{error}</Notice>}
-        <div className={styles.dialogFoot}>
-          <Button disabled={busy} onClick={() => onEdit(false)}>{t('common.dialog.cancel')}</Button>
+        <TextField disabled={busy} aria-invalid={!!addressError} label={t('settings.webdav.endpoint')} icon="globe" type="url" value={setup.endpoint} placeholder="https://dav.example.com/cliora/" autoComplete="url" hint={addressError ? t(addressError) : t('settings.webdav.endpointHint')} autoFocus={!setup.endpoint} onChange={(event) => updateSetup({ endpoint: event.target.value })} />
+        <div className={styles.userFields}>
+          <TextField disabled={busy} label={t('settings.webdav.username')} icon="user" value={setup.username} autoComplete="username" autoFocus={!!setup.endpoint} onChange={(event) => updateSetup({ username: event.target.value })} />
+          <PassphraseField disabled={busy} label={t('settings.webdav.password')} value={setup.authPassword} autoComplete="new-password" placeholder={t('settings.webdav.passwordPlaceholder')} meter
+            hint={passwordShort ? t('settings.webdav.passwordMore', { count: Math.max(0, MIN_PASSPHRASE - setup.authPassword.length) }) : t('settings.webdav.passwordOk')}
+            onChange={(value) => updateSetup({ authPassword: value })} />
+        </div>
+        <div className={`${styles.dialogFoot} ${styles.formFoot}`}>
+          {error && <Notice tone="error">{error}</Notice>}
+          <Button disabled={busy} onClick={cancelSetup}>{t('common.dialog.cancel')}</Button>
           <Button type="submit" variant="primary" data-dialog-save disabled={!canSave}>{busy ? t('settings.webdav.verifying') : t('settings.webdav.save')}</Button>
         </div>
       </form>
@@ -492,26 +588,28 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
     {status?.configured ? <Card className={styles.hero} data-tone={tone}>
       <div className={styles.heroTop}>
         <div className={styles.heroCopy}>
-          <div className={styles.heroTitle}><h2>{t('settings.webdav.title')}</h2><StatusBadge dot domain="sync" state={status.lastError ? 'error' : status.enabled ? 'on' : 'off'} />{readiness}</div>
+          <div className={styles.heroTitle}><h2>{t('settings.webdav.title')}</h2><StatusBadge dot domain="sync" state={status.lastError ? 'error' : status.enabled ? 'on' : 'off'} />{!status.lastError && readiness}</div>
           <p className={styles.heroMeta}>
             <span title={last?.absolute}>{last ? t('settings.webdav.lastSuccess', { time: last.text }) : t('settings.webdav.neverSynced')}</span>
             {host && <span title={t('settings.webdav.serverTitle')}>{host}</span>}
           </p>
         </div>
-        {!status.lastError && <span className={styles.actions}>
-          <Button disabled={busy} onClick={() => onEdit(true)}>{t('settings.webdav.editConnection')}</Button>
-          <Button variant="primary" disabled={busy} icon={<span className={styles.spin} data-active={syncing || undefined}><Icon name="refresh" size={14} /></span>} onClick={() => void syncNow()}>{syncing ? t('settings.webdav.syncing') : t('settings.webdav.syncNow')}</Button>
+        {syncing ? <Button variant="primary" icon={<span className={styles.spin} data-active><Icon name="refresh" size={14} /></span>}
+          onClick={() => setRun(current => current && { ...current, open: true, dismissed: false })}>{t('settings.webdav.showRun')}</Button> : !status.lastError && <span className={styles.actions}>
+          <Button disabled={busy} ref={editorTrigger} onClick={editSetup}>{t('settings.webdav.editConnection')}</Button>
+          <Button variant="primary" disabled={busy} icon={<Icon name="refresh" size={14} />} onClick={() => void syncNow()}>{t('settings.webdav.syncNow')}</Button>
         </span>}
       </div>
       {!status.enabled && !status.lastError && <p className={styles.heroNote}>{t('settings.webdav.pausedNote')}</p>}
-      {status.lastError && <div className={styles.heroError}>
+      {status.lastError && !syncing && <div className={styles.heroError}>
         <Icon name="alert" size={16} />
         <span className={styles.heroErrorText}>{t('settings.webdav.syncFailureDetail', { error: status.lastError })}</span>
         <span className={styles.actions}>
           <Button disabled={busy} icon={<Icon name="refresh" size={14} />} onClick={() => void syncNow()}>{t('settings.webdav.retry')}</Button>
-          <Button disabled={busy} onClick={() => onEdit(true)}>{t('settings.webdav.editConnection')}</Button>
+          <Button disabled={busy} ref={editorTrigger} onClick={editSetup}>{t('settings.webdav.editConnection')}</Button>
         </span>
       </div>}
+      {syncing && run && <span className={styles.runHint} role="status">{progressText(run)}</span>}
       {!!status.pendingChanges && <p className={styles.heroNote}>{t('settings.webdav.pendingUpload', { count: status.pendingChanges })}</p>}
       <Switch className={styles.autoSync} checked={status.enabled} disabled={busy} onChange={() => void toggleEnabled()} title={t('settings.webdav.autoSyncHint')}
         label={<span className={styles.switchText}><strong>{t('settings.webdav.autoSync')}</strong><small>{t('settings.webdav.autoSyncHint')}</small></span>} />
@@ -541,32 +639,24 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
       </ul>
       <div className={styles.heroFoot}>
         {itemIssues ? readiness : <small className={styles.footHint}>{t('settings.webdav.notConnectedHint')}</small>}
-        <span className={styles.actions}><Button variant="primary" icon={<Icon name="link" size={14} />} onClick={() => onEdit(true)}>{t('settings.webdav.configure')}</Button></span>
+        <span className={styles.actions}><Button variant="primary" disabled={busy} icon={<Icon name="link" size={14} />} ref={editorTrigger} onClick={editSetup}>{t('settings.webdav.configure')}</Button></span>
       </div>
-    </Card> : <Card className={styles.hero} data-tone={error ? 'danger' : 'idle'}>
+    </Card> : <Card className={styles.hero} data-tone={readError ? 'danger' : 'idle'}>
       <div className={styles.heroTop}>
         <div className={styles.heroCopy}>
-          <div className={styles.heroTitle}><h2>{t('settings.webdav.title')}</h2><Badge tone={error ? 'danger' : 'neutral'}>{error ? t('settings.webdav.statusFailed') : t('settings.webdav.statusLoading')}</Badge></div>
-          <p className={styles.heroLead}>{error ? t('settings.webdav.statusUnknownHint') : t('settings.webdav.statusLoading')}</p>
+          <div className={styles.heroTitle}><h2>{t('settings.webdav.title')}</h2><Badge tone={readError ? 'danger' : 'neutral'}>{readError ? t('settings.webdav.statusFailed') : t('settings.webdav.statusLoading')}</Badge></div>
+          <p className={styles.heroLead}>{readError ? t('settings.webdav.statusUnknownHint') : t('settings.webdav.statusLoading')}</p>
         </div>
       </div>
-      {error && <div className={styles.heroFoot}><span className={styles.footHint}>{t('settings.webdav.statusFailed')}</span><Button variant="primary" loading={busy} icon={<Icon name="refresh" size={14} />} onClick={() => void retryStatus()}>{t('settings.webdav.retry')}</Button></div>}
+      {readError && <div className={styles.heroFoot}><span className={styles.footHint} role="alert">{readError}</span><Button variant="primary" loading={busy} icon={<Icon name="refresh" size={14} />} onClick={() => void retryStatus()}>{t('settings.webdav.retry')}</Button></div>}
     </Card>}
 
+    {status && readError && <Notice tone="error"><div className={styles.retryLine}><span>{readError}</span>
+      <Button size="sm" disabled={busy} onClick={() => void retryStatus()}>{t('settings.webdav.retry')}</Button>
+    </div></Notice>}
     {error && (!status?.configured || error !== status.lastError) &&
       <Notice tone="error" onDismiss={() => setError('')}>{error}</Notice>}
     {message && <Notice tone="success" onDismiss={() => setMessage('')}>{message}</Notice>}
-
-    {!!localOnly.length && <Card className={styles.card} data-local-only>
-      <header className={styles.cardHead}>
-        <div><h3>{t('settings.webdav.localOnlyTitle')} <span className={styles.countText}>{localOnly.length}</span></h3><p>{t('settings.webdav.localOnlyHint', { count: localOnly.length })}</p></div>
-      </header>
-      <ul className={styles.issues}>{visibleLocalOnly.map((item) => <li className={styles.issue} key={item.key}>
-        <span className={styles.issueIcon} aria-hidden="true"><Icon name="folder" size={16} /></span>
-        <span className={styles.issueBody}><span className={styles.issueTitle}><strong>{item.label}</strong><span className={styles.issueKind}>{kindLabel(item.kind)}</span></span><small>{item.reason}</small></span>
-      </li>)}</ul>
-      {localOnly.length > PREVIEW_LIMIT && <Button variant="ghost" onClick={() => setLocalOnlyExpanded((value) => !value)}>{localOnlyExpanded ? t('settings.webdav.localOnlyLess') : t('settings.webdav.localOnlyMore', { count: localOnly.length - PREVIEW_LIMIT })}</Button>}
-    </Card>}
 
     {(applyCount > 0 || conflicts.length > 0) && <Card className={styles.card} data-tone="warning">
       <header className={styles.cardHead}>
@@ -575,7 +665,7 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
       {!!conflicts.length && <section className={styles.issueGroup}>
         <h4><span>{t('settings.webdav.sectionConflicts')}</span><span className={styles.countText}>{conflicts.length}</span></h4>
         <ul className={styles.issues}>
-          {conflicts.map((conflict) => <li className={styles.issue} data-kind="conflict" key={conflict.key}>
+          {conflicts.slice(0, PREVIEW_LIMIT).map((conflict) => <li className={styles.issue} data-kind="conflict" key={conflict.key}>
             <span className={styles.issueIcon} data-tone="conflict" aria-hidden="true"><Icon name="copy" size={16} /></span>
             <span className={styles.issueBody}>
               <span className={styles.issueTitle}><strong>{conflict.label}</strong><span className={styles.issueKind}>{kindLabel(conflict.key.split(':')[0])}</span>{conflict.remoteDeleted && <Badge tone="danger">{t('settings.webdav.remoteDeletedBadge')}</Badge>}</span>
@@ -584,9 +674,16 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
             <Button disabled={busy} onClick={() => setCenter({ open: true, focusKey: conflict.key })}>{t('settings.webdav.openConflictCenter')}</Button>
           </li>)}
         </ul>
+        {conflicts.length > PREVIEW_LIMIT && <Button variant="ghost" disabled={busy}
+          onClick={() => setCenter({ open: true, focusKey: conflicts[PREVIEW_LIMIT].key })}>{t('settings.webdav.allConflicts', { count: conflicts.length })}</Button>}
       </section>}
-      {applyCount > 0 && <section className={styles.issueGroup}>
+      {applyCount > 0 && <section ref={issuePanel} tabIndex={-1} className={styles.issueGroup}>
         <h4><span>{t('settings.webdav.sectionApply')}</span><span className={styles.countText}>{applyCount}</span></h4>
+        {projectError && blockers.some((item) => item.action === 'relink' || selectedDirectory(item)) && <Notice tone="error">
+          <div className={styles.retryLine}><span>{projectError}</span>
+            <Button size="sm" disabled={busy} onClick={() => void loadProjects()}>{t('settings.webdav.retryProjects')}</Button>
+          </div>
+        </Notice>}
         <ul className={styles.issues}>
           {missingProjects.map((project) => <li className={styles.issue} key={project.id}>
             <span className={styles.issueIcon} aria-hidden="true"><Icon name="folder" size={16} /></span>
@@ -598,11 +695,22 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
             return <li className={styles.issue} key={blocker.key}>
               <span className={styles.issueIcon} aria-hidden="true"><Icon name={itemIcon(blocker.action, chosen)} size={16} /></span>
               <span className={styles.issueBody}><span className={styles.issueTitle}><strong>{blocker.label}</strong><span className={styles.issueKind}>{blockerTag(blocker.action, chosen)}</span></span><small>{blockerDetail(blocker.detail)}</small></span>
-              <Button disabled={busy} onClick={() => void runBlocker(blocker)}>{chosen ? t('settings.webdav.writeChosenDirectory') : blocker.action === 'install' ? t('settings.webdav.installCli') : blocker.action === 'relogin' ? t('settings.webdav.relogin') : blocker.action === 'relink' ? t('settings.webdav.chooseDirectory') : t('settings.webdav.retry')}</Button>
+              <Button disabled={busy || ((chosen || blocker.action === 'relink') && (projectsLoading || !!projectError))} onClick={() => void runBlocker(blocker)}>{chosen ? t('settings.webdav.writeChosenDirectory') : blocker.action === 'install' ? t('settings.webdav.installCli') : blocker.action === 'relogin' ? t('settings.webdav.relogin') : blocker.action === 'relink' ? t('settings.webdav.chooseDirectory') : t('settings.webdav.retry')}</Button>
             </li>;
           })}
         </ul>
       </section>}
+    </Card>}
+
+    {!!localOnly.length && <Card className={styles.card} data-local-only>
+      <header className={styles.cardHead}>
+        <div><h3>{t('settings.webdav.localOnlyTitle')} <span className={styles.countText}>{localOnly.length}</span></h3><p>{t('settings.webdav.localOnlyHint', { count: localOnly.length })}</p></div>
+      </header>
+      <ul className={styles.issues}>{visibleLocalOnly.map((item) => <li className={styles.issue} key={item.key}>
+        <span className={styles.issueIcon} aria-hidden="true"><Icon name="folder" size={16} /></span>
+        <span className={styles.issueBody}><span className={styles.issueTitle}><strong>{item.label}</strong><span className={styles.issueKind}>{kindLabel(item.kind)}</span></span><small>{item.reason}</small></span>
+      </li>)}</ul>
+      {localOnly.length > PREVIEW_LIMIT && <Button variant="ghost" onClick={() => setLocalOnlyExpanded((value) => !value)}>{localOnlyExpanded ? t('settings.webdav.localOnlyLess') : t('settings.webdav.localOnlyMore', { count: localOnly.length - PREVIEW_LIMIT })}</Button>}
     </Card>}
 
     <ConflictCenter open={center.open} conflicts={conflicts} focusKey={center.focusKey}
@@ -627,7 +735,7 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
     </Card>}
     </>}
 
-    <GuideDialog open={!!run?.open} title={run?.running ? t('settings.webdav.progressTitle') : t('settings.webdav.progressDoneTitle')} onClose={closeRun}>
+    <GuideDialog open={!!run?.open} footer={run && !run.running ? resultActions(closeRun) : undefined} title={run?.running ? t('settings.webdav.progressTitle') : t('settings.webdav.progressDoneTitle')} onClose={closeRun}>
       {run && run.running && <div className={`sync-dialog sync-activity ${styles.dialogBody}`}>
         <div className={styles.runHead}>
           <span className={styles.runGlyph} aria-hidden="true" />
@@ -644,10 +752,10 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
         {!!run.lines.length && <TransferList items={run.lines.map((line) => ({ ...line, key: line.id }))} live />}
         <p className={styles.runHint}>{t('settings.webdav.progressBackground')}</p>
       </div>}
-      {run && !run.running && resultView(resultActivity, resultSummary?.headline ?? t('settings.webdav.emptyTransfer'), resultSummary?.detail ?? t('settings.webdav.emptyTransfer'), run.result?.conflicts.length ?? 0, resultSummary?.moved ?? 0, closeRun)}
+      {run && !run.running && resultView(resultActivity, resultSummary?.headline ?? t('settings.webdav.emptyTransfer'), resultSummary?.detail ?? t('settings.webdav.emptyTransfer'), run.result?.conflicts.length ?? 0, resultSummary?.moved ?? 0)}
     </GuideDialog>
-    <GuideDialog open={receiptOpen && !run?.open} title={t('settings.webdav.progressDoneTitle')} hint={receiptAt ? receiptAt.absolute : undefined} onClose={() => setReceiptOpen(false)}>
-      {activitySummary && activity && resultView(activity, activitySummary.headline, activitySummary.detail, conflicts.length, activitySummary.moved, () => setReceiptOpen(false))}
+    <GuideDialog open={receiptOpen && !run?.open} footer={resultActions(() => setReceiptOpen(false))} title={t('settings.webdav.progressDoneTitle')} hint={receiptAt ? receiptAt.absolute : undefined} onClose={() => setReceiptOpen(false)}>
+      {activitySummary && activity && resultView(activity, activitySummary.headline, activitySummary.detail, conflicts.length, activitySummary.moved)}
     </GuideDialog>
   </section>;
 }

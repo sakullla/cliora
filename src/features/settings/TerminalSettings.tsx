@@ -1,13 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { listen } from '@tauri-apps/api/event';
 import { open as pickPath } from '@tauri-apps/plugin-dialog';
 import { native, nativeAvailable, setLaunchInteraction } from '../../lib/native';
 import { confirmAction } from '../../lib/confirm';
+import { useAppTheme } from '../../lib/useAppTheme';
+import { terminalTheme } from '../sessions/terminalTheme';
+import styles from './TerminalSettings.module.css';
 import {
   TERMINAL_FONT_SIZE_DEFAULT,
   TERMINAL_FONT_SIZE_MAX,
   TERMINAL_FONT_SIZE_MIN,
+  TERMINAL_LINE_HEIGHT,
   setTerminalCursorBlink,
   setTerminalDensity,
   setTerminalFontSize,
@@ -21,7 +25,7 @@ import {
 } from '../../lib/terminalPreferences';
 import { Icon } from '../../components/Icon';
 import { FilterSelect, type FilterSelectOption } from '../../components/FilterSelect';
-import { Button, Segmented, Switch } from '../../components/ui';
+import { Button, Segmented, StatePanel, Switch } from '../../components/ui';
 import type { InteractionMode, LaunchMode, LaunchSettings, TerminalId, TerminalPreset, TrayStatus } from '../../types/launch';
 import i18n from '../../i18n';
 
@@ -67,10 +71,13 @@ function loadFailure(error: unknown): string {
 export function TerminalSettings() {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<LaunchSettings | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [program, setProgram] = useState('');
   const [argsText, setArgsText] = useState('{script}');
+  const argsField = useRef<HTMLTextAreaElement>(null);
+  const argsMessage = useId();
   const [showCustom, setShowCustom] = useState(false);
   const [saved, setSaved] = useState('');
   /** A start-mode write that failed, kept so the row can offer the same choice again. */
@@ -88,13 +95,17 @@ export function TerminalSettings() {
 
   useEffect(() => {
     if (!nativeAvailable) return;
+    let active = true;
     void native.getLaunchSettings().then((launch) => {
+      if (!active) return;
+      if (!launch?.selected) { setError(loadFailure(null)); return; }
       setSettings(launch);
       setProgram(launch.custom?.program ?? '');
       setArgsText((launch.custom?.args ?? ['{script}']).join('\n'));
       setShowCustom(launch.selected === 'custom' && !matchedPreset(launch));
-    }).catch((value) => setError(loadFailure(value)));
-  }, []);
+    }).catch((value) => { if (active) setError(loadFailure(value)); });
+    return () => { active = false; };
+  }, [attempt]);
 
   // Read once per visit: the catalog is the only source of what each tool declares.
   useEffect(() => {
@@ -117,8 +128,7 @@ export function TerminalSettings() {
     return () => { active = false; };
   }, []);
 
-  function selectionKey() {
-    if (showCustom) return 'custom';
+  function savedKey() {
     if (!settings || settings.selected === 'auto' || settings.selected === 'workbench') return 'workbench';
     const preset = matchedPreset(settings);
     return preset ? `preset:${preset.id}` : settings.selected;
@@ -142,10 +152,33 @@ export function TerminalSettings() {
     ];
   }
 
+  const currentKey = savedKey();
+  const terminals = terminalOptions();
+  const editing = showCustom || currentKey === 'custom';
+  const customDirty = currentKey !== 'custom' || program !== settings?.custom?.program || argsText !== settings.custom.args.join('\n');
+  const args = argsText.split(/\r?\n/);
+  // The native command trims each line and supplies the default when all are blank.
+  const scriptCount = argsText.trim() ? args.filter(line => line.trim() === '{script}').length : 1;
+  const argsIssue = scriptCount !== 1;
+
+  function resetCustom() {
+    setShowCustom(false);
+    setProgram(settings?.custom?.program ?? '');
+    setArgsText((settings?.custom?.args ?? ['{script}']).join('\n'));
+    setError('');
+    setFailedInteraction(null);
+  }
+
+  function addScript() {
+    setArgsText(text => text.endsWith('\n') ? text + '{script}' : text + '\n{script}');
+    argsField.current?.focus();
+  }
+
   async function choose(value: string) {
+    setSaved(''); setError(''); setFailedInteraction(null);
     if (value === 'custom') { setShowCustom(true); return; }
     setShowCustom(false);
-    setBusy(true); setError('');
+    setBusy(true);
     const terminal = value === 'auto' ? 'workbench' : value;
     try {
       if (terminal.startsWith('preset:')) {
@@ -165,20 +198,25 @@ export function TerminalSettings() {
   }
 
   async function pickProgram() {
+    setBusy(true); setSaved(''); setError(''); setFailedInteraction(null);
     try {
       const picked = await pickPath({ directory: false, multiple: false, title: t('settings.terminal.pickProgramTitle') });
       if (typeof picked !== 'string') return;
       setProgram(picked);
       setShowCustom(true);
       const preset = (settings?.presets ?? []).find((item) => item.program === picked);
-      if (preset) setArgsText(preset.args.join('\n'));
+      if (preset && (!argsText.trim() || argsText.trim() === '{script}' || argsText === settings?.custom?.args.join('\n'))) {
+        setArgsText(preset.args.join('\n'));
+      }
     } catch (value) { setError(message(value)); }
+    finally { setBusy(false); }
   }
 
   async function saveCustom() {
-    setBusy(true); setError('');
+    if (writesDisabled || argsIssue || !program.trim()) return;
+    setBusy(true); setError(''); setSaved(''); setFailedInteraction(null);
     try {
-      const next = await native.setCustomTerminal(program, argsText.split(/\r?\n/));
+      const next = await native.setCustomTerminal(program, args);
       setSettings(next);
       setProgram(next.custom?.program ?? program);
       setArgsText((next.custom?.args ?? ['{script}']).join('\n'));
@@ -189,7 +227,7 @@ export function TerminalSettings() {
   }
 
   async function chooseMode(target: 'cli' | 'project', mode: LaunchMode) {
-    setBusy(true); setError('');
+    setBusy(true); setError(''); setSaved(''); setFailedInteraction(null);
     try {
       setSettings(await native.setDefaultLaunchMode(target, mode));
       setSaved(t('settings.terminal.saved'));
@@ -205,7 +243,7 @@ export function TerminalSettings() {
   /** Only later launches follow this: an open session keeps the way it was started. */
   async function chooseInteraction(mode: InteractionMode) {
     if (writesDisabled || mode === interactionValue) return;
-    setBusy(true); setError(''); setFailedInteraction(null);
+    setBusy(true); setError(''); setSaved(''); setFailedInteraction(null);
     try {
       setSettings(await setLaunchInteraction(mode));
       setSaved(t('settings.terminal.saved'));
@@ -228,17 +266,46 @@ export function TerminalSettings() {
     { value: 'yolo' as LaunchMode, label: t('settings.terminal.modeYolo'), disabled: writesDisabled },
   ];
 
+  if (!settings) return <section className="settings-group" id="settings-terminal" aria-label={t('settings.terminal.title')}>
+    {error
+      ? <StatePanel layout="inline" state="error" title={t('settings.terminal.readFailed')} detail={error}
+        action={<Button size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => { setError(''); setAttempt(value => value + 1); }}>{t('settings.terminal.reload')}</Button>} />
+      : <StatePanel layout="inline" state="loading" title={t('settings.terminal.loading')} />}
+  </section>;
+
   return <section className="settings-group" id="settings-terminal" aria-label={t('settings.terminal.title')}>
     <div className="setting-intro"><h2>{t('settings.terminal.title')}</h2><p>{t('settings.terminal.description')}</p>{saved && <span className="setting-saved" role="status"><Icon name="check" size={13} />{saved}</span>}</div>
-    <div className="setting-row"><span><strong>{t('settings.terminal.launch')}</strong><small>{t('settings.terminal.launchHint')}</small></span><FilterSelect className="setting-select" label={t('settings.terminal.launch')} value={selectionKey()} options={terminalOptions()} disabled={writesDisabled} searchable={false} onChange={(value) => void choose(value)} /></div>
-    {selectionKey() === 'custom' && <div className="setting-row setting-row-top"><span><strong>{t('settings.terminal.customCommand')}</strong><small>{t('settings.terminal.customHint')}</small></span><span className="custom-terminal-fields"><input aria-label={t('settings.terminal.program')} value={program} onChange={(event) => setProgram(event.target.value)} placeholder="/Applications/Tabby.app" /><textarea aria-label={t('settings.terminal.args')} rows={4} value={argsText} onChange={(event) => setArgsText(event.target.value)} /><span className="custom-terminal-actions"><Button disabled={!nativeAvailable || busy} onClick={() => void pickProgram()}>{t('settings.terminal.pickProgram')}</Button><Button disabled={!nativeAvailable || busy || !program.trim()} onClick={() => void saveCustom()}>{t('settings.terminal.useCommand')}</Button></span></span></div>}
+    <div className="setting-row"><span><strong>{t('settings.terminal.launch')}</strong><small>{t('settings.terminal.launchHint')}</small></span><FilterSelect className="setting-select" label={t('settings.terminal.launch')} value={editing ? 'custom' : currentKey} options={terminals} disabled={writesDisabled} triggerDetail={false} onChange={(value) => void choose(value)} /></div>
+    {editing && <div className={styles.custom} role="group" aria-label={t('settings.terminal.customCommand')}>
+      <div className={styles.customHeader}>
+        <strong>{t('settings.terminal.customCommand')}</strong>
+        {customDirty && <span role="status">{t('settings.terminal.pending', { current: terminals.find(item => item.value === currentKey)?.label ?? currentKey })}</span>}
+      </div>
+      <div className={styles.program}>
+        <input aria-label={t('settings.terminal.program')} value={program} disabled={writesDisabled} spellCheck={false}
+          onChange={(event) => { setProgram(event.target.value); setSaved(''); }} placeholder={t('settings.terminal.programPath')} />
+        <Button disabled={writesDisabled} icon={<Icon name="folder" size={15} />} onClick={() => void pickProgram()}>{t('settings.terminal.pickProgram')}</Button>
+      </div>
+      <label htmlFor={argsMessage + '-args'}>{t('settings.terminal.args')}</label>
+      <textarea ref={argsField} id={argsMessage + '-args'} aria-describedby={argsMessage} aria-invalid={argsIssue}
+        rows={3} value={argsText} placeholder="{script}" disabled={writesDisabled} spellCheck={false}
+        onChange={(event) => { setArgsText(event.target.value); setSaved(''); }} />
+      <div className={styles.argHint}>
+        <span id={argsMessage} role={argsIssue ? 'alert' : undefined}>{t(!scriptCount ? 'settings.terminal.missingScript' : argsIssue ? 'settings.terminal.extraScript' : 'settings.terminal.customHint')}</span>
+        {!scriptCount && <Button size="sm" variant="ghost" disabled={writesDisabled} onClick={addScript} icon={<Icon name="plus" size={13} />}>{t('settings.terminal.addScript')}</Button>}
+      </div>
+      <div className={styles.customActions}>
+        {customDirty && <Button size="sm" variant="ghost" disabled={writesDisabled} onClick={resetCustom}>{t('common.dialog.cancel')}</Button>}
+        <Button size="sm" data-dialog-save disabled={writesDisabled || argsIssue || !program.trim() || !customDirty} onClick={() => void saveCustom()}>{t('settings.terminal.useCommand')}</Button>
+      </div>
+    </div>}
+    {error && !failedInteraction && <p role="alert" className="setting-error">{error}</p>}
     <div className="setting-row"><span><strong>{t('settings.terminal.interaction')}</strong><small>{t('settings.terminal.interactionHint')}</small></span><Segmented label={t('settings.terminal.interactionAria')} value={interactionValue} options={interactionOptions} onChange={(mode) => void chooseInteraction(mode)} /></div>
     {settings?.interactionError && <p role="alert" className="setting-error">{t('settings.terminal.interactionUnknown')}</p>}
     {interactionValue === 'acp' && acpTools && <p className="setting-note" data-acp-capability="">{t('settings.terminal.interactionAcpTools', acpTools)}</p>}
     {failedInteraction && <p role="alert" className="setting-error">{error}<Button size="sm" variant="ghost" onClick={() => void chooseInteraction(failedInteraction)}>{t('settings.terminal.interactionRetry')}</Button></p>}
     <div className="setting-row"><span><strong>{t('settings.terminal.cliMode')}</strong><small>{t('settings.terminal.cliModeHint')}</small></span><Segmented label={t('settings.terminal.cliModeAria')} value={settings?.cliMode ?? 'normal'} options={modeOptions} onChange={(mode) => void chooseMode('cli', mode)} /></div>
     <div className="setting-row"><span><strong>{t('settings.terminal.projectMode')}</strong><small>{t('settings.terminal.projectModeHint')}</small></span><Segmented label={t('settings.terminal.projectModeAria')} value={settings?.projectMode ?? 'normal'} options={modeOptions} onChange={(mode) => void chooseMode('project', mode)} /></div>
-    {error && !failedInteraction && <p role="alert" className="setting-error">{error}</p>}
   </section>;
 }
 
@@ -247,6 +314,9 @@ export function TerminalSettings() {
 export function TerminalDisplaySettings() {
   const { t } = useTranslation();
   const prefs = useTerminalPreferences();
+  const appTheme = useAppTheme();
+  const scheme = prefs.theme === 'auto' ? appTheme : prefs.theme;
+  const palette = terminalTheme(scheme);
   const themes = [
     { value: 'auto' as TerminalThemePreference, label: t('sessions.termThemeAuto') },
     { value: 'dark' as TerminalThemePreference, label: t('sessions.termThemeDark') },
@@ -263,7 +333,19 @@ export function TerminalDisplaySettings() {
     { value: 'fast' as TerminalScrollSpeed, label: t('sessions.scrollFast') },
   ];
   return <section className="settings-group" id="settings-terminal-display" aria-label={t('settings.terminal.display')}>
-    <div className="setting-intro"><h2>{t('settings.terminal.display')}</h2><p>{t('settings.terminal.displayHint')}</p></div>
+    <div className={`setting-intro ${styles.appearance}`}>
+      <div className={styles.intro}>
+        <h2>{t('settings.terminal.display')}</h2>
+        <p>{t('settings.terminal.displayHint')}</p>
+      </div>
+      <div className={styles.preview} role="img" aria-label={t('settings.terminal.preview', { size: prefs.fontSize, spacing: TERMINAL_LINE_HEIGHT[prefs.density] })}
+        data-terminal-preview={scheme}
+        style={{ backgroundColor: palette.background, color: palette.foreground, fontSize: prefs.fontSize, lineHeight: TERMINAL_LINE_HEIGHT[prefs.density] }}>
+        <div><span style={{ color: palette.blue }}>~/app $</span> git status -sb</div>
+        <div style={{ color: palette.cyan }}>## main</div>
+        <div><span style={{ color: palette.blue }}>~/app $</span> <span className={styles.cursor} data-blink={prefs.cursorBlink || undefined} style={{ backgroundColor: palette.cursor }} /></div>
+      </div>
+    </div>
     <div className="setting-row"><span><strong>{t('sessions.terminalColors')}</strong><small>{t('settings.terminal.colorsHint')}</small></span><Segmented label={t('sessions.terminalColors')} value={prefs.theme} options={themes} onChange={setTerminalThemePreference} /></div>
     <div className="setting-row"><span><strong>{t('sessions.fontSize')}</strong><small>{t('settings.terminal.fontSizeHint', { size: TERMINAL_FONT_SIZE_DEFAULT })}</small></span>
       <span className="term-stepper" role="group" aria-label={t('sessions.fontSize')}>

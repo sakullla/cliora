@@ -77,6 +77,7 @@ export function installHomeFixtures({ data, theme = 'light', yolo = false, fail 
     list_remote_targets: () => remote ? [host] : [],
     list_remote_projects: () => remote ? data.projects.filter((item) => item.workspaceBacked).map((item, index) => ({ id: `r${index}`, targetId: host.id, name: item.name, path: `/srv/teams/aurora/${item.name}`, preferredTool: item.preferredTool, updatedAt: 1 })) : [],
     probe_remote_clis: ({ toolIds }) => toolIds.map((toolId) => ({ targetId: host.id, toolId, executable: toolId, installed: !!known[toolId][1], version: known[toolId][1], detail: null })),
+    launch_workspace_cli: args => answers.launch_cli(args),
     launch_cli: ({ request }) => ({ status: 'started', mode: request.mode, sessionId: null, ...(window.__homeLaunchResult ?? {}) }),
     get_tray_status: () => ({ available: false, error: null }),
     workbench_replay: () => ({ dataBase64: '', endOffset: 0, cols: 80, rows: 24 }),

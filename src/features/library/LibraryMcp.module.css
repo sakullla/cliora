@@ -18,13 +18,13 @@
 .dirty::before { content: ''; width: var(--space-1_5); height: var(--space-1_5); border-radius: 50%; background: var(--warning); }
 
 .batchTargets { display: grid; gap: var(--space-2); padding: var(--space-3); border: 0; border-radius: var(--radius-lg); background: var(--surface-2); }
-.batchTargetsHead { display: grid; gap: var(--space-0_5); }
+.batchTargetsHead { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: baseline; }
 .batchTargetsHead strong { color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); }
 .batchTargetsHead span { color: var(--text-3); font-size: var(--fs-caption); }
 .batchTargetList { display: flex; flex-wrap: wrap; gap: var(--space-1_5); }
 .batchTargetItem { display: inline-flex; align-items: center; gap: var(--space-1_5); min-height: var(--control-h); padding: 0 var(--space-2_5) 0 var(--space-2); border: 0; border-radius: var(--radius-sm); background: var(--surface); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); cursor: pointer; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
-.batchTargetItem:hover { background: var(--row-hover); color: var(--text); }
-.batchTargetItem[data-checked] { background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
+.batchTargetItem:hover:has(input:enabled) { background: var(--row-hover); color: var(--text); }
+.batchTargetItem[data-checked] { background: var(--selected); color: var(--text); font-weight: var(--fw-semibold); }
 .batchTargetItem input { margin: 0; }
 
 /* ---------- Editor dialog: form | targets, conflict below ---------- */

@@ -12,6 +12,7 @@
   min-height: var(--control-h-sm);
 }
 .sources { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); min-width: 0; }
+.sources .source > svg { color: var(--text-2); }
 .sources h2 { display: inline-flex; margin: 0; }
 .source, .source:hover:not(:disabled) {
   display: inline-flex;
@@ -99,18 +100,22 @@
   color: var(--accent-ink);
   font-weight: var(--fw-semibold);
 }
-.chipNote { margin-left: auto; padding-left: var(--space-2); color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chipNote { display: flex; align-items: center; gap: var(--space-1); margin-left: auto; padding-left: var(--space-2); color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dot { display: inline-block; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--wait); }
 
 /* One calm column; two only where both show whole names and whole branches. */
 .list { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: var(--space-4); min-width: 0; margin-inline: calc(var(--space-2) * -1); }
 @container repos (min-width: 1100px) { .list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
-.item { position: relative; min-width: 0; border-radius: var(--radius); transition: background-color var(--fast) var(--ease); }
+.item { container: repository / inline-size; position: relative; min-width: 0; border-radius: var(--radius); transition: background-color var(--fast) var(--ease); }
 .item:hover, .item:focus-within { background: var(--row-hover); }
 .item:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 /* The row another page pointed at. */
-.item[data-located], .item[data-located]:hover { background: var(--selected); }
+.item[data-located], .item[data-located]:hover,
+.list > .item:has(.choose[aria-current]) { background: var(--selected); }
+.list > .item:has(.choose[aria-current]):is(:hover, :focus-within) { background: var(--selected-hover); }
+.item:has(.choose[aria-current]) .lead:not([data-favorite]), .name .choose[aria-current] { color: var(--accent-ink); }
+.item[data-located] .name strong, .name .choose[aria-current] { font-weight: var(--fw-semibold); }
 
 .row {
   --last-used-w: calc(var(--fs-caption) * 5.5);
@@ -148,6 +153,7 @@
 .name > .twin { flex: 0 1000 auto; min-width: 3em; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
 
 .place { display: flex; grid-column: 3; align-items: center; gap: var(--space-1_5); min-width: 0; color: var(--text-2); font-size: var(--fs-caption); white-space: nowrap; }
+.place > .tool { display: inline-grid; place-items: center; flex: none; }
 .place > svg { flex: none; color: var(--text-3); }
 .place > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
@@ -180,6 +186,40 @@
 }
 .branch > .picker:hover { background-color: var(--row-hover); color: var(--text); }
 
+/* A session shortcut keeps its position when the row's other actions appear. */
+.openSessions { display: flex; grid-column: 4; justify-self: end; align-items: center; min-width: 0; }
+.sessionLink {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: var(--control-h-sm);
+  padding-inline: var(--space-1_5);
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sessionLink b { font-weight: var(--fw-medium); }
+.sessionLink:hover { background: var(--row-hover); color: var(--text); }
+.sessionLink[aria-expanded="true"] { background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
+.sessionLink:focus-visible { outline: var(--focus-ring); outline-offset: -1px; }
+.sessionLink > span { display: inline-flex; align-items: center; gap: var(--space-1); }
+.sessionLink > span::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.sessionLink [data-state="waiting"], .sessionName + small[data-activity="waiting"] { color: var(--warning); }
+.sessionLink [data-state="working"], .sessionName + small[data-activity="working"] { color: var(--success); }
+.sessionLink [data-state="failed"], .sessionName + small[data-activity="failed"] { color: var(--danger); }
+.sessionLink [data-state="waiting"]::before { background: var(--wait); }
+.sessionLink [data-state="working"]::before { background: var(--live); }
+.sessionName { max-width: min(360px, 50vw); }
+.row:has(.openSessions) { --last-used-w: calc(var(--fs-caption) * 6.4); }
+.list:not([data-view="grid"]) .place:has(~ .openSessions) { grid-column-end: 4; }
+.row:has(.openSessions) .overlay { right: calc(var(--last-used-w) + var(--space-2)); }
+@container repos (max-width: 590px) {
+  .row:has(.openSessions) .rowActions > .extra { display: none; }
+}
 .used { grid-column: 4; justify-self: end; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* A folder that is gone, or one that was replaced: the reason has a line of its own and is never cut. */
@@ -195,7 +235,7 @@
 .rowActions, .primary { display: flex; flex: none; align-items: center; }
 .rowActions { padding-right: var(--space-1); }
 .overlay > *, .overlay > * > * { opacity: 0; }
-.item:hover .overlay, .item:focus-within .overlay, .overlay:has([aria-expanded="true"]) { background: linear-gradient(var(--row-hover), var(--row-hover)), var(--surface); }
+.item:hover .overlay, .item:focus-within .overlay, .overlay:has([aria-expanded="true"], [aria-busy="true"]) { background: linear-gradient(var(--row-hover), var(--row-hover)), var(--surface); }
 .item[data-located] .overlay { background: var(--selected); }
 .item:is(:hover, :focus-within) .overlay :is(.rowActions, .primary, .rowActions > *, .primary > *),
 .overlay:has([aria-expanded="true"], [aria-busy="true"]) :is(.rowActions, .primary, .rowActions > *, .primary > *) { opacity: 1; }
@@ -218,32 +258,97 @@
   .overlay > *, .overlay > * > * { opacity: 1; }
   .rowActions > .extra { display: none; }
 }
+/* Keep the tools beside the search for as long as the project title has room. */
+.headActions .env { color: var(--text-2); }
+.headActions .env[data-active] { color: var(--accent-ink); }
+@container repos (max-width: 1060px) {
+  .headActions .env { min-width: var(--control-h-sm); padding-inline: var(--space-1); justify-content: center; }
+  .headActions .env > span:first-of-type { display: none; }
+  .headActions .quiet { max-width: 165px; }
+  .head > .quiet { max-width: min(24%, 180px); }
+}
 /* A narrow heading is two whole lines, not a line and a remainder. */
 @container repos (max-width: 760px) {
   .headActions { flex-basis: 100%; }
   .headActions .search { flex: 1 1 140px; width: auto; max-width: none; }
 }
 @container repos (max-width: 480px) {
-  .row { grid-template-columns: var(--control-icon-lg) minmax(140px, 1fr) minmax(0, 32%); }
+  .row:not(:has(.openSessions)) { grid-template-columns: var(--control-icon-lg) minmax(140px, 1fr) minmax(0, 32%); }
   .used { display: none; }
 }
 
-/* Grid mode uses one fill per repository. Hovering never moves its controls. */
-.list[data-view="grid"] { grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: var(--space-2_5); margin-inline: 0; }
+/* Leave a permanent, clickable column for the checkout. The actions may cover the
+   date on hover, but never another control, even before the user moves the pointer. */
+.list[data-view="list"] .row {
+  --repo-name: minmax(200px, 40%);
+  grid-template-columns: var(--control-icon-lg) var(--repo-name) minmax(0, 1fr) var(--last-used-w);
+}
+.list[data-view="list"] .row:has(.picker) {
+  grid-template-columns: var(--control-icon-lg) var(--repo-name) minmax(106px, 1fr) max-content auto;
+}
+.list[data-view="list"] .row:has(.picker) .openSessions { grid-row: 1; grid-column: 5; }
+.list[data-view="list"] .row:has(.picker) .used { grid-row: 1; grid-column: 4; }
+.list[data-view="list"] .row:has(.picker) .overlay { position: static; grid-row: 1; grid-column: 4; justify-self: end; padding: 0; }
+@container repository (max-width: 742px) {
+  .list[data-view="list"] .row:has(.picker) .rowActions > .extra { display: none; }
+}
+@container repository (max-width: 630px) {
+  .list[data-view="list"] .row:has(.picker) .rowActions > .favorite { display: none; }
+}
+@container repository (max-width: 540px) {
+  .list[data-view="list"] .row { column-gap: var(--space-1); }
+  .list[data-view="list"] .row:has(.picker):has(.openSessions) { --repo-name: minmax(140px, 35%); }
+  .list[data-view="list"] .row:has(.picker):has(.openSessions) .name { flex-wrap: wrap; row-gap: 0; }
+}
+@container repository (max-width: 600px) {
+  .row:has(.picker) .launchLabel { display: none; }
+  .row:has(.picker) .primary button[data-row-primary] { width: var(--control-h-sm); padding-inline: 0; }
+}
+@media (hover: none) {
+  .list[data-view="list"] .row { grid-template-columns: var(--control-icon-lg) var(--repo-name) minmax(0, 1fr) var(--last-used-w) auto; }
+  .list[data-view="list"] .row:has(.picker) .used { display: none; }
+  @container repository (max-width: 620px) {
+    .list[data-view="list"] .rowActions > .favorite, .list[data-view="list"] .launchLabel { display: none; }
+    .list[data-view="list"] .row:has(.launchLabel) .primary button[data-row-primary] { width: var(--control-h-sm); padding-inline: 0; }
+  }
+}
+
+/* In grid view, the first line holds the name and live sessions. The second line
+   keeps the checkout to the left and the date or actions on the right. */
+.list[data-view="grid"] { grid-template-columns: repeat(auto-fill, minmax(min(286px, 100%), 1fr)); gap: var(--space-2_5); margin-inline: 0; }
 .list[data-view="grid"] > .item { border-radius: var(--radius-lg); background: var(--surface-2); }
 .list[data-view="grid"] > .item:is(:hover, :focus-within) { background: var(--surface-3); }
-.list[data-view="grid"] .row { grid-template-columns: var(--control-icon-lg) minmax(140px, 1fr); row-gap: var(--space-1); padding: var(--space-3); }
-.list[data-view="grid"] .name { grid-column: 2 / -1; flex-wrap: wrap; row-gap: 0; }
+.list[data-view="grid"] .row {
+  /* Three compact buttons and the space between them and the branch. */
+  --checkout-actions-w: calc(3 * var(--control-h-sm) + var(--space-4));
+  grid-template-columns: var(--control-icon-lg) minmax(140px, 1fr) auto;
+  grid-template-rows: repeat(2, minmax(var(--control-h-sm), auto));
+  gap: var(--space-1) var(--space-1_5);
+  padding: var(--space-2) var(--space-3);
+}
+.list[data-view="grid"] .name { grid-row: 1; grid-column: 2 / -1; flex-wrap: wrap; row-gap: 0; }
+.list[data-view="grid"] .name:has(~ .openSessions) { grid-column-end: 3; }
 .list[data-view="grid"] .name strong { flex: 0 1 auto; max-width: 100%; font-weight: var(--fw-semibold); }
-.list[data-view="grid"] .place { grid-row: 2; grid-column: 2; margin-right: var(--last-used-w); min-height: var(--control-h-xs); }
-.list[data-view="grid"] .used { grid-row: 2; grid-column: 2; justify-self: end; }
-.list[data-view="grid"] .overlay { top: auto; right: var(--space-1_5); bottom: var(--space-1_5); height: var(--control-h); }
-.list[data-view="grid"] > .item:hover .overlay,
-.list[data-view="grid"] > .item:focus-within .overlay,
-.list[data-view="grid"] .overlay:has([aria-expanded="true"]) { background: var(--surface-3); }
+.list[data-view="grid"] .openSessions { grid-row: 1; grid-column: 3; }
+.list[data-view="grid"] .place { grid-row: 2; grid-column: 2 / -1; margin-right: var(--last-used-w); }
+.list[data-view="grid"] .place:has(.picker) { margin-right: var(--checkout-actions-w); }
+.list[data-view="grid"] :is(.used, .overlay) { grid-row: 2; grid-column: 2 / -1; justify-self: end; }
+.list[data-view="grid"] .overlay { position: static; height: var(--control-h-sm); padding-left: var(--space-1); }
+.list[data-view="grid"] > .item:is(:hover, :focus-within) .overlay,
+.list[data-view="grid"] .overlay:has([aria-expanded="true"], [aria-busy="true"]) { background: var(--surface-3); }
 .list[data-view="grid"] .rowActions > .extra,
+.list[data-view="grid"] .row:has(.picker) .rowActions > .favorite,
 .list[data-view="grid"] > .item[data-unavailable] .rowActions > .favorite { display: none; }
-@media (hover: none) { .list[data-view="grid"] .overlay { grid-row: 3; grid-column: 2 / -1; justify-self: end; } }
+@media (hover: none) {
+  .list[data-view="grid"] .used { display: none; }
+  .list[data-view="grid"] .place { margin-right: var(--checkout-actions-w); }
+  .list[data-view="grid"] .rowActions > .favorite, .list[data-view="grid"] .launchLabel { display: none; }
+  .list[data-view="grid"] .row:has(.launchLabel) .primary button[data-row-primary] { width: var(--control-h-sm); padding-inline: 0; }
+}
+
+/* The toolbar covers only the facts, with the same surface as the highlighted row. */
+.list > .item:has(.choose[aria-current]) .overlay:has([aria-expanded="true"]) { background: var(--selected); }
+.list > .item:has(.choose[aria-current]):is(:hover, :focus-within) .overlay { background: var(--selected-hover); }
 
 /* What belongs to one row and opens below it. */
 .below { margin: 0 var(--space-2) var(--space-1_5) calc(var(--space-6) + var(--space-4)); }

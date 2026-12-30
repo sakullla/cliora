@@ -21,7 +21,8 @@ import { useFeedback } from '../../lib/toast';
 import { modLabel, searchShortcutHint, withMod } from '../../lib/shortcut';
 import { displayPath } from '../../lib/paths';
 import type { MemoryAggregate, MemoryDocument, MemoryReadRequest, MemoryManagement, MemoryOperation, MemoryStoreEntry, MemoryTarget } from '../../types/native';
-import { createTemplate, parseMemory, relativeTime, storeLabelParts, type ParsedMemory } from './memoryDocument';
+import { MatchedText } from '../../components/MatchedText';
+import { createTemplate, memoryPreview, parseMemory, relativeTime, storeLabelParts, type ParsedMemory } from './memoryDocument';
 import { memoryLinks } from './memoryLinks';
 import styles from './MemoryWorkspace.module.css';
 import { Badge, Button, IconButton, Switch } from '../../components/ui';
@@ -100,7 +101,6 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   const feedback = useFeedback();
   const tool = toolName || toolId;
   const mounted = useRef(true);
-  const listRef = useRef<HTMLElement>(null);
   const storeSwitchId = useId();
   const [propertiesOpen, setPropertiesOpen] = useState(false);
   const [externalConflict, setExternalConflict] = useState<{ title: string; currentContent: string; nextContent: string; resolve: (accepted: boolean) => void } | null>(null);
@@ -781,19 +781,6 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     }
   }
 
-  function onListKey(event: KeyboardEvent<HTMLElement>) {
-    if (busy) return;
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
-    if (!ordered.length) return;
-    event.preventDefault();
-    const index = ordered.findIndex(row => row.key === selected);
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? ordered.length - 1
-      : index < 0 ? 0 : Math.max(0, Math.min(ordered.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
-    const row = ordered[next];
-    listRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(row.key)}"]`)?.focus();
-    void select(row);
-  }
-
   function onEditorKey(event: KeyboardEvent<HTMLElement>) {
     if (withMod(event) && event.key.toLowerCase() === 's') {
       event.preventDefault();
@@ -843,13 +830,14 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
       {reason && <span id={reasonId} className="sr-only">{reason}</span>}
     </div>;
   };
+  const listStop = ordered.find(row => row.key === selected) ?? ordered[0];
   const entryButton = (row: Row) => {
     const title = row.parsed?.title ?? row.entry.id;
-    const summary = row.parsed ? (row.parsed.description || row.parsed.excerpt) : '';
+    const summary = row.parsed ? memoryPreview(row.parsed, needle, row.entry.id, row.entry.sourceLabel) : '';
     const scope = scopeOf(row.entry, stores.find(item => item.key === row.store) ?? null);
-    return <button key={row.key} type="button" tabIndex={selected === row.key || (!selected && row === ordered[0]) ? 0 : -1} data-key={row.key} data-entry-id={row.entry.id} disabled={busy} aria-current={selected === row.key || undefined} className={`${doc.row} ${styles.row}`} data-disabled={!row.entry.enabled || undefined} onClick={() => void select(row)}>
+    return <button key={row.key} type="button" tabIndex={row === listStop ? 0 : -1} data-key={row.key} data-entry-id={row.entry.id} disabled={busy} aria-current={selected === row.key || undefined} className={`${doc.row} ${styles.row}`} data-disabled={!row.entry.enabled || undefined} onClick={() => void select(row)}>
       <span className={doc.rowTitle}>
-        <strong title={title}>{title}</strong>
+        <strong title={title}><MatchedText text={title} query={query} /></strong>
       </span>
       {row.modified && <time className={styles.rowTime} dateTime={row.parsed?.modified ?? undefined} title={row.modified.absolute}>{row.modified.text}</time>}
       <span className={`${doc.rowMeta} ${styles.rowMeta}`}>
@@ -859,7 +847,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
         {docErrors[row.key]
           ? <span className={`${doc.rowSummary} ${styles.rowSummary}`} title={docErrors[row.key]}>{t('common.memory.entryReadFailed')}</span>
           : summary
-            ? <span className={`${doc.rowSummary} ${styles.rowSummary}`} title={summary}>{summary}</span>
+            ? <span className={`${doc.rowSummary} ${styles.rowSummary}`} title={summary}><MatchedText text={summary} query={query} /></span>
             : row.pending && <span className={`${doc.rowSummaryPending} ${styles.rowSummary}`} aria-hidden="true" />}
       </span>
     </button>;
@@ -935,7 +923,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
             : <EmptyState icon={null} title={t('common.memory.emptyTitle')} detail={t('common.memory.emptyAll')} action={canCreate && destinations.length > 0 ? <Button variant="primary" disabled={busy} onClick={() => void startCompose()}><Icon name="plus" size={14} />{t('common.memory.create')}</Button> : undefined} />
         : aggregate && filtering && visible.length === 0
           ? <div className={doc.noMatch}><Icon name="search" size={18} /><p>{needle ? t('common.memory.noMatch', { query: query.trim() }) : t('common.memory.noMatchFilter')}</p><Button onClick={clearFilters}>{t('common.memory.clearFilters')}</Button></div>
-          : aggregate ? <nav ref={listRef} className={doc.rows} aria-label={t('common.memory.listLabel')} onKeyDown={onListKey}>{ordered.map(entryButton)}</nav> : null}
+          : aggregate ? <nav className={doc.rows} aria-label={t('common.memory.listLabel')}>{ordered.map(entryButton)}</nav> : null}
     document={compose ? <form className={doc.doc} aria-label={t('common.memory.createTitle')} onSubmit={event => { event.preventDefault(); void createMemory(false); }}>
       <DocumentHeader title={compose.id.trim() ? parseMemory(compose.id.trim(), compose.text).title : t('common.memory.untitled')} meta={composeDestination ? t('common.memory.writeLocation', { target: composeDestination.detail ?? composeDestination.label }) : undefined} />
       <div className={doc.form}>

@@ -11,6 +11,8 @@ export type UsageAttribution = { kind: AgentKind; name?: string | null; sessionK
 export type ChildSession = { key: string; name?: string | null; messages: HistoryMessage[]; readable: boolean; children: ChildSession[] };
 export type UsageEvent = { nativeCostUsd?: number | null; nativeUsage?: NativeUsage | null; requestCount?: number | null; attributions?: UsageAttribution[]; id: string; model: string | null; timestamp: number | null; input: number | null; output: number | null; cacheRead: number | null; cacheWrite: number | null; inputIncludesCache: boolean };
 export type ScanStatus = { toolId: string; scannedAt: number; sourceCount: number; failedCount: number; incomplete: boolean; detail: string };
+/** A bounded, plain-text excerpt from one matching user or assistant message. */
+export type HistorySearchPreview = { sessionId: string; messageId: string; before: string; hit: string; after: string };
 export type HistorySession = { id: string; toolId: string; nativeId: string | null; title: string; cwd: string | null; model: string | null; projectId: string | null; startedAt: number | null; updatedAt: number | null; favorite: boolean; partial: boolean; stale: boolean; messageCount: number; usageCount: number };
 /** What a record lacks to be continued; mirrors `history::ResumeBlock`. */
 export type ResumeBlock = 'missing_id' | 'missing_directory' | 'source_unreadable';

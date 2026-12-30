@@ -267,50 +267,74 @@ const foldSidebar = async (page: Page, folded: boolean) => {
   if (folded) await page.keyboard.press('ControlOrMeta+\\');
   await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', String(folded));
 };
-/** Brings the first configuration into this state without loading the page again; 'saved' puts p2 in use. */
+test('both visible and spoken quota percentages are the remaining amount, with columns aligned across plans', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 930 });
+  await setup(page);
+  const hours = page.locator('[data-quota-metric="hour"] [role="progressbar"]');
+  await expect(hours.first()).toHaveAccessibleName(/剩余比例/);
+  await expect(hours.first()).toHaveAttribute('aria-valuenow', '38');
+  await expect(hours.nth(1)).toHaveAttribute('aria-valuenow', '69');
+  for (const width of [1600, 1160, 761, 720]) {
+    await resize(page, width, 780);
+    const [first, second] = await hours.evaluateAll(all => all.map(bar => {
+      const { x, width } = bar.getBoundingClientRect();
+      const ratio = Math.round(bar.firstElementChild!.getBoundingClientRect().width / width * 100);
+      return { x, width, ratio };
+    }));
+    expect(first.x).toBeCloseTo(second.x, 0);
+    expect(first.width).toBeCloseTo(second.width, 0);
+    expect(first.width).toBeGreaterThanOrEqual(width === 1600 ? 152 : 40);
+    expect(first.ratio).toBe(38);
+    expect(second.ratio).toBe(69);
+  }
+});
 
-// ---------- What a configuration is: its name, model and source ----------
+test('long profile names and plan limits leave room for the actions and stay readable when folded', async ({ page }) => {
+  await page.setViewportSize({ width: 1382, height: 880 });
+  const name = 'Technical documentation and international launch preparation for the next quarter';
+  await setup(page, { names: [name, 'Backup'], locale: 'en', density: 'relaxed', longQuotas: true });
+  const row = page.locator('[data-profile-id="p1"]');
+  for (const width of [1382, 1920, 1256, 1212, 1124, 780, 761, 720]) {
+    await resize(page, width, 780);
+    await row.hover();
+    await expectReadable(row, `${width}px`);
+    const label = row.getByRole('button', { name, exact: true });
+    expect((await label.boundingBox())!.width).toBeGreaterThanOrEqual(140);
+    expect(await page.locator('[data-tools-taskbar] [role="tablist"]').evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    expect((await row.getByRole('radio').boundingBox())!.width).toBeGreaterThanOrEqual(30);
+  }
+});
 
-// ---------- The height of a row depends on the page, never on its state ----------
-
-// Widths at which the wording of a button changed the lines of a quota, both sides of the breakpoints and the usual
-// windows. A folded sidebar gives the rows 192px more, so its widths repeat other rooms than the open one's. With
-// CLIORA_LAYOUT_SCAN set, every 8px from 720 to 2560 for both.
-const scanWidths = Array.from({ length: 231 }, (_, index) => 720 + index * 8);
-
-// ---------- A folded quota line: name, bar and number first ----------
-
-/** Names of quotas of which less is visible than the whole name or a readable part of it. */
-
-// ---------- Using a configuration must not move the list under the pointer ----------
-
-const threeNames = ['主力订阅', '备用网关', '项目网关', '实验网关'];
-
-/** Use the original coordinates even if the first press moved the list. */
-
-// ---------- Long names and narrow windows ----------
-
-// ---------- An update in progress ----------
-
-/** The capture fixture with every kind of resource; their names and descriptions get long. */
-
-// ---------- The same place again, by touch, mouse and keyboard ----------
-
-// Pair each input with each state and delay once. Each state is exercised before,
-// just after and well after the write, including narrow and multi-column layouts.
-
-// ---------- Every way to apply waits for the update ----------
-
-/** Loads the page again with some commands answered differently, then opens 工具. */
-
-// ---------- The reusable text check, on the smallest pages ----------
-
-// ---------- The room that holds a pressed row in place ----------
-
-/** Content above the rows, as tall as a message or a late reading would be. */
-/** A key on the row counts as a press and changes nothing else. */
-
-// ---------- The page as a whole: cards, one line of tabs, rows, and what stands below them ----------
+test('the quota menu can stop a running refresh and the next request can recover from a command failure', async ({ page }) => {
+  await setup(page);
+  const row = page.locator('[data-profile-id="p1"]');
+  await page.evaluate(() => {
+    const bridge = (window as any).__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    let running = false;
+    let fail = true;
+    bridge.invoke = async (command: string, args: any) => {
+      if (command === 'refresh_usage_query') {
+        if (fail) { fail = false; throw { message: '队列已满' }; }
+        running = true;
+      }
+      if (command === 'cancel_usage_refresh') running = false;
+      const value = await invoke(command, args);
+      if (command === 'list_usage_cache') value[0].refreshing = running;
+      return value;
+    };
+  });
+  await row.getByRole('button', { name: '主力订阅 更多操作' }).click();
+  await page.getByRole('menuitem', { name: '刷新额度' }).click();
+  await expect(row.getByRole('alert')).toHaveText('队列已满');
+  await row.getByRole('button', { name: '刷新额度' }).click();
+  await expect(row.getByRole('alert')).toHaveCount(0);
+  await expect(row.getByRole('button', { name: '停止刷新' })).toBeVisible();
+  await row.getByRole('button', { name: '主力订阅 更多操作' }).click();
+  await page.getByRole('menuitem', { name: '停止刷新' }).click();
+  await expect(row.getByRole('button', { name: '刷新额度' })).toBeEnabled();
+  await expect(row.getByText('刷新中')).toHaveCount(0);
+});
 
 test('the page has no second sidebar, and a short list leaves no empty panel', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -395,7 +419,7 @@ for (const locale of ['zh', 'en'] as const) test(`refreshing quota controls neve
 test('the parts of the tools page never overlap at any width', async ({ page }) => {
   await page.setViewportSize({ width: 720, height: 780 });
   for (const locale of ['zh', 'en']) {
-    await setup(page, { locale, names: threeNames, ageMinutes: 600 });
+    await setup(page, { locale, names: ['主力订阅', '备用网关', '项目网关', '实验网关'], ageMinutes: 600 });
     for (const width of [720, 800, 960, 1080, 1160, 1440, 2560]) {
       await resize(page, width, 780);
       const problems = await page.evaluate(() => {
@@ -409,6 +433,94 @@ test('the parts of the tools page never overlap at any width', async ({ page }) 
         return wrong;
       });
       expect(problems, `${locale} ${width}px`).toEqual([]);
+    }
+  }
+});
+
+test('a profile search spans the name, model and host, and Enter edits without applying', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  const names = ['主力订阅', '备用网关', '项目网关', '文档核验', '实验网关', '夜间', '快速查询', '代码审查'];
+  await setup(page, { names, models: ['worker-A', 'worker-B', 'worker-A'], host: 'https://relay.example.test/private-endpoint?region=unreachable', editor: true, failed: true });
+  const search = page.getByRole('searchbox', { name: '搜索配置' });
+  const rows = page.locator('[data-profile-id]');
+  const quota = page.getByRole('button', { name: /^有额度/ });
+  const review = page.getByRole('button', { name: /^需留意/ });
+  await expect(rows).toHaveCount(8);
+  await quota.click();
+  await expect(rows).toHaveCount(2);
+  await search.fill('项目');
+  await expect(rows).toHaveCount(0);
+  await page.getByRole('button', { name: '清除筛选' }).click();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('');
+  await expect(rows).toHaveCount(8);
+  await review.click();
+  await expect(rows).toHaveCount(2);
+  await search.focus();
+  await search.press('Escape');
+  await expect(review).toHaveAttribute('aria-pressed', 'false');
+  await search.fill('网关');
+  await search.press('ArrowDown');
+  await expect(page.locator('[data-profile-name]').first()).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('[data-profile-name]').nth(1)).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(search).toBeFocused();
+  await search.fill('private-endpoint');
+  await expect(rows).toHaveCount(0);
+  await search.fill('项目 worker-a relay');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.locator('mark')).toHaveText(['项目', 'worker-A', 'relay']);
+  await expect(rows).not.toContainText('private-endpoint');
+  await expect(rows).not.toContainText('unreachable');
+  await search.press('Enter');
+  await expect(page.getByRole('dialog', { name: '修改配置 · 项目网关' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await expect(search).toHaveValue('项目 worker-a relay');
+  expect(await page.evaluate(() => (window as any).densityHarness.applied)).toEqual([]);
+});
+
+test('a failed quota list shows one retry regardless of the number of profiles', async ({ page }) => {
+  await setup(page, { names: ['主力订阅', '备用网关', '项目网关'] });
+  await page.evaluate(() => {
+    const bridge = (window as any).__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    let fail = true;
+    bridge.invoke = (command: string, args: any) => {
+      if (command === 'list_usage_queries' && fail) {
+        fail = false;
+        return Promise.reject({ message: '额度数据未就绪' });
+      }
+      return invoke(command, args);
+    };
+  });
+  const row = page.locator('[data-profile-id="p1"]');
+  await row.hover();
+  await row.getByRole('button', { name: '刷新额度' }).click();
+  const failure = page.locator('[data-tools-board] .status-banner').filter({ hasText: '额度数据未就绪' });
+  await expect(failure).toHaveCount(1);
+  await expect(page.locator('[data-profile-id] [role="alert"]')).toHaveCount(0);
+  await failure.getByRole('button').click();
+  await expect(failure).toHaveCount(0);
+  await expect(row.locator('[role="progressbar"]')).toHaveCount(2);
+});
+
+test('profiles without quotas keep the whole More button at the switch to inline quotas', async ({ page }) => {
+  await page.setViewportSize({ width: 1124, height: 780 });
+  await setup(page, { names: ['主力订阅', '备用网关', '无需套餐的本地配置'] });
+  const row = page.locator('[data-profile-id="p3"]');
+  for (const folded of [false, true]) {
+    await foldSidebar(page, folded);
+    for (const width of folded ? [939, 940, 941, 960] : [1123, 1124, 1128, 1160]) {
+      await resize(page, width, 780);
+      await row.hover();
+      const edge = await row.evaluate(node => {
+        const actions = node.querySelector('[data-tools-row-actions]')!.getBoundingClientRect();
+        return actions.right - node.getBoundingClientRect().right;
+      });
+      expect(edge, `${width}px`).toBeLessThanOrEqual(0);
+      await expectReadable(row, `${width}px`);
     }
   }
 });

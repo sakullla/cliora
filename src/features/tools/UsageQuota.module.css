@@ -1,35 +1,51 @@
-/* The quotas of one configuration: a quiet rounded tray with left-aligned labels and bounded meter bars. */
-.quota { --quota-line: calc(var(--fs-caption) * 1.5); --quota-bar: clamp(56px, 20cqw, 108px); --quota-value: calc(var(--fs-caption) * 6.4); --quota-note: clamp(96px, 26cqw, 148px); width: 100%; min-width: 0; display: grid; gap: var(--space-1_5); font-size: var(--fs-caption); container-type: inline-size; }
-.quota:lang(en) { --quota-value: calc(var(--fs-caption) * 6.8); --quota-note: clamp(110px, 28cqw, 168px); }
-@container tools-row (max-width: 480px) { .quota { --quota-note: 84px; } }
+/* One column for each fact. Measure against this plan, so a second plan or a running refresh
+   beside it can never put the bar or the reset time underneath a control. */
+.quota { --quota-line: calc(var(--fs-caption) * 1.5); width: 100%; min-width: 0; display: grid; gap: var(--space-1_5); font-size: var(--fs-caption); container: quota / inline-size; }
 .quota[data-empty="true"]:empty { display: none; }
 /* The room of two lines, kept while the readings are on their way when their height is not known yet. */
 .expected { height: calc(var(--quota-line) * 2); }
 .linked { color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-regular); }
-.actions { display: flex; align-items: center; gap: var(--space-1_5); flex-wrap: wrap; }
 .query { position: relative; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--space-1); }
-.quotaDetails { grid-column: 1; grid-row: 1; min-width: 0; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); }
+.quotaDetails { container: quota-detail / inline-size; grid-column: 1; grid-row: 1; min-width: 0; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); }
 /* Each configuration's quota block forms one quiet, clickable surface so rows never visually blend together. */
-.quotaDetails > summary { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; min-width: 0; min-height: calc(var(--quota-line) * 2); padding: var(--space-1_5) var(--space-2_5); border-radius: var(--radius); background: color-mix(in srgb, var(--text) 2.8%, transparent); cursor: pointer; transition: background-color var(--fast) var(--ease); }
+.quotaDetails > summary { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; min-width: 0; min-height: calc(var(--quota-line) * 2); padding: var(--space-1_5) var(--space-8) var(--space-1_5) var(--space-3); border-radius: var(--radius); background: color-mix(in srgb, var(--text) 2.8%, transparent); cursor: pointer; transition: background-color var(--fast) var(--ease); }
 .quotaDetails > summary:hover { background: color-mix(in srgb, var(--text) 5.2%, transparent); }
-.quotaDetails[open] > summary { min-height: var(--control-h-xs); padding: var(--space-1) var(--space-2_5); }
-:global(:root[data-density="compact"]) .quotaDetails > summary { padding: var(--space-1) var(--space-2); }
-.query[data-unread="true"] > .quotaDetails > summary { background: transparent; padding-inline: var(--space-1); }
+.quotaDetails[open] > summary { min-height: var(--control-h-sm); padding-block: var(--space-1); }
+:global(:root[data-density="compact"]) .quotaDetails > summary { padding-block: var(--space-1); }
+.query[data-unread="true"] > .quotaDetails > summary { background: transparent; padding-left: var(--space-1); }
 .quotaDetails > summary::before { display: none; }
-.quotaDetails > summary:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+.quotaDetails > summary:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .queryName { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; color: var(--text-3); line-height: var(--quota-line); }
 .queryName > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.collapseIcon { flex: none; color: var(--text-3); }
+.collapseIcon { position: absolute; top: 50%; right: var(--space-2); transform: translateY(-50%); color: var(--text-3); }
+.quotaDetails > summary:is(:hover, :focus-visible) .collapseIcon { color: var(--text); }
+.quotaDetails[open] .collapseIcon { transform: translateY(-50%) rotate(180deg); }
 .quotaDetails:not([open]) .queryName[data-implied] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 /* Open, the details below have every reading; the line keeps the name to close them again. */
 .quotaDetails[open] > summary > .lines { display: none; }
-.lines { display: grid; grid-template-columns: minmax(min(84px, 24cqw), 1fr) var(--quota-bar) minmax(var(--quota-value), max-content) minmax(0, var(--quota-note)); align-items: center; gap: var(--space-0_75) var(--space-2); min-width: 0; }
-@container (max-width: 420px) {
-  .lines { --quota-bar: 48px; --quota-note: clamp(72px, 31cqw, 116px); grid-template-columns: fit-content(max(64px, 34cqw)) minmax(var(--quota-bar), 1fr) max-content minmax(0, var(--quota-note)); gap: var(--space-0_75) var(--space-1_25); }
+.lines {
+  --quota-name: clamp(86px, 22cqw, 156px);
+  --quota-value: clamp(88px, 17cqw, 128px);
+  --quota-note: clamp(110px, 24cqw, 168px);
+  display: grid;
+  grid-template-columns: var(--quota-name) minmax(40px, 1fr) minmax(82px, var(--quota-value)) minmax(80px, var(--quota-note));
+  align-items: center;
+  gap: var(--space-0_75) var(--space-2_5);
+  min-width: 0;
+}
+.lines:lang(en) { --quota-note: clamp(130px, 29cqw, 184px); }
+@container quota-detail (max-width: 468px) {
+  .quotaDetails > summary { padding-inline: var(--space-2) var(--space-6); }
+  .collapseIcon { right: var(--space-1_5); }
+  .lines { --quota-name: max(72px, 23cqw); --quota-note: 110px; column-gap: var(--space-1_5); }
+}
+@container quota-detail (max-width: 364px) {
+  .lines { --quota-name: max(54px, 20cqw); --quota-value: 92px; --quota-note: 108px; column-gap: var(--space-1); }
 }
 .metricLine { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; min-width: 0; }
 .more { grid-column: 1 / -1; display: inline-flex; align-items: center; gap: var(--space-0_75); width: fit-content; padding-top: var(--space-0_5); color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; line-height: var(--quota-line); transition: color var(--fast) var(--ease); }
 .quotaDetails > summary:hover .more { color: var(--text-2); }
+.quotaDetails > summary .more[data-alerts] { color: var(--warning); font-weight: var(--fw-medium); }
 /* Cached/outdated snapshots visually recede so stale bars never impersonate fresh live capacity. */
 .query[data-stale="true"]:not([data-unread="true"]) [role="progressbar"] > span { filter: saturate(.35); opacity: .62; }
 .query[data-stale="true"]:not([data-unread="true"]) [class*="value"] > strong { color: var(--text-2); font-weight: var(--fw-medium); }
@@ -51,10 +67,10 @@
 .refreshing { padding: 0 var(--space-0_5); color: var(--text-2); line-height: var(--control-h-xs); white-space: nowrap; }
 .query[data-stale="true"] > .refreshActions { opacity: .72; }
 :is([data-profile-id]:hover, [data-profile-id]:focus-within) .refreshActions,
-.query:is([data-refreshing], [data-unread]) > .refreshActions { opacity: 1; }
+.query:is([data-refreshing], [data-unread], [data-notice]) > .refreshActions { opacity: 1; }
 @media (hover: none) { .refreshActions { opacity: 1; } }
 .query[data-refreshing="true"] .lines { opacity: .72; transition: opacity var(--fast) var(--ease); }
-@container (max-width: 520px) {
+@container quota (max-width: 520px) {
   .query[data-refreshing="true"] { grid-template-columns: minmax(0, 1fr); }
   .query[data-refreshing="true"] > .refreshActions { grid-column: 1; grid-row: 2; justify-self: end; height: var(--control-h-xs); }
 }
@@ -77,23 +93,47 @@
 .metadata small { font-size: var(--fs-caption); font-weight: var(--fw-regular); color: var(--text-3); }
 /* Expanded details reuse the summary layout; only the readings below the bar differ. */
 .quotaDetails > .summaryMetrics { padding-top: var(--space-2); color: var(--text); }
-.values { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
+.values { overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 0 var(--space-3); color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
 .error { color: var(--danger); font-size: var(--fs-body); font-weight: var(--fw-regular); white-space: pre-wrap; margin: var(--space-1) 0; }
 .query > .error { grid-column: 1 / -1; margin: 0; font-size: var(--fs-caption); overflow-wrap: anywhere; }
-.editor { display: grid; gap: var(--space-3); border: 0; padding: 0; min-width: 0; }
-.editor label { display: grid; gap: var(--space-1_5); font-size: var(--fs-body); font-weight: var(--fw-regular); }
-.editor input, .editor select, .editor textarea { width: 100%; box-sizing: border-box; }
-.editor .check { display: flex; align-items: center; gap: var(--space-2); }
+.editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); margin: 0; border: 0; padding: 0; min-width: 0; }
+.editor label { display: grid; min-width: 0; gap: var(--space-1_5); font-size: var(--fs-body); font-weight: var(--fw-regular); }
+.editor input, .editor select, .editor textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+.editor .check { display: flex; align-items: center; align-self: end; gap: var(--space-2); min-height: var(--control-h); white-space: nowrap; cursor: pointer; }
 .check input { width: auto; }
 .editor small, .quota small { color: var(--text-2); white-space: normal !important; }
-.editor small { font-size: var(--fs-body); font-weight: var(--fw-regular); }
-.editor p { font-size: var(--fs-body); font-weight: var(--fw-regular); }
+.editor small, .editor p { font-size: var(--fs-body); font-weight: var(--fw-regular); line-height: 1.5; overflow-wrap: anywhere; }
+.editor small { font-size: var(--fs-caption); }
+.editor small.replaceHint { color: var(--warning); }
+.editor p:not(.error) { color: var(--text-2); }
+.editor h3 { font-size: var(--fs-body); font-weight: var(--fw-semibold); }
+.editorFields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: var(--space-3) var(--space-4); }
+.editorFields > .schedule:only-child, .editorFields > .schedule:nth-child(3) { grid-column: 1 / -1; }
+.schedule { display: grid; align-items: end; gap: var(--space-3); grid-template-columns: minmax(0, 1fr) auto; }
+.editorHeading { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); }
+.editorHeading > button { flex: none; }
+.scriptCopy { justify-self: start; }
+.codeField, .report { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
+.report { container: quota-report / inline-size; border-top: 1px solid var(--line); padding-block: var(--space-3); }
+.footerError { flex: 1 1 100%; min-width: 0; margin: 0; max-height: min(6em, 16vh); overflow: auto; overflow-wrap: anywhere; }
+.deleteQuery[data-variant="ghost"] { color: var(--danger); }
+.deleteQuery[data-variant="ghost"]:hover:not(:disabled) { background: var(--danger-soft); }
 section.quota > small { font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .editor pre { overflow: auto; max-height: 260px; white-space: pre-wrap; }
 .editor > details { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-3) var(--space-4); }
-.editor > details > summary { cursor: pointer; color: var(--text-2); font-size: var(--fs-body); font-weight: var(--fw-regular); }
-.editorActions { position: sticky; bottom: -1px; padding: var(--space-3) 0; background: var(--surface); border-top: 1px solid var(--line); z-index: 2; }
-.credential, .target { display: grid; gap: var(--space-2); padding: var(--space-3); margin: var(--space-2) 0; border: 0; border-radius: var(--radius); background: var(--surface-2); }
+.editor summary { cursor: pointer; color: var(--text-2); font-size: var(--fs-body); font-weight: var(--fw-regular); }
+.editor summary:hover { color: var(--text); }
+.editor details > .editorFields { margin-top: var(--space-3); }
+.credential, .target { display: grid; gap: var(--space-2) var(--space-3); padding: var(--space-3); margin: var(--space-2) 0; border: 0; border-radius: var(--radius); background: var(--surface-2); }
+.target { grid-template-columns: minmax(0, 1fr) auto auto; align-items: end; }
+.target > button { margin-bottom: var(--space-1); }
+.credential { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.credential > small, .originField { grid-column: 1 / -1; }
+.credential > button { justify-self: end; grid-column: 1 / -1; }
+@media (max-width: 695px) {
+  .target, .editorFields, .credential { grid-template-columns: minmax(0, 1fr); }
+  .target > button { justify-self: end; }
+}
 
 /* Under the name, the lines stand directly below it; what is kept for a second quota separates the rows. */
 @container tools-row (max-width: 819.98px) { .quotaDetails > summary { align-content: start; } }

@@ -1,4 +1,4 @@
-import type { KeyboardEvent, KeyboardEventHandler, Ref } from 'react';
+import type { AriaAttributes, KeyboardEvent, KeyboardEventHandler, Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from './Icon';
 import { cx } from './ui/Button';
@@ -17,6 +17,7 @@ export interface SearchFieldProps {
   disabled?: boolean;
   autoFocus?: boolean;
   inputRef?: Ref<HTMLInputElement>;
+  inputData?: Record<`data-${string}`, string> & Pick<AriaAttributes, 'aria-controls' | 'aria-activedescendant'>;
   onKeyDown?: KeyboardEventHandler<HTMLInputElement>;
 }
 
@@ -38,11 +39,13 @@ export function SearchField({
   disabled = false,
   autoFocus,
   inputRef,
+  inputData,
   onKeyDown: onKeyDownProp,
 }: SearchFieldProps) {
   const { t } = useTranslation();
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     onKeyDownProp?.(event);
     if (event.defaultPrevented || event.key !== 'Escape' || !value) return;
     event.preventDefault();
@@ -53,6 +56,7 @@ export function SearchField({
   return <span className={cx('search-field', styles.field, className)} data-field-frame="" data-size={size} data-disabled={disabled || undefined}>
     <span className={styles.icon} aria-hidden="true"><Icon name="search" size={size === 'sm' ? 14 : 15} /></span>
     <input
+      {...inputData}
       ref={inputRef}
       className={styles.input}
       type={type}
@@ -72,7 +76,11 @@ export function SearchField({
       type="button"
       className={cx('search-clear', styles.clear)}
       aria-label={t('common.search.clear')}
-      onClick={() => onChange('')}
+      onClick={(event) => {
+        // The clear button is removed as soon as the query empties.
+        event.currentTarget.parentElement?.querySelector('input')?.focus({ preventScroll: true });
+        onChange('');
+      }}
     ><Icon name="close" size={14} /></button>}
   </span>;
 }

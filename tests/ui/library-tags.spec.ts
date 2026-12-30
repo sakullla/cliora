@@ -177,6 +177,45 @@ async function openFullLibrary(page: Page, { fail = false } = {}) {
   return page.getByRole('region', { name: '资料库内容' });
 }
 
+for (const [tab, create] of [['提示词', '新建提示词'], ['长期规则', '新建规则']]) {
+  test(`the ${tab} editor keeps the caret and undo history when expanded in a short window`, async ({ page }) => {
+    await page.setViewportSize({ width: 720, height: 480 });
+    const library = await openFullLibrary(page);
+    await library.getByRole('tab', { name: tab, exact: true }).click();
+    await page.getByRole('button', { name: create, exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: create });
+    const title = dialog.getByRole('textbox', { name: '标题', exact: true });
+    const editor = dialog.getByRole('textbox', { name: '资料正文' });
+    const expand = dialog.getByRole('button', { name: '放大正文编辑区' });
+    const editName = dialog.getByRole('button', { name: '修改标题' });
+    const save = dialog.locator('[data-dialog-save]');
+    await expand.click();
+    await expect(editName).toHaveText('填写标题后即可保存');
+    await expect(save).toBeDisabled();
+    await editName.click();
+    await expect(title).toBeFocused();
+    await title.fill('标题'.repeat(75));
+    await editor.click();
+    await page.keyboard.insertText('one two');
+    await page.keyboard.press('Control+Shift+ArrowLeft');
+    await expand.click();
+    await expect(editor).toBeFocused();
+    await expect(save).toBeEnabled();
+    await expect(save).toBeInViewport({ ratio: 1 });
+    await expect(editor).toBeInViewport();
+    expect(await dialog.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    await page.keyboard.insertText('three');
+    const body = () => editor.evaluate(field => field instanceof HTMLTextAreaElement ? field.value : field.textContent);
+    await expect.poll(body).toBe('one three');
+    await page.keyboard.press('Escape');
+    await expect(title).toHaveValue('标题'.repeat(75));
+    await expect(editor).toBeFocused();
+    await page.keyboard.press('Control+z');
+    await expect.poll(body).toBe('one two');
+    await expect(save).toBeInViewport({ ratio: 1 });
+  });
+}
+
 test('library sections stand beside their detail and never overflow from 720 to 1920px at every density', async ({ page }) => {
   const library = await openFullLibrary(page);
   for (const width of [720, 1160, 1440, 1920]) {

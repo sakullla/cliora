@@ -171,6 +171,62 @@ test('settings modal keeps wheel inside the active category, searches across cat
   await expect(modal).toHaveCount(0);
 });
 
+test('settings search follows the keyboard, restores the reading position and never saves a hidden form', async ({ page }) => {
+  await installConfigurationWorkspace(page, 'codex');
+  await page.setViewportSize({ width: 720, height: 480 });
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
+  const modal = page.getByRole('dialog', { name: '设置' });
+  const field = modal.getByRole('searchbox', { name: '搜索设置' });
+  const panel = modal.locator('#settings-panel');
+  await expect(modal.getByRole('tablist', { name: '设置分类' })).toHaveAttribute('aria-orientation', 'horizontal');
+  await expect(panel.locator('#settings-interface')).toBeVisible();
+  const top = await panel.evaluate(node => {
+    const scroller = node.parentElement!;
+    scroller.scrollTop = 215;
+    const save = node.appendChild(document.createElement('button'));
+    save.dataset.dialogSave = '';
+    save.onclick = () => { node.dataset.saved = 'true'; };
+    return scroller.scrollTop;
+  });
+  expect(top).toBeGreaterThan(0);
+  expect(await panel.evaluate(node => node.parentElement!.clientHeight)).toBeGreaterThan(330);
+  await page.keyboard.press('Control+f');
+  await expect(field).toBeFocused();
+  await field.fill('cli');
+  await field.press('Control+s');
+  await expect(panel).not.toHaveAttribute('data-saved', 'true');
+  const hits = modal.getByRole('region', { name: '设置搜索结果' }).getByRole('button');
+  await field.press('ArrowUp');
+  await expect(hits.last()).toHaveAttribute('aria-current', 'true');
+  await expect(hits.last()).toBeInViewport({ ratio: 0.98 });
+  await field.press('PageUp');
+  await expect(hits.last()).not.toHaveAttribute('aria-current', 'true');
+  await field.press('Escape');
+  await expect.poll(() => panel.evaluate(node => node.parentElement!.scrollTop)).toBe(top);
+  await field.fill('终端');
+  await field.dispatchEvent('compositionstart');
+  await field.press('Enter');
+  await expect(field).toHaveValue('终端');
+  await field.dispatchEvent('compositionend');
+  await field.press('ArrowDown');
+  const active = modal.locator('[data-active="true"][aria-current]');
+  const label = await active.innerText();
+  await active.click();
+  await expect(panel.locator('[data-flash-anchor="true"]')).toBeVisible();
+  await modal.getByRole('button', { name: '返回搜索结果' }).click();
+  await expect(field).toHaveValue('终端');
+  await expect(field).toBeFocused();
+  await expect(active).toHaveText(label, { useInnerText: true });
+  await field.fill('界面密度');
+  await field.press('Enter');
+  await expect(panel.locator('#settings-interface')).toBeFocused();
+  await page.setViewportSize({ width: 1210, height: 750 });
+  await expect(modal.getByRole('tablist', { name: '设置分类' })).toHaveAttribute('aria-orientation', 'vertical');
+  await modal.getByRole('tab', { name: 'CLI 工具', exact: true }).click();
+  await expect(modal.getByRole('button', { name: '返回搜索结果' })).toHaveCount(0);
+});
+
 test('every settings category fits from 720 to 1920px at every density', async ({ page }) => {
   await installConfigurationWorkspace(page, 'codex');
   await page.goto('/');

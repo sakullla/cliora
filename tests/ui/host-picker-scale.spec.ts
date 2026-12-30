@@ -209,6 +209,17 @@ test('host settings search, filter and test 500 hosts with a bounded list', asyn
     const edit = panel.getByRole('button', { name: '编辑 data-453', exact: true });
     await expect(edit).toBeFocused();
     await expect(edit).toBeInViewport();
+    // Returning from editing keeps the search. Escape restores the complete
+    // list at this host so the next arrow can move outside the search.
+    await expect(search).toHaveValue('data-4');
+    await page.keyboard.press('ArrowDown');
+    await expect(panel.getByRole('button', { name: '编辑 data-459', exact: true })).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(edit).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(search).toHaveValue('');
+    await expect(edit).toBeFocused();
+    await expect(edit).toBeInViewport();
     await page.keyboard.press('ArrowDown');
     await expect(panel.getByRole('button', { name: '编辑 cache-454', exact: true })).toBeFocused();
     await page.keyboard.press('End');

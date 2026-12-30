@@ -1,0 +1,82 @@
+.form {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.identity, .currency, .rates {
+  display: grid;
+  gap: var(--space-2_5) var(--space-3);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-width: 0;
+}
+
+.identity { grid-template-columns: minmax(136px, .8fr) minmax(0, 1.2fr); }
+.currency { grid-template-columns: 100px minmax(0, 1fr); }
+
+.form label {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+}
+
+.form label > div,
+.form label input,
+.form label [data-select-trigger] {
+  min-width: 0;
+  width: 100%;
+}
+
+.form label input {
+  min-height: var(--control-h);
+  color: var(--text);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-regular);
+  font-variant-numeric: tabular-nums;
+}
+
+.form label input[aria-invalid] { border-color: var(--danger); }
+
+.suggestions, .context, .preview {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+}
+
+.context { min-height: var(--control-h-sm); }
+.context svg { flex: none; color: var(--text-3); }
+.context > button { flex: none; margin-left: auto; }
+.suggestions { flex-wrap: wrap; }
+.suggestions > button, .context > button { min-width: 0; max-width: 100%; color: var(--accent-ink); }
+.suggestions > button > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+.preview {
+  justify-content: space-between;
+  border-radius: var(--radius);
+  padding: var(--space-2_5) var(--space-3);
+  background: var(--surface-2);
+}
+
+.preview strong { font-size: var(--fs-title); font-variant-numeric: tabular-nums; color: var(--text); }
+.error {
+  flex: 1 1 260px;
+  min-width: 0;
+  margin: 0;
+  padding-right: var(--space-2);
+  color: var(--danger);
+  font-size: var(--fs-control);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 670px) and (max-height: 660px) {
+  .rates { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .form { gap: var(--space-2); }
+}

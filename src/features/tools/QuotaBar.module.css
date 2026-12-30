@@ -98,21 +98,29 @@
 /* The columns come from the list around it, so the bars and numbers of one plan stand under each other. */
 .line { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; min-width: 0; min-height: var(--quota-line, 18px); }
 .line > .label { margin: 0; color: var(--text-2); font-weight: var(--fw-regular); }
-.line > .track { min-width: 0; height: 4px; }
+.line > .label:has(span) { display: flex; }
+.line > .label > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.line > .label > span + span { flex: none; max-width: 60%; }
+.wrap[data-stacked] .label { overflow-wrap: anywhere; white-space: normal; }
+.line > .track { min-width: 0; height: 5px; }
 /* Subtle dashed connector so unlimited or missing-percent rows stay visually anchored between label and value. */
 .line > .noTrack { min-width: 0; height: 0; border-top: 1px dashed var(--line-strong); opacity: .7; }
 .line > .noTrack[data-unlimited] { border-top-color: var(--success-line); opacity: 1; }
-.line > .value { justify-self: end; color: var(--text); }
+.line > .value { min-width: 0; overflow: hidden; color: var(--text); text-align: left; text-overflow: ellipsis; }
 .line > .value > strong { font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
 .line > .note { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; line-height: 1.4; white-space: nowrap; }
 .line > .note > * { min-width: 0; }
-.line > .note > .level { flex: none; gap: var(--space-0_5); padding: 0; font-weight: var(--fw-medium); }
+.line > .note > .level { flex: none; max-width: 100%; gap: var(--space-0_5); padding: 0; font-weight: var(--fw-medium); }
+.line > .note > .level > svg { flex: none; }
+.line > .note > .level > span { overflow: hidden; text-overflow: ellipsis; }
 .line[data-level="near"] .value > strong { color: var(--warning); }
 .line[data-level="near"] .level { color: var(--warning); }
 .line[data-level="near"] .fill { background: var(--wait); }
 .line:is([data-level="over"], [data-level="spent"]) .value > strong { color: var(--danger); }
 .line:is([data-level="over"], [data-level="spent"]) .level { color: var(--danger); }
 .line:is([data-level="over"], [data-level="spent"]) .fill { background: var(--danger); }
+:is(.line, .wrap)[data-level="expired"] :is(.level, .value > strong) { color: var(--danger); }
+:is(.line, .wrap)[data-level="expired"] .fill { background: var(--text-3); }
 
 /* Nothing is left to draw, so the empty track carries a crisp Rose tint instead of a harsh slab. */
 :is(.wrap, .line):is([data-level="over"], [data-level="spent"]) .track {
@@ -128,4 +136,4 @@
 
 /* ---------- A card of the details: name, then the numbers at both ends, then the bar ---------- */
 .wrap[data-stacked] .head { justify-content: space-between; gap: var(--space-0_5) var(--space-2); }
-.wrap[data-stacked] .value { display: flex; flex: 1 0 100%; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--space-2); min-width: 0; white-space: normal; }
+.wrap[data-stacked] .value { overflow-wrap: anywhere; display: flex; flex: 1 0 100%; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--space-2); min-width: 0; white-space: normal; }

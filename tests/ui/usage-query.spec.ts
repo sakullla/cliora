@@ -13,6 +13,7 @@ async function setup(page: Page, automatic = false) {
       queries: [{ id: 'q1', version: 1, generation: 1, config, credentials: [{ name: 'api_key', secretRef: 'hidden', revision: 1, allowedOrigins: ['https://quota.example'] }] }],
       cache: [{ queryId: 'q1', generation: 1, success: { execution: { kind: 'saved', queryId: 'q1', generation: 1, identity: config.identity }, source: 'builtin:glm:1', attemptedAt: '2026-01-01T00:00:00Z', measuredAt: '2026-01-01T00:00:00Z', result }, attemptedAt: '2026-01-01T00:00:00Z', errors: [] as any[], nextAllowedAt: 0, nextAutoAt: 0, failures: 0, authPaused: false, refreshing: false }],
       holdReserve: false, holdTest: false, releaseReserve: null as null | (() => void), releaseTest: null as null | (() => void), testCount: 0,
+      holdSave: false, releaseSave: null as null | (() => void), saveError: '', accountsFailed: false,
       samples: [] as any[],
     };
     if (automatic) {
@@ -32,6 +33,7 @@ async function setup(page: Page, automatic = false) {
         probe: { selectedPath: 'C:/codex.cmd', installations: [{ path: 'C:/codex.cmd', version: '1.0.0', status: 'available', source: 'npm_shim', detail: null }], nativeFiles: [], nativeWrites: { state: 'supported', reason: '' }, interfaceFormats: ['openai_responses'], providerPresets: [], dependencies: [], installUrl: '', upgradeHint: '', installCommand: null, upgradeCommand: null, nativeInstallCommand: null },
         profiles: [{ id: 'p1', tool: 'codex', authentication: { kind: 'oauth', accountId: 'account-a' }, name: '主配置', version: 1, inheritCommon: true, files: {}, connection: { providerId: 'fixture', baseUrl: 'https://quota.example', interfaceFormat: 'openai_responses', model: 'gpt-test' } }], common: null, binding: null, snapshots: [], recoveryNeeded: [], customPath: null,
       };
+      if (command === 'list_accounts' && harness.accountsFailed) throw new Error('fixture account service failure');
       if (command === 'list_accounts') return [
         { id: 'account-a', toolId: 'codex', provider: 'openai', label: '工作账号', version: 1, state: 'signed_in', context: { id: 'context-a', toolId: 'codex', root: '/fixtures/accounts/a', configRoot: '/fixtures/accounts/a', authFiles: [], historyRoots: [], resourceRoot: '/fixtures/accounts/a', environment: {}, removeEnvironment: [], cliArgs: [] }, identity: { subject: 'account-a', email: 'a@example.test', plan: null, source: 'mock' }, retiredContexts: [], pendingLogin: null, checkedAt: null, detail: null },
         { id: 'account-b', toolId: 'codex', provider: 'openai', label: '其他账号', version: 1, state: 'signed_in', context: { id: 'context-b', toolId: 'codex', root: '/fixtures/accounts/b', configRoot: '/fixtures/accounts/b', authFiles: [], historyRoots: [], resourceRoot: '/fixtures/accounts/b', environment: {}, removeEnvironment: [], cliArgs: [] }, identity: null, retiredContexts: [], pendingLogin: null, checkedAt: null, detail: null },
@@ -50,7 +52,13 @@ async function setup(page: Page, automatic = false) {
       if (command === 'create_usage_test') { if (harness.holdReserve) await new Promise<void>(resolve => { harness.releaseReserve = resolve; }); return `test-${++harness.testCount}`; }
       if (command === 'cancel_usage_test') return;
       if (command === 'test_usage_query') { if (harness.holdTest) await new Promise<void>(resolve => { harness.releaseTest = resolve; }); return { execution: { kind: 'draft', executionId: args.executionId, draftRevision: args.draftRevision }, result: null, error: { code: 'script', stage: 'script', message: '测试错误', scriptLine: 2 }, elapsedMs: 12, stage: 'script', preview: '', requestOrigins: ['https://quota.example'] }; }
-      if (command === 'save_usage_query') { const query = { id: args.draft.id ?? 'q2', version: 2, generation: 2, config: args.draft.config, credentials: [] }; harness.queries = [...harness.queries.filter(q => q.id !== query.id), query]; return { query, credentialCleanupPending: false }; }
+      if (command === 'save_usage_query') {
+        if (harness.holdSave) await new Promise<void>(resolve => { harness.releaseSave = resolve; });
+        if (harness.saveError) throw { code: 'storage', message: harness.saveError, stage: 'storage' };
+        const query = { id: args.draft.id ?? 'q2', version: 2, generation: 2, config: args.draft.config, credentials: [] };
+        harness.queries = [...harness.queries.filter(q => q.id !== query.id), query];
+        return { query, credentialCleanupPending: false };
+      }
       if (command === 'delete_usage_query') { harness.queries = harness.queries.filter(q => q.id !== args.id); return { credentialCleanupPending: false }; }
       return null;
     } } });
@@ -66,9 +74,6 @@ async function fromRowMenu(page: Page, name: string) {
   await page.getByRole('menuitem', { name, exact: true }).click();
 }
 const harness = (page: Page, action: string) => page.evaluate(action);
-/** Changes what the backend holds and reads it at once, as a return to the window does, instead of at the next poll. */
-
-/** Seed usage samples as [hoursAgo, remaining] pairs (ascending time) for the primary metric. */
 
 test('profile quota preserves overage, missing values, expiry and last success after rate limit', async ({ page }) => {
   await setup(page);
@@ -90,6 +95,10 @@ test('profile quota preserves overage, missing values, expiry and last success a
   await expect(page.locator('[data-quota-summary]')).toHaveAttribute('title', /更新于 .+ · 已过期$/);
   await expect(page.getByText(/最近成功：/)).toBeVisible();
   await expect(page.getByRole('button', { name: /秒后可刷新/ })).toBeDisabled();
+  await page.getByRole('button', { name: '主配置 更多操作' }).click();
+  await expect(page.getByRole('menuitem', { name: /秒后可刷新/ })).toBeDisabled();
+  await expect(page.getByRole('menuitem', { name: '刷新额度' })).toHaveCount(0);
+  expect(await harness(page, `window.quotaHarness.calls.filter(c => c.command === 'refresh_usage_query').length`)).toBe(1);
 });
 
 test('preset and script editor test current draft without saving or refreshing, then save only', async ({ page }) => {
@@ -116,6 +125,90 @@ test('preset and script editor test current draft without saving or refreshing, 
   expect(saved.credentials[0].value.kind).toBe('keep');
 });
 
+test('switching quota presets and closing protect drafts, saved restores the original bindings', async ({ page }) => {
+  await setup(page);
+  await fromRowMenu(page, '额度设置');
+  const dialog = page.getByRole('dialog', { name: '额度查询设置' });
+  const preset = dialog.getByLabel('查询预设');
+  const name = dialog.getByLabel('查询名称');
+  await preset.selectOption('official-codex');
+  await expect(dialog.getByLabel('官方查询账号')).toBeVisible();
+  await preset.selectOption('');
+  await expect(name).toHaveValue('测试套餐');
+  await expect(dialog.getByLabel('额度站点地址')).toHaveValue('https://quota.example');
+  await expect(dialog.getByLabel('凭据值 1')).toHaveValue('');
+  await name.fill('未完成的额度设置');
+  const discard = page.getByRole('dialog', { name: '放弃未保存修改？' });
+  await preset.selectOption('custom');
+  await discard.getByRole('button', { name: '取消' }).click();
+  await expect(name).toHaveValue('未完成的额度设置');
+  await expect(preset).toHaveValue('');
+  await name.press('Escape');
+  await discard.getByRole('button', { name: '取消' }).click();
+  await expect(name).toHaveValue('未完成的额度设置');
+  await dialog.getByRole('button', { name: '保存查询' }).click();
+  await expect(dialog).toHaveCount(0);
+  const draft = await harness(page, "window.quotaHarness.calls.find(c => c.command === 'save_usage_query').args.draft");
+  expect(draft.config.program.kind).toBe('builtin');
+  expect(draft.credentials[0].value).toEqual({ kind: 'keep' });
+  expect(draft.config.parameters).toEqual({ region: 'cn' });
+});
+
+test('a short quota dialog exposes errors and keeps a slow save open, deletions require confirmation', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  await setup(page);
+  await fromRowMenu(page, '额度设置');
+  const dialog = page.getByRole('dialog', { name: '额度查询设置' });
+  const save = dialog.getByRole('button', { name: '保存查询' });
+  const name = dialog.getByLabel('查询名称');
+  await expect(dialog.getByLabel('自动刷新')).toBeInViewport({ ratio: 1 });
+  await name.fill('正在保存的内容');
+  await harness(page, "Object.assign(window.quotaHarness, { holdSave: true, saveError: '查询服务异常' + 'x'.repeat(600) }); true");
+  await save.click();
+  await expect(save).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Control+s');
+  await expect(dialog).toBeVisible();
+  await harness(page, 'window.quotaHarness.releaseSave()');
+  await expect(dialog.getByRole('alert')).toContainText('查询服务异常');
+  await expect(dialog.getByRole('alert')).toBeInViewport({ ratio: 1 });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  await expect(name).toHaveValue('正在保存的内容');
+  expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  expect(await harness(page, "window.quotaHarness.calls.filter(c => c.command === 'save_usage_query').length")).toBe(1);
+  const remove = dialog.getByRole('button', { name: '删除查询' });
+  await remove.click();
+  const confirm = page.getByRole('dialog', { name: '删除额度查询？' });
+  await expect(confirm).toContainText('测试套餐');
+  await confirm.getByRole('button', { name: '取消' }).click();
+  await expect(name).toHaveValue('正在保存的内容');
+  expect(await harness(page, "window.quotaHarness.calls.some(c => c.command === 'delete_usage_query')")).toBe(false);
+  await remove.click();
+  await confirm.getByRole('button', { name: '删除查询' }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await harness(page, "window.quotaHarness.calls.filter(c => c.command === 'delete_usage_query').map(c => c.args)")).toEqual([{ id: 'q1', expectedVersion: 1 }]);
+});
+
+test('quota account loading can recover and a different credential destination needs explicit re-entry', async ({ page }) => {
+  await setup(page);
+  await fromRowMenu(page, '额度设置');
+  const dialog = page.getByRole('dialog', { name: '额度查询设置' });
+  await harness(page, 'window.quotaHarness.accountsFailed = true');
+  await dialog.getByLabel('查询预设').selectOption('official-codex');
+  await expect(dialog.getByRole('alert')).toContainText('无法读取账号');
+  await harness(page, 'window.quotaHarness.accountsFailed = false');
+  await dialog.getByRole('button', { name: '重试读取账号' }).click();
+  await expect(dialog.getByLabel('官方查询账号').locator('option')).toHaveCount(2);
+  await dialog.getByLabel('查询预设').selectOption('');
+  await dialog.getByLabel('额度站点地址').fill('https://another.example');
+  await dialog.getByRole('button', { name: '测试当前草稿' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('重新填写凭据值');
+  expect(await harness(page, "window.quotaHarness.calls.some(c => c.command === 'test_usage_query' || c.command === 'save_usage_query')")).toBe(false);
+  await dialog.getByLabel('额度站点地址').fill('https://quota.example');
+  await dialog.getByRole('button', { name: '测试当前草稿' }).click();
+  await expect(dialog.getByLabel('草稿测试结果')).toBeInViewport();
+});
+
 test('official quota selects only profile OAuth identity and hides script credential controls', async ({ page }) => {
   await setup(page);
   await fromRowMenu(page, '额度设置');
@@ -136,8 +229,48 @@ test('official quota selects only profile OAuth identity and hides script creden
   expect(draft.config.targets).toEqual([]);
 });
 
-/** Records → Usage with one day of usage and every data-boundary kind present. */
-
+test('the three visible limits prioritize blockers and keep the period, the full breakdown stays in source order', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 720 });
+  await page.addInitScript(() => {
+    let state: any;
+    Object.defineProperty(window, 'quotaHarness', { configurable: true, get: () => state, set: value => {
+      state = value;
+      const snapshot = value.cache[0].success;
+      snapshot.measuredAt = new Date(Date.now() - 600_000).toISOString();
+      const limit = (id: string, name: string, remaining: number) => ({
+        ...snapshot.result.metrics[0], id, label: 'Coding Plan · ' + name, used: 100 - remaining, remaining, window: null, expiresAt: null,
+      });
+      snapshot.result.metrics = [
+        limit('normal', '每日', 91),
+        limit('low', '每周', 8),
+        limit('small', '每月', .001),
+        limit('spent', '五小时', 0),
+        { ...limit('expired', '会员', 100), unlimited: true, expiresAt: new Date(Date.now() - 60_000).toISOString() },
+        { ...limit('over', '附加包', -1), subject: 'extra' },
+      ];
+    } });
+  });
+  await setup(page);
+  const summary = page.locator('[data-quota-summary]').first();
+  const metrics = summary.locator('[data-quota-metric]');
+  await expect(metrics).toHaveCount(3);
+  for (const [index, [period, warning]] of [['五小时', '已用尽'], ['会员', '已到期'], ['附加包', '已超额']].entries()) {
+    const row = metrics.nth(index);
+    await expect(row.getByText(period, { exact: true })).toHaveAttribute('title', 'Coding Plan · ' + period);
+    await expect(row.getByText(warning, { exact: true })).toBeVisible();
+  }
+  await expect(summary).toContainText('读数已过期');
+  await expect(summary.getByText('另有 3 项，2 项需留意')).toBeVisible();
+  await openDetails(page);
+  const cards = page.locator('[data-quota-metric][data-detail]');
+  await expect(cards).toHaveCount(6);
+  expect(await cards.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-quota-metric'))))
+    .toEqual(['normal', 'low', 'small', 'spent', 'expired', 'over']);
+  await expect(cards.nth(2)).toContainText('剩余 0.001 次');
+  await expect(cards.nth(2)).toContainText('即将用尽');
+  await expect(cards.nth(4)).toContainText('已到期');
+  await expect(cards.nth(4)).toContainText('有效期至');
+});
 
 for (const width of [860, 1003, 1280]) test(`limits of one plan are told apart and stay inside their cards at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 780 });

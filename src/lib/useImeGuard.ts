@@ -4,7 +4,7 @@ import { useCallback, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'r
  * macOS WKWebView fires `compositionend` *before* the confirming `Enter` / `Escape`
  * `keydown` event, with `isComposing === false` and `keyCode === 13`. Tracking a short
  * grace window after `compositionend` prevents confirming an IME candidate from
- * prematurely submitting prompts or closing editors.
+ * prematurely submitting prompts, closing editors or opening a search result.
  */
 const IME_END_GUARD_MS = 60;
 

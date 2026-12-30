@@ -16,13 +16,14 @@ const READ_DELAY = 120;
  * The stored text of one prompt version. The list's preview stands in while the text loads and when
  * it cannot be read. Secret references stay the placeholders they are stored as; no value is resolved.
  */
-export function PromptDetailText({ context, source, id, version, preview, known }: {
+export function PromptDetailText({ context, source, id, version, preview, known, query }: {
   context: PromptContext;
   /** Identity of the host the prompt belongs to. */
   source: string;
   id: string;
   version: number;
   preview: string;
+  query?: string;
   /** Text already at hand, for example just saved while the list could not be read again. */
   known?: string;
 }) {
@@ -55,7 +56,7 @@ export function PromptDetailText({ context, source, id, version, preview, known 
       <Icon name="lock" size={14} /><span>{t(shown ? 'prompts.plainSecretsShown' : 'prompts.plainSecrets', { count: masked.count })}</span>
       <Button size="sm" variant="ghost" aria-pressed={shown} onClick={() => setShownKey(shown ? '' : key)}>{t(shown ? 'prompts.plainSecretsHide' : 'prompts.plainSecretsShow')}</Button>
     </div>}
-    <LibraryText text={shown ? text : masked.text} busy={body === undefined && !current?.error} />
+    <LibraryText query={query} text={shown ? text : masked.text} busy={body === undefined && !current?.error} />
     {body === '' && <p>{t('library.page.emptyBody')}</p>}
   </>;
 }

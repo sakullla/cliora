@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ChildSession, HistoryDetail, HistoryMessage } from '../../types/history';
+import { MatchedText } from '../../components/MatchedText';
+import { historyQuestion, needsOriginal } from '../../adapters/historyPrompts';
 import { Icon } from '../../components/Icon';
 import { Button, FilterChip, FoldButton, IconButton } from '../../components/ui';
 import { writeClipboard } from '../../lib/clipboard';
@@ -38,20 +40,6 @@ function estimateBlockHeight(block: DisplayBlock): number {
   return dayHeight + 64 + Math.min(360, Math.ceil(clampedChars / 52) * 24);
 }
 
-function Highlight({ text, query }: { text: string; query: string }) {
-  if (!query) return <>{text}</>;
-  const parts: Array<string | React.JSX.Element> = [];
-  let offset = 0;
-  let index = text.toLowerCase().indexOf(query.toLowerCase());
-  while (index !== -1) {
-    parts.push(text.slice(offset, index), <mark key={index}>{text.slice(index, index + query.length)}</mark>);
-    offset = index + query.length;
-    index = text.toLowerCase().indexOf(query.toLowerCase(), offset);
-  }
-  parts.push(text.slice(offset));
-  return <>{parts}</>;
-}
-
 const contextLabel = (item: HistoryMessage) => i18n.t(item.skillName ? 'records.reader.contextSkill' : item.kind === 'project_context' ? 'records.reader.contextProject' : item.kind === 'environment_context' ? 'records.reader.contextEnv' : 'records.reader.contextAgent');
 const noticeStates = ['completed', 'errored', 'running', 'interrupted', 'shutdown'];
 const noticeState = (state: string) => noticeStates.includes(state) ? i18n.t(`records.reader.noticeState.${state}`) : state;
@@ -84,8 +72,8 @@ function InjectedMessage({ item, raw, query }: { item: HistoryMessage; raw: bool
   const notice = useMemo(() => item.kind === 'agent_notification' ? readAgentNotice(item.text) : null, [item]);
   const lines = useMemo(() => item.text.trim().split('\n').length, [item]);
   // The raw view and a match need the text itself on the page; a search that misses it leaves it folded.
-  const matched = !!query && item.text.toLowerCase().includes(query.toLowerCase());
-  const forced = raw || matched;
+  const matchedBody = query && notice?.body.toLowerCase().includes(query.toLowerCase());
+  const forced = raw || !!query;
   const shown = expanded || forced;
   const detail = [...(notice ? [notice.source.split(/[\\/]/).filter(Boolean).pop(), noticeState(notice.state)] : [item.skillName, t('records.reader.contextLines', { count: lines.toLocaleString() })])].filter(Boolean).join(' · ');
   return <>
@@ -97,16 +85,16 @@ function InjectedMessage({ item, raw, query }: { item: HistoryMessage; raw: bool
       <MessageTime item={item} />
     </div>
     {shown && <div className={`${styles.prose} ${styles.contextProse}`}>
-      {notice && !forced ? <>
+      {notice && !raw && (!query || matchedBody) ? <>
         <dl className={styles.noticeFacts}>{notice.source && <><dt>{t('records.reader.noticeSource')}</dt><dd><code>{notice.source}</code></dd></>}<dt>{t('records.reader.noticeStatus')}</dt><dd>{noticeState(notice.state)}</dd></dl>
-        {notice.body && <MessageMarkdown text={notice.body} />}
-      </> : <p className={styles.raw}><Highlight text={item.text} query={query} /></p>}
+        {notice.body && <MessageMarkdown text={notice.body} query={query} />}
+      </> : <p className={styles.raw}><MatchedText text={item.text} query={query} literal /></p>}
     </div>}
   </>;
 }
 
-const Message = memo(function Message({ item, toolName, raw, query, current, continued, renderMarkdown, questionNumber }: {
-  item: HistoryMessage; toolName: string; raw: boolean; query: string; current: boolean;
+const Message = memo(function Message({ item, toolId, toolName, raw, query, current, continued, renderMarkdown, questionNumber }: {
+  item: HistoryMessage; toolId: string; toolName: string; raw: boolean; query: string; current: boolean;
   /** Goes on where the message above stopped: same speaker, a few minutes later at most. */
   continued: boolean; renderMarkdown: boolean;
   /** 1-based prompt index across the full conversation (shown subtly beside user turns). */
@@ -118,9 +106,17 @@ const Message = memo(function Message({ item, toolName, raw, query, current, con
   const injected = isInjected(item);
   const named = !user && item.role !== 'assistant';
   const role = user ? t('records.reader.you') : item.role === 'assistant' ? toolName : (item.role === 'system' ? t('records.reader.roleSystem') : item.role === 'tool' ? t('records.reader.roleTool') : item.role);
-  const clamped = item.text.length > CLAMP_LENGTH && !expanded && !query && !raw;
-  const text = clamped ? item.text.slice(0, CLAMP_LENGTH) : item.text;
-  const parsedUser = useMemo(() => (user && !injected && !raw && !query) ? parsePromptDisplay(text) : null, [user, injected, raw, query, text]);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const question = useMemo(() => user && !injected ? historyQuestion(toolId, item.text) : null, [toolId, user, injected, item.text]);
+  const contextHit = needsOriginal(item.text, question, query);
+  const original = raw || contextHit || (question && showOriginal);
+  const content = question && !original ? question : item.text;
+  const foldable = content.length > CLAMP_LENGTH && !query && !original;
+  const clamped = foldable && !expanded;
+  const text = clamped ? content.slice(0, CLAMP_LENGTH) : content;
+  const parsedUser = useMemo(() => (user && !injected && !raw) ? parsePromptDisplay(text) : null, [user, injected, raw, text]);
+  const showAttachments = parsedUser && parsedUser.attachments.length > 0
+    && (!query || parsedUser.text.toLowerCase().includes(query.toLowerCase()));
   return <article className={styles.message} data-message-id={item.id} data-role={item.role} data-context={injected || undefined} data-continued={continued || undefined} data-current-match={current || undefined}>
     {injected ? <InjectedMessage item={item} raw={raw} query={query} /> : <div className={user ? styles.userColumn : styles.messageContent}>
       {/* The side of the page tells the two speakers apart; only another role is written out. The time and
@@ -130,10 +126,17 @@ const Message = memo(function Message({ item, toolName, raw, query, current, con
         <strong className={named ? undefined : 'sr-only'}>{role}</strong>
         {questionNumber !== undefined && <span className={styles.turnIndex} aria-hidden="true">#{questionNumber.toLocaleString()}</span>}
         <MessageTime item={item} />
-        <CopyMessage text={item.text} />
+        <CopyMessage text={content} />
       </header>
+      {question && !raw && <button type="button" className={styles.promptContext}
+        data-prompt-original="" aria-expanded={!!original} disabled={contextHit}
+        onClick={() => setShowOriginal(!showOriginal)}>
+        <Icon name={original ? 'chevronDown' : 'chevronRight'} size={13} />
+        {contextHit ? t('records.reader.contextHit') : showOriginal ? t('records.reader.questionOnly')
+          : t('records.reader.originalWithContext', { count: item.text.length.toLocaleString() })}
+      </button>}
       <div className={`${styles.prose} ${user ? styles.userBubble : ''} ${clamped ? styles.clamped : ''}`}>
-        {parsedUser && parsedUser.attachments.length > 0 ? (
+        {showAttachments ? (
           <>
             <div className={styles.promptAttachments}>
               {parsedUser.attachments.map((att, idx) => (
@@ -143,12 +146,12 @@ const Message = memo(function Message({ item, toolName, raw, query, current, con
                 </span>
               ))}
             </div>
-            {parsedUser.text && <p className={styles.raw}>{parsedUser.text}</p>}
+            {parsedUser.text && <p className={styles.raw}><MatchedText text={parsedUser.text} query={query} literal /></p>}
           </>
-        ) : raw || user || query || !renderMarkdown ? <p className={styles.raw}><Highlight text={text} query={query} /></p>
-          : <MessageMarkdown text={text} />}
+        ) : raw || user || !renderMarkdown || (!!query && text.length > 32_000) ? <p className={styles.raw}><MatchedText text={text} query={query} literal /></p>
+          : <MessageMarkdown text={text} query={query} />}
       </div>
-      {item.text.length > CLAMP_LENGTH && !query && !raw && <FoldButton className={styles.expand} expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? t('records.reader.collapseLong') : t('records.reader.expandFull', { count: item.text.length.toLocaleString() })}</FoldButton>}
+      {foldable && <FoldButton className={styles.expand} expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? t('records.reader.collapseLong') : t('records.reader.expandFull', { count: content.length.toLocaleString() })}</FoldButton>}
     </div>}
   </article>;
 });
@@ -162,13 +165,15 @@ export type ReaderTools = {
   reading: ReactNode;
 };
 
-export function SessionReader({ detail, toolName, children = noChildren, onOpenChild, context, onContextChange, head, intro, notice, jumpRef, onActiveQuestion, outline, moreRef }: {
+export function SessionReader({ detail, toolName, children = noChildren, onOpenChild, visit, context, onContextChange, head, intro, notice, jumpRef, onActiveQuestion, outline, moreRef }: {
   detail: HistoryDetail;
   toolName: string;
   children?: readonly ChildSession[];
   onOpenChild?: (key: string) => void;
   /** Reading settings saved when this conversation was last read; restored on mount only. */
   context?: ReadingSettings;
+  /** Entered from a record search result. Its position is kept apart from normal reading. */
+  visit?: { query: string; current: number; onReturn: () => void };
   onContextChange?: (settings: ReadingSettings) => void;
   /** Title, main action and More menu of the conversation: the sticky bar, in view at any place. */
   head: (tools: ReaderTools) => ReactNode;
@@ -186,8 +191,8 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
   moreRef: RefObject<HTMLDetailsElement | null>;
 }) {
   const { t } = useTranslation();
-  const [query, setQuery] = useState(context?.query ?? '');
-  const [findOpen, setFindOpen] = useState(context?.findOpen ?? false);
+  const [query, setQuery] = useState(context?.query ?? visit?.query ?? '');
+  const [findOpen, setFindOpen] = useState(context?.findOpen ?? !!visit);
   const [toolbarHeight, setToolbarHeight] = useState(0);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
@@ -198,8 +203,9 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [onlyQuestions, setOnlyQuestions] = useState(context?.onlyQuestions ?? false);
   const [raw, setRaw] = useState(context?.raw ?? false);
-  const [current, setCurrent] = useState(context?.current ?? 0);
-  const initialSearch = context?.findOpen ? (context?.query ?? '').trim() : '';
+  const [current, setCurrent] = useState(context?.current ?? visit?.current ?? 0);
+  const initialVisit = useRef(!!visit && !context);
+  const initialSearch = findOpen ? query.trim() : '';
   const findKey = useRef(`${initialSearch}\u0000${context?.onlyQuestions ?? false}`);
   const contextChange = useRef(onContextChange); contextChange.current = onContextChange;
   const activeQuestionCallback = useRef(onActiveQuestion); activeQuestionCallback.current = onActiveQuestion;
@@ -472,7 +478,11 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
     };
   }, [virtualized, heightIndex, virtualRange.start, virtualRange.end]);
 
-  const matches = useMemo(() => search ? visible.filter((item) => item.text.toLowerCase().includes(search.toLowerCase())).map((item) => ({ item })) : [], [visible, search]);
+  const matches = useMemo(() => {
+    if (!search) return [];
+    const lower = search.toLowerCase();
+    return visible.filter(item => item.text.toLowerCase().includes(lower)).map(item => ({ item }));
+  }, [visible, search]);
   // A restored match index is clamped when the conversation now has fewer matches.
   const selected = matches.length ? Math.min(current, matches.length - 1) : 0;
 
@@ -595,6 +605,11 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
     // The restored match and scroll place belong to the page; only a changed find or filter
     // starts again from the first match.
     const key = `${search}\u0000${onlyQuestions}`;
+    if (initialVisit.current) {
+      initialVisit.current = false;
+      if (matches[selected]) revealMatch(matches[selected].item.id);
+      return;
+    }
     if (findKey.current === key) return;
     findKey.current = key;
     setCurrent(0);
@@ -602,6 +617,7 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
   }, [search, onlyQuestions]);
 
   const currentMatch = matches[selected]?.item.id;
+  const matchingIds = useMemo(() => new Set(matches.map(({ item }) => item.id)), [matches]);
   const renderStart = virtualized ? virtualRange.start : 0;
   const renderEnd = virtualized ? Math.min(displayBlocks.length - 1, virtualRange.end) : displayBlocks.length - 1;
 
@@ -627,9 +643,10 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
             {divider}
             <Message
               item={item}
+              toolId={detail.session.toolId}
               toolName={toolName}
               raw={raw}
-              query={search}
+              query={matchingIds.has(item.id) ? search : ''}
               current={currentMatch === item.id}
               continued={block.continued}
               renderMarkdown={virtualized || rendered.has(item.id)}
@@ -640,7 +657,7 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
       }
     }
     return nodes;
-  }, [displayBlocks, renderStart, renderEnd, virtualized, onOpenChild, toolName, raw, search, currentMatch, rendered, showTurnNumbers, questionNumberById]);
+  }, [displayBlocks, renderStart, renderEnd, virtualized, onOpenChild, detail.session.toolId, toolName, raw, search, matchingIds, currentMatch, rendered, showTurnNumbers, questionNumberById]);
 
   const closeOptions = () => {
     const menu = moreRef.current;
@@ -649,13 +666,18 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
     menu.open = false;
   };
   const indexed = detail.session.messageCount > detail.messages.length;
+  function closeFind() {
+    if (visit) { visit.onReturn(); return; }
+    setFindOpen(false);
+    findButton.current?.focus({ preventScroll: true });
+  }
   const tools: ReaderTools = {
     count: <span title={indexed ? t('records.reader.indexedTitle') : undefined}>{t('records.reader.messageCount', { count: visible.length.toLocaleString() })}{indexed ? ` · ${t('records.reader.indexed', { count: detail.session.messageCount.toLocaleString() })}` : ''}</span>,
-    find: <IconButton ref={findButton} size="sm" variant="ghost" data-reader-find="" aria-label={t('records.reader.findAria')} title={t('records.reader.findAria')} aria-expanded={findOpen} icon={<Icon name="search" size={16} />} onClick={() => { const next = !findOpen; focusFind.current = next; setFindOpen(next); }} />,
+    find: <IconButton ref={findButton} size="sm" variant="ghost" data-reader-find="" aria-label={t('records.reader.findAria')} title={t('records.reader.findAria')} aria-expanded={findOpen} icon={<Icon name="search" size={16} />} onClick={() => { if (findOpen) closeFind(); else { focusFind.current = true; setFindOpen(true); } }} />,
     reading: <div className={styles.readingMenu} role="group" aria-label={t('records.reader.options')}>
       {outline && <>
         <button type="button" aria-expanded={outlineOpen} onClick={() => setOutlineOpen((open) => !open)}><Icon name="list" size={14} />{t('records.outline.title')}<Icon name={outlineOpen ? 'chevronDown' : 'chevronRight'} size={14} /></button>
-        {outlineOpen && <div className={styles.menuOutline} onClick={(event) => { if ((event.target as Element).closest('[data-outline-id]')) closeOptions(); }}>{outline}</div>}
+        {outlineOpen && <div className={styles.menuOutline}>{outline}</div>}
       </>}
       {/* Steps keep the menu open: the next question is one more click away. */}
       {!onlyQuestions && userPromptIds.length > 1 && <div className={styles.menuPair}>
@@ -675,14 +697,21 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
         {onlyQuestions && <FilterChip size="sm" active title={t('records.page.chipTitle')} onClick={() => setOnlyQuestions(false)}><span>{t('records.reader.onlyQuestions')}</span><Icon name="close" size={12} /></FilterChip>}
         {raw && <FilterChip size="sm" active title={t('records.page.chipTitle')} onClick={() => setRaw(false)}><span>{t('records.reader.showRaw')}</span><Icon name="close" size={12} /></FilterChip>}
       </div>}
-      {findOpen && <div className={styles.find} data-field-frame="">
-        <Icon name="search" size={14} /><input ref={findInput} aria-label={t('records.reader.findAria')} placeholder={t('records.reader.findPlaceholder')} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
+      {findOpen && <div className={styles.findRow}>
+        <div className={styles.find} data-field-frame="">
+        <Icon name="search" size={14} /><input ref={findInput} data-reader-query="" title={t('records.reader.findHint')} aria-label={t('records.reader.findAria')} placeholder={t('records.reader.findPlaceholder')} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === 'Enter') { event.preventDefault(); jump(selected + (event.shiftKey ? -1 : 1)); }
-          if (event.key === 'Escape') { event.stopPropagation(); setFindOpen(false); findButton.current?.focus(); }
+          if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeFind(); }
         }} />
-        {search && <><span role="status">{matches.length ? t('records.reader.matchCount', { current: selected + 1, total: matches.length }) : t('records.reader.noMatch')}</span><button type="button" disabled={!matches.length} aria-label={t('records.reader.prevMatch')} title={`${t('records.reader.prevMatch')} (Shift+Enter)`} onClick={() => jump(selected - 1)}>↑</button><button type="button" disabled={!matches.length} aria-label={t('records.reader.nextMatch')} title={`${t('records.reader.nextMatch')} (Enter)`} onClick={() => jump(selected + 1)}>↓</button><button type="button" className={styles.findClear} aria-label={t('records.reader.clearFind')} title={t('records.reader.clearFind')} onClick={() => { setQuery(''); findInput.current?.focus(); }}><Icon name="close" size={16} /></button></>}
+        {search && <><span role="status">{matches.length ? t('records.reader.matchCount', { current: selected + 1, total: matches.length }) : t('records.reader.noMatch')}</span><button type="button" disabled={!matches.length} aria-label={t('records.reader.prevMatch')} title={`${t('records.reader.prevMatch')} (Shift+Enter)`} onClick={() => jump(selected - 1)}><Icon name="arrowUp" size={14} /></button><button type="button" disabled={!matches.length} aria-label={t('records.reader.nextMatch')} title={`${t('records.reader.nextMatch')} (Enter)`} onClick={() => jump(selected + 1)}><Icon name="arrowDown" size={14} /></button><button type="button" className={styles.findClear} aria-label={t('records.reader.clearFind')} title={t('records.reader.clearFind')} onClick={() => { setQuery(''); findInput.current?.focus(); }}><Icon name="close" size={16} /></button></>}
+        </div>
+        {visit && <Button variant="ghost" size="sm" onClick={closeFind} icon={<Icon name="arrowLeft" size={14} />}
+          aria-label={t('records.reader.returnToReading')} title={t('records.reader.returnToReading')}>
+          <span className={styles.visitLabel}>{t('records.reader.returnToReading')}</span>
+          <span className={styles.visitShort}>{t('records.reader.returnShort')}</span>
+        </Button>}
       </div>}
-      {search && <small className={styles.findHint}>{t('records.reader.findHint')}</small>}
       {notice}
     </div>
     {intro}

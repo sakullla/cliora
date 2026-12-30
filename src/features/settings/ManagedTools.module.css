@@ -1,0 +1,165 @@
+.managed {
+  min-width: 0;
+  container: managed-tools / inline-size;
+}
+.managed :global(.managed-head) { align-items: center; justify-content: space-between; gap: var(--space-2); }
+.managed h2 { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-2); }
+.total {
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.search { flex: 1 1 195px; max-width: 264px; }
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  flex: 1 0 100%;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.toolbar > button { margin-left: auto; }
+.managed :global(.managed-description) {
+  margin: 0;
+  padding: 0 var(--setting-pad-x) var(--space-1_5);
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+}
+.managed :global(.managed-empty) { padding: var(--setting-pad-y) var(--setting-pad-x); }
+
+.managed :global(.managed-tool-list) {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.managed :global(.managed-tool-row):hover {
+  background: var(--row-hover);
+}
+.managed :global(.managed-tool-main) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2_5);
+  min-width: 0;
+}
+.managed :global(.managed-tool-copy) strong {
+  overflow: hidden;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The icon is changed once in a while: its buttons show with the pointer or the focus on the row. */
+.managed :global(.managed-tool-icon-actions) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+}
+@media (hover: hover) {
+  .managed :global(.managed-tool-icon-actions) { opacity: 0; transition: opacity var(--fast) var(--ease); }
+  .managed :global(.managed-tool-row):is(:hover, :focus-within) :global(.managed-tool-icon-actions) { opacity: 1; }
+}
+
+/* A file input dressed as a secondary button. */
+.managed :global(.icon-file) {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--control-h-sm);
+  padding: 0 var(--space-3);
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.managed :global(.icon-file):hover { border-color: var(--line); background: var(--surface); color: var(--text); }
+.managed :global(.icon-file):has(input:disabled) { cursor: not-allowed; opacity: .5; }
+.managed :global(.icon-file) input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.managed :global(.icon-file):focus-within { outline: var(--focus-ring); outline-offset: 2px; }
+
+.managed :global(.managed-tool-list) :is(button, input) { scroll-margin-top: calc(var(--control-h) * 2 + var(--space-8)); }
+.managed :global(.managed-tool-row) {
+  align-items: center;
+  min-width: 0;
+  min-height: var(--row-h);
+  padding-inline: var(--setting-pad-x);
+  border-radius: var(--radius);
+  transition: background-color var(--fast) var(--ease);
+  display: grid;
+  grid-template-columns: minmax(175px, 1fr) auto auto;
+  column-gap: var(--space-3);
+  row-gap: 0;
+  padding-block: 0;
+  scroll-margin-block-start: calc(var(--control-h) * 2 + var(--space-8));
+  scroll-margin-block-end: var(--space-2);
+}
+.managed :global(.managed-tool-main) { min-height: var(--row-h); cursor: pointer; }
+.managed :global(.managed-tool-copy) {
+  display: grid;
+  grid-template-columns: minmax(min(140px, 100%), max-content) auto;
+  align-items: center;
+  column-gap: var(--space-2);
+  justify-content: start;
+  row-gap: 0;
+  max-width: 100%;
+  min-width: 0;
+}
+.managed :global(.managed-tool-copy) strong { min-width: 0; max-width: 100%; }
+.managed :global(.managed-tool-copy):has(.identifier) { padding-block: var(--setting-pad-y); min-height: var(--row-h-detail); align-content: center; }
+.managed :global(.managed-tool-copy):has(.identifier) strong { align-self: end; }
+.identifier {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.custom { grid-column: 2; grid-row: 1; }
+.error {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  margin-bottom: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius);
+  background: var(--danger-soft);
+  font-size: var(--fs-control);
+  color: var(--danger);
+  line-height: 1.5;
+  scroll-margin-top: calc(var(--control-h) * 3 + var(--space-10));
+  overflow-wrap: anywhere;
+}
+.error > svg { flex: none; }
+.error > span { flex: 1; }
+.managed :global(.managed-tool-row)[aria-busy=true] { cursor: progress; }
+.managed :global(.managed-tool-row)[aria-busy=true] :global(.managed-tool-main) { cursor: progress; }
+@container managed-tools (max-width: 590px) {
+  .managed .custom { display: none; }
+}
+@container managed-tools (max-width: 520px) {
+  .managed :global(.managed-tool-row) { grid-template-columns: minmax(140px, 1fr) auto; }
+  .managed :global(.managed-tool-row) > input { grid-area: 1 / 2; }
+  .managed :global(.managed-tool-icon-actions) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    opacity: 1;
+    padding-bottom: var(--setting-pad-y);
+  }
+  .managed .search { max-width: none; }
+}

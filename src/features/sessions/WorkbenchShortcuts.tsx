@@ -4,7 +4,7 @@ import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
 import { Button, IconButton } from '../../components/ui';
 import type { WindowChrome } from '../../components/WindowControls';
-import { altLabel, modLabel } from '../../lib/shortcut';
+import { altLabel, isMac, modLabel, terminalPaletteKeys } from '../../lib/shortcut';
 import styles from './SessionWorkbench.module.css';
 
 /** One row of the reference: the keys, what they do and an optional second line. */
@@ -66,7 +66,8 @@ export function WorkbenchShortcuts({ open, hideTrigger = false, onToggle, onClos
 
   const groups: { title: string; items: ShortcutItem[] }[] = [
     { title: t('sessions.kbGroupSessions'), items: [
-      { keys: [[modLabel, 'K']], label: t('common.palette.title'), hint: t('sessions.kbPaletteHint') },
+      { keys: [sessionKind === 'terminal' ? terminalPaletteKeys : [modLabel, 'K']], label: t('common.palette.title'),
+        hint: t(sessionKind === 'terminal' && !isMac ? 'common.shortcuts.terminalPalette' : 'sessions.kbPaletteHint') },
       { keys: [[altLabel, 'N']], label: t('sessions.shortcutNew') },
       // Alt+Arrow is not a workbench shortcut: inside a conversation it walks the outline, and in
       // a terminal it belongs to the CLI. Ctrl+Tab is the chord that cycles sessions everywhere.

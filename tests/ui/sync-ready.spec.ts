@@ -22,6 +22,11 @@ type SyncSeed = {
   corrupt?: boolean;
   cancelOpen?: boolean;
   statusFailure?: boolean;
+  listFailure?: boolean;
+  saveFailure?: boolean;
+  rejectChoice?: string;
+  holdSync?: boolean;
+  releaseSync?: () => void;
 };
 
 async function install(page: Page, seed: SyncSeed = {}) {
@@ -95,7 +100,10 @@ async function install(page: Page, seed: SyncSeed = {}) {
         if (command === 'list_projects') return control.projects;
         if (command === 'get_launch_settings') return { selected: 'auto', terminals: [{ id: 'auto', label: '系统默认', available: true }], cliMode: 'normal', projectMode: 'normal' };
         if (command === 'get_tray_status') return { available: true, error: null };
-        if (command === 'list_portable_items') return control.items;
+        if (command === 'list_portable_items') {
+          if (control.listFailure) throw { message: '暂时无法读取清单' };
+          return control.items;
+        }
         if (command === 'get_webdav_status' && control.statusFailure) throw { message: '同步状态服务暂时不可用' };
         if (command === 'get_webdav_status' || command === 'set_webdav_enabled') return status();
         if (command === 'configure_webdav') {
@@ -111,6 +119,7 @@ async function install(page: Page, seed: SyncSeed = {}) {
         }
         if (command === 'sync_webdav_now') {
           control.syncCalls += 1;
+          if (control.holdSync) await new Promise<void>((resolve) => { control.releaseSync = resolve; });
           if (control.syncFailure) {
             control.lastError = control.syncFailure;
             throw { message: control.syncFailure };
@@ -158,6 +167,7 @@ async function install(page: Page, seed: SyncSeed = {}) {
         if (command === 'cancel_portable_preview') return null;
         if (command === 'preview_webdav_conflict') return { key: args.key, localSummary: '本机仍是原来的内容', localContent: '标题: 本机仍是原来的内容', versions: [{ id: 'bundle:1', summary: '配置包里的版本', content: '标题: 配置包里的版本', deleted: !!control.conflictVersionDeleted }] };
         if (command === 'resolve_webdav_conflict') {
+          if (control.rejectChoice === args.key) throw { message: '保存期间连接超时' };
           control.conflicts = control.conflicts.filter((item) => item.key !== args.key);
           return status();
         }
@@ -193,7 +203,10 @@ async function install(page: Page, seed: SyncSeed = {}) {
           control.lastLogin = args;
           return { id: args.id, toolId: 'codex', version: args.expectedVersion, state: 'pending' };
         }
-        if (command === 'plugin:dialog|save') return 'C:/backup.cliora';
+        if (command === 'plugin:dialog|save') {
+          if (control.saveFailure) throw { message: '暂时无法选择保存位置' };
+          return 'C:/backup.cliora';
+        }
         if (command === 'plugin:dialog|open') {
           control.openCalls += 1;
           if (control.cancelOpen) return null;
@@ -348,5 +361,107 @@ test('a connected WebDAV with nothing blocking shows sync, the last result, and 
   await expect(dialog.getByLabel('WebDAV 目录地址')).toHaveValue('https://sync.example.com/cliora/');
   await expect(dialog.getByText('默认用连接密码解锁远端加密空间')).toBeVisible();
   await expect(dialog.getByLabel('新的独立加密口令')).toHaveCount(0);
+});
+
+test('WebDAV keeps an edited address across settings tabs, validates it and clears credentials on explicit cancel', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  await install(page, { configured: true });
+  await openMigration(page);
+  const edit = page.getByRole('button', { name: '修改连接', exact: true });
+  await edit.click();
+  const form = page.getByRole('region', { name: '修改 WebDAV' });
+  const endpoint = form.getByLabel('WebDAV 目录地址');
+  const submit = form.getByRole('button', { name: '验证并保存' });
+  await form.getByLabel('用户名').fill('sample');
+  await form.getByLabel('连接口令').fill('test-passphrase');
+  await endpoint.fill('http://dav.example.com/folder');
+  await expect(endpoint).toHaveAttribute('aria-invalid', 'true');
+  await expect(form.getByText(/请使用 HTTPS/)).toBeVisible();
+  await expect(submit).toBeDisabled();
+  await endpoint.fill('https://dav.example.com/folder?path=home');
+  await expect(form.getByText(/查询参数/)).toBeVisible();
+  await expect(submit).toBeDisabled();
+  await endpoint.fill('http://[::1]:8000/backup/');
+  await expect(submit).toBeEnabled();
+  await page.getByRole('tab', { name: '通用', exact: true }).click();
+  await page.getByRole('tab', { name: '同步与备份' }).click();
+  await expect(endpoint).toHaveValue('http://[::1]:8000/backup/');
+  await expect(submit).toBeInViewport();
+  await form.getByRole('button', { name: '取消' }).click();
+  await expect(edit).toBeFocused();
+  await edit.click();
+  await expect(endpoint).toHaveValue('https://sync.example.com/cliora/');
+  await expect(form.getByLabel('连接口令')).toHaveValue('');
+  await expect(form.getByLabel('用户名')).toHaveValue('');
+  expect(await page.evaluate(() => (window as unknown as { __syncReady: { lastConfigure: unknown } }).__syncReady.lastConfigure)).toBeNull();
+});
+
+test('inventory and save picker failures can be retried and cancelling clears the passphrase', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  await install(page, { listFailure: true, saveFailure: true, items: [portableItem('profile:1', '默认配置')] });
+  await openMigration(page);
+  const action = page.getByRole('button', { name: '导出加密配置包' });
+  await expect(action).toBeInViewport();
+  await action.click();
+  const form = page.getByRole('region', { name: '导出加密配置包' });
+  await expect(form.getByRole('alert')).toContainText('暂时无法读取清单');
+  await page.evaluate(() => { (window as unknown as { __syncReady: SyncSeed }).__syncReady.listFailure = false; });
+  await form.getByRole('button', { name: '重新读取资料' }).click();
+  const password = form.getByLabel('配置包口令');
+  await password.fill('test-passphrase');
+  await form.getByRole('button', { name: '导出配置包', exact: true }).click();
+  await expect(form.getByRole('alert')).toContainText('暂时无法选择保存位置');
+  await expect(form.getByRole('alert')).toBeInViewport();
+  await expect(password).toHaveValue('test-passphrase');
+  await form.getByRole('button', { name: '取消' }).click();
+  await expect(action).toBeFocused();
+  await action.click();
+  await expect(password).toHaveValue('');
+  await expect(form.getByRole('alert')).toHaveCount(0);
+});
+
+function syncConflicts(count: number) {
+  return Array.from({ length: count }, (_, i) => ({
+    key: 'profile:' + i, label: 'Nova ' + i, localPresent: true, localDigest: 'a', remoteVersions: 1, remoteDeleted: false,
+    versions: [{ id: 'bundle:1', digest: 'b', deleted: false }],
+  }));
+}
+
+test('background sync can reopen progress and review filtered conflicts without losing a failed choice', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  await install(page, { configured: true, conflicts: syncConflicts(9), holdSync: true, rejectChoice: 'profile:7' });
+  await openMigration(page);
+  await page.getByRole('button', { name: '立即同步' }).click();
+  const progress = page.getByRole('dialog', { name: '正在同步' });
+  await expect(progress).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '查看进度' }).click();
+  await expect(progress).toBeVisible();
+  await expect.poll(() => page.evaluate(() => !!(window as unknown as { __syncReady: SyncSeed }).__syncReady.releaseSync)).toBe(true);
+  await page.evaluate(() => (window as unknown as { __syncReady: SyncSeed }).__syncReady.releaseSync?.());
+  await page.getByRole('dialog', { name: '同步结果' }).getByRole('button', { name: '处理冲突' }).click();
+  const center = page.getByRole('dialog', { name: '处理冲突' });
+  const query = center.getByLabel('查找名称或类型');
+  await query.fill('7 nova');
+  await expect(center.getByRole('button', { name: '全部保留本机' })).toHaveCount(0);
+  await query.press('Enter');
+  await expect(center.getByRole('heading', { name: 'Nova 7' })).toBeVisible();
+  const bundle = center.getByRole('radio', { name: /配置包版本 1/ });
+  await bundle.click();
+  const apply = center.getByRole('button', { name: '使用所选版本' });
+  await expect(apply).toBeInViewport();
+  await apply.click();
+  await expect(center.getByRole('alert')).toContainText('保存期间连接超时');
+  await expect(center.getByRole('alert')).toBeInViewport();
+  await expect(bundle).toHaveAttribute('aria-checked', 'true');
+  await page.evaluate(() => { (window as unknown as { __syncReady: SyncSeed }).__syncReady.rejectChoice = ''; });
+  await apply.click();
+  await expect(center.getByRole('button', { name: '全部保留本机' })).toBeVisible();
+  await expect(center.getByRole('alert')).toHaveCount(0);
+  await expect(query).toHaveValue('');
+  await expect(center.getByRole('button', { name: /Nova 7/ })).toHaveCount(0);
+  await expect(center.getByText('1 / 9')).toBeVisible();
+  await expect(apply).toBeDisabled();
+  expect(await page.evaluate(() => (window as unknown as { __syncReady: { syncCalls: number } }).__syncReady.syncCalls)).toBe(1);
 });
 

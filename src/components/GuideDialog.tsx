@@ -4,7 +4,7 @@ import { Icon } from './Icon';
 import { containDialogScroll } from '../lib/dialogScroll';
 import { withMod } from '../lib/shortcut';
 
-export function GuideDialog({ open, title, hint, wide, suspended = false, closeDisabled = false, restoreFocus = true, onClose, onBack, children }: { open: boolean; title: string; hint?: string; wide?: boolean; suspended?: boolean; closeDisabled?: boolean; restoreFocus?: boolean; onClose: () => void; onBack?: () => void; children: ReactNode }) {
+export function GuideDialog({ open, title, hint, wide, suspended = false, closeDisabled = false, restoreFocus = true, onClose, onBack, onEscape, children, footer }: { open: boolean; title: string; hint?: string; wide?: boolean; suspended?: boolean; closeDisabled?: boolean; restoreFocus?: boolean; onClose: () => void; onBack?: () => void; onEscape?: () => void; children: ReactNode; footer?: ReactNode }) {
   const { t } = useTranslation();
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -22,7 +22,17 @@ export function GuideDialog({ open, title, hint, wide, suspended = false, closeD
       if (document.activeElement instanceof HTMLElement && document.activeElement.classList.contains('guide-dialog-close')) element.focus({ preventScroll: true });
     }
     const release = containDialogScroll(element);
-    return () => { release(); if (element.open) element.close(); const target = returnFocus.current; if (target?.isConnected) requestAnimationFrame(() => { if (shouldRestoreFocus.current && !dialog.current?.open) target.focus({ preventScroll: true }); }); };
+    return () => {
+      release();
+      if (element.open) element.close();
+      const target = returnFocus.current;
+      if (target?.isConnected) requestAnimationFrame(() => {
+        // Transferring a draft may already have moved the caret to its new field.
+        if (shouldRestoreFocus.current && !dialog.current?.open && document.activeElement === document.body) {
+          target.focus({ preventScroll: true });
+        }
+      });
+    };
   }, [open, suspended]);
 
   useLayoutEffect(() => {
@@ -40,7 +50,8 @@ export function GuideDialog({ open, title, hint, wide, suspended = false, closeD
   }, [open, suspended, closeDisabled]);
 
   if (!open) return null;
-  return <dialog ref={dialog} tabIndex={-1} className={wide ? 'guide-dialog guide-dialog-wide' : 'guide-dialog'} aria-labelledby={titleId} onCancel={(event) => { event.preventDefault(); event.stopPropagation(); if (!closeDisabled) onClose(); }} onKeyDown={(event) => {
+  return <dialog ref={dialog} tabIndex={-1} className={wide ? 'guide-dialog guide-dialog-wide' : 'guide-dialog'} aria-labelledby={titleId} onCancel={(event) => { event.preventDefault(); event.stopPropagation(); if (!closeDisabled) (onEscape ?? onClose)(); }} onKeyDown={(event) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') {
       event.stopPropagation();
       return;
@@ -55,5 +66,6 @@ export function GuideDialog({ open, title, hint, wide, suspended = false, closeD
       <button type="button" className="guide-dialog-close" disabled={closeDisabled} onClick={onClose} aria-label={t('common.dialog.close')} title={t('common.dialog.closeEsc')}><Icon name="close" size={16} /></button>
     </div>
     <div className="guide-dialog-body">{children}</div>
+    {footer && <div className="dialog-footer">{footer}</div>}
   </dialog>;
 }

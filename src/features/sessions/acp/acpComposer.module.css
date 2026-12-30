@@ -1063,6 +1063,37 @@
   0% { transform: translateX(-110%); }
   100% { transform: translateX(360%); }
 }
+.queue[data-collapsed] {
+  flex: none; min-height: 0; padding: 0;
+  border-radius: var(--radius);
+}
+.queueToggle, .queueSummary {
+  display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5);
+  min-width: 0; min-height: var(--control-h-xs); padding: 0; border: 0;
+  border-radius: var(--radius-sm); background: transparent;
+  color: var(--text-2); font: inherit; font-size: var(--fs-micro); cursor: pointer;
+}
+.queueToggle { justify-content: center; width: var(--control-h-xs); }
+.queueSummary { width: 100%; min-height: var(--control-h-sm); padding: 0 var(--space-2); }
+.queueSummary > strong { flex: none; font-weight: var(--fw-semibold); color: var(--text); }
+.queueSummary > svg { flex: none; }
+.queueSummary > span {
+  flex: 1 1 auto; min-width: 0; text-align: left;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.queue[data-paused] .queueSummary > :is(svg:first-child, span) { color: var(--warning); }
+.queueSummary:hover, .queueToggle:hover { background: var(--row-hover); color: var(--text); }
+.queueToggle:focus-visible, .queueSummary:focus-visible { outline: var(--focus-ring); }
+.queueSheet { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.queueSheet .queueHead { flex-wrap: wrap; }
+.queueSheet .queueHint { flex: 1 1 16em; }
+.queueSheet .queueScroll, .queueSheet .queueScroll:has([data-editing]) {
+  max-height: none; overflow: visible; mask-image: none;
+}
+.queueSheet .queueList { gap: var(--row-pad-y); }
+.queueSheet .queueItem { min-height: var(--row-h); }
+.queueSheet .queueHead .queueClear { opacity: 1; }
+.queueSheet .queueEditorBar { row-gap: var(--space-2); }
 .queueHead { display: flex; flex: none; align-items: center; gap: var(--space-1_5); padding: 0 var(--space-1); }
 .queueClear {
   appearance: none; box-shadow: none;
@@ -1086,7 +1117,7 @@
 }
 .queueHead .button { flex: none; min-height: 24px; padding: 0 var(--space-2); font-size: var(--fs-micro); }
 @container acp-body (max-width: 460px) {
-  .queueHead .button span { display: none; }
+  .queue:not([data-collapsed]) .queueHead .button span { display: none; }
 }
 .queueGuard, .queueError {
   padding: var(--space-1) var(--space-1_5); color: var(--text-2);
@@ -1157,6 +1188,7 @@
   background: var(--acp-canvas); color: var(--text); font: inherit; font-size: var(--fs-caption); line-height: 1.5;
   resize: none; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
 }
+.queueSheet .queueEditorInput { max-height: min(140px, 30vh); }
 .queueEditorInput:focus { outline: none; border-color: var(--acp-composer-border-focus); box-shadow: none; }
 .queueEditorBar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1); min-width: 0; }
 .queueEditorHint { flex: 1 1 auto; min-width: 0; margin-right: auto; overflow: hidden; color: var(--text-3); font-size: var(--fs-micro); text-overflow: ellipsis; white-space: nowrap; }
@@ -1167,7 +1199,7 @@
 .queueScroll[data-overflow]:has([data-editing], :focus-visible) { mask-image: none; }
 .queueScroll:has([data-editing]) { max-height: clamp(150px, 100vh - 522px, 260px); }
 @media (max-height: 620px) {
-  .queue:has([data-editing]):not([data-paused], [data-steer-mode]) .queueHead { display: none; }
+  .queue:not([data-collapsed]):has([data-editing]):not([data-paused], [data-steer-mode]) .queueHead { display: none; }
 }
 /* The queue and unsent draft share the recovery panel's scroll area. */
 .unsent { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
@@ -1247,12 +1279,12 @@
 
 /* Single focused approval/question action card occupying the bottom action slot cleanly. */
 .askDock {
-  position: relative; z-index: var(--z-acp-composer); display: flex; flex: none; flex-direction: column;
-  width: 100%; max-width: var(--acp-composer-max-w, 760px); max-height: min(46vh, 420px); margin-inline: auto; min-width: 0;
+  position: relative; z-index: var(--z-acp-composer); display: flex; flex: 0 1 auto; flex-direction: column;
+  width: 100%; max-width: var(--acp-composer-max-w, 760px); min-height: 0; max-height: min(60cqh, 420px); margin-inline: auto; min-width: 0;
   border: 1px solid var(--acp-approval-border); border-radius: var(--acp-composer-radius);
   background: var(--acp-approval-bg); color: var(--text); overflow: hidden;
 }
-.askDock[data-ask-surface='ask'] { max-height: min(52vh, 480px); }
+.askDock[data-ask-surface='ask'] { max-height: min(62cqh, 480px); }
 .askDockHead {
   display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: var(--space-1) var(--space-2); padding: var(--space-2) var(--space-3) 0; min-width: 0;
@@ -1595,8 +1627,8 @@ button.historyMain:focus-visible::before { outline: var(--focus-ring); outline-o
   .askStepBack > svg { display: block; }
   .askDockFooter .button { padding-inline: var(--space-2); }
   .askDockFooter .askStepBack { width: var(--control-h-sm); padding-inline: 0; }
-  .askDock { max-height: min(62vh, 420px); }
-  .askDock[data-ask-surface='ask'] { max-height: min(62vh, 480px); }
+  .askDock { max-height: min(70cqh, 420px); }
+  .askDock[data-ask-surface='ask'] { max-height: min(72cqh, 480px); }
   .actions { padding: var(--space-1) var(--space-2) var(--space-1_5); }
   .actionsRow { gap: var(--space-1); }
   .toolIcons { gap: var(--space-0_5); }
@@ -1606,6 +1638,65 @@ button.historyMain:focus-visible::before { outline: var(--focus-ring); outline-o
   .settingsSummary { display: none; }
   .settingsTrigger[data-thought-lead] > .settingsLeadGlyph { display: inline-block; }
   .primary .button { padding: 0 var(--space-2_5); }
+}
+
+/* A low split can have a plan, a queue and attachments at the same time.
+   Use one scrollable row for files and leave the stop button in reach. */
+@container acp-body (max-height: 340px) {
+  .composer { gap: var(--space-1); }
+  .composer > :is(.error, .busyFeedback, .queuePending) {
+    max-height: var(--control-h-sm);
+    overflow: auto;
+    scrollbar-width: thin;
+  }
+  .composerCard:has(.tray) { --tray-min-height: calc(var(--space-6) + var(--space-2)); }
+  .tray {
+    flex: none;
+    flex-wrap: nowrap;
+    height: var(--tray-min-height);
+    padding: var(--space-1) var(--space-2) 0;
+    overflow: auto hidden;
+    scrollbar-width: none;
+    mask-image: none;
+  }
+  .trayItem { flex: none; padding-block: 0; }
+  .trayPreview, .trayBroken, .trayReading { width: var(--space-8); height: var(--space-6); }
+  .trayImageSub { display: none; }
+  .queueSummary { min-height: var(--control-h-xs); }
+}
+
+@container acp-body (max-height: 255px) {
+  .composer {
+    --draft-min-height: max(28px, 1.7em);
+    --composer-control-h: var(--control-h-xs);
+    gap: var(--space-0_5);
+  }
+  .inputWrap { max-height: min(24cqh, 3.2em); }
+  .input, .input:focus { padding: var(--space-0_5) var(--space-2_5); }
+  .actions { padding: var(--space-0_5) var(--space-1_5) var(--space-1); }
+  .composerCard {
+    min-height: calc(var(--draft-min-height) + var(--tray-min-height, 0px) + var(--composer-control-h) + var(--space-1_5) + 2px);
+  }
+}
+
+/* A small change should fit above the decisions without a second scroll.
+   Taller approvals scroll their preview while retaining the decision row. */
+@container acp-body (max-height: 525px) {
+  .askDock, .askDock[data-ask-surface='ask'] { max-height: min(80cqh, 370px); }
+}
+@container acp-body (max-height: 340px) {
+  .askDock, .askDock[data-ask-surface='ask'] { max-height: 100%; }
+  .askDockHead { padding-top: var(--space-1); }
+  .askDockBody, .askDockBody[data-ask-surface='ask'] { padding-block: var(--space-1_5); }
+  .askDockFooter { padding-bottom: var(--space-1_5); }
+  .askDockBody .askFooter {
+    bottom: calc(-1 * var(--space-1_5));
+    padding-block: var(--space-1_5);
+    margin-bottom: calc(-1 * var(--space-1_5));
+  }
+  .askDockedForm { gap: var(--space-1_5); }
+  .askTabs { padding-block: 0; }
+  .auth, .endedBar { gap: var(--space-1_5); padding-block: var(--space-1_5); }
 }
 
 /* Diagnostics dialog (an app dialog: app tokens). */

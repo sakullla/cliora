@@ -206,7 +206,7 @@ test('command palette jumps between pages and changes the density, and folds the
   await page.keyboard.press('Control+K');
   const dialog = page.getByRole('dialog', { name: '快速前往' });
   await expect(dialog).toBeVisible();
-  await dialog.getByRole('combobox', { name: '搜索页面、工具或项目' }).fill('设置');
+  await dialog.getByRole('combobox', { name: '搜索会话、页面、工具、项目或操作' }).fill('设置');
   // The matched part of each label is marked, so the reason for a hit is visible.
   await expect(dialog.getByRole('option', { name: '设置' }).locator('mark')).toHaveText('设置');
   await dialog.getByRole('option', { name: '设置' }).click();
@@ -216,7 +216,7 @@ test('command palette jumps between pages and changes the density, and folds the
 
   await page.keyboard.press('Control+K');
   await expect(dialog).toBeVisible();
-  const combobox = dialog.getByRole('combobox', { name: '搜索页面、工具或项目' });
+  const combobox = dialog.getByRole('combobox', { name: '搜索会话、页面、工具、项目或操作' });
   await combobox.fill('没有这个页面');
   await expect(dialog.getByRole('status')).toContainText('没有匹配');
   await expect(dialog.locator('#command-list').getByRole('button', { name: '清空搜索' })).toBeVisible();
@@ -227,7 +227,7 @@ test('command palette jumps between pages and changes the density, and folds the
   await expect(page.locator('dialog')).toHaveCount(0);
 
   await page.keyboard.press('Control+K');
-  await dialog.getByRole('combobox', { name: '搜索页面、工具或项目' }).fill('资料库');
+  await dialog.getByRole('combobox', { name: '搜索会话、页面、工具、项目或操作' }).fill('资料库');
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: '资料库', level: 1 })).toBeVisible();
 

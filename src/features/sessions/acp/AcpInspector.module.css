@@ -291,9 +291,14 @@
 }
 
 .filterWrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   flex: none;
   padding: var(--space-2) var(--space-3) var(--space-1_5);
 }
+.filterWrap > :first-child { flex: 1 1 auto; }
+.fileCount { flex: none; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
 
 .body {
   display: flex;
@@ -854,6 +859,12 @@
   }
 }
 
+@container acp-review (min-width: 510px) and (max-width: 820px) {
+  .diffStripWrap { flex-direction: row; align-items: center; }
+  .diffStripFilterWrap { flex: none; width: clamp(162px, 32%, 224px); padding-block: var(--space-1); padding-right: 0; }
+  .diffFileStrip { flex: 1 1 auto; }
+}
+
 /* ---------- Refined AcpDiff Surface ---------- */
 
 .diffHunkNav { display: inline-flex; flex: none; align-items: center; }
@@ -1004,8 +1015,32 @@
 .diffScopeBtn:hover:not(:disabled), .diffScopeBtn[aria-expanded='true'] { background: var(--row-hover); color: var(--text); box-shadow: none; }
 .diffScopeBtn:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 
-/* One line at every width: the open file, its lines, the files beside it, the scope, More
-   and close. A narrow drawer drops the notes, then the folder and the counter. */
+.diffFind {
+  grid-area: 1 / 2;
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-1);
+  padding: var(--space-1_5) var(--space-3);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-caption);
+}
+
+.diffFind > :first-child { flex: 1 1 auto; min-width: 0; max-width: 420px; }
+.diffFindCount {
+  flex: none;
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.diffFindCount:not(:empty) { margin-inline: var(--space-1); }
+@container acp-review (max-width: 460px) {
+  .diffFind { gap: var(--space-0_5); padding-inline: var(--space-1_5); }
+  .diffFindCount:not(:empty) { margin-inline: 0; }
+}
+
+/* The toolbar keeps one line, dropping notes and counters as space runs out. */
 .diffToolbar {
   position: relative;
   display: flex;
@@ -1595,6 +1630,44 @@
 }
 .stepsSubagentJump:hover { color: var(--text); background: var(--row-hover); }
 
+.stepsFilter {
+  display: flex;
+  flex: none;
+  gap: var(--space-1_5);
+  align-items: center;
+  padding: var(--space-1) var(--space-2_5);
+}
+.stepsFilter > [data-field-frame] { flex: 1 1 0; min-width: 0; }
+.stepsFilter input { font-size: var(--fs-caption); }
+.stepsFailed {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--control-h-sm);
+  padding-inline: var(--space-2);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.stepsFailed svg { color: var(--danger); }
+.stepsFailed:hover { background: var(--row-hover); color: var(--text); }
+.stepsFailed[aria-pressed="true"] { background: var(--selected); color: var(--text); font-weight: var(--fw-semibold); }
+.stepsFailed:focus-visible, .stepsSubagentRow:focus-visible { outline: var(--focus-ring); }
+.stepsResult {
+  flex: none;
+  margin: 0;
+  padding: var(--space-1) var(--space-3) 0;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+}
 .stepsList {
   display: flex;
   flex: 1 1 auto;
@@ -1604,6 +1677,7 @@
   min-height: 0;
   overflow-y: auto;
   padding: var(--space-1_5) var(--space-2);
+  scroll-padding-block: var(--space-2);
 }
 
 /* As high as a row of the density (--row-h): the step and an even edge around it. */
@@ -1637,6 +1711,17 @@
 .stepsItemCard:hover > [data-step]::after,
 .stepsItemCard:focus-within > [data-step]::after { flex: none; order: 1; width: calc(26px - var(--space-1_5)); content: ''; }
 .stepsItemCard > [data-step] > div { order: 2; }
+/* The title may wrap in search results. Keep room for the locate button before
+   hover, so moving the mouse cannot change the height of the row below. */
+.stepsList[data-filtered] .stepsItemCard > [data-step][data-step]::after { content: none; }
+.stepsList[data-filtered] .stepsItemCard { padding-right: 0; }
+.stepsList[data-filtered] .stepsSubagentTitle {
+  display: -webkit-box;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
 .stepsLocateBtn:hover { background: var(--row-hover); color: var(--accent-ink); }
 .stepsLocateBtn:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 @media (hover: none) {

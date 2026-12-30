@@ -1,3 +1,4 @@
+import { modLabel } from '../../../lib/shortcut';
 import { reviewStatus } from './diffCommentsModel';
 import {
   Fragment,
@@ -28,8 +29,9 @@ import {
   type NumberedDiffSkipRow,
   type SplitDiffCell,
 } from '../../../lib/textDiff';
+import type { DiffPieceFind } from './AcpDiffFind';
 import { AcpCopyButton } from './AcpCopyButton';
-import { useImeGuard } from './useImeGuard';
+import { useImeGuard } from '../../../lib/useImeGuard';
 import type { HighlightRun } from './acpHighlight';
 import { AcpSessionContext } from './acpImageCache';
 import { readHighlight, useViewMemory, writeHighlight } from './acpRenderCache';
@@ -429,7 +431,7 @@ export function AcpDiff({
   embeddedActions?: ReactNode;
   /** The surrounding toolbar owns the view tools: the diff follows its wrapping, keeps a
    *  heading only for a labelled piece, and hands over how to step between changes. */
-  toolbar?: { wrap: boolean; navRef?: MutableRefObject<AcpDiffHunkNav | null> };
+  toolbar?: { wrap: boolean; navRef?: MutableRefObject<AcpDiffHunkNav | null>; find?: DiffPieceFind };
   /** Forces the diff open when search or navigation lands inside it. */
   forceOpen?: boolean;
   /** Session working directory; enables direct file opening when `path` lies inside. */
@@ -680,6 +682,32 @@ export function AcpDiff({
     return out;
   }, [diff, canExpandSkip, expandedSkips]);
 
+  const find = toolbar?.find;
+  const findQuery = find?.query ?? '';
+  const findCase = !!find?.matchCase;
+  const matches = useMemo(() => {
+    const rows: number[] = [];
+    const texts = new Set<string>();
+    if (findQuery) {
+      const needle = findCase ? findQuery : findQuery.toLowerCase();
+      displayRows.forEach((row, index) => {
+        if (row.kind === 'skip') return;
+        const text = visibleControls(row.text);
+        if (!(findCase ? text : text.toLowerCase()).includes(needle)) return;
+        rows.push(index);
+        texts.add(row.text);
+      });
+    }
+    return { rows, texts };
+  }, [displayRows, findQuery, findCase]);
+  const pieceIndex = find?.piece ?? 0;
+  const report = displayRows.length ? find?.report : undefined;
+  useLayoutEffect(() => {
+    if (!report) return;
+    report(pieceIndex, matches.rows.length);
+    return () => report(pieceIndex, null);
+  }, [report, pieceIndex, matches.rows.length]);
+
   const minLimitForSearch = useMemo(() => {
     const trimmed = searchQuery.trim();
     if (!diff || !forceOpen || !trimmed || displayRows.length <= ROW_LIMIT) return ROW_LIMIT;
@@ -698,7 +726,7 @@ export function AcpDiff({
   }, [forceOpen, searchQuery, searchCase, diff, displayRows]);
 
   const effectiveLimit = Math.max(rowLimit, minLimitForSearch);
-  const shown = diff ? displayRows.slice(0, effectiveLimit) : [];
+  const shown = useMemo(() => displayRows.slice(0, effectiveLimit), [displayRows, effectiveLimit]);
   const hidden = diff ? displayRows.length - shown.length : 0;
 
   const splitRows = useMemo(
@@ -776,6 +804,48 @@ export function AcpDiff({
     node.scrollIntoView({ block: 'center', inline: 'nearest' });
     onCommentFocused?.();
   }, [onCommentFocused]);
+
+  // Searching the drawer is independent of timeline search. Keep virtualization
+  // on, and only reveal the page and folded review group of the destination.
+  const foundRow = matches.rows[find?.current ?? -1] ?? -1;
+  const found = displayRows[foundRow];
+  const onLeft = found?.kind === 'delete';
+  const foundViewRow = found && found.kind !== 'skip' && effectiveViewMode === 'split'
+    ? splitRows.findIndex(row => row.kind === 'pair' && (onLeft
+      ? row.left?.line === found.oldLine
+      : row.right?.line === found.newLine))
+    : foundRow;
+  const findToken = foundRow === -1 ? '' : JSON.stringify([find?.nonce, findQuery, findCase, foundRow, effectiveViewMode, wrap]);
+  const lastFind = useRef('');
+  const jumpToMatch = !!findToken && lastFind.current !== findToken && !focusComment;
+  useLayoutEffect(() => {
+    if (!findToken) lastFind.current = '';
+    if (!jumpToMatch) return;
+    if (pendingScrollHunk) {
+      setPendingScrollHunk(null);
+      lastScrolledNonceRef.current = -1;
+    }
+    if (foundRow >= effectiveLimit) setRowLimit(Math.ceil((foundRow + 1) / ROW_LIMIT) * ROW_LIMIT);
+    const index = unifiedHunkLookup.hunkByRow.get(foundRow);
+    if (index === undefined) return;
+    setActiveHunkIndex(index);
+    setHighlightedHunkIndex(null);
+    const hash = hunkRanges[index]?.hash;
+    if (hash && hunkReview?.kept.has(hash) && !revealedKept.has(hash)) {
+      setRevealedKept(previous => new Set(previous).add(hash));
+    }
+  }, [findToken, jumpToMatch, pendingScrollHunk, foundRow, effectiveLimit, setRowLimit, unifiedHunkLookup, hunkRanges, hunkReview, revealedKept]);
+  const revealMatch = useCallback((node: HTMLSpanElement | null) => {
+    if (!node || !findToken || lastFind.current === findToken) return;
+    lastFind.current = findToken;
+    // Wait until the virtual row has been measured. Never steal keyboard focus
+    // from the query or scroll back when a user later revisits this row.
+    requestAnimationFrame(() => {
+      if (node.isConnected && lastFind.current === findToken) {
+        (node.querySelector('mark') ?? node).scrollIntoView({ block: 'center', inline: 'nearest' });
+      }
+    });
+  }, [findToken]);
 
   const jumpToHunk = useCallback((targetIndex: number) => {
     if (!hunks.length) return;
@@ -1227,8 +1297,8 @@ export function AcpDiff({
           rows={2}
           autoFocus
           disabled={atCommentLimit}
-          aria-label={t('sessions.acpDiffCommentPlaceholder', { target: lineTag })}
-          placeholder={t('sessions.acpDiffCommentPlaceholder', { target: lineTag })}
+          aria-label={t('sessions.acpDiffCommentPlaceholder', { target: lineTag, mod: modLabel })}
+          placeholder={t('sessions.acpDiffCommentPlaceholder', { target: lineTag, mod: modLabel })}
           onChange={(event) => {
             setDraftBody(event.target.value);
             holdDraft(draftKey, { target, editingId: null, text: event.target.value });
@@ -1267,6 +1337,16 @@ export function AcpDiff({
     </div>;
   }
 
+  function renderLineText(row: NumberedDiffLineRow, syntax: HighlightRun[] | undefined, current: boolean, unified = false) {
+    const matched = matches.texts.has(row.text);
+    return <span
+      className={styles.diffText}
+      role={unified ? 'cell' : undefined}
+      data-diff-find-current={current || undefined}
+      ref={current ? revealMatch : undefined}
+    >{renderRowContent(row, matched ? findQuery : searchQuery, matched ? findCase : searchCase, syntax)}</span>;
+  }
+
   function renderSplitRow(row: (typeof splitRows)[number], index: number): ReactNode {
     if (row.kind === 'skip') {
       return renderSkipRow(row.skip, true);
@@ -1301,7 +1381,7 @@ export function AcpDiff({
             <span className={styles.diffSign} aria-hidden="true">
               {row.left.kind === 'delete' ? '−' : ' '}
             </span>
-            <span className={styles.diffText}>{renderRowContent(row.left, searchQuery, searchCase, leftSyntax)}</span>
+            {renderLineText(row.left, leftSyntax, onLeft && index === foundViewRow)}
           </div>
           : <div className={styles.diffSplitEmpty} data-side="old" data-empty="true" role="cell" aria-hidden="true" />}
 
@@ -1311,7 +1391,7 @@ export function AcpDiff({
             <span className={styles.diffSign} aria-hidden="true">
               {row.right.kind === 'insert' ? '+' : ' '}
             </span>
-            <span className={styles.diffText}>{renderRowContent(row.right, searchQuery, searchCase, rightSyntax)}</span>
+            {renderLineText(row.right, rightSyntax, !onLeft && index === foundViewRow)}
           </div>
           : <div className={styles.diffSplitEmpty} data-side="new" data-empty="true" role="cell" aria-hidden="true" />}
       </div>
@@ -1356,7 +1436,7 @@ export function AcpDiff({
         <span className={styles.diffSign} role="cell" aria-label={t(row.kind === 'insert' ? 'sessions.acpDiffInsertLine' : row.kind === 'delete' ? 'sessions.acpDiffDeleteLine' : 'sessions.acpDiffSameLine')}>
           {row.kind === 'insert' ? '+' : row.kind === 'delete' ? '−' : ' '}
         </span>
-        <span className={styles.diffText} role="cell">{renderRowContent(row, searchQuery, searchCase, rowSyntax)}</span>
+        {renderLineText(row, rowSyntax, index === foundRow, true)}
       </div>
       {renderCommentCards(allRowComments, `comments:${index}`)}
       {showDraft && draftTarget && renderDraftComposer(draftTarget, `draft:${index}`)}
@@ -1498,8 +1578,8 @@ export function AcpDiff({
         ? <VirtualizedDiffRows
           count={virtualizeConfig.count}
           renderItem={virtualizeConfig.renderItem}
-          scrollTargetRow={focusComment ? focusViewRow - virtualizeConfig.start : null}
-          scrollNonce={focusComment ? focusComment.id : 0}
+          scrollTargetRow={focusComment ? focusViewRow - virtualizeConfig.start : jumpToMatch ? foundViewRow - virtualizeConfig.start : null}
+          scrollNonce={focusComment ? focusComment.id : findToken}
           className={virtualizeConfig.viewMode === 'split' ? `${styles.diffRows} ${styles.diffRowsSplit}` : styles.diffRows}
           nowrap={!wrap}
           viewMode={virtualizeConfig.viewMode}
@@ -1695,8 +1775,8 @@ export function AcpDiff({
             const activeRowCount = isSplit ? splitRows.length : shown.length;
             const useVirtualized = !hunkReview && !searchQuery.trim() && activeRowCount > VIRTUAL_DIFF_ROW_THRESHOLD;
             if (useVirtualized) {
-              const targetHunk = !focusComment && pendingScrollHunk ? hunks[pendingScrollHunk.index] : null;
-              let scrollTargetRow: number | null = focusComment ? focusViewRow : null;
+              const targetHunk = !focusComment && !jumpToMatch && pendingScrollHunk ? hunks[pendingScrollHunk.index] : null;
+              let scrollTargetRow: number | null = focusComment ? focusViewRow : jumpToMatch ? foundViewRow : null;
               if (targetHunk) {
                 if (isSplit && splitHunkLookup) {
                   for (const [rowIdx, hIdx] of splitHunkLookup.startByRow.entries()) {
@@ -1710,7 +1790,7 @@ export function AcpDiff({
                 count={activeRowCount}
                 renderItem={(idx) => (isSplit ? renderSplitRow(splitRows[idx], idx) : renderUnifiedRow(shown[idx], idx))}
                 scrollTargetRow={scrollTargetRow}
-                scrollNonce={focusComment ? focusComment.id : pendingScrollHunk?.nonce ?? 0}
+                scrollNonce={focusComment ? focusComment.id : jumpToMatch ? findToken : pendingScrollHunk?.nonce ?? 0}
                 className={rowClassName}
                 nowrap={!wrap}
                 viewMode={effectiveViewMode}

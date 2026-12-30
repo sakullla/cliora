@@ -12,7 +12,7 @@ async function moduleFrom(source, filename = 'module.ts') {
 
 const formatSource = readFileSync(new URL('src/features/records/usageFormat.ts', root), 'utf8')
   .replace("import i18n from '../../i18n';", "const i18n = { language: 'en', t: key => key === 'records.native.unknown' ? 'Unknown' : key };");
-const { compactNativeValue, formatNativeValue, formatTotalTokens, usageDetail, usageSummary } = await moduleFrom(formatSource, 'usageFormat.ts');
+const { compactNativeValue, formatNativeValue, formatTotalTokens, usageDetail, usageSummary, periodValue, trendSeries } = await moduleFrom(formatSource, 'usageFormat.ts');
 
 function lookup(bundle, key) {
   let node = bundle;
@@ -30,8 +30,27 @@ globalThis.__clioraUsageI18n = {
 };
 const displaySource = readFileSync(new URL('src/features/tools/usageDisplay.ts', root), 'utf8')
   .replace("import i18n from '../../i18n';", 'const i18n = globalThis.__clioraUsageI18n;');
-const { usageAmounts, usageLevel, usagePercent, usageReading, usageReset, usageResetShort, usageUnit, usageWindow } = await moduleFrom(displaySource, 'usageDisplay.ts');
+const { quotaPreview, quotaShortLabels, usageAmounts, usageLevel, usagePercent, usageReading, usageReset, usageResetShort, usageUnit, usageWindow } = await moduleFrom(displaySource, 'usageDisplay.ts');
 const metric = { used: null, remaining: null, total: null, sourcePercent: null, unlimited: false, unit: { kind: 'credits' }, window: null };
+
+test('quota summaries retain small balances and surface expired or unavailable limits', () => {
+  const now = Date.parse('2026-03-01T12:00:00Z');
+  const expired = { ...metric, unlimited: true, expiresAt: new Date(now).toISOString() };
+  assert.equal(usageLevel(expired, now), 'expired');
+  assert.equal(usageLevel(expired, now - 1), 'normal');
+  assert.equal(usageLevel({ ...expired, neverExpires: true }, now), 'normal');
+  const small = { ...metric, remaining: .001, total: 100 };
+  assert.deepEqual(usageReading(small, true), { left: '剩余 <0.01 积分', used: '已用 >99.9%' });
+  assert.equal(usageReading({ ...metric, sourcePercent: 100.012 }, true).used, '已用 >100%');
+  const missing = { ...metric, missingReason: '无权限' };
+  const over = { ...metric, remaining: -.001 };
+  const all = [metric, missing, small, over, expired];
+  assert.deepEqual(quotaPreview(all, now), { primary: [small, over, expired], more: 2, alerts: 1 });
+  assert.deepEqual(quotaShortLabels(['Plan · A', 'Plan · B']), ['A', 'B']);
+  for (const items of [['Plan · A', 'Team · B'], ['Plan · A'], ['Plan · A', 'Plan · A'], ['Plan · ', 'Plan · B']]) {
+    assert.deepEqual(quotaShortLabels(items), items);
+  }
+});
 
 test("usage quota and token/cost formatters across locales", () => {
   // unknown token records stay distinct from known zero and partial known totals
@@ -132,4 +151,29 @@ test("usage quota and token/cost formatters across locales", () => {
   assert.equal(level({}), 'normal');
   assert.equal(level({ unlimited: true, remaining: -1 }), 'normal');
   })();
+});
+
+
+test('usage trends keep a missing price distinct from a quiet hour and weight the cache rate', () => {
+  const base = { usageRecords: 1, requests: 1, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0, cost: null };
+  const buckets = [
+    { start: 1, totals: { ...base, input: 100, total: 100, cost: 2 } },
+    { start: 2, totals: { ...base, cacheRead: 900, total: 900 } },
+    { start: 3, totals: { ...base, usageRecords: 0 } },
+    { start: 4, totals: { ...base, usageRecords: 0 } },
+  ];
+  const cost = trendSeries(buckets, 'cost', null, 3);
+  assert.deepEqual(cost.values, [2, null, 0, 0]);
+  assert.equal(cost.average, 1);
+  assert.equal(cost.periods, 2);
+  const cache = trendSeries(buckets, 'cacheRate', null, 3);
+  assert.deepEqual(cache.values, [0, 1, null, null]);
+  assert.equal(cache.average, .9);
+  assert.equal(cache.peak, 1);
+  assert.equal(trendSeries(buckets, 'tokens', 'input', 3).peak, 0);
+  assert.equal(trendSeries(buckets, 'tokens', 'cacheRead', 3).peak, 1);
+  assert.equal(periodValue({ ...base, unknownTokenRecords: 1 }, 'tokens'), null);
+  assert.equal(periodValue({ ...base, requests: 0, unknownRequestRecords: 1 }, 'requests'), null);
+  assert.equal(periodValue({ ...base, nativeUsage: [{ unit: 'credits', value: 12 }] }, 'native:credits'), 12);
+  assert.equal(periodValue(base, 'native:credits'), null);
 });

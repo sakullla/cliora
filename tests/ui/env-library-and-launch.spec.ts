@@ -16,9 +16,9 @@ type MockEnvGroup = {
 
 async function installEnvHarness(
   page: import('@playwright/test').Page,
-  options: { remoteTarget?: boolean; conflictOnNextSave?: boolean } = {},
+  options: { remoteTarget?: boolean; conflictOnNextSave?: boolean; multiple?: boolean; largeLibrary?: boolean; language?: 'en' | 'zh' } = {},
 ) {
-  await page.addInitScript(({ remoteTarget, conflictOnNextSave }) => {
+  await page.addInitScript(({ remoteTarget, conflictOnNextSave, multiple, largeLibrary, language }) => {
     const toolDescriptors = [
       {
         id: 'codex',
@@ -40,6 +40,8 @@ async function installEnvHarness(
       },
     ];
 
+    if (multiple) toolDescriptors.push({ ...toolDescriptors[0], id: 'another', name: 'Second CLI' });
+    const managed = toolDescriptors.map(tool => tool.id);
     const envGroups: MockEnvGroup[] = [
       {
         id: 'env-1',
@@ -90,6 +92,15 @@ async function installEnvHarness(
         lastUsed: 0,
       },
     ];
+    let failMiddle = largeLibrary;
+    if (largeLibrary) {
+      for (let n = 1; n <= 102; n++) {
+        envGroups.push({
+          ...envGroups[0], name: 'Environment ' + n, id: 'large-' + n, favorite: false,
+          entries: [{ key: 'OPTION_' + n, secret: true, secretStatus: 'available' }],
+        });
+      }
+    }
     const secretStore: Record<string, string> = {
       'env-1:SECRET_TOKEN': 'TOP-SECRET-VALUE-999',
       'env-sole-secret:ONLY_SECRET': 'SOLE-SECRET-VALUE',
@@ -148,16 +159,16 @@ async function installEnvHarness(
           return {
             preferences: {
               schema_version: 1,
-              managed_tools: ['codex'],
+              managed_tools: managed,
               theme: 'light',
-              language: 'zh',
+              language: language ?? 'zh',
               remote_ssh_enabled: true,
             },
-            tools: [{ id: 'codex', name: 'Codex', installation: 'not_checked', configuration: 'not_checked' }],
+            tools: toolDescriptors.map(({ id, name }) => ({ id, name, installation: 'not_checked', configuration: 'not_checked' })),
           };
         }
         if (command === 'list_cli_adapters') {
-          return { registered: toolDescriptors, managedIds: ['codex'], preservedUnknown: [] };
+          return { registered: toolDescriptors, managedIds: managed, preservedUnknown: [] };
         }
         if (command === 'get_launch_settings') {
           return {
@@ -300,8 +311,8 @@ async function installEnvHarness(
         if (command === 'list_history_scans') {
           return [{ toolId: 'codex', scannedAt: 1790758800, sourceCount: 1, failedCount: 0, incomplete: false, detail: '' }];
         }
-        if (command === 'list_history_sessions') {
-          return [{
+        if (command === 'list_history_sessions' || command === 'get_history_session') {
+          const first = {
             id: 'hist-local-1',
             nativeId: 'native-local-1',
             toolId: 'codex',
@@ -316,26 +327,14 @@ async function installEnvHarness(
             stale: false,
             messageCount: 2,
             usageCount: 1,
-          }];
-        }
-        if (command === 'get_history_session') {
+          };
+          const sessions = multiple ? [first, {
+            ...first, id: 'hist-local-2', nativeId: 'native-local-2', title: 'Second History Session',
+            updatedAt: first.updatedAt - 60000,
+          }] : [first];
+          if (command === 'list_history_sessions') return sessions;
           return {
-            session: {
-              id: 'hist-local-1',
-              nativeId: 'native-local-1',
-              toolId: 'codex',
-              title: 'Local History Session',
-              cwd: 'C:/Projects/demo-repo',
-              model: 'gpt-5',
-              projectId: 'proj-1',
-              startedAt: 1790751600000,
-              updatedAt: 1790758800000,
-              favorite: false,
-              partial: false,
-              stale: false,
-              messageCount: 2,
-              usageCount: 1,
-            },
+            session: sessions.find(item => item.id === args.id) ?? first,
             effectiveCwd: 'C:/Projects/demo-repo',
             resumeReason: null,
             usage: [],
@@ -439,6 +438,13 @@ async function installEnvHarness(
           const autoAttachOnly = Boolean(q.autoAttachOnly);
           const favoritesOnly = Boolean(q.favoritesOnly);
           const recentOnly = Boolean(q.recentOnly);
+          const offset = Number(q.offset ?? 0);
+          const limit = Number(q.limit ?? 100);
+          if (failMiddle && offset === 40) {
+            failMiddle = false;
+            throw { message: '分页读取中断' };
+          }
+          if (largeLibrary && needle === 'paused') await new Promise<void>(resolve => Object.assign(window, { resumeOldSearch: resolve }));
           const matched = envGroups.filter((g) => (!autoAttachOnly || g.autoAttach)
             && (!favoritesOnly || g.favorite)
             && (!recentOnly || g.lastUsed > 0)
@@ -448,7 +454,7 @@ async function installEnvHarness(
               || g.tags.some((t) => t.toLowerCase().includes(needle))
               || g.entries.some((e) => e.key.toLowerCase().includes(needle))));
           return {
-            items: matched.map((g) => ({
+            items: matched.slice(offset, offset + limit).map((g) => ({
               id: g.id,
               name: g.name,
               description: g.description,
@@ -466,7 +472,7 @@ async function installEnvHarness(
             })),
             total: matched.length,
             defaultCount: envGroups.filter((g) => g.autoAttach).length,
-            nextOffset: null,
+            nextOffset: offset + limit < matched.length ? offset + limit : null,
             tags: [...new Set(envGroups.flatMap((g) => g.tags))].sort(),
           };
         }
@@ -508,6 +514,7 @@ async function installEnvHarness(
           };
         }
         if (command === 'reveal_env_group_secret') {
+          if ((window as any).holdEnvRead) await new Promise<void>(resolve => Object.assign(window, { finishEnvRead: resolve }));
           return secretStore[`${args.id}:${args.key}`] ?? '';
         }
         if (command === 'save_env_group') {
@@ -591,6 +598,133 @@ async function installEnvHarness(
   }, options);
 }
 
+test('every library tab and both environment filters fit beside the English create action at relaxed density', async ({ page }) => {
+  await installEnvHarness(page, { language: 'en' });
+  await page.addInitScript(() => {
+    localStorage.setItem('cliora:language', 'en');
+    localStorage.setItem('cliora:interface-density', 'relaxed');
+  });
+  await page.setViewportSize({ width: 900, height: 680 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Library', exact: true }).first().click();
+  const types = page.getByRole('tablist', { name: 'Library item types' });
+  await expect(page.locator('html')).toHaveAttribute('data-density', 'relaxed');
+  await types.getByRole('tab', { name: 'Environment', exact: true }).click();
+  await expect(page.locator('[data-env-library] [data-select-trigger]')).toHaveCount(2);
+  for (const width of [720, 761, 811, 888, 900, 982, 1010, 1120, 1131, 1360]) {
+    await page.setViewportSize({ width, height: 680 });
+    const overflow = await types.evaluate(row => {
+      const issues: string[] = [];
+      if (row.clientWidth + 1 < row.scrollWidth) issues.push('tabs');
+      for (const filter of document.querySelectorAll('[data-env-library] [data-select-trigger]')) {
+        if ([...filter.querySelectorAll('span')].some(span => span.clientWidth && span.scrollWidth > span.clientWidth + 1)) issues.push(filter.textContent ?? '');
+      }
+      return issues;
+    });
+    expect(overflow, String(width)).toEqual([]);
+  }
+  await page.setViewportSize({ width: 900, height: 680 });
+  await types.getByRole('tab', { name: 'Environment', exact: true }).press('End');
+  await expect(types.getByRole('tab', { name: 'Secrets' })).toHaveAttribute('aria-selected', 'true');
+  await expect(types.getByRole('tab', { name: 'Secrets' })).toBeInViewport({ ratio: 1 });
+});
+
+test('environment pages recover from a failed page read and only the latest key search can open a row', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 630 });
+  await installEnvHarness(page, { largeLibrary: true });
+  await page.goto('/');
+  await page.getByRole('button', { name: '资料库' }).click();
+  await page.getByRole('tab', { name: '环境变量', exact: true }).click();
+  const panel = page.locator('[data-env-library]');
+  const pager = panel.locator('[data-env-pager]').first();
+  const next = pager.getByRole('button', { name: '下一页环境变量组' });
+  const previous = pager.getByRole('button', { name: '上一页环境变量组' });
+  await expect(pager).toContainText('第 1–40 组，共 105 组');
+  await expect(previous).toBeDisabled();
+  await next.click();
+  await expect(panel.locator('[data-env-retry]')).toBeInViewport();
+  await expect(pager).toContainText('第 1–40 组');
+  await panel.locator('[data-env-retry]').click();
+  await expect(pager).toContainText('第 41–80 组');
+  await expect(panel.locator('[data-env-toggle]').first()).toBeFocused();
+  await panel.locator('[data-env-pager]').last().getByRole('button', { name: '下一页环境变量组' }).click();
+  await expect(pager).toContainText('第 81–105 组');
+  await expect(pager).toBeInViewport();
+  await expect(next).toBeDisabled();
+  await expect(panel.locator('[data-env-group-id="large-102"]')).toBeVisible();
+  await previous.click();
+  await expect(pager).toContainText('第 41–80 组');
+  const search = panel.getByLabel('搜索环境变量组');
+  await search.fill('paused');
+  await page.waitForFunction(() => 'resumeOldSearch' in window);
+  await search.fill('OPTION_102');
+  const hit = panel.locator('[data-env-group-id="large-102"]');
+  await expect(hit.locator('[data-env-toggle] mark')).toHaveText('OPTION_102');
+  await page.evaluate(() => (window as any).resumeOldSearch());
+  await expect(hit.locator('[data-secret-masked]')).toBeVisible();
+  await expect(pager).toHaveCount(0);
+  await search.press('ArrowDown');
+  await expect(hit.locator('[data-env-toggle]')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(search).toBeFocused();
+  await search.press('Escape');
+  await expect(pager).toContainText('第 1–40 组');
+  await panel.getByRole('tab', { name: /^全部/ }).press('End');
+  await expect(panel.getByRole('tab', { name: '最近' })).toHaveAttribute('aria-selected', 'true');
+  expect(await page.evaluate(() => (window as any).__envCalls.some((c: any) => c.command === 'reveal_env_group_secret'))).toBe(false);
+});
+
+test('a pending or viewed value cannot follow a renamed or plain variable and one shortcut saves once', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  await installEnvHarness(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: '资料库' }).click();
+  await page.getByRole('tab', { name: '环境变量', exact: true }).click();
+  await page.locator('[data-env-group-id="env-sole-secret"]').getByRole('button', { name: '修改', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '编辑环境变量组' });
+  const row = dialog.locator('[data-env-editor-row]').first();
+  const input = row.getByLabel('变量值', { exact: true });
+  const secret = row.locator('input[type=checkbox]');
+  const key = row.getByLabel('VARIABLE_NAME');
+  const show = row.getByRole('button', { name: '显示敏感值' });
+  await page.evaluate(() => { (window as any).holdEnvRead = true; });
+  await show.click();
+  await page.waitForFunction(() => 'finishEnvRead' in window);
+  await key.fill('CHANGED');
+  await secret.uncheck();
+  await input.fill('ordinary');
+  await page.evaluate(() => {
+    (window as any).holdEnvRead = false;
+    (window as any).finishEnvRead();
+  });
+  await expect(input).toHaveValue('ordinary');
+  await expect(dialog.locator('input[value="SOLE-SECRET-VALUE"]')).toHaveCount(0);
+  await page.keyboard.press('Control+s');
+  await expect(dialog).toBeHidden();
+  const saves = await page.evaluate(() => (window as any).__envCalls.filter((item: any) => item.command === 'save_env_group'));
+  expect(saves).toHaveLength(1);
+  expect(saves[0].args.draft.entries).toEqual([{ key: 'CHANGED', value: 'ordinary', secret: false }]);
+  await page.locator('[data-env-group-id="env-1"]').getByRole('button', { name: '修改', exact: true }).click();
+  await dialog.getByRole('button', { name: '显示敏感值' }).click();
+  const existing = dialog.locator('[data-env-editor-row]').last();
+  await expect(existing.getByLabel('变量值', { exact: true })).toHaveValue('TOP-SECRET-VALUE-999');
+  await existing.locator('input[type=checkbox]').uncheck();
+  await expect(existing.getByLabel('变量值', { exact: true })).toHaveValue('');
+  await existing.locator('input[type=checkbox]').check();
+  await expect(existing.getByLabel('变量值', { exact: true })).toHaveAttribute('type', 'password');
+  await dialog.getByRole('button', { name: '粘贴 .env 导入' }).click();
+  await dialog.locator('textarea').fill('OTHER_KEY=sample');
+  await page.keyboard.press('Control+s');
+  await expect(dialog.getByRole('alert')).toContainText('粘贴内容还没有导入');
+  await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeInViewport({ ratio: 1 });
+  await dialog.locator('[data-dotenv-paste-box]').getByRole('button', { name: '取消' }).last().click();
+  await dialog.getByRole('button', { name: '粘贴 .env 导入' }).click();
+  await expect(dialog.locator('textarea')).toHaveValue('');
+  await dialog.getByRole('button', { name: '关闭' }).click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => (window as any).__envCalls.filter((item: any) => item.command === 'save_env_group').length)).toBe(1);
+});
+
 test('Library Environment Variables: CRUD, secret masking/on-demand reveal, .env paste, optimistic lock conflict, and remote local-only notice', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (err) => errors.push(err.message));
@@ -673,7 +807,10 @@ test('Library Environment Variables: CRUD, secret masking/on-demand reveal, .env
   await newDialog.getByRole('button', { name: '解析并导入' }).click();
   const rows = newDialog.locator('[data-env-editor-row]');
   await expect(rows).toHaveCount(2);
-  await rows.nth(1).locator('input[type="checkbox"]').check();
+  await expect(rows.first().locator('input[type="checkbox"]')).not.toBeChecked();
+  await expect(rows.nth(1).locator('input[type="checkbox"]')).toBeChecked();
+  await expect(rows.nth(1).getByLabel('变量值', { exact: true })).toHaveAttribute('type', 'password');
+  await expect(newDialog.getByRole('status')).toContainText('1 项按名称预选为敏感');
   await newDialog.getByRole('button', { name: '保存', exact: true }).click();
 
   await expect(panel.locator('[data-env-group-id]', { hasText: 'Pasted Group' })).toBeVisible();
@@ -705,8 +842,7 @@ test('SessionEnvPicker wires multi-select groups and inline overrides into Libra
 
   await page.goto('/');
 
-  async function pickTwoGroupsAndInline(container: import('@playwright/test').Locator) {
-    await container.locator('[data-session-env-trigger]').first().click();
+  async function pickTwoGroupsAndInline() {
     const popover = page.locator('[data-session-env-popover]');
     await expect(popover).toBeVisible();
     await popover.locator('[data-env-pick-group="env-1"]').click();
@@ -731,7 +867,8 @@ test('SessionEnvPicker wires multi-select groups and inline overrides into Libra
   await page.getByRole('button', { name: '启动会话', exact: true }).click();
   const launchDialog = page.getByRole('dialog');
   await expect(launchDialog.locator('[data-session-env-trigger]')).toBeVisible();
-  await pickTwoGroupsAndInline(launchDialog);
+  await launchDialog.locator('[data-session-env-trigger]').click();
+  await pickTwoGroupsAndInline();
   await launchDialog.locator('[data-dialog-save]').click();
   // Protected-key conflict notice returned by launch_cli.envSummary must be surfaced visibly.
   await expect(page.getByText(/OPENAI_API_KEY/)).toBeVisible();
@@ -739,18 +876,43 @@ test('SessionEnvPicker wires multi-select groups and inline overrides into Libra
   // 2. Records local history resume
   await page.getByRole('button', { name: '记录' }).click();
   await expect(page.getByRole('button', { name: /继续对话/ })).toBeEnabled();
-  await pickTwoGroupsAndInline(page.locator('main'));
+  const readerMore = page.locator('[data-reader-more]');
+  await expect(page.locator('main [data-session-env-trigger]')).toHaveCount(0);
+  const readerEnv = readerMore.getByRole('button', { name: /环境变量/ });
+  await expect(readerEnv).toBeHidden();
+  await readerMore.locator('summary').first().click();
+  await readerEnv.click();
+  await pickTwoGroupsAndInline();
+  await expect(readerMore.locator('summary').first()).toBeFocused();
   await page.getByRole('button', { name: /继续对话/ }).click();
   await expect(page.getByText(/OPENAI_API_KEY/)).toBeVisible();
   // Re-opening SessionEnvPicker on Records also surfaces the skippedProtectedKeys warning.
-  await page.locator('main [data-session-env-trigger]').first().click();
+  await readerMore.locator('summary').first().click();
+  await readerEnv.click();
   await expect(page.locator('[data-session-env-popover] [data-env-skipped-keys]')).toContainText('OPENAI_API_KEY');
   await page.locator('[data-session-env-popover]').getByRole('button', { name: '完成' }).click();
 
   // 3. Tools (ToolWorkspace) launch
   await page.getByRole('button', { name: '工具' }).click();
   await expect(page.locator('[data-tools-actions]')).toBeVisible();
-  await pickTwoGroupsAndInline(page.locator('[data-tools-actions]'));
+  const actions = page.locator('[data-tools-actions]');
+  await expect(actions.locator('[data-session-env-trigger]')).toHaveCount(0);
+  await actions.getByRole('button', { name: '更多配置操作' }).click();
+  await page.getByRole('menuitem', { name: '环境变量', exact: true }).click();
+  await pickTwoGroupsAndInline();
+
+  // The override remains accessible after narrowing the window. Escape discards the draft.
+  await page.setViewportSize({ width: 720, height: 700 });
+  await actions.getByRole('button', { name: '更多配置操作' }).click();
+  await page.getByRole('menuitem', { name: /环境变量/ }).click();
+  const narrowEditor = page.locator('[data-session-env-popover]');
+  const firstGroup = narrowEditor.locator('[data-env-pick-group="env-1"]');
+  await expect(firstGroup).toHaveAttribute('aria-selected', 'true');
+  await firstGroup.click();
+  await page.keyboard.press('Escape');
+  await expect(narrowEditor).toHaveCount(0);
+  await expect(actions.getByRole('button', { name: '更多配置操作' })).toBeFocused();
+  await page.setViewportSize({ width: 1360, height: 900 });
   await page.locator('[data-tools-actions]').getByRole('button', { name: '启动', exact: true }).click();
   await expect(page.getByText(/OPENAI_API_KEY/)).toBeVisible();
 
@@ -770,6 +932,76 @@ test('SessionEnvPicker wires multi-select groups and inline overrides into Libra
   const resumeCall = recorded.find((c) => c.command === 'resume_history_session');
   expect(resumeCall?.args.environment).toEqual(expectedEnv);
   expect(errors).toEqual([]);
+});
+
+test('Launch menu overrides never follow another record or CLI, including a direct list action', async ({ page }) => {
+  await installEnvHarness(page, { multiple: true });
+  await page.goto('/');
+  await page.getByRole('button', { name: '记录' }).click();
+  const more = page.locator('[data-reader-more]');
+  const editor = page.locator('[data-session-env-popover]');
+  const group = editor.locator('[data-env-pick-group="env-1"]');
+  const done = editor.getByRole('button', { name: '完成' });
+  async function editRecord() {
+    await more.locator('summary').first().click();
+    await more.getByRole('button', { name: /环境变量/ }).click();
+  }
+  await expect(page.getByRole('button', { name: /继续对话/ })).toBeEnabled();
+  await editRecord();
+  await group.click();
+  await done.click();
+  await page.locator('[data-session-id="hist-local-2"]').hover();
+  await page.locator('[data-row-resume="hist-local-2"]').click();
+  const resumes = () => page.evaluate(() =>
+    (window as unknown as { __envCalls: Array<{ command: string; args: Record<string, unknown> }> }).__envCalls
+      .filter(call => call.command === 'resume_history_session').map(call => call.args),
+  );
+  await expect.poll(resumes).toEqual([{ id: 'hist-local-2', mode: 'normal' }]);
+  await page.locator('[data-session-id="hist-local-2"]').click();
+  await editRecord();
+  await expect(group).toHaveAttribute('aria-selected', 'false');
+  await editor.getByRole('button', { name: '取消' }).click();
+
+  await page.getByRole('button', { name: '工具' }).click();
+  async function editLaunch() {
+    await page.getByRole('button', { name: '更多配置操作' }).click();
+    await page.getByRole('menuitem', { name: /环境变量/ }).click();
+  }
+  await editLaunch();
+  await editor.getByRole('button', { name: '添加临时变量' }).click();
+  await editor.getByLabel('VALUE').fill('test');
+  await expect(done).toBeDisabled();
+  await editor.getByLabel('KEY').fill('TEST_FLAG');
+  await done.click();
+  await page.locator('[data-tool-list] [data-tool-id="another"]').click();
+  await expect(page.locator('[data-tool-list] [data-tool-id="another"]')).toHaveAttribute('aria-current', 'true');
+  await editLaunch();
+  await expect(group).toHaveAttribute('aria-selected', 'false');
+  await expect(editor.locator('[data-inline-env-row]')).toHaveCount(0);
+  await editor.getByRole('button', { name: '取消' }).click();
+});
+
+test('Clearing default groups for a resume sends an explicit opt-out', async ({ page }) => {
+  await installEnvHarness(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: '记录' }).click();
+  await expect(page.getByRole('button', { name: /继续对话/ })).toBeEnabled();
+  await page.evaluate(async () => {
+    const app = window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, args: object) => Promise<unknown> } };
+    await app.__TAURI_INTERNALS__.invoke('set_env_group_auto_attach', { id: 'env-1', autoAttach: true });
+  });
+  const more = page.locator('[data-reader-more]');
+  await more.locator('summary').first().click();
+  await more.getByRole('button', { name: /环境变量/ }).click();
+  const editor = page.locator('[data-session-env-popover]');
+  await expect(editor.locator('[data-env-pick-group="env-1"]')).toHaveAttribute('aria-selected', 'true');
+  await editor.getByRole('button', { name: '清空' }).click();
+  await editor.getByRole('button', { name: '完成' }).click();
+  await page.getByRole('button', { name: /继续对话/ }).click();
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { __envCalls: Array<{ command: string; args: Record<string, unknown> }> }).__envCalls
+      .find(call => call.command === 'resume_history_session')?.args.environment,
+  )).toEqual({ groupIds: [], inlineOverrides: [] });
 });
 
 test('SessionEnvPicker wires Home (HomeComposer, WorkspaceBrowser, ProjectLauncher, ManagedTools) and WorkbenchLauncher custom agent', async ({ page }) => {

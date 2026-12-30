@@ -1,4 +1,4 @@
-import type { SessionTone } from './SessionRail';
+import type { SessionTone } from './railGroups';
 import { statusTone, type Tone } from '../../lib/statusTone';
 import styles from './SessionWorkbench.module.css';
 

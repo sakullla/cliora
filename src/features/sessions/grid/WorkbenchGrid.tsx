@@ -2,6 +2,10 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { ToolIcon } from '../../../components/ToolIcon';
+import type { RailSession } from '../railGroups';
+import { stableTitle } from '../SessionTitle';
+import { PaneSessionPicker } from './PaneSessionPicker';
 import {
   ALL_GRID_TOPOLOGIES,
   maxPanesForTopology,
@@ -70,10 +74,10 @@ function TopologyGlyph({ topology, size = 16 }: { topology: WorkbenchGridTopolog
 
 export type WorkbenchGridPickerProps = {
   effective: EffectiveWorkbenchGrid;
-  sessionCount: number;
+  sessions: readonly RailSession[];
   canAddPane: boolean;
   onSelectTopology: (topology: WorkbenchGridTopology) => void;
-  onAddPane?: () => void;
+  onAssignPane: (id: string, replacing: string | null) => void;
   onFocusNextPane?: () => void;
 };
 
@@ -101,22 +105,43 @@ function moveLayoutFocus(event: ReactKeyboardEvent<HTMLDivElement>) {
 
 export function WorkbenchGridPicker({
   effective,
-  sessionCount,
+  sessions,
   canAddPane,
   onSelectTopology,
-  onAddPane,
+  onAssignPane,
   onFocusNextPane,
 }: WorkbenchGridPickerProps) {
   const { t } = useTranslation();
+  const sessionCount = sessions.length;
   const [open, setOpen] = useState(false);
+  const [chooser, setChooser] = useState<{ replace: string | null } | null>(null);
   const dialogId = useId();
   const wrapRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const [popoverBox, setPopoverBox] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
 
+  function backToLayouts() {
+    const id = chooser?.replace;
+    setChooser(null);
+    requestAnimationFrame(() => {
+      const panel = popoverRef.current;
+      const selector = id ? `[data-grid-replace="${CSS.escape(id)}"]` : '[data-grid-add-pane]';
+      (panel?.querySelector<HTMLButtonElement>(selector) ?? panel?.querySelector<HTMLButtonElement>('[aria-pressed="true"]'))?.focus();
+    });
+  }
+
+  // A session can close externally while the chooser is open. Do not replace a different pane.
+  useLayoutEffect(() => {
+    if (!open || !chooser) return;
+    if (chooser.replace ? !effective.multiPane || !effective.visiblePanes.includes(chooser.replace) : !canAddPane) {
+      backToLayouts();
+    }
+  }, [open, chooser, effective, canAddPane]);
+
   useLayoutEffect(() => {
     if (!open) {
+      setChooser(null);
       setPopoverBox(null);
       return undefined;
     }
@@ -162,9 +187,11 @@ export function WorkbenchGridPicker({
       setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
+        if (chooser && event.target instanceof HTMLInputElement && event.target.value) return;
         event.preventDefault();
         event.stopPropagation();
+        if (chooser) { backToLayouts(); return; }
         setOpen(false);
         triggerRef.current?.focus();
       }
@@ -175,7 +202,7 @@ export function WorkbenchGridPicker({
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [open]);
+  }, [open, chooser]);
 
   if (sessionCount < 2 && effective.requestedTopology === '1') return null;
 
@@ -184,7 +211,7 @@ export function WorkbenchGridPicker({
   const hint = effective.collapsedByWidth ? t('sessions.gridCollapsedHint')
     : effective.adaptedByWidth ? t('sessions.gridAdaptedHint', { layout: t(TOPOLOGY_LABEL_KEY[effective.effectiveTopology]) })
     : activeCount < requestedCount ? t('sessions.gridLimitedHint', { count: sessionCount }) : '';
-  const showAdd = canAddPane && !!onAddPane;
+  const showAdd = canAddPane;
   const showNext = effective.multiPane && !!onFocusNextPane;
   const triggerTopology: WorkbenchGridTopology = effective.collapsedByWidth
     ? effective.requestedTopology
@@ -238,67 +265,93 @@ export function WorkbenchGridPicker({
           }}
           style={popoverBox ? { top: popoverBox.top, left: popoverBox.left, maxHeight: popoverBox.maxHeight } : { top: 44, right: 12 }}
         >
-          <div className={styles.topologyGrid} onKeyDown={moveLayoutFocus}>
-            {ALL_GRID_TOPOLOGIES.map((topology) => {
-              const required = maxPanesForTopology(topology);
-              const disabled = topology !== '1' && sessionCount < 2;
-              const selected = effective.requestedTopology === topology;
-              const label = t(TOPOLOGY_LABEL_KEY[topology]);
-              return (
+          {chooser ? (
+            <PaneSessionPicker
+              sessions={sessions}
+              visible={effective.visiblePanes}
+              replacing={chooser.replace}
+              onBack={backToLayouts}
+              onPick={id => {
+                onAssignPane(id, chooser.replace);
+                setOpen(false);
+              }}
+            />
+          ) : <>
+            <div className={styles.topologyGrid} onKeyDown={moveLayoutFocus}>
+              {ALL_GRID_TOPOLOGIES.map((topology) => {
+                const required = maxPanesForTopology(topology);
+                const disabled = topology !== '1' && sessionCount < 2;
+                const selected = effective.requestedTopology === topology;
+                const label = t(TOPOLOGY_LABEL_KEY[topology]);
+                return (
+                  <button
+                    key={topology}
+                    type="button"
+                    className={styles.topologyOption}
+                    data-grid-topology-option={topology}
+                    data-selected={selected ? 'true' : undefined}
+                    aria-pressed={selected}
+                    disabled={disabled}
+                    title={disabled ? t('sessions.splitNeedsTwo') : sessionCount < required ? t('sessions.gridLimitedHint', { count: sessionCount }) : label}
+                    onClick={() => {
+                      onSelectTopology(topology);
+                      setOpen(false);
+                      triggerRef.current?.focus();
+                    }}
+                  >
+                    <TopologyGlyph topology={topology} />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {hint && <p className={styles.pickerHint} role="status" data-grid-collapsed-notice={effective.collapsedByWidth ? '' : undefined}>{hint}</p>}
+            {(showAdd || showNext) && <div className={styles.pickerFooter}>
+              {showAdd && (
                 <button
-                  key={topology}
                   type="button"
-                  className={styles.topologyOption}
-                  data-grid-topology-option={topology}
-                  data-selected={selected ? 'true' : undefined}
-                  aria-pressed={selected}
-                  disabled={disabled}
-                  title={disabled ? t('sessions.splitNeedsTwo') : sessionCount < required ? t('sessions.gridLimitedHint', { count: sessionCount }) : label}
+                  className={styles.pickerAction}
+                  data-grid-add-pane=""
+                  onClick={() => setChooser({ replace: null })}
+                >
+                  <Icon name="plus" size={11} />
+                  <span>{t('sessions.gridAddPane')}</span>
+                </button>
+              )}
+              {showNext && (
+                <button
+                  type="button"
+                  className={styles.pickerAction}
+                  data-grid-next-pane=""
                   onClick={() => {
-                    onSelectTopology(topology);
+                    onFocusNextPane();
                     setOpen(false);
-                    triggerRef.current?.focus();
                   }}
                 >
-                  <TopologyGlyph topology={topology} />
-                  <span>{label}</span>
+                  <Icon name="arrowRight" size={11} />
+                  <span>{t('sessions.gridNextPane')}</span>
                 </button>
-              );
-            })}
-          </div>
-
-          {hint && <p className={styles.pickerHint} role="status" data-grid-collapsed-notice={effective.collapsedByWidth ? '' : undefined}>{hint}</p>}
-          {(showAdd || showNext) && <div className={styles.pickerFooter}>
-            {showAdd && (
-              <button
-                type="button"
-                className={styles.pickerAction}
-                data-grid-add-pane=""
-                onClick={() => {
-                  onAddPane();
-                  setOpen(false);
-                  triggerRef.current?.focus();
-                }}
-              >
-                <Icon name="plus" size={11} />
-                <span>{t('sessions.gridAddPane')}</span>
-              </button>
-            )}
-            {showNext && (
-              <button
-                type="button"
-                className={styles.pickerAction}
-                data-grid-next-pane=""
-                onClick={() => {
-                  onFocusNextPane();
-                  setOpen(false);
-                }}
-              >
-                <Icon name="arrowRight" size={11} />
-                <span>{t('sessions.gridNextPane')}</span>
-              </button>
-            )}
-          </div>}
+              )}
+            </div>}
+            {effective.multiPane && <div className={styles.placements}>
+              <h3>{t('sessions.gridChangeSession')}</h3>
+              {effective.visiblePanes.map((id, index) => {
+                const row = sessions.find(item => item.session.id === id);
+                if (!row) return null;
+                const title = stableTitle(row.title);
+                return <button key={id} type="button" className={styles.placement} data-grid-replace={id}
+                  title={[title, row.groupLabel, row.branch].filter(Boolean).join(' · ')}
+                  aria-label={t('sessions.gridReplace', { pane: index + 1, name: title })}
+                  onClick={() => setChooser({ replace: id })}>
+                  <span className={styles.slot}>{index + 1}</span>
+                  <ToolIcon toolId={row.session.toolId} size={16} />
+                  <span className={styles.placementName}>{title}</span>
+                  <Icon name="chevronRight" size={14} />
+                </button>;
+              })}
+            </div>}
+          </>}
         </div>,
         portalTarget,
       )}

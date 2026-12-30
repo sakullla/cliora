@@ -9,7 +9,9 @@
   flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
-  min-height: 0;
+  /* The header, filters and footer can consume the entire space left below the tool strip.
+     On a short window let the outer page move so the list and reader remain operable. */
+  min-height: max(330px, calc(var(--row-h-detail) * 5 + var(--space-4)));
   overflow: hidden;
   container-type: inline-size;
   container-name: document;
@@ -22,7 +24,7 @@
   --list-width: 320px;
   display: grid;
   flex: 1 1 auto;
-  grid-template-columns: minmax(220px, var(--list-width)) 1px minmax(0, 1fr);
+  grid-template-columns: var(--list-width) 1px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
@@ -54,9 +56,9 @@
 }
 /* One line: search, filters, count, actions. Beside a document the filters and the count take a second line. */
 .listHead { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); min-width: 0; padding: var(--space-2) var(--space-2_5); border-bottom: 1px solid var(--line-subtle); }
-.listSearch { display: flex; flex: 1 1 150px; min-width: 0; }
+.listSearch { display: flex; flex: 1 1 116px; min-width: 0; }
 .listSearch > * { flex: 1 1 auto; width: 100%; min-width: 0; max-width: none; }
-.listSearch input { width: 100%; min-height: 0; }
+.listSearch input { width: 100%; min-height: 0; text-overflow: ellipsis; }
 .listSearch > [data-field-frame] { min-height: var(--control-h-sm); }
 .listActions { display: inline-flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1); min-width: 0; max-width: 100%; margin-left: auto; }
 .listFilters { display: flex; flex: 1 1 60%; flex-wrap: wrap; order: 1; align-items: center; gap: var(--space-1_5); min-width: 0; }
@@ -70,9 +72,15 @@
   .count { order: 0; }
 }
 
+@container list (max-width: 359px) {
+  .listActions { gap: var(--space-0_5); }
+  .listHead:has(.listFilters > * + *) .listFilters { flex-basis: 100%; }
+  .listHead:has(.listFilters > * + *) .count { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+
 .listBody { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .listBody > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
-.listBody :global(.empty-state) { min-height: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.listBody :global(.empty-state) { min-height: 0; overflow: auto; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 
 .listFoot { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); max-height: 40%; min-width: 0; overflow: auto; padding: var(--space-1_5) var(--space-3); border-top: 1px solid var(--line-subtle); color: var(--text-2); font-size: var(--fs-caption); }
 /* Rows of one source under a heading that folds them. */
@@ -104,6 +112,7 @@
 /* ---------- Document column ------------------------------------------- */
 
 .documentPane { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface); }
+.documentPane:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .documentPane > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
 .documentPane > .back { display: none; flex: none; align-self: flex-start; margin: var(--space-2) var(--space-2_5) 0; }
 .documentBody { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
@@ -212,7 +221,7 @@ pre.lead { font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere;
 .row {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(min(120px, 60%), 1fr) auto;
   align-content: center;
   align-items: center;
   justify-content: stretch;
@@ -242,10 +251,14 @@ pre.lead { font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere;
 .row[data-disabled] .rowTitle strong { color: var(--text-3); }
 .rowTitle { display: flex; grid-column: 1; align-items: baseline; gap: var(--space-1_5); max-width: 100%; min-width: 0; line-height: 1.4; }
 .rowTitle strong { flex: 0 1 auto; min-width: 0; overflow: hidden; font-size: var(--fs-body); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
-.rowTitle > small { flex: none; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
+.rowTitle > small { flex: 0 1 auto; min-width: 0; max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
 .rowSummary { grid-column: 1 / -1; max-width: 100%; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
 .rowSummaryPending { grid-column: 1; width: 60%; height: 10px; margin: var(--space-1) 0; border-radius: var(--radius-xs); background: linear-gradient(90deg, var(--surface-2) 0%, var(--surface-3) 40%, var(--surface-2) 80%) 0 0 / 300% 100%; animation: shimmer 1.4s linear infinite; }
 .rowMeta { display: flex; grid-row: 1; grid-column: 2; align-items: center; justify-content: flex-end; gap: var(--space-2_5); min-width: 0; color: var(--text-3); font-size: var(--fs-caption); white-space: nowrap; }
+.rows[data-resources] .rowMeta { flex-wrap: wrap; row-gap: var(--space-0_5); }
+.rows[data-resources] .rowMeta > * { min-width: 0; }
+.rows[data-resources] .rowMeta > :last-child { flex-shrink: 0; max-width: 100%; }
+.rows[data-resources] .rowMeta > :not([data-tone]) { overflow: hidden; text-overflow: ellipsis; }
 /* In a row a state or a source is a word, not a pill; what needs a person keeps its color. */
 :is(.rowMeta, .rowTitle) > [data-tone] { min-height: 0; padding: 0; background: none; color: var(--text-3); font-weight: var(--fw-regular); }
 .rowMeta > [data-tone="success"] { color: var(--text-2); }
@@ -255,20 +268,36 @@ pre.lead { font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere;
 .rowMeta > [data-minor] { display: none; }
 .rowNote { min-width: 0; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @container list (min-width: 620px) {
+  .row { grid-template-columns: minmax(180px, 1fr) auto; }
   .rowSummary { grid-column: 1; }
   .rowMeta { grid-row: 1 / span 2; }
   .row:not(:has(.rowSummary, .rowSummaryPending)) .rowMeta { grid-row: 1; }
   .rowMeta > [data-minor] { display: inline-flex; }
 }
 
-.noMatch { display: grid; align-content: center; justify-items: center; gap: var(--space-2_5); min-height: 0; padding: var(--space-10) var(--space-5); color: var(--text-3); text-align: center; }
+/* In a full-width list align each description with the next. The first column keeps a
+   useful name even when a server reports a long source or a warning. */
+@container list (min-width: 840px) {
+  .rows[data-resources] .row {
+    grid-template-columns: clamp(184px, 26%, 328px) minmax(160px, 1fr) fit-content(40%);
+    min-height: var(--row-h);
+    column-gap: var(--space-5);
+  }
+  .rows[data-resources] .rowTitle { grid-area: 1 / 1; }
+  .rows[data-resources] .rowSummary { grid-area: 1 / 2; font-size: var(--fs-control); }
+  .rows[data-resources] .rowMeta { grid-area: 1 / 3; }
+}
+@container list (max-width: 359px) {
+  .rows[data-resources] .rowMeta { gap: var(--space-0_5) var(--space-1); }
+  .rows[data-resources] .rowMeta > :not(:last-child):not([data-tone="warning"], [data-tone="danger"]) { display: none; }
+}
+
+.noMatch { display: grid; align-content: safe center; overflow: auto; justify-items: center; gap: var(--space-2_5); min-height: 0; padding: var(--space-10) var(--space-5); color: var(--text-3); text-align: center; }
 .noMatch p { margin: 0; color: var(--text-2); font-size: var(--fs-body); overflow-wrap: anywhere; }
 
 /* ---------- Narrow ----------------------------------------------------- */
 
-/* Beside the open sidebar both columns stay, the list at its smallest. */
 @container document (max-width: 760px) {
-  .split { grid-template-columns: minmax(224px, min(var(--list-width), 38%)) 1px minmax(0, 1fr); }
   .header { padding-left: var(--space-4); }
   .scroll, .form { padding-inline: var(--space-4); }
   .tools { gap: var(--space-0_5); }
@@ -276,14 +305,14 @@ pre.lead { font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere;
   .body { padding: var(--space-4) var(--space-4) var(--space-8); }
 }
 /* One column at a time: too little room for two, or a window so narrow that the navigation is on top. */
-@container document (max-width: 559px) {
+@container document (max-width: 679px) {
   .split, .page[data-focus] .split { grid-template-columns: minmax(0, 1fr); }
   .resizer { display: none; }
   .page[data-view="document"] .listPane { display: none; }
   .page[data-view="list"] .documentPane { display: none; }
   .page[data-focus][data-view="list"] .listPane { display: flex; }
   .documentPane > .back { display: inline-flex; }
-  [data-focus-toggle] { display: none; }
+  [data-focus-toggle], [data-document-close] { display: none; }
 }
 @media (max-width: 760px) {
   .split, .page[data-focus] .split { grid-template-columns: minmax(0, 1fr); }
@@ -292,5 +321,5 @@ pre.lead { font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere;
   .page[data-view="list"] .documentPane { display: none; }
   .page[data-focus][data-view="list"] .listPane { display: flex; }
   .documentPane > .back { display: inline-flex; }
-  [data-focus-toggle] { display: none; }
+  [data-focus-toggle], [data-document-close] { display: none; }
 }

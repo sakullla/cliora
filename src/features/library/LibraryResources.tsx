@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open as pickPath } from '@tauri-apps/plugin-dialog';
 import { GuideDialog } from '../../components/GuideDialog';
+import { MatchedText, matchesWords, searchWords } from '../../components/MatchedText';
 import { SearchField } from '../../components/SearchField';
 import { Icon } from '../../components/Icon';
 import { EmptyState } from '../../components/EmptyState';
@@ -422,9 +423,9 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
     finally { setBusy(false); }
   }
 
-  const needle = search.trim().toLowerCase();
+  const words = searchWords(search);
   const libraryPackages = packages.filter((item) => item.inLibrary !== false)
-    .filter((item) => !needle || `${item.name} ${item.description ?? ''}`.toLowerCase().includes(needle));
+    .filter(item => matchesWords(words, item.name, item.description));
   const [current, pickCurrent] = useLibraryCurrent(libraryPackages);
 
   // Only rows of the current host render; a stale report never speaks for another host.
@@ -452,7 +453,7 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
       ? <EmptyState state="error" title={t('library.resources.skillLoadFailedTitle')} detail={loadError || t('library.resources.loadFailedDetail')} action={<Button icon={<Icon name="refresh" size={14} />} onClick={retryLoad}>{t('library.resources.retry')}</Button>} />
       : libraryPackages.length
         ? null
-        : needle
+        : words.length > 0
           ? <StatePanel state="no-results" title={t('library.resources.noSkillMatch', { query: search.trim() })} action={<Button onClick={() => setSearch('')}>{t('library.resources.clearSearch')}</Button>} />
           : <EmptyState icon={null} title={t('library.resources.emptySkillTitle')} detail={t('library.resources.emptySkillDetail')} action={!remoteTargetId ? <Button icon={<Icon name="plus" size={14} />} disabled={busy} onClick={() => { setDialogError(''); setSkillOpen(true); }}>{t('tools.skills.add')}</Button> : undefined} />;
   const editLocked = busy || !!remoteTargetId || !installsKnown;
@@ -476,13 +477,13 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
       <ul className={styles.resultList}>{reportRows.map((row, index) => <li key={`${row.name}:${index}`} data-state={row.state}><Icon name={settled(row) ? 'check' : 'alert'} size={14} /><strong>{row.name}</strong><small>{row.detail}</small></li>)}</ul>
       {!!count('failed') && !!report?.packageId && <div className={styles.resultFoot}><Button size="sm" disabled={busy} onClick={() => void retrySkillImport()}>{t('library.resources.retryUnfinished')}</Button></div>}
     </section>}
-    <LibrarySplit label={t('library.resources.skillListAria')} busy={loading} currentId={current?.id ?? null} onPick={pickCurrent} state={emptyView}
+    <LibrarySplit query={search} label={t('library.resources.skillListAria')} busy={loading} currentId={current?.id ?? null} onPick={pickCurrent} state={emptyView}
       onEdit={(id) => { const entry = libraryPackages.find((candidate) => candidate.id === id); if (entry && !remoteTargetId) openSkill(entry); }}
       rows={emptyView ? [] : libraryPackages.map((entry) => ({
         id: entry.id,
         title: entry.name,
         leading: <Icon name="package" size={16} />,
-        meta: <InlineMeta items={[sourceOf(entry) !== 'managed' && { content: sourceLabel(entry), keep: true }, installsKnown && placed(entry) > 0 && { content: t('library.resources.placedCount', { count: placed(entry) }), keep: true }, { content: entry.description || t('library.resources.fullPackage'), shrink: true }]} />,
+        meta: <InlineMeta items={[sourceOf(entry) !== 'managed' && { content: sourceLabel(entry), keep: true }, installsKnown && placed(entry) > 0 && { content: t('library.resources.placedCount', { count: placed(entry) }), keep: true }, { content: <MatchedText text={entry.description || t('library.resources.fullPackage')} query={search} />, shrink: true }]} />,
         trailing: (entry.issues?.length ?? 0) > 0 ? <Badge tone="warning">{t('tools.skills.specIssues')}</Badge> : undefined,
         actions: menuOf(entry, true),
         data: { 'data-skill-id': entry.id, 'data-source': sourceOf(entry) },
@@ -493,7 +494,7 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
         actions={<>{editButton(current, 'secondary')}{menuOf(current)}</>}
         meta={<InlineMeta items={[{ content: sourceLabel(current), keep: true }, t('tools.skills.fileCount', { count: current.fileCount }), !!current.updatedAt && { content: new Date(current.updatedAt * 1000).toLocaleString(locale), keep: true }]} />}
         facts={[packageWritable(current) && { label: t('library.detail.targets'), value: marksOf(current) }]}>
-        <p className={styles.detailCopy}>{current.description || t('library.resources.fullPackage')}</p>
+        <p className={styles.detailCopy}><MatchedText text={current.description || t('library.resources.fullPackage')} query={search} /></p>
       </LibraryDetail>}
     </LibrarySplit>
     <GuideDialog open={skillOpen} title={t('tools.skills.add')} hint={t('library.resources.addSkillHint')} onClose={closeSkill}>

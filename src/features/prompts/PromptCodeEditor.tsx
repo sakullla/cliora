@@ -141,7 +141,7 @@ export function PromptCodeEditor({
       data-prompt-code-editor=""
       data-field-frame=""
     >
-      <div className={styles.stage}>
+      <div className={styles.stage} data-editor-stage="">
         <pre ref={backdropRef} className={styles.backdrop} aria-hidden="true">
           {highlighted}
         </pre>

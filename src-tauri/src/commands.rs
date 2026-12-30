@@ -1218,6 +1218,19 @@ pub async fn list_history_sessions(
 }
 
 #[tauri::command]
+pub async fn history_search_previews(
+    app: AppHandle,
+    ids: Vec<String>,
+    query: String,
+) -> Result<Vec<history::HistorySearchPreview>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| history::search_previews(db, &ids, &query).map_err(native_error))
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn get_history_session(
     app: AppHandle,
     id: String,
@@ -4466,10 +4479,18 @@ pub async fn acp_custom_agents_enabled(
 pub async fn acp_custom_agent_save(
     app: AppHandle,
     agent: crate::acp::custom_agents::AcpCustomAgent,
+    secret_values: Option<std::collections::BTreeMap<String, String>>,
 ) -> Result<crate::acp::custom_agents::AcpCustomAgent, ApiError> {
     blocking(move || {
-        app.state::<AppState>()
-            .with_database(&app, |db| crate::acp::custom_agents::save(db, agent).map_err(native_error))
+        app.state::<AppState>().with_database(&app, |db| {
+            crate::acp::custom_agents::save_with_credentials(
+                db,
+                agent,
+                &AppCredentialStore,
+                secret_values.unwrap_or_default(),
+            )
+            .map_err(native_error)
+        })
     })
     .await
 }
@@ -6091,10 +6112,15 @@ pub async fn inspect_worktree_cleanup(
 }
 
 #[tauri::command]
-pub async fn cleanup_worktree(app: AppHandle, path: String, confirm: bool) -> Result<crate::git_worktree::CleanupReport, ApiError> {
+pub async fn cleanup_worktree(
+    app: AppHandle,
+    path: String,
+    confirm: bool,
+    expected: Option<crate::git_worktree::CleanupTarget>,
+) -> Result<crate::git_worktree::CleanupReport, ApiError> {
     blocking(move || {
         app.state::<AppState>().with_database(&app, |db| {
-            crate::git_worktree::cleanup_worktree(db, Path::new(&path), confirm).map_err(native_error)
+            crate::git_worktree::cleanup_worktree(db, Path::new(&path), confirm, expected.as_ref()).map_err(native_error)
         })
     })
     .await
@@ -7820,7 +7846,8 @@ pub async fn list_remote_saved_passwords(
         let targets = app.state::<AppState>().with_database(&app, |database| {
             crate::remote::list_targets(database).map_err(|error| native_error(error.to_string()))
         })?;
-        Ok(crate::remote::password::saved_among(&crate::credentials::AppCredentialStore, &targets, &target_ids))
+        crate::remote::password::saved_among(&crate::credentials::AppCredentialStore, &targets, &target_ids)
+            .map_err(|_| native_error("无法读取主机的密码保存状态，请检查本机凭据库后重试".into()))
     })
     .await
 }

@@ -1,0 +1,60 @@
+:global(.guide-dialog):has(.form) > :global(.guide-dialog-head) { flex: none; }
+:global(.guide-dialog-body):has(> .form) {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  max-height: none;
+  overflow: hidden;
+}
+.form {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-4) var(--space-5);
+  overscroll-behavior: contain;
+}
+.scroll fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.scroll :is(input, button) { scroll-margin-block: var(--space-3); }
+.scroll [aria-invalid=true] { scroll-margin-block-end: var(--space-8); }
+.outcome {
+  flex: none;
+  max-height: min(30dvh, 220px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--line);
+  padding: var(--space-3) var(--space-5);
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+.outcome > :is(p, div) { margin: 0; font-size: var(--fs-control); }
+.actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5) var(--space-4);
+  background: var(--surface-raised);
+  border-top: 1px solid var(--line);
+}
+.actions > span { flex: 1; }
+@media (max-height: 560px) {
+  .actions { padding-block: var(--space-2_5); }
+  .scroll { padding-block: var(--space-3); }
+  .scroll fieldset { gap: var(--space-3); }
+  .outcome { padding-block: var(--space-2); }
+}

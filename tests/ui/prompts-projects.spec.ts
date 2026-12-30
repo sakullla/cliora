@@ -72,6 +72,49 @@ test('full-body prompt search is paged, scope-aware, and inserts without sending
   expect(await page.evaluate(() => (window as any).__promptBaseCalls.filter((call: any) => call.command === 'write_workbench_session').length)).toBe(0);
 });
 
+test('keyboard search opens the matching passage and keeps the reader in sync across widths', async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 540 });
+  await install(page);
+  await page.evaluate(() => {
+    const fixture = (window as any).__promptFixture;
+    fixture.documents.local[0].body = ['正文段落\n'.repeat(120), '打开这里', '第二段\n'.repeat(120), '打开这里'].join('\n');
+  });
+  const panel = await library(page);
+  const search = panel.locator('input[data-page-search]');
+  const detail = panel.locator('[data-library-detail-body]');
+  const row = panel.getByRole('button', { name: '通用审查', exact: true });
+  await search.fill('打开这里');
+  await search.press('ArrowDown');
+  await expect(row).toBeFocused();
+  // The content arrives while the detail is hidden on this narrow screen.
+  await expect(detail.locator('mark')).toHaveCount(2);
+  await row.press('ArrowRight');
+  await expect(detail).toBeFocused();
+  await expect(detail.locator('mark').first()).toBeInViewport();
+  await page.keyboard.press('F3');
+  await expect(detail.locator('mark').last()).toHaveAttribute('data-current', 'true');
+  await expect(detail.locator('mark').last()).toBeInViewport();
+  await page.keyboard.press('Shift+F3');
+  await expect(detail.locator('mark').first()).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await expect(row).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(search).toBeFocused();
+  await search.fill('全文后段命中-119');
+  await search.press('Enter');
+  await expect(detail).toBeFocused();
+  await expect(detail.locator('mark[data-current]')).toHaveText('全文后段命中-119');
+  await page.keyboard.press('Control+f');
+  await expect(search).toBeFocused();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await search.fill('模板');
+  await search.press('ArrowUp');
+  await expect(panel.locator('li[data-library-id] [data-list-row] > button').last()).toBeFocused();
+  await page.keyboard.press('Home');
+  await expect(panel.locator('li[data-library-id] [data-list-row] > button').first()).toBeFocused();
+  await expect(panel.locator('[data-card-title] mark').first()).toHaveText('模板');
+});
+
 test('batch import previews multiline files and retries only unfinished entries', async ({ page }) => {
   await install(page); const panel = await library(page);
   await panel.getByRole('button', { name: '更多', exact: true }).click();

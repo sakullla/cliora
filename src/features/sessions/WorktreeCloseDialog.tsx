@@ -51,62 +51,63 @@ export function WorktreeCloseDialog({
   onOpenTwiglane,
   onOpenTerminal,
   onJumpSession,
+  onRefreshInspection,
 }: Props) {
   const { t } = useTranslation();
   const [forceConfirmed, setForceConfirmed] = useState(false);
 
   useEffect(() => {
-    if (!open) {
-      setForceConfirmed(false);
-    }
-  }, [open, worktreePath]);
+    setForceConfirmed(false);
+  }, [open, worktreePath, inspection]);
 
   const effectiveBranch = inspection?.branch || branch || shortPath(displayPath(worktreePath));
   const occupiedCount = inspection?.otherRunningSessions.length ?? 0;
   const dirtyCount = inspection?.dirtyFiles.length ?? 0;
   const unmergedCount = inspection?.unmergedCommits.length ?? 0;
   const isOccupied = occupiedCount > 0;
-  const isClean = Boolean(inspection && !isOccupied && inspection.cleanAndMerged && dirtyCount === 0 && unmergedCount === 0);
-  const isDirtyOrUnmerged = Boolean(inspection && !isOccupied && !isClean);
+  const isClean = Boolean(inspection?.managed && !isOccupied && inspection.cleanAndMerged && dirtyCount === 0 && unmergedCount === 0);
+  const isDirtyOrUnmerged = Boolean(inspection?.managed && !isOccupied && !isClean);
+  const unavailable = inspection && !inspection.managed;
+  const message = error || (unavailable && (inspection.detail || t('sessions.worktreeCleanupFailed')));
+  const retry = onRefreshInspection && <Button size="sm" variant="ghost" disabled={busy} onClick={onRefreshInspection}
+    icon={<Icon name="refresh" size={13} />}>{t('sessions.worktreeRecheck')}</Button>;
 
   return (
     <GuideDialog
       open={open}
-      title={cleanupOnly ? t('sessions.worktreeCleanupConfirmTitle') : t('sessions.worktreeCloseTitle')}
+      title={cleanupOnly ? t(inspection?.missing ? 'sessions.worktreeForgetTitle' : 'sessions.worktreeCleanupConfirmTitle') : t('sessions.worktreeCloseTitle')}
       closeDisabled={busy}
       onClose={onClose}
     >
       <div
         className={styles.body}
         data-worktree-close-dialog=""
-        data-state={loading ? 'loading' : isOccupied ? 'occupied' : isClean ? 'clean' : 'dirty'}
+        data-state={loading ? 'loading' : !inspection || unavailable ? 'error' : isOccupied ? 'occupied' : isClean ? 'clean' : 'dirty'}
       >
         <div className={styles.meta}>
           <span className={styles.branchTag}>
             <Icon name="gitWorktree" size={13} />
             <strong>{effectiveBranch}</strong>
           </span>
-          <code className={styles.path} title={displayPath(worktreePath)}>
-            {shortPath(displayPath(worktreePath))}
-          </code>
+          <span className={styles.path}>{displayPath(worktreePath)}</span>
         </div>
 
-        {error && (
+        {message && (
           <div className={styles.alert} role="alert" data-tone="danger">
             <Icon name="alert" size={14} />
-            <span>{error}</span>
+            <span>{message}</span>
           </div>
         )}
 
         {loading ? (
           <p className={styles.loading} role="status">{t('sessions.worktreeCloseChecking')}</p>
-        ) : inspection ? (
+        ) : inspection?.managed ? (
           <>
             {isOccupied && (
               <div className={styles.section} data-tone="warning">
                 <p className={styles.summary}>
                   <Icon name="alert" size={14} />
-                  <span>{t('sessions.worktreeCloseOccupiedSummary', { count: occupiedCount })}</span>
+                  <span>{t(cleanupOnly ? 'sessions.worktreeUsedSummary' : 'sessions.worktreeCloseOccupiedSummary', { count: occupiedCount })}</span>
                 </p>
                 <ul className={styles.detailList}>
                   {inspection.otherRunningSessions.map((id) => {
@@ -133,6 +134,7 @@ export function WorktreeCloseDialog({
                   })}
                 </ul>
                 <div className={styles.actions}>
+                  {retry}
                   {!cleanupOnly && onCloseOnly && (
                     <Button
                       size="sm"
@@ -155,18 +157,19 @@ export function WorktreeCloseDialog({
               <div className={styles.section} data-tone="clean">
                 <p className={styles.summary}>
                   <Icon name="check" size={14} />
-                  <span>{t('sessions.worktreeCloseCleanSummary', { branch: effectiveBranch })}</span>
+                  <span>{t(inspection.missing ? 'sessions.worktreeMissingSummary' : 'sessions.worktreeCloseCleanSummary', { branch: effectiveBranch })}</span>
                 </p>
                 <div className={styles.actions}>
+                  {cleanupOnly && <Button size="sm" variant="ghost" disabled={busy} onClick={onClose}>{t('common.dialog.cancel')}</Button>}
                   <Button
                     size="sm"
-                    variant="primary"
+                    variant="danger"
                     data-worktree-close-and-clean=""
                     disabled={busy}
                     icon={<Icon name="trash" size={13} />}
                     onClick={() => onCloseAndClean(false)}
                   >
-                    {t('sessions.worktreeCloseActionCloseAndClean')}
+                    {cleanupOnly ? t(inspection.missing ? 'settings.worktrees.ledgerForget' : 'sessions.worktreeCleanupButton') : t('sessions.worktreeCloseActionCloseAndClean')}
                   </Button>
                   {!cleanupOnly && onCloseOnly && (
                     <Button
@@ -187,40 +190,26 @@ export function WorktreeCloseDialog({
               <div className={styles.section} data-tone="danger">
                 <p className={styles.summary}>
                   <Icon name="alert" size={14} />
-                  <span>{inspection.detail || t('sessions.worktreeCloseDirtySummary')}</span>
+                  <span>{dirtyCount || unmergedCount ? t('sessions.worktreeCloseDirtySummary') : inspection.detail || t('sessions.worktreeCloseDirtySummary')}</span>
                 </p>
-                <div className={styles.badges}>
-                  {dirtyCount > 0 && (
-                    <span className={styles.countBadge} data-dirty-count={dirtyCount}>
-                      {t('sessions.worktreeCloseDirtyFiles', { count: dirtyCount })}
-                    </span>
-                  )}
-                  {unmergedCount > 0 && (
-                    <span className={styles.countBadge} data-unmerged-count={unmergedCount}>
-                      {t('sessions.worktreeCloseUnmergedCommits', { count: unmergedCount })}
-                    </span>
-                  )}
-                </div>
+                {(dirtyCount > 0 || unmergedCount > 0) && <div className={styles.lists}>
+                  {dirtyCount > 0 && <div>
+                    <p className={styles.countBadge} data-dirty-count={dirtyCount}>{t('sessions.worktreeCloseDirtyFiles', { count: dirtyCount })}</p>
+                    <ul className={styles.detailList} data-worktree-dirty-list="" tabIndex={0} aria-label={t('sessions.worktreeCloseDirtyFiles', { count: dirtyCount })}>
+                      {inspection.dirtyFiles.map((file, i) => <li key={i}>{file}</li>)}
+                    </ul>
+                  </div>}
+                  {unmergedCount > 0 && <div>
+                    <p className={styles.countBadge} data-unmerged-count={unmergedCount}>{t('sessions.worktreeCloseUnmergedCommits', { count: unmergedCount })}</p>
+                    <ul className={styles.detailList} data-worktree-unmerged-list="" tabIndex={0} aria-label={t('sessions.worktreeCloseUnmergedCommits', { count: unmergedCount })}>
+                      {inspection.unmergedCommits.map((commit, i) => <li key={i}>{commit}</li>)}
+                    </ul>
+                  </div>}
+                </div>}
+                {(dirtyCount >= 40 || unmergedCount >= 9) && <p className={styles.loading}>{t('sessions.worktreeLimited')}</p>}
 
-                {dirtyCount > 0 && (
-                  <ul className={styles.detailList} data-worktree-dirty-list="">
-                    {inspection.dirtyFiles.slice(0, 8).map((file) => (
-                      <li key={file}><code>{file}</code></li>
-                    ))}
-                    {dirtyCount > 8 && <li className={styles.more}>… +{dirtyCount - 8}</li>}
-                  </ul>
-                )}
-
-                {unmergedCount > 0 && (
-                  <ul className={styles.detailList} data-worktree-unmerged-list="">
-                    {inspection.unmergedCommits.slice(0, 5).map((commit) => (
-                      <li key={commit}><code>{commit}</code></li>
-                    ))}
-                    {unmergedCount > 5 && <li className={styles.more}>… +{unmergedCount - 5}</li>}
-                  </ul>
-                )}
-
-                <div className={styles.safeActions}>
+                <div className={cleanupOnly ? 'dialog-footer' : styles.safeActions}>
+                  {retry}
                   {onOpenTwiglane && (
                     <Button
                       size="sm"
@@ -267,10 +256,7 @@ export function WorktreeCloseDialog({
                       {t('common.dialog.cancel')}
                     </Button>
                   )}
-                </div>
-
-                <div className={styles.forceBox}>
-                  {cleanupOnly ? (
+                  {cleanupOnly && (
                     <Button
                       size="sm"
                       variant="danger"
@@ -282,8 +268,9 @@ export function WorktreeCloseDialog({
                     >
                       {t('sessions.worktreeCleanupConfirm')}
                     </Button>
-                  ) : (
-                    <>
+                  )}
+                </div>
+                {!cleanupOnly && <div className={styles.forceBox}>
                       <label className={styles.forceCheck}>
                         <input
                           type="checkbox"
@@ -305,14 +292,13 @@ export function WorktreeCloseDialog({
                       >
                         {t('sessions.worktreeCloseActionForce')}
                       </Button>
-                    </>
-                  )}
-                </div>
+                </div>}
               </div>
             )}
           </>
         ) : (
           <div className={styles.actions}>
+            {retry}
             {!cleanupOnly && onCloseOnly && (
               <Button size="sm" variant="primary" data-worktree-close-only="" disabled={busy} onClick={onCloseOnly}>
                 {t('sessions.worktreeCloseActionCloseOnly')}

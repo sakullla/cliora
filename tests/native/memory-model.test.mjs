@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createTemplate, fileName, humanize, parseMemory, storeLabelParts } from '../../src/features/memory/memoryDocument.ts';
+import { createTemplate, fileName, humanize, memoryPreview, parseMemory, storeLabelParts } from '../../src/features/memory/memoryDocument.ts';
 import { memoryLinks } from '../../src/features/memory/memoryLinks.ts';
 
 test("memoryDocument and memoryLinks parsing and normalization", () => {
@@ -62,4 +62,16 @@ test("memoryDocument and memoryLinks parsing and normalization", () => {
   assert.equal(resolve('architecture_overview', 'global')?.store, 'project-b');
   assert.equal(resolve('nonexistent', 'global'), null);
   })();
+});
+
+test('memory search previews a matching passage without exposing unrelated metadata', () => {
+  const body = 'other text '.repeat(50) + '🌙'.repeat(10) + ' Partially Deployed\nnext steps ' + 'a'.repeat(100);
+  const parsed = parseMemory('release_id', '---\nname: Deploy\ndescription: Notes\nprivate: omit\n---\n' + body);
+  const preview = needle => memoryPreview(parsed, needle, 'release_id', 'Dev box');
+  assert.equal(preview(''), 'Notes');
+  assert.equal(preview('deploy'), 'Notes');
+  assert.equal(preview('omit'), 'Notes');
+  assert.equal(preview('release'), 'release_id');
+  assert.equal(preview('dev box'), 'Dev box');
+  assert.match(preview('partially'), /^…🌙+ Partially Deployed next steps a+…$/u);
 });

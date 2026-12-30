@@ -1,4 +1,5 @@
 import { memo, useContext, type ReactNode } from 'react';
+import { MatchedText } from '../../../components/MatchedText';
 import { useTranslation } from 'react-i18next';
 import type { AcpDiffChange } from '../../../types/acp';
 import { diffChangeLetter, type ChangedFileEntry } from './changedFilesModel';
@@ -22,13 +23,14 @@ export function changeBadgeKey(change: AcpDiffChange): string {
  * One changed file in the drawer, shared by the changes list and the subagent view:
  * status mark, name, folder (cut in the middle), line counts, then an optional action.
  */
-export const AcpFileRow = memo(function AcpFileRow({ entry, directory, owner, fromRoot = false, untracked = false, onOpen, action }: {
+export const AcpFileRow = memo(function AcpFileRow({ entry, directory, owner, fromRoot = false, untracked = false, query = '', onOpen, action }: {
   entry: ChangedFileEntry;
   directory?: string;
   owner: 'inspector' | 'subagent';
   /** The path is relative to the repository root (Git worktree files). */
   fromRoot?: boolean;
   untracked?: boolean;
+  query?: string;
   onOpen: (path: string) => void;
   action?: ReactNode;
 }) {
@@ -59,11 +61,11 @@ export const AcpFileRow = memo(function AcpFileRow({ entry, directory, owner, fr
       >
         {diffChangeLetter(entry.change, untracked)}
       </span>
-      <span className={styles.fileName} data-file-part="name">{name}</span>
+      <span className={styles.fileName} data-file-part="name"><MatchedText text={name} query={query} /></span>
       <span className={styles.fileMeta}>
         <span className={styles.fileDir} data-file-part="folder">
-          {head && <span className={styles.fileDirHead}>{head}</span>}
-          {tail && <span className={styles.fileDirTail}>{tail}</span>}
+          {head && <span className={styles.fileDirHead}><MatchedText text={head} query={query} /></span>}
+          {tail && <span className={styles.fileDirTail}><MatchedText text={tail} query={query} /></span>}
         </span>
         {(entry.added > 0 || entry.removed > 0) && <span className={styles.fileDelta} data-file-part="delta">
           {entry.added > 0 && <span className={acpStyles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: entry.added })}</span>}

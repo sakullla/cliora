@@ -1,6 +1,7 @@
 import { uiAdapterFor } from '../../adapters';
 import { useRemoteReads, RemoteReadStatus } from '../../lib/remoteReads';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { MatchedText, matchesWords, searchWords } from '../../components/MatchedText';
 import { useTranslation } from 'react-i18next';
 import i18n from '../../i18n';
 import { confirmAction } from '../../lib/confirm';
@@ -61,8 +62,10 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
   const dirty = creating ? !!content : !!selected && !selected.readOnly && content !== initial;
   const entries = snapshot?.entries ?? [];
   const supported = !!snapshot?.capability.supported;
-  const filtered = entries.filter(entry => `${entry.name} ${entry.description} ${entry.owner}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()) && (filter === 'all' || (filter === 'readonly' ? entry.readOnly : filter === 'enabled' ? entry.enabled : !entry.enabled)));
-  const opened = !creating && selected && filtered.some(item => item.id === selected.id) ? selected : null;
+  const words = searchWords(search);
+  const filtered = entries.filter(entry => matchesWords(words, entry.name, entry.description, entry.owner) && (filter === 'all' || (filter === 'readonly' ? entry.readOnly : filter === 'enabled' ? entry.enabled : !entry.enabled)));
+  // Narrowing the list should never hide an open draft or its Save and Discard actions.
+  const opened = !creating ? selected : null;
   useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false); }, [dirty, onDirtyChange]);
   useEffect(() => {
     generation.current += 1;
@@ -307,11 +310,11 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     actions={<>
       <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.agents.rescan')} title={t('tools.agents.rescan')} disabled={busy} data-spinning={(busy && !!snapshot) || undefined} onClick={() => void refresh()} icon={<Icon name="refresh" size={15} />} />
       <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.agents.import')} title={t('tools.agents.import')} disabled={busy || !supported} onClick={() => importInput.current?.click()} icon={<Icon name="upload" size={15} />} />
-      <IconButton variant={entries.length ? 'primary' : 'secondary'} size="sm" aria-label={t('tools.agents.create')} title={t('tools.agents.create')} disabled={busy || !supported} onClick={() => void createNew()} icon={<Icon name="plus" size={16} />} />
+      {(entries.length > 0 || !supported) && <IconButton variant={supported && !opened && !creating ? 'primary' : 'secondary'} size="sm" aria-label={t('tools.agents.create')} title={t('tools.agents.create')} disabled={busy || !supported} onClick={() => void createNew()} icon={<Icon name="plus" size={16} />} />}
       <input ref={importInput} hidden aria-label={t('tools.agents.importAria')} type="file" accept={format === 'toml' ? '.toml' : '.md'} disabled={busy || !supported} onChange={event => { void importFile(event.target.files?.[0]); event.target.value = ''; }} />
     </>}
-    search={supported ? <SearchField type="search" pageSearch title={searchShortcutHint()} label={t('tools.agents.searchLabel')} placeholder={t('tools.agents.searchPlaceholder')} value={search} onChange={setSearch} /> : undefined}
-    filters={supported ? <select className={styles.filter} aria-label={t('tools.agents.filterLabel')} value={filter} onChange={event => setFilter(event.target.value)}>
+    search={supported && entries.length > 0 ? <SearchField type="search" pageSearch title={searchShortcutHint()} label={t('tools.agents.searchLabel')} placeholder={t('tools.agents.searchPlaceholder')} value={search} onChange={setSearch} /> : undefined}
+    filters={supported && entries.length > 0 ? <select className={styles.filter} aria-label={t('tools.agents.filterLabel')} value={filter} onChange={event => setFilter(event.target.value)}>
       <option value="all">{t('tools.agents.filterAll')}</option>
       <option value="enabled">{t('tools.plugins.enabled')}</option>
       <option value="disabled">{t('tools.plugins.disabled')}</option>
@@ -329,13 +332,14 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
         ? <div className={styles.listWrap}>{loadFailed && <EmptyState state="error" title={t('tools.agents.loadFailed')} detail={error} action={<Button onClick={() => void refresh()}>{t('tools.workspace.contextRetry')}</Button>} />}</div>
         : <div className={styles.listWrap}>
           {!supported && <StatePanel state="offline" title={t('library.resources.installState.unavailable')} detail={[snapshot.capability.detail, snapshot.detail].filter(Boolean).join(' ')} />}
-          {supported && !entries.length && <EmptyState icon={null} title={t('tools.agents.emptyTitle')} detail={t('tools.agents.empty')} action={<Button variant="primary" disabled={busy} onClick={() => void createNew()}>{t('tools.agents.create')}</Button>} />}
+          {supported && !entries.length && <EmptyState icon={null} title={t('tools.agents.emptyTitle')} detail={t('tools.agents.empty')} action={!creating && <Button variant="primary" disabled={busy} onClick={() => void createNew()}>{t('tools.agents.create')}</Button>} />}
           {supported && entries.length > 0 && filtered.length === 0 && <div className={doc.noMatch}><Icon name="search" size={18} /><p>{t('tools.agents.noMatch')}</p><Button size="sm" onClick={() => { setSearch(''); setFilter('all'); }}>{t('tools.plugins.clearFilter')}</Button></div>}
-          {supported && filtered.length > 0 && <ul className={doc.rows} aria-label={t('tools.agents.title')}>{filtered.map(entry => <li key={entry.id}>
+          {supported && filtered.length > 0 && <ul className={doc.rows} data-resources="" aria-label={t('tools.agents.title')}>{filtered.map(entry => <li key={entry.id}>
             <button type="button" className={doc.row} aria-current={opened?.id === entry.id ? 'true' : undefined} data-disabled={!entry.enabled || undefined} disabled={busy} onClick={() => void openEntry(entry)}>
-              <span className={doc.rowTitle}><strong title={entry.name}>{entry.name}</strong></span>
-              <span className={doc.rowSummary} title={entry.description || undefined}>{entry.description || t('tools.agents.noDescription')}</span>
+              <span className={doc.rowTitle}><strong title={entry.name}><MatchedText text={entry.name} query={search} /></strong></span>
+              <span className={doc.rowSummary} title={entry.description || undefined}>{entry.description ? <MatchedText text={entry.description} query={search} /> : t('tools.agents.noDescription')}</span>
               <span className={doc.rowMeta}>
+                {entry.owner && (entry.readOnly || words.some(word => entry.owner?.toLowerCase().includes(word))) && <span className={doc.rowNote} title={entry.owner}><MatchedText text={entry.owner} query={search} /></span>}
                 {entry.launchable != null && <Badge>{entry.launchable ? t('tools.agents.mainAgentBadge') : t('tools.agents.subagentBadge')}</Badge>}
                 {entry.readOnly && <Badge><Icon name="lock" size={10} />{t('tools.plugins.readonly')}</Badge>}
                 <Badge tone={entry.enabled ? 'success' : 'neutral'} title={t('tools.agents.badgeTitle')}>{statusText(entry)}</Badge>

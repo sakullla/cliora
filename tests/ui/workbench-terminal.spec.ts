@@ -820,8 +820,15 @@ test('removing worktrees: stale records at once, a git failure keeps its reason,
     await expect(goneA).toHaveText('移除');
     await expect(setup.getByRole('button', { name: /清理 feat-hello/ })).toHaveText('清理');
     await goneA.click();
+    const missing = page.getByRole('dialog', { name: '移除失效的工作树记录？' });
+    await expect(missing).toContainText('C:/work-gone-a');
+    await missing.getByRole('button', { name: '移除记录' }).click();
     await expect(setup.getByRole('button', { name: /清理 gone-a/ })).toHaveCount(0);
     await setup.getByRole('button', { name: '移除失效的 2 个' }).click();
+    const batch = page.getByRole('dialog', { name: '移除这些失效记录？' });
+    await expect(batch).toContainText('C:/work-gone-b');
+    await expect(batch).not.toContainText('feat-hello');
+    await batch.getByRole('button', { name: '移除 2 条失效记录' }).click();
     await expect(setup.getByText('目录已不存在')).toHaveCount(0);
     await expect(setup.getByRole('button', { name: /清理 feat-hello/ })).toBeVisible();
     await expect.poll(() => page.evaluate(() => (window as unknown as { __cleanups: unknown[] }).__cleanups)).toEqual([
@@ -833,7 +840,11 @@ test('removing worktrees: stale records at once, a git failure keeps its reason,
   await test.step('a git failure while removing a worktree keeps the reason on screen', async () => {
     await page.evaluate(() => Object.assign(window, { __cleanups: [], __cleanupError: 'Git 无法删除工作树：locked' }));
     await setup.getByRole('button', { name: /清理 feat-hello/ }).click();
-    await expect(setup.getByRole('alert')).toContainText('locked');
+    const confirm = page.getByRole('dialog', { name: '清理这个工作树？' });
+    await expect(confirm).toContainText('C:/work-task');
+    await confirm.getByRole('button', { name: '清理', exact: true }).click();
+    await expect(confirm.getByRole('alert')).toContainText('locked');
+    await confirm.getByRole('button', { name: '取消' }).click();
     await expect.poll(() => page.evaluate(() => (window as unknown as { __cleanups: unknown[] }).__cleanups)).toEqual([{ path: 'C:/work-task', confirm: false }]);
   });
   await test.step('removing a dirty worktree waits for confirmation and can be cancelled', async () => {
@@ -842,14 +853,12 @@ test('removing worktrees: stale records at once, a git failure keeps its reason,
     const confirm = page.getByRole('dialog', { name: '清理这个工作树？' });
     await expect(confirm).toContainText('note.txt');
     await confirm.getByRole('button', { name: '取消' }).click();
-    await expect.poll(() => page.evaluate(() => (window as unknown as { __cleanups: Array<{ confirm: boolean }> }).__cleanups)).toEqual([{ path: 'C:/work-task', confirm: false }]);
+    expect(await page.evaluate(() => (window as unknown as { __cleanups: Array<{ confirm: boolean }> }).__cleanups)).toEqual([]);
     // Cancelling keeps the management dialog open on the same list.
     await expect(setup).toBeVisible();
     await setup.getByRole('button', { name: /清理 feat-hello/ }).click();
     await page.getByRole('dialog', { name: '清理这个工作树？' }).getByRole('button', { name: '丢弃并清理' }).click();
     await expect.poll(() => page.evaluate(() => (window as unknown as { __cleanups: Array<{ confirm: boolean }> }).__cleanups)).toEqual([
-      { path: 'C:/work-task', confirm: false },
-      { path: 'C:/work-task', confirm: false },
       { path: 'C:/work-task', confirm: true },
     ]);
   });

@@ -219,6 +219,7 @@ export type CompanionTerminalSnapshot = {
 export type WorkbenchWorktree = { name: string; branch: string | null; path: string; current: boolean };
 /** `missing`: the directory is gone (usually removed by another tool); removing only forgets it. */
 export type WorktreeLedgerEntry = { mainCheckout: string; worktreePath: string; branch: string; environment: string; missing?: boolean };
+export type WorktreeCleanupTarget = Pick<WorktreeLedgerEntry, 'mainCheckout' | 'branch'> & { missing: boolean };
 export type WorktreePrepareCommand = { mainCheckout: string; command: string };
 /** A repository's saved default base; an empty reference follows the remote trunk. */
 export type WorktreeDefaultBase = { mainCheckout: string; reference: string };

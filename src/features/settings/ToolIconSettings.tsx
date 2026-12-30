@@ -45,7 +45,7 @@ export function ToolIconActions({
   }
 
   return <span className="managed-tool-icon-actions">
-    <label className="icon-file">
+    <label className="icon-file" title={t('settings.icons.description')}>
       {t('settings.icons.pick')}
       <input
         aria-label={t('settings.icons.pickAria', { name: toolName })}

@@ -21,7 +21,9 @@ import type { BusinessWorkspace, WorkspaceCandidate, WorkspaceManifestPreview, W
 import i18n from '../../i18n';
 import { useReveal, type Reveal } from '../home/reveal';
 import { canCompose, repositoryValue, type ComposeTarget } from '../home/launchTargets';
+import { RepoSessions, useSessionsByDirectory } from '../home/RepoSessions';
 import { RepoName } from '../home/RepoName';
+import type { LauncherPrefillRequest } from '../sessions/projectLaunchChoice';
 import type { LaunchPreferences } from '../home/useLaunchSettings';
 import { useToastContext } from '../../lib/toast';
 import { lastOpenedMs, relativeTime } from '../home/relativeTime';
@@ -142,7 +144,7 @@ export function commonRoot(paths: string[]): string | null {
   return shared.join(separator);
 }
 
-export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPreferences, onChooseTarget, hidden = false, onAddDirectory, onWorkspaces, enablePageSearch = false, spotlightProject = null, onSession, onOpenLauncherPrefill, incomingManifest, onManifestConsumed }: {
+export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPreferences, onChooseTarget, taskPlace, hidden = false, onAddDirectory, onWorkspaces, enablePageSearch = false, spotlightProject = null, onSession, onOpenLauncherPrefill, incomingManifest, onManifestConsumed }: {
   tools?: AdapterDescriptor[];
   /** Launch records of the repositories: where a last-used time comes from. */
   projects?: Project[];
@@ -150,6 +152,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
   heading?: (count: number) => ReactNode;
   launchPreferences: LaunchPreferences;
   onChooseTarget?: (target: ComposeTarget) => void;
+  taskPlace?: string;
   /** Keep the list's state while another list is shown. */
   hidden?: boolean;
   onAddDirectory?: () => void;
@@ -160,7 +163,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
   incomingManifest?: WorkspaceManifestPreview | null;
   onManifestConsumed?: (preview: WorkspaceManifestPreview) => void;
   onSession?: (id: string) => void;
-  onOpenLauncherPrefill?: (prefill: { projectId?: string; directory?: string; toolId?: string; place?: 'worktree' }) => void;
+  onOpenLauncherPrefill?: (prefill: LauncherPrefillRequest) => void;
 }) {
   const { t, i18n: { language } } = useTranslation();
   const [workspaces, setWorkspaces] = useState<BusinessWorkspace[]>(() => memory.workspaces);
@@ -169,6 +172,8 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
     return !workspaces.length || workspaces.some(item => item.id === saved) ? saved : workspaces[0].id;
   });
   const [query, setQuery] = useState(() => memory.query);
+  const searchField = useRef<HTMLInputElement>(null);
+  const sessionsAt = useSessionsByDirectory();
   // Typing stays responsive while hundreds of rows are filtered behind it.
   const deferredQuery = useDeferredValue(query);
   const instance = useId();
@@ -483,9 +488,10 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
   /** The checkout a row works in: the remembered choice only while it still exists locally. */
   function placeOf(workspaceId: string, repository: WorkspaceRepository) {
     const places = repositoryPlaces(repository, mainCheckoutLabel, worktreeKindLabel);
-    const available = repository.locations.find(location => location.available);
     const remembered = paths[placeKey(workspaceId, repository.id)];
     const chosen = remembered && places.has(remembered) ? remembered : '';
+    const available = repository.locations.find(location => location.available && location.path
+      && (!chosen || location.path === chosen || location.worktrees.some(tree => tree.path === chosen)));
     return { places, available, remembered, chosen, path: chosen || available?.path || '', fallback: !!remembered && !chosen };
   }
   /**
@@ -553,7 +559,13 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
     });
     return matching.sort((a, b) => Number(b.favorite) - Number(a.favorite) || usedAt(b) - usedAt(a));
   }, [allRepositories, activeFilter, activePrefixGroup, needle, lastUsed]);
-  const filtered = shown.length !== allRepositories.length;
+  const filtered = !!needle || activeFilter !== 'all' || !!activePrefixGroup;
+  function clearFilters() {
+    setQuery('');
+    setFilter('all');
+    setPrefixGroup('');
+    searchField.current?.focus({ preventScroll: true });
+  }
   const hiddenCount = Math.max(0, shown.length - limit);
   const latest = useRef({ shown, limit });
   latest.current = { shown, limit };
@@ -572,8 +584,9 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
   const kindLabel = { repository: 'workspaces.kindRepository', directory: 'workspaces.kindDirectory', duplicate: 'workspaces.kindDuplicate', unavailable: 'workspaces.kindUnavailable' } as const;
   const startCreate = () => { setRenaming(false); setEditName(''); };
   function moveFocus(event: KeyboardEvent<HTMLElement>, fromSearch = false) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
     // Search narrowed to one ready repository: Enter starts it, so "type, Enter" is the whole trip.
-    if (fromSearch && event.key === 'Enter' && !event.nativeEvent.isComposing && needle && needle === query.trim().toLowerCase() && shown.length === 1 && !isBroken(shown[0]) && launchTool && !busy) {
+    if (fromSearch && event.key === 'Enter' && !event.repeat && event.target === searchField.current && !event.shiftKey && needle && needle === query.trim().toLowerCase() && shown.length === 1 && !isBroken(shown[0]) && launchTool && !busy) {
       event.preventDefault();
       void pick(shown[0]);
       return;
@@ -585,6 +598,10 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
     const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
     if (at < 0) return;
     event.preventDefault();
+    if (at === 0 && event.key === 'ArrowUp') {
+      searchField.current?.focus();
+      return;
+    }
     buttons[Math.max(0, Math.min(buttons.length - 1, at + (event.key === 'ArrowDown' ? 1 : -1)))].focus();
   }
   const blockRef = useRef<HTMLElement>(null);
@@ -651,8 +668,8 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
         {yolo && <span className={rowStyles.mode} data-launch-default="yolo" title={t('home.tools.launchYolo')}>{t('home.launcher.yoloDefault')}</span>}
         <div className={rowStyles.headActions}>
           {allRepositories.length > 0 && <>
-            <div className={rowStyles.search} onKeyDown={event => moveFocus(event, true)}><SearchField size="sm" label={t('workspaces.search')} pageSearch={enablePageSearch} value={query} onChange={setQuery} placeholder={t('home.repos.search')} /></div>
-            <SessionEnvPicker variant="quiet" value={launchEnv} onChange={(next) => { setLaunchEnv(next); setSkippedEnvKeys([]); }} context={current ? { workspaceId: current.id } : null} skippedProtectedKeys={skippedEnvKeys} disabled={busy} />
+            <div className={rowStyles.search} onKeyDown={event => moveFocus(event, true)}><SearchField size="sm" inputRef={searchField} label={t('workspaces.search')} pageSearch={enablePageSearch} value={query} onChange={setQuery} placeholder={t('home.repos.search')} /></div>
+            <SessionEnvPicker variant="quiet" className={rowStyles.env} value={launchEnv} onChange={(next) => { setLaunchEnv(next); setSkippedEnvKeys([]); }} context={current ? { workspaceId: current.id } : null} skippedProtectedKeys={skippedEnvKeys} disabled={busy} />
             {enabledTools.length > 0 && <FilterSelect variant="quiet" className={rowStyles.quiet} label={t('workspaces.tool')} title={`${t('workspaces.tool')} · ${launchDescriptor?.name ?? ''}`} value={launchTool} options={enabledTools.map(tool => ({ value: tool.id, label: tool.name, icon: <ToolIcon toolId={tool.id} size={16} /> }))} onChange={id => { setToolId(id); remember(toolKey, id); }} />}
             {allRepositories.length >= 4 && <Segmented size="sm" label={t('workspaces.viewMode')} value={viewMode} onChange={mode => { setViewPref(mode); remember(viewKey, mode); }} options={[
               { value: 'list', label: <Icon name="list" size={14} />, ariaLabel: t('workspaces.viewList'), title: t('workspaces.viewList') },
@@ -674,7 +691,10 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
           </div>}
           {favoriteCount > 0 && <FilterChip size="sm" className={rowStyles.chip} active={activeFilter === 'favorites'} icon={<Icon name="star" size={12} />} onClick={() => setFilter(activeFilter === 'favorites' ? 'all' : 'favorites')}>{t('workspaces.filterFavorites', { count: favoriteCount })}</FilterChip>}
           {brokenCount > 0 && <FilterChip size="sm" className={rowStyles.chip} active={activeFilter === 'attention'} title={t('workspaces.attentionHint', { count: brokenCount })} icon={<span className={rowStyles.dot} aria-hidden="true" />} onClick={() => setFilter(activeFilter === 'attention' ? 'all' : 'attention')}>{t('workspaces.filterAttention', { count: brokenCount })}</FilterChip>}
-          {filtered && <span className={rowStyles.chipNote} role="status">{t('workspaces.matchCount', { shown: shown.length, total: allRepositories.length })}</span>}
+          {filtered && <div className={rowStyles.chipNote}>
+            <span role="status">{t('workspaces.matchCount', { shown: shown.length, total: allRepositories.length })}</span>
+            {shown.length > 0 && <Button size="sm" variant="ghost" onClick={clearFilters}>{t('workspaces.clearFilters')}</Button>}
+          </div>}
         </div>}
         {shown.length > 0 ? <><div className={rowStyles.list} data-view={viewMode} ref={listRef} aria-label={t('workspaces.previewRepositories')} onKeyDown={event => moveFocus(event)}>
           {shown.slice(0, limit).map(repo => {
@@ -688,16 +708,27 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
             const twin = !broken && !fallback && duplicateNames.has(repo.name);
             const used = usedAt(repo);
             const fullPath = broken ? missing?.path : selectedPath;
+            const live = !broken && sessionsAt(selectedPath);
+            const composing = taskPlace === repositoryValue(current.id, repo.id);
+            const startWorktree = () => onOpenLauncherPrefill?.({
+              directory: selectedPath,
+              selection: {
+                workspaceId: current.id, repositoryId: repo.id, directory: selectedPath,
+                projectId: available?.projectId ?? null, label: `${current.name} / ${repo.name}`,
+              },
+              toolId: launchTool || undefined, place: 'worktree', environment: launchEnv,
+            });
             return <article key={repo.id} className={rowStyles.item} data-repository-id={repo.id} data-unavailable={broken || undefined} data-favorite={repo.favorite || undefined}>
               <div className={rowStyles.row}>
-                <span className={rowStyles.lead} data-favorite={repo.favorite || undefined} aria-hidden="true"><Icon name={repo.favorite ? 'star' : 'folder'} size={15} /></span>
-                <span className={rowStyles.name}><RepoName name={repo.name} path={fullPath} onChoose={onChooseTarget && !broken && selectedPath && canCompose(launchDescriptor) ? () => onChooseTarget({ place: repositoryValue(current.id, repo.id), tool: launchTool, checkout: selectedPath }) : undefined} />{twin && shownPath && <span className={rowStyles.twin} title={displayPath(selectedPath)}>{shownPath}</span>}{available?.kind === 'legacy' && <Badge>{t('workspaces.legacy')}</Badge>}</span>
+                <span className={rowStyles.lead} data-favorite={repo.favorite || undefined} aria-hidden="true"><Icon name={repo.favorite ? 'star' : composing ? 'folderOpen' : 'folder'} size={17} /></span>
+                <span className={rowStyles.name}><RepoName name={repo.name} path={fullPath} query={needle} current={composing} onChoose={onChooseTarget && !broken && selectedPath && canCompose(launchDescriptor) ? () => onChooseTarget({ place: repositoryValue(current.id, repo.id), tool: launchTool, checkout: selectedPath }) : undefined} />{twin && shownPath && <span className={rowStyles.twin} title={displayPath(selectedPath)}>{shownPath}</span>}{available?.kind === 'legacy' && <Badge>{t('workspaces.legacy')}</Badge>}</span>
                 <span className={rowStyles.place}>
                   {places.size > 1
                     ? <span className={rowStyles.branch}><Icon name="branch" size={12} /><select className={rowStyles.picker} aria-label={`${repo.name} ${worktreeLabel}`} title={displayPath(selectedPath)} value={selectedPath} onChange={event => setPaths(previous => ({ ...previous, [placeKey(current.id, repo.id)]: event.target.value }))}>{[...places].map(([path, place]) => <option key={path} value={path}>{place.label}</option>)}</select></span>
                     : currentBranch && <span className={rowStyles.branch} title={currentBranch}><Icon name="branch" size={12} /><span>{currentBranch}</span></span>}
                 </span>
-                {used > 0 && <time className={rowStyles.used} dateTime={new Date(used).toISOString()} title={t('workspaces.lastUsed', { when: new Date(used).toLocaleString(language) })}>{relativeTime(used, language, 'narrow')}</time>}
+                {live && onSession ? <RepoSessions name={repo.name} items={live} onOpen={onSession} />
+                  : used > 0 && <time className={rowStyles.used} dateTime={new Date(used).toISOString()} title={t('workspaces.lastUsed', { when: new Date(used).toLocaleString(language) })}>{relativeTime(used, language, 'narrow')}</time>}
                 {(broken || fallback) && <span className={rowStyles.reason} title={broken ? [missing?.path && displayPath(missing.path), t('workspaces.unavailable'), missing?.reason].filter(Boolean).join(' · ') : displayPath(selectedPath)}>
                   {broken ? <><em>{t('workspaces.unavailable')}{missing?.reason ? ` · ${missing.reason}` : ''}</em>{missing?.path ? <span>{shownPath || displayPath(missing.path)}</span> : <span>{t('workspaces.invalid')}</span>}</>
                     : <>{shownPath && <span>{shownPath}</span>}{places.size > 1
@@ -717,10 +748,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
                     aria-label={t('workspaces.newWorktreeThread')}
                     title={t('workspaces.newWorktreeThreadHint', { name: repo.name })}
                     icon={<Icon name="gitWorktree" size={13} />}
-                    onClick={() => {
-                      const environment = normalizeEnvironmentSelection(launchEnv);
-                      onOpenLauncherPrefill({ projectId: available?.projectId ?? undefined, directory: selectedPath, toolId: launchTool || undefined, place: 'worktree', ...(environment ? { environment } : {}) });
-                    }}
+                    onClick={startWorktree}
                   />
                 )}
                 {!broken && launchDescriptor?.resumeLatestAvailable && (
@@ -736,7 +764,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
                 )}
                 <RowMenu label={t('workspaces.repoActions', { name: repo.name })}>{() => <>
                   <button type="button" role="menuitem" onClick={() => void toggleFavorite(repo)}>{repo.favorite ? unfavoriteLabel : favoriteLabel}</button>
-                  {!broken && onOpenLauncherPrefill && selectedPath && <button type="button" role="menuitem" disabled={busy} onClick={() => onOpenLauncherPrefill({ projectId: available?.projectId ?? undefined, directory: selectedPath, toolId: launchTool || undefined, place: 'worktree' })}>{t('workspaces.newWorktreeThread')}</button>}
+                  {!broken && onOpenLauncherPrefill && selectedPath && <button type="button" role="menuitem" disabled={busy} onClick={startWorktree}>{t('workspaces.newWorktreeThread')}</button>}
                   {!broken && launchDescriptor?.resumeLatestAvailable && <button type="button" role="menuitem" disabled={busy || !launchTool} onClick={() => void pick(repo, { resumeLatest: true })}>{resumeLabel}</button>}
                   {!broken && <button type="button" role="menuitem" disabled={busy} onClick={() => void relink(repo)}>{t('workspaces.relink')}</button>}
                   {current.manifestPath && !broken && <button type="button" role="menuitem" disabled={busy} onClick={() => void openInTwiglane(repo)}>{t('workspaces.openInTwiglane')}</button>}
@@ -754,14 +782,14 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
                         loading={launching === repo.id}
                         disabled={busy || !launchTool}
                         aria-label={launchLabel}
-                        title={launchTool ? undefined : t('workspaces.chooseTool')}
+                        title={launchTool ? launchLabel : t('workspaces.chooseTool')}
                         icon={<Icon name="play" size={12} />}
                         menuLabel={t('workspaces.launchMenu', { name: repo.name })}
                         menuDisabled={busy}
                         menu={enabledTools.map(tool => <button key={tool.id} type="button" role="menuitem" aria-current={tool.id === launchTool || undefined} onClick={() => void pick(repo, { toolOverride: tool.id })}><ToolIcon toolId={tool.id} size={15} /><span>{tool.name}</span>{tool.id === launchTool && <small className={rowStyles.currentTool}>{t('home.launcher.currentTool')}</small>}</button>)}
                         onClick={() => void pick(repo)}
-                      >{launchShort}</SplitButton>
-                    : <Button size="sm" data-row-primary loading={launching === repo.id} disabled={busy || !launchTool} aria-label={launchLabel} title={launchTool ? undefined : t('workspaces.chooseTool')} icon={<Icon name="play" size={12} />} onClick={() => void pick(repo)}>{launchShort}</Button>}
+                      ><span className={rowStyles.launchLabel}>{launchShort}</span></SplitButton>
+                    : <Button size="sm" data-row-primary loading={launching === repo.id} disabled={busy || !launchTool} aria-label={launchLabel} title={launchTool ? launchLabel : t('workspaces.chooseTool')} icon={<Icon name="play" size={12} />} onClick={() => void pick(repo)}><span className={rowStyles.launchLabel}>{launchShort}</span></Button>}
               </span>
                 </span>
               </div>
@@ -769,7 +797,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
           })}
         </div>
         {hiddenCount > 0 && <div ref={moreRef} className={rowStyles.more}><Button size="sm" variant="ghost" icon={<Icon name="chevronDown" size={14} />} onClick={() => showUpTo(limit)}>{t('home.launcher.showMore', { count: hiddenCount })}</Button></div>}
-        </> : <StatePanel state="no-results" layout="inline" title={t('workspaces.noMatches')} action={<Button size="sm" variant="ghost" onClick={() => { setQuery(''); setFilter('all'); setPrefixGroup(''); }}>{t('workspaces.clearFilters')}</Button>} />}
+        </> : <StatePanel state="no-results" layout="inline" title={t('workspaces.noMatches')} action={<Button size="sm" variant="ghost" onClick={clearFilters}>{t('workspaces.clearFilters')}</Button>} />}
       </> : <StatePanel state="empty" layout="inline" icon="folder" title={t('workspaces.emptyRepos')} detail={t('workspaces.emptyReposAction')} action={<Button size="sm" variant="ghost" icon={<Icon name="search" size={13} />} disabled={busy || scanBusy} onClick={() => void discover(true)}>{t('workspaces.discover')}</Button>} />}
     </> : loadError
       ? <StatePanel state="error" layout="inline" title={t('workspaces.loadFailed')} detail={loadError} action={<Button size="sm" loading={loading} onClick={() => void reload(true)}>{t('workspaces.retry')}</Button>} />

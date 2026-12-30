@@ -29,3 +29,14 @@ test("nativeLoginQuota status classification and read-only display", () => {
   assert.deepEqual(withKnownQuota(read([login('one')], { nativeQuota: own }), read([login('one')], { nativeQuota: quota })).nativeQuota, own);
   })();
 });
+
+test('rechecking a login does not make an earlier quota look newer', () => {
+  const user = [login('same')];
+  const first = read(user, { nativeQuota: quota });
+  const seen = withKnownQuota(read(user, { checkedAt: 12 }), first);
+  const later = withKnownQuota(read(user, { checkedAt: 45 }), seen);
+  assert.equal(later.checkedAt, 45);
+  assert.equal(later.quotaCheckedAt, 1);
+  assert.equal(withKnownQuota(read(user, { checkedAt: 50, nativeQuota: quota }), later).quotaCheckedAt, undefined);
+  assert.equal(withKnownQuota(read([login('other')]), later).quotaCheckedAt, undefined);
+});

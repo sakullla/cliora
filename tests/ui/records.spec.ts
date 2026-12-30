@@ -686,3 +686,180 @@ test('records detail header stays compact and usage KPI cards with primary chart
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+
+test('usage legend, chart keyboard and peak keep a route back to the exact dates and filters', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await page.addInitScript(report => {
+    const requests: any[] = [];
+    const cli = { id: 'tools-one', name: 'Demo', history: { state: 'available', reason: '' } };
+    localStorage.setItem('cliora.usage.range', '7');
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    start.setDate(start.getDate() - 6);
+    function day(offset: number) {
+      const date = new Date(start);
+      date.setDate(start.getDate() + offset);
+      return date.getTime();
+    }
+    const week = Array.from({ length: 7 }, (_, index) => {
+      const input = index === 1 ? 8900 : 110;
+      const output = index === 5 ? 1700 : 230;
+      return { start: day(index), end: day(index + 1), totals: {
+        ...report.totals, input, output, cacheRead: 8000, cacheWrite: 0, total: input + output + 8000,
+      } };
+    });
+    Object.assign(window, {
+      isTauri: true, __dates: week, __requests: requests,
+      __TAURI_INTERNALS__: { invoke: async (command: string, args: Record<string, any> = {}) => {
+        if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: [cli.id], theme: 'light' }, tools: [cli] };
+        if (command === 'list_cli_adapters') return { registered: [cli], managedIds: [cli.id], preservedUnknown: [] };
+        if (command === 'get_usage_report') {
+          const { fromMs, toMs } = args.filter;
+          requests.push(args.filter);
+          const single = toMs - fromMs < 26 * 3600000;
+          return { ...report, bucket: single ? 'hour' : 'day', from: fromMs, to: toMs,
+            timeline: single ? report.timeline.map(({ start, end, totals }) => ({
+              start: fromMs + start - report.from, end: fromMs + end - report.from, totals,
+            })) : week };
+        }
+        if (command === 'get_history_scan_progress') return { running: false };
+        if (command === 'get_tray_status') return { available: false, error: null };
+        if (command.startsWith('plugin:event|')) return 1;
+        return [];
+      } },
+    });
+  }, todayReport());
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+  await page.getByRole('tab', { name: '用量' }).click();
+  const chart = page.locator('[data-trend-metric]');
+  const summary = page.getByRole('region', { name: '用量概览' });
+  const series = page.getByRole('group', { name: 'Token 趋势分类' });
+  const input = page.getByRole('textbox', { name: '搜索会话' });
+  const lastRequest = () => page.evaluate(() => (window as any).__requests.at(-1));
+  await input.fill('demo');
+  await expect.poll(lastRequest).toMatchObject({ search: 'demo' });
+  await expect(chart.locator('[data-peak]')).toHaveCount(1);
+  const initial = await lastRequest();
+  const dates = await page.evaluate(() => (window as any).__dates);
+  await series.getByRole('button', { name: '输出' }).click();
+  await expect(chart).toHaveAttribute('data-token-part', 'output');
+  await expect(chart.locator('[data-peak] [data-key]')).toHaveCount(1);
+  await expect(page.getByRole('region', { name: '用量趋势' })).toContainText('峰值 1.7K');
+  await chart.locator('[data-peak]').click();
+  await expect.poll(lastRequest).toMatchObject({ fromMs: dates[5].start, toMs: dates[5].end, search: 'demo' });
+  const back = page.getByRole('button', { name: '返回近 7 天' });
+  await expect(back).toBeFocused();
+  await expect(page.getByText('按小时', { exact: true })).toBeVisible();
+  await expect(chart).toHaveAttribute('data-token-part', 'output');
+  expect(await page.evaluate(() => localStorage.getItem('cliora.usage.range'))).toBe('7');
+  await back.click();
+  await expect.poll(lastRequest).toEqual(initial);
+  await expect(page.getByRole('radio', { name: '近 7 天' })).toBeFocused();
+  await series.getByRole('button', { name: '全部分类' }).click();
+  await expect(chart).not.toHaveAttribute('data-token-part', /.+/);
+  await summary.getByRole('button', { name: /缓存命中/ }).click();
+  await expect(chart).toHaveAttribute('data-trend-metric', 'cacheRate');
+  await expect(chart).toContainText('100%');
+  await summary.getByRole('button', { name: /模型调用/ }).click();
+  await expect(chart).toHaveAttribute('data-trend-metric', 'requests');
+  await chart.press('Home');
+  await chart.press('ArrowRight');
+  await expect(chart.getByRole('status')).toContainText('40 次');
+  await chart.press('Escape');
+  await expect(chart.getByRole('status')).toBeHidden();
+  await chart.press('Home');
+  await chart.press('Enter');
+  await expect.poll(lastRequest).toMatchObject({ fromMs: dates[0].start, toMs: dates[0].end, search: 'demo' });
+  await expect(chart).toHaveAttribute('data-trend-metric', 'requests');
+  await page.getByRole('radio', { name: '本月', exact: true }).click();
+  await expect(back).toBeHidden();
+  await expect(input).toHaveValue('demo');
+});
+
+
+test('prices follow tool and model, isolate drafts, validate locally and serialize a slow save', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  await page.addInitScript(report => {
+    const tools = ['alpha', 'beta'].map(id => ({ id, name: id.toUpperCase(), history: { state: 'available', reason: '' } }));
+    const prices = tools.map(({ id }, index) => ({
+      toolId: id, model: 'shared', inputPerMillion: 1 + index, outputPerMillion: 5, cacheReadPerMillion: .25,
+      cacheWritePerMillion: 0, currency: 'USD', source: 'local', updatedAt: 1000,
+    }));
+    const saved: any[] = [];
+    report.byModel = [{ ...report.byModel[0], label: 'shared', toolId: 'alpha', model: 'shared', priced: true }];
+    Object.assign(window, {
+      isTauri: true, __saved: saved,
+      __TAURI_INTERNALS__: { invoke: async (command: string, args: Record<string, any> = {}) => {
+        if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: tools.map(tool => tool.id), theme: 'light' }, tools };
+        if (command === 'list_cli_adapters') return { registered: tools, managedIds: tools.map(tool => tool.id), preservedUnknown: [] };
+        if (command === 'get_usage_report') return report;
+        if (command === 'list_history_prices') return prices;
+        if (command === 'save_history_price') {
+          saved.push(args.price);
+          if (saved.length === 1) throw new Error('本机暂时无法写入');
+          await new Promise(resolve => { (window as any).__releaseSave = resolve; });
+          return args.price;
+        }
+        if (command === 'get_history_scan_progress') return { running: false };
+        if (command === 'get_tray_status') return { available: false, error: null };
+        if (command.startsWith('plugin:event|')) return 1;
+        return [];
+      } },
+    });
+  }, todayReport());
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+  await page.getByRole('tab', { name: '用量' }).click();
+  await expect(page.locator('[data-trend-metric]')).toBeVisible();
+  const edit = page.getByRole('button', { name: '设置估算价格', exact: true });
+  await edit.click();
+  const dialog = page.getByRole('dialog', { name: '设置估算价格' });
+  const tool = dialog.getByLabel('价格工具');
+  const model = dialog.getByLabel('价格模型');
+  const input = dialog.getByLabel('输入单价');
+  const save = dialog.getByRole('button', { name: '保存价格' });
+  await tool.click();
+  await page.getByRole('option', { name: 'ALPHA' }).click();
+  await model.fill('shared');
+  await expect(input).toHaveValue('1');
+  await expect(dialog.locator('[data-price-preview]')).toContainText('$0.53');
+  await input.fill('3.25');
+  await tool.click();
+  await page.getByRole('option', { name: 'BETA' }).click();
+  await expect(input).toHaveValue('2');
+  await model.fill('new');
+  await expect(input).toHaveValue('');
+  await model.fill('shared');
+  await tool.click();
+  await page.getByRole('option', { name: 'ALPHA' }).click();
+  await expect(input).toHaveValue('3.25');
+  await input.fill('-1');
+  await save.click();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveAttribute('aria-invalid', 'true');
+  await expect(input).toBeInViewport({ ratio: .99 });
+  await expect(dialog.getByRole('alert')).toBeInViewport({ ratio: .99 });
+  await expect(save).toBeInViewport({ ratio: .99 });
+  expect(await page.evaluate(() => (window as any).__saved.length)).toBe(0);
+  await input.fill('3.25');
+  await save.click();
+  await expect(dialog.getByRole('alert')).toContainText('本机暂时无法写入');
+  await expect(input).toHaveValue('3.25');
+  await save.click();
+  await expect.poll(() => page.evaluate(() => typeof (window as any).__releaseSave)).toBe('function');
+  await expect(save).toBeDisabled();
+  await page.keyboard.press('Control+s');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  const values = await page.evaluate(() => (window as any).__saved);
+  expect(values).toHaveLength(2);
+  expect(values[1]).toMatchObject({ toolId: 'alpha', model: 'shared', inputPerMillion: 3.25, cacheWritePerMillion: 0 });
+  await page.evaluate(() => (window as any).__releaseSave());
+  await expect(dialog).toBeHidden();
+  await edit.click();
+  await tool.click();
+  await page.getByRole('option', { name: 'ALPHA' }).click();
+  await model.fill('shared');
+  await expect(input).toHaveValue('3.25');
+});

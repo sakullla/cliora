@@ -146,7 +146,9 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     await expect(nativeInput).toBeVisible();
     await nativeInput.fill('请优先保留兼容路由');
     const native = page.locator('[data-acp-body="steer-native"]');
+    await expect(native.locator('[data-acp-enqueue]')).toHaveAttribute('title', /Enter 排队发送 · (Ctrl|⌘)\+Enter 补充指导/);
     await native.locator('[data-acp-switch-send]').click();
+    await expect(native.locator('[data-acp-enqueue]')).toHaveAttribute('title', /^Enter 补充指导/);
     await expect(native.locator('[data-acp-enqueue]')).toHaveText('补充指导');
     await native.locator('[data-acp-enqueue]').click();
 
@@ -163,6 +165,7 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     await expect(guardedInput).toBeVisible();
     await guardedInput.fill('改为只删除临时缓存');
     await expect(guarded.locator('[data-acp-switch-send]')).toHaveCount(0);
+    await expect(guarded.locator('[data-acp-enqueue]')).toHaveAttribute('title', /Enter 排队发送 · (Ctrl|⌘)\+Enter 排队发送/);
     await guarded.locator('[data-acp-enqueue]').click();
     await expect(guardedInput).toHaveValue('');
     expect(await page.evaluate(() => (window as any).__acpTest.cancels)).toEqual([]);

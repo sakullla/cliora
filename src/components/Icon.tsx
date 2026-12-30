@@ -3,14 +3,14 @@ export type IconName = 'home' | 'connections' | 'library' | 'records' | 'setting
   | 'terminal' | 'globe' | 'eye' | 'eyeOff' | 'pencil' | 'clipboard' | 'minimize' | 'maximize' | 'ban' | 'download' | 'arrowRight' | 'chevronDown' | 'chevronUp' | 'package'
   | 'cloud' | 'upload' | 'lock' | 'shield' | 'user' | 'link' | 'pin' | 'star'
   | 'arrowUp' | 'arrowUpRight' | 'sliders' | 'command' | 'more' | 'square' | 'columns' | 'keyboard' | 'server' | 'chevronsUpDown' | 'plug' | 'branch' | 'gitWorktree' | 'file' | 'grid' | 'list' | 'bell' | 'quote' | 'atSign' | 'chat'
-  | 'folderOpen' | 'shieldOff' | 'gitCompare' | 'splitPlus' | 'smartphone' | 'image';
+  | 'folderOpen' | 'shieldOff' | 'gitCompare' | 'splitPlus' | 'smartphone' | 'image' | 'paperclip' | 'slash';
 const paths: Record<IconName, string> = {
-  sidebarClose: 'M3 4h18v16H3zM9 4v16m7-11-3 3 3 3',
-  sidebarOpen: 'M3 4h18v16H3zM9 4v16m4-11 3 3-3 3',
-  home: 'M3 10.5 12 3l9 7.5M5.5 9v11h13V9M10 20v-6h4v6',
-  connections: 'M8 3v4M16 3v4M6 7h12v4a6 6 0 0 1-12 0zM12 17v4',
-  library: 'M4 4.5h6v15H4zM10 4.5h5v15h-5M15.5 5l4.5 1.2-3.6 13.6-4.4-1.2',
-  records: 'M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4v4h4M12 7.5V12l3 2',
+  sidebarClose: 'M3 6.5A2.5 2.5 0 0 1 5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5zM9 4v16m7-11-3 3 3 3',
+  sidebarOpen: 'M3 6.5A2.5 2.5 0 0 1 5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5zM9 4v16m5-11 3 3-3 3',
+  home: 'm3.5 10 7-6a2.3 2.3 0 0 1 3 0l7 6V18a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 18zM9.5 16.5h5',
+  connections: 'M8 2.5v5M16 2.5v5M5 7.5h14v3a7 7 0 0 1-14 0ZM12 17.5v4M3.5 7.5h17',
+  library: 'M4 4h3v16H4zM10.5 4v16M14.5 5l3.5-1 3.5 15-3.5 1zM15.5 9l3.5-1',
+  records: 'M3 5v5h5M3.6 9a9 9 0 1 1-.1 5.5M12 7v5l3.5 2',
   settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z',
   leaf: 'M5 19C3 10 8 4 20 4c0 12-6 17-15 15ZM6 18 16 8M11 13v-4M11 13h4',
   migration: 'M4 7h15l-4-4M20 17H5l4 4',
@@ -27,6 +27,8 @@ const paths: Record<IconName, string> = {
   trash: 'M4 7h16M10 11v6M14 11v6M5.5 7l1 12.5A1.5 1.5 0 0 0 8 21h8a1.5 1.5 0 0 0 1.5-1.5L18.5 7M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7',
   sparkle: 'M12 3.5 13.8 9a2 2 0 0 0 1.2 1.2l5.5 1.8-5.5 1.8a2 2 0 0 0-1.2 1.2L12 20.5 10.2 15A2 2 0 0 0 9 13.8L3.5 12 9 10.2A2 2 0 0 0 10.2 9Z',
   file: 'M6.5 3.5h7l4.5 4.5v12.5h-11.5zM13.5 3.5V8H18M9.5 12.5h5M9.5 16h5',
+  paperclip: 'M20.2 11.3 11 20.5a5.7 5.7 0 0 1-8-8L12.3 3a4 4 0 0 1 5.7 5.7L8.8 18a2.3 2.3 0 0 1-3.2-3.2l8.2-8.2',
+  slash: 'M8 20 16 4',
   image: 'M4.5 5.5h15A1.5 1.5 0 0 1 21 7v10a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17V7a1.5 1.5 0 0 1 1.5-1.5ZM8.5 10.2a.8.8 0 1 0 0-.01M20.5 15.5l-4.5-4.5-6 6-2.5-2.5L3.5 18',
   grid: 'M4 4h6.5v6.5H4zM13.5 4H20v6.5h-6.5zM4 13.5h6.5V20H4zM13.5 13.5H20V20h-6.5z',
   list: 'M4 6.5h2M9 6.5h11M4 12h2M9 12h11M4 17.5h2M9 17.5h11',
@@ -44,7 +46,7 @@ const paths: Record<IconName, string> = {
   plus: 'M12 5v14M5 12h14',
   play: 'M7.5 5.2v13.6a.8.8 0 0 0 1.2.7l10.6-6.8a.8.8 0 0 0 0-1.4L8.7 4.5a.8.8 0 0 0-1.2.7Z',
   refresh: 'M20 7v5h-5M4 17v-5h5M6.1 6.1A8 8 0 0 1 20 12M4 12a8 8 0 0 0 13.9 5.9',
-  terminal: 'M3.5 6A1.5 1.5 0 0 1 5 4.5h14A1.5 1.5 0 0 1 20.5 6v12a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18zM7.5 9.5 10 12l-2.5 2.5M12.5 15H16',
+  terminal: 'M3 7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3ZM7 9l3 3-3 3m5.5 0H17',
   globe: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM3.5 9h17M3.5 15h17M12 3c-2.4 2.5-3.6 5.5-3.6 9s1.2 6.5 3.6 9c2.4-2.5 3.6-5.5 3.6-9S14.4 5.5 12 3Z',
   eye: 'M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12ZM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z',
   eyeOff: 'M3.5 3.5l17 17M10.4 5.6A9 9 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.7 3.4M6.6 6.9C4 8.6 2.5 12 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4.3-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2',

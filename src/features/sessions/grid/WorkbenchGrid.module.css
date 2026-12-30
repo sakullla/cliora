@@ -61,7 +61,7 @@
 .pickerPopover {
   position: fixed;
   z-index: var(--z-popover);
-  width: min(272px, calc(100vw - var(--space-4)));
+  width: min(344px, calc(100vw - var(--space-4)));
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: var(--space-2);
@@ -119,6 +119,93 @@
   border-top: 1px solid var(--line);
 }
 .pickerAction > svg { width: 16px; height: 16px; }
+
+.placements {
+  display: grid;
+  gap: var(--space-0_5);
+  margin-top: var(--space-1);
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--line);
+}
+.placements h3 {
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+  font-weight: var(--fw-medium);
+}
+.placement, .back, .choice {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-h);
+  min-width: 0;
+  width: 100%;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+  text-align: left;
+  font-size: var(--fs-control);
+  font-weight: var(--fw-regular);
+}
+.placement > svg:last-child { margin-left: auto; color: var(--text-3); }
+.placementName, .choiceText strong, .choiceText small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slot {
+  flex: none;
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+:is(.placement, .choice, .back):hover:not(:disabled) {
+  background: var(--row-hover);
+  box-shadow: none;
+}
+:is(.placement, .choice, .back):focus-visible {
+  background: var(--row-hover);
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+.sessionPicker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
+  max-height: min(480px, calc(100dvh - 2 * var(--space-12)));
+}
+.back { font-weight: var(--fw-semibold); }
+.sessionPicker > :global(.search-field) { flex: none; }
+.choices {
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.choice { height: var(--row-h-detail); }
+.choiceText {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  line-height: 1.35;
+}
+.choiceText strong { font-weight: var(--fw-medium); }
+.choiceText small, .choiceHint {
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+.choiceHint { flex: none; margin-left: auto; }
+.noMatch {
+  margin: var(--space-5) var(--space-2);
+  font-size: var(--fs-control);
+  color: var(--text-3);
+  text-align: center;
+}
 
 /* Vertical 2-pane resizer */
 .rowResizer {

@@ -351,7 +351,7 @@ export function redesignRecords() {
     model: index % 4 === 1 ? 'claude-opus-5-5' : 'gpt-6.3-astra', projectId: null, startedAt: NOW - (minutes + 24) * MINUTE, updatedAt: NOW - minutes * MINUTE,
     favorite: index === 4 || index === 58, partial: index % 17 === 6, stale: false, messageCount: 6 + index * 37 % 420, usageCount: 2,
   });
-  const hits = Array.from({ length: 99 }, (_, index) => session(`hit${index}`, index, titles[index % titles.length]));
+  const hits = Array.from({ length: 99 }, (_, index) => session(`hit${index}`, index, index % 7 === 2 ? '核对文件保留策略' : titles[index % titles.length]));
   // The three newest sessions are no hits, so a list that has not been searched yet is told apart at once.
   const rest = Array.from({ length: 513 }, (_, index) => session(`row${index}`, index + 99, `历史会话 ${String(index + 1).padStart(3, '0')}`, index < 3 ? index + 1 : undefined));
   const at = (seconds) => NOW - 40 * MINUTE + seconds * 1000;
@@ -453,6 +453,14 @@ export function installFeedbackOverrides({ kind, data, storage = {}, language = 
       list_history_sessions: (args) => {
         const filter = args.filter ?? {};
         return data.sessions.filter((item) => (!filter.search || data.hits.includes(item.id)) && (!filter.toolId || item.toolId === filter.toolId) && (!filter.favoriteOnly || item.favorite));
+      },
+      history_search_previews: ({ ids, query }) => {
+        const entry = data.messages.find(message => message.kind === 'conversation' && message.text.includes(query));
+        if (!entry) return [];
+        const at = entry.text.indexOf(query);
+        return ids.filter(id => data.hits.includes(id)).map(sessionId => ({
+          sessionId, messageId: entry.id, before: entry.text.slice(Math.max(0, at - 10), at), hit: query, after: entry.text.slice(at + query.length, at + query.length + 48),
+        }));
       },
       get_history_session: async (args) => {
         const detail = await base('get_history_session', { id: 's1' });

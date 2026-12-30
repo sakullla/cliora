@@ -11,7 +11,13 @@ import { installMacosChrome } from './capture-workbench.mjs';
 import { installToolsFixtures, toolsData, TOOLS_NOW } from './capture-tools-fixtures.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tab = (name) => async (page, t) => { await page.getByRole('tab', { name: t(name), exact: true }).click(); await page.waitForFunction(() => !document.querySelector('[role="tabpanel"]:not([hidden]) .skeleton-page, [role="tabpanel"]:not([hidden]) [aria-busy="true"]')); };
+const tab = (name, empty = false) => async (page, t) => {
+  const control = page.getByRole('tab', { name: t(name), exact: true });
+  await control.click();
+  // A lazy tab can briefly have no panel at all. Wait for the selected panel's actual result.
+  const panel = page.locator(`[id="${await control.getAttribute('aria-controls')}"]`);
+  await panel.locator(empty ? '[data-state="empty"]' : name === '账号' ? '[data-account-id]' : '[data-document-shell] button[class*="_row_"]').first().waitFor();
+};
 const row = (name) => async (page) => { await page.getByRole('tabpanel').getByRole('button').filter({ has: page.getByText(name, { exact: true }) }).first().click(); };
 const steps = (...run) => async (page, t) => { for (const step of run) await step(page, t); };
 export const toolsScenes = [
@@ -24,10 +30,10 @@ export const toolsScenes = [
   { name: 'tools-error', title: '配置读取失败', data: { failed: true } },
   { name: 'tools-install', title: '安装与更新', data: {}, run: (page, t) => page.getByRole('main').getByText(t('安装与更新'), { exact: true }).click() },
   { name: 'tools-accounts', title: '账号', data: {}, run: tab('账号') },
-  { name: 'tools-accounts-empty', title: '没有账号', data: { items: 'none' }, run: tab('账号') },
+  { name: 'tools-accounts-empty', title: '没有账号', data: { items: 'none' }, run: tab('账号', true) },
   { name: 'tools-mcp', title: 'MCP · 24 个', data: {}, run: tab('MCP') },
   { name: 'tools-mcp-open', title: 'MCP · 打开一个', data: {}, run: steps(tab('MCP'), row('filesystem')) },
-  { name: 'tools-mcp-empty', title: '没有 MCP', data: { items: 'none' }, run: tab('MCP') },
+  { name: 'tools-mcp-empty', title: '没有 MCP', data: { items: 'none' }, run: tab('MCP', true) },
   { name: 'tools-skills', title: 'Skill · 120 个', data: {}, run: tab('Skill') },
   { name: 'tools-skills-open', title: 'Skill · 打开一个', data: {}, run: steps(tab('Skill'), row('pdf-processing')) },
   { name: 'tools-agents', title: 'Agents', data: {}, run: tab('Agents') },

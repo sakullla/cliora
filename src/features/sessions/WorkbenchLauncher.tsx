@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react';
+import type { DragDropEvent } from '@tauri-apps/api/webview';
 import { useTranslation } from 'react-i18next';
 import { open as openNativeDialog } from '@tauri-apps/plugin-dialog';
-import { native, nativeAvailable } from '../../lib/native';
+import { nativeAvailable } from '../../lib/native';
 import { displayPath, distinctPaths, shortPath } from '../../lib/paths';
-import { modLabel } from '../../lib/shortcut';
+import { modAria, modLabel } from '../../lib/shortcut';
 import { FilterSelect, type FilterSelectOption } from '../../components/FilterSelect';
 import { GuideDialog } from '../../components/GuideDialog';
 import { HostSwitcher } from '../../components/HostSwitcher';
@@ -12,21 +13,23 @@ import { SessionEnvPicker } from '../../components/SessionEnvPicker';
 import { ToolIcon } from '../../components/ToolIcon';
 import { emptyEnvironmentSelection } from '../../lib/envVars';
 import { Button, IconButton, Segmented } from '../../components/ui';
+import { InteractionPicker } from './InteractionPicker';
+import { TaskInput, type TaskInputActions } from './TaskInput';
+import { RowMenu } from '../../components/RowMenu';
+import { launchAttachmentBlock, useLauncherAttachments, type AttachmentTarget, type LaunchAttachment } from './useLauncherAttachments';
 import { windowDragRegionProps, type WindowChrome } from '../../components/WindowControls';
 import type {
   AcpEndpointSummary,
-  AcpFileList,
   AcpInitialSetting,
   AcpInitialSettingSelector,
   AcpProtocolPreference,
   AcpSystemPromptMode,
-  AcpWorktreeChanges,
 } from '../../types/acp';
 import type { HistorySession } from '../../types/history';
 import type { LaunchStage } from '../../types/domain';
 import type { LaunchEnvironmentSelection, LaunchMode, WorktreeBase, WorktreeBasePreview } from '../../types/launch';
 import { defaultAcpProtocol, type AcpCapability, type AdapterDescriptor } from '../../types/native';
-import type { PromptContext, PromptSummary } from '../../types/prompts';
+import type { PromptContext } from '../../types/prompts';
 import type { RemoteTarget } from '../../types/remote';
 import type { McpDefinition } from '../../types/resources';
 import type { BusinessWorkspace } from '../../types/workspaces';
@@ -53,25 +56,15 @@ import {
 } from './acp/acpConfigCatalog';
 import { ensureAcpConfigCatalogBridge } from './acp/acpConfigCatalogBridge';
 import {
-  ACP_IMAGE_BYTES,
-  ACP_IMAGE_LIMIT,
   ACP_IMAGE_TYPES,
+  extractClipboardFiles,
   fileReferenceTag,
   findFileReferences,
-  formatGitDiffContextContent,
+  findImageReferences,
   imageDataUrl,
   imageReferenceTag,
   insertFileReference,
   insertImageReference,
-  insertMention,
-  mentionQuery,
-  nextFileIndex,
-  nextImageIndex,
-  removeFileReference,
-  removeImageReference,
-  removeMentionToken,
-  slashQuery,
-  type ComposerAttachment,
 } from './acp/composerModel';
 import styles from './WorkbenchLauncher.module.css';
 
@@ -129,6 +122,7 @@ export type WorkbenchLauncherProps = {
   onTargetChange?: (targetId: string) => void;
   onManageHosts?: () => void;
   onOpenHome?: () => void;
+  onManageTools: () => void;
   onOpenRecords?: () => void;
 
   // Empty-state quick entries (recent projects & recent sessions)
@@ -180,8 +174,11 @@ export type WorkbenchLauncherProps = {
   // Initial prompt, attachments & library picker
   initialPrompt: string;
   onChangeInitialPrompt: (value: string) => void;
-  initialAttachments?: ComposerAttachment[];
-  onChangeInitialAttachments?: (attachments: ComposerAttachment[]) => void;
+  dropHandler?: Ref<(event: DragDropEvent) => void>;
+  attachmentScope: string;
+  attachmentTarget: AttachmentTarget;
+  initialAttachments?: LaunchAttachment[];
+  onChangeInitialAttachments?: (attachments: LaunchAttachment[]) => void;
   promptContext: PromptContext | null;
   businessWorkspaces: BusinessWorkspace[];
 
@@ -286,6 +283,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     onTargetChange,
     onManageHosts,
     onOpenHome,
+    onManageTools,
     onOpenRecords,
     recentProjects = EMPTY_QUICK_PROJECTS,
     recentSessions = EMPTY_QUICK_SESSIONS,
@@ -325,6 +323,9 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     onPruneGoneRemote,
     initialPrompt,
     onChangeInitialPrompt,
+    dropHandler,
+    attachmentScope,
+    attachmentTarget,
     initialAttachments = EMPTY_ATTACHMENTS,
     onChangeInitialAttachments,
     promptContext,
@@ -400,19 +401,13 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     pendingCaretRef.current = { value, pos };
     setCaretTick((tick) => tick + 1);
   }, []);
-  const attachmentSeqRef = useRef(0);
+  const composer = useRef<HTMLDivElement>(null);
+  const imagePicker = useRef<HTMLInputElement>(null);
+  const suggestions = useRef<TaskInputActions>(null);
   const [caret, setCaret] = useState(0);
-  const [attachError, setAttachError] = useState('');
   const [promptStatusHost, setPromptStatusHost] = useState<HTMLDivElement | null>(null);
   const [dropHover, setDropHover] = useState(false);
-  const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
-  const [mentionActiveIdx, setMentionActiveIdx] = useState(0);
-  const [mentionFiles, setMentionFiles] = useState<AcpFileList | null>(null);
-  const [mentionFilesLoading, setMentionFilesLoading] = useState(false);
-  const [mentionGit, setMentionGit] = useState<AcpWorktreeChanges | null>(null);
-  const [mentionPrompts, setMentionPrompts] = useState<PromptSummary[]>([]);
-  const [slashDismissed, setSlashDismissed] = useState(false);
-  const [slashActiveIdx, setSlashActiveIdx] = useState(0);
+  const [readingPrompt, setReadingPrompt] = useState(false);
   const quickPaths = useMemo(() => distinctPaths(recentProjects.map(project => project.path)), [recentProjects]);
   const sessionFolders = useMemo(() => distinctPaths(recentSessions.flatMap(session => session.cwd ? [session.cwd] : []), 1), [recentSessions]);
   const [inlineCopyOpen, setInlineCopyOpen] = useState(false);
@@ -601,10 +596,24 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
 
   const worktreeMissingFolder = !endpointId && showPlace && dialogPlace === 'worktree' && !prepareDirectory;
   const worktreeBaseBlocked = worktreeOptions && ((!!basePreview && !basePreview.available) || !!baseError);
-  const hasPayloadAttachments = initialAttachments.some((item) => item.type === 'image' || item.type === 'file');
-  const terminalAttachmentsBlocked = !comparing && !isChatSubmit && hasPayloadAttachments;
-  const canSubmit = !comparing && !launching && !compareLaunching && !terminalAttachmentsBlocked && (!!endpointId || (!!selectedToolId && !workspaceUnavailable && !acpUnavailable));
-  const canSubmitCompare = comparing && !launching && !compareLaunching
+  const editable = active && open && !launching && !compareLaunching && !quickBusyId;
+  const canAttach = !!onChangeInitialAttachments && editable && !comparing && !endpointId;
+  const canPickFiles = canAttach && attachmentTarget !== 'custom';
+  const attachments = useLauncherAttachments({
+    scope: attachmentScope, items: initialAttachments, onChange: onChangeInitialAttachments,
+    enabled: canAttach, draft: initialPrompt,
+    onEdit(text, pos) {
+      onChangeInitialPrompt(text);
+      setCaret(pos);
+      scheduleCaret(text, pos);
+    },
+  });
+  const attachmentBlock = launchAttachmentBlock(initialAttachments, attachmentScope, attachmentTarget);
+  const canFallback = editable && !readingPrompt && !attachments.busy && !launchAttachmentBlock(initialAttachments, attachmentScope, 'terminal');
+  const ready = editable && !readingPrompt && !attachments.busy;
+  const composingTask = !!initialPrompt.trim() || initialAttachments.length > 0 || attachments.busy;
+  const canSubmit = ready && !comparing && !attachmentBlock && (!!endpointId || (!!selectedToolId && !workspaceUnavailable && !acpUnavailable));
+  const canSubmitCompare = ready && comparing
     && initialAttachments.length === 0
     && activeTargetId === 'local'
     && Boolean(prepareDirectory && basePreview?.available)
@@ -612,110 +621,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     && compareCandidates.length >= 2
     && Boolean(onLaunchCompare);
 
-  const localWorkspaceDir = !endpointId && !activeRemoteTarget ? prepareDirectory : null;
-  const activeMention = useMemo(() => {
-    const found = mentionQuery(initialPrompt, caret);
-    if (!found || mentionDismissedAt === found.start) return null;
-    return found;
-  }, [initialPrompt, caret, mentionDismissedAt]);
-  const activeSlash = useMemo(() => {
-    if (slashDismissed) return null;
-    return slashQuery(initialPrompt, caret);
-  }, [initialPrompt, caret, slashDismissed]);
-
-  const slashStarters = useMemo(() => {
-    if (activeSlash === null) return [];
-    const starters = [
-      { id: 'plan', name: 'plan', description: t('sessions.launcherSlashPlan') },
-      { id: 'review', name: 'review', description: t('sessions.launcherSlashReview') },
-      { id: 'fix', name: 'fix', description: t('sessions.launcherSlashFix') },
-      { id: 'test', name: 'test', description: t('sessions.launcherSlashTest') },
-    ];
-    const needle = activeSlash.toLowerCase();
-    return needle
-      ? starters.filter((item) => item.name.includes(needle) || item.description.toLowerCase().includes(needle))
-      : starters;
-  }, [activeSlash, t]);
-
-  // Fetch local workspace files & Git changes for `@` mentions when open and typing `@`.
-  useEffect(() => {
-    if (!open || !activeMention || !nativeAvailable || !localWorkspaceDir) {
-      setMentionFiles(null);
-      setMentionFilesLoading(false);
-      return;
-    }
-    let alive = true;
-    setMentionFilesLoading(true);
-    const timer = window.setTimeout(() => {
-      void native.workspaceListFiles(localWorkspaceDir, activeMention.query, 20)
-        .then((res) => { if (alive) setMentionFiles(res); })
-        .catch(() => { if (alive) setMentionFiles(null); })
-        .finally(() => { if (alive) setMentionFilesLoading(false); });
-    }, 90);
-    return () => { alive = false; window.clearTimeout(timer); };
-  }, [open, activeMention?.query, localWorkspaceDir]);
-
-  useEffect(() => {
-    if (!open || !activeMention || !nativeAvailable || !localWorkspaceDir) {
-      if (!open || !localWorkspaceDir) setMentionGit(null);
-      return;
-    }
-    let alive = true;
-    void native.workspaceGitChanges(localWorkspaceDir)
-      .then((res) => { if (alive) setMentionGit(res); })
-      .catch(() => { if (alive) setMentionGit(null); });
-    return () => { alive = false; };
-  }, [open, Boolean(activeMention), localWorkspaceDir]);
-
-  useEffect(() => {
-    if (!open || !activeMention || !nativeAvailable || !promptContext) {
-      setMentionPrompts([]);
-      return;
-    }
-    let alive = true;
-    void native.queryPrompts(promptContext, { search: activeMention.query, limit: 5, offset: 0 })
-      .then((page) => { if (alive && Array.isArray(page?.items)) setMentionPrompts(page.items); })
-      .catch(() => { if (alive) setMentionPrompts([]); });
-    return () => { alive = false; };
-  }, [open, activeMention?.query, promptContext]);
-
-  type LauncherMentionEntry =
-    | { kind: 'git'; key: string; label: string; detail: string }
-    | { kind: 'file'; key: string; path: string }
-    | { kind: 'prompt'; key: string; prompt: PromptSummary };
-
-  const mentionEntries = useMemo<LauncherMentionEntry[]>(() => {
-    if (!activeMention) return [];
-    const items: LauncherMentionEntry[] = [];
-    const needle = activeMention.query.toLowerCase();
-    if (localWorkspaceDir && (!needle || 'git'.includes(needle) || 'diff'.includes(needle) || 'changes'.includes(needle) || '变更'.includes(needle))) {
-      const count = mentionGit?.available ? mentionGit.files.length : 0;
-      items.push({
-        kind: 'git',
-        key: 'ctx:git',
-        label: t('sessions.launcherMentionGitCurrent'),
-        detail: count > 0
-          ? t('sessions.launcherMentionGitCount', { count })
-          : t('sessions.launcherMentionGitEmpty'),
-      });
-    }
-    for (const filePath of mentionFiles?.files ?? []) {
-      items.push({ kind: 'file', key: `file:${filePath}`, path: filePath });
-    }
-    for (const prompt of mentionPrompts) {
-      items.push({ kind: 'prompt', key: `prompt:${prompt.id}`, prompt });
-    }
-    return items;
-  }, [activeMention, localWorkspaceDir, mentionGit, mentionFiles, mentionPrompts, t]);
-
-  useEffect(() => {
-    setMentionActiveIdx(0);
-  }, [activeMention?.start, activeMention?.query]);
-
-  useEffect(() => {
-    setSlashActiveIdx(0);
-  }, [activeSlash]);
-
+  const localWorkspaceDir = !endpointId && activeTargetId === 'local' ? prepareDirectory : null;
   useLayoutEffect(() => {
     const pending = pendingCaretRef.current;
     if (!pending) return;
@@ -725,130 +631,6 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     el.focus();
     el.setSelectionRange(pending.pos, pending.pos);
   }, [initialPrompt, caretTick]);
-
-  const applyMentionEntry = useCallback((entry: LauncherMentionEntry) => {
-    if (!activeMention) return;
-    if (entry.kind === 'file') {
-      const next = insertMention(initialPrompt, activeMention.start, caret, entry.path);
-      onChangeInitialPrompt(next.text);
-      setCaret(next.caret);
-      setMentionDismissedAt(null);
-      scheduleCaret(next.text, next.caret);
-      return;
-    }
-    if (entry.kind === 'git') {
-      const stripped = removeMentionToken(initialPrompt, activeMention.start, caret);
-      onChangeInitialPrompt(stripped.text);
-      setCaret(stripped.caret);
-      setMentionDismissedAt(null);
-      if (onChangeInitialAttachments && mentionGit?.available && mentionGit.files.length > 0) {
-        const formatted = formatGitDiffContextContent({
-          branch: mentionGit.branch,
-          files: mentionGit.files,
-        });
-        const id = `launcher-ctx-${++attachmentSeqRef.current}`;
-        const nextChip: ComposerAttachment = {
-          id,
-          type: 'context',
-          kind: 'git_diff',
-          name: 'git-diff',
-          label: mentionGit.branch ? `git:${mentionGit.branch} (${mentionGit.files.length})` : `git (${mentionGit.files.length})`,
-          content: formatted.content,
-          truncated: formatted.truncated,
-        };
-        onChangeInitialAttachments([
-          ...initialAttachments.filter((item) => !(item.type === 'context' && item.kind === 'git_diff')),
-          nextChip,
-        ]);
-      }
-      scheduleCaret(stripped.text, stripped.caret);
-      return;
-    }
-    if (entry.kind === 'prompt') {
-      const stripped = removeMentionToken(initialPrompt, activeMention.start, caret);
-      setMentionDismissedAt(null);
-      const applyBody = (body: string) => {
-        const inserted = stripped.text ? `${stripped.text}\n${body}` : body;
-        onChangeInitialPrompt(inserted);
-        setCaret(inserted.length);
-        scheduleCaret(inserted, inserted.length);
-      };
-      if (promptContext && nativeAvailable) {
-        void native.getPrompt(promptContext, entry.prompt.id)
-          .then((doc) => applyBody(doc?.body || entry.prompt.preview || entry.prompt.title))
-          .catch(() => applyBody(entry.prompt.preview || entry.prompt.title));
-      } else {
-        applyBody(entry.prompt.preview || entry.prompt.title);
-      }
-    }
-  }, [activeMention, initialPrompt, caret, onChangeInitialPrompt, onChangeInitialAttachments, initialAttachments, mentionGit, promptContext, scheduleCaret]);
-
-  const applySlashStarter = useCallback((starter: { name: string; description: string }) => {
-    const nextText = `/${starter.name} ${starter.description}`;
-    onChangeInitialPrompt(nextText);
-    setCaret(nextText.length);
-    setSlashDismissed(true);
-    scheduleCaret(nextText, nextText.length);
-  }, [onChangeInitialPrompt, scheduleCaret]);
-
-  const addBrowserFiles = useCallback(async (files: FileList | File[]) => {
-    if (!onChangeInitialAttachments) return;
-    setAttachError('');
-    const list = Array.from(files);
-    if (!list.length) return;
-    const next = [...initialAttachments];
-    let imageCount = next.filter((item) => item.type === 'image').length;
-    for (const file of list) {
-      if (file.type.startsWith('image/')) {
-        if (!ACP_IMAGE_TYPES.includes(file.type)) {
-          setAttachError(t('sessions.launcherAttachmentsUnsupportedType', { name: file.name }));
-          continue;
-        }
-        if (file.size > ACP_IMAGE_BYTES) {
-          setAttachError(t('sessions.launcherAttachmentsTooLarge', { name: file.name }));
-          continue;
-        }
-        if (imageCount >= ACP_IMAGE_LIMIT) {
-          setAttachError(t('sessions.launcherAttachmentsUnsupportedCount', { limit: ACP_IMAGE_LIMIT }));
-          break;
-        }
-        const dataBase64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => {
-            const result = typeof reader.result === 'string' ? reader.result : '';
-            const comma = result.indexOf(',');
-            resolve(comma >= 0 ? result.slice(comma + 1) : '');
-          };
-          reader.onerror = () => reject(reader.error ?? new Error('Read failed'));
-          reader.readAsDataURL(file);
-        }).catch(() => '');
-        if (!dataBase64) continue;
-        imageCount += 1;
-        const imgIndex = nextImageIndex(next);
-        next.push({
-          id: `launcher-img-${++attachmentSeqRef.current}`,
-          type: 'image',
-          name: file.name || `image-${imgIndex}.png`,
-          mimeType: file.type,
-          dataBase64,
-          size: file.size,
-          index: imgIndex,
-          dataUrl: `data:${file.type};base64,${dataBase64}`,
-        });
-      } else {
-        const filePath = (file as File & { path?: string }).path || file.name;
-        if (!filePath) continue;
-        next.push({
-          id: `launcher-file-${++attachmentSeqRef.current}`,
-          type: 'file',
-          name: file.name || filePath,
-          path: filePath,
-          index: nextFileIndex(next),
-        });
-      }
-    }
-    onChangeInitialAttachments(next);
-  }, [initialAttachments, onChangeInitialAttachments, t]);
 
   const [copyFilesDraft, setCopyFilesDraft] = useState(() => worktreeCopyFiles.join('\n'));
   const prevCopyFilesDirRef = useRef<string | null>(prepareDirectory);
@@ -875,23 +657,35 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     setCopyFilesDraft((raw) => raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).join('\n'));
   }, []);
 
-  const handleComposerPaste = useCallback((event: ReactClipboardEvent<HTMLTextAreaElement>) => {
-    const items = event.clipboardData?.files;
-    if (!items || items.length === 0) return;
-    event.preventDefault();
-    void addBrowserFiles(items);
-  }, [addBrowserFiles]);
+  function explainUnsupported() {
+    if (editable) attachments.warn(t(comparing ? 'sessions.compareAttachmentsBlocked'
+      : endpointId ? 'sessions.launcherAttachmentsEndpointBlocked'
+      : draftOnly ? 'sessions.launchDraftOnly' : 'sessions.launcherAttachmentsCustomBlocked'));
+  }
+  function receiveFiles(files: File[]) {
+    if (canPickFiles) attachments.addImages(files);
+    else explainUnsupported();
+  }
 
-  const handleComposerDrop = useCallback((event: ReactDragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    setDropHover(false);
-    const files = event.dataTransfer?.files;
-    if (files && files.length > 0) {
-      void addBrowserFiles(files);
+  // Native file drops supply paths, unlike a browser paste. Resolve the physical
+  // position in the same CSS space as the terminal and conversation panes.
+  useImperativeHandle(dropHandler, () => (event: DragDropEvent) => {
+    if (!editable || event.type === 'leave' || document.querySelector('dialog[open]')) {
+      setDropHover(false);
+      return;
     }
-  }, [addBrowserFiles]);
+    const ratio = window.devicePixelRatio || 1;
+    const element = document.elementFromPoint(event.position.x / ratio, event.position.y / ratio);
+    const inside = !!element && !!composer.current?.contains(element);
+    setDropHover(inside && event.type !== 'drop');
+    if (event.type !== 'drop' || !inside || !event.paths.length) return;
+    attachments.clearErrors();
+    if (!canPickFiles) explainUnsupported();
+    else if (activeTargetId !== 'local') attachments.warn(t('sessions.acpRemoteFilePath'));
+    else attachments.addPaths(event.paths);
+  });
 
-  const insertAttachmentRef = useCallback((item: ComposerAttachment) => {
+  const insertAttachmentRef = useCallback((item: LaunchAttachment) => {
     if (item.type === 'context' || item.index == null) return;
     const node = textareaRef.current;
     let text = initialPrompt;
@@ -909,32 +703,12 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     scheduleCaret(next.text, next.caret);
   }, [caret, initialPrompt, onChangeInitialPrompt, scheduleCaret, t]);
 
-  const removeAttachment = useCallback((id: string) => {
-    if (!onChangeInitialAttachments) return;
-    setAttachError('');
-    const target = initialAttachments.find((item) => item.id === id);
-    if (target && target.type === 'file' && target.index != null) {
-      const cleaned = removeFileReference(initialPrompt, target.index, [t('sessions.acpFilePrefix'), '文件', 'File']);
-      if (cleaned.text !== initialPrompt) {
-        onChangeInitialPrompt(cleaned.text);
-        setCaret(cleaned.caret);
-      }
-    } else if (target && target.type === 'image' && target.index != null) {
-      const cleaned = removeImageReference(initialPrompt, target.index, [t('sessions.acpImagePrefix'), '图片', 'Image']);
-      if (cleaned.text !== initialPrompt) {
-        onChangeInitialPrompt(cleaned.text);
-        setCaret(cleaned.caret);
-      }
-    }
-    onChangeInitialAttachments(initialAttachments.filter((item) => item.id !== id));
-  }, [initialAttachments, initialPrompt, onChangeInitialAttachments, onChangeInitialPrompt, t]);
-
   // Escape closes the advanced drawer first, then returns to the active session when possible.
   // Respects defaultPrevented / inner confirmations (which handle Escape in capture phase).
   useEffect(() => {
     if (!open || !active) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (document.querySelector('dialog[open]')) return;
       if (showAdvancedDrawer) {
         event.preventDefault();
@@ -971,7 +745,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
       className={styles.launcher}
       data-workbench-launcher=""
       onKeyDown={(event) => {
-        if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key !== 'Enter' || event.nativeEvent.isComposing || event.defaultPrevented) return;
+        if (document.querySelector('dialog[open]') || (event.target as HTMLElement).closest('[role="menu"], [data-select-panel], [data-session-env-popover]')) return;
+        if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
         event.preventDefault();
         if (event.repeat) return;
         if (canSubmit) onLaunch();
@@ -1007,19 +782,19 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
       <div className={styles.stageScroll} data-launcher-scroll="">
         <div className={styles.stageInner}>
           {terminalTools.length === 0 ? (
-            <div className={styles.noToolsCard}>
+            <section className={styles.noToolsCard} data-setup-cli="">
               <span className={styles.noToolsGlyph} aria-hidden="true">
-                <Icon name="terminal" size={20} />
+                <Icon name="terminal" size={27} />
               </span>
               <h2>{t('sessions.launcherNoToolsTitle')}</h2>
               <p>{t('sessions.emptyDetail')}</p>
-              {onOpenHome && (
-                <Button variant="primary" onClick={onOpenHome}>
-                  <span>{t('sessions.openHome')}</span>
-                  <Icon name="arrowRight" size={14} />
+              <div className={styles.noToolsActions}>
+                <Button variant="primary" onClick={onManageTools}>
+                  {t('home.onboarding.goTools')}<Icon name="arrowRight" size={15} />
                 </Button>
-              )}
-            </div>
+                {onOpenHome && <Button variant="ghost" onClick={onOpenHome}>{t('sessions.openHome')}</Button>}
+              </div>
+            </section>
           ) : (
             <>
               <header className={styles.hero}>
@@ -1028,19 +803,10 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                 {draftOnly && <p>{t('sessions.launchDraftOnly')}</p>}
                 {!draftOnly && !endpointId && accessOption && !comparing && (
                   <span data-launcher-interaction="">
-                    <Segmented<'acp' | 'terminal'>
-                      size="sm"
-                      label={t('sessions.launchInteractionLabel')}
-                      value={dialogInteraction}
-                      options={[
-                        { value: 'acp', label: t('sessions.acpModeChat'), icon: <Icon name="chat" size={12} /> },
-                        { value: 'terminal', label: t('sessions.acpModeTerminal'), icon: <Icon name="terminal" size={12} /> },
-                      ]}
-                      onChange={(next) => {
-                        onSelectInteraction(next);
-                        onClearDialogError();
-                      }}
-                    />
+                    <InteractionPicker size="md" value={dialogInteraction} acpUnavailable={acpUnavailable} onChange={(next) => {
+                      onSelectInteraction(next);
+                      onClearDialogError();
+                    }} />
                   </span>
                 )}
               </header>
@@ -1083,7 +849,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={launching}
+                        disabled={!canFallback}
                         onClick={() => onLaunch('terminal')}
                         icon={<Icon name="terminal" size={13} />}
                       >
@@ -1166,6 +932,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
 
               {/* Modern floating composer card */}
               <div
+                ref={composer}
                 className={styles.composerCard}
                 data-task-field=""
                 data-drop-hover={dropHover || undefined}
@@ -1175,140 +942,94 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                     setDropHover(true);
                   }
                 }}
-                onDragLeave={() => setDropHover(false)}
-                onDrop={handleComposerDrop}
+                onDragLeave={event => {
+                  if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropHover(false);
+                }}
+                onDrop={event => {
+                  if (!event.dataTransfer.files.length) return;
+                  event.preventDefault();
+                  setDropHover(false);
+                  receiveFiles(Array.from(event.dataTransfer.files));
+                }}
               >
-                <textarea
-                  ref={textareaRef}
+                {!endpointId && (
+                  <div className={styles.composerFootLead} data-launcher-composer-lead="">
+                    <FilterSelect
+                      className={styles.chip}
+                      variant="quiet"
+                      label={t('sessions.pickWorkspaceLabel')}
+                      value={workspaceValue}
+                      options={workspaceOptionsWithFallback}
+                      triggerDetail={false}
+                      searchable
+                      searchLabel={t('sessions.searchWorkspace')}
+                      onPickFolder={onPickWorkspaceFolder}
+                      pickFolderLabel={t('sessions.pickFolder')}
+                      onChange={onChangeWorkspace}
+                    />
+                    {!comparing && <FilterSelect
+                      className={styles.chip}
+                      variant="quiet"
+                      label={t('sessions.pickToolLabel')}
+                      value={selectedToolId}
+                      options={cliSelectOptions}
+                      triggerDetail={false}
+                      placeholder={t('home.launcher.pickTool')}
+                      searchLabel={t('sessions.searchCliTool')}
+                      onChange={onPickTool}
+                    />}
+                    {onChangeLaunchEnv && (
+                      <SessionEnvPicker
+                        variant="quiet"
+                        value={launchEnv ?? emptyEnvironmentSelection()}
+                        onChange={onChangeLaunchEnv}
+                        context={promptContext ? { workspaceId: promptContext.workspaceId, repositoryId: promptContext.repositoryId } : null}
+                        skippedProtectedKeys={skippedProtectedKeys}
+                        disabled={!editable}
+                      />
+                    )}
+                  </div>
+                )}
+                <TaskInput
+                  field={textareaRef}
                   rows={3}
                   className={styles.composerTextarea}
                   data-launcher-input=""
                   value={initialPrompt}
+                  active={editable}
+                  readOnly={!editable}
+                  suggestions={suggestions}
+                  source={JSON.stringify([activeTargetId, workspaceValue, selectedToolId, endpointId])}
+                  directory={localWorkspaceDir}
+                  context={promptContext ?? null}
+                  onAttachChanges={canAttach ? attachments.attachChanges : undefined}
+                  onCaret={setCaret}
+                  onReading={setReadingPrompt}
                   placeholder={comparing ? t('sessions.comparePromptPlaceholder') : t('sessions.launcherPromptPlaceholder')}
                   aria-label={t('sessions.initialPromptLabel')}
-                  onChange={(event) => {
-                    pendingCaretRef.current = null;
-                    onChangeInitialPrompt(event.target.value);
-                    setCaret(event.target.selectionStart ?? event.target.value.length);
-                    setSlashDismissed(false);
-                    setMentionDismissedAt(null);
+                  onChange={text => { pendingCaretRef.current = null; onChangeInitialPrompt(text); }}
+                  onPaste={event => {
+                    const files = extractClipboardFiles(event.clipboardData);
+                    if (!files.length) return;
+                    event.preventDefault();
+                    receiveFiles(files);
                   }}
-                  onClick={(event) => setCaret(event.currentTarget.selectionStart ?? initialPrompt.length)}
-                  onKeyUp={(event) => setCaret(event.currentTarget.selectionStart ?? initialPrompt.length)}
-                  onPaste={handleComposerPaste}
-                  onKeyDown={(event) => {
-                    if (event.nativeEvent.isComposing || event.defaultPrevented) return;
-                    if (activeMention && mentionEntries.length > 0) {
-                      if (event.key === 'ArrowDown') {
-                        event.preventDefault();
-                        setMentionActiveIdx((idx) => (idx + 1) % mentionEntries.length);
-                        return;
-                      }
-                      if (event.key === 'ArrowUp') {
-                        event.preventDefault();
-                        setMentionActiveIdx((idx) => (idx - 1 + mentionEntries.length) % mentionEntries.length);
-                        return;
-                      }
-                      if (event.key === 'Enter' || event.key === 'Tab') {
-                        event.preventDefault();
-                        const chosen = mentionEntries[Math.min(mentionActiveIdx, mentionEntries.length - 1)];
-                        if (chosen) applyMentionEntry(chosen);
-                        return;
-                      }
-                      if (event.key === 'Escape') {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        setMentionDismissedAt(activeMention.start);
-                        return;
-                      }
-                    }
-                    if (activeSlash !== null && slashStarters.length > 0) {
-                      if (event.key === 'ArrowDown') {
-                        event.preventDefault();
-                        setSlashActiveIdx((idx) => (idx + 1) % slashStarters.length);
-                        return;
-                      }
-                      if (event.key === 'ArrowUp') {
-                        event.preventDefault();
-                        setSlashActiveIdx((idx) => (idx - 1 + slashStarters.length) % slashStarters.length);
-                        return;
-                      }
-                      if (event.key === 'Tab') {
-                        event.preventDefault();
-                        const chosen = slashStarters[Math.min(slashActiveIdx, slashStarters.length - 1)];
-                        if (chosen) applySlashStarter(chosen);
-                        return;
-                      }
-                      if (event.key === 'Escape') {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        setSlashDismissed(true);
-                        return;
-                      }
-                    }
+                  onKeyDown={event => {
                     if (!comparing && isChatSubmit && event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
                       event.preventDefault();
                       if (!event.repeat && canSubmit) onLaunch();
                     }
                   }}
                 />
-                {activeMention && (mentionEntries.length > 0 || mentionFilesLoading) && (
-                  <div className={styles.mentionPopover} role="listbox" data-launcher-mention-menu="">
-                    {mentionFilesLoading && mentionEntries.length === 0 ? (
-                      <p className={styles.mentionHint}>{t('sessions.launcherMentionFilesLoading')}</p>
-                    ) : (
-                      mentionEntries.map((entry, idx) => (
-                        <button
-                          key={entry.key}
-                          type="button"
-                          role="option"
-                          aria-selected={idx === mentionActiveIdx}
-                          className={styles.mentionItem}
-                          data-active={idx === mentionActiveIdx || undefined}
-                          onMouseDown={(event) => event.preventDefault()}
-                          onMouseMove={() => setMentionActiveIdx(idx)}
-                          onClick={() => applyMentionEntry(entry)}
-                        >
-                          <Icon name={entry.kind === 'git' ? 'gitCompare' : entry.kind === 'prompt' ? 'library' : 'file'} size={13} />
-                          <span className={styles.mentionMain}>
-                            {entry.kind === 'git' ? entry.label : entry.kind === 'prompt' ? entry.prompt.title : entry.path}
-                          </span>
-                          {entry.kind === 'git' && <small className={styles.mentionSub}>{entry.detail}</small>}
-                          {entry.kind === 'prompt' && <small className={styles.mentionSub}>{t('sessions.launcherMentionPrompts')}</small>}
-                        </button>
-                      ))
-                    )}
-                  </div>
-                )}
-                {!activeMention && activeSlash !== null && slashStarters.length > 0 && (
-                  <div className={styles.mentionPopover} role="listbox" data-launcher-slash-menu="">
-                    <span className={styles.mentionHead}>{t('sessions.launcherSlashHintTitle')}</span>
-                    {slashStarters.map((starter, idx) => (
-                      <button
-                        key={starter.id}
-                        type="button"
-                        role="option"
-                        aria-selected={idx === slashActiveIdx}
-                        className={styles.mentionItem}
-                        data-active={idx === slashActiveIdx || undefined}
-                        onMouseDown={(event) => event.preventDefault()}
-                        onMouseMove={() => setSlashActiveIdx(idx)}
-                        onClick={() => applySlashStarter(starter)}
-                      >
-                        <Icon name="command" size={12} />
-                        <strong className={styles.mentionSlash}>/{starter.name}</strong>
-                        <small className={styles.mentionSub}>{starter.description}</small>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {initialAttachments.length > 0 && (() => {
+                {(initialAttachments.length > 0 || attachments.pending.length > 0) && (() => {
+                  const referencedImageIndices = new Set(findImageReferences(initialPrompt).map(ref => ref.index));
                   const referencedFileIndices = new Set(findFileReferences(initialPrompt, [t('sessions.acpFilePrefix'), '文件', 'File']).map((ref) => ref.index));
                   return (
                     <ul className={styles.attachTray} data-launcher-attachments="">
                       {initialAttachments.map((item) => {
                         const canQuote = (item.type === 'file' || item.type === 'image') && item.index != null;
-                        const fileReferenced = item.type === 'file' && item.index != null && referencedFileIndices.has(item.index);
+                        const referenced = item.type !== 'context' && item.index != null
+                          && (item.type === 'file' ? referencedFileIndices : referencedImageIndices).has(item.index);
                         const insertLabel = item.type === 'file' && item.index != null
                           ? t('sessions.acpFileRefInsert', { index: item.index, name: item.name })
                           : item.type === 'image' && item.index != null
@@ -1320,13 +1041,15 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                             className={styles.attachChip}
                             data-attach-type={item.type}
                             data-file-index={item.type === 'file' ? item.index : undefined}
-                            data-referenced={fileReferenced ? '' : undefined}
+                            data-image-index={item.type === 'image' ? item.index : undefined}
+                            data-referenced={referenced ? '' : undefined}
                           >
                             {canQuote ? (
                               <button
                                 type="button"
                                 className={styles.attachBodyButton}
-                                data-launcher-attach-ref={item.type === 'file' ? item.index : undefined}
+                                disabled={!editable}
+                                data-launcher-attach-ref={item.index}
                                 aria-label={insertLabel}
                                 title={item.type === 'file' ? `${displayPath(item.path)}\n${t('sessions.acpFileRefInsertHint', { index: item.index })}` : insertLabel}
                                 onMouseDown={(event) => event.preventDefault()}
@@ -1356,70 +1079,71 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                                 </span>
                               </>
                             )}
-                            {canQuote && (
-                              <button
-                                type="button"
-                                className={styles.attachQuote}
-                                aria-label={insertLabel}
-                                title={insertLabel}
-                                onMouseDown={(event) => event.preventDefault()}
-                                onClick={() => insertAttachmentRef(item)}
-                              >
-                                <Icon name="quote" size={11} />
-                              </button>
-                            )}
                             <button
                               type="button"
                               className={styles.attachRemove}
                               data-launcher-attach-remove=""
                               aria-label={t('sessions.launcherAttachRemove', { name: item.name })}
-                              onClick={() => removeAttachment(item.id)}
+                              title={t('sessions.launcherAttachRemove', { name: item.name })}
+                              disabled={!editable}
+                              onClick={() => attachments.remove([item])}
                             >
                               <Icon name="close" size={11} />
                             </button>
                           </li>
                         );
                       })}
+                      {attachments.pending.map(item => (
+                        <li key={item.id} className={styles.attachChip} data-attach-type="reading">
+                          <i className="spinner" aria-hidden="true" />
+                          <span className={styles.attachName} role="status">{t('sessions.acpImageReading', { name: item.name })}</span>
+                          <button type="button" className={styles.attachRemove} aria-label={t('sessions.launcherAttachRemove', { name: item.name })} onClick={() => attachments.cancel(item)}>
+                            <Icon name="close" size={12} />
+                          </button>
+                        </li>
+                      ))}
                     </ul>
                   );
                 })()}
-                {attachError && <p className={styles.attachError} role="alert">{attachError}</p>}
+                {attachments.errors.length > 0 && <div className={styles.attachError} role="alert" data-launcher-attachment-error="">
+                  <span>{attachments.errors.join(' ')}</span>
+                  <IconButton size="sm" variant="ghost" aria-label={t('common.dismissError')} onClick={attachments.clearErrors} icon={<Icon name="close" size={13} />} />
+                </div>}
                 <input
+                  ref={imagePicker}
                   type="file"
+                  accept={ACP_IMAGE_TYPES.join(',')}
                   multiple
                   hidden
                   onChange={(event) => {
-                    if (event.target.files?.length) void addBrowserFiles(event.target.files);
+                    if (event.target.files?.length) receiveFiles(Array.from(event.target.files));
                     event.target.value = '';
                   }}
                 />
                 <div className={styles.composerFoot} data-launcher-composer-foot="">
-                  <div className={styles.composerFootLead} data-launcher-composer-lead="">
-                    {/* Where it runs and with what, as in the home page's box. */}
-                    {!endpointId && <FilterSelect
-                      className={styles.chip}
-                      variant="quiet"
-                      label={t('sessions.pickWorkspaceLabel')}
-                      value={workspaceValue}
-                      options={workspaceOptionsWithFallback}
-                      triggerDetail={false}
-                      searchable
-                      searchLabel={t('sessions.searchWorkspace')}
-                      onPickFolder={onPickWorkspaceFolder}
-                      pickFolderLabel={t('sessions.pickFolder')}
-                      onChange={onChangeWorkspace}
-                    />}
-                    {!endpointId && !comparing && <FilterSelect
-                      className={styles.chip}
-                      variant="quiet"
-                      label={t('sessions.pickToolLabel')}
-                      value={selectedToolId}
-                      options={cliSelectOptions}
-                      triggerDetail={false}
-                      placeholder={t('home.launcher.pickTool')}
-                      searchLabel={t('sessions.searchCliTool')}
-                      onChange={onPickTool}
-                    />}
+                  <div className={styles.composerActions} data-launcher-actions="">
+                    {canPickFiles && (
+                      <RowMenu className={styles.contextBtn} label={t('sessions.launcherAttachFile')} title={t('sessions.launcherAttachFile')} icon={<Icon name="paperclip" size={17} />}>
+                        <button type="button" role="menuitem" data-launcher-attach-image="" onClick={() => imagePicker.current?.click()}>
+                          <Icon name="image" size={15} />{t('sessions.acpAttachImage')}
+                        </button>
+                        {activeTargetId === 'local' && nativeAvailable && <button type="button" role="menuitem" data-launcher-attach-file="" onClick={() => void attachments.pickFiles(localWorkspaceDir)}>
+                          <Icon name="file" size={15} />{t('sessions.acpAttachFilePick')}
+                        </button>}
+                      </RowMenu>
+                    )}
+                    {(localWorkspaceDir || promptContext) && (
+                      <button type="button" className={styles.contextBtn} data-launcher-trigger="@" disabled={!editable}
+                        aria-label={t('sessions.launcherMentionTitle')} title={t('sessions.launcherMentionHint')}
+                        onClick={() => suggestions.current?.open('@')}>
+                        <Icon name="atSign" size={17} />
+                      </button>
+                    )}
+                    <button type="button" className={styles.contextBtn} data-launcher-trigger="/" disabled={!editable}
+                      aria-label={t('sessions.launcherSlashHintTitle')} title={t('sessions.launcherSlashHintTitle')}
+                      onClick={() => suggestions.current?.open('/')}>
+                      <Icon name="slash" size={16} />
+                    </button>
                     <PromptPicker
                       active={active && open}
                       fit
@@ -1427,7 +1151,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                       className={styles.promptPicker}
                       labelClassName={styles.promptPickerLabel}
                       context={promptContext}
-                      sourceKey={`launcher:${workspaceValue}:${activeTargetId}`}
+                      disabled={!editable}
+                      sourceKey={`launcher:${workspaceValue}:${activeTargetId}:${endpointId}`}
                       workspaces={businessWorkspaces}
                       onPick={(prompt) => {
                         const text = initialPrompt ? `${initialPrompt}\n${prompt.body}` : prompt.body;
@@ -1435,16 +1160,6 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                         scheduleCaret(text, text.length);
                       }}
                     />
-                    {!endpointId && onChangeLaunchEnv && (
-                      <SessionEnvPicker
-                        variant="quiet"
-                        value={launchEnv ?? emptyEnvironmentSelection()}
-                        onChange={onChangeLaunchEnv}
-                        context={promptContext ? { workspaceId: promptContext.workspaceId, repositoryId: promptContext.repositoryId } : null}
-                        skippedProtectedKeys={skippedProtectedKeys}
-                        disabled={launching || compareLaunching}
-                      />
-                    )}
                   </div>
                   {comparing ? (
                     <div className={styles.composerFootTail} data-launcher-composer-tail="">
@@ -1455,14 +1170,16 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                       </span>
                     </div>
                   ) : <div className={styles.composerFootTail} data-launcher-composer-tail="">
+                    <kbd className={styles.submitKey} aria-hidden="true">{isChatSubmit ? 'Enter' : `${modLabel} + Enter`}</kbd>
                     <Button
                       variant="primary"
-                      size="sm"
                       className={styles.submitBtn}
+                      title={isChatSubmit ? 'Enter' : `${modLabel}+Enter`}
                       data-launcher-submit=""
                       disabled={!canSubmit}
                       onClick={() => onLaunch()}
-                      icon={<Icon name={isChatSubmit ? 'arrowUp' : 'play'} size={13} />}
+                      aria-keyshortcuts={isChatSubmit ? 'Enter' : `${modAria}+Enter`}
+                      icon={<Icon name={isChatSubmit ? 'arrowUp' : 'play'} size={15} />}
                     >
                       {launching
                         ? t('sessions.loading')
@@ -1492,22 +1209,21 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                 </p>
               )}
 
-              {/* Explicit guard: never silently drop attachments in terminal mode (R1) */}
-              {terminalAttachmentsBlocked && (
+              {!comparing && attachmentBlock && (
                 <div className={styles.alertBanner} data-tone="warning" role="alert" data-launcher-attachments-blocked="">
                   <Icon name="alert" size={14} />
                   <span className={styles.alertCopy}>
-                    <small>{t('sessions.launcherAttachmentsTerminalBlocked')}</small>
+                    <small>{t(attachmentBlock.message)}</small>
                   </span>
                   <span className={styles.alertActions}>
-                    {launchAcp.usable && (
+                    {attachmentBlock.message === 'sessions.launcherAttachmentsTerminalBlocked' && launchAcp.usable && (
                       <Button size="sm" variant="secondary" onClick={() => onSelectInteraction('acp')}>
                         {t('sessions.acpModeChat')}
                       </Button>
                     )}
                     {onChangeInitialAttachments && (
-                      <Button size="sm" variant="ghost" onClick={() => onChangeInitialAttachments(initialAttachments.filter((item) => item.type === 'context'))}>
-                        {t('sessions.clearFilter')}
+                      <Button size="sm" variant="ghost" data-launcher-attachments-clear="" onClick={() => attachments.remove(attachmentBlock.rejected)}>
+                        {t('sessions.launcherAttachmentsRemoveBlocked', { count: attachmentBlock.rejected.length })}
                       </Button>
                     )}
                   </span>
@@ -1526,7 +1242,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={launching || draftOnly}
+                      disabled={!canFallback || draftOnly}
                       onClick={() => onLaunch('terminal')}
                       icon={<Icon name="terminal" size={13} />}
                     >
@@ -1707,10 +1423,10 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   onRefreshBase={() => onUpdateBase()}
                   prompt={initialPrompt}
                   candidates={compareCandidates}
-                  attachmentsBlocked={initialAttachments.length > 0}
+                  attachmentsBlocked={initialAttachments.length > 0 || attachments.busy}
                   launching={compareLaunching || launching}
                   onChangeCandidates={onChangeCompareCandidates}
-                  onLaunchCompare={onLaunchCompare}
+                  onLaunchCompare={() => { if (canSubmitCompare) onLaunchCompare(); }}
                 />
               )}
 
@@ -1874,46 +1590,56 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   {recentProjects.length > 0 && (
                     <section className={styles.quickSection} aria-label={t('sessions.launcherQuickProjects')}>
                       <div className={styles.quickHead}>
-                        <h3 className={styles.quickTitle}>{t('sessions.launcherQuickProjects')}</h3>
+                        <h3 className={styles.quickTitle}><Icon name="folder" size={16} />{t('sessions.launcherQuickProjects')}</h3>
                         {onOpenHome && (
                           <button type="button" className={styles.quickLink} data-launcher-all-projects="" onClick={onOpenHome}>
-                            <span>{t('sessions.launcherAllProjects')}</span>
+                            <span>{t('sessions.launcherAllProjects')}</span><Icon name="chevronRight" size={13} />
                           </button>
                         )}
                       </div>
                       <div className={styles.quickList}>
                         {recentProjects.map((project) => {
                           const busyItem = quickBusyId === `project:${project.id}`;
-                          const sameName = recentProjects.some(other => other.id !== project.id && other.name === project.name);
+                          const useForDraft = composingTask && !busyItem;
+                          const projectValue = `${project.isRemote ? 'remote:' : 'project:'}${project.id}`;
                           const target = [project.toolName, t(project.interaction === 'acp' ? 'sessions.acpModeChat' : 'sessions.acpModeTerminal')].filter(Boolean).join(' · ');
-                          const mode = project.mode === 'yolo' ? t('sessions.modeYolo') : '';
-                          const description = [target, mode, displayPath(project.path)].filter(Boolean).join('\n');
+                          const mode = !useForDraft && project.mode === 'yolo' ? t('sessions.modeYolo') : '';
+                          const description = [useForDraft ? t('sessions.launcherUseProject') : target, mode, displayPath(project.path)].filter(Boolean).join('\n');
                           return (
                             <button
                               key={`${project.isRemote ? 'remote:' : 'local:'}${project.id}`}
                               type="button"
                               className={styles.quickRow}
                               data-launcher-quick-project={project.id}
-                              disabled={launching || (!!quickBusyId && !busyItem)}
-                              aria-label={t('sessions.launcherQuickProjectAria', { name: project.name })}
+                              disabled={!ready}
+                              aria-busy={busyItem || undefined}
+                              aria-label={t(useForDraft ? 'sessions.launcherUseProjectAria' : 'sessions.launcherQuickProjectAria', { name: project.name })}
                               aria-description={description}
                               title={`${project.name}\n${description}`}
-                              onClick={() => onQuickLaunchProject?.(project)}
+                              onClick={() => {
+                                if (useForDraft) {
+                                  onChangeWorkspace(projectValue);
+                                  textareaRef.current?.focus();
+                                } else onQuickLaunchProject?.(project);
+                              }}
                             >
                               <span className={styles.quickIcon} aria-hidden="true">
-                                {project.toolId ? <ToolIcon toolId={project.toolId} size={16} /> : <Icon name={project.isRemote ? 'globe' : 'folder'} size={14} />}
+                                {project.toolId && !useForDraft ? <ToolIcon toolId={project.toolId} size={21} /> : <Icon name={project.isRemote ? 'globe' : 'folder'} size={14} />}
                               </span>
                               <span className={styles.quickCopy}>
                                 <strong>{project.name}</strong>
-                                {sameName && <small title={displayPath(project.path)}>{quickPaths.get(project.path)}</small>}
+                                <small title={displayPath(project.path)}>{quickPaths.get(project.path)}</small>
                               </span>
-                              <span className={styles.quickTarget}>
-                                <span>{target}</span>
-                                {mode && <strong>{mode}</strong>}
-                              </span>
-                              <span className={styles.quickAction} aria-hidden="true">
-                                <span>{busyItem ? t('sessions.loading') : project.unavailable ? t('sessions.pickToolLabel') : t('sessions.launcherQuickLaunch')}</span>
-                                <Icon name="arrowRight" size={12} />
+                              <span className={styles.quickEnd}>
+                                <span className={styles.quickTarget}>
+                                  <span>{useForDraft ? t('sessions.launcherUseProject') : target}</span>
+                                  {mode && <strong>{mode}</strong>}
+                                </span>
+                                <span className={styles.quickAction} aria-hidden="true">
+                                  {mode && <strong>{mode}</strong>}
+                                  <span>{busyItem ? t('sessions.loading') : useForDraft ? t('sessions.launcherUseProject') : project.unavailable ? t('sessions.pickToolLabel') : t('sessions.launcherQuickLaunch')}</span>
+                                  <Icon name="arrowRight" size={12} />
+                                </span>
                               </span>
                             </button>
                           );
@@ -1925,10 +1651,10 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   {recentSessions.length > 0 && (
                     <section className={styles.quickSection} aria-label={t('sessions.launcherQuickSessions')}>
                       <div className={styles.quickHead}>
-                        <h3 className={styles.quickTitle}>{t('sessions.launcherQuickSessions')}</h3>
+                        <h3 className={styles.quickTitle}><Icon name="clock" size={16} />{t('sessions.launcherQuickSessions')}</h3>
                         {onOpenRecords && (
                           <button type="button" className={styles.quickLink} data-launcher-all-records="" onClick={onOpenRecords}>
-                            <span>{t('sessions.launcherAllRecords')}</span>
+                            <span>{t('sessions.launcherAllRecords')}</span><Icon name="chevronRight" size={13} />
                           </button>
                         )}
                       </div>
@@ -1946,26 +1672,30 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                               type="button"
                               className={styles.quickRow}
                               data-launcher-quick-session={session.id}
-                              disabled={launching || (!!quickBusyId && !busyItem)}
+                              disabled={!ready}
+                              aria-busy={busyItem || undefined}
                               aria-label={t('sessions.launcherQuickSessionAria', { title })}
                               aria-description={description}
                               title={`${title}\n${description}`}
                               onClick={() => onQuickResumeSession?.(session)}
                             >
                               <span className={styles.quickIcon} aria-hidden="true">
-                                <ToolIcon toolId={session.toolId} size={16} />
+                                <ToolIcon toolId={session.toolId} size={21} />
                               </span>
                               <span className={styles.quickCopy}>
                                 <strong>{title}</strong>
-                                {session.cwd && <small title={displayPath(session.cwd)}>{sessionFolders.get(session.cwd)}</small>}
+                                <small title={description}>{[toolLabelText, session.cwd && sessionFolders.get(session.cwd)].filter(Boolean).join(' · ')}</small>
                               </span>
-                              <span className={styles.quickTarget}>
-                                <span>{time}</span>
-                                {mode && <strong>{mode}</strong>}
-                              </span>
-                              <span className={styles.quickAction} aria-hidden="true">
-                                <span>{busyItem ? t('sessions.loading') : t('sessions.launcherQuickResume')}</span>
-                                <Icon name="play" size={11} />
+                              <span className={styles.quickEnd}>
+                                <span className={styles.quickTarget}>
+                                  <span>{time}</span>
+                                  {mode && <strong>{mode}</strong>}
+                                </span>
+                                <span className={styles.quickAction} aria-hidden="true">
+                                  {mode && <strong>{mode}</strong>}
+                                  <span>{busyItem ? t('sessions.loading') : t('sessions.launcherQuickResume')}</span>
+                                  <Icon name="play" size={11} />
+                                </span>
                               </span>
                             </button>
                           );
@@ -2044,7 +1774,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
 const EMPTY_SETTINGS: AcpInitialSetting[] = [];
 const EMPTY_QUICK_PROJECTS: LauncherQuickProject[] = [];
 const EMPTY_QUICK_SESSIONS: HistorySession[] = [];
-const EMPTY_ATTACHMENTS: ComposerAttachment[] = [];
+const EMPTY_ATTACHMENTS: LaunchAttachment[] = [];
 const EMPTY_COPY_FILES: string[] = [];
 
 const SELECTOR_LABEL: Record<AcpInitialSettingSelector, string> = {

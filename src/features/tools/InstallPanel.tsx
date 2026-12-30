@@ -181,7 +181,7 @@ export function InstallPanel({ toolName, broken = false, probe, acp, remoteTarge
         {selected ? <><strong>{currentVersion || t('tools.install.unknownVersion')}</strong>{note && <span title={note}>{note}</span>}</> : <span title={versionLine}>{versionLine}</span>}
       </div>}
     <span className={styles.updateEntry} data-update-entry data-split={entry ? '' : undefined}>
-      {entry && <Button size="sm" icon={<Icon name="arrowUp" size={14} />} disabled={entry.waits} title={`${entry.label}\n${full}`} onClick={entry.run}>{entry.label}</Button>}
+      {entry && <Button size="sm" icon={<Icon name="arrowUp" size={14} />} disabled={entry.waits} title={`${toolName} · ${entry.label}\n${full}`} onClick={entry.run}>{entry.label}</Button>}
       {diagnosticsOnLine && diagnosticsTrigger}
       <FoldButton ref={fold} expanded={open} aria-controls={bodyId} title={t('tools.install.label')} data-compact={entry || progress ? '' : undefined} onClick={() => setOpen(value => !value)}><span className={entry || progress ? 'sr-only' : undefined}>{t('tools.install.label')}</span></FoldButton>
     </span>

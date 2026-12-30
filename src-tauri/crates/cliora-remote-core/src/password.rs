@@ -54,14 +54,23 @@ pub fn is_saved(store: &dyn CredentialStore, target_id: &str) -> bool {
 }
 
 /// The requested password targets that have a saved secret, in list order.
-/// Only requested ids touch the store.
-pub fn saved_among(store: &dyn CredentialStore, targets: &[RemoteTarget], requested: &[String]) -> Vec<String> {
+/// Only requested ids touch the store. A failed lookup leaves the batch
+/// unknown, so the editor can retry a single host without assuming absence.
+pub fn saved_among(
+    store: &dyn CredentialStore,
+    targets: &[RemoteTarget],
+    requested: &[String],
+) -> Result<Vec<String>, RemoteError> {
     let requested: std::collections::HashSet<&str> = requested.iter().map(String::as_str).collect();
-    targets
-        .iter()
-        .filter(|target| target.auth_method == "password" && requested.contains(target.id.as_str()) && is_saved(store, &target.id))
-        .map(|target| target.id.clone())
-        .collect()
+    let mut saved = Vec::new();
+    for target in targets {
+        if target.auth_method == "password" && requested.contains(target.id.as_str())
+            && store.lookup(&credential_id(&target.id)).map_err(RemoteError::Storage)?.is_some()
+        {
+            saved.push(target.id.clone());
+        }
+    }
+    Ok(saved)
 }
 
 /// Apply the save request that accompanies a target save. `None` keeps the
@@ -176,6 +185,24 @@ mod tests {
             created_at: 0,
             updated_at: 0,
         }
+    }
+
+    #[test]
+    fn password_status_distinguishes_a_locked_store_from_an_absent_entry() {
+        struct Locked;
+        impl CredentialStore for Locked {
+            fn put(&self, _: &str, _: &str) -> Result<(), String> { unreachable!() }
+            fn get(&self, _: &str) -> Result<String, String> { Err("locked".into()) }
+            fn delete(&self, _: &str) -> Result<(), String> { unreachable!() }
+        }
+        let hosts = [target("password")];
+        let requested = [hosts[0].id.clone()];
+        let store = MemoryStore::default();
+        assert!(saved_among(&Locked, &hosts, &[]).unwrap().is_empty());
+        assert!(saved_among(&Locked, &hosts, &requested).is_err());
+        assert!(saved_among(&store, &hosts, &requested).unwrap().is_empty());
+        save(&store, &hosts[0].id, "synthetic").unwrap();
+        assert_eq!(saved_among(&store, &hosts, &requested).unwrap(), requested);
     }
 
     #[test]

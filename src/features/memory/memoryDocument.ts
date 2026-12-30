@@ -93,6 +93,28 @@ function excerptOf(body: string, title: string): string {
   return '';
 }
 
+/**
+ * Keep a body's visible hit near the start of the single-line list preview.
+ * Only use the parsed fields already shown by the reader, never raw frontmatter.
+ */
+export function memoryPreview(entry: ParsedMemory, needle: string, id: string, source: string): string {
+  const summary = entry.description || entry.excerpt;
+  if (!needle || entry.title.toLocaleLowerCase().includes(needle)) return summary;
+  for (const text of [summary, entry.body, id, source]) {
+    const lower = text.toLocaleLowerCase();
+    const index = lower.indexOf(needle);
+    if (index < 0 || text.length !== lower.length) continue;
+    // Do not cut a surrogate pair at either end.
+    let first = Math.max(0, index - 10);
+    let last = Math.min(text.length, index + needle.length + 80);
+    if (first && /[\uDC00-\uDFFF]/.test(text[first])) first--;
+    if (last < text.length && /[\uDC00-\uDFFF]/.test(text[last])) last++;
+    const excerpt = text.slice(first, last).replace(/\s+/g, ' ').trim();
+    return `${first ? '…' : ''}${excerpt}${last < text.length ? '…' : ''}`;
+  }
+  return summary;
+}
+
 export function parseMemory(id: string, text: string): ParsedMemory {
   const match = frontmatterPattern.exec(text);
   const properties = match ? readFrontmatter(match[1]) : [];

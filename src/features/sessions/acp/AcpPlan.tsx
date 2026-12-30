@@ -1,5 +1,6 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { GuideDialog } from '../../../components/GuideDialog';
 import { Icon } from '../../../components/Icon';
 import type { AcpPlanEntry } from '../../../types/acp';
 import { planProgress } from './timelineModel';
@@ -36,6 +37,25 @@ export function AcpPlan({
   const current = normalized.find((entry) => entry.status === 'in_progress') ?? null;
   const [open, setOpen] = useState(defaultOpen);
   const detailsRef = useRef<HTMLDetailsElement>(null);
+  const [sheet, setSheet] = useState(false);
+  // A plan in the top row of a short split has no room to expand above the
+  // reply and composer. Open it on demand, never pop up a dialog on resize.
+  useLayoutEffect(() => {
+    const anchor = detailsRef.current?.closest('[data-acp-plan-anchor]');
+    const pane = anchor?.closest<HTMLElement>('[data-acp-body]');
+    if (!pane || !open) return;
+    const isShort = () => pane.clientHeight > 0 && pane.clientHeight <= 340;
+    if (isShort()) {
+      setSheet(true);
+      setOpen(false);
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      if (isShort() && detailsRef.current) detailsRef.current.open = false;
+    });
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [open]);
   const prevFinishedRef = useRef(finished);
   const signature = useMemo(() => JSON.stringify(normalized.map((entry) => [entry.status, entry.content])), [normalized]);
 
@@ -74,33 +94,7 @@ export function AcpPlan({
   const trimmedMarkdown = markdown?.trim() ? markdown : null;
   if (!normalized.length && !trimmedMarkdown) return null;
 
-  return <details
-    ref={detailsRef}
-    className={styles.plan}
-    open={open}
-    data-acp-plan=""
-    data-plan-id={planId || undefined}
-    data-finished={finished || undefined}
-    data-failed={failed > 0 || undefined}
-    onToggle={(event) => {
-      const next = event.currentTarget.open;
-      setOpen(next);
-      if (open && !next) onCollapse?.();
-    }}
-  >
-    <summary className={styles.planHead}>
-      <Icon name="chevronRight" size={11} className={styles.disclosure} />
-      <span className={styles.planCount}>{normalized.length ? t('sessions.acpPlan', { done, total: normalized.length }) : t('sessions.acpPlanTitle')}</span>
-      {failed > 0 && <span className={styles.planSummaryBadge} data-tone="failed" data-acp-plan-failed="">{t('sessions.acpPlanFailedCount', { count: failed })}</span>}
-      {skipped > 0 && <span className={styles.planSummaryBadge} data-tone="skipped" data-acp-plan-skipped="">{t('sessions.acpPlanSkippedCount', { count: skipped })}</span>}
-      {!open && current && <span className={styles.planCurrent} data-acp-plan-current="" title={current.content}>
-        <span className={styles.planCurrentDot} aria-hidden="true" />
-        <span className={styles.planCurrentText}>{t('sessions.acpPlanCurrent', { step: current.content })}</span>
-      </span>}
-      {normalized.length > 0 && <span className={finished ? styles.srOnly : styles.planMeter} role="progressbar" aria-label={t('sessions.acpPlanProgress')} aria-valuemin={0} aria-valuemax={normalized.length} aria-valuenow={settled}>
-        <span style={{ width: `${Math.round((settled / normalized.length) * 100)}%` }} />
-      </span>}
-    </summary>
+  const contents = <>
     {normalized.length > 0 && <ol className={styles.planList}>
       {normalized.map((entry, index) => {
         const showStateWord = entry.status === 'in_progress' || entry.status === 'failed' || entry.status === 'skipped';
@@ -126,5 +120,42 @@ export function AcpPlan({
         <MarkdownView text={trimmedMarkdown} tone="chat" onOpenExternal={onOpenExternal} />
       </Suspense>
     </div>}
-  </details>;
+  </>;
+  return <>
+    <details
+      ref={detailsRef}
+      className={styles.plan}
+      open={open}
+      data-acp-plan=""
+      data-plan-id={planId || undefined}
+      data-finished={finished || undefined}
+      data-failed={failed > 0 || undefined}
+      onToggle={(event) => {
+        const next = event.currentTarget.open;
+        if (!sheet) setOpen(next);
+        if (open && !next && !sheet) onCollapse?.();
+      }}
+    >
+      <summary className={styles.planHead}>
+        <Icon name="chevronRight" size={11} className={styles.disclosure} />
+        <span className={styles.planCount}>{normalized.length ? t('sessions.acpPlan', { done, total: normalized.length }) : t('sessions.acpPlanTitle')}</span>
+        {failed > 0 && <span className={styles.planSummaryBadge} data-tone="failed" data-acp-plan-failed="">{t('sessions.acpPlanFailedCount', { count: failed })}</span>}
+        {skipped > 0 && <span className={styles.planSummaryBadge} data-tone="skipped" data-acp-plan-skipped="">{t('sessions.acpPlanSkippedCount', { count: skipped })}</span>}
+        {!open && current && <span className={styles.planCurrent} data-acp-plan-current="" title={current.content}>
+          <span className={styles.planCurrentDot} aria-hidden="true" />
+          <span className={styles.planCurrentText}>{t('sessions.acpPlanCurrent', { step: current.content })}</span>
+        </span>}
+        {normalized.length > 0 && <span className={finished ? styles.srOnly : styles.planMeter} role="progressbar" aria-label={t('sessions.acpPlanProgress')} aria-valuemin={0} aria-valuemax={normalized.length} aria-valuenow={settled}>
+          <span style={{ width: `${Math.round((settled / normalized.length) * 100)}%` }} />
+        </span>}
+      </summary>
+      {!sheet && contents}
+    </details>
+    {sheet && <GuideDialog open title={t('sessions.acpPlanTitle')} onClose={() => {
+      setSheet(false);
+      onCollapse?.();
+    }}>
+      <div className={styles.plan} data-acp-plan-sheet="">{contents}</div>
+    </GuideDialog>}
+  </>;
 }

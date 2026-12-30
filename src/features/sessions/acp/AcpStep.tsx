@@ -154,7 +154,7 @@ function useTitleCut(enabled: boolean, title: string): [(node: HTMLElement | nul
   useEffect(() => {
     const node = nodeRef.current;
     if (!enabled || !node) return;
-    const measure = () => setCut(node.scrollWidth > node.clientWidth + 1);
+    const measure = () => setCut(node.scrollWidth > node.clientWidth + 1 || node.scrollHeight > node.clientHeight + 1);
     measure();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(measure);
@@ -184,6 +184,7 @@ export const AcpStep = memo(function AcpStep({
   forceOpen = false,
   locateNonce = 0,
   searchQuery = '',
+  matchedPath,
   searchCase = false,
   findActive = false,
   located = false,
@@ -205,6 +206,8 @@ export const AcpStep = memo(function AcpStep({
   /** Monotonic counter so repeated locate clicks on the same step re-open it. */
   locateNonce?: number;
   searchQuery?: string;
+  /** A path found by the inspector can be a later file in a multi-file step. */
+  matchedPath?: string;
   searchCase?: boolean;
   findActive?: boolean;
   located?: boolean;
@@ -436,11 +439,12 @@ export const AcpStep = memo(function AcpStep({
     ? /^(cd (?:[\w./~:@-]+|"[^"$`]+"|'[^']+')) && (.+)$/.exec(title)
     : null;
   // A relative place reads at a glance; while finding, the whole path stays so every hit shows.
-  const summary = stepSummaryShown(call, toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory));
+  const summary = matchedPath && !title.includes(matchedPath)
+    ? matchedPath : stepSummaryShown(call, toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory));
   // A failed call names its exit on the status chip, always visible (ADR-4).
   const failedStatus = status === 'failed' ? failedStatusLabel(call, snapshot, t) : null;
   const failHint = !open && status === 'failed' ? failedStepHint(call, snapshot, t, !!failedStatus?.exit) : '';
-  const fullSummary = toolSummaryOf(call);
+  const fullSummary = matchedPath ?? toolSummaryOf(call);
   const arriving = acpInputStreaming(call);
   // The object's own capability list decides: a report without `cancel` removes
   // the action, and a settled step offers nothing to stop.

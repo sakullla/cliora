@@ -1,13 +1,16 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { EmptyState } from '../../components/EmptyState';
+import { matchesWords, MatchedText, searchWords } from '../../components/MatchedText';
+import { RowMenu } from '../../components/RowMenu';
 import { Icon } from '../../components/Icon';
 import { confirmAction } from '../../lib/confirm';
 import { acp, nativeAvailable } from '../../lib/native';
 import type { AcpEndpointSettings, AcpEndpointSummary, EndpointTest } from '../../types/acp';
-import { Badge, Button, IconButton, Segmented, StatePanel } from '../../components/ui';
+import { Button, IconButton, SearchField, Segmented, StatePanel } from '../../components/ui';
 import { StatusBanner } from '../../components/StatusBanner';
-import { SettingsSubView } from './SettingsLayout';
+import { ConnectionDialog, type ConnectionBusy } from './ConnectionDialog';
+import { endpointAddress, validConnectionReference } from './endpointAddress';
+import endpoint from './AcpEndpoints.module.css';
 import styles from './RemoteHosts.module.css';
 
 /**
@@ -39,10 +42,6 @@ function errorText(error: unknown, fallback: string) {
   return [value?.message || fallback, value?.action].filter(Boolean).join(' · ');
 }
 
-function addressLabel(row: AcpEndpointSummary) {
-  return `${row.kind === 'websocket' ? 'WS' : 'HTTP'} · ${row.host}`;
-}
-
 /** What a finished test says: the negotiation result, or the failure with its reason. */
 function testDetail(t: { (key: string): string; (key: string, options: Record<string, unknown>): string }, result: EndpointTest) {
   if (!result.ok) {
@@ -65,216 +64,307 @@ export function AcpEndpoints() {
   const [loaded, setLoaded] = useState(!nativeAvailable);
   const [loadError, setLoadError] = useState('');
   const [editing, setEditing] = useState<Draft | null>(null);
-  const [editorBusy, setEditorBusy] = useState(false);
+  const [deleting, setDeleting] = useState('');
   const [notice, setNotice] = useState('');
+  const [query, setQuery] = useState('');
   const [tests, setTests] = useState<Record<string, EndpointTest | 'running'>>({});
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const [deleteError, setDeleteError] = useState<{ id: string; message: string } | null>(null);
+  const sequence = useRef(0);
+  const section = useRef<HTMLElement>(null);
+  const words = searchWords(query);
+  const kindName = (kind: Draft['kind']) => t(kind === 'websocket' ? 'settings.acpEndpoints.kindWebsocket' : 'settings.acpEndpoints.kindHttp');
+  const visible = rows.filter(row => matchesWords(words, row.name, row.host, kindName(row.kind), row.url));
 
   async function reload() {
     if (!nativeAvailable) return;
+    const current = ++sequence.current;
+    setLoaded(false);
+    setLoadError('');
     try {
       const list = await acp.endpoints();
-      setRows(Array.isArray(list) ? list : []);
-      setLoadError('');
-    } catch {
-      setLoadError(t('settings.acpEndpoints.loadFailed'));
+      if (current === sequence.current) setRows(Array.isArray(list) ? list : []);
+    } catch (error) {
+      if (current === sequence.current) setLoadError(errorText(error, t('settings.acpEndpoints.loadFailed')));
     } finally {
-      setLoaded(true);
+      if (current === sequence.current) setLoaded(true);
     }
   }
-  useEffect(() => { void reload(); }, []);
+  useEffect(() => {
+    void reload();
+    return () => { ++sequence.current; };
+  }, []);
+
+  function status(id: string, value: EndpointTest | 'running' | null) {
+    setTests(old => {
+      const next = { ...old };
+      if (value) next[id] = value;
+      else delete next[id];
+      return next;
+    });
+  }
 
   async function test(row: AcpEndpointSummary) {
-    setTests((old) => ({ ...old, [row.id]: 'running' }));
+    status(row.id, 'running');
+    setDeleteError(null);
     try {
-      const result = await acp.testEndpoint(row.id);
-      if (!mounted.current) return;
-      setTests((old) => ({ ...old, [row.id]: result }));
+      status(row.id, await acp.testEndpoint(row.id));
     } catch (error) {
-      if (!mounted.current) return;
-      setTests((old) => ({
-        ...old,
-        [row.id]: { ok: false, transport: null, agent: null, protocolVersion: null, services: null, error: errorText(error, t('settings.acpEndpoints.testFailed')), certificate: null },
-      }));
+      status(row.id, { ok: false, transport: null, agent: null, protocolVersion: null, services: null,
+        error: errorText(error, t('settings.acpEndpoints.testFailed')), certificate: null });
     }
   }
 
-  async function remove(row: AcpEndpointSummary) {
-    const accepted = await confirmAction(t('settings.acpEndpoints.deleteMessage'), () => true, { title: t('settings.acpEndpoints.deleteTitle', { name: row.name }), confirmLabel: t('settings.acpEndpoints.delete'), destructive: true });
-    if (!accepted) return;
+  function focus(id?: string) {
+    requestAnimationFrame(() => {
+      const root = section.current;
+      const row = id && root?.querySelector<HTMLElement>('[data-endpoint-id="' + CSS.escape(id) + '"]');
+      const target = row ? row.querySelector('button') : root?.querySelector<HTMLElement>('input,button');
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  function saved(row: AcpEndpointSummary, tested: EndpointTest | null) {
+    setEditing(null);
+    setRows(current => current.some(item => item.id === row.id)
+      ? current.map(item => item.id === row.id ? row : item) : [...current, row]);
+    setQuery('');
+    setDeleteError(null);
+    setNotice(t('settings.acpEndpoints.saved'));
+    status(row.id, tested);
+    focus(row.id);
+  }
+
+  async function remove(row: AcpEndpointSummary, index: number) {
+    if (deleting || !await confirmAction(t('settings.acpEndpoints.deleteMessage'), () => !!section.current, {
+      title: t('settings.acpEndpoints.deleteTitle', { name: row.name }), confirmLabel: t('settings.acpEndpoints.delete'), destructive: true,
+    })) return;
+    setDeleteError(null);
+    setDeleting(row.id);
     try {
       await acp.deleteEndpoint(row.id);
-      setRows((items) => items.filter((item) => item.id !== row.id));
+      setRows(items => items.filter(item => item.id !== row.id));
+      status(row.id, null);
       setNotice(t('settings.acpEndpoints.deleted'));
+      if (rows.length === 1) setQuery('');
+      focus((visible[index + 1] ?? visible[index - 1])?.id);
     } catch (error) {
-      setTests((old) => ({ ...old, [row.id]: { ok: false, transport: null, agent: null, protocolVersion: null, services: null, error: errorText(error, t('settings.acpEndpoints.deleteFailed')), certificate: null } }));
-    }
+      setDeleteError({ id: row.id, message: errorText(error, t('settings.acpEndpoints.deleteFailed')) });
+    } finally { setDeleting(''); }
   }
 
-  if (editing) {
-    return <section className={styles.panel} id="acp-endpoint-settings" aria-label={t('settings.acpEndpoints.title')}>
-      <SettingsSubView
-        title={editing.id ? t('settings.acpEndpoints.edit') : t('settings.acpEndpoints.add')}
-        hint={t('settings.acpEndpoints.hint')}
-        onBack={() => setEditing(null)}
-        backDisabled={editorBusy}
-      >
-        <EndpointEditor
-          draft={editing}
-          onCancel={() => setEditing(null)}
-          onBusyChange={setEditorBusy}
-          onSaved={() => { setEditing(null); setNotice(t('settings.acpEndpoints.saved')); void reload(); }}
-        />
-      </SettingsSubView>
-    </section>;
-  }
+  const add = <Button size="sm" icon={<Icon name="plus" size={14} />} disabled={!!deleting || !nativeAvailable}
+    onClick={() => setEditing(emptyDraft)}>{t('settings.acpEndpoints.add')}</Button>;
 
-  return <section className={styles.panel} id="acp-endpoint-settings" aria-labelledby="acp-endpoints-title">
+  return <section ref={section} tabIndex={-1} className={styles.panel} id="acp-endpoint-settings" aria-labelledby="acp-endpoints-title">
     <header className={styles.head}>
-      <div>
+      <div className={styles.headLine}>
         <h2 id="acp-endpoints-title">{t('settings.acpEndpoints.title')}</h2>
-        <p>{t('settings.acpEndpoints.description')}</p>
-        {rows.length > 0 && <p className={styles.hostCount}>{t('settings.acpEndpoints.count', { count: rows.length })}</p>}
+        {!!rows.length && <span className={styles.hostCount}>{t('settings.acpEndpoints.count', { count: rows.length })}</span>}
       </div>
-      <Button icon={<Icon name="plus" size={14} />} onClick={() => setEditing({ ...emptyDraft })}>{t('settings.acpEndpoints.add')}</Button>
+      {!!rows.length && add}
     </header>
     {notice && <StatusBanner tone="success" autoDismissMs={5000} onDismiss={() => setNotice('')}>{notice}</StatusBanner>}
-    {loadError && <StatePanel layout="inline" state="error" title={loadError} action={<Button size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => void reload()}>{t('settings.acpEndpoints.retry')}</Button>} />}
-    {!loaded && !loadError && <StatePanel state="loading" title={t('common.loading.note')} rows={3} twoLine />}
-    {loaded && !loadError && !rows.length && <EmptyState
-      icon="plug"
-      title={t('settings.acpEndpoints.emptyTitle')}
-      detail={t('settings.acpEndpoints.emptyDetail')}
-      action={<Button icon={<Icon name="plus" size={14} />} onClick={() => setEditing({ ...emptyDraft })}>{t('settings.acpEndpoints.add')}</Button>}
-    />}
-    {rows.length > 0 && <ul className={styles.list} aria-label={t('settings.acpEndpoints.title')}>
-      {rows.map((row) => {
-        const status = tests[row.id];
-        const state = status === 'running' ? 'running' : status ? (status.ok ? 'ok' : 'failed') : 'untested';
-        return <li key={row.id} className={styles.host} data-connection={state}>
+    {loadError && <StatePanel layout="inline" state="error" title={loadError} action={
+      <Button size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => void reload()}>{t('settings.acpEndpoints.retry')}</Button>
+    } />}
+    {!loaded && <StatePanel state="loading" title={t('common.loading.note')} rows={3} twoLine />}
+    {loaded && !loadError && !rows.length && <StatePanel layout="inline" state="empty" icon="plug"
+      title={t('settings.acpEndpoints.emptyTitle')} detail={t('settings.acpEndpoints.emptyDetail')} action={add} />}
+    {(rows.length > 4 || !!query) && <SearchField type="search" size="sm" pageSearch label={t('settings.acpEndpoints.search')}
+      value={query} onChange={setQuery} placeholder={t('settings.acpEndpoints.search')} />}
+    {!!rows.length && !visible.length && <StatePanel state="no-results" layout="inline" action={
+      <Button size="sm" onClick={() => setQuery('')}>{t('common.search.clear')}</Button>
+    } />}
+    {!!visible.length && <ul className={styles.list} aria-label={t('settings.acpEndpoints.title')}>
+      {visible.map((row, index) => {
+        const result = tests[row.id];
+        const running = result === 'running';
+        const state = running ? 'running' : result ? (result.ok ? 'ok' : 'failed') : 'untested';
+        const locked = running || deleting === row.id;
+        const edit = () => setEditing(draftFrom(row));
+        const testLabel = t(running ? 'settings.acpEndpoints.testing' : 'settings.acpEndpoints.test');
+        return <li key={row.id} className={styles.host} data-connection={state} data-endpoint-id={row.id}>
           <span className={styles.hostGlyph} aria-hidden="true"><Icon name="plug" size={16} /></span>
-          <span className={styles.hostCopy}>
-            <strong title={row.name}>{row.name}</strong>
-            <span className={styles.hostMeta}>
-              <code title={row.url}>{addressLabel(row)}</code>
-              <span>{t(row.kind === 'websocket' ? 'settings.acpEndpoints.kindWebsocket' : 'settings.acpEndpoints.kindHttp')}</span>
-              {row.auth === 'none'
-                ? <Badge tone="warning"><Icon name="alert" size={12} />{t('settings.acpEndpoints.authNone')}</Badge>
-                : <span>{t('settings.acpEndpoints.authBearer')}</span>}
-              {/* The address itself never carries a secret; this is the host the user configured. */}
-              <span className={styles.path} title={row.url}>{row.secure ? t('settings.acpEndpoints.secure') : t('settings.acpEndpoints.loopbackOnly')}</span>
-            </span>
-            {status && status !== 'running' && <span className={styles.result} data-tone={status.ok ? 'ok' : 'failed'} role="status">
-              <Icon name={status.ok ? 'check' : 'alert'} size={12} />{testDetail(t, status)}
-            </span>}
-          </span>
-          <span className={styles.hostActions}>
-            <Button disabled={status === 'running'} loading={status === 'running'} icon={<Icon name="refresh" size={14} />} onClick={() => void test(row)}>
-              {status === 'running' ? t('settings.acpEndpoints.testing') : t('settings.acpEndpoints.test')}
-            </Button>
-            <IconButton aria-label={`${t('settings.acpEndpoints.edit')} ${row.name}`} title={t('settings.acpEndpoints.edit')} icon={<Icon name="pencil" size={15} />} onClick={() => setEditing(draftFrom(row))} />
-            <IconButton className={styles.danger} aria-label={`${t('settings.acpEndpoints.delete')} ${row.name}`} title={t('settings.acpEndpoints.delete')} icon={<Icon name="trash" size={15} />} onClick={() => void remove(row)} />
-          </span>
+          <div className={styles.hostCopy}>
+            <button type="button" className={endpoint.name} title={row.name} disabled={locked}
+              aria-label={t('settings.acpEndpoints.edit') + ' ' + row.name} onClick={edit}><MatchedText text={row.name} query={query} /></button>
+            <div className={styles.hostMeta}>
+              <span className={endpoint.address} title={row.url}><MatchedText text={row.host} query={query} /></span>
+              <span><MatchedText text={kindName(row.kind)} query={query} /></span>
+              <span className={endpoint.auth} data-warning={!row.secure || undefined}>
+                <Icon name={row.secure ? 'lock' : 'alert'} size={12} />
+                {row.secure ? t('settings.acpEndpoints.secure') : t('settings.acpEndpoints.loopbackOnly')}
+              </span>
+              <span>{t(row.auth === 'none' ? 'settings.acpEndpoints.authNone' : 'settings.acpEndpoints.authBearer')}</span>
+            </div>
+            {result && !running && <p className={styles.result} data-tone={result.ok ? 'ok' : 'failed'} role="status">
+              <Icon name={result.ok ? 'check' : 'alert'} size={12} />{testDetail(t, result)}
+            </p>}
+            {deleteError?.id === row.id && <p className={styles.result} data-tone="failed" role="alert">{deleteError.message}</p>}
+          </div>
+          <div className={endpoint.actions}>
+            <Button size="sm" disabled={locked} loading={running} title={t('settings.acpEndpoints.testHint')} onClick={() => void test(row)}>{testLabel}</Button>
+            <RowMenu label={t('tools.workspace.moreActions') + ' ' + row.name}>
+              <button role="menuitem" disabled={locked} onClick={edit}><Icon name="pencil" size={14} /><span>{t('settings.acpEndpoints.edit')}</span></button>
+              <button role="menuitem" disabled={locked || !!deleting} className="danger" onClick={() => void remove(row, index)}>
+                <Icon name="trash" size={14} /><span>{t('settings.acpEndpoints.delete')}</span>
+              </button>
+            </RowMenu>
+          </div>
         </li>;
       })}
     </ul>}
+    {editing && <EndpointEditor draft={editing} onCancel={() => setEditing(null)} onSaved={saved} />}
   </section>;
 }
 
-function EndpointEditor({ draft: initial, onCancel, onSaved, onBusyChange }: {
+function EndpointEditor({ draft: initial, onCancel, onSaved }: {
   draft: Draft;
   onCancel: () => void;
-  onSaved: () => void;
-  onBusyChange?: (busy: boolean) => void;
+  onSaved: (target: AcpEndpointSummary, tested: EndpointTest | null) => void;
 }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState(initial);
-  const [busy, setBusy] = useState<'' | 'save' | 'test'>('');
+  const [busy, setBusy] = useState<ConnectionBusy>('');
   const [result, setResult] = useState<EndpointTest | null>(null);
   const [error, setError] = useState('');
+  const [tried, setTried] = useState(false);
+  const [showRef, setShowRef] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
-  const formId = useId();
-  useEffect(() => { nameRef.current?.focus(); }, []);
-  useEffect(() => { onBusyChange?.(busy !== ''); }, [busy, onBusyChange]);
+  const id = useId();
+  const pending = useRef(false);
+  const revision = useRef(0);
+  useEffect(() => { nameRef.current?.focus({ preventScroll: true }); }, []);
 
-  const settings = (): AcpEndpointSettings => ({
-    id: draft.id,
-    name: draft.name.trim(),
-    kind: draft.kind,
-    url: draft.url.trim(),
-    auth: draft.auth,
-    credentialReference: draft.auth === 'bearer' ? draft.credentialReference.trim() : null,
-    http2PriorKnowledge: draft.http2PriorKnowledge,
-  });
+  const check = endpointAddress(draft.url, draft.kind);
+  const nameIssue = tried && !draft.name.trim();
+  const urlIssue = check.issue && (!!draft.url.trim() || tried) ? t(`settings.acpEndpoints.address.${check.issue}`) : '';
+  const refIssue = draft.auth === 'bearer' && (tried || !!draft.credentialReference.trim()) && !validConnectionReference(draft.credentialReference);
+  const dirty = (Object.keys(initial) as (keyof Draft)[]).some(key => initial[key] !== draft[key]);
+  const reuse = initial.auth === 'bearer' && draft.auth === 'bearer'
+    && draft.credentialReference.trim() === initial.credentialReference && draft.url.trim() !== initial.url;
 
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    setBusy('save');
-    setError('');
-    try {
-      await acp.saveEndpoint(settings());
-      setBusy('');
-      onSaved();
-    } catch (failure) {
-      setError(errorText(failure, t('settings.acpEndpoints.saveFailed')));
-      setBusy('');
-    }
-  }
-
-  async function test() {
-    setBusy('test');
-    setError('');
+  function change(patch: Partial<Draft>) {
+    revision.current++;
     setResult(null);
+    setError('');
+    if (patch.auth) setShowRef(false);
+    setDraft(old => ({ ...old, ...patch }));
+  }
+
+  async function run(action: 'save' | 'test') {
+    if (pending.current || busy) return;
+    setTried(true);
+    setError('');
+    setShowRef(false);
+    const settings: AcpEndpointSettings = {
+      id: draft.id, name: draft.name.trim(), kind: draft.kind, url: draft.url.trim(), auth: draft.auth,
+      credentialReference: draft.auth === 'bearer' ? draft.credentialReference.trim() : null,
+      http2PriorKnowledge: !!check.localHttp && draft.http2PriorKnowledge,
+    };
+    const invalid = !settings.name ? nameRef.current : check.issue ? document.getElementById(id + '-url')
+      : settings.auth === 'bearer' && !validConnectionReference(draft.credentialReference) ? document.getElementById(id + '-ref') : null;
+    if (invalid) {
+      invalid.focus();
+      invalid.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    const requested = revision.current;
+    const current = () => !!nameRef.current && requested === revision.current;
+    if (reuse && !await confirmAction(t('settings.acpEndpoints.reuseMessage', { address: settings.url }), current, {
+      title: t('settings.acpEndpoints.reuseTitle'),
+      confirmLabel: t(action === 'save' ? 'settings.acpEndpoints.save' : 'settings.acpEndpoints.test'),
+    })) return;
+    if (!current() || pending.current) return;
+    pending.current = true;
+    setBusy(action);
     try {
-      // Test the current draft directly in memory without persisting it to SQLite.
-      setResult(await acp.testEndpointDraft(settings()));
+      if (action === 'test') {
+        setResult(null);
+        const response = await acp.testEndpointDraft(settings);
+        if (current()) setResult(response);
+      } else {
+        const saved = await acp.saveEndpoint(settings);
+        if (current()) onSaved(saved, result);
+      }
     } catch (failure) {
-      setError(errorText(failure, t('settings.acpEndpoints.testFailed')));
+      if (current()) setError(errorText(failure, t(action === 'test' ? 'settings.acpEndpoints.testFailed' : 'settings.acpEndpoints.saveFailed')));
     } finally {
+      pending.current = false;
       setBusy('');
     }
   }
 
-  return <form className={styles.editor} onSubmit={save} aria-label={t('settings.acpEndpoints.title')} id={formId}>
-    <label className={styles.field}><span>{t('settings.acpEndpoints.name')}</span>
-      <input ref={nameRef} value={draft.name} maxLength={120} placeholder={t('settings.acpEndpoints.namePlaceholder')} onChange={(event) => setDraft({ ...draft, name: event.target.value })} required />
-    </label>
-    <div className={styles.field}><span>{t('settings.acpEndpoints.kind')}</span>
-      <Segmented label={t('settings.acpEndpoints.kind')} value={draft.kind} onChange={(kind) => setDraft({ ...draft, kind })} options={[
-        { value: 'http', label: t('settings.acpEndpoints.kindHttp') },
-        { value: 'websocket', label: t('settings.acpEndpoints.kindWebsocket') },
-      ]} />
+  const outcome = error ? <p className={styles.result} data-tone="failed" role="alert"><Icon name="alert" size={14} />{error}</p>
+    : result && <p className={styles.result} data-tone={result.ok ? 'ok' : 'failed'} role="status">
+      <Icon name={result.ok ? 'check' : 'alert'} size={14} />{testDetail(t, result)}
+    </p>;
+  const revealLabel = t(showRef ? 'settings.acpEndpoints.hideRef' : 'settings.acpEndpoints.showRef');
+
+  return <ConnectionDialog title={t(draft.id ? 'settings.acpEndpoints.edit' : 'settings.acpEndpoints.add')}
+    dirty={dirty} busy={busy} result={outcome} onTest={() => void run('test')} onSave={() => void run('save')} onCancel={onCancel}>
+    <div className={endpoint.pair}>
+      <label className={styles.field}>
+        <span>{t('settings.acpEndpoints.name')}</span>
+        <input ref={nameRef} value={draft.name} maxLength={120} placeholder={t('settings.acpEndpoints.namePlaceholder')}
+          aria-invalid={nameIssue || undefined} onChange={event => change({ name: event.target.value })} required />
+        {nameIssue && <small className={styles.fieldError}>{t('settings.acpEndpoints.missingName')}</small>}
+      </label>
+      <div className={styles.field}>
+        <span>{t('settings.acpEndpoints.kind')}</span>
+        <Segmented fullWidth label={t('settings.acpEndpoints.kind')} value={draft.kind} onChange={kind => change({ kind })} options={[
+          { value: 'http', label: t('settings.acpEndpoints.kindHttp') },
+          { value: 'websocket', label: t('settings.acpEndpoints.kindWebsocket') },
+        ]} />
+      </div>
     </div>
-    <label className={styles.field}><span>{t('settings.acpEndpoints.url')}</span>
-      <input value={draft.url} maxLength={2048} placeholder={draft.kind === 'websocket' ? 'wss://host/acp' : 'https://host/acp'} spellCheck={false} onChange={(event) => setDraft({ ...draft, url: event.target.value })} required />
-      <small>{t('settings.acpEndpoints.urlHint')}</small>
-    </label>
-    <div className={styles.field}><span>{t('settings.acpEndpoints.auth')}</span>
-      <Segmented label={t('settings.acpEndpoints.auth')} value={draft.auth} onChange={(auth) => setDraft({ ...draft, auth })} options={[
-        { value: 'none', label: t('settings.acpEndpoints.authNone') },
-        { value: 'bearer', label: t('settings.acpEndpoints.authBearer') },
-      ]} />
+    <div className={styles.field}>
+      <label htmlFor={id + '-url'}>{t('settings.acpEndpoints.url')}</label>
+      <input id={id + '-url'} value={draft.url} maxLength={2048} placeholder={draft.kind === 'websocket' ? 'wss://host/acp' : 'https://host/acp'}
+        spellCheck={false} onChange={event => change({ url: event.target.value })}
+        aria-invalid={!!urlIssue || undefined} aria-describedby={id + '-address-note'} required />
+      <div className={endpoint.hint}>
+        <small id={id + '-address-note'} className={urlIssue ? styles.fieldError : styles.hint}>
+          {urlIssue || (check.host ? <><Icon name={check.secure ? 'lock' : 'info'} size={12} />
+            {check.host} · {t(check.secure ? 'settings.acpEndpoints.secure' : 'settings.acpEndpoints.loopbackOnly')}</>
+            : t('settings.acpEndpoints.addressHint'))}
+        </small>
+        {check.correction && <Button size="sm" title={check.correction} onClick={() => change({ url: check.correction })}>
+          {t(check.issue === 'path' ? 'settings.acpEndpoints.fixPath' : 'settings.acpEndpoints.fixProtocol')}
+        </Button>}
+        {check.transport && <Button size="sm" onClick={() => change({ kind: check.transport })}>
+          {t(check.transport === 'websocket' ? 'settings.acpEndpoints.useSocket' : 'settings.acpEndpoints.useHttp')}
+        </Button>}
+      </div>
     </div>
-    {draft.auth === 'bearer' && <label className={styles.field}><span>{t('settings.acpEndpoints.credentialReference')}</span>
-      <input value={draft.credentialReference} maxLength={200} placeholder="connection-…" spellCheck={false} onChange={(event) => setDraft({ ...draft, credentialReference: event.target.value })} required />
-      <small>{t('settings.acpEndpoints.credentialHint')}</small>
+    <div className={endpoint.pair}>
+      <div className={styles.field}>
+        <span>{t('settings.acpEndpoints.auth')}</span>
+        <Segmented label={t('settings.acpEndpoints.auth')} value={draft.auth} onChange={auth => change({ auth })} options={[
+          { value: 'none', label: t('settings.acpEndpoints.authNone') },
+          { value: 'bearer', label: t('settings.acpEndpoints.authBearer') },
+        ]} />
+      </div>
+      {draft.auth === 'bearer' && <div className={styles.field}>
+        <label htmlFor={id + '-ref'}>{t('settings.acpEndpoints.credentialReference')}</label>
+        <span className={styles.inputGroup}>
+          <input id={id + '-ref'} type={showRef ? 'text' : 'password'} autoComplete="new-password"
+            value={draft.credentialReference} maxLength={200} placeholder="connection-…" spellCheck={false}
+            onChange={event => change({ credentialReference: event.target.value })}
+            aria-invalid={refIssue || undefined} aria-describedby={id + '-ref-note'} required />
+          <IconButton size="sm" className={styles.inline} aria-label={revealLabel} title={revealLabel}
+            icon={<Icon name={showRef ? 'eyeOff' : 'eye'} size={15} />} onClick={() => setShowRef(!showRef)} />
+        </span>
+        <small id={id + '-ref-note'} className={refIssue ? styles.fieldError : styles.hint}>
+          {t(refIssue ? 'settings.acpEndpoints.invalidRef' : 'settings.acpEndpoints.refHint')}
+        </small>
+      </div>}
+    </div>
+    {check.localHttp && <label className={styles.enabled} title={t('settings.acpEndpoints.priorKnowledgeHint')}>
+      <input type="checkbox" checked={draft.http2PriorKnowledge} onChange={event => change({ http2PriorKnowledge: event.target.checked })} />
+      {t('settings.acpEndpoints.priorKnowledge')}
     </label>}
-    {draft.url.trim().startsWith('http://') && <label className={styles.field}>
-      <span>{t('settings.acpEndpoints.priorKnowledge')}</span>
-      <span className={styles.hint}>
-        <input type="checkbox" checked={draft.http2PriorKnowledge} onChange={(event) => setDraft({ ...draft, http2PriorKnowledge: event.target.checked })} />
-        {t('settings.acpEndpoints.priorKnowledgeHint')}
-      </span>
-    </label>}
-    {error && <div className={styles.error} role="alert"><span>{error}</span></div>}
-    {result && <div className={styles.result} data-tone={result.ok ? 'ok' : 'failed'} role="status">
-      <Icon name={result.ok ? 'check' : 'alert'} size={12} />{testDetail(t, result)}
-    </div>}
-    <div className={styles.footer}>
-      <Button type="button" onClick={onCancel} disabled={busy !== ''}>{t('settings.acpEndpoints.cancel')}</Button>
-      <Button type="button" onClick={() => void test()} loading={busy === 'test'} disabled={busy === 'save'} icon={<Icon name="plug" size={14} />}>{t('settings.acpEndpoints.test')}</Button>
-      <Button type="submit" variant="primary" loading={busy === 'save'} disabled={busy === 'test'}>{t('settings.acpEndpoints.save')}</Button>
-    </div>
-  </form>;
+    <small className={styles.hint}><Icon name="info" size={13} />{t('settings.acpEndpoints.testHint')}</small>
+  </ConnectionDialog>;
 }

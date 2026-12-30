@@ -1,11 +1,13 @@
 .panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-5);
   max-width: var(--setting-w);
 }
 
 .section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2_5);
   padding: var(--space-4);
   border: 0;
@@ -39,6 +41,7 @@
 .sectionHead h2,
 .sectionHead h3 {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: var(--fs-title);
   font-weight: var(--fw-semibold);
   line-height: 1.35;
@@ -471,6 +474,7 @@
 /* Device & Channel lists */
 .list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -527,7 +531,56 @@
   font-size: var(--fs-caption);
 }
 .itemMeta > * + *::before { content: '·'; margin: 0 var(--space-1_5); }
-.itemMeta > [data-online] { color: var(--success); }
+.deviceIcon {
+  display: grid;
+  place-items: center;
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  border-radius: var(--radius);
+  color: var(--text-2);
+  background: var(--surface);
+}
+
+.deviceTitle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.deviceTitle strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-weight: var(--fw-medium);
+  font-size: var(--fs-body);
+}
+
+.deviceTitle [data-online] { color: var(--success); }
+
+.filters {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.filters .find {
+  flex: 1 1 16em;
+  min-width: min(100%, 13em);
+}
+
+.eventTime,
+.resultSize {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+
+.eventTime { margin-inline-start: auto; }
 
 .itemMeta code {
   padding: 0;
@@ -617,6 +670,7 @@
 /* Audit sub-view */
 .auditMeta {
   display: flex;
+  overflow-wrap: anywhere;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1_5) var(--space-3);

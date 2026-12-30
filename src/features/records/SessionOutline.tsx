@@ -1,7 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { HistoryMessage } from '../../types/history';
+import { historyQuestion } from '../../adapters/historyPrompts';
 import { Icon } from '../../components/Icon';
+import { MatchedText } from '../../components/MatchedText';
+import { DENSITY_METRICS, useInterfaceDensity } from '../../lib/interfaceDensity';
+import { searchLabel } from './searchResult';
 import { isQuestion } from './messageKind';
 import { outlinePromptSummary } from './promptPreview';
 import { parseTurnJump } from './virtualBlocks';
@@ -9,8 +13,6 @@ import i18n from '../../i18n';
 import styles from './SessionSide.module.css';
 
 const LABEL_LENGTH = 140;
-/** Row height (px) for virtualized outline calculations (matches compact row metrics). */
-const OUTLINE_ROW_H = 34;
 const OUTLINE_VIRTUAL_THRESHOLD = 80;
 const OUTLINE_OVERSCAN = 14;
 const OUTLINE_SEARCH_THRESHOLD = 6;
@@ -23,18 +25,18 @@ export type OutlineEntry = {
   /** Lowercased search haystack for fast filtering across thousands of entries. */
   searchText: string;
   timestamp: number | null;
-  hasImage: boolean;
 };
 
 /** The questions of one conversation, in reading order, with cleaned labels for thousands of turns. */
-export function outlineOf(messages: readonly HistoryMessage[]): OutlineEntry[] {
+export function outlineOf(messages: readonly HistoryMessage[], toolId: string): OutlineEntry[] {
   const result: OutlineEntry[] = [];
   let index = 0;
   for (const item of messages) {
     if (!isQuestion(item)) continue;
     index += 1;
-    const hasImage = /<image\b/i.test(item.text);
-    const text = outlinePromptSummary(item.text, LABEL_LENGTH, (count, firstLabel) =>
+    // Keep the cleaned question searchable past the short label, without indexing hidden image paths.
+    const question = historyQuestion(toolId, item.text) ?? item.text;
+    const text = outlinePromptSummary(question, Number.POSITIVE_INFINITY, (count, firstLabel) =>
       count > 1
         ? i18n.t('records.outline.imagesBadge', { count })
         : i18n.t('records.outline.imageBadge', { label: firstLabel }),
@@ -45,23 +47,9 @@ export function outlineOf(messages: readonly HistoryMessage[]): OutlineEntry[] {
       text,
       searchText: text.toLowerCase(),
       timestamp: item.timestamp,
-      hasImage,
     });
   }
   return result;
-}
-
-/** Fallback DOM reader when no external virtualized activeId is supplied (small sessions). */
-function readingQuestion(scroller: HTMLElement): string | null {
-  const questions = scroller.querySelectorAll<HTMLElement>('[data-message-id][data-role="user"]:not([data-context])');
-  if (!questions.length) return null;
-  const edge = scroller.getBoundingClientRect().top + (Number.parseFloat(getComputedStyle(questions[0]).scrollMarginTop) || 0) + 8;
-  let current = questions[0];
-  for (const question of questions) {
-    if (question.getBoundingClientRect().top > edge) break;
-    current = question;
-  }
-  return current.dataset.messageId ?? null;
 }
 
 function shortTimestamp(ms: number | null): string {
@@ -78,61 +66,28 @@ function shortTimestamp(ms: number | null): string {
  */
 export function SessionOutline({
   entries,
-  scroller,
   onPick,
   activeId,
   compact = false,
 }: {
   entries: readonly OutlineEntry[];
-  scroller: RefObject<HTMLElement | null>;
   onPick: (id: string) => void;
   /** Live active prompt id tracked by SessionReader (avoids O(N) DOM scans on huge transcripts). */
-  activeId?: string | null;
+  activeId: string | null;
   /** Compact mode inside the narrow More menu (omits duplicate navigation controls). */
   compact?: boolean;
 }) {
   const { t } = useTranslation();
-  const [fallbackCurrent, setFallbackCurrent] = useState<string | null>(null);
+  const { density } = useInterfaceDensity();
+  const rowHeight = DENSITY_METRICS[density].rowCompact;
   const [filterQuery, setFilterQuery] = useState('');
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(480);
-  // A question near the end cannot reach the top edge; hold the picked highlight until scroll moves.
-  const picked = useRef<{ id: string; scrollTop: number } | null>(null);
   const list = useRef<HTMLOListElement>(null);
   const filterInput = useRef<HTMLInputElement>(null);
 
-  const controlled = activeId !== undefined;
-  const current = controlled ? (activeId ?? entries[0]?.id ?? null) : (fallbackCurrent ?? entries[0]?.id ?? null);
-
-  // Reset filter when switching to another conversation.
-  const identity = entries.length ? `${entries[0].id}:${entries[entries.length - 1].id}:${entries.length}` : '';
-  useEffect(() => {
-    setFilterQuery('');
-    setScrollTop(0);
-    if (list.current) list.current.scrollTop = 0;
-  }, [identity]);
-
-  // Fallback scroll listener only when not driven by SessionReader's virtual tracker.
-  useEffect(() => {
-    if (controlled) return;
-    const container = scroller.current;
-    if (!container) return;
-    let frame = 0;
-    const update = () => {
-      frame = 0;
-      if (picked.current && Math.abs(picked.current.scrollTop - container.scrollTop) <= 2) {
-        setFallbackCurrent(picked.current.id);
-        return;
-      }
-      picked.current = null;
-      setFallbackCurrent(readingQuestion(container));
-    };
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
-    schedule();
-    container.addEventListener('scroll', schedule, { passive: true });
-    return () => { cancelAnimationFrame(frame); container.removeEventListener('scroll', schedule); };
-  }, [controlled, scroller, identity]);
-
+  const current = activeId ?? entries[0]?.id ?? null;
+  const focusAfterScroll = useRef<number | null>(null);
   const entryIndexById = useMemo(() => {
     const map = new Map<string, number>();
     for (let i = 0; i < entries.length; i++) map.set(entries[i].id, i);
@@ -173,25 +128,45 @@ export function SessionOutline({
   }, [virtualized]);
 
   const activeEntryIndex = current ? (entryIndexById.get(current) ?? 0) : 0;
+  const selected = useMemo(() => trimmedQuery ? filtered.findIndex(entry => entry.id === current) : activeEntryIndex,
+    [trimmedQuery, filtered, current, activeEntryIndex]);
+  const last = filtered.length - 1;
 
-  // Keep the active prompt smoothly scrolled into view inside the outline's own scroll box.
-  useEffect(() => {
+  function revealRow(box: HTMLOListElement, index: number) {
+    const top = index * rowHeight;
+    if (top < box.scrollTop) box.scrollTop = top;
+    else if (top + rowHeight > box.scrollTop + box.clientHeight) box.scrollTop = Math.max(0, top + rowHeight - box.clientHeight);
+    if (virtualized) setScrollTop(box.scrollTop);
+  }
+  function focusRow(index: number) {
     const box = list.current;
-    if (!box || !current || trimmedQuery) return;
-    if (virtualized) {
-      const top = activeEntryIndex * OUTLINE_ROW_H;
-      const bottom = top + OUTLINE_ROW_H;
-      if (top < box.scrollTop) box.scrollTop = top;
-      else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = Math.max(0, bottom - box.clientHeight);
-      return;
-    }
-    const item = box.querySelector<HTMLElement>('[aria-current]');
-    if (!item) return;
-    const outer = box.getBoundingClientRect();
-    const inner = item.getBoundingClientRect();
-    if (inner.top < outer.top) box.scrollTop += inner.top - outer.top;
-    else if (inner.bottom > outer.bottom) box.scrollTop += inner.bottom - outer.bottom;
-  }, [current, activeEntryIndex, virtualized, trimmedQuery]);
+    const entry = filtered[index];
+    if (!box || !entry) return;
+    revealRow(box, index);
+    const row = box.querySelector<HTMLButtonElement>(`[data-outline-index="${entry.index}"]`);
+    if (row) row.focus({ preventScroll: true });
+    else focusAfterScroll.current = entry.index;
+  }
+  useLayoutEffect(() => {
+    const pending = focusAfterScroll.current;
+    if (pending === null) return;
+    focusAfterScroll.current = null;
+    list.current?.querySelector<HTMLButtonElement>(`[data-outline-index="${pending}"]`)?.focus({ preventScroll: true });
+  }, [scrollTop, filtered]);
+
+  function changeFilter(value: string) {
+    setFilterQuery(value);
+    focusAfterScroll.current = null;
+    setScrollTop(0);
+    if (list.current) list.current.scrollTop = 0;
+  }
+
+  // Follow the active question without scrolling the reader or its containing menu.
+  useLayoutEffect(() => {
+    const box = list.current;
+    if (!box || selected < 0 || !current || box.contains(document.activeElement)) return;
+    if (!trimmedQuery || document.activeElement !== filterInput.current) revealRow(box, selected);
+  }, [current, selected, virtualized, trimmedQuery, rowHeight, viewportH]);
 
   if (!entries.length) return <p className={styles.outlineEmpty}>{t('records.outline.empty')}</p>;
 
@@ -201,32 +176,26 @@ export function SessionOutline({
   const progressPct = total > 0 ? Math.min(100, Math.max(0, ((activeEntryIndex + 1) / total) * 100)) : 0;
   const showSearch = total >= OUTLINE_SEARCH_THRESHOLD || trimmedQuery.length > 0;
 
-  const pickEntry = (entry: OutlineEntry) => {
-    onPick(entry.id);
-    if (!controlled) {
-      picked.current = { id: entry.id, scrollTop: scroller.current?.scrollTop ?? 0 };
-      setFallbackCurrent(entry.id);
-    }
-  };
-
-  const stepTo = (nextIndex: number) => {
-    const clamped = Math.max(0, Math.min(total - 1, nextIndex));
-    const entry = entries[clamped];
-    if (entry) pickEntry(entry);
-  };
+  function stepTo(index: number) {
+    if (filtered[index]) onPick(filtered[index].id);
+  }
 
   let visibleEntries: readonly OutlineEntry[] = filtered;
+  let firstIndex = 0;
   let topPad = 0;
   let bottomPad = 0;
   if (virtualized) {
-    const start = Math.max(0, Math.floor(scrollTop / OUTLINE_ROW_H) - OUTLINE_OVERSCAN);
-    const visibleCount = Math.ceil(Math.max(200, viewportH) / OUTLINE_ROW_H) + OUTLINE_OVERSCAN * 2;
+    const start = Math.max(0, Math.floor(scrollTop / rowHeight) - OUTLINE_OVERSCAN);
+    const visibleCount = Math.ceil(Math.max(200, viewportH) / rowHeight) + OUTLINE_OVERSCAN * 2;
     const end = Math.min(filtered.length - 1, start + visibleCount);
+    firstIndex = start;
     visibleEntries = filtered.slice(start, end + 1);
-    topPad = start * OUTLINE_ROW_H;
-    bottomPad = Math.max(0, (filtered.length - 1 - end) * OUTLINE_ROW_H);
+    topPad = start * rowHeight;
+    bottomPad = Math.max(0, (filtered.length - 1 - end) * rowHeight);
   }
 
+  const tabStop = selected >= firstIndex && selected < firstIndex + visibleEntries.length
+    ? selected : Math.max(firstIndex, Math.min(last, Math.ceil(scrollTop / rowHeight)));
   return (
     <div className={styles.outlineWrap} data-compact={compact || undefined} style={{ '--outline-idx-w': idxWidth } as CSSProperties}>
       {!compact && total > 1 && (
@@ -243,23 +212,21 @@ export function SessionOutline({
             aria-label={t('records.outline.filterAria')}
             placeholder={t('records.outline.filterPlaceholder')}
             value={filterQuery}
-            onChange={(event) => {
-              setFilterQuery(event.target.value);
-              setScrollTop(0);
-              if (list.current) list.current.scrollTop = 0;
-            }}
-            onKeyDown={(event) => {
+            onChange={event => changeFilter(event.target.value)}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
               if (event.key === 'Enter') {
                 event.preventDefault();
-                if (turnJump !== null) {
-                  stepTo(turnJump - 1);
-                  setFilterQuery('');
-                } else if (filtered.length > 0) {
-                  pickEntry(filtered[0]);
-                }
+                if (event.repeat) return;
+                stepTo(0);
+                if (turnJump !== null) changeFilter('');
+              } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                focusRow(event.key === 'ArrowDown' ? 0 : last);
               } else if (event.key === 'Escape' && filterQuery) {
+                event.preventDefault();
                 event.stopPropagation();
-                setFilterQuery('');
+                changeFilter('');
               }
             }}
           />
@@ -269,7 +236,7 @@ export function SessionOutline({
               className={styles.outlineClear}
               aria-label={t('records.outline.clearFilter')}
               title={t('records.outline.clearFilter')}
-              onClick={() => { setFilterQuery(''); filterInput.current?.focus(); }}
+              onClick={() => { changeFilter(''); filterInput.current?.focus(); }}
             >
               <Icon name="close" size={12} />
             </button>
@@ -278,22 +245,22 @@ export function SessionOutline({
       )}
       {!compact && total > 1 && (
         <div className={styles.outlineNav} role="toolbar" aria-label={t('records.outline.navAria')}>
-          <span className={styles.outlinePos} title={t('records.outline.positionTitle', { current: (activeEntryIndex + 1).toLocaleString(), total: total.toLocaleString() })}>
+          <span className={styles.outlinePos} role="status" title={t('records.outline.positionTitle', { current: (activeEntryIndex + 1).toLocaleString(), total: total.toLocaleString() })}>
             {trimmedQuery
               ? t('records.outline.filterCount', { count: filtered.length.toLocaleString(), total: total.toLocaleString() })
               : `${(activeEntryIndex + 1).toLocaleString()} / ${total.toLocaleString()}`}
           </span>
           <div className={styles.outlineButtons}>
-            <button type="button" disabled={activeEntryIndex <= 0} aria-label={t('records.reader.firstTitle')} title={t('records.reader.firstTitle')} onClick={() => stepTo(0)}>
+            <button type="button" disabled={last < 0 || selected === 0} aria-label={t('records.reader.firstTitle')} title={t('records.reader.firstTitle')} onClick={() => stepTo(0)}>
               <Icon name="chevronUp" size={13} />
             </button>
-            <button type="button" disabled={activeEntryIndex <= 0} aria-label={t('records.reader.prevQuestionTitle')} title={t('records.reader.prevQuestionTitle')} onClick={() => stepTo(activeEntryIndex - 1)}>
+            <button type="button" disabled={last < 0 || selected === 0} aria-label={t('records.reader.prevQuestionTitle')} title={t('records.reader.prevQuestionTitle')} onClick={() => stepTo(selected < 0 ? last : selected - 1)}>
               <Icon name="arrowUp" size={13} />
             </button>
-            <button type="button" disabled={activeEntryIndex >= total - 1} aria-label={t('records.reader.nextQuestionTitle')} title={t('records.reader.nextQuestionTitle')} onClick={() => stepTo(activeEntryIndex + 1)}>
+            <button type="button" disabled={selected >= last} aria-label={t('records.reader.nextQuestionTitle')} title={t('records.reader.nextQuestionTitle')} onClick={() => stepTo(selected + 1)}>
               <Icon name="arrowDown" size={13} />
             </button>
-            <button type="button" disabled={activeEntryIndex >= total - 1} aria-label={t('records.reader.latestTitle')} title={t('records.reader.latestTitle')} onClick={() => stepTo(total - 1)}>
+            <button type="button" disabled={selected >= last} aria-label={t('records.reader.latestTitle')} title={t('records.reader.latestTitle')} onClick={() => stepTo(last)}>
               <Icon name="chevronDown" size={13} />
             </button>
           </div>
@@ -309,8 +276,9 @@ export function SessionOutline({
           onScroll={virtualized ? (event) => setScrollTop(event.currentTarget.scrollTop) : undefined}
         >
           {topPad > 0 && <li className={styles.outlineSpacer} aria-hidden="true" style={{ height: topPad }} />}
-          {visibleEntries.map((entry) => {
-            const label = entry.text || t('records.outline.untitled');
+          {visibleEntries.map((entry, offset) => {
+            const index = firstIndex + offset;
+            const label = searchLabel(entry.text, trimmedQuery).slice(0, LABEL_LENGTH) || t('records.outline.untitled');
             const stamp = shortTimestamp(entry.timestamp);
             const title = [`#${entry.index}`, stamp, label].filter(Boolean).join(' · ');
             const isJumpHit = turnJump !== null && entry.index === turnJump;
@@ -318,15 +286,32 @@ export function SessionOutline({
               <li key={entry.id} data-virtual-row={virtualized || undefined}>
                 <button
                   type="button"
+                  tabIndex={index === tabStop ? 0 : -1}
+                  aria-label={`#${entry.index} · ${label}`}
                   data-outline-id={entry.id}
                   data-outline-index={entry.index}
                   data-jump-hit={isJumpHit || undefined}
                   aria-current={entry.id === current ? 'location' : undefined}
                   title={title}
-                  onClick={() => pickEntry(entry)}
+                  onClick={() => onPick(entry.id)}
+                  onKeyDown={event => {
+                    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+                    const page = Math.max(1, Math.floor((list.current?.clientHeight ?? viewportH) / rowHeight) - 1);
+                    const next = event.key === 'ArrowDown' ? index + 1 : event.key === 'ArrowUp' ? index - 1
+                      : event.key === 'Home' ? 0 : event.key === 'End' ? last
+                        : event.key === 'PageDown' ? index + page : event.key === 'PageUp' ? index - page : null;
+                    if (next !== null) {
+                      event.preventDefault();
+                      focusRow(Math.min(last, Math.max(0, next)));
+                    } else if (event.key === 'Escape' && filterInput.current) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      filterInput.current.focus();
+                    }
+                  }}
                 >
                   <span aria-hidden="true">{entry.index}</span>
-                  <span>{label}</span>
+                  <span><MatchedText text={label} query={trimmedQuery} literal /></span>
                 </button>
               </li>
             );

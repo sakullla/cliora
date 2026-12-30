@@ -2,6 +2,7 @@ import { useRemoteReads, RemoteReadStatus } from '../../lib/remoteReads';
 import { CodeEditor } from '../../components/CodeEditor';
 import { open } from '@tauri-apps/plugin-dialog';
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { MatchedText, matchesWords, searchWords } from '../../components/MatchedText';
 import { useTranslation } from 'react-i18next';
 import type { Scope } from '../../types/native';
 import type { NativeSkillEntry, SkillFileChange, SkillFileListing, SkillImportPreview, SkillInstallation, SkillManifest, SkillPackage, SkillRecoveryIssue, SkillTargetPreview, SkillTargetResult } from '../../types/resources';
@@ -36,6 +37,12 @@ function errorText(error: unknown) {
 function skillOrigin(entry: NativeSkillEntry): 'writable' | 'read_only' | 'plugin' {
   if (entry.source === 'plugin' || entry.source === 'read_only' || entry.source === 'writable') return entry.source;
   return entry.state === 'read_only' ? 'read_only' : 'writable';
+}
+
+function skillSummary(entry: NativeSkillEntry) {
+  const detail = typeof entry.detail === 'string' ? entry.detail.trim() : '';
+  const note = skillOrigin(entry) === 'read_only' ? detail.indexOf(' · ') : -1;
+  return note >= 0 ? detail.slice(note + 3).trim() : detail;
 }
 
 function skillBadge(entry: NativeSkillEntry) {
@@ -671,14 +678,14 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     : installed?.state === 'missing' ? { label: t('tools.skills.stateMissing'), tone: 'danger' }
     : { label: t('tools.skills.stateNotInstalled'), tone: 'neutral' };
 
-  const needle = query.trim().toLowerCase();
+  const words = searchWords(query);
   const visible = entries.filter(item => {
-    if (needle && !item.name.toLowerCase().includes(needle) && !(skillOrigin(item) === 'plugin' && item.pluginName?.toLowerCase().includes(needle))) return false;
+    if (words.length && !matchesWords(words, item.name, skillSummary(item), skillOrigin(item) === 'plugin' ? item.pluginName : null)) return false;
     if (source !== 'all' && sourceKind(item) !== source) return false;
     if (load !== 'all' && loadKind(item, enabledByPackage) !== load) return false;
     return true;
   });
-  const filtering = needle.length > 0 || source !== 'all' || load !== 'all';
+  const filtering = words.length > 0 || source !== 'all' || load !== 'all';
   const docTitle = openedEntry?.name ?? selected?.name ?? t('tools.skills.currentTitle');
   const skillName = subject?.name ?? selected?.name ?? '';
   const readingDraft = skillDoc && mode === 'read' ? skillDoc.draft : null;
@@ -749,7 +756,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
       const closed = !filtering && folded.has(plugin);
       return <section key={plugin} className={doc.rowGroup} aria-label={plugin || t('tools.skills.groupOwn')} data-skill-group={plugin || 'own'}>
         <button type="button" className={doc.rowGroupHead} aria-expanded={!closed} disabled={filtering} onClick={() => setFolded(current => { const next = new Set(current); if (!next.delete(plugin)) next.add(plugin); return next; })}>
-          <Icon name={closed ? 'chevronRight' : 'chevronDown'} size={13} /><strong title={plugin}>{plugin || t('tools.skills.groupOwn')}</strong><span>{items.length}</span>
+          <Icon name={closed ? 'chevronRight' : 'chevronDown'} size={13} /><strong title={plugin}>{plugin ? <MatchedText text={plugin} query={query} /> : t('tools.skills.groupOwn')}</strong><span>{items.length}</span>
         </button>
         {!closed && items.map(item => entryButton(item, true))}
       </section>;
@@ -761,18 +768,16 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     const current = external?.path === item.path || (!external && !!item.packageId && item.packageId === selectedId);
     // Scans and fixtures can omit detail. A missing or blank value is not a summary.
     // Read-only bundles prefix a short note onto the description; the list shows the description, same as every other skill.
-    const rawSummary = typeof item.detail === 'string' ? item.detail.trim() : '';
-    const noteSplit = entryOrigin === 'read_only' ? rawSummary.indexOf(' · ') : -1;
-    const summary = noteSplit >= 0 ? rawSummary.slice(noteSplit + 3).trim() : rawSummary;
+    const summary = skillSummary(item);
     const duplicate = item.issues?.includes('duplicate_name') ?? false;
     const specIssues = (item.issues?.filter(code => code !== 'duplicate_name').length ?? 0) > 0;
     const tone: Tone = item.state === 'managed' || loadedWithPlugin ? 'success' : item.state === 'unreadable' || item.state === 'read_only' || (entryOrigin === 'plugin' && !loadedWithPlugin) ? 'warning' : 'neutral';
     return <button type="button" key={item.path} className={doc.row} aria-current={current || undefined} title={displayPath(item.path)} onClick={() => void openNative(item)}>
-      <span className={doc.rowTitle}><strong title={item.name}>{item.name}</strong></span>
-      {summary && <span className={doc.rowSummary} title={summary}>{summary}</span>}
+      <span className={doc.rowTitle}><strong title={item.name}><MatchedText text={item.name} query={query} /></strong></span>
+      {summary && <span className={doc.rowSummary} title={summary}><MatchedText text={summary} query={query} /></span>}
       <span className={doc.rowMeta}>
         {!grouped && entryOrigin === 'plugin' && <Badge>{t('tools.skills.sourcePlugin')}</Badge>}
-        {!grouped && entryOrigin === 'plugin' && item.pluginName && <span className={doc.rowNote} title={item.pluginName}>{item.pluginName}</span>}
+        {!grouped && entryOrigin === 'plugin' && item.pluginName && <span className={doc.rowNote} title={item.pluginName}><MatchedText text={item.pluginName} query={query} /></span>}
         {duplicate && <Badge tone="warning" title={t('tools.skills.duplicateNote')}>{t('tools.skills.stateDuplicate')}</Badge>}
         {specIssues && <Badge tone="warning">{t('tools.skills.specIssues')}</Badge>}
         {/* Under its plugin a skill that loads as expected has nothing to say. */}
@@ -910,7 +915,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     count={needsProject || !entries.length ? undefined : t('tools.skills.count', { filtered: visible.length, total: entries.length })}
     actions={needsProject ? undefined : <>
       {onOpenLibrary && <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.skills.openLibraryAll')} title={t('tools.skills.openLibraryAll')} onClick={() => onOpenLibrary()} icon={<Icon name="library" size={15} />} />}
-      {(!remoteTargetId || remoteWritable) && <IconButton variant={entries.length ? 'primary' : 'secondary'} size="sm" aria-label={t('tools.skills.add')} title={t('tools.skills.add')} disabled={busy} onClick={() => void openAdding()} icon={<Icon name="plus" size={16} />} />}
+      {entries.length > 0 && (!remoteTargetId || remoteWritable) && <IconButton variant={documentOpen ? 'secondary' : 'primary'} size="sm" aria-label={t('tools.skills.add')} title={t('tools.skills.add')} disabled={busy} onClick={() => void openAdding()} icon={<Icon name="plus" size={16} />} />}
     </>}
     search={needsProject || !entries.length ? undefined : <SearchField type="search" pageSearch title={searchShortcutHint()} label={t('tools.skills.searchLabel')} placeholder={t('tools.skills.searchPlaceholder')} value={query} onChange={setQuery} />}
     filters={needsProject || !entries.length ? undefined : <>
@@ -942,8 +947,8 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
           : !entries.length
             ? <EmptyState icon={null} title={t('tools.skills.emptyTitle')} detail={t('tools.skills.emptyDetail')} action={!adding && (!remoteTargetId || remoteWritable) ? <Button variant="primary" disabled={busy} onClick={() => void openAdding()}><Icon name="plus" size={14} />{t('tools.skills.add')}</Button> : undefined} />
             : filtering && !visible.length
-              ? <div className={doc.noMatch}><Icon name="search" size={18} /><p>{needle ? t('tools.skills.noMatchQuery', { query: query.trim() }) : t('tools.skills.noMatch')}</p><Button size="sm" onClick={clearFilters}>{t('tools.skills.clearFilters')}</Button></div>
-              : <nav className={doc.rows} aria-label={t('tools.skills.listLabel')}>{groupedEntries()}</nav>}
+              ? <div className={doc.noMatch}><Icon name="search" size={18} /><p>{words.length ? t('tools.skills.noMatchQuery', { query: query.trim() }) : t('tools.skills.noMatch')}</p><Button size="sm" onClick={clearFilters}>{t('tools.skills.clearFilters')}</Button></div>
+              : <nav className={doc.rows} data-resources="" aria-label={t('tools.skills.listLabel')}>{groupedEntries()}</nav>}
     document={adding || archiveSelection ? addForm : reading ? article : null}
   />;
 }

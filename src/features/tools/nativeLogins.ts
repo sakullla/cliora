@@ -1,13 +1,13 @@
 import { BoundedCache } from '../../lib/boundedCache';
 import { native } from '../../lib/native';
 import type { NativeLoginSnapshot } from '../../types/accounts';
-import { withKnownQuota } from './nativeLoginQuota';
+import { type LoginReading, withKnownQuota } from './nativeLoginQuota';
 
 export { withKnownQuota };
 
 const requests = new Map<string, Promise<NativeLoginSnapshot>>();
 /** The last reading of each CLI on this computer: identities and, once asked for, their quota. Never a credential. */
-const snapshots = new BoundedCache<string, NativeLoginSnapshot>(24, 600_000);
+const snapshots = new BoundedCache<string, LoginReading>(24, 600_000);
 
 export const nativeLoginSnapshot = (toolId: string) => snapshots.get(toolId) ?? null;
 

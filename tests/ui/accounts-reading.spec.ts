@@ -6,6 +6,9 @@ type Fixture = {
   identityEmail: string | null;
   state: string;
   pending: boolean;
+  count?: number;
+  failRead?: boolean;
+  failLogin?: boolean;
   nativeEmail: string | null;
   impact: Record<string, unknown> | null;
 };
@@ -28,9 +31,14 @@ async function setup(page: Page, overrides: Partial<Fixture> = {}) {
       detail: null,
       checkedAt: null,
     };
+    const accounts = Array.from({ length: fixture.count ?? 1 }, (_, index) => index ? {
+      ...account, id: `a-${index}`, label: `项目组 ${index}`, state: index === 1 ? 'signed_out' : 'signed_in',
+      identity: { subject: `sub-${index}`, email: `unit-${index}@example.test`, plan: 'Team', source: 'mock' },
+    } : account);
     Object.assign(window, {
       isTauri: true,
       accountCommands: [] as string[],
+      failAccountRead: !!fixture.failRead,
       __TAURI_INTERNALS__: { invoke: async (command: string, args: Record<string, unknown> = {}) => {
         (window as unknown as { accountCommands: string[] }).accountCommands.push(command);
         if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'system' }, tools: [{ id: 'codex', name: 'Codex' }] };
@@ -39,7 +47,22 @@ async function setup(page: Page, overrides: Partial<Fixture> = {}) {
           probe: { tool: 'codex', selectedPath: 'C:/codex.cmd', installations: [{ path: 'C:/codex.cmd', version: '0.160.0', status: 'available', source: 'npm_shim', detail: null }], nativeFiles: [], nativeWrites: { state: 'supported', reason: '' }, interfaceFormats: ['openai_responses'], providerPresets: [], dependencies: [], installUrl: '', upgradeHint: '', installCommand: null, upgradeCommand: null, nativeInstallCommand: null },
           profiles: [], effectiveContextId: null, binding: null, snapshots: [], common: null, customPath: null, recoveryNeeded: [],
         };
-        if (command === 'list_accounts') return [account];
+        if (command === 'list_accounts') {
+          if ((window as any).failAccountRead) throw new Error('Fixture unavailable');
+          return accounts;
+        }
+        if (command === 'create_account') {
+          const next = { ...account, id: 'created', label: String(args.label), state: 'signed_out', pendingLogin: null };
+          accounts.push(next);
+          return next;
+        }
+        if (command === 'start_account_login') {
+          if (fixture.failLogin) { fixture.failLogin = false; throw new Error('Fixture terminal unavailable'); }
+          const found = accounts.find(value => value.id === args.id)!;
+          found.state = 'pending';
+          found.pendingLogin = { id: 'attempt-2', expiresAt: 1999999999, operation: 'login' };
+          return found;
+        }
         if (command === 'account_capabilities') return [{ toolId: 'codex', provider: 'openai', version: '0.160.0', managedLogin: true, importNative: true, methods: ['browser', 'device'], reason: '使用原生登录，在独立目录完成身份核验。', identitySource: 'mock', refreshOwner: 'native_cli', acceptance: 'mock only' }];
         if (command === 'discover_native_logins') return { toolId: args.toolId, checkedAt: 0, logins: fixture.nativeEmail ? [{ provider: 'chatgpt', authKind: 'oauth', state: 'signed_in', identity: { subject: 'native', email: fixture.nativeEmail, plan: 'plus', source: 'native' }, detail: '原生本地登录，未在线核验。', managedAccountId: null }] : [] };
         if (command === 'account_impact') return fixture.impact ?? { accountId: args.id, accountVersion: account.version, toolId: 'codex', currentContextId: null, contexts: [], profiles: [], scopes: [], usageReferences: [] };
@@ -166,3 +189,61 @@ test('OMP accounts stay read-only with visible reasons and no managed actions', 
   await expect(blocked.getByRole('button')).toHaveCount(0);
 });
 
+test('account filters search displayed information, retain management position and never start a login', async ({ page }) => {
+  await setup(page, { count: 8, nativeEmail: 'native@example.test', identityEmail: 'my@example.test', pending: false, state: 'signed_in' });
+  const query = page.getByRole('searchbox', { name: '搜索独立账号' });
+  const rows = page.locator('[data-account-id]:visible');
+  await query.fill('项目组 UNIT-1');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.locator('mark')).toHaveText(['项目组', 'unit-1']);
+  await query.press('Enter');
+  await expect(rows.getByRole('region', { name: /的管理与关联/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(rows.locator('[data-account-name]')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(query).toBeFocused();
+  await query.fill('sub-1');
+  await expect(rows).toHaveCount(0);
+  await expect(page.locator('[data-native-login]')).toContainText('native@example.test');
+  await page.getByRole('button', { name: '清除筛选' }).click();
+  await expect(rows).toHaveCount(8);
+  await page.getByRole('button', { name: /待处理/ }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('项目组 1');
+  expect(await page.evaluate(() => (window as any).accountCommands.filter((cmd: string) => ['start_account_login', 'adopt_native_account'].includes(cmd)))).toEqual([]);
+});
+
+test('retrying a failed account read does not offer the empty state, and add can be cancelled', async ({ page }) => {
+  await setup(page, { count: 0, failRead: true });
+  await expect(page.getByRole('alert').filter({ hasText: 'Fixture unavailable' })).toBeVisible();
+  await expect(page.getByText('暂无登录与独立账号')).toHaveCount(0);
+  await page.evaluate(() => { (window as any).failAccountRead = false; });
+  await page.getByRole('button', { name: '重新读取', exact: true }).click();
+  await expect(page.getByText('暂无登录与独立账号')).toBeVisible();
+  const add = page.getByRole('button', { name: '添加账号', exact: true });
+  await expect(add).toHaveCount(1);
+  await add.click();
+  const name = page.getByRole('textbox', { name: '账号名称' });
+  await expect(name).toBeFocused();
+  await name.press('Escape');
+  await expect(add).toBeFocused();
+  expect(await page.evaluate(() => (window as any).accountCommands.includes('create_account'))).toBe(false);
+});
+
+test('a failed terminal launch keeps the new account and retries without creating another', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 480 });
+  await setup(page, { count: 0, failLogin: true });
+  await page.getByRole('button', { name: '添加账号', exact: true }).click();
+  const name = page.getByRole('textbox', { name: '账号名称' });
+  await expect(name).toBeFocused();
+  await name.fill('QA');
+  await expect(page.getByRole('button', { name: '添加并登录' })).toBeInViewport({ ratio: .98 });
+  await name.press('Enter');
+  const row = page.locator('[data-account-id="created"]');
+  await expect(row).toContainText('QA');
+  await expect(page.getByRole('alert')).toContainText('已添加“QA”');
+  await expect(name).toHaveCount(0);
+  await row.getByRole('button', { name: '登录', exact: true }).click();
+  await expect(row).toHaveAttribute('data-account-state', 'pending');
+  expect(await page.evaluate(() => (window as any).accountCommands.filter((cmd: string) => ['create_account', 'start_account_login'].includes(cmd)))).toEqual(['create_account', 'start_account_login', 'start_account_login']);
+});

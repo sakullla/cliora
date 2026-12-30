@@ -180,7 +180,7 @@ test('switching CLI with an unsaved draft asks once, and cancel keeps the CLI an
   // The command palette tool item uses the same channel: one prompt, then the CLI changes.
   await page.keyboard.press('Control+K');
   const palette = page.getByRole('dialog', { name: '快速前往' });
-  await palette.getByRole('combobox', { name: '搜索页面、工具或项目' }).fill('Codex');
+  await palette.getByRole('combobox', { name: '搜索会话、页面、工具、项目或操作' }).fill('Codex');
   await palette.getByRole('option', { name: /Codex/ }).first().click();
   await expect(confirm).toBeVisible();
   await expect(page.locator('dialog[open]')).toHaveCount(1);
@@ -190,3 +190,67 @@ test('switching CLI with an unsaved draft asks once, and cancel keeps the CLI an
   await expect(page.locator('dialog[open]')).toHaveCount(0);
 });
 
+test('seven tools fit a wide window and keep missing, failed and available versions distinct', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 930 });
+  await setup(page, tools.slice(0, 7), {
+    codex: { latest: '1.2.0' }, claude_code: { missing: true }, grok: { failed: true }, pi: { broken: true },
+  });
+  await page.goto('/');
+  await openCli(page, 'Codex');
+  const list = cliList(page);
+  const arrows = list.locator('button[data-side]');
+  await expect(cliItem(page, 'Codex')).toHaveAttribute('data-state', 'update');
+  await expect(cliItem(page, 'Claude Code').getByText('未安装')).toBeVisible();
+  await expect(cliItem(page, 'Grok').getByText('检测失败')).toBeVisible();
+  await expect(cliItem(page, 'Pi').getByText('需要处理')).toBeVisible();
+  await expect(cliItem(page, 'OpenCode').getByText('1.0.0')).toBeVisible();
+  await expect(arrows).toHaveCount(0);
+  await expect(cliItem(page, 'Claude Code')).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await list.locator('[data-side="after"]').click();
+  await expect(list.locator('[data-side="before"]')).toBeVisible();
+  const line = list.locator('[data-tool-id]').first().locator('..');
+  await expect.poll(() => line.evaluate(node => {
+    const viewport = node.getBoundingClientRect();
+    return [...node.parentElement!.querySelectorAll('[data-side]')].every(arrow => {
+      const bounds = arrow.getBoundingClientRect();
+      return bounds.right <= viewport.left || bounds.left >= viewport.right;
+    });
+  })).toBe(true);
+  await page.setViewportSize({ width: 1600, height: 930 });
+  await expect(arrows).toHaveCount(0);
+  await expect(cliItem(page, 'Claude Code')).toBeInViewport({ ratio: 1 });
+});
+
+test('tool search preserves the visible update target and gives focus back when clearing filters', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await setup(page, tools, { kiro: { latest: '2.0.0' }, codebuddy: { broken: true } });
+  await page.goto('/');
+  await openCli(page, 'Codex');
+  const list = cliList(page);
+  const search = page.getByRole('textbox', { name: '搜索 CLI' });
+  const attention = page.locator('[data-tool-search]').getByRole('button', { name: /需要处理/ });
+  await expect(cliItem(page, 'Kiro')).toHaveAttribute('data-state', 'update');
+  await attention.click();
+  await expect(list.locator('[data-tool-id]')).toHaveCount(3);
+  await search.fill('Grok');
+  await expect(list.getByRole('status')).toHaveText('没有匹配的工具');
+  await expect(cliItem(page, 'Codex')).toHaveCount(0);
+  const heading = await cliHeading(page, 'Codex').boundingBox();
+  expect(heading!.width).toBeGreaterThan(30);
+  await expect(page.locator('[data-install-status] strong')).toHaveText('1.0.0');
+  await list.getByRole('button', { name: '显示全部工具' }).click();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('');
+  await expect(list.locator('[data-tool-id]')).toHaveCount(tools.length);
+  await search.fill('Kiro');
+  await search.press('ArrowDown');
+  await expect(cliItem(page, 'Kiro')).toBeFocused();
+  await expect(cliHeading(page, 'Codex')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('');
+  await search.fill('Kiro');
+  await search.press('Enter');
+  await expect(cliHeading(page, 'Kiro')).toBeVisible();
+});

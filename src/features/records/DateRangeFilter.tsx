@@ -59,7 +59,7 @@ export function DateRangeFilter({ value, customFrom, customTo, presets, onChange
     : <div className={styles.presets} role="radiogroup" aria-label={t('records.range.statsAria')} onKeyDown={navigateChoices}>
       {presets.map((preset) => <button key={preset.id} type="button" role="radio" tabIndex={value === preset.id ? 0 : -1} aria-checked={value === preset.id} onClick={() => preset.id === 'custom' ? show() : onChange(preset.id)}>{preset.label}</button>)}
     </div>}
-    {value === 'custom' && <button type="button" className={styles.selectedRange} onClick={() => show()}>{caption(customFrom)} — {caption(customTo)}</button>}
+    {value === 'custom' && <button type="button" className={styles.selectedRange} onClick={() => show()}>{caption(customFrom)}{customTo !== customFrom && ` — ${caption(customTo)}`}</button>}
     <GuideDialog open={open} title={t('records.range.title')} hint={t('records.range.hint')} onClose={close}>
       <div className={styles.calendar} ref={calendar}>
         <div className={styles.edges}>

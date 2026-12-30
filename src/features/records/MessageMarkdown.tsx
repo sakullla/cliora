@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import Markdown from 'react-markdown';
+import type { Element, Root, Text } from 'hast';
 import remarkGfm from 'remark-gfm';
 import { useTranslation } from 'react-i18next';
 import { writeClipboard } from '../../lib/clipboard';
 import { Icon } from '../../components/Icon';
+import { literalRuns } from '../../components/MatchedText';
 import { TextLink } from '../../components/TextLink';
 import styles from './SessionReader.module.css';
 
@@ -47,9 +49,43 @@ function CodeBlock({ language, value, children }: { language: string; value: str
   );
 }
 
-export default function MessageMarkdown({ text }: { text: string }) {
+// Mark text nodes after parsing. This leaves links inert, keeps syntax out of the marks and
+// lets code copy use the original content. A match only in hidden syntax (e.g. a link URL)
+// needs the source of this one reply, rendered as plain text.
+function markMatches(text: string, query: string) {
+  return () => (tree: Root) => {
+    let marked = false;
+    function split(value: string): (Text | Element)[] {
+      return literalRuns(value, query).map(run => {
+        const part: Text = { type: 'text', value: run.text };
+        if (!run.hit) return part;
+        marked = true;
+        return { type: 'element', tagName: 'mark', properties: {}, children: [part] };
+      });
+    }
+    function visit(parent: Element | Root) {
+      const children = parent.children;
+      for (let index = children.length - 1; index >= 0; index--) {
+        const child = children[index];
+        if (child.type === 'element') visit(child);
+        else if (child.type === 'text' && child.value.trim()) {
+          const parts = split(child.value);
+          if (parts.length > 1 || parts[0].type === 'element') children.splice(index, 1, ...parts);
+        }
+      }
+    }
+    visit(tree);
+    if (!marked) tree.children = [{ type: 'element', tagName: 'p', properties: { className: [styles.raw] }, children: split(text) }];
+  };
+}
+
+function codeText(node: Element): string {
+  return node.children.map(child => child.type === 'text' ? child.value : child.type === 'element' ? codeText(child) : '').join('');
+}
+
+export default function MessageMarkdown({ text, query = '' }: { text: string; query?: string }) {
   const { t } = useTranslation();
-  return <Markdown remarkPlugins={[remarkGfm]} skipHtml components={{
+  return <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={query ? [markMatches(text, query)] : undefined} skipHtml components={{
     // Historical messages are read locally; remote images never load implicitly.
     img: ({ alt }) => <span className={styles.imageNote}>{t('records.markdown.image', { alt: alt || t('records.markdown.noAlt') })}</span>,
     a: ({ href, children }) => href
@@ -57,7 +93,7 @@ export default function MessageMarkdown({ text }: { text: string }) {
       : <span>{children}</span>,
     pre: ({ children, node }) => {
       const code = node?.children.find((item) => item.type === 'element' && item.tagName === 'code');
-      const value = code?.type === 'element' ? code.children.filter((item) => item.type === 'text').map((item) => item.value).join('') : '';
+      const value = code?.type === 'element' ? codeText(code) : '';
       const rawClass = code?.type === 'element' ? String(code.properties.className ?? '') : '';
       const language = rawClass.split(/\s+/).find((part) => part.startsWith('language-'))?.slice('language-'.length) ?? '';
       return <CodeBlock language={language} value={value}>{children}</CodeBlock>;

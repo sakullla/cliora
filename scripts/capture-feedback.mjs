@@ -203,6 +203,9 @@ const openPaperPage = (name) => async (page, { width, t }) => {
 };
 
 const openNewChat = async (page) => {
+  if ((page.viewportSize()?.width ?? 0) <= 760) {
+    await page.locator('[data-narrow-session-switcher] > button[aria-expanded]').first().click();
+  }
   await page.locator('[data-session-id="c0"]').first().click();
   await page.locator('[data-acp-body="c0"] textarea').first().click();
   await page.locator('[data-acp-body="c0"] [data-acp-empty]').waitFor();

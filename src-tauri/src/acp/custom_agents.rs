@@ -7,6 +7,7 @@
 //! time. Mobile companion clients receive only sanitized `AcpCustomAgentSummary`
 //! rows (read-only selection, zero edit/delete, zero env/secret values).
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -33,6 +34,9 @@ const MAX_ARGS: usize = 64;
 const MAX_ENV_VARS: usize = 64;
 const MAX_TEXT: usize = 512;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+// The entire collection is one settings row. Do not race read/modify/write
+// across an editor, an installation and a delete on different worker threads.
+static AGENT_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 struct Document {
@@ -402,37 +406,96 @@ pub fn load(db: &Database, id: &str) -> Result<AcpCustomAgent, String> {
 }
 
 pub fn save(db: &Database, agent: AcpCustomAgent) -> Result<AcpCustomAgent, String> {
-    let normalized = validate_and_normalize(agent)?;
+    save_inner(db, agent, None, BTreeMap::new())
+}
+
+/// New secrets live outside the serializable settings document. Match them by
+/// the validated key and allocate fresh references only after local validation.
+pub fn save_with_credentials(
+    db: &Database,
+    agent: AcpCustomAgent,
+    credentials: &dyn CredentialStore,
+    secrets: BTreeMap<String, String>,
+) -> Result<AcpCustomAgent, String> {
+    save_inner(db, agent, Some(credentials), secrets)
+}
+
+fn save_inner(
+    db: &Database,
+    agent: AcpCustomAgent,
+    credentials: Option<&dyn CredentialStore>,
+    secrets: BTreeMap<String, String>,
+) -> Result<AcpCustomAgent, String> {
+    let mut normalized = validate_and_normalize(agent)?;
+    let _guard = AGENT_WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let mut doc = read(db)?;
-    match doc.agents.iter_mut().find(|existing| existing.id == normalized.id) {
-        Some(existing) => *existing = normalized.clone(),
-        None => {
-            if doc.agents.len() >= MAX_AGENTS {
-                return Err(format!("自定义 ACP Agent 数量已达上限（{MAX_AGENTS}）"));
+    let position = doc.agents.iter().position(|row| row.id == normalized.id);
+    if position.is_none() && doc.agents.len() >= MAX_AGENTS {
+        return Err(format!("自定义 ACP Agent 数量已达上限（{MAX_AGENTS}）"));
+    }
+    if secrets.iter().any(|(key, value)| {
+        value.is_empty() || !normalized.env.iter().any(|item| {
+            &item.key == key && item.value.is_none() && item.credential_reference.is_none()
+        })
+    }) {
+        return Err("凭据与环境变量不匹配，请检查变量名和值".into());
+    }
+    let mut staged = Vec::new();
+    let result = (|| {
+        if let Some(store) = credentials {
+            for item in &mut normalized.env {
+                if let Some(value) = secrets.get(&item.key) {
+                    let reference = format!("{SECRET_REF_PREFIX}{}", uuid::Uuid::new_v4());
+                    staged.push(reference.clone());
+                    store.put(&reference, value)
+                        .map_err(|_| "无法保存环境变量凭据，请检查本机凭据库后重试".to_string())?;
+                    item.credential_reference = Some(reference);
+                }
             }
+        }
+        let replaced = if let Some(index) = position {
+            Some(std::mem::replace(&mut doc.agents[index], normalized.clone()))
+        } else {
             doc.agents.push(normalized.clone());
+            None
+        };
+        write(db, &doc)?;
+        if let (Some(store), Some(previous)) = (credentials, replaced) {
+            release_unused(store, &doc, previous);
+        }
+        Ok(normalized)
+    })();
+    if let (Some(store), Err(_)) = (credentials, &result) {
+        for reference in staged {
+            let _ = store.delete(&reference);
         }
     }
-    write(db, &doc)?;
-    Ok(normalized)
+    result
 }
 
 pub fn delete(db: &Database, id: &str, credentials: &dyn CredentialStore) -> Result<(), String> {
+    let _guard = AGENT_WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let mut doc = read(db)?;
     let Some(pos) = doc.agents.iter().position(|agent| agent.id == id) else {
         return Err("自定义 ACP Agent 不存在，可能已被删除".into());
     };
     let removed = doc.agents.remove(pos);
     write(db, &doc)?;
-    // Best-effort cleanup of owned secret references created with our prefix.
+    release_unused(credentials, &doc, removed);
+    Ok(())
+}
+
+fn release_unused(credentials: &dyn CredentialStore, doc: &Document, removed: AcpCustomAgent) {
     for var in removed.env {
         if let Some(reference) = var.credential_reference {
-            if reference.starts_with(SECRET_REF_PREFIX) {
+            if reference.starts_with(SECRET_REF_PREFIX)
+                && !doc.agents.iter().flat_map(|a| &a.env)
+                    .any(|item| item.credential_reference.as_ref() == Some(&reference))
+            {
                 let _ = credentials.delete(&reference);
             }
         }
     }
-    Ok(())
 }
 
 /// Resolve environment variables for process spawn ONLY.
@@ -805,6 +868,45 @@ mod tests {
             self.0.lock().unwrap().remove(id);
             Ok(())
         }
+    }
+
+    #[test]
+    fn editor_credentials_are_keyed_and_rolled_back_when_the_document_cannot_be_written() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let creds = MemoryCredentials::default();
+        let draft: AcpCustomAgent = serde_json::from_value(json!({
+            "name": "Example", "command": "example",
+            "env": [{"key": "B"}, {"key": "MODE", "value": "demo"}, {"key": "A"}]
+        })).unwrap();
+        let secrets = || BTreeMap::from([
+            ("A".to_owned(), "canary-a".to_owned()),
+            ("B".to_owned(), "canary-b".to_owned()),
+        ]);
+        let mut invalid = draft.clone();
+        invalid.env[2].value = Some("plain".into());
+        assert!(save_with_credentials(&db, invalid, &creds, secrets()).is_err());
+        assert!(creds.0.lock().unwrap().is_empty());
+        let saved = save_with_credentials(&db, draft, &creds, secrets()).unwrap();
+        assert_eq!(resolve_environment(&saved, &creds).unwrap(), vec![
+            ("B".into(), "canary-b".into()),
+            ("MODE".into(), "demo".into()),
+            ("A".into(), "canary-a".into()),
+        ]);
+        assert!(!serde_json::to_string(&read(&db).unwrap()).unwrap().contains("canary-"));
+        let mut changed = saved.clone();
+        changed.env[0].credential_reference = None;
+        changed.env.pop();
+        let replacement = || BTreeMap::from([("B".to_owned(), "replaced".to_owned())]);
+        db.with_connection(|conn| conn.execute_batch("PRAGMA query_only = ON").map_err(|e| e.to_string())).unwrap();
+        let result = save_with_credentials(&db, changed.clone(), &creds, replacement());
+        assert!(result.is_err());
+        db.with_connection(|conn| conn.execute_batch("PRAGMA query_only = OFF").map_err(|e| e.to_string())).unwrap();
+        assert_eq!(creds.0.lock().unwrap().len(), 2);
+        assert_eq!(load(&db, &saved.id).unwrap(), saved);
+        assert_eq!(resolve_environment(&saved, &creds).unwrap()[0].1, "canary-b");
+        let updated = save_with_credentials(&db, changed, &creds, replacement()).unwrap();
+        assert_eq!(creds.0.lock().unwrap().len(), 1);
+        assert_eq!(resolve_environment(&updated, &creds).unwrap()[0].1, "replaced");
     }
 
     #[test]

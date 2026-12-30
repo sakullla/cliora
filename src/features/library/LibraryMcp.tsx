@@ -3,7 +3,8 @@ import { removalContext, useAccountLabels } from './resourceContexts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { GuideDialog } from '../../components/GuideDialog';
-import { ConflictCompare } from '../../components/configuration/ConflictCompare';
+import { McpConflictCompare } from '../../components/mcp/McpConflictCompare';
+import { MatchedText, matchesWords, searchWords } from '../../components/MatchedText';
 import { SearchField } from '../../components/SearchField';
 import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
@@ -233,6 +234,7 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
       if (keep) return;
     }
     setBatchItems(null);
+    setBatchTools([]);
     setImportSource('');
     setDraft(null);
     setConfirmation('none');
@@ -509,9 +511,14 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
     finally { setBusy(false); }
   }
 
-  const needle = search.trim().toLowerCase();
+  const words = searchWords(search);
   const library = useMemo(() => definitions.filter((item) => item.inLibrary !== false).sort(byName), [definitions]);
-  const shown = useMemo(() => library.filter((item) => !needle || `${item.name} ${item.command} ${item.args.join(' ')} ${item.cwd ?? ''} ${item.url ?? ''}`.toLowerCase().includes(needle)), [library, needle]);
+  // Search only fields the reader may see, with the same masking as the detail.
+  const shown = !words.length ? library : library.filter(item => matchesWords(
+    words, item.name, mcpTransportBadge(item.transport), mcpSummary(item), item.cwd,
+    ...Object.keys(item.env ?? {}), ...Object.keys(item.headers ?? {}),
+  ));
+  const marked = (text: string) => <MatchedText text={text} query={search} />;
   const [currentItem, pickCurrent] = useLibraryCurrent(shown);
   const placementsByDefinition = useMemo(() => {
     const grouped = new Map<string, McpPlacement[]>();
@@ -547,7 +554,7 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
   /** Values of variables and headers may be credentials, so the detail names them and shows no value. */
   const namesOf = (record: Record<string, string> | undefined) => {
     const names = Object.keys(record ?? {});
-    return names.length ? <><code>{names.join('\n')}</code><small className={styles.namesOnly}>{t('library.detail.namesOnly')}</small></> : null;
+    return names.length ? <><code>{marked(names.join('\n'))}</code><small className={styles.namesOnly}>{t('library.detail.namesOnly')}</small></> : null;
   };
   function detailOf(item: McpDefinition) {
     const remote = isRemoteMcp(item.transport);
@@ -557,9 +564,9 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
       actions={<><Button size="sm" disabled={busy} icon={<Icon name="pencil" size={14} />} onClick={() => editMcp(item)}>{t('library.resources.edit')}</Button>{menuOf(item)}</>}
       facts={[
         { label: t('library.detail.targets'), value: marksOf(item, placementsByDefinition.get(item.id) ?? []) },
-        remote ? { label: t('library.detail.url'), value: <code>{maskMcpUrl(item.url ?? '') || t('library.resources.noUrl')}</code> } : { label: t('library.detail.command'), value: <code>{maskMcpCommand(item.command) || t('library.resources.noCommand')}</code> },
-        !remote && item.args.length > 0 && { label: t('library.detail.args'), value: <code>{maskMcpArgs(item.args).join('\n')}</code> },
-        !remote && !!item.cwd && { label: t('library.detail.cwd'), value: item.cwd },
+        remote ? { label: t('library.detail.url'), value: <code>{marked(maskMcpUrl(item.url ?? '') || t('library.resources.noUrl'))}</code> } : { label: t('library.detail.command'), value: <code>{marked(maskMcpCommand(item.command) || t('library.resources.noCommand'))}</code> },
+        !remote && item.args.length > 0 && { label: t('library.detail.args'), value: <code>{marked(maskMcpArgs(item.args).join('\n'))}</code> },
+        !remote && !!item.cwd && { label: t('library.detail.cwd'), value: marked(item.cwd) },
         !!env && { label: t('library.detail.env'), value: env },
         !!headers && { label: t('library.detail.headers'), value: headers },
       ]} />;
@@ -569,7 +576,7 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
     ? <StatePanel state="loading" title={t('library.resources.loading')} rows={6} twoLine />
     : !loaded
       ? <EmptyState title={t('library.resources.loadFailedTitle')} detail={loadError || t('library.resources.loadFailedDetail')} action={<Button onClick={() => void reload()}>{t('library.resources.retry')}</Button>} state="error" />
-      : needle && shown.length === 0
+      : words.length > 0 && shown.length === 0
         ? <StatePanel state="no-results" title={t('library.resources.noMcpMatch', { query: search.trim() })} action={<Button onClick={() => setSearch('')}>{t('library.resources.clearSearch')}</Button>} />
         : library.length === 0
           ? <EmptyState title={t('library.resources.emptyMcpTitle')} detail={t('library.resources.emptyMcpDetail')} action={<div className={styles.emptyActions}><Button icon={<Icon name="plus" size={14} />} onClick={() => editMcp()}>{t('library.resources.emptyMcpCreate')}</Button><Button icon={<Icon name="clipboard" size={14} />} onClick={() => editMcp(undefined, true)}>{t('library.resources.pasteCreate')}</Button></div>} icon="connections" />
@@ -578,7 +585,7 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
   return <><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale && !stale} /><RemoteAgentRecovery error={agentError} onRetry={() => void reload(true)} />
     <section className={styles.layout} aria-label={t('library.resources.mcpWorkspaceAria')}>
       {stale && loaded && <StatusBanner tone="warning" action={<Button size="sm" icon={<Icon name="refresh" size={14} />} disabled={loading} onClick={() => void reload()}>{t('library.resources.retry')}</Button>}><strong>{t('library.resources.staleTitle')}</strong>{' '}<span>{t('library.resources.staleDetail')}</span></StatusBanner>}
-      <LibrarySplit label={t('library.resources.mcpListAria')} busy={loading} currentId={currentItem?.id ?? null} onPick={pickCurrent} state={empty}
+      <LibrarySplit query={search} label={t('library.resources.mcpListAria')} busy={loading} currentId={currentItem?.id ?? null} onPick={pickCurrent} state={empty}
         onEdit={(id) => { const entry = shown.find((candidate) => candidate.id === id); if (entry && !busy) editMcp(entry); }}
         rows={shown.map((entry) => {
           const places = placementsByDefinition.get(entry.id) ?? [];
@@ -586,7 +593,7 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
             id: entry.id,
             title: entry.name,
             leading: glyphOf(entry, 16),
-            meta: <InlineMeta items={[{ content: mcpTransportBadge(entry.transport), keep: true }, places.length > 0 && { content: t('library.resources.placedCount', { count: places.length }), keep: true }, { content: mcpSummary(entry), shrink: true }]} />,
+            meta: <InlineMeta items={[{ content: mcpTransportBadge(entry.transport), keep: true }, places.length > 0 && { content: t('library.resources.placedCount', { count: places.length }), keep: true }, { content: marked(mcpSummary(entry)), shrink: true }]} />,
             actions: menuOf(entry, true),
             data: { 'data-mcp-id': entry.id, 'data-placed': places.length ? 'true' : undefined },
           };
@@ -602,16 +609,11 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
     </section>
     <GuideDialog wide open={!!writeConflict} title={t('library.resources.replaceMcpTitle')} hint={writeConflict ? t('library.resources.confirmReplace', { name: writeConflict.name, tool: tools.find(tool => tool.id === writeConflict.result.toolId)?.name ?? writeConflict.result.toolId }) : undefined} onClose={() => setWriteConflict(null)}>
       {writeConflict && <>
-        <ConflictCompare
+        <McpConflictCompare
           title={tools.find(tool => tool.id === writeConflict.result.toolId)?.name ?? writeConflict.result.toolId}
           banner={writeConflict.result.detail}
-          currentContent={JSON.stringify(writeConflict.result.existing, null, 2)}
-          nextContent={JSON.stringify(writeConflict.result.proposed, null, 2)}
-          format="json"
+          target={writeConflict.result}
           busy={busy}
-          actions={false}
-          onUseNext={() => undefined}
-          onKeepCurrent={() => undefined}
         />
         <div className="dialog-footer">
           <Button disabled={busy} onClick={() => setWriteConflict(null)}>{t('common.conflict.keepCurrent')}</Button>
@@ -622,16 +624,11 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
     </GuideDialog>
     <GuideDialog wide open={!!removalConflict} title={t('library.resources.removeMcpPlacementTitle')} hint={removalConflict ? t('library.resources.confirmRemoveMcpPlacement', { name: removalConflict.draft.name, tool: tools.find(tool => tool.id === removalConflict.result.toolId)?.name ?? removalConflict.result.toolId }) : undefined} onClose={() => setRemovalConflict(null)}>
       {removalConflict && <>
-        <ConflictCompare
+        <McpConflictCompare
           title={tools.find(tool => tool.id === removalConflict.result.toolId)?.name ?? removalConflict.result.toolId}
           banner={removalConflict.result.detail}
-          currentContent={JSON.stringify(removalConflict.result.existing, null, 2)}
-          nextContent={JSON.stringify(removalConflict.result.proposed, null, 2)}
-          format="json"
+          target={removalConflict.result}
           busy={busy}
-          actions={false}
-          onUseNext={() => undefined}
-          onKeepCurrent={() => undefined}
         />
         <div className="dialog-footer">
           <Button disabled={busy} onClick={() => setRemovalConflict(null)}>{t('common.conflict.keepCurrent')}</Button>
@@ -658,44 +655,55 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
         </div>
       </>}
     </GuideDialog>
-    <GuideDialog wide open={!!batchItems} title={t('tools.mcp.batchTitle')} hint={t('tools.mcp.batchLibraryHint')} onClose={() => { setBatchTools([]); void closeEditor(); }}>
-      {batchItems && (() => {
-        const mcpTools = tools.filter((tool) => tool.management?.mcp === true);
-        const batchTargetRequests = batchTools
-          .filter((toolId) => mcpTools.some((tool) => tool.id === toolId))
-          .map((toolId) => ({ toolId, scope: 'global' as const, projectPath: null, contextId: null, enabled: true }));
-        const targetPicker = !remoteTargetId && mcpTools.length > 0 ? <section className={styles.batchTargets} aria-label={t('library.mcpBatch.targetsTitle')}>
-          <div className={styles.batchTargetsHead}>
-            <strong>{t('library.mcpBatch.targetsTitle')}</strong>
-            <span>{t('library.mcpBatch.targetsHint')}</span>
-          </div>
-          <div className={styles.batchTargetList}>
-            {mcpTools.map((tool) => {
-              const checked = batchTools.includes(tool.id);
-              return <label key={tool.id} className={styles.batchTargetItem} data-checked={checked || undefined}>
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  onChange={(event) => setBatchTools((current) => event.target.checked ? [...new Set([...current, tool.id])] : current.filter((id) => id !== tool.id))}
-                />
-                <ToolIcon toolId={tool.id} size={18} />
-                <span>{tool.name}</span>
-              </label>;
-            })}
-          </div>
-        </section> : null;
-        return <McpBatchImport
-          items={batchItems}
-          reservedNames={definitions.map(item => item.name)}
-          targetPicker={targetPicker}
-          targetsKey={batchTargetRequests.map((item) => item.toolId).join(',')}
-          onCancel={() => { setBatchItems(null); setBatchTools([]); }}
-          onPreview={value => native.previewMcpDraft(value, batchTargetRequests)}
-          onCommit={(value, candidate, replace) => native.commitMcpDraft(value, candidate.targets.filter(item => item.status === 'ready' || replace && item.status === 'conflict').map(item => ({ toolId: item.toolId, scope: item.scope, projectPath: item.projectPath, contextId: item.contextId, enabled: true, baselineHash: item.baselineHash, previewToken: item.previewToken, allowReplace: replace && item.status === 'conflict' })))}
-          onDefinitionSaved={result => { keepDefinition(result.definition); void refreshPlacements(); setNotice(t('library.resources.saved')); }}
-          onComplete={() => { setImportSource(''); setBatchTools([]); }}
-        />;
-      })()}
-    </GuideDialog>
+    {batchItems && (() => {
+      const mcpTools = remoteTargetId ? [] : tools.filter((tool) => tool.management?.mcp === true);
+      const targetName = (id: string) => mcpTools.find(tool => tool.id === id)?.name ?? id;
+      const batchTargetRequests = batchTools
+        .filter((toolId) => mcpTools.some((tool) => tool.id === toolId))
+        .map((toolId) => ({ toolId, scope: 'global' as const, projectPath: null, contextId: null, enabled: true }));
+      const targetPicker = !remoteTargetId && mcpTools.length > 0 ? <section className={styles.batchTargets} aria-label={t('library.mcpBatch.targetsTitle')}>
+        <div className={styles.batchTargetsHead}>
+          <strong>{t('library.mcpBatch.targetsTitle')}</strong>
+          <span>{t('library.mcpBatch.targetsHint')}</span>
+        </div>
+        <div className={styles.batchTargetList}>
+          {mcpTools.map((tool) => {
+            const checked = batchTools.includes(tool.id);
+            return <label key={tool.id} className={styles.batchTargetItem} data-checked={checked || undefined}>
+              <input
+                type="checkbox"
+                checked={checked}
+                onChange={() => setBatchTools(current => current.includes(tool.id)
+                  ? current.filter(id => id !== tool.id) : [...current, tool.id])}
+              />
+              <ToolIcon toolId={tool.id} size={18} />
+              <span>{tool.name}</span>
+            </label>;
+          })}
+        </div>
+      </section> : null;
+      return <McpBatchImport
+        items={batchItems}
+        reservedNames={definitions.map(item => item.name)}
+        targetPicker={targetPicker}
+        targets={batchTargetRequests}
+        targetName={targetName}
+        hint={batchTargetRequests.length
+          ? t('tools.mcp.batchLibraryTargets', { names: batchTargetRequests.map(item => targetName(item.toolId)).join(' · ') })
+          : t('tools.mcp.batchLibraryHint')}
+        onBack={() => setBatchItems(null)}
+        onClose={() => void closeEditor()}
+        onFinish={() => {
+          setImportSource('');
+          setBatchTools([]);
+          setBatchItems(null);
+          if (!dirty) setDraft(null);
+        }}
+        onPreview={(value, targets) => native.previewMcpDraft(value, targets)}
+        onCommit={(value, targets) => native.commitMcpDraft(value, targets)}
+        onDefinitionSaved={result => keepDefinition(result.definition)}
+        onRefresh={() => void refreshPlacements()}
+      />;
+    })()}
   </>;
 }

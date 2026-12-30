@@ -2,6 +2,22 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BlockHeightIndex, parseTurnJump } from '../../src/features/records/virtualBlocks.ts';
 import { outlinePromptSummary, parsePromptDisplay } from '../../src/features/records/promptPreview.ts';
+import { historyQuestion, needsOriginal } from '../../src/adapters/historyPrompts.ts';
+
+test('history question extraction is adapter-owned, lossless for indentation and conservative about incomplete context', () => {
+  const request = '<USER_REQUEST>\r\n    Compare A and B\r\n</USER_REQUEST>';
+  const full = request + '\n<ADDITIONAL_METADATA>\nWorkspace\n</ADDITIONAL_METADATA>\nCommand reference';
+  const question = historyQuestion('antigravity', full);
+  assert.equal(question, '    Compare A and B');
+  assert.equal(needsOriginal(full, question, 'reference'), true);
+  assert.equal(needsOriginal(full, question, '  compare  '), false);
+  assert.equal(needsOriginal(full, question, 'unrelated'), false);
+  assert.equal(historyQuestion('other', full), null);
+  for (const text of ['Explain ' + full, request + request, request + ' other question', '<USER_REQUEST>unfinished',
+    '<USER_REQUEST>\n</USER_REQUEST>', request + '\n<ADDITIONAL_METADATA>unfinished']) {
+    assert.equal(historyQuestion('antigravity', text), null);
+  }
+});
 
 test('BlockHeightIndex computes O(log N) offsets, ranges, pinning and height deltas across 6,000 blocks', () => {
   const count = 6000;

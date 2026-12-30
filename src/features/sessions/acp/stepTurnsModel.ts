@@ -51,3 +51,30 @@ export function shownStepTurn(turns: readonly StepTurn[], processId: string | nu
   const chosen = processId ? turns.find((turn) => turn.segments.some((segment) => segment.id === processId)) : undefined;
   return chosen ?? turns[turns.length - 1] ?? null;
 }
+
+
+/** Rows displayed in the inspector. Folded access records count as steps, just like in
+ * the timeline. Notices and replies are already readable in the conversation itself. */
+type InspectorEntry = Extract<ProcessRichEntry, { kind: 'tool' | 'access' | 'message' | 'subagent' }>;
+export type InspectorStep = {
+  entry: InspectorEntry;
+  partStart?: string;
+  ended: boolean;
+  failed: boolean;
+};
+
+export function inspectorSteps(parts: readonly { id: string; ended: boolean; entries: readonly ProcessRichEntry[] }[]): InspectorStep[] {
+  const steps: InspectorStep[] = [];
+  for (const { id, ended, entries } of parts) {
+    let first = true;
+    for (const entry of entries) {
+      if (entry.kind !== 'tool' && entry.kind !== 'access' && entry.kind !== 'subagent'
+        && !(entry.kind === 'message' && entry.role === 'thought')) continue;
+      const failed = entry.kind === 'tool' ? entry.status === 'failed'
+        : entry.kind === 'subagent' && (entry.item.state === 'failed' || entry.item.stopReason === 'failed');
+      steps.push({ entry, partStart: first ? id : undefined, ended, failed });
+      first = false;
+    }
+  }
+  return steps;
+}

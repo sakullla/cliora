@@ -101,7 +101,7 @@ test('R1: Home project card prefills Worktree launcher with inline controls, @/s
   await launcher.locator('input[type="file"]').setInputFiles({
     name: 'diagram.png',
     mimeType: 'image/png',
-    buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII=', 'base64'),
   });
   await expect(launcher.locator('[data-launcher-attachments]')).toBeVisible();
   await expect(launcher.locator('[data-launcher-attachments-blocked]')).toBeVisible();
@@ -445,6 +445,10 @@ test('R6 & R7: Twiglane verified delivery banner triggers clean Worktree close, 
       if (cmd === 'twiglane_review_state' && args?.sessionId === 's1') {
         return (window as unknown as { __testReviewState?: unknown }).__testReviewState ?? null;
       }
+      if (cmd === 'close_workbench_session' && args?.sessionId === 's1' && !(window as any).__retriedClose) {
+        (window as any).__retriedClose = true;
+        throw new Error('The session did not close');
+      }
       if (cmd === 'workbench_code_status' && args?.sessionId === 's1') {
         return (window as unknown as { __testCodeStatus?: unknown }).__testCodeStatus ?? null;
       }
@@ -467,6 +471,9 @@ test('R6 & R7: Twiglane verified delivery banner triggers clean Worktree close, 
   const closeDialog = page.locator('[data-worktree-close-dialog]');
   await expect(closeDialog).toBeVisible();
   await expect(closeDialog).toHaveAttribute('data-state', 'clean');
+  await closeDialog.locator('[data-worktree-close-and-clean]').click();
+  await expect(closeDialog.getByRole('alert')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__cleanups ?? [])).toEqual([]);
   await closeDialog.locator('[data-worktree-close-and-clean]').click();
   await expect(closeDialog).toHaveCount(0);
   await expect.poll(async () => page.evaluate(() => (window as unknown as { __cleanups?: Array<{ path: string; confirm: boolean }> }).__cleanups ?? [])).toEqual([
@@ -493,6 +500,15 @@ test('R6 & R7: Twiglane verified delivery banner triggers clean Worktree close, 
   // Confirming secondary checkbox enables force discard and invokes cleanup_worktree(confirm: true).
   await closeDialog.locator('[data-worktree-force-check]').check();
   await expect(forceBtn).toBeEnabled();
+  await page.evaluate(() => {
+    (window as any).__worktreeInspections['C:/repos/.worktrees/app-dirty'].dirtyFiles.push('src/later.ts');
+  });
+  await forceBtn.click();
+  await expect(closeDialog.getByRole('alert')).toContainText('工作树状态已变化');
+  await expect(closeDialog).toContainText('src/later.ts');
+  await expect(dirtyRow).toBeVisible();
+  await expect(forceBtn).toBeDisabled();
+  await closeDialog.locator('[data-worktree-force-check]').check();
   await forceBtn.click();
   await expect(closeDialog).toHaveCount(0);
   await expect.poll(async () => page.evaluate(() => (window as unknown as { __cleanups?: Array<{ path: string; confirm: boolean }> }).__cleanups ?? [])).toEqual([

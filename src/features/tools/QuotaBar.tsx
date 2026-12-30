@@ -6,6 +6,7 @@ import styles from './QuotaBar.module.css';
 
 export function QuotaBar({
   label,
+  shortLabel,
   percent,
   left,
   used,
@@ -17,8 +18,9 @@ export function QuotaBar({
   note,
 }: {
   label?: string;
+  shortLabel?: string;
   percent: number | null;
-  /** What is left leads, what is used follows it. The bar shows what is left; its value for assistive technology stays the used share. */
+  /** What is left leads, what is used follows it. The bar and its accessible value both report what is left. */
   left?: string;
   used?: string;
   /** Anything but normal is named and marked beside the value, not only colored. */
@@ -35,7 +37,7 @@ export function QuotaBar({
   const clamped = percent === null ? null : Math.min(100, Math.max(0, percent));
   // Semantic meter tone: abundant remaining (>=60% left) reads Emerald, active usage reads Cobalt,
   // low capacity reads Amber, and exhausted/over reads Rose.
-  const health = level === 'over' || level === 'spent' ? 'critical'
+  const health = level === 'over' || level === 'spent' || level === 'expired' ? 'critical'
     : level === 'near' ? 'near'
       : clamped !== null && clamped <= 40 ? 'abundant'
         : 'normal';
@@ -46,15 +48,19 @@ export function QuotaBar({
       aria-label={ariaLabel}
       aria-valuemin={0}
       aria-valuemax={100}
-      aria-valuenow={Math.round(clamped * 10) / 10}
+      aria-valuenow={Math.round((100 - clamped) * 10) / 10}
       aria-valuetext={[left, used, level !== 'normal' && t(`tools.quota.level.${level}`)].filter(Boolean).join(' · ') || undefined}
     >
       <span className={styles.fill} style={{ width: `${100 - clamped}%` }} />
     </div>
   );
-  const warning = level !== 'normal' && <span className={styles.level}><Icon name={level === 'near' ? 'info' : level === 'spent' ? 'ban' : 'alert'} size={12} />{t(`tools.quota.level.${level}`)}</span>;
+  const warning = level !== 'normal' && <span className={styles.level}><Icon name={level === 'near' ? 'info' : level === 'spent' ? 'ban' : 'alert'} size={12} /><span title={t(`tools.quota.level.${level}`)}>{t(`tools.quota.level.${level}`)}</span></span>;
+  const displayLabel = shortLabel ?? label ?? '';
+  const divider = displayLabel.lastIndexOf(' · ');
   if (inline) return <div className={styles.line} data-level={level} data-health={health} data-unlimited={unlimited || undefined}>
-    {label && <span className={styles.label} title={label}>{label}</span>}
+    {label && <span className={styles.label} title={label}>
+      {divider > 0 ? <><span>{displayLabel.slice(0, divider)}</span><span>{displayLabel.slice(divider)}</span></> : displayLabel}
+    </span>}
     {track || <span className={styles.noTrack} data-unlimited={unlimited || undefined} aria-hidden="true" />}
     <span className={styles.value} data-unlimited={unlimited || undefined} title={[left, used].filter(Boolean).join(' · ')}><strong>{left || used}</strong>{left && used && <><span className="sr-only"> · </span><span className="sr-only">{used}</span></>}</span>
     <span className={styles.note}>{warning}{note}</span>

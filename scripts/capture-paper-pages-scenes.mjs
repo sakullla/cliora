@@ -62,7 +62,9 @@ function settingsOverrides(data) {
     hostFingerprint: 'A1B2-C3D4-E5F6-0718', running: !data.listenError, listenAddr: data.listenError ? null : '0.0.0.0:37219', listenError: data.listenError ?? null,
     endpoints: data.listenError ? [] : [{ kind: 'lan', url: 'ws://192.168.1.42:37219/ws', priority: 10 }, { kind: 'tailscale', url: 'ws://100.88.12.5:37219/ws', priority: 20 }],
     relay: { state: 'disabled', error: null, url: null, roomId: null }, quickTunnel: { available: true, binaryPath: '/usr/local/bin/cloudflared', state: 'idle', publicUrl: null, error: null, startedAt: null },
-    webBundleEmbedded: true, activeConnections: [], activeDeviceCount: 1, pairedDeviceCount: 3, pendingSecretApprovals: 0,
+    webBundleEmbedded: true, activeConnections: data.listenError ? [] : [
+      { connectionId: 'conn-1', deviceId: 'd1', deviceName: devices[0].name, transport: 'lan', connectedAt: now - 120 },
+    ], activeDeviceCount: data.listenError ? 0 : 1, pairedDeviceCount: devices.length, pendingSecretApprovals: 0,
   };
   internals.invoke = async (command, args = {}) => {
     if (command === 'mobile_remote_status') return status;

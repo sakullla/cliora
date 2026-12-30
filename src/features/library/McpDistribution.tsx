@@ -1,7 +1,7 @@
 import { mcpWriteState, useResourceContexts, useAccountLabels, type McpWriteState } from './resourceContexts';
 import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ConflictCompare } from '../../components/configuration/ConflictCompare';
+import { McpConflictCompare } from '../../components/mcp/McpConflictCompare';
 import { FilterSelect } from '../../components/FilterSelect';
 import { native } from '../../lib/native';
 import { shortPath, displayPath } from '../../lib/paths';
@@ -332,14 +332,9 @@ export const McpDistribution = forwardRef<McpDistributeHandle, {
           {item.path && <code title={displayPath(item.path)}>{displayPath(item.path)}</code>}
         </div>
         {item.detail && <p>{item.detail}</p>}
-        {(item.existing !== null || item.proposed !== null) && <ConflictCompare
-          currentContent={item.existing === null ? 'null' : JSON.stringify(item.existing, null, 2)}
-          nextContent={item.proposed === null ? 'null' : JSON.stringify(item.proposed, null, 2)}
-          format="json"
-          actions={false}
-          labels={{ current: t('tools.mcp.conflictCurrent'), next: t('library.distribute.writtenMcp') }}
-          onUseNext={() => undefined}
-          onKeepCurrent={() => undefined}
+        {(item.existing !== null || item.proposed !== null) && <McpConflictCompare
+          target={item}
+          nextLabel={t('library.distribute.writtenMcp')}
         />}
       </div>)}
     </div>}

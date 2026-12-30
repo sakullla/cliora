@@ -23,7 +23,7 @@ export const homeMemory: {
   /** The last tray repair this page took on; App keeps the request after the page is left. */
   handledRepair?: number;
   /** Unsent tasks stay with the device where they were written, in memory only. */
-  drafts: Map<string, { identity: string; text: string; place: string; tool: string; branch: string; environment?: LaunchEnvironmentSelection }>;
+  drafts: Map<string, { identity: string; text: string; place: string; tool: string; branch: string; interaction?: 'terminal' | 'acp'; environment?: LaunchEnvironmentSelection }>;
   /** The business projects behind the composer's choices. */
   workspaces?: BusinessWorkspace[];
   /** Branches of standalone directories. */

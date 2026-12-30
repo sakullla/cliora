@@ -1,0 +1,10 @@
+/* Consumers with an established search treatment can override this in their own surface. */
+:where(.hit) {
+  color: var(--accent-ink);
+  background: transparent;
+  font-weight: var(--fw-semibold);
+  text-decoration: underline;
+  text-decoration-color: var(--accent-line);
+  text-underline-offset: .2em;
+  text-decoration-thickness: 2px;
+}

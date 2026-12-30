@@ -179,3 +179,88 @@ test('R2: a streamed code block keeps its node and inner scroll, and a closed re
 /** Ways to leave the conversation with find open, and to come back to it. Every way sees both places and both
     step counts; the four pairs, and the requests after either place, are spread over the ways. */
 
+test('long replies navigate real headings by keyboard, retain the reading position and stay clear of the sticky outline', async ({ page }) => {
+  const sections = Array.from({ length: 10 }, (_, i) => [
+    `## ${i === 2 || i === 4 ? '实施方法' : '第 ' + (i + 1) + ' 章'}`, paragraph(i), paragraph(i + 1), paragraph(i + 2),
+    '```sh\n# 这里不是一个标题\n```',
+  ].join('\n\n'));
+  const turn = [userMessage('u1', '给我写一份完整说明', 'turn-1'), agentMessage('manual', ['简介', ...sections].join('\n\n'))];
+  await installAcpMock(page, { conversations: [
+    snapshot({ id: 'a1', timeline: turn }),
+    snapshot({ id: 'a2', timeline: [agentMessage('short', '## 开始\n\n准备好了\n\n## 继续\n\n下一步')] }),
+  ] });
+  await openWorkbench(page);
+  const log = page.locator('[data-acp-body=a1] [role=log]');
+  const outline = log.locator('[data-acp-reply-outline]');
+  const select = outline.locator('[data-select-trigger]');
+  const headings = log.locator('[data-tone=chat] [data-anchor]');
+  const menu = page.locator('[data-select-panel]');
+  const assertHeading = async (index: number) => {
+    await expect(select).toHaveAttribute('data-value', String(index));
+    await settled(log);
+    const heading = headings.nth(index - 1);
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    const nav = (await outline.boundingBox())!;
+    const top = (await heading.boundingBox())!.y;
+    expect(top).toBeGreaterThanOrEqual(nav.y + nav.height);
+    expect(top).toBeLessThan(nav.y + nav.height + 18);
+  };
+  await expect(select).toBeVisible();
+  await expect(headings).toHaveCount(10);
+  await settled(log);
+  await select.click();
+  await expect(menu.getByRole('option')).toHaveCount(12);
+  const search = menu.getByRole('textbox');
+  await search.fill('实施方法');
+  await expect(menu.getByRole('option')).toHaveCount(2);
+  await search.press('ArrowDown');
+  await search.press('Enter');
+  await assertHeading(5);
+  await expect(select).toBeFocused();
+  await outline.locator('[data-acp-reply-previous]').click();
+  await assertHeading(4);
+  await outline.locator('[data-acp-reply-next]').click();
+  await assertHeading(5);
+
+  await page.evaluate((timeline) => (window as any).__acpSessionState('a1', { seq: 3, timeline }),
+    [...turn, userMessage('u2', '补充说明', 'turn-2'), agentMessage('answer', paragraph(3), { turnId: 'turn-2' })]);
+  await expect(page.locator('[data-acp-jump-latest]')).toBeVisible();
+  await assertHeading(5);
+  await page.locator('[role=tab][data-session-id=a2]').click();
+  await expect(page.locator('[data-acp-body=a2] [data-acp-reply-outline]')).toHaveCount(0);
+  await page.locator('[role=tab][data-session-id=a1]').click();
+  await expect(select).toBeVisible();
+  await assertHeading(5);
+
+  await page.setViewportSize({ width: 720, height: 480 });
+  await select.press('Home');
+  await expect(select).toHaveAttribute('data-value', '0');
+  await expect(log.getByText('简介', { exact: true })).toBeInViewport();
+  await select.click();
+  await menu.locator('[role=option][data-value="4"]').click();
+  await assertHeading(4);
+  const jump = page.locator('[data-acp-jump-latest]');
+  await expect(jump).toHaveAccessibleName(/回到最新/);
+  const jumpBox = (await jump.boundingBox())!;
+  expect(jumpBox.x).toBeGreaterThan(600);
+  expect(jumpBox.width).toBeLessThan(80);
+  await select.press('End');
+  const fold = log.locator('[data-item-id=manual] [data-acp-agent-fold]');
+  await expect(fold).toBeInViewport();
+  await fold.click();
+  await expect(outline).toHaveCount(0);
+  await expect(fold).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('a long reply without headings can return directly to the first paragraph', async ({ page }) => {
+  const body = Array.from({ length: 28 }, (_, i) => paragraph(i)).join('\n\n');
+  const log = await openLong(page, [userMessage('u1', '正文', 'turn-1'), agentMessage('plain', body)]);
+  await expect(log.locator('[data-acp-reply-outline]')).toBeHidden();
+  const start = log.locator('[data-acp-reply-start]');
+  await expect(start).toBeInViewport();
+  await start.click();
+  await expect(log).toBeFocused();
+  await expect(log.getByText(paragraph(0), { exact: true })).toBeInViewport();
+  await page.locator('[data-acp-jump-latest]').click();
+  await expect.poll(() => distance(log)).toBeLessThanOrEqual(2);
+});

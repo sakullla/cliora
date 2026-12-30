@@ -49,6 +49,8 @@ import {
 } from './followModeModel';
 import { displayPath } from './acpView';
 import {
+  CHANGED_FILES_FILTER_THRESHOLD,
+  fileHighlightQuery,
   createChangedFilesExtractor,
   extractChangedFiles,
   filterChangedFiles,
@@ -73,7 +75,6 @@ import styles from './AcpInspector.module.css';
 
 export type { AcpFilesScope };
 
-const INSPECTOR_FILES_FILTER_THRESHOLD = 10;
 const EMPTY_TIMELINE: readonly AcpTimelineItem[] = [];
 
 /** Per-pane right drawer has ONLY 2 clean views: Changes & Diff, or Steps & Subagents. */
@@ -220,7 +221,8 @@ export const AcpInspector = memo(function AcpInspector({
   const [resizing, setResizing] = useState(false);
 
   const [filesScope, setFilesScope] = useState<AcpFilesScope | null>(null);
-  const [filesFilter, setFilesFilter] = useState('');
+  const [fileQueries, setFileQueries] = useState<Partial<Record<AcpFilesScope, string>>>({});
+  const fileSearchRef = useRef<HTMLInputElement>(null);
   const [openingTwiglane, setOpeningTwiglane] = useState(false);
   const [actionError, setActionError] = useState('');
   const [actionErrorKind, setActionErrorKind] = useState<'' | 'twiglane'>('');
@@ -314,15 +316,23 @@ export const AcpInspector = memo(function AcpInspector({
   }), [worktreeEntries, filesSection]);
   const scopedFiles = filesByScope[effectiveFilesScope];
 
-  const canFilterFiles = scopedFiles.length > INSPECTOR_FILES_FILTER_THRESHOLD;
+  const filesFilter = fileQueries[effectiveFilesScope] ?? '';
+  const canFilterFiles = scopedFiles.length > CHANGED_FILES_FILTER_THRESHOLD || Boolean(filesFilter);
+  function setFileQuery(scope: AcpFilesScope, value: string) {
+    setFileQueries(previous => ({ ...previous, [scope]: value }));
+  }
   const filteringFiles = canFilterFiles && Boolean(filesFilter.trim());
-  const filteredFiles = useMemo(
-    () => (filteringFiles
-      ? filterChangedFiles(scopedFiles, filesFilter, snapshot.directory, (path) => (
-        changedFileLabel(changedFilePath(snapshot.directory, repositoryRoot, path, effectiveFilesScope === 'worktree'))
+  function matchingFiles(scope: AcpFilesScope) {
+    const query = fileQueries[scope];
+    return query?.trim()
+      ? filterChangedFiles(filesByScope[scope], query, snapshot.directory, (path) => (
+        changedFileLabel(changedFilePath(snapshot.directory, repositoryRoot, path, scope === 'worktree'))
       ))
-      : scopedFiles),
-    [scopedFiles, filteringFiles, filesFilter, snapshot.directory, repositoryRoot, effectiveFilesScope],
+      : filesByScope[scope];
+  }
+  const filteredFiles = useMemo(
+    () => matchingFiles(effectiveFilesScope),
+    [filesByScope, fileQueries, snapshot.directory, repositoryRoot, effectiveFilesScope],
   );
 
   // Follow Mode auto-tracking when agent edits files while drawer is open on changes view.
@@ -429,7 +439,7 @@ export const AcpInspector = memo(function AcpInspector({
     const list = asideRef.current;
     if (!list) return;
     const file = list.querySelector<HTMLButtonElement>(`[data-acp-inspector-file="${CSS.escape(path)}"]`);
-    (file ?? list.querySelector<HTMLButtonElement>('[data-acp-inspector-close]'))?.focus();
+    (file ?? fileSearchRef.current ?? list.querySelector<HTMLButtonElement>('[data-acp-inspector-close]'))?.focus();
   }, [diffActive]);
   // Only the overview is resizable: a diff covers the whole conversation pane.
   const resolvedWidth = clampInspectorWidth(
@@ -634,6 +644,7 @@ export const AcpInspector = memo(function AcpInspector({
           }
         }}
         onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === 'Escape' && !diffActive) {
             event.preventDefault();
             closeView();
@@ -664,9 +675,12 @@ export const AcpInspector = memo(function AcpInspector({
               embedded
               files={resolvedDiffFiles}
               activePath={activeDiffPath}
+              fileQuery={fileQueries[diffState.scope] ?? ''}
+              onFileQueryChange={(query) => setFileQuery(diffState.scope, query)}
               directory={snapshot.directory}
               onBackToOverview={() => {
                 returnToFile.current = activeDiffPath;
+                setFilesScope(diffState.scope);
                 onOpenOverview();
               }}
               scope={diffState.scope}
@@ -687,7 +701,13 @@ export const AcpInspector = memo(function AcpInspector({
               onChangeScope={(nextScope, path) => {
                 setFilesScope(nextScope);
                 const nextFiles = filesByScope[nextScope];
-                if (path && followState.enabled) pauseFollowByUser();
+                const matches = matchingFiles(nextScope);
+                if (path) {
+                  // A comment may point outside the target scope's saved filter.
+                  // Leave the originating list untouched for the return trip.
+                  if (!matches.some(file => file.path === path)) setFileQuery(nextScope, '');
+                  if (followState.enabled) pauseFollowByUser();
+                }
                 if (nextFiles.length === 0) {
                   onDiffStateChange(null);
                 } else {
@@ -695,7 +715,7 @@ export const AcpInspector = memo(function AcpInspector({
                     scope: nextScope,
                     segmentId: null,
                     files: nextScope === 'worktree' ? worktreeEntries : undefined,
-                    activePath: path ?? nextFiles[0]?.path ?? null,
+                    activePath: path ?? matches.find(file => file.path === activeDiffPath)?.path ?? matches[0]?.path ?? nextFiles[0].path,
                   });
                 }
               }}
@@ -888,8 +908,24 @@ export const AcpInspector = memo(function AcpInspector({
                       label={t('sessions.acpDiffDrawerFilter')}
                       placeholder={t('sessions.acpDiffDrawerFilter')}
                       value={filesFilter}
-                      onChange={setFilesFilter}
+                      inputRef={fileSearchRef}
+                      onChange={(value) => setFileQuery(effectiveFilesScope, value)}
+                      onKeyDown={(event) => {
+                        if (!filteredFiles.length || event.altKey || event.ctrlKey || event.metaKey) return;
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          if (!event.repeat) openFileDiff(filteredFiles[0].path);
+                        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          const rows = asideRef.current?.querySelectorAll<HTMLButtonElement>('[data-acp-inspector-file]');
+                          if (rows?.length) rows[event.key === 'ArrowDown' ? 0 : rows.length - 1].focus();
+                        }
+                      }}
                     />
+                    {filteringFiles && <span className={styles.fileCount} role="status">
+                      {t('sessions.acpDiffFileMatches', { count: filteredFiles.length })}
+                    </span>}
                   </div>
                 )}
 
@@ -914,13 +950,31 @@ export const AcpInspector = memo(function AcpInspector({
                       <p>{worktreeUnavailableMessage(worktreeChanges.reason, isZh)}</p>
                     </div>
                   ) : filteredFiles.length > 0 ? (
-                    <div className={styles.fileList} data-acp-inspector-file-list="">
+                    <div className={styles.fileList} data-acp-inspector-file-list="" onKeyDown={(event) => {
+                      if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
+                        || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                      const rows = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-acp-inspector-file]'));
+                      const current = rows.indexOf(event.target as HTMLButtonElement);
+                      if (current < 0) return;
+                      const last = rows.length - 1;
+                      let target: number;
+                      if (event.key === 'Home') target = 0;
+                      else if (event.key === 'End') target = last;
+                      else if (event.key === 'ArrowUp') target = current - 1;
+                      else if (event.key === 'ArrowDown') target = Math.min(last, current + 1);
+                      else if (event.key === 'Escape' && filteringFiles) target = -1;
+                      else return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      (target < 0 ? fileSearchRef.current ?? rows[0] : rows[target])?.focus();
+                    }}>
                       {filteredFiles.map((entry) => (
                         <AcpFileRow
                           key={entry.path}
                           entry={entry}
                           directory={snapshot.directory}
                           owner="inspector"
+                          query={filteringFiles ? fileHighlightQuery(filesFilter) : undefined}
                           fromRoot={effectiveFilesScope === 'worktree'}
                           untracked={effectiveFilesScope === 'worktree' && untrackedPaths.has(entry.path)}
                           onOpen={openFileDiff}

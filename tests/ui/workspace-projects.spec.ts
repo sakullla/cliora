@@ -426,6 +426,10 @@ const repositoryLayouts = (page: Page, views: string[] = ['list'], widths: numbe
       const outer = row.getBoundingClientRect();
       // The actions lie over the end of the line while it is in use. The start of the name stays beside them.
       const overlay = row.querySelector<HTMLElement>('[class*="overlay"]')!.getBoundingClientRect();
+      if (picker) {
+        const box = picker.getBoundingClientRect();
+        if (box.right > overlay.left + 1 && box.bottom > overlay.top + 1 && box.top < overlay.bottom - 1) wrong.push(`${id}: the actions cover the checkout picker`);
+      }
       const start = name.getBoundingClientRect();
       if (overlay.right > outer.right + 1 || overlay.left < outer.left - 1) wrong.push(`${id}: the actions leave their row`);
       const button = row.querySelector('[data-row-primary]')?.getBoundingClientRect();

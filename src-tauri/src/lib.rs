@@ -332,6 +332,7 @@ pub fn run() {
             commands::get_history_scan_progress,
             commands::list_history_scans,
             commands::list_history_sessions,
+            commands::history_search_previews,
             commands::get_history_session,
             commands::set_history_favorite,
             commands::set_history_project,

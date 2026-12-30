@@ -1,6 +1,6 @@
 import { useRemoteReads, RemoteReadStatus } from '../../lib/remoteReads';
 import { BoundedCache } from '../../lib/boundedCache';
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -104,7 +104,6 @@ function profileLabel(name: string, connection: { model?: string | null } | null
 
 type SwitchableProfile = { id: string; name: string; connection: { model?: string | null } | null | undefined };
 
-
 function ProfileMenu({ label, profiles, selected, appliedCurrent, disabled, title, onSwitch }: {
   label: string;
   profiles: SwitchableProfile[];
@@ -116,24 +115,12 @@ function ProfileMenu({ label, profiles, selected, appliedCurrent, disabled, titl
 }) {
   const { t } = useTranslation();
   const options: FilterSelectOption[] = profiles.map((item) => ({ value: item.id, label: item.name, detail: item.connection?.model?.trim() || undefined, note: item.id === selected?.id && !appliedCurrent ? t('home.tools.pendingChanges') : undefined }));
-  const selectedIndex = profiles.findIndex((item) => item.id === selected?.id);
-
-  function move(direction: -1 | 1) {
-    if (disabled || profiles.length < 2) return;
-    const index = selectedIndex < 0 ? 0 : selectedIndex;
-    const next = profiles[(index + direction + profiles.length) % profiles.length];
-    if (next && (next.id !== selected?.id || !appliedCurrent)) onSwitch(next.id);
-  }
-
-  function onTriggerKey(event: KeyboardEvent<HTMLButtonElement>) {
-    if (event.key === 'ArrowLeft') { event.preventDefault(); move(-1); return; }
-    if (event.key === 'ArrowRight') { event.preventDefault(); move(1); return; }
-  }
-
-  // One line like the chip group: the model stays in the tooltip and the open list.
-  const hover = [selected ? profileLabel(selected.name, selected.connection) : '', title].filter(Boolean).join(t('home.tools.titleSeparator'));
+  // A choice writes native files. Moving focus must never apply another profile.
+  const pending = !!selected && !appliedCurrent;
+  const hover = [selected ? profileLabel(selected.name, selected.connection) : '', pending && t('home.tools.pendingChanges'), title].filter(Boolean).join(t('home.tools.titleSeparator'));
   return <div className={styles.switcher}>
-    <FilterSelect className={styles.switchSelect} label={label} value={selected?.id ?? ''} options={options} placeholder={t('home.tools.pickProfile')} disabled={disabled} title={hover || undefined} variant="quiet" triggerDetail={false} searchLabel={t('home.tools.searchProfile')} searchPlaceholder={t('home.tools.searchProfilePlaceholder')} onChange={(value) => { if (value !== selected?.id || !appliedCurrent) onSwitch(value); }} onTriggerKeyDown={onTriggerKey} />
+    <FilterSelect className={styles.switchSelect} label={label} value={selected?.id ?? ''} options={options} placeholder={t('home.tools.pickProfile')} disabled={disabled} title={hover || undefined} variant="quiet" triggerDetail={false} searchLabel={t('home.tools.searchProfile')} searchPlaceholder={t('home.tools.searchProfilePlaceholder')} onChange={(value) => { if (value !== selected?.id || !appliedCurrent) onSwitch(value); }} />
+    {pending && <span className={styles.pending} title={t('home.tools.pendingChanges')} role="img" aria-label={t('home.tools.pendingChanges')}><Icon name="clock" size={14} /></span>}
   </div>;
 }
 
@@ -155,7 +142,7 @@ export function ManagedTools({ tools, launchPreferences, visible = true, remoteT
   const remoteReads = useRemoteReads(remoteTargetId, tools.map(item => item.id).join('|'), visible);
   const native = remoteReads.native;
   const [states, setStates] = useState<Record<string, Loaded>>(() => Object.fromEntries(tools.flatMap((tool) => {
-    const cached = rememberedHome.get(tool.id);
+    const cached = remoteTargetId === 'local' ? rememberedHome.get(tool.id) : null;
     const workspace = cached ?? null;
     return workspace ? [[tool.id, { workspace, error: null, busy: false, activity: null, notice: null }]] : [];
   })));
@@ -563,7 +550,8 @@ export function ManagedTools({ tools, launchPreferences, visible = true, remoteT
       const selected = profiles.find((item) => item.id === workspace?.binding?.profileId);
       const appliedCurrent = !!selected && workspace?.binding?.profileVersion === selected.version;
       const installed = isRemote ? remote?.installed === true : !!workspace?.probe.selectedPath;
-      const probeFailed = isRemote ? remote !== undefined && remote?.installed === false : workspace?.probe.installations.some(item => item.status === 'probe_failed');
+      const failedProbe = !isRemote && !installed && workspace?.probe.installations.find(item => item.status === 'probe_failed');
+      const failedCheck = !!(failedProbe || loaded?.error || remote?.detail);
       const writable = workspace?.probe.nativeWrites.state === 'supported';
       const launchMode = preferredLaunchMode(launchSettings, 'cli', preferredYoloAvailable(tool, launchSettings, { remote: isRemote }));
       const desktop = tool.launchForm === 'desktop';
@@ -577,12 +565,14 @@ export function ManagedTools({ tools, launchPreferences, visible = true, remoteT
         ? lineNotice('error', t('home.tools.probeFailedNotice', { name: tool.name }), remote.detail)
         : loaded?.error
         ? lineNotice('error', t('home.tools.probeFailedNotice', { name: tool.name }), loaded.error)
+        : failedProbe
+        ? lineNotice('error', t('home.tools.probeFailedNotice', { name: tool.name }), failedProbe.detail ?? '')
         : loaded?.activity === 'apply'
           ? lineNotice('pending', t('home.tools.applying', { name: tool.name }))
           : loaded?.notice ?? null;
       const statusState: 'ok' | 'warn' | 'error' | 'loading' | 'missing' = isRemote
         ? remoteChecking.has(tool.id) ? 'loading' : installed ? 'ok' : remote?.detail ? 'error' : remote ? 'missing' : 'loading'
-        : checking.has(tool.id) && !installed ? 'loading' : loaded?.error ? 'error' : !workspace ? 'loading' : installed ? 'ok' : probeFailed ? 'warn' : 'missing';
+        : checking.has(tool.id) && !installed ? 'loading' : loaded?.error ? 'error' : !workspace ? 'loading' : installed ? 'ok' : failedProbe ? 'warn' : 'missing';
       const version = statusState !== 'ok' ? null : isRemote ? remote?.version || null : workspace?.probe.installations.find((item) => item.path === workspace.probe.selectedPath)?.version ?? null;
       const status = version
         ? <span className={styles.version} data-status="managedTool.ok" title={t('home.tools.versionTitle', { version })}>{version}</span>
@@ -590,8 +580,13 @@ export function ManagedTools({ tools, launchPreferences, visible = true, remoteT
       // Install guidance and the edit entry after a failure are recovery paths, so they stay on the row;
       // for a healthy tool the edit entry sits in the row menu.
       const recovery = (workspace && !installed) || !!loaded?.error || line?.tone === 'error';
-      const configureLabel = workspace && !installed ? t('home.tools.goInstall') : t('home.tools.editConfig');
+      const configureLabel = workspace && !installed && !failedCheck ? t('home.tools.goInstall') : t('home.tools.editConfig');
       const openConfig = () => onOpenTool(tool.id, { resource: 'config' });
+      const createProfile = !isRemote && installed && workspace && !loaded?.error && !profiles.length
+        && tool.nativeConfig?.state !== 'unsupported' && tool.nativeConfig?.state !== 'planned'
+        ? () => onOpenTool(tool.id, { create: true }) : null;
+      const openLabel = t('home.tools.openNamed', { name: tool.name });
+      const versionTitle = version ? `${openLabel} · ${t('home.tools.versionTitle', { version })}` : openLabel;
       const chooseDir = () => void launchTool(tool.id, true);
       const checkingNow = checking.has(tool.id) || remoteChecking.has(tool.id);
       const checkable = isRemote ? !!remote?.detail || !installed : !installed && (!!workspace || !!loaded?.error);
@@ -601,23 +596,31 @@ export function ManagedTools({ tools, launchPreferences, visible = true, remoteT
         <button key="star" type="button" role="menuitem" onClick={() => toggleFavorite(tool.id)}><Icon name="star" size={14} /><span>{favorites.includes(tool.id) ? t('home.tools.unfavoriteTitle') : t('home.tools.favoriteTitle')}</span></button>,
         !desktop && <button key="dir" type="button" role="menuitem" disabled={!installed || !!loaded?.busy} onClick={chooseDir}><Icon name="folder" size={14} /><span>{t('home.tools.chooseOtherDir')}</span></button>,
         !desktop && rememberedDir && <button key="clear" type="button" role="menuitem" onClick={() => clearRememberedDir(tool.id)}><Icon name="close" size={14} /><span>{t('home.tools.clearRememberedDir')}</span></button>,
-        installed && workspace && !loaded?.error && profiles.length === 0 && <button key="new" type="button" role="menuitem" onClick={() => onOpenTool(tool.id, { create: true })}><Icon name="plus" size={14} /><span>{t('home.tools.newProfile')}</span></button>,
+        createProfile && <button key="new" type="button" role="menuitem" onClick={createProfile}><Icon name="plus" size={14} /><span>{t('home.tools.newProfile')}</span></button>,
         !recovery && <button key="config" type="button" role="menuitem" onClick={openConfig}><Icon name="sliders" size={14} /><span>{t('home.tools.editConfigItem')}</span></button>,
       ].filter(Boolean);
       return <div className={styles.row} data-tool-row data-attention={!!line || undefined} data-missing={(!line && recovery) || undefined} key={tool.id}>
-        <div className={styles.name}><ToolIcon toolId={tool.id} size={18} /><strong title={version ? `${tool.name} · ${t('home.tools.versionTitle', { version })}` : tool.name}>{tool.name}</strong>{favorites.includes(tool.id) && <span className={styles.pinned} aria-hidden="true"><Icon name="star" size={12} /></span>}</div>
+        <button type="button" className={styles.name} aria-label={openLabel} title={versionTitle} onClick={openConfig}>
+          <ToolIcon toolId={tool.id} size={20} /><strong>{tool.name}</strong>
+          {favorites.includes(tool.id) && <span className={styles.pinned} aria-hidden="true"><Icon name="star" size={12} /></span>}
+        </button>
         <div className={styles.switch}>
           {loaded?.error ? null
             : !workspace ? (nativeAvailable ? <><span className="sr-only">{t('home.tools.loadingConfig')}</span><span className={styles.loadingBar} aria-hidden="true" /></> : <span className={styles.unset}>{t('home.tools.nativeOnly')}</span>)
             : profiles.length ? <ProfileMenu label={t('home.tools.switchProfileLabel', { name: tool.name })} profiles={profiles} selected={selected} appliedCurrent={appliedCurrent} disabled={!!loaded?.busy || !writable || !!waits} title={switchTitle} onSwitch={(profileId) => void switchProfile(tool.id, profileId)} />
-            : !installed ? null : <span className={styles.unset} title={!writable ? switchTitle : undefined}>{t('home.tools.unconfigured')}</span>}
+            : !installed ? null
+            : isRemote ? <span className={styles.unset} title={remote?.executable}>{remote?.executable}</span>
+            : createProfile ? <button type="button" className={styles.create} onClick={createProfile}
+                title={t('home.tools.newProfile')} aria-label={t('home.tools.createNamed', { name: tool.name })}>
+                <Icon name="plus" size={13} /><span>{t('home.tools.newProfile')}</span>
+              </button>
+            : <span className={styles.unset} title={switchTitle}>{t('home.tools.unconfigured')}</span>}
         </div>
         <div className={styles.status}>{status}</div>
         <div className={styles.rowActions}>
           <button type="button" className={styles.favorite} aria-pressed={favorites.includes(tool.id)} aria-label={t('home.tools.favorite', { name: tool.name })} title={favorites.includes(tool.id) ? t('home.tools.unfavoriteTitle') : t('home.tools.favoriteTitle')} onClick={() => toggleFavorite(tool.id)}><Icon name="star" size={14} /></button>
           {!desktop && installed && <SessionEnvPicker compact variant="quiet" value={toolEnvs[tool.id] ?? emptyEnvironmentSelection()} onChange={(next) => { setToolEnvs((prev) => ({ ...prev, [tool.id]: next })); setToolSkippedKeys((prev) => ({ ...prev, [tool.id]: [] })); }} skippedProtectedKeys={toolSkippedKeys[tool.id]} disabled={!!loaded?.busy} />}
-          {isRemote && remote?.detail ? <Button size="sm" className={styles.recheck} icon={<Icon name="refresh" size={14} />} disabled={remoteChecking.has(tool.id)} onClick={() => setRemoteProbeRetry((value) => value + 1)}>{remoteChecking.has(tool.id) ? t('home.tools.statusChecking') : t('home.tools.recheck')}</Button>
-            : !installed && (workspace || loaded?.error) ? <Button size="sm" className={styles.recheck} icon={<Icon name="refresh" size={14} />} disabled={checking.has(tool.id) || remoteChecking.has(tool.id) || loaded?.busy} onClick={() => isRemote ? setRemoteProbeRetry((value) => value + 1) : recheck.current(tool.id)}>{checking.has(tool.id) || remoteChecking.has(tool.id) ? t('home.tools.statusChecking') : t('home.tools.recheck')}</Button>
+          {checkable ? <Button size="sm" className={styles.recheck} icon={<Icon name="refresh" size={14} />} disabled={checkingNow || loaded?.busy} onClick={checkAgain}>{checkingNow ? t('home.tools.statusChecking') : t('home.tools.recheck')}</Button>
             : <Button size="sm" icon={<Icon name="play" size={14} />} disabled={!installed || loaded?.busy} loading={loaded?.activity === 'launch'} title={launchTitle} onClick={() => void launchTool(tool.id)} onContextMenu={(event) => { event.preventDefault(); if (!installed || loaded?.busy) return; void launchTool(tool.id, true); }}>{loaded?.activity === 'launch' ? t('home.tools.launching') : t('home.tools.launch')}</Button>}
           {recovery && <Button size="sm" variant="ghost" className={styles.recovery} onClick={openConfig}>{configureLabel}</Button>}
           {menuItems.length > 0 && <RowMenu label={t('home.tools.rowMenu', { name: tool.name })}>{menuItems}</RowMenu>}

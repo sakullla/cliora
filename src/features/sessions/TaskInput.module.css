@@ -1,0 +1,73 @@
+.popup {
+  position: absolute;
+  z-index: var(--z-popover);
+  top: calc(100% + var(--space-2));
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 540px);
+  min-width: 0;
+  padding: var(--space-1_5);
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-lg);
+  color: var(--text);
+}
+@container launcher (max-width: 794px) { .popup { width: 100%; } }
+.popup[data-side="above"] { top: auto; bottom: calc(100% + var(--space-2)); }
+.header, .message {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: var(--control-h-sm);
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  line-height: 1.4;
+}
+.header strong { color: var(--text-2); font-weight: var(--fw-semibold); }
+.header span { text-align: right; }
+.message[role="alert"] { color: var(--danger); }
+.message button { color: var(--accent-ink); }
+.list {
+  position: relative;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.list > button {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-h);
+  justify-content: flex-start;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius);
+  color: var(--text);
+  font-size: var(--fs-control);
+  text-align: left;
+}
+.list > button:hover { background: var(--row-hover); }
+.list > button[aria-selected="true"] { background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
+.list > button[aria-disabled] { cursor: progress; }
+.list > button > svg { flex: none; color: var(--text-2); }
+.list > button[aria-selected="true"] > svg { color: inherit; }
+.list > button > span, .list > button > small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.list > button > small { margin-left: auto; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
+.list > button[data-kind="starter"] > span { flex: none; min-width: 8ch; font-family: var(--font-mono); }
+.list > button[data-kind="starter"] > small { margin-left: 0; }
+.list > button[data-kind="file"] > span { direction: rtl; text-align: left; unicode-bidi: isolate; }

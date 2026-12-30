@@ -35,6 +35,7 @@ import { beginReveal, type Reveal } from './reveal';
 import type { LaunchPreferences } from './useLaunchSettings';
 import { lastOpenedMs, relativeTime } from './relativeTime';
 import { canCompose, directoryValue, remoteValue, type ComposeTarget, type LaunchTargets } from './launchTargets';
+import { RepoSessions, useSessionsByDirectory } from './RepoSessions';
 import { RepoName } from './RepoName';
 import { RepoSources, type RepoSource } from './RepoSources';
 import type { LauncherPrefillRequest } from '../sessions/projectLaunchChoice';
@@ -121,9 +122,9 @@ function remoteAddress(target: RemoteTarget): string {
 
 /** The home search's rule for local projects; an empty query keeps every project. Every word must
  *  match the name or the path, so `team api` narrows hundreds of directories in one step. */
-function projectMatches(project: Project, query: string): boolean {
+function projectMatches(project: Pick<Project, 'name' | 'path'>, query: string, host = ''): boolean {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const text = `${project.name} ${project.path ?? ''}`.toLowerCase();
+  const text = `${project.name} ${project.path ?? ''} ${host}`.toLowerCase();
   return tokens.every((token) => text.includes(token));
 }
 
@@ -144,11 +145,12 @@ function readSort(): ProjectSort {
 
 export type { LauncherPrefillRequest };
 
-export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, projectQuery, onQueryChange: setProjectQuery, remoteSshEnabled = false, remoteTargetId = 'local', onWorkbenchSession, onWorkbenchFailure, onOpenLauncherPrefill, onTargets, onChooseTarget, resumeSlot = null, onCloseResume, incomingManifest, onManifestConsumed }: {
+export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, projectQuery, onQueryChange: setProjectQuery, remoteSshEnabled = false, remoteTargetId = 'local', onWorkbenchSession, onWorkbenchFailure, onOpenLauncherPrefill, onTargets, onChooseTarget, taskPlace, resumeSlot = null, onCloseResume, incomingManifest, onManifestConsumed }: {
   launchPreferences: LaunchPreferences;
   /** Everything a session can start in, as last read. */
   onTargets?: (targets: LaunchTargets) => void;
   onChooseTarget?: (target: ComposeTarget) => void;
+  taskPlace?: string;
   /** Where the form for one session ID opens, null while it is closed. */
   resumeSlot?: HTMLElement | null;
   onCloseResume?: () => void;
@@ -225,6 +227,7 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
   // Business projects and standalone directories share one place on the page. The last one chosen comes back.
   const [workspaces, setWorkspaces] = useState<BusinessWorkspace[]>(() => homeMemory.workspaces ?? []);
   const adoptWorkspaces = useCallback((next: BusinessWorkspace[], read: boolean) => { homeMemory.workspaces = next; setWorkspaces(next); setWorkspacesRead(read); }, []);
+  const sessionsAt = useSessionsByDirectory(remoteTargetId);
   const [sourceChoice, setSourceChoice] = useState<RepoSource>(() => { try { return localStorage.getItem(sourceKey) === 'directories' ? 'directories' : 'business'; } catch { return 'business'; } });
   // Until the first read ends, a project chosen on an earlier visit keeps its place instead of the directories flashing there.
   const [workspacesRead, setWorkspacesRead] = useState(false);
@@ -733,7 +736,7 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
   const scopedProjects = remoteTargetId === 'local' ? projects.filter((project) => !project.workspaceBacked || project.id === repair?.projectId) : [];
   const scopedRemoteProjects = remoteTargetId === 'local' ? [] : remoteProjects.filter((project) => project.targetId === remoteTargetId);
   const visibleProjects = projectNeedle ? scopedProjects.filter((project) => projectMatches(project, projectNeedle)) : scopedProjects;
-  const visibleRemoteProjects = projectNeedle ? scopedRemoteProjects.filter((project) => `${project.name} ${project.path} ${remoteTargets.find((target) => target.id === project.targetId)?.host ?? ''}`.toLowerCase().includes(projectNeedle)) : scopedRemoteProjects;
+  const visibleRemoteProjects = projectNeedle ? scopedRemoteProjects.filter((project) => projectMatches(project, projectNeedle, remoteTargets.find((target) => target.id === project.targetId)?.host)) : scopedRemoteProjects;
   const totalProjects = scopedProjects.length + scopedRemoteProjects.length;
   const remoteScope = remoteTargetId !== 'local';
   const scopeTarget = remoteScope ? remoteTargets.find((target) => target.id === remoteTargetId) : undefined;
@@ -775,7 +778,7 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
   const listTools = totalProjects > 4 || !!projectQuery;
   const pinButton = (id: string, name: string) => {
     const on = pinned.includes(id);
-    return <IconButton size="sm" className={rowStyles.favorite} aria-pressed={on} aria-label={t(on ? 'home.launcher.unpin' : 'home.launcher.pin', { name })} icon={<Icon name="star" size={14} />} onClick={() => togglePin(id)} />;
+    return <IconButton size="sm" className={rowStyles.favorite} aria-pressed={on} aria-label={t(on ? 'home.launcher.unpin' : 'home.launcher.pin', { name })} title={t(on ? 'home.repos.unpin' : 'home.repos.pin')} icon={<Icon name="pin" size={15} />} onClick={() => togglePin(id)} />;
   };
   // The project default launch mode is stated once beside the heading; a row only carries a mode badge when it
   // launches differently (its CLI has no confirmed YOLO flag), so YOLO is not repeated on every row.
@@ -814,7 +817,7 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
           {attentionCount > 0 && <FilterChip size="sm" active={attentionActive} title={t('home.launcher.attentionHint')} icon={<span className={rowStyles.dot} aria-hidden="true" />} onClick={() => setAttentionOnly(!attentionActive)}>{t('home.launcher.attention', { count: attentionCount })}</FilterChip>}
           <Segmented size="sm" label={t('home.launcher.sortLabel')} value={sortMode} onChange={changeSort} options={[{ value: 'recent', label: t('home.launcher.sortRecent') }, { value: 'name', label: t('home.launcher.sortName') }]} />
         </span>}
-        {totalProjects > 0 && <SessionEnvPicker variant="quiet" value={launchEnv} onChange={(next) => { setLaunchEnv(next); setSkippedEnvKeys([]); }} skippedProtectedKeys={skippedEnvKeys} disabled={!!busy} />}
+        {totalProjects > 0 && <SessionEnvPicker variant="quiet" className={rowStyles.env} value={launchEnv} onChange={(next) => { setLaunchEnv(next); setSkippedEnvKeys([]); }} skippedProtectedKeys={skippedEnvKeys} disabled={!!busy} />}
         {totalProjects > 0 && <Button size="sm" variant="ghost" icon={<Icon name="plus" size={14} />} disabled={!!busy} onClick={() => void chooseDirectory()}>{t(remoteScope ? 'home.launcher.add' : 'workspaces.directoryAdd')}</Button>}
       </div>
     </div>
@@ -844,20 +847,30 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
       const profileName = profileId ? profileNames[toolId]?.[profileId] : undefined;
       const profileHint = profileName ? t('home.launcher.profileIdentity', { name: profileName, id: profileId })
         : t(profileNames[toolId] === undefined ? 'home.launcher.profileNameLoading' : 'home.launcher.profileNameUnavailable', { id: profileId });
+      const current = taskPlace === directoryValue(project.id);
+      const live = project.available ? sessionsAt(project.path) : undefined;
+      const pinnedFolder = pinned.includes(project.id);
       const branch = project.path ? branches[project.path]?.branch : null;
       // A folder named like its project says nothing twice: the folder it is in does.
       const placeName = project.path ? pathLabels.get(project.path) ?? shortPath(project.path) : '';
       const pathLabel = project.path ? <PathLabel path={project.path} label={placeName === project.name ? shortPath(project.path) : placeName} shared={shared} /> : t('home.launcher.noDirectory');
-      return <article ref={repair?.projectId === project.id ? repairCard : undefined} tabIndex={marked ? -1 : undefined} data-project-id={project.id} data-pinned={pinned.includes(project.id) || undefined} data-unavailable={!project.available || undefined} data-located={marked || undefined} className={rowStyles.item} key={project.id}>
+      return <article ref={repair?.projectId === project.id ? repairCard : undefined} tabIndex={marked ? -1 : undefined} data-project-id={project.id} data-pinned={pinnedFolder || undefined} data-unavailable={!project.available || undefined} data-located={marked || undefined} className={rowStyles.item} key={project.id}>
         <div className={rowStyles.row}>
-          <span className={rowStyles.lead} title={descriptor?.name}>{toolId ? <ToolIcon toolId={toolId} size={16} /> : <Icon name="folder" size={15} />}{descriptor && <span className="sr-only">{descriptor.name}</span>}</span>
-          <span className={rowStyles.name}><RepoName name={project.name} path={project.path} onChoose={onChooseTarget && project.available && project.path && !project.workspaceBacked && canCompose(descriptor) ? () => onChooseTarget({ place: directoryValue(project.id), tool: toolId }) : undefined} />{(duplicates.has(project.name) || !project.available) && !!branch && <span className={rowStyles.twin}>{pathLabel}</span>}{pinned.includes(project.id) && <span className={styles.pinned} aria-hidden="true"><Icon name="star" size={12} /></span>}{!project.available && <Badge tone="warning" title={t('home.launcher.dirUnavailable')}>{t('home.launcher.dirMissing')}</Badge>}{fallbackBadge(toolId, projectMode)}</span>
+          <span className={rowStyles.lead} data-favorite={pinnedFolder || undefined} aria-hidden="true">
+            <Icon name={pinnedFolder ? 'pin' : current ? 'folderOpen' : 'folder'} size={17} />
+          </span>
+          <span className={rowStyles.name}><RepoName name={project.name} path={project.path} current={current} query={projectNeedle} onChoose={onChooseTarget && project.available && project.path && !project.workspaceBacked && canCompose(descriptor) ? () => onChooseTarget({ place: directoryValue(project.id), tool: toolId }) : undefined} />{(duplicates.has(project.name) || !project.available) && !!branch && <span className={rowStyles.twin}>{pathLabel}</span>}{!project.available && <Badge tone="warning" title={t('home.launcher.dirUnavailable')}>{t('home.launcher.dirMissing')}</Badge>}{fallbackBadge(toolId, projectMode)}</span>
           <span className={rowStyles.place}>
+            {descriptor && <span className={rowStyles.tool} title={descriptor.name}><ToolIcon toolId={descriptor.id} size={15} /><span className="sr-only">{descriptor.name}</span></span>}
             {!toolId && <span className={styles.missingTool} data-missing title={t(project.preferredTool ? 'home.launcher.toolUnmanaged' : 'home.launcher.toolMissing')}>{t('home.launcher.pickTool')}</span>}
-            {branch ? <span className={rowStyles.branch} title={branch}><Icon name="branch" size={12} /><span>{branch}</span></span> : <span className={styles.cardPath} title={project.path ? displayPath(project.path) : ''}>{pathLabel}</span>}
+            {branch ? <span className={rowStyles.branch} title={branch}><Icon name="branch" size={13} /><span>{branch}</span></span>
+              : descriptor && !duplicates.has(project.name) && project.path?.split(/[\\/]/).filter(Boolean).at(-1) === project.name
+                ? <span className={styles.cardPath} title={displayPath(project.path)}>{descriptor.name}</span>
+                : <span className={styles.cardPath} title={project.path ? displayPath(project.path) : ''}>{pathLabel}</span>}
             {profileId && <span className={styles.contextProfile} title={profileHint} aria-label={profileHint} data-profile-name={profileName ? 'resolved' : 'unavailable'}>{profileName ? profileName : t('home.launcher.profileNameFallback', { id: profileId })}</span>}
           </span>
-          {used && <span className={rowStyles.used} title={t('home.continue.lastUsed', { when: used })}>{lastUsed(project.lastOpened, 'narrow')}</span>}
+          {live && onWorkbenchSession ? <RepoSessions name={project.name} items={live} onOpen={onWorkbenchSession} />
+            : used && <span className={rowStyles.used} title={t('home.continue.lastUsed', { when: used })}>{lastUsed(project.lastOpened, 'narrow')}</span>}
           <span className={rowStyles.overlay}>
           <span className={rowStyles.rowActions}>
             {pinButton(project.id, project.name)}
@@ -871,19 +884,18 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
                 title={t('home.launcher.newWorktreeThreadHint', { name: project.name })}
                 icon={<Icon name="gitWorktree" size={14} />}
                 onClick={() => {
-                  const environment = normalizeEnvironmentSelection(launchEnv);
-                  onOpenLauncherPrefill({ projectId: project.id, directory: project.path ?? undefined, toolId: toolId || undefined, place: 'worktree', ...(environment ? { environment } : {}) });
+                  onOpenLauncherPrefill({ projectId: project.id, directory: project.path ?? undefined, toolId: toolId || undefined, place: 'worktree', environment: launchEnv });
                 }}
               />
             )}
             {descriptor?.resumeLatestAvailable && <IconButton size="sm" className={rowStyles.extra} disabled={!!busy || !project.available || !toolId} aria-label={resumeLatest} title={resumeLatest} icon={<Icon name="clock" size={14} />} onClick={() => void launch(toolId, project.id, 'preferred', undefined, 'page', true)} />}
             <RowMenu label={t('home.launcher.moreActions', { name: project.name })}>
-              {onOpenLauncherPrefill && project.available && project.path && <button type="button" role="menuitem" disabled={!!busy} onClick={() => onOpenLauncherPrefill({ projectId: project.id, directory: project.path ?? undefined, toolId: toolId || undefined, place: 'worktree' })}><Icon name="gitWorktree" size={14} /><span>{t('home.launcher.newWorktreeThread')}</span></button>}
+              {onOpenLauncherPrefill && project.available && project.path && <button type="button" role="menuitem" disabled={!!busy} onClick={() => onOpenLauncherPrefill({ projectId: project.id, directory: project.path ?? undefined, toolId: toolId || undefined, place: 'worktree', environment: launchEnv })}><Icon name="gitWorktree" size={14} /><span>{t('home.launcher.newWorktreeThread')}</span></button>}
               {descriptor?.resumeLatestAvailable && <button type="button" role="menuitem" disabled={!!busy || !project.available || !toolId} onClick={() => void launch(toolId, project.id, 'preferred', undefined, 'page', true)}><Icon name="clock" size={14} /><span>{resumeLatest}</span></button>}
               {descriptor?.resume?.state === 'available' && descriptor.history?.state === 'unsupported' && <button type="button" role="menuitem" disabled={!!busy || !project.available} onClick={() => setResumeIdProject((current) => current === project.id ? null : project.id)}><Icon name="terminal" size={14} /><span>{t('home.launcher.resumeById')}</span></button>}
               <button type="button" role="menuitem" onClick={() => setEditingId(project.id)}><Icon name="pencil" size={14} /><span>{t('home.launcher.edit')}</span></button>
               <button type="button" role="menuitem" onClick={() => setInfoId(project.id)}><Icon name="info" size={14} /><span>{t('home.launcher.info')}</span></button>
-              <button type="button" role="menuitem" onClick={() => togglePin(project.id)}><Icon name="star" size={14} /><span>{t(pinned.includes(project.id) ? 'home.repos.unpin' : 'home.repos.pin')}</span></button>
+              <button type="button" role="menuitem" onClick={() => togglePin(project.id)}><Icon name="pin" size={14} /><span>{t(pinned.includes(project.id) ? 'home.repos.unpin' : 'home.repos.pin')}</span></button>
               <button type="button" role="menuitem" aria-label={t('home.launcher.openDirAria', { name: project.name })} title={t('home.launcher.openDirTitle')} disabled={!!busy || !project.available} onClick={() => void openProject(project, 'card')}><Icon name="folder" size={14} /><span>{t('home.launcher.openDir')}</span></button>
             </RowMenu>
           </span>
@@ -943,20 +955,26 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
         const target = remoteTargets.find((item) => item.id === project.targetId);
         const toolId = managed.some((tool) => tool.id === project.preferredTool) ? project.preferredTool! : defaultTool;
         const descriptor = managed.find((tool) => tool.id === toolId);
+        const current = taskPlace === remoteValue(project.id);
+        const live = sessionsAt(project.path);
+        const pinnedFolder = pinned.includes(remoteValue(project.id));
         const remoteYolo = preferredYoloAvailable(descriptor, launchSettings, { remote: true });
         const projectMode = preferredLaunchMode(launchSettings, 'project', remoteYolo);
-        return <article className={rowStyles.item} key={`remote:${project.id}`} data-project-id={`remote:${project.id}`} data-pinned={pinned.includes(`remote:${project.id}`) || undefined}>
+        return <article className={rowStyles.item} key={`remote:${project.id}`} data-project-id={`remote:${project.id}`} data-pinned={pinnedFolder || undefined}>
           <div className={rowStyles.row}>
-            <span className={rowStyles.lead} title={descriptor?.name}>{toolId ? <ToolIcon toolId={toolId} size={16} /> : <Icon name="globe" size={15} />}{descriptor && <span className="sr-only">{descriptor.name}</span>}</span>
-            <span className={rowStyles.name}><RepoName name={project.name} path={project.path} onChoose={onChooseTarget && canCompose(descriptor) ? () => onChooseTarget({ place: remoteValue(project.id), tool: toolId }) : undefined} />{pinned.includes(`remote:${project.id}`) && <span className={styles.pinned} aria-hidden="true"><Icon name="star" size={12} /></span>}{fallbackBadge(toolId, projectMode)}</span>
-            <span className={`${rowStyles.place} ${styles.remotePlace}`}><span className={styles.cardPath} title={[target && remoteAddress(target), displayPath(project.path)].filter(Boolean).join('\n')}><PathLabel path={project.path} label={pathLabels.get(project.path) ?? shortPath(project.path)} shared={shared} /></span></span>
+            <span className={rowStyles.lead} data-favorite={pinnedFolder || undefined} aria-hidden="true">
+              <Icon name={pinnedFolder ? 'pin' : 'globe'} size={16} />
+            </span>
+            <span className={rowStyles.name}><RepoName name={project.name} path={project.path} current={current} query={projectNeedle} onChoose={onChooseTarget && canCompose(descriptor) ? () => onChooseTarget({ place: remoteValue(project.id), tool: toolId }) : undefined} />{fallbackBadge(toolId, projectMode)}</span>
+            <span className={`${rowStyles.place} ${styles.remotePlace}`}>{descriptor && <span className={rowStyles.tool} title={descriptor.name}><ToolIcon toolId={descriptor.id} size={15} /><span className="sr-only">{descriptor.name}</span></span>}<span className={styles.cardPath} title={[target && remoteAddress(target), displayPath(project.path)].filter(Boolean).join('\n')}><PathLabel path={project.path} label={pathLabels.get(project.path) ?? shortPath(project.path)} shared={shared} /></span></span>
+            {live && onWorkbenchSession && <RepoSessions name={project.name} items={live} onOpen={onWorkbenchSession} />}
             <span className={rowStyles.overlay}>
             <span className={rowStyles.rowActions}>
             <FilterSelect variant="quiet" className={styles.toolSelect} label={t('home.launcher.toolFor', { name: project.name })} value={toolId} options={[{ value: '', label: t('home.launcher.pickTool') }, ...toolOptions(managed)]} placeholder={t('home.launcher.pickTool')} disabled={!!busy || !managed.length} searchLabel={t('home.launcher.searchTool')} onChange={(value) => setRemoteProjects((items) => items.map((item) => item.id === project.id ? { ...item, preferredTool: value || null } : item))} />
               {pinButton(`remote:${project.id}`, project.name)}
               <RowMenu label={t('home.launcher.moreActions', { name: project.name })}>
                 <button type="button" role="menuitem" onClick={() => setInfoId(`remote:${project.id}`)}><Icon name="info" size={14} /><span>{t('home.launcher.info')}</span></button>
-                <button type="button" role="menuitem" onClick={() => togglePin(`remote:${project.id}`)}><Icon name="star" size={14} /><span>{t(pinned.includes(`remote:${project.id}`) ? 'home.repos.unpin' : 'home.repos.pin')}</span></button>
+                <button type="button" role="menuitem" onClick={() => togglePin(`remote:${project.id}`)}><Icon name="pin" size={14} /><span>{t(pinned.includes(`remote:${project.id}`) ? 'home.repos.unpin' : 'home.repos.pin')}</span></button>
                 <button type="button" role="menuitem" data-danger="true" onClick={() => void removeRemote(project)}><Icon name="trash" size={14} /><span>{t('home.remote.remove')}</span></button>
               </RowMenu>
             </span>
@@ -977,7 +995,7 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
     : <div className={styles.emptyProjects}><span className={styles.emptyIcon} aria-hidden="true"><Icon name="folder" size={18} /></span><span className={styles.emptyCopy}><strong>{t(remoteScope ? 'home.launcher.emptyTitle' : 'workspaces.directoryEmpty')}</strong><span>{t(remoteScope ? 'home.launcher.emptyDetail' : 'workspaces.directoryEmptyDetail')}</span></span><Button size="sm" icon={<Icon name="plus" size={14} />} disabled={!!busy} onClick={() => void chooseDirectory()}>{t(remoteScope ? 'home.launcher.addProject' : 'workspaces.directoryAdd')}</Button></div>}
     </div>
     </div>
-    {remoteTargetId === 'local' && <WorkspaceBrowser hidden={workspaces.length > 0 && source !== 'business'} heading={(count) => <RepoSources source="business" counts={{ business: count, directories: scopedProjects.length }} onChange={chooseSource} />} launchPreferences={launchPreferences} onChooseTarget={onChooseTarget} onAddDirectory={() => { chooseSource('directories'); void chooseDirectory(); }} onWorkspaces={adoptWorkspaces} tools={tools} projects={projects} enablePageSearch={source === 'business'} spotlightProject={located && spotlight?.token === located.token && inBrowser(located.id) ? located : null} onSession={onWorkbenchSession} onOpenLauncherPrefill={onOpenLauncherPrefill} incomingManifest={incomingManifest} onManifestConsumed={onManifestConsumed} />}
+    {remoteTargetId === 'local' && <WorkspaceBrowser hidden={workspaces.length > 0 && source !== 'business'} heading={(count) => <RepoSources source="business" counts={{ business: count, directories: scopedProjects.length }} onChange={chooseSource} />} launchPreferences={launchPreferences} onChooseTarget={onChooseTarget} taskPlace={taskPlace} onAddDirectory={() => { chooseSource('directories'); void chooseDirectory(); }} onWorkspaces={adoptWorkspaces} tools={tools} projects={projects} enablePageSearch={source === 'business'} spotlightProject={located && spotlight?.token === located.token && inBrowser(located.id) ? located : null} onSession={onWorkbenchSession} onOpenLauncherPrefill={onOpenLauncherPrefill} incomingManifest={incomingManifest} onManifestConsumed={onManifestConsumed} />}
     {remotePicker.element}
   </section>;
 }

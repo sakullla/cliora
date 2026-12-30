@@ -2,6 +2,7 @@ import { forwardRef, memo, useCallback, useContext, useEffect, useImperativeHand
 import { createPortal, flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { ToolIcon } from '../../../components/ToolIcon';
 import { writeClipboard } from '../../../lib/clipboard';
 import { displayPath } from '../../../lib/paths';
 import { isEditableTarget } from '../../../lib/shortcut';
@@ -938,7 +939,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
   const logRef = useRef<HTMLDivElement | null>(null);
   const innerRef = useRef<HTMLDivElement | null>(null);
 
-  const [dirCopied, setDirCopied] = useState(false);
+  const [dirCopy, setDirCopy] = useState<'copied' | 'failed' | null>(null);
   const dirCopyTimerRef = useRef<number | undefined>(undefined);
   const [selectionBar, setSelectionBar] = useState<{ text: string; top: number; left: number; below: boolean } | null>(null);
   const contextMenuReleaseRef = useRef(false);
@@ -1409,6 +1410,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
     const { files, commands } = composerCapabilities(snapshot);
     const showTriggers = live && !login && !isStarting && (onOpenPromptPicker || (onQuickTrigger && (files || commands)));
     return <div className={styles.emptyState} data-acp-empty={snapshot.state}>
+      {live && <span className={styles.emptyLogo} data-connecting={isStarting || undefined}>
+        <ToolIcon toolId={snapshot.toolId} size={48} />
+      </span>}
       <h3 className={styles.emptyTitle}>
         {isStarting ? t('sessions.acpEmptyStartingTitle', { tool: toolName })
           : login ? t('sessions.acpEmptyAuthTitle', { tool: toolName })
@@ -1422,26 +1426,30 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
         title={dirLabel}
         onClick={() => {
           void writeClipboard(dirLabel).then((ok) => {
-            if (!ok) return;
-            setDirCopied(true);
+            setDirCopy(ok ? 'copied' : 'failed');
             window.clearTimeout(dirCopyTimerRef.current);
-            dirCopyTimerRef.current = window.setTimeout(() => setDirCopied(false), 1200);
+            dirCopyTimerRef.current = window.setTimeout(() => setDirCopy(null), ok ? 1400 : 3200);
           });
         }}
       >
+        <Icon name="folder" size={14} />
         <span dir="rtl"><bdi dir="ltr">{dirLabel}</bdi></span>
-        <Icon name={dirCopied ? 'check' : 'copy'} size={12} />
-        {dirCopied && <span role="status" className={styles.srOnly}>{t('sessions.pathCopied')}</span>}
+        {dirCopy ? <span className={styles.copyResult} data-result={dirCopy} role="status">
+          <Icon name={dirCopy === 'copied' ? 'check' : 'alert'} size={13} />
+          {t(dirCopy === 'copied' ? 'sessions.pathCopied' : 'common.document.copyFailed')}
+        </span> : <Icon name="copy" size={13} />}
       </button>}
       {showTriggers && <div className={styles.emptyTriggers} data-acp-empty-triggers="">
         {onQuickTrigger && files && <button type="button" className={styles.emptyTrigger} data-acp-empty-trigger="mention" onClick={() => onQuickTrigger('@')}>
+          <Icon name="atSign" size={16} />
           {t('sessions.acpEmptyTriggerFiles')}
         </button>}
         {onQuickTrigger && commands && <button type="button" className={styles.emptyTrigger} data-acp-empty-trigger="slash" onClick={() => onQuickTrigger('/')}>
+          <Icon name="slash" size={16} />
           {t('sessions.acpEmptyTriggerSlash')}
         </button>}
         {onOpenPromptPicker && <button type="button" className={styles.emptyTrigger} data-acp-empty-trigger="prompt" onClick={onOpenPromptPicker}>
-          <Icon name="library" size={13} />
+          <Icon name="library" size={16} />
           {t('sessions.acpEmptyTriggerPrompts')}
         </button>}
       </div>}

@@ -303,21 +303,22 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
             return harness.__workspaceGitChanges ?? { available: true, branch: 'main', files: [], truncated: false };
           }
           if (command === 'inspect_worktree_cleanup') {
-            const harness = window as unknown as { __worktreeInspections?: Record<string, Record<string, unknown>> };
+            const harness = window as unknown as { __worktreeInspections?: Record<string, Record<string, unknown>>; __cleanupNeedsConfirm?: boolean; __cleanupDetail?: string };
             const custom = harness.__worktreeInspections?.[args.path];
-            if (custom) return custom;
-            const ledgerRows = (window as unknown as { __ledger?: Array<{ worktreePath: string; mainCheckout: string; branch: string }> }).__ledger ?? [];
+            // Native IPC returns a snapshot independent of later changes to this worktree.
+            if (custom) return structuredClone(custom);
+            const ledgerRows = (window as unknown as { __ledger?: Array<{ worktreePath: string; mainCheckout: string; branch: string; missing?: boolean }> }).__ledger ?? [];
             const row = ledgerRows.find((r) => r.worktreePath === args.path);
             return {
               managed: !!row,
               worktreePath: args.path,
               mainCheckout: row?.mainCheckout ?? null,
               branch: row?.branch ?? null,
-              missing: false,
+              missing: !!row?.missing,
               otherRunningSessions: [],
-              dirtyFiles: [],
+              dirtyFiles: harness.__cleanupNeedsConfirm ? [harness.__cleanupDetail ?? '?? file'] : [],
               unmergedCommits: [],
-              cleanAndMerged: true,
+              cleanAndMerged: !harness.__cleanupNeedsConfirm,
               detail: null,
             };
           }

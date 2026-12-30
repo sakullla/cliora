@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { highlightRuns } from './CommandPalette';
+import { MatchedText } from './MatchedText';
 import { RECENTS_SHOWN, hostAddress, hostQuery, keepHosts, noteRecentHost, togglePinnedHost, useHostOrder } from '../lib/hostList';
 import { DENSITY_METRICS, useInterfaceDensity, type InterfaceDensity } from '../lib/interfaceDensity';
 import { getRemoteHostResults, subscribeRemoteHostResults, type RemoteHostResult } from '../lib/native';
@@ -249,7 +249,7 @@ export function HostPicker({ targets, value, onChange, onManage, label, anchor, 
   if (!box) return null;
   const { start, end } = rowWindow(offsets, scrollTop, box.list, OVERSCAN);
   const status = (target: RemoteTarget): RemoteHostResult | 'untested' => results.get(target.id) ?? 'untested';
-  const text = (value: string) => typed ? highlightRuns(value, typed).map((run, index) => run.hit ? <mark key={index}>{run.text}</mark> : run.text) : value;
+  const text = (value: string) => <MatchedText text={value} query={typed} />;
   return createPortal(<div ref={panel} className={styles.panel} role="dialog" aria-label={name} data-host-picker="" style={{ top: box.top, bottom: box.bottom, left: box.left, width: box.width }}
     onKeyDown={onKeyDown} onBlur={onBlur}>
     <div className={styles.search} data-field-frame="">

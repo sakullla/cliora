@@ -1,5 +1,5 @@
 import { NativeUsageSummary } from './NativeUsageSummary';
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { native, nativeAvailable } from '../../lib/native';
@@ -8,19 +8,22 @@ import type { Project } from '../../types/launch';
 import type { HistoryFilter, HistoryPrice, UsageBucket, UsageGroup, UsageReport, UsageTotals } from '../../types/history';
 import { FilterSelect } from '../../components/FilterSelect';
 import { SearchField } from '../../components/SearchField';
-import { GuideDialog } from '../../components/GuideDialog';
+import { HistoryPriceDialog, type PriceTarget } from './HistoryPriceDialog';
 import { ToolIcon, toolOptions } from '../../components/ToolIcon';
 import { Icon } from '../../components/Icon';
-import { formatNativeValue, nativeUnitLabel, nativeValue, knownTokens, formatTotalTokens, usageSummary, usageDetail, DAY_MS, bucketLabel, cacheHitRate, clockTime, exactMoney, formatMoney, formatPercent, formatTokens, niceScale, ratio, shortDate, tokenParts } from './usageFormat';
-import { saveShortcutHint, searchShortcutHint } from '../../lib/shortcut';
+import {
+  nativeUnitLabel, knownTokens, formatTotalTokens, usageSummary, usageDetail, DAY_MS, clockTime, exactMoney, formatMoney,
+  formatPercent, formatTokens, periodValue, ratio, shortDate, tokenParts, type TokenPart, type UsageMetric,
+} from './usageFormat';
+import { UsageTrend } from './UsageTrend';
+import { searchShortcutHint } from '../../lib/shortcut';
 import { Button, FilterChip, Segmented, StatePanel } from '../../components/ui';
 import { DateRangeFilter, type RangeKey } from './DateRangeFilter';
 import i18n from '../../i18n';
 import styles from './UsageDashboard.module.css';
 
 type UsageRange = RangeKey;
-type Metric = 'tokens' | 'cost' | `native:${string}`;
-const metricValueOf = (totals: UsageTotals, metric: Metric) => metric.startsWith('native:') ? nativeValue(totals, metric.slice(7)) : metric === 'cost' ? totals.cost ?? 0 : totals.total;
+type Period = { range: UsageRange; from: string; to: string };
 const rangeIds: UsageRange[] = ['today', 'yesterday', '7', '30', 'month', 'all', 'custom'];
 const rangePresetKey = (id: UsageRange) => id === '7' ? 'week' : id === '30' ? 'month30' : id;
 const ranges = (): Array<{ id: UsageRange; label: string }> => rangeIds.map((id) => ({ id, label: i18n.t(`records.page.preset.${rangePresetKey(id)}`) }));
@@ -107,58 +110,13 @@ function Composition({ totals }: { totals: UsageTotals }) {
   </div>;
 }
 
-function TrendChart({ report, metric, now, average }: { report: UsageReport; metric: Metric; now: number; average: number }) {
-  const [active, setActive] = useState<number | null>(null);
-  const buckets = report.timeline;
-  const value = (totals: UsageTotals) => metricValueOf(totals, metric);
-  const { top, ticks } = niceScale(Math.max(0, ...buckets.map((bucket) => value(bucket.totals))));
-  const format = (amount: number) => metric.startsWith('native:') ? `${formatNativeValue(amount)} ${nativeUnitLabel(metric.slice(7))}` : metric === 'cost' ? formatMoney(amount, report.currency) : formatTokens(amount);
-  const multiYear = buckets.length > 0 && new Date(buckets[0].start).getFullYear() !== new Date(buckets[buckets.length - 1].start).getFullYear();
-  const labelEvery = Math.max(1, Math.ceil(buckets.length / (report.bucket === 'hour' ? 8 : 10)));
-  const shown = active === null ? null : buckets[active];
-  const peak = buckets.reduce<number | null>((best, bucket, index) => value(bucket.totals) > 0 && (best === null || value(bucket.totals) > value(buckets[best].totals)) ? index : best, null);
-  function onKey(event: KeyboardEvent<HTMLDivElement>) {
-    if (!buckets.length) return;
-    const last = buckets.length - 1;
-    const moves: Record<string, number> = { ArrowLeft: (active ?? last + 1) - 1, ArrowRight: (active ?? -1) + 1, Home: 0, End: last };
-    if (!(event.key in moves)) return;
-    event.preventDefault();
-    setActive(Math.max(0, Math.min(last, moves[event.key])));
-  }
-  const align = active === null ? 'center' : active < buckets.length * 0.2 ? 'start' : active > buckets.length * 0.8 ? 'end' : 'center';
-  return <div className={styles.chart} tabIndex={0} role="group" onKeyDown={onKey} onBlur={() => setActive(null)} onMouseLeave={() => setActive(null)}
-    aria-label={i18n.t('records.usage.chartAria', { count: buckets.length, peak: peak !== null ? i18n.t('records.usage.chartPeak', { label: bucketLabel(buckets[peak], report.bucket, true, multiYear), value: format(value(buckets[peak].totals)) }) : '' })}>
-    <div className={styles.yAxis} style={{ minWidth: `max(34px, ${Math.max(...ticks.map((tick) => format(tick).length))}ch)` }} aria-hidden="true">{ticks.map((tick) => <span key={tick} style={{ bottom: `${(tick / top) * 100}%` }}>{format(tick)}</span>)}</div>
-    <div className={styles.plot}>
-      {average > 0 && <div className={styles.averageLine} aria-hidden="true" style={{ bottom: `${Math.min(100, Math.max(0, (average / top) * 100))}%` }} />}
-      <div className={styles.grid} aria-hidden="true">{ticks.map((tick) => <i key={tick} style={{ bottom: `${(tick / top) * 100}%` }} />)}</div>
-      <div className={styles.bars} style={{ gridTemplateColumns: `repeat(${buckets.length}, minmax(0, 1fr))`, gap: buckets.length > 40 ? 1 : buckets.length > 16 ? 3 : 6 }}>
-        {buckets.map((bucket, index) => {
-          const amount = value(bucket.totals);
-          const height = amount > 0 ? Math.max(1.5, (amount / top) * 100) : 0;
-          return <div key={bucket.start} className={styles.column} data-peak={index === peak || undefined} data-active={active === index || undefined} data-future={bucket.start > now || undefined} data-current={bucket.start <= now && now < bucket.end || undefined} onMouseEnter={() => setActive(index)} onClick={() => setActive(index)}>
-            {index === peak && <i className={styles.peakMark} aria-hidden="true" style={{ bottom: `${height}%` }} />}
-            <div className={styles.stack} style={{ height: `${height}%` }} data-metric={metric}>
-              {metric === 'tokens' ? tokenParts().map((part) => bucket.totals[part.key] > 0 && <span key={part.key} data-key={part.key} style={{ flexGrow: bucket.totals[part.key] }} />) : <span data-key="cost" style={{ flexGrow: 1 }} />}
-            </div>
-          </div>;
-        })}
-      </div>
-      {shown && active !== null && <div className={styles.tooltip} data-align={align} style={{ left: `${((active + 0.5) / buckets.length) * 100}%` }} role="status">
-        <strong>{bucketLabel(shown, report.bucket, true, multiYear)}</strong>
-        {shown.totals.usageRecords ? <>
-          <p><span>{i18n.t('records.usage.totalTokens')}</span><b>{formatTotalTokens(shown.totals)}</b></p>
-          {metric.startsWith('native:') && <p><span>{nativeUnitLabel(metric.slice(7))}</span><b>{format(value(shown.totals))}</b></p>}
-          {tokenParts().map((part) => shown.totals[part.key] > 0 && <p key={part.key}><span><i data-key={part.key} />{part.label}</span><b>{formatTokens(shown.totals[part.key])}</b></p>)}
-          <p><span>{i18n.t(shown.totals.nativeCostUsd != null ? 'records.usage.cost' : 'records.usage.estCost')}</span><b>{formatMoney(shown.totals.cost, report.currency)}</b></p>
-          <p><span>{i18n.t('records.usage.requests')}</span><b>{i18n.t('records.usage.requestCount', { count: shown.totals.requests.toLocaleString() })}{shown.totals.unknownRequestRecords > 0 ? i18n.t('records.usage.partialUnknown') : ''}{i18n.t('records.usage.sessionCount', { count: shown.totals.sessions })}</b></p>
-        </> : <p><span>{shown.start > now ? i18n.t('records.usage.future') : i18n.t('records.usage.noCalls')}</span></p>}
-      </div>}
-    </div>
-    <div className={styles.xAxis} aria-hidden="true" style={{ gridTemplateColumns: `repeat(${buckets.length}, minmax(0, 1fr))` }}>
-      {buckets.map((bucket, index) => <span key={bucket.start}>{index % labelEvery === 0 ? bucketLabel(bucket, report.bucket, false, multiYear) : ''}</span>)}
-    </div>
-  </div>;
+/** Only readings the source supplies become chart controls. */
+function SummaryMetric({ selected, title, onSelect, children }: {
+  selected: boolean; title: string; onSelect?: () => void; children: ReactNode;
+}) {
+  if (!onSelect) return <div className={styles.metric}>{children}</div>;
+  return <button type="button" className={styles.metric} data-interactive="" data-focus={selected || undefined}
+    aria-pressed={selected} title={title} onClick={onSelect}>{children}</button>;
 }
 
 type BreakdownView = 'model' | 'tool' | 'project';
@@ -223,7 +181,20 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
   const [toolId, setToolId] = useState('');
   const [model, setModel] = useState('');
   const [projectId, setProjectId] = useState('');
-  const [metric, setMetric] = useState<Metric>('tokens');
+  const [metric, setMetric] = useState<UsageMetric>('tokens');
+  const [tokenPart, setTokenPart] = useState<TokenPart | null>(null);
+  const [periods, setPeriods] = useState<Period[]>([]);
+  const parentPeriod = periods.at(-1);
+  const header = useRef<HTMLDivElement>(null);
+  const focusPeriod = useRef(false);
+  useEffect(() => {
+    if (!active || !focusPeriod.current) return;
+    focusPeriod.current = false;
+    const target = header.current?.querySelector<HTMLButtonElement>('[data-period-back]') ??
+      header.current?.querySelector<HTMLButtonElement>('[role="radio"][aria-checked="true"]');
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'nearest' });
+  }, [active, periods]);
   const [breakdownView, setBreakdownView] = useState<BreakdownView>('model');
   const [report, setReport] = useState<UsageReport | null>(null);
   const [loading, setLoading] = useState(false);
@@ -231,11 +202,7 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
   const [staleRead, setStaleRead] = useState(false);
   const [retry, setRetry] = useState(0);
   const [now, setNow] = useState(() => Date.now());
-  const [priceOpen, setPriceOpen] = useState(false);
-  const [priceError, setPriceError] = useState('');
-  const [priceTool, setPriceTool] = useState('');
-  const [priceModel, setPriceModel] = useState('');
-  const [priceDraft, setPriceDraft] = useState({ currency: 'USD', input: '', output: '', read: '', write: '', source: '' });
+  const [priceTarget, setPriceTarget] = useState<PriceTarget | null>(null);
   const request = useRef(0);
   const loaded = useRef(false);
   // Filter key and value of the last report that was read successfully.
@@ -300,52 +267,72 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
   const compareTitle = previous ? t('records.usage.compareTitle', { from: new Date(previous.from).toLocaleString(dateLocale()), to: new Date(previous.to).toLocaleString(dateLocale()) }) : '';
   const empty = !!report && report.totals.usageRecords === 0;
   const pricedShare = totals ? ratio(totals.total - totals.unpricedTokens, totals.total) : 0;
-  const multiDay = report?.bucket !== 'hour';
-  // CLI-reported units only become chart metrics when the scope has no tokens to show instead.
-  const nativeUnits = totals && !knownTokens(totals) ? [...new Set((totals.nativeUsage ?? []).map((usage) => usage.unit))] : [];
-  const shownMetric: Metric = metric.startsWith('native:') && nativeUnits.includes(metric.slice(7)) ? metric
-    : metric === 'cost' && totals?.cost !== null ? 'cost'
-    : totals && !knownTokens(totals) && nativeUnits.length ? `native:${nativeUnits[0]}` : 'tokens';
-  const timedBuckets = report?.timeline.filter((bucket) => bucket.start <= now) ?? [];
-  const metricValue = (value: UsageTotals) => metricValueOf(value, shownMetric);
-  const metricFormat = (value: number) => shownMetric.startsWith('native:') ? `${formatNativeValue(value)} ${nativeUnitLabel(shownMetric.slice(7))}` : shownMetric === 'cost' ? formatMoney(value, report?.currency ?? 'USD') : formatTokens(value);
-  const average = timedBuckets.length ? timedBuckets.reduce((sum, bucket) => sum + metricValue(bucket.totals), 0) / timedBuckets.length : 0;
+  const cache = totals ? periodValue(totals, 'cacheRate') : null;
+  const requests = totals ? periodValue(totals, 'requests') : null;
+  const metrics: { value: UsageMetric; label: string }[] = [];
+  if (totals) {
+    if (knownTokens(totals)) metrics.push({ value: 'tokens', label: 'Token' });
+    else {
+      // CLI-reported units take the place of tokens when the scope has no token data.
+      for (const unit of new Set((totals.nativeUsage ?? []).map(item => item.unit))) {
+        metrics.push({ value: `native:${unit}`, label: nativeUnitLabel(unit) });
+      }
+    }
+    if (totals.cost !== null) metrics.push({ value: 'cost', label: t('records.usage.cost') });
+    if (requests !== null) metrics.push({ value: 'requests', label: t('records.usage.callsShort') });
+    if (cache !== null) metrics.push({ value: 'cacheRate', label: t('records.usage.rateShort') });
+  }
+  const shownMetric = metrics.find(option => option.value === metric)?.value ?? metrics[0]?.value ?? 'tokens';
+  function selectMetric(value: UsageMetric) {
+    setMetric(value);
+    if (value === 'tokens') setTokenPart(null);
+  }
+  function metricAction(value: UsageMetric) {
+    return metrics.length > 1 && metrics.some(option => option.value === value) ? () => selectMetric(value) : undefined;
+  }
   // Unknown, partial and unpriced figures stay visible as their own badges instead of
   // being folded into the totals or silently zeroed.
   const showBoundary = !!report && ((totals?.unpricedTokens ?? 0) > 0 || (empty && (totals?.unknownTokenRecords ?? 0) > 0)
     || (totals?.unknownRequestRecords ?? 0) > 0 || report.partialSessions > 0 || report.staleSessions > 0
     || report.untimedRequests > 0 || report.duplicateRequests > 0 || report.mixedCurrency);
-  const peak = report?.timeline.reduce<UsageBucket | null>((best, bucket) => metricValue(bucket.totals) > (best ? metricValue(best.totals) : 0) ? bucket : best, null) ?? null;
+  function choosePeriod(next: UsageRange) {
+    setPeriods([]);
+    setRange(next);
+  }
+  function inspectPeriod(bucket: UsageBucket) {
+    if (!report || loading || report.bucket === 'hour') return;
+    const from = Math.max(bucket.start, report.from ?? bucket.start);
+    const to = Math.min(bucket.end, report.to ?? bucket.end);
+    if (from >= to) return;
+    focusPeriod.current = true;
+    setPeriods(items => [...items, { range, from: customFrom, to: customTo }]);
+    setCustomFrom(isoDay(new Date(from)));
+    setCustomTo(isoDay(new Date(to - 1)));
+    setRange('custom');
+  }
+  function restorePeriod() {
+    if (!parentPeriod) return;
+    focusPeriod.current = true;
+    setCustomFrom(parentPeriod.from);
+    setCustomTo(parentPeriod.to);
+    setRange(parentPeriod.range);
+    setPeriods(items => items.slice(0, -1));
+  }
+  const parentLabel = parentPeriod && (parentPeriod.range === 'custom'
+    ? [parentPeriod.from, parentPeriod.to].join(' – ')
+    : ranges().find(preset => preset.id === parentPeriod.range)?.label);
 
-  function openPrice(tool = '', name = '') {
-    const existing = prices.find((item) => item.toolId === tool && item.model === name);
-    setPriceTool(tool); setPriceModel(name); setPriceError('');
-    setPriceDraft(existing
-      ? { currency: existing.currency, input: String(existing.inputPerMillion), output: String(existing.outputPerMillion), read: String(existing.cacheReadPerMillion), write: String(existing.cacheWritePerMillion), source: existing.source }
-      : { currency: report?.currency ?? 'USD', input: '', output: '', read: '', write: '', source: '' });
-    setPriceOpen(true);
+  function openPrice(tool = toolId, name = model) {
+    setPriceTarget({ toolId: tool, model: name === '__unknown__' ? '' : name });
   }
 
-  async function savePrice() {
-    const chosenTool = priceTool;
-    const chosenModel = priceModel.trim();
-    if (!chosenTool || !chosenModel) { setPriceError(t('records.usage.pricePickFirst')); return; }
-    if (![priceDraft.input, priceDraft.output, priceDraft.read, priceDraft.write].every((value) => value.trim() !== '')) {
-      setPriceError(t('records.usage.priceFillAll')); return;
-    }
-    notify.clear(); setPriceError('');
-    try {
-      const price = await native.saveHistoryPrice({ toolId: chosenTool, model: chosenModel, currency: priceDraft.currency.trim().toUpperCase(),
-        inputPerMillion: Number(priceDraft.input), outputPerMillion: Number(priceDraft.output),
-        cacheReadPerMillion: Number(priceDraft.read), cacheWritePerMillion: Number(priceDraft.write),
-        source: priceDraft.source.trim() || t('records.usage.sourceManual'), updatedAt: 0 });
-      onPricesChange([...prices.filter((item) => item.toolId !== price.toolId || item.model !== price.model), price]);
-      completedReport.current = null;
-      setPriceOpen(false); notify.status(t('records.usage.priceSaved'), true);
-      const sequence = ++request.current;
-      try { const value = await native.getUsageReport(filter); if (sequence === request.current) { setReport(value); setReadError(false); setStaleRead(false); lastGood.current = value; shownFilter.current = JSON.stringify(filter); } }
-      catch (value) { notify.readAlert(value); }
-    } catch (value) { setPriceError(typeof value === 'string' ? value : (value as { message?: string })?.message ?? t('records.usage.priceSaveFailed')); }
+  function savedPrice(price: HistoryPrice) {
+    onPricesChange([...prices.filter(item => item.toolId !== price.toolId || item.model !== price.model), price]);
+    completedReport.current = null;
+    setPriceTarget(null);
+    notify.status(t('records.usage.priceSaved'), true);
+    // Re-read through the same request sequence and stale-data handling as a manual refresh.
+    setRetry(value => value + 1);
   }
 
   const scanned = lastScanAt ?? (report?.scans.length ? Math.max(...report.scans.map((item) => item.scannedAt)) : null);
@@ -375,9 +362,11 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
           <span>{t('records.usage.priceSettings')}</span>
         </Button>
     </>, actions)}
-    <div className={styles.header} role="group" aria-label={t('records.usage.filterBarAria')}>
-      <DateRangeFilter variant="toolbar" value={range} customFrom={customFrom} customTo={customTo} presets={ranges()} onChange={setRange}
-        onCustomRange={(from, to) => { setCustomFrom(from); setCustomTo(to); setRange('custom'); }} />
+    <div ref={header} className={styles.header} role="group" aria-label={t('records.usage.filterBarAria')}>
+      <DateRangeFilter variant="toolbar" value={range} customFrom={customFrom} customTo={customTo} presets={ranges()} onChange={choosePeriod}
+        onCustomRange={(from, to) => { setCustomFrom(from); setCustomTo(to); choosePeriod('custom'); }} />
+      {parentLabel && <Button variant="ghost" size="sm" data-period-back="" onClick={restorePeriod}
+        icon={<Icon name="arrowLeft" size={14} />}>{t('records.usage.backPeriod', { range: parentLabel })}</Button>}
       <div className={styles.headerFilters}>
         <SearchField className={styles.usageSearch} label={t('records.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={onSearchChange} placeholder={t('records.page.searchPlaceholder')} />
         <FilterSelect label={t('records.usage.toolFilter')} value={toolId} options={[{ value: '', label: t('records.page.allTools') }, ...toolOptions(tools)]} onChange={setToolId} />
@@ -416,57 +405,35 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
       <span className="empty-symbol"><Icon name="clock" size={20} /></span>
       <h3>{range === 'all' ? t('records.usage.emptyAll') : t('records.usage.emptyRange')}</h3>
       <p>{(toolId || model || projectId || search.trim() || favoriteOnly) ? t('records.usage.emptyFilteredHint') : range === 'all' ? t('records.usage.emptyAllHint') : t('records.usage.emptyRangeHint')}</p>
-      <div>{(toolId || model || projectId || search.trim() || favoriteOnly) && <Button size="sm" variant="primary" onClick={() => { setToolId(''); setModel(''); setProjectId(''); onClearSearch(); onClearFavoriteOnly(); }}>{t('records.usage.clearFilters')}</Button>}{range !== '7' && <Button size="sm" onClick={() => setRange('7')}>{t('records.usage.viewWeek')}</Button>}{range !== 'all' && <Button size="sm" onClick={() => setRange('all')}>{t('records.usage.viewAll')}</Button>}</div>
+      <div>{(toolId || model || projectId || search.trim() || favoriteOnly) && <Button size="sm" variant="primary" onClick={() => { setToolId(''); setModel(''); setProjectId(''); onClearSearch(); onClearFavoriteOnly(); }}>{t('records.usage.clearFilters')}</Button>}{range !== '7' && <Button size="sm" onClick={() => choosePeriod('7')}>{t('records.usage.viewWeek')}</Button>}{range !== 'all' && <Button size="sm" onClick={() => choosePeriod('all')}>{t('records.usage.viewAll')}</Button>}</div>
     </div> : totals && <>
       <NativeUsageSummary totals={totals} />
       <section className={styles.summary} aria-label={t('records.usage.summaryAria')}>
-        {(() => {
-          const canSwitch = knownTokens(totals) && totals.cost !== null;
-          return <>
-            <div className={styles.primary} data-focus={shownMetric === 'tokens' || undefined} data-interactive={canSwitch || undefined} role={canSwitch ? 'button' : undefined} tabIndex={canSwitch ? 0 : undefined} title={canSwitch && shownMetric !== 'tokens' ? t('records.usage.switchMetricTokens') : undefined} onClick={canSwitch ? () => setMetric('tokens') : undefined} onKeyDown={canSwitch ? (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setMetric('tokens'); } } : undefined}>
-              <small>{t(totals.unknownTokenRecords && knownTokens(totals) ? 'records.native.knownTokens' : 'records.usage.totalTokens')}</small>
-              <strong>{formatTotalTokens(totals)}</strong>
-              <Delta current={totals.unknownTokenRecords ? null : totals.total} previous={previous?.totals.total} label={compare} title={compareTitle} />
-            </div>
-            <div className={styles.metric} data-focus={shownMetric === 'cost' || undefined} data-interactive={canSwitch || undefined} role={canSwitch ? 'button' : undefined} tabIndex={canSwitch ? 0 : undefined} title={canSwitch && shownMetric !== 'cost' ? t('records.usage.switchMetricCost') : undefined} onClick={canSwitch ? (event) => { if (!(event.target instanceof Element && event.target.closest('button'))) setMetric('cost'); } : undefined} onKeyDown={canSwitch ? (event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); setMetric('cost'); } } : undefined}>
-              <small>{t(totals.nativeCostUsd != null ? 'records.usage.cost' : 'records.usage.estCost')} <span className={styles.currency}>{report.currency}</span></small>
-              <strong title={exactMoney(totals.cost, report.currency)} data-unpriced={totals.cost === null || undefined}>{formatMoney(totals.cost, report.currency)}</strong>
-              {/* The unpriced share is stated once, in the data-boundary bar; a partial cost has no fair comparison. */}
-              {totals.unpricedTokens === 0 && <Delta current={totals.cost} previous={previous?.totals.cost ?? (previous ? 0 : undefined)} label={compare} title={compareTitle} />}
-            </div>
-          </>;
-        })()}
-        <div className={styles.metric}>
-          <small>{totals.unknownRequestRecords ? t('records.usage.knownCalls') : t('records.usage.calls')}</small>
-          <strong>{totals.requests.toLocaleString()}</strong>
+        <SummaryMetric selected={shownMetric === 'tokens'} onSelect={metricAction('tokens')} title={t('records.usage.switchMetricTokens')}>
+          <small>{t(totals.unknownTokenRecords && knownTokens(totals) ? 'records.native.knownTokens' : 'records.usage.totalTokens')}</small>
+          <strong>{formatTotalTokens(totals)}</strong>
+          <Delta current={totals.unknownTokenRecords ? null : totals.total} previous={previous?.totals.unknownTokenRecords ? null : previous?.totals.total} label={compare} title={compareTitle} />
+        </SummaryMetric>
+        <SummaryMetric selected={shownMetric === 'cost'} onSelect={metricAction('cost')} title={t('records.usage.switchMetricCost')}>
+          <small>{t(totals.nativeCostUsd != null ? 'records.usage.cost' : 'records.usage.estCost')} <span className={styles.currency}>{report.currency}</span></small>
+          <strong title={exactMoney(totals.cost, report.currency)} data-unpriced={totals.cost === null || undefined}>{formatMoney(totals.cost, report.currency)}</strong>
+          {totals.unpricedTokens === 0 && !previous?.totals.unpricedTokens && <Delta current={totals.cost} previous={previous?.totals.cost} label={compare} title={compareTitle} />}
+        </SummaryMetric>
+        <SummaryMetric selected={shownMetric === 'requests'} onSelect={metricAction('requests')} title={t('records.usage.switchCalls')}>
+          <small>{t(totals.unknownRequestRecords ? 'records.usage.knownCalls' : 'records.usage.calls')}</small>
+          <strong>{requests === null ? t('records.native.unknown') : requests.toLocaleString()}</strong>
           <span className={styles.metricNote}>{totals.unknownRequestRecords ? t('records.usage.sessionsOnly', { count: totals.sessions }) : t('records.usage.sessionsNote', { count: totals.sessions, detail: totals.unknownTokenRecords ? t('records.native.noTokens') : totals.requests ? t('records.usage.perRequest', { amount: formatTokens(totals.total / totals.requests) }) : t('records.usage.noRequests') })}</span>
-        </div>
-        <div className={styles.metric}>
+        </SummaryMetric>
+        <SummaryMetric selected={shownMetric === 'cacheRate'} onSelect={metricAction('cacheRate')} title={t('records.usage.switchRate')}>
           <small>{t('records.usage.cacheHit')}</small>
-          <strong title={t('records.usage.cacheHitTitle')}>{knownTokens(totals) ? formatPercent(cacheHitRate(totals)) : t('records.native.unknown')}</strong>
+          <strong title={t('records.usage.cacheHitTitle')}>{cache !== null ? formatPercent(cache) : t('records.native.unknown')}</strong>
           <span className={styles.metricNote}>{knownTokens(totals) ? t('records.usage.ioNote', { input: formatTokens(totals.input), output: formatTokens(totals.output) }) : t('records.native.noTokens')}</span>
-        </div>
+        </SummaryMetric>
       </section>
 
       <div className={styles.analysisGrid}>
-      <section className={styles.card} aria-labelledby="usage-trend-title">
-        <header className={styles.cardHead}>
-          <h3 id="usage-trend-title">{t('records.usage.trendTitle')}<small>{t(`records.usage.bucket.${report.bucket}`)}</small></h3>
-          {(totals.cost !== null || nativeUnits.length > 0) && <Segmented<Metric> size="sm" label={t('records.usage.metricAria')} value={shownMetric} onChange={setMetric} options={[
-            ...(knownTokens(totals) ? [{ value: 'tokens' as Metric, label: 'Token' }] : []),
-            ...(totals.cost !== null ? [{ value: 'cost' as Metric, label: t('records.usage.cost') }] : []),
-            ...nativeUnits.map((unit) => ({ value: `native:${unit}` as Metric, label: nativeUnitLabel(unit) })),
-          ]} />}
-        </header>
-        {shownMetric === 'tokens' && !knownTokens(totals) ? <p className={styles.cardHint}>{t('records.native.noTokens')}</p> : <><p className={styles.trendStats}>
-          {peak && <span>{t('records.usage.peak')} <b>{metricFormat(metricValue(peak.totals))}</b> · {bucketLabel(peak, report.bucket, true)}</span>}
-          {timedBuckets.length > 1 && <span>{t('records.usage.average', { unit: multiDay ? t(report.bucket === 'month' ? 'records.usage.unitMonth' : 'records.usage.unitDay') : t('records.usage.unitHour') })} <b>{metricFormat(average)}</b></span>}
-        </p>
-        <TrendChart report={report} metric={shownMetric} now={now} average={average} />
-        {shownMetric === 'tokens' && <ul className={styles.legend} aria-hidden="true">{tokenParts().map((part) => <li key={part.key}><i data-key={part.key} />{part.label}</li>)}</ul>}
-        {shownMetric === 'cost' && <p className={styles.cardHint}>{t('records.usage.costHint')}</p>}
-        </>}
-      </section>
+      <UsageTrend report={report} metric={shownMetric} onMetric={selectMetric} metrics={metrics} now={now}
+        tokenPart={tokenPart} onTokenPart={setTokenPart} onInspect={inspectPeriod} />
       <section className={styles.card} aria-labelledby="usage-composition-title">
         <header className={styles.cardHead}><h3 id="usage-composition-title">{t('records.usage.compositionTitle')}</h3></header>
         {knownTokens(totals) ? <Composition totals={totals} /> : <p className={styles.cardHint}>{t('records.native.noTokens')}</p>}
@@ -505,19 +472,7 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
       {!!prices.length && <div className={styles.chips}><b>{t('records.usage.priceSourcesSaved')}</b>{prices.map((price) => <button type="button" className="quiet-chip" key={`${price.toolId}:${price.model}`} onClick={() => openPrice(price.toolId, price.model)} title={t('records.usage.priceChipTitle', { input: price.inputPerMillion, output: price.outputPerMillion, read: price.cacheReadPerMillion, write: price.cacheWritePerMillion, currency: price.currency })}>{toolName(price.toolId)} / {price.model}</button>)}</div>}
     </details>}
 
-    <GuideDialog open={priceOpen} title={t('records.usage.priceSettings')} hint={t('records.usage.priceHint')} onClose={() => { setPriceOpen(false); setPriceError(''); }}>
-      <div className={styles.priceForm}>
-        <label>{t('records.usage.priceTool')}<FilterSelect label={t('records.usage.priceToolFilter')} value={priceTool} options={[{ value: '', label: t('home.launcher.pickTool') }, ...toolOptions(tools)]} searchLabel={t('home.launcher.searchTool')} onChange={setPriceTool} /></label>
-        <label>{t('records.usage.priceModel')}<input aria-label={t('records.usage.priceModelAria')} list="priced-models" value={priceModel} onChange={(event) => setPriceModel(event.target.value)} /><datalist id="priced-models">{[...new Set([...(report?.models ?? []), ...prices.filter((item) => item.toolId === priceTool).map((item) => item.model)])].map((value) => <option key={value} value={value} />)}</datalist></label>
-        <label>{t('records.usage.currency')}<input aria-label={t('records.usage.currencyAria')} value={priceDraft.currency} onChange={(event) => setPriceDraft({ ...priceDraft, currency: event.target.value })} /></label>
-        <label>{t('records.usage.input')}<input aria-label={t('records.usage.inputAria')} type="number" min="0" value={priceDraft.input} onChange={(event) => setPriceDraft({ ...priceDraft, input: event.target.value })} /></label>
-        <label>{t('records.usage.output')}<input aria-label={t('records.usage.outputAria')} type="number" min="0" value={priceDraft.output} onChange={(event) => setPriceDraft({ ...priceDraft, output: event.target.value })} /></label>
-        <label>{t('records.usage.cacheRead')}<input aria-label={t('records.usage.cacheReadAria')} type="number" min="0" value={priceDraft.read} onChange={(event) => setPriceDraft({ ...priceDraft, read: event.target.value })} /></label>
-        <label>{t('records.usage.cacheWrite')}<input aria-label={t('records.usage.cacheWriteAria')} type="number" min="0" value={priceDraft.write} onChange={(event) => setPriceDraft({ ...priceDraft, write: event.target.value })} /></label>
-        <label>{t('records.usage.source')}<input aria-label={t('records.usage.sourceAria')} value={priceDraft.source} onChange={(event) => setPriceDraft({ ...priceDraft, source: event.target.value })} placeholder={t('records.usage.sourcePlaceholder')} /></label>
-        {priceError && <p className={styles.error} role="alert">{priceError}</p>}
-        <div className="dialog-footer"><Button variant="primary" data-dialog-save title={saveShortcutHint()} onClick={() => void savePrice()}>{t('records.usage.savePrice')}</Button></div>
-      </div>
-    </GuideDialog>
+    {priceTarget && <HistoryPriceDialog initial={priceTarget} tools={tools} prices={prices} report={report}
+      onSaved={savedPrice} onClose={() => setPriceTarget(null)} />}
   </div>;
 }

@@ -1,11 +1,16 @@
 import { useRemoteReads } from '../../lib/remoteReads';
-import { useEffect, useRef, useState, useId } from 'react';
+import { useEffect, useRef, useState, useId, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { native, nativeAvailable } from '../../lib/native';
 import { uiAdapterFor } from '../../adapters';
 import { confirmAction } from '../../lib/confirm';
 import { EmptyState } from '../../components/EmptyState';
-import type { AccountCapability, AccountImpact, AccountImpactContextKind, AccountImpactScope, AuthAccount, NativeLoginSnapshot } from '../../types/accounts';
+import { StatusBanner } from '../../components/StatusBanner';
+import { MatchedText, matchesWords, searchWords } from '../../components/MatchedText';
+import { SearchField } from '../../components/SearchField';
+import { searchShortcutHint } from '../../lib/shortcut';
+import type { LoginReading } from './nativeLoginQuota';
+import type { AccountCapability, AccountImpact, AccountImpactContextKind, AccountImpactScope, AuthAccount, NativeLogin } from '../../types/accounts';
 import { RowMenu } from '../../components/RowMenu';
 import { keepNativeLogins, readNativeLogins, withKnownQuota } from './nativeLogins';
 import { useCliUpdate } from './cliUpdate';
@@ -13,7 +18,7 @@ import styles from './ManagementPanel.module.css';
 import accountStyles from './AccountsPanel.module.css';
 import i18n from '../../i18n';
 import { statusTable, statusTone, type StatusState, type Tone } from '../../lib/statusTone';
-import { Badge, Button } from '../../components/ui';
+import { Badge, Button, FilterChip } from '../../components/ui';
 import { Icon } from '../../components/Icon';
 import { usageReset } from './usageDisplay';
 import { QuotaBar } from './QuotaBar';
@@ -253,7 +258,7 @@ type AccountRowActions = {
   refreshAccounts: () => Promise<AuthAccount[] | null>;
 };
 /** One managed account: identity and state first, its current action next, management on demand. */
-function AccountRow({ account, run, isCurrent, busy, capability, method, remote, refreshAccounts, onOpenProfile, onOpenUsage }: { account: AuthAccount } & AccountRowActions & AccountNavigation) {
+function AccountRow({ account, query, hidden, run, isCurrent, busy, capability, method, remote, refreshAccounts, onOpenProfile, onOpenUsage }: { account: AuthAccount; query: string; hidden: boolean } & AccountRowActions & AccountNavigation) {
   const { t } = useTranslation();
   const [managing, setManaging] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -281,8 +286,7 @@ function AccountRow({ account, run, isCurrent, busy, capability, method, remote,
   const identityText = identity ?? t('tools.accounts.noIdentity');
   const plan = account.identity?.plan ? ` · ${account.identity.plan}` : '';
   const signIn = !remote && !!capability?.managedLogin && !!capability.methods.length;
-  const readOnlyCapability = !!capability && !capability.managedLogin;
-  const managed = !remote && !readOnlyCapability;
+  const managed = !remote && !!capability?.managedLogin;
   const canManage = managed || remote;
   const methods = capability?.methods ?? [];
   const loginMethod = methods.includes(method) ? method : methods[0];
@@ -297,20 +301,30 @@ function AccountRow({ account, run, isCurrent, busy, capability, method, remote,
     if (fresh.accountVersion !== account.version) { void refreshAccounts().catch(() => {}); throw new Error(t('tools.accounts.changedError')); }
     return fresh;
   }
-  return <li data-account-id={account.id} data-account-state={account.state}>
+  const identityLabel = <strong title={account.label}><MatchedText text={account.label} query={query} /></strong>;
+  return <li hidden={hidden} data-account-id={account.id} data-account-state={account.state} onKeyDown={event => {
+    if (event.defaultPrevented || event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229 || renaming || !managing || busy) return;
+    if (!(event.target instanceof HTMLElement) || !event.currentTarget.contains(event.target) || event.target.closest('input, textarea, select, [role="menu"], [aria-haspopup][aria-expanded="true"]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setManaging(false);
+    event.currentTarget.querySelector<HTMLButtonElement>('[data-account-name]')?.focus();
+  }}>
     <div className={accountStyles.accountHead}>
       <div className={accountStyles.accountIdentity}>
-        <strong title={account.label}>{account.label}</strong>
-        <p title={`${identityText}${plan}`}>{identityText}{plan}</p>
+        {canManage ? <button type="button" data-account-name="" title={t('tools.accounts.managementAria', { label: account.label })} aria-expanded={managing} aria-controls={manageId} onClick={() => setManaging(value => !value)}>
+          {identityLabel}<Icon name={managing ? 'chevronDown' : 'chevronRight'} size={13} />
+        </button> : identityLabel}
+        <p title={`${identityText}${plan}`}><MatchedText text={`${identityText}${plan}`} query={query} /></p>
       </div>
       <div className={accountStyles.accountState}>
-        <Badge tone={accountTone(account.state)} data-state={account.state}>{accountStateLabel(account.state)}</Badge>
+        {account.retiredContexts.length > 0 && canManage && !managing && <span className={accountStyles.retained} title={t('tools.accounts.viewRetired')}><Icon name="link" size={13} /><span className="sr-only">{t('tools.accounts.viewRetired')}</span></span>}
+        <Badge tone={accountTone(account.state)} data-state={account.state}><MatchedText text={accountStateLabel(account.state)} query={query} /></Badge>
       </div>
       {/* Shown for the row under the pointer or the keyboard; the menu has the same. Signing in to an account that is signed out stays in view. */}
       <div className={accountStyles.rowActions}>
         {!pending && managed && <Button variant="ghost" size="sm" disabled={busy} onClick={checkStatus}>{t('tools.accounts.checkStatus')}</Button>}
         {!pending && managed && <Button ref={renameButton} variant="ghost" size="sm" disabled={busy} onClick={startRename}>{t('tools.accounts.rename')}</Button>}
-        {account.retiredContexts.length > 0 && canManage && !managing && <Button variant="ghost" size="sm" onClick={() => setManaging(true)}>{t('tools.accounts.viewRetired')}</Button>}
         {canManage && <Button ref={manageButton} variant="ghost" size="sm" aria-expanded={managing} aria-controls={manageId} onClick={() => setManaging(value => !value)}>{t('tools.accounts.manageSummary')}</Button>}
         {!pending && signIn && <Button size="sm" variant={account.state === 'signed_in' ? 'ghost' : 'secondary'} data-needed={account.state !== 'signed_in' || undefined} disabled={busy} onClick={startLogin}>{signInLabel}</Button>}
       </div>
@@ -318,12 +332,14 @@ function AccountRow({ account, run, isCurrent, busy, capability, method, remote,
         {!pending && signIn && <button role="menuitem" disabled={busy} onClick={startLogin}><Icon name="user" size={14} /><span>{signInLabel}</span></button>}
         {!pending && managed && <button role="menuitem" disabled={busy} onClick={checkStatus}><Icon name="refresh" size={14} /><span>{t('tools.accounts.checkStatus')}</span></button>}
         {!pending && managed && <button role="menuitem" disabled={busy} onClick={startRename}><Icon name="pencil" size={14} /><span>{t('tools.accounts.rename')}</span></button>}
+        {account.retiredContexts.length > 0 && !managing && <button role="menuitem" onClick={() => setManaging(true)}><Icon name="link" size={14} /><span>{t('tools.accounts.viewRetired')}</span></button>}
         <button role="menuitem" onClick={() => setManaging(value => !value)}><Icon name="settings" size={14} /><span>{t('tools.accounts.manageSummary')}</span></button>
       </RowMenu>}
     </div>
     {canManage && renaming && <div className={accountStyles.renameForm}>
       <label>{t('tools.accounts.newName')}<input ref={renameInput} value={renameValue} onChange={event => setRenameValue(event.target.value)} onKeyDown={event => {
-        if (event.key === 'Enter' && !event.nativeEvent.isComposing && !busy && renameValue.trim()) { event.preventDefault(); void run(async () => { await native.renameAccount(account.id, account.version, renameValue.trim()); if (isCurrent()) setRenaming(false); }, t('tools.accounts.renamed')); }
+        if (event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat) return;
+        if (event.key === 'Enter' && !busy && renameValue.trim()) { event.preventDefault(); void run(async () => { await native.renameAccount(account.id, account.version, renameValue.trim()); if (isCurrent()) setRenaming(false); }, t('tools.accounts.renamed')); }
         else if (event.key === 'Escape' && !busy) { event.preventDefault(); event.stopPropagation(); setRenaming(false); }
       }} /></label>
       <Button size="sm" disabled={busy || !renameValue.trim()} onClick={() => void run(async () => { await native.renameAccount(account.id, account.version, renameValue.trim()); if (isCurrent()) setRenaming(false); }, t('tools.accounts.renamed'))}>{t('tools.accounts.saveName')}</Button>
@@ -336,16 +352,16 @@ function AccountRow({ account, run, isCurrent, busy, capability, method, remote,
         {pending.operation === 'login' && capability?.browserLink && <Button variant="ghost" size="sm" disabled={busy} onClick={() => void run(() => native.openAccountLoginLink(account.id, pending.id), t('tools.accounts.browserRequested'))}>{t('tools.accounts.openAuthPage')}</Button>}
       </div>}
     </div>}
-    {!managed && !remote && readOnlyCapability && account.detail && <p className={accountStyles.readOnlyDetail}>{account.detail}</p>}
+    {!managed && !remote && account.detail && <p className={accountStyles.readOnlyDetail}>{account.detail}</p>}
     {canManage && managing && <div className={accountStyles.management} id={manageId} role="region" aria-label={t('tools.accounts.managementAria', { label: account.label })}>
       {account.detail && <p>{account.detail}</p>}
       <AccountImpactView account={account} controller={impact} remote={remote} onOpenProfile={onOpenProfile} onOpenUsage={onOpenUsage} />
-      <section className={accountStyles.danger} aria-label={t('tools.accounts.dangerTitle')}>
+      {managed && <section className={accountStyles.danger} aria-label={t('tools.accounts.dangerTitle')}>
         <h4>{t('tools.accounts.dangerTitle')}</h4>
         <p>{t('tools.accounts.dangerNote')}</p>
         {impact.impact && <p>{t('tools.accounts.dangerImpact', { profiles: impact.impact.profiles.length, scopes: impact.impact.scopes.length, usage: impact.impact.usageReferences.length })}</p>}
         {impact.error && <p>{t('tools.accounts.dangerImpactFailed')}</p>}
-        {managed && <div className={accountStyles.dangerActions}>
+        <div className={accountStyles.dangerActions}>
           <Button size="sm" disabled={busy || !!pending || account.state === 'signed_out'} onClick={event => { const opener = event.currentTarget; void run(async () => {
             const fresh = guard(await native.accountImpact(account.id));
             if (!isCurrent()) return false;
@@ -360,12 +376,36 @@ function AccountRow({ account, run, isCurrent, busy, capability, method, remote,
             await native.deleteAccount(account.id, account.version);
             if (isCurrent()) setRenaming(false);
           }, t('tools.accounts.deleted')); }}>{t('tools.accounts.deleteAction')}</Button>
-        </div>}
+        </div>
         {pending && <p id={deleteHintId} className={accountStyles.actionHint}>{t('tools.accounts.deleteDisabledHint')}</p>}
-      </section>
+      </section>}
     </div>}
   </li>;
 }
+/** A native row has no mutation controls. Even linked logins keep their own identity and snapshot. */
+function NativeRow({ login, accounts }: { login: NativeLogin; accounts: AuthAccount[] }) {
+  const { t } = useTranslation();
+  const signedIn = login.state === 'signed_in';
+  const source = login.authKind === 'provider' ? t('tools.config.chainConnection') : login.authKind === 'oauth' ? 'OAuth' : 'API Key';
+  const name = login.identity?.email ?? login.identity?.subject ?? login.provider;
+  const account = accounts.find(entry => entry.id === login.managedAccountId);
+  const note = login.managedAccountId ? t('tools.accounts.managed', { label: account?.label ?? t('tools.accounts.existingAccount') })
+    : signedIn ? t('tools.accounts.unmanagedNote') : login.detail;
+  const label = signedIn ? t(login.authKind === 'api_key' ? 'tools.accounts.badgeConfigured' : 'tools.accounts.badgeSignedIn')
+    : login.state === 'signed_out' ? t('tools.accounts.badgeSignedOut') : accountStateLabel(login.state);
+  return <div className={accountStyles.nativeRow} data-native-login={login.provider}>
+    <div className={accountStyles.nativeIdentity}>
+      <strong>{name}</strong>
+      <span>{[login.identity && login.provider, source, login.identity?.plan].filter(Boolean).join(' · ')}
+        {!login.identity && login.authKind === 'oauth' && signedIn && t('tools.accounts.identityMissing')}
+      </span>
+      {note && <p>{note}</p>}
+    </div>
+    <Badge tone={accountTone(login.state)} data-state={login.state}>{label}</Badge>
+    {login.detail && login.detail !== note && <details><summary>{t('tools.accounts.detail')}</summary><p>{login.detail}</p></details>}
+  </div>;
+}
+
 export function AccountsPanel({ toolId, state, onOpenProfile, onOpenUsage }: { toolId: string; state: ReturnType<typeof useAccounts> } & AccountNavigation) {
   const { t, i18n } = useTranslation();
   const metadata = uiAdapterFor(toolId).accounts;
@@ -377,10 +417,18 @@ export function AccountsPanel({ toolId, state, onOpenProfile, onOpenUsage }: { t
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [creating, setCreating] = useState(false);
-  const [nativeLogins, setNativeLogins] = useState<NativeLoginSnapshot | null>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const accountList = useRef<HTMLUListElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState('');
+  const [needsAction, setNeedsAction] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [nativeLogins, setNativeLogins] = useState<LoginReading | null>(null);
   const [nativeLoading, setNativeLoading] = useState(false);
   const [quotaLoading, setQuotaLoading] = useState(false);
   const [nativeError, setNativeError] = useState('');
+  const [quotaError, setQuotaError] = useState('');
   const discoverySequence = useRef(0);
   const remote = state.remote;
   const remoteReads = useRemoteReads(state.remoteTargetId, toolId);
@@ -388,18 +436,26 @@ export function AccountsPanel({ toolId, state, onOpenProfile, onOpenUsage }: { t
     // Keep previous quota readings visible while refreshing to avoid flicker.
     const sequence = ++discoverySequence.current;
     setNativeLoading(true);
-    if (includeQuota) setQuotaLoading(true);
-    setNativeError('');
+    setQuotaLoading(includeQuota);
+    if (includeQuota) setQuotaError('');
+    else setNativeError('');
     try {
       const value = state.remoteTargetId
         ? await remoteReads.native.discoverRemoteNativeLogins(state.remoteTargetId, toolId, { fresh: true })
         : includeQuota ? await native.discoverNativeLogins(toolId, true) : await readNativeLogins(toolId);
       if (!state.remoteTargetId && includeQuota) keepNativeLogins(value, true);
       if (live.current && discoverySequence.current === sequence) {
+        setQuotaError('');
+        setNativeError('');
         setNativeLogins(previous => includeQuota ? value : withKnownQuota(value, previous));
       }
     }
-    catch (value) { if (live.current && discoverySequence.current === sequence) setNativeError(errorText(value, t('tools.accounts.nativeReadFailed'))); }
+    catch (value) {
+      if (live.current && discoverySequence.current === sequence) {
+        if (includeQuota) setQuotaError(errorText(value, t('tools.accounts.quotaFailed')));
+        else setNativeError(errorText(value, t('tools.accounts.nativeReadFailed')));
+      }
+    }
     finally {
       if (live.current && discoverySequence.current === sequence) {
         setNativeLoading(false);
@@ -408,34 +464,161 @@ export function AccountsPanel({ toolId, state, onOpenProfile, onOpenUsage }: { t
     }
   }
   useEffect(() => {
-    setNativeLogins(null); setNativeError(''); setMessage(''); setError(''); setCreating(false); setLabel(metadata?.defaultLabel ?? t('tools.accounts.newAccount')); setMethod('browser');
+    setNativeLogins(null); setNativeError(''); setQuotaError(''); setMessage(''); setError(''); setCreating(false); setLabel(metadata?.defaultLabel ?? t('tools.accounts.newAccount')); setMethod('browser');
     if (nativeAvailable && remoteReads.active) void discover();
     return () => { discoverySequence.current++; };
   }, [toolId, remoteReads.identity, remoteReads.active]);
   const isCurrent = () => live.current && currentTool.current === toolId;
-  async function run(work: () => Promise<unknown>, notice: string, afterRefresh?: () => Promise<unknown>) { setBusy(true); setError(''); setMessage(''); try { const outcome = await work(); if (outcome === false || !isCurrent()) return; await state.refresh(); if (afterRefresh && isCurrent()) await afterRefresh(); if (isCurrent()) setMessage(notice); } catch (value) { if (!isCurrent()) return; setError(errorText(value, t('tools.accounts.actionFailed'))); } finally { if (isCurrent()) setBusy(false); } }
+  async function run(work: () => Promise<unknown>, notice: string, afterRefresh?: () => Promise<unknown>) {
+    if (busy) return;
+    setBusy(true); setError(''); setMessage('');
+    try {
+      const outcome = await work();
+      if (outcome === false || !isCurrent()) return;
+      await state.refresh();
+      if (afterRefresh && isCurrent()) await afterRefresh();
+      if (isCurrent()) setMessage(notice);
+    } catch (value) {
+      if (isCurrent()) setError(errorText(value, t('tools.accounts.actionFailed')));
+    } finally {
+      if (isCurrent()) setBusy(false);
+    }
+  }
+  const canAdd = !remote && !!state.capability?.managedLogin;
+  const methods = state.capability?.methods ?? [];
+  const currentMethod = methods.includes(method) ? method : methods[0];
+  const canStart = !busy && nativeAvailable && canAdd && !!label.trim() && !!currentMethod;
+  const clearFilters = () => { setQuery(''); setNeedsAction(false); };
+  function closeAdd() {
+    setCreating(false);
+    requestAnimationFrame(() => { if (isCurrent()) addButton.current?.focus({ preventScroll: true }); });
+  }
+  function startAdd() {
+    setCreating(true);
+    setError(''); setMessage('');
+  }
+  useEffect(() => {
+    if (!creating) return;
+    nameInput.current?.focus();
+    nameInput.current?.select();
+    nameInput.current?.closest('[data-account-form]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [creating]);
+
+  async function createAndLogin() {
+    if (!canStart) return;
+    await run(async () => {
+      const account = await native.createAccount(toolId, label.trim());
+      if (!isCurrent()) return false;
+      // Once creation succeeds, a failed terminal launch must not invite a duplicate creation.
+      clearFilters();
+      closeAdd();
+      setLabel(metadata?.defaultLabel ?? t('tools.accounts.newAccount'));
+      try {
+        await native.startAccountLogin(account.id, account.version, currentMethod);
+      } catch (failure) {
+        if (!isCurrent()) return false;
+        await state.refresh().catch(() => {});
+        if (isCurrent()) setError(t('tools.accounts.loginStartFailed', { name: account.label, detail: errorText(failure, t('tools.accounts.actionFailed')) }));
+        return false;
+      }
+    }, t('tools.accounts.loginRequested'));
+  }
+  const words = searchWords(query);
+  const filtering = !!words.length || needsAction;
+  const showSearch = filtering || !!query || state.accounts.length >= 6;
+  const attention = (account: AuthAccount) => !!account.pendingLogin || account.state !== 'signed_in' || !!account.retiredContexts.length;
+  const show = (account: AuthAccount) => (!needsAction || attention(account)) && matchesWords(words, account.label,
+    account.identity?.email ?? account.identity?.subject ?? t('tools.accounts.noIdentity'), account.identity?.plan, accountStateLabel(account.state));
+  const matching = state.accounts.filter(show);
+  const visible = new Set(matching.map(account => account.id));
+  function onSearchKey(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.repeat || !['Enter', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    const names = accountList.current?.querySelectorAll<HTMLButtonElement>('li:not([hidden]) [data-account-name]');
+    if (!names?.length) return;
+    event.preventDefault();
+    const target = names[event.key === 'ArrowUp' ? names.length - 1 : 0];
+    target.focus();
+    if (event.key === 'Enter' && target.getAttribute('aria-expanded') !== 'true') target.click();
+  }
+  function onListKey(event: KeyboardEvent<HTMLUListElement>) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = event.target as HTMLElement;
+    if (!target.hasAttribute('data-account-name')) return;
+    const all = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('li:not([hidden]) [data-account-name]'));
+    const index = all.indexOf(target as HTMLButtonElement);
+    if (index < 0) return;
+    const next = (event.key === 'Escape' || (event.key === 'ArrowUp' && index === 0)) ? searchInput.current
+      : event.key === 'Home' ? all[0] : event.key === 'End' ? all.at(-1)
+        : event.key === 'ArrowUp' ? all[index - 1] : event.key === 'ArrowDown' ? all[index + 1] : null;
+    if (!next) return;
+    event.preventDefault();
+    next.focus();
+  }
   const unmanagedNativeLogin = !remote && state.capability?.importNative
     ? nativeLogins?.logins.find(login => login.state === 'signed_in' && !login.managedAccountId) ?? null
     : null;
-  const bothEmpty = !!nativeLogins && !nativeLogins.logins.length && !state.loading && !state.accounts.length && !nativeError;
+  const bothEmpty = !!nativeLogins && !nativeLogins.logins.length && !state.loading && !state.accounts.length && !nativeError && !state.error;
   const suggestedAdoptLabel = unmanagedNativeLogin?.identity?.email ?? unmanagedNativeLogin?.identity?.subject ?? metadata?.defaultLabel ?? t('tools.accounts.newAccount');
   return <section className={styles.panel} aria-label={t('tools.accounts.label')}>
-    <div className={`${styles.header} ${accountStyles.panelHead}`}><div><h2>{t('tools.accounts.title')}</h2><p>{metadata?.description ?? t('tools.accounts.defaultDescription')}</p></div>{state.capability?.managedLogin && !remote && <Button size="sm" variant={creating ? 'secondary' : 'primary'} icon={creating ? undefined : <Icon name="plus" size={14} />} aria-expanded={creating} onClick={() => setCreating(value => !value)}>{creating ? t('tools.accounts.collapseAdd') : t('tools.accounts.add')}</Button>}</div>
+    <div className={`${styles.header} ${accountStyles.panelHead}`}>
+      <div><h2>{t('tools.accounts.title')}</h2><p>{metadata?.description ?? t('tools.accounts.defaultDescription')}</p></div>
+      {canAdd && (!bothEmpty || creating) && <Button ref={addButton} size="sm" variant={creating ? 'secondary' : 'primary'} icon={creating ? undefined : <Icon name="plus" size={14} />} aria-expanded={creating} disabled={busy} onClick={creating ? closeAdd : startAdd}>{creating ? t('tools.accounts.collapseAdd') : t('tools.accounts.add')}</Button>}
+    </div>
     <div className={styles.body}>
     {!nativeAvailable && <p role="alert">{t('tools.accounts.nativeOnly')}</p>}
-    {nativeError && <p role="alert">{nativeError}</p>}
+    {creating && canAdd && <div data-account-form="" className={`${styles.create} ${accountStyles.addForm}`} onKeyDown={event => {
+      if (event.defaultPrevented || event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229 || busy || event.target instanceof HTMLSelectElement) return;
+      event.preventDefault(); event.stopPropagation();
+      closeAdd();
+    }}>
+      <label>{t('tools.accounts.accountName')}
+        <input ref={nameInput} value={label} disabled={busy} onChange={event => setLabel(event.target.value)} onKeyDown={event => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat) return;
+          event.preventDefault(); event.stopPropagation();
+          void createAndLogin();
+        }} placeholder={t('tools.accounts.namePlaceholder')} />
+      </label>
+      <label>{t('tools.accounts.loginMethod')}
+        <select value={currentMethod ?? ''} disabled={busy || methods.length < 2} onChange={event => setMethod(event.target.value as 'browser' | 'device')}>
+          {methods.map(value => <option key={value} value={value}>{metadata?.methods?.[value] ?? (value === 'device' ? t('tools.accounts.methodDevice') : t('tools.accounts.methodBrowser'))}</option>)}
+        </select>
+      </label>
+      {metadata?.managedDescription && <p>{metadata.managedDescription}</p>}
+      <div className={accountStyles.formActions}>
+        {unmanagedNativeLogin && <Button disabled={busy || !nativeAvailable || !label.trim() || nativeLoading || !!nativeError} onClick={() => void run(async () => {
+          await native.adoptNativeAccount(toolId, label.trim());
+          if (isCurrent()) { clearFilters(); closeAdd(); }
+        }, t('tools.accounts.adopted'), () => discover())}>{t('tools.accounts.adopt')}</Button>}
+        <Button variant="primary" disabled={!canStart} onClick={() => void createAndLogin()}>{t('tools.accounts.addAndLogin')}</Button>
+      </div>
+    </div>}
+    {error && <StatusBanner tone="error" onDismiss={() => setError('')}>{error}</StatusBanner>}
+    {message && <StatusBanner tone="success" onDismiss={() => setMessage('')}>{message}</StatusBanner>}
+    {state.error && state.error !== error && <StatusBanner tone="error" action={<Button size="sm" loading={retrying} disabled={retrying || state.loading} onClick={() => {
+      setRetrying(true);
+      void state.refresh().catch(() => {}).finally(() => { if (isCurrent()) setRetrying(false); });
+    }}>{t('tools.workspace.contextRetry')}</Button>}>{state.error}</StatusBanner>}
     {bothEmpty && !creating ? (
       <EmptyState
         icon="monitor"
         title={t('tools.accounts.emptyAllTitle')}
-        detail={t('tools.accounts.emptyAllDetail')}
+        detail={t(canAdd ? 'tools.accounts.emptyAllDetail' : 'tools.accounts.emptyReadOnlyDetail')}
         action={<div className={styles.actions}>
-          {state.capability?.managedLogin && !remote && <Button icon={<Icon name="plus" size={14} />} onClick={() => setCreating(true)}>{t('tools.accounts.add')}</Button>}
-          <Button variant={state.capability?.managedLogin && !remote ? 'secondary' : 'primary'} loading={nativeLoading} disabled={!remoteReads.active || nativeLoading || !nativeAvailable} onClick={() => void discover()}>{t('tools.accounts.rediscover')}</Button>
+          {canAdd && <Button ref={addButton} variant="primary" icon={<Icon name="plus" size={14} />} onClick={startAdd}>{t('tools.accounts.add')}</Button>}
+          <Button variant={canAdd ? 'secondary' : 'primary'} loading={nativeLoading} disabled={!remoteReads.active || nativeLoading || !nativeAvailable} onClick={() => void discover()}>{t('tools.accounts.rediscover')}</Button>
         </div>}
       />
     ) : (
-      <section className={accountStyles.nativeLogin} aria-label={t('tools.accounts.nativeTitle')}><div className={styles.header}><div><h3>{t('tools.accounts.nativeTitle')}</h3>{!remote && <p>{metadata?.nativeDescription ?? t('tools.accounts.nativeDefaultDescription')}</p>}</div><div className={styles.actions}><span className={accountStyles.readOnlyTag}>{t('tools.accounts.nativeReadOnly')}</span><Button variant="ghost" size="sm" disabled={!remoteReads.active || nativeLoading || !nativeAvailable} onClick={() => void discover()}>{nativeLoading ? t('tools.accounts.nativeChecking') : t('tools.accounts.nativeCheck')}</Button></div></div>
+      <section className={accountStyles.nativeLogin} aria-label={t('tools.accounts.nativeTitle')}>
+        <div className={`${styles.header} ${accountStyles.nativeHead}`}>
+          <div><h3>{t('tools.accounts.nativeTitle')} <span className={accountStyles.readOnlyTag}><Icon name="lock" size={12} />{t('tools.accounts.nativeReadOnly')}</span></h3>{!remote && <p>{metadata?.nativeDescription ?? t('tools.accounts.nativeDefaultDescription')}</p>}</div>
+          <div className={styles.actions}>
+            <Button variant="ghost" size="sm" icon={<Icon name="refresh" size={14} />} disabled={!remoteReads.active || nativeLoading || !nativeAvailable} onClick={() => void discover()}>{nativeLoading && !quotaLoading ? t('tools.accounts.nativeChecking') : t('tools.accounts.nativeCheck')}</Button>
+          </div>
+        </div>
+        {nativeError && <StatusBanner tone="error">{nativeError}</StatusBanner>}
+        {nativeLogins && !nativeLogins.logins.length && !nativeError && <p>{t('tools.accounts.nativeEmpty')}</p>}
+        {nativeLogins?.logins.map((login, index) => <NativeRow key={`${login.provider}:${login.authKind}:${index}`} login={login} accounts={state.accounts} />)}
         {nativeLoading && !nativeLogins && <div className={accountStyles.nativeLoading} role="status" aria-label={t('tools.accounts.nativeLoading')}><NativeLoginSkeleton /></div>}
         {!remote && nativeLogins?.toolId === toolId && nativeLogins.nativeQuotaAvailable
           && nativeLogins.logins.some(login => login.state === 'signed_in') && (
@@ -446,9 +629,10 @@ export function AccountsPanel({ toolId, state, onOpenProfile, onOpenUsage }: { t
                 {quotaLoading ? t('tools.accounts.checkingQuota') : t('tools.accounts.checkQuota')}
               </Button>
             </div>
-            {nativeLogins.nativeQuota && <div className={accountStyles.quotaList}>
+            {quotaError && <StatusBanner tone="error">{quotaError}</StatusBanner>}
+            {!!nativeLogins.nativeQuota?.length && <div className={accountStyles.quotaList}>
               {nativeLogins.nativeQuota.map(({ label: metricLabel, remaining, resetAt }, index) => {
-                // Said and drawn as on the configurations: what is left, what is used, a bar of the used share.
+                // QuotaBar accepts usage and draws the share still available.
                 const pct = Number((Math.min(1, Math.max(0, remaining)) * 100).toFixed(1));
                 const used = Number((100 - pct).toFixed(1));
                 const reset = resetAt != null ? usageReset({ window: { durationSeconds: null, resetsAt: new Date(resetAt).toISOString(), recovery: 'fixed' } }, Date.now()) : '';
@@ -467,31 +651,41 @@ export function AccountsPanel({ toolId, state, onOpenProfile, onOpenUsage }: { t
                 );
               })}
             </div>}
-            {nativeLogins.nativeQuota && <small className={accountStyles.quotaChecked}>{t('tools.accounts.quotaCheckedAt', { time: new Date(nativeLogins.checkedAt * 1000).toLocaleString(i18n.language) })}</small>}
+            {!!nativeLogins.nativeQuota?.length && <small className={accountStyles.quotaChecked}>{t('tools.accounts.quotaCheckedAt', { time: new Date((nativeLogins.quotaCheckedAt ?? nativeLogins.checkedAt) * 1000).toLocaleString(i18n.language) })}</small>}
           </section>
         )}
-        {nativeLogins && !nativeLogins.logins.length && <p>{t('tools.accounts.nativeEmpty')}</p>}
-        {nativeLogins?.logins.map((login, index) => <div className={accountStyles.nativeRow} data-native-login={login.provider} key={`${login.provider}:${login.authKind}:${login.identity?.subject ?? login.identity?.email ?? ''}:${index}`}><div className={accountStyles.nativeIdentity}><strong>{login.identity?.email ?? login.identity?.subject ?? login.provider}</strong><span>{login.identity ? `${login.provider} · ` : ''}{login.authKind === 'provider' ? t('tools.config.chainConnection') : login.authKind === 'oauth' ? 'OAuth' : 'API Key'}{login.identity?.plan && ` · ${login.identity.plan}`}{!login.identity && login.authKind === 'oauth' && login.state === 'signed_in' ? t('tools.accounts.identityMissing') : ''}</span><p>{login.managedAccountId ? t('tools.accounts.managed', { label: state.accounts.find(account => account.id === login.managedAccountId)?.label ?? t('tools.accounts.existingAccount') }) : login.state === 'signed_in' ? t('tools.accounts.unmanagedNote') : login.detail}</p></div><Badge tone={accountTone(login.state)} data-state={login.state}>{login.state === 'signed_in' ? login.authKind === 'api_key' ? t('tools.accounts.badgeConfigured') : t('tools.accounts.badgeSignedIn') : login.state === 'signed_out' ? t('tools.accounts.badgeSignedOut') : accountStateLabel(login.state)}</Badge>{login.state !== 'signed_out' && <details><summary>{t('tools.accounts.detail')}</summary><p>{login.detail}</p></details>}</div>)}
         {unmanagedNativeLogin && !creating && <div className={accountStyles.adoptStrip}>
           <span>{t('tools.accounts.adoptQuickHint')}</span>
-          <Button size="sm" variant="secondary" disabled={busy || !nativeAvailable} onClick={() => void run(() => native.adoptNativeAccount(toolId, suggestedAdoptLabel), t('tools.accounts.adopted'), () => discover())}>{t('tools.accounts.adoptQuick')}</Button>
+          <Button size="sm" variant="secondary" disabled={busy || !nativeAvailable || nativeLoading || !!nativeError} onClick={() => void run(async () => {
+            await native.adoptNativeAccount(toolId, suggestedAdoptLabel);
+            if (isCurrent()) clearFilters();
+          }, t('tools.accounts.adopted'), () => discover())}>{t('tools.accounts.adoptQuick')}</Button>
         </div>}
       </section>
     )}
-    {creating && <div className={`${styles.create} ${accountStyles.addForm}`}><label>{t('tools.accounts.accountName')}<input value={label} onChange={event => setLabel(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && !busy && nativeAvailable && label.trim() && state.capability?.managedLogin && state.capability.methods.length) { event.preventDefault(); void run(async () => { const account = await native.createAccount(toolId, label.trim()); if (!isCurrent()) return; await native.startAccountLogin(account.id, account.version, state.capability!.methods.includes(method) ? method : state.capability!.methods[0]); }, t('tools.accounts.loginRequested')); } }} placeholder={t('tools.accounts.namePlaceholder')} /></label>
-      <label>{t('tools.accounts.loginMethod')}<select value={state.capability?.methods.includes(method) ? method : state.capability?.methods[0] ?? ''} onChange={event => setMethod(event.target.value as 'browser' | 'device')}>{state.capability?.methods.map(value => <option key={value} value={value}>{metadata?.methods?.[value] ?? (value === 'device' ? t('tools.accounts.methodDevice') : t('tools.accounts.methodBrowser'))}</option>)}</select></label>
-      <p>{metadata?.managedDescription}</p>
-      <Button variant="primary" disabled={busy || !nativeAvailable || !label.trim() || !state.capability?.managedLogin || !state.capability.methods.length} onClick={() => void run(async () => { const account = await native.createAccount(toolId, label.trim()); if (!isCurrent()) return; await native.startAccountLogin(account.id, account.version, state.capability!.methods.includes(method) ? method : state.capability!.methods[0]); }, t('tools.accounts.loginRequested'))}>{t('tools.accounts.addAndLogin')}</Button>
-      {state.capability?.importNative && <Button disabled={busy || !nativeAvailable || !label.trim()} onClick={() => void run(() => native.adoptNativeAccount(toolId, label), t('tools.accounts.adopted'), () => discover())}>{t('tools.accounts.adopt')}</Button>}
-    </div>}
-    {(error || state.error) && <p role="alert">{error || state.error}</p>}{message && <p role="status">{message}</p>}
-    {(!bothEmpty || creating) && <>
-      <div className={styles.sectionTitle}><h3>{t('tools.accounts.managedTitle')}</h3><span>{t('tools.accounts.count', { count: state.accounts.length })}</span>{remote && <span className={accountStyles.readOnlyTag}>{t('tools.accounts.remoteReadOnly')}</span>}</div>
+    {!bothEmpty && <>
+      <div className={accountStyles.managedHead}>
+        <div className={styles.sectionTitle}>
+          <h3>{t('tools.accounts.managedTitle')}</h3>
+          <span aria-live="polite" aria-atomic="true">{filtering ? t('tools.accounts.filteredCount', { shown: matching.length, total: state.accounts.length }) : t('tools.accounts.count', { count: state.accounts.length })}</span>
+          {remote && <span className={accountStyles.readOnlyTag}>{t('tools.accounts.remoteReadOnly')}</span>}
+        </div>
+        {showSearch && <div className={accountStyles.filters}>
+          <SearchField inputRef={searchInput} type="search" pageSearch size="sm" title={searchShortcutHint()} label={t('tools.accounts.search')} placeholder={t('tools.accounts.searchPlaceholder')} value={query} onChange={setQuery} onKeyDown={onSearchKey} />
+          <FilterChip active={needsAction} count={state.accounts.filter(attention).length} onClick={() => setNeedsAction(value => !value)}>{t('tools.accounts.attention')}</FilterChip>
+        </div>}
+      </div>
       {state.capability && !state.capability.managedLogin && state.capability.reason && <p className={styles.readonlyNote}>{state.capability.reason}</p>}
-      {state.loading ? <AccountListSkeleton /> : state.accounts.length === 0 && <p className={styles.empty}>{state.capability?.managedLogin ? t('tools.accounts.emptyManaged') : t('tools.accounts.emptyReadonly')}</p>}
-      <ul className={styles.list}>{state.accounts.map(account => <AccountRow key={account.id} account={account} run={run} isCurrent={isCurrent} busy={busy} capability={state.capability} method={method} remote={remote} refreshAccounts={state.refresh} onOpenProfile={onOpenProfile} onOpenUsage={onOpenUsage} />)}</ul>
+      {state.loading ? <AccountListSkeleton /> : !state.error && !state.accounts.length && !creating && <p className={styles.empty}>{t(canAdd ? 'tools.accounts.emptyManaged' : 'tools.accounts.emptyReadonly')}</p>}
+      {filtering && !matching.length && !state.loading && <div className={accountStyles.noResult}>
+        <p>{t('tools.accounts.noResults')}</p>
+        <Button size="sm" onClick={() => { clearFilters(); searchInput.current?.focus(); }}>{t('tools.plugins.clearFilter')}</Button>
+      </div>}
+      <ul ref={accountList} className={`${styles.list} ${accountStyles.accounts}`} onKeyDown={onListKey}>
+        {state.accounts.map(account => <AccountRow key={account.id} account={account} hidden={!visible.has(account.id)} query={query} run={run} isCurrent={isCurrent} busy={busy} capability={state.capability} method={method} remote={remote} refreshAccounts={state.refresh} onOpenProfile={onOpenProfile} onOpenUsage={onOpenUsage} />)}
+      </ul>
     </>}
-    {state.capability && <details className={styles.compatibility}><summary>{t('tools.accounts.compatibility')}</summary><p>{state.capability.reason}</p></details>}
+    {state.capability?.reason && (state.capability.managedLogin || bothEmpty) && <details className={styles.compatibility}><summary>{t('tools.accounts.compatibility')}</summary><p>{state.capability.reason}</p></details>}
     </div>
   </section>;
 }

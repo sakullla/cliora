@@ -81,6 +81,22 @@
   overflow: hidden;
 }
 
+.dialogFields {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-height: 0;
+}
+
+:global(.guide-dialog):has(.dialogFields) {
+  width: min(540px, calc(100vw - var(--space-8)));
+}
+
+:global(.guide-dialog-body):has(> .dialogFields) {
+  display: grid;
+  padding: 0;
+  overflow: hidden;
+}
+
 .head {
   display: grid;
   gap: var(--space-1);
@@ -138,23 +154,6 @@
   color: var(--text-2);
 }
 
-.searchInput {
-  width: 100%;
-  min-width: 0;
-  min-height: var(--control-h-sm);
-  padding: 0 var(--space-2_5);
-  border: 1px solid var(--control-line);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--text);
-  font-size: var(--fs-caption);
-}
-
-.searchInput:focus {
-  border-color: var(--acp-composer-border-focus);
-  outline: none;
-}
-
 .groupList {
   display: grid;
   gap: var(--space-1);
@@ -210,6 +209,7 @@
 
 .groupCopy {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-0_5);
   flex: 1 1 auto;
   min-width: 0;
@@ -267,7 +267,7 @@
   font-size: var(--fs-caption);
 }
 
-.inlineRow input[data-invalid='true'] {
+.inlineRow input[aria-invalid='true'] {
   border-color: var(--danger);
 }
 
@@ -287,6 +287,7 @@
 
 .previewBox {
   display: grid;
+  min-width: 0;
   gap: var(--space-1_5);
   padding: var(--space-2) var(--space-2_5);
   border-radius: var(--radius);
@@ -295,12 +296,15 @@
 
 .previewTags {
   display: flex;
+  min-width: 0;
   flex-wrap: wrap;
   gap: var(--space-1);
 }
 
 .previewChip {
   display: inline-flex;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: var(--space-1);
   padding: var(--space-0_5) var(--space-2);
@@ -351,6 +355,7 @@
 
 .foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
@@ -366,6 +371,9 @@
 
 .footActions {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-inline-start: auto;
   align-items: center;
   gap: var(--space-1_5);
 }

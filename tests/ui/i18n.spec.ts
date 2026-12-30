@@ -1,8 +1,9 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 
-async function installDesktop(page: Page) {
-  await page.addInitScript(() => {
+async function installDesktop(page: Page, legacyLanguage = false) {
+  await page.addInitScript((legacyLanguage) => {
+    if (legacyLanguage) localStorage.setItem('cliora:language', 'en');
     let language = sessionStorage.getItem('test.native-language');
     const bootstrap = () => ({ preferences: { schema_version: 1, managed_tools: [], theme: 'light', language }, tools: [] });
     Object.assign(window, {
@@ -13,7 +14,7 @@ async function installDesktop(page: Page) {
           if (command === 'set_language') {
             language = String(args.language);
             sessionStorage.setItem('test.native-language', language);
-            return bootstrap();
+            return legacyLanguage ? null : bootstrap();
           }
           if (command === 'list_cli_adapters') return { registered: [], managedIds: [], preservedUnknown: [] };
           if (command === 'get_tray_status') return { available: true, error: null };
@@ -26,8 +27,17 @@ async function installDesktop(page: Page) {
         },
       },
     });
-  });
+  }, legacyLanguage);
 }
+
+test('a missing migration response keeps the cached language and usable navigation', async ({ page }) => {
+  await installDesktop(page, true);
+  await page.goto('/');
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem('test.native-language'))).toBe('en');
+  await navOf(page).getByRole('button', { name: 'Records', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Records', exact: true })).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('lang', /^en/);
+});
 
 // Navigation copy is localized; selectors must stay language-independent.
 const navOf = (page: Page) => page.getByRole('navigation', { name: /页面|Pages/ });

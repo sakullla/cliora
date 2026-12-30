@@ -44,6 +44,7 @@ import { failedInWorkbench, workbenchSessionId, type WorkbenchFailure } from '..
 import { useToastContext, useToasts } from '../../lib/toast';
 import { ScopeMarks, samePath, scopeLabel } from './CliMarks';
 import { Button, FilterChip, InlineMeta, Segmented, StatePanel, Tabs, tabPanelProps } from '../../components/ui';
+import { useLibraryEditor } from './useLibraryEditor';
 import { LibraryDetail, LibrarySplit, LibraryText, useLibraryCurrent } from './LibrarySplit';
 import i18n from '../../i18n';
 import styles from './LibraryPage.module.css';
@@ -181,6 +182,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
   const [projects, setProjects] = useState<Project[]>([]);
   const [businessWorkspaces, setBusinessWorkspaces] = useState<BusinessWorkspace[]>([]);
   const [draft, setDraft] = useState<LibraryDraft | null>(null);
+  const editor = useLibraryEditor(draft?.title);
   const [savedText, setSavedText] = useState('');
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(busy); busyRef.current = busy;
@@ -1024,7 +1026,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     const targets = (entry: LibraryItem) => new Set(rulePlacements.filter((place) => place.ruleId === entry.id).map((place) => place.toolId)).size;
     const tagged = (entry: LibraryItem) => tagsOf(entry.category).map((tag) => `#${tag}`);
     const native = remoteTargetId === 'local' && scopedTools.some((tool) => tool.management?.rules && (tool.management.rules.global || tool.management.rules.project));
-    return <LibrarySplit label={t('library.page.listAria', { kind: kindName(kind) })} busy={listLoading} currentId={current?.id ?? null} onPick={pickCurrent} state={active ? listBody() : undefined}
+    return <LibrarySplit query={search} literal label={t('library.page.listAria', { kind: kindName(kind) })} busy={listLoading} currentId={current?.id ?? null} onPick={pickCurrent} state={active ? listBody() : undefined}
       onEdit={(id) => { const entry = shown.find((candidate) => candidate.id === id); if (entry) void choose(entry); }}
       rows={active ? shown.map((entry) => ({
         id: entry.id,
@@ -1064,7 +1066,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
       {current && <LibraryDetail key={current.id} title={current.title} actions={<>{copyButton(current)}<Button variant="ghost" size="sm" icon={<Icon name="play" size={14} />} onClick={() => openLaunch(current)} disabled={!current.body}>{t('library.page.launchCli')}</Button><Button size="sm" icon={<Icon name="pencil" size={14} />} onClick={() => void choose(current)}>{t('tools.workspace.edit')}</Button>{itemMenu(current)}</>}
         meta={<InlineMeta items={[{ content: scopeName(current), keep: !current.projectId, shrink: !!current.projectId }, ...tagged(current).map((tag) => ({ content: tag, keep: tag.length <= 24 })), current.updatedAt ? { content: fullTime(current.updatedAt), keep: true } : null]} />}
         facts={[{ label: t('library.detail.targets'), value: ruleMarks(current) }]}>
-        <LibraryText text={current.body || t('library.page.emptyBody')} />
+        <LibraryText query={search} text={current.body || t('library.page.emptyBody')} />
       </LibraryDetail>}
     </LibrarySplit>;
   }
@@ -1085,15 +1087,27 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     {bindingFeedback()}
     {listStale && <StatusBanner tone="warning" action={<Button size="sm" icon={<Icon name="refresh" size={14} />} disabled={listLoading} onClick={retryList}>{t('library.page.retryList')}</Button>}>{t('library.page.listStale', { kind: kindName(kind) })}</StatusBanner>}
     {ruleSection()}
-    <GuideDialog open={!!draft} closeDisabled={busy} title={draft?.id ? t('library.page.editTitle', { kind: kindName(kind) }) : t('library.page.newTitle', { kind: kindName(kind) })} hint={kind === 'rule' ? t('library.page.ruleHint') : t('library.page.promptHint')} onClose={() => { void (async () => { if (await canReplace()) { setDraft(null); setSavedText(''); clearDialogResult(); } })(); }}>
-      {draft && <div className={styles.editor} aria-busy={busy}>
+    <GuideDialog open={!!draft} closeDisabled={busy}
+      title={draft?.id ? t('library.page.editTitle', { kind: kindName(kind) }) : t('library.page.newTitle', { kind: kindName(kind) })}
+      hint={editor.expanded ? undefined : kind === 'rule' ? t('library.page.ruleHint') : t('library.page.promptHint')}
+      onEscape={editor.onEscape}
+      onClose={() => { void (async () => { if (await canReplace()) { setDraft(null); setSavedText(''); clearDialogResult(); } })(); }}
+      footer={draft && <>
+          <span className={styles.saveState} data-dirty={dirty || undefined}>{busy ? t('library.page.processing') : dirty ? t('library.page.dirtyState') : t('tools.config.statusSaved')}</span>
+          <span className="dialog-footer-gap" />
+          <Button onClick={() => void copy(draft.body, 'dialog')} disabled={!draft.body}>{t('library.page.copy')}</Button>
+          {draft.id && <Button variant="ghost" className={styles.danger} onClick={() => void remove()} disabled={busy}>{t('tools.agents.delete')}</Button>}
+          <Button variant="primary" data-dialog-save title={saveShortcutHint()} disabled={busy || !draft.title.trim() || (draft.kind === 'rule' && !bindingsKnown)} onClick={() => void save()}>{t('home.launcher.save')}</Button>
+        </>}
+    >
+      {draft && <div className={`${styles.editor} ${editor.frame}`} data-writing={editor.expanded || undefined} aria-busy={busy}>
         {draft.kind === 'rule' && bindingFeedback()}
         {dialogError && <div className={styles.error} role="alert">{dialogError}</div>}
         {dialogNotice && <div className={styles.notice} role="status">{dialogNotice}</div>}
         {draft.kind === 'rule' && ruleResult()}
-        <section className={`${styles.fields} ${styles.editorFields}`}>
+        <section hidden={editor.expanded} className={`${styles.fields} ${styles.editorFields}`}>
           <h3 className={styles.groupTitle}>{t('library.page.editorDetails')}</h3>
-          <label className={styles.titleField}>{t('library.page.title')}<input disabled={busy} autoFocus={!draft.id} value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} placeholder={t('library.page.titlePlaceholder')} /></label>
+          <label className={styles.titleField}>{t('library.page.title')}<input ref={editor.titleInput} disabled={busy} autoFocus={!draft.id} value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} placeholder={t('library.page.titlePlaceholder')} /></label>
           <label>{t('library.page.project')}<FilterSelect disabled={busy} label={t('library.page.project')} value={draft.projectId ?? ''} options={[{ value: '', label: t('tools.apply.global') }, ...projects.map((project) => ({ value: project.id, label: project.name, detail: project.path ? shortPath(project.path) : undefined, note: project.available ? undefined : t('library.page.staleDir') }))]} searchLabel={t('home.launcher.searchLabel')} onChange={(value) => setDraft({ ...draft, projectId: value || null })} /></label>
           <div className={styles.tags}>{t('library.page.tags')}
             <PromptTagInput
@@ -1108,8 +1122,14 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
             />
           </div>
         </section>
-        <label className={styles.body}><span className={styles.bodyHead}>{t('library.page.body')}<span className={styles.charCount}>{t('library.page.charCount', { count: draft.body.length })}</span></span><CodeEditor readOnly={busy} key={draft.id ?? 'new'} label={t('library.page.bodyEditorLabel')} format="markdown" value={draft.body} onChange={(body) => setDraft({ ...draft, body })} placeholder={kind === 'prompt' ? t('library.page.bodyPromptPlaceholder') : t('library.page.bodyRulePlaceholder')} /></label>
-        <div className="dialog-footer"><span className={styles.saveState} data-dirty={dirty || undefined}>{busy ? t('library.page.processing') : dirty ? t('library.page.dirtyState') : t('tools.config.statusSaved')}</span><span className="dialog-footer-gap" /><Button onClick={() => void copy(draft.body, 'dialog')} disabled={!draft.body}>{t('library.page.copy')}</Button>{draft.id && <Button variant="ghost" className={styles.danger} onClick={() => void remove()} disabled={busy}>{t('tools.agents.delete')}</Button>}<Button variant="primary" data-dialog-save title={saveShortcutHint()} disabled={busy || !draft.title.trim() || (draft.kind === 'rule' && !bindingsKnown)} onClick={() => void save()}>{t('home.launcher.save')}</Button></div>
+        <div ref={editor.body} className={styles.body} data-body-editor="">
+          <div className={styles.bodyHead}>
+            {editor.titleButton || t('library.page.body')}
+            <span className={styles.charCount}>{t('library.page.charCount', { count: draft.body.length })}</span>
+            {editor.button}
+          </div>
+          <CodeEditor readOnly={busy} key={draft.id ?? 'new'} label={t('library.page.bodyEditorLabel')} format="markdown" value={draft.body} onChange={(body) => setDraft({ ...draft, body })} placeholder={kind === 'prompt' ? t('library.page.bodyPromptPlaceholder') : t('library.page.bodyRulePlaceholder')} />
+        </div>
       </div>}
     </GuideDialog>
     </div>}

@@ -15,14 +15,14 @@ import type { AgentSnapshot, AgentRequest, AgentResult, PluginTarget, PluginRequ
 import type { Bootstrap, CliId, Theme } from '../types/domain';
 import type { AttentionSnapshot, NotificationPreferences, NotificationStatus } from '../types/attention';
 import type { AcpDependencyChangedEvent, AcpDependencyProbe, AdapterCatalog, ApplyComparison, ApplyOutcome, CliMaintenanceAction, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
-import type { CompanionTerminalSnapshot, GitRootInfo, InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupInspection, WorktreeCleanupReport, WorktreeCopyFiles, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand, WorktreeDefaultBase } from '../types/launch';
+import type { CompanionTerminalSnapshot, GitRootInfo, InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupInspection, WorktreeCleanupReport, WorktreeCleanupTarget, WorktreeCopyFiles, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand, WorktreeDefaultBase } from '../types/launch';
 import type { AcpAccessKind, AcpAttachment, AcpCustomAgent, AcpCustomAgentSummary, AcpDraftAttachment, AcpPermissionProfile, AcpPermissionRule, AcpProtocolPreference, AcpRegistryEntry, AcpRegistryFetchResult, AcpRegistrySource, AcpForkPrompt, AcpCheckpointList, AcpQueueChange, AcpQueueOp, AcpRevertPreview, AcpRevertResult, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, AcpSubagentHistory, AcpUndoResult, AcpWorktreeChanges, AcpWorktreeFileDiff, AcpEndpointSettings, AcpEndpointSummary, CustomAgentHandshakeResult, CustomAgentLaunchOptions, EndpointLaunchOptions, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot, GitHunkActionResult } from '../types/acp';
 import type { AcpCatalogSelector, AcpConfigCatalog } from '../features/sessions/acp/acpConfigCatalog';
 import type { AcpLaunchPreset, AcpLaunchPresetDraft } from '../types/acpPresets';
 import type { LibraryDraft, LibraryItem, LibraryTitle, LibraryKind } from '../types/library';
 import type { ScriptAccessOptions, NewSecretExecutor, PromptSecret, PromptSecretPage, PromptSecretReference, SecretAuditEntry, SecretBrokerStatus, SecretCliContext, SecretExecutor, SecretGrant, SecretInstallation, SecretInstallationKind, SecretMcpState, SecretMcpTarget } from '../types/secrets';
 import type { McpDefinition, McpDraft, McpDraftPreview, McpDraftTargetRequest, McpCommitResult, McpPlacement, McpTargetRequest, McpTargetResult, NativeMcpStore, NativeRuleFile, RuleTarget, RulePreview, RuleApplyResult, RulePlacement, RuleClientSelection, RuleSyncResult, SkillPackage, SkillImportPreview, SkillInstallation, SkillTargetResult, NativeSkillDocument, NativeSkillEntry, SkillTargetPreview, SkillRecoveryIssue, SkillManifest, SkillFileListing, SkillFilePreview } from '../types/resources';
-import type { HistoryDetail, HistoryFilter, HistoryPrice, HistorySession, RemoteHistorySnapshot, ScanStatus, UsageReport } from '../types/history';
+import type { HistoryDetail, HistoryFilter, HistoryPrice, HistorySearchPreview, HistorySession, RemoteHistorySnapshot, ScanStatus, UsageReport } from '../types/history';
 import { markOnboardingLaunched } from './onboarding';
 import type { ConflictPreview, PortableImportReport, PortableItem, PortablePreview, SyncStatus, WebdavSetup } from '../types/portable';
 import type { QueryConfig, UsageCache, UsagePreset, UsageSample, DeleteQueryResult, DraftTestReport, SaveQueryResult, UsageError, UsageQuery, UsageQueryDraft } from '../types/usage';
@@ -609,6 +609,7 @@ export const native = {
   listHistoryScans: () => command<ScanStatus[]>('list_history_scans'),
   refreshHistory: () => command<ScanStatus[]>('refresh_history'),
   listHistorySessions: (filter: HistoryFilter) => command<HistorySession[]>('list_history_sessions', { filter }),
+  historySearchPreviews: (ids: string[], query: string) => command<HistorySearchPreview[]>('history_search_previews', { ids, query }),
   getHistorySession: (id: string) => command<HistoryDetail>('get_history_session', { id }),
   setHistoryFavorite: (id: string, favorite: boolean) => command<void>('set_history_favorite', { id, favorite }),
   setHistoryProject: (id: string, projectId: string | null) => command<void>('set_history_project', { id, projectId }),
@@ -635,9 +636,8 @@ export const native = {
     } = { id, mode };
     if (directoryOverride) payload.directoryOverride = directoryOverride;
     if (recreateMissingDir) payload.recreateMissingDir = true;
-    if (environment && (environment.groupIds.length > 0 || environment.inlineOverrides.length > 0)) {
-      payload.environment = environment;
-    }
+    // An explicitly empty selection opts out of auto-attach for this resume.
+    if (environment) payload.environment = environment;
     const result = await command<LaunchResult>('resume_history_session', payload);
     markOnboardingLaunched();
     return result;
@@ -756,10 +756,15 @@ export const native = {
   saveRemoteDirectoryReceipt: (receipt: DirectoryReceipt) => inOrder(receiptKey(receipt.id), () => command<void>('save_remote_directory_receipt', { receipt })),
   saveRemoteProject: (project: RemoteProject) => command<RemoteProject>('save_remote_project', { project }),
   deleteRemoteProject: (id: string) => command<void>('delete_remote_project', { id }),
-  testRemoteTarget: (target: RemoteTarget, password?: string | null, options?: RemoteOperationOptions<RemoteProbe>) =>
-    remoteCommand<RemoteProbe>('test_remote_target', { target, password: password || null }, 'read', options).then(probe => {
+  testRemoteTarget: (target: RemoteTarget, password?: string | null, options?: RemoteOperationOptions<RemoteProbe>) => {
+    const listed = remoteRevisions.has(target.id);
+    return remoteCommand<RemoteProbe>('test_remote_target', { target, password: password || null }, 'read', options).then(probe => {
       const targetId = probe.targetId || target.id;
-      if (targetId && probe.reachable) {
+      // A saved host can be probed before its first listing. An editor draft
+      // (revision zero), a deleted host or a superseded revision cannot update it.
+      const revision = remoteRevisions.get(targetId);
+      const current = revision === undefined ? !listed : revision === target.updatedAt;
+      if (targetId && targetId === target.id && probe.reachable && target.updatedAt > 0 && current) {
         const os = parseRemoteOs(probe.os ?? probe.system);
         const pathStyle = detectRemotePathStyle(probe.home, { os: probe.os ?? probe.system, pathSep: probe.pathSep, drives: probe.drives });
         rememberRemoteHostPlatform(targetId, {
@@ -771,7 +776,8 @@ export const native = {
         });
       }
       return probe;
-    }),
+    });
+  },
   probeRemoteCli: (targetId: string, toolId: string, options?: RemoteOperationOptions<RemoteCliProbe>) => remoteCommand<RemoteCliProbe>('probe_remote_cli', { targetId, toolId }, 'read', options),
   probeRemoteClis: (targetId: string, toolIds: string[], options?: RemoteOperationOptions<RemoteCliProbe[]>) => remoteCommand<RemoteCliProbe[]>('probe_remote_clis', { targetId, toolIds }, 'read', options),
   getRemoteToolStore: (targetId: string, toolId: string, scope?: string | null, projectPath?: string | null, options?: RemoteOperationOptions<RemoteToolStore>) => remoteCommand<RemoteToolStore>('get_remote_tool_store', { targetId, toolId, scope: scope ?? null, projectPath: projectPath ?? null }, 'read', options),
@@ -860,9 +866,8 @@ export const native = {
       interaction?: 'terminal' | 'acp';
       environment?: LaunchEnvironmentSelection;
     } = interaction ? { targetId, id, mode, interaction } : { targetId, id, mode };
-    if (environment && (environment.groupIds.length > 0 || environment.inlineOverrides.length > 0)) {
-      payload.environment = environment;
-    }
+    // An explicitly empty selection opts out of auto-attach for this resume.
+    if (environment) payload.environment = environment;
     const result = await remoteCommand<LaunchResult>('resume_remote_history_session', payload, 'write');
     markOnboardingLaunched();
     return result;
@@ -920,7 +925,12 @@ export const native = {
   saveWorktreeDefaultBase: (directory: string, reference: string) => command<WorktreeDefaultBase>('save_worktree_default_base', { directory, reference }),
   listWorktreeLedger: () => command<WorktreeLedgerEntry[]>('list_worktree_ledger'),
   inspectWorktreeCleanup: (path: string, excludeSessionId: string | null = null) => command<WorktreeCleanupInspection>('inspect_worktree_cleanup', { path, excludeSessionId }),
-  cleanupWorktree: (path: string, confirm: boolean) => command<WorktreeCleanupReport>('cleanup_worktree', { path, confirm }),
+  cleanupWorktree: (path: string, confirm: boolean, row?: Pick<WorktreeLedgerEntry, 'mainCheckout' | 'branch' | 'missing'>) => {
+    const expected: WorktreeCleanupTarget | undefined = row
+      ? { mainCheckout: row.mainCheckout, branch: row.branch, missing: !!row.missing }
+      : undefined;
+    return command<WorktreeCleanupReport>('cleanup_worktree', { path, confirm, ...(expected && { expected }) });
+  },
   gitDeliveryStatus: (directory: string) => command<GitDeliveryStatus>('git_delivery_status', { directory }),
   gitDeliveryDraftCommit: (directory: string) => command<GitCommitDraft>('git_delivery_draft_commit', { directory }),
   gitDeliveryStage: (directory: string, paths: string[] | null = null, expectedRevision?: string | null) => command<GitDeliveryStatus>('git_delivery_stage', { directory, paths, expectedRevision }),
@@ -1231,7 +1241,8 @@ export const acp = {
   /** Custom local stdio ACP agents (R16). */
   customAgents: () => command<AcpCustomAgent[]>('acp_custom_agents_list'),
   customAgentsEnabled: () => command<AcpCustomAgentSummary[]>('acp_custom_agents_enabled'),
-  saveCustomAgent: (agent: AcpCustomAgent) => command<AcpCustomAgent>('acp_custom_agent_save', { agent }),
+  saveCustomAgent: (agent: AcpCustomAgent, secretValues: Record<string, string> | null = null) =>
+    command<AcpCustomAgent>('acp_custom_agent_save', { agent, secretValues }),
   deleteCustomAgent: (id: string) => command<void>('acp_custom_agent_delete', { id }),
   storeCustomAgentSecret: (existingRef: string | null, secretValue: string) =>
     command<string>('acp_custom_agent_store_secret', { existingRef, secretValue }),

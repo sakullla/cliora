@@ -1,0 +1,38 @@
+.pair {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(200px, 1fr) minmax(280px, 1.2fr);
+  gap: var(--space-3) var(--space-4);
+}
+.pair > div > [role="radiogroup"] { justify-self: start; max-width: 100%; }
+.hint { display: flex; flex-wrap: wrap; gap: var(--space-1_5); align-items: center; }
+.hint small { line-height: 1.45; overflow-wrap: anywhere; }
+
+button.name {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+  height: auto;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+button.name:hover:not(:disabled) { background: transparent; color: var(--accent); }
+.address { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.actions, .auth { display: flex; align-items: center; gap: var(--space-1); }
+.auth[data-warning] { color: var(--warning); }
+.actions { flex: none; }
+
+@media (max-width: 620px) {
+  .pair { grid-template-columns: minmax(0, 1fr); }
+}

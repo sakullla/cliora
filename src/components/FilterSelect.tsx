@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { highlightRuns } from './CommandPalette';
+import { MatchedText } from './MatchedText';
 import { DENSITY_METRICS, useInterfaceDensity } from '../lib/interfaceDensity';
 import { rowWindow } from '../lib/rowWindow';
 import { Icon } from './Icon';
@@ -342,7 +342,7 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
             // Rows never take focus: it stays in the search field (or the panel), so a fold or a hover
             // keeps typing and arrow keys where they were and no focus ring lands inside the scroller.
             return <div key={option.value || '__all'} id={`${listId}-${index}`} role="option" tabIndex={-1} title={full.length > 40 ? full : undefined} style={{ height }} aria-selected={option.value === value} aria-disabled={option.disabled || undefined} aria-expanded={children ? open : undefined} data-value={option.value} data-indent={nested || undefined} data-group={option.group || undefined} data-create={option.create || undefined} data-option-index={index} data-active={index === active || undefined} onMouseDown={(event) => event.preventDefault()} onMouseMove={() => { if (active !== index && !option.disabled) setActive(index); }} onClick={() => { if (option.disabled) return; setActive(index); choose(option); }}>
-              {icon && <span className={styles.optionIcon}>{icon}</span>}<span className={styles.optionCopy}><strong>{needle && !option.create ? highlightRuns(option.label, query).map((run, runIndex) => run.hit ? <mark key={runIndex}>{run.text}</mark> : run.text) : shown}</strong>{context && <small>{context}</small>}</span>
+              {icon && <span className={styles.optionIcon}>{icon}</span>}<span className={styles.optionCopy}><strong>{needle && !option.create ? <MatchedText text={option.label} query={query} /> : shown}</strong>{context && <small>{context}</small>}</span>
               <span className={styles.optionMarks}>{option.note && <em>{option.note}</em>}{option.value === value && <Icon name="check" size={14} />}{children > 0 && !needle && <span className={styles.disclosure} role="presentation" title={t(open ? 'common.filterSelect.collapse' : 'common.filterSelect.expand', { count: children })} data-open={open || undefined} onClick={(event) => { event.stopPropagation(); toggle(option.value); }}><small>{children}</small><Icon name="chevronRight" size={13} /></span>}</span>
             </div>;
           })}

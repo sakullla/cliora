@@ -19,11 +19,13 @@ use crate::remote::RemoteTarget;
 
 pub(crate) mod models_dev;
 mod report;
+mod search;
 pub(crate) mod usage;
 pub(crate) mod source_cache;
 pub(crate) mod remote_native;
 
 pub use report::{usage_report, UsageReport};
+pub use search::{search_previews, HistorySearchPreview};
 
 /// Usage lives at the end of long sessions, so whole files are streamed. The cap only
 /// protects against devices or runaway files, not ordinary large rollouts.
@@ -1636,6 +1638,12 @@ pub(crate) fn search_pattern(search: Option<&str>) -> Option<String> {
 
 pub fn list(db: &Database, filter: &HistoryFilter) -> Result<Vec<HistorySession>, String> {
     let search = search_pattern(filter.search.as_deref());
+    // The body is stored as JSON. A quote or a Windows path must match its encoded text,
+    // while the title and native id are plain strings.
+    let body_search = filter.search.as_deref().and_then(|term| {
+        let json = serde_json::to_string(term.trim()).ok()?;
+        search_pattern(Some(&json[1..json.len() - 1]))
+    });
     let model = filter.model.as_deref().filter(|model| !model.is_empty());
     let tools: Vec<&String> = filter.tools.as_ref().map(|list| list.iter().filter(|tool| !tool.is_empty()).collect()).unwrap_or_default();
     db.with_read_connection(|conn| {
@@ -1662,10 +1670,11 @@ pub fn list(db: &Database, filter: &HistoryFilter) -> Result<Vec<HistorySession>
                OR model = ?7
                OR EXISTS (SELECT 1 FROM history_usage u WHERE u.session_id = s.id AND u.model = ?7))");
         if search.is_some() {
-            sql.push_str(" AND (title LIKE ?3 ESCAPE '\\' OR native_id LIKE ?3 ESCAPE '\\' OR messages_json LIKE ?3 ESCAPE '\\')");
+            sql.push_str(" AND (title LIKE ?3 ESCAPE '\\' OR native_id LIKE ?3 ESCAPE '\\' OR messages_json LIKE ?8 ESCAPE '\\')");
         }
         if !tools.is_empty() {
-            let placeholders = (0..tools.len()).map(|index| format!("?{}", index + 8)).collect::<Vec<_>>().join(",");
+            let first = if search.is_some() { 9 } else { 8 };
+            let placeholders = (0..tools.len()).map(|index| format!("?{}", index + first)).collect::<Vec<_>>().join(",");
             sql.push_str(&format!(" AND tool IN ({placeholders})"));
         }
         sql.push_str(" ORDER BY favorite DESC, updated_at DESC, id");
@@ -1673,6 +1682,7 @@ pub fn list(db: &Database, filter: &HistoryFilter) -> Result<Vec<HistorySession>
         if limit.is_some() { sql.push_str(" LIMIT ?"); }
         let mut statement = conn.prepare(&sql).map_err(|error| error.to_string())?;
         let mut values: Vec<&dyn rusqlite::ToSql> = vec![&filter.tool_id, &filter.project_id, &search, &filter.from_ms, &filter.to_ms, &filter.favorite_only, &model];
+        if search.is_some() { values.push(&body_search); }
         for tool in &tools { values.push(*tool); }
         if let Some(limit) = &limit { values.push(limit); }
         let rows = statement

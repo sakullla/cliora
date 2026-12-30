@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { GuideDialog } from '../../../components/GuideDialog';
 import { Icon } from '../../../components/Icon';
 import { AcpCopyButton } from './AcpCopyButton';
 import type { AcpQueueOp } from '../../../types/acp';
 import { acpQueueSending, queueCopyText, queuePreview, subscribeAcpSending, type AcpQueueState, type QueuedPrompt } from './acpQueue.ts';
-import { useImeGuard } from './useImeGuard';
+import { useImeGuard } from '../../../lib/useImeGuard';
 import styles from './acpComposer.module.css';
 
 /** Whether a send of this session waits for the host, whichever view started it. */
@@ -27,14 +28,16 @@ const EDITOR_MAX_HEIGHT = 140;
  * back. Enter saves, Shift+Enter adds a line, Escape keeps the text it had. Taking it
  * into the input instead (for its attachments, or a longer rewrite) is one more action.
  */
-function QueueEditor({ entry, onSave, onCancel, onMoveToInput }: {
+function QueueEditor({ entry, initialText, onChange, onSave, onCancel, onMoveToInput }: {
   entry: QueuedPrompt;
+  initialText: string;
+  onChange: (text: string) => void;
   onSave: (text: string) => void;
   onCancel: () => void;
-  onMoveToInput: () => void;
+  onMoveToInput: (text: string) => void;
 }) {
   const { t } = useTranslation();
-  const [text, setText] = useState(entry.text);
+  const [text, setText] = useState(initialText);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const ime = useImeGuard();
   const savable = text.trim().length > 0 || entry.attachments.length > 0;
@@ -50,16 +53,25 @@ function QueueEditor({ entry, onSave, onCancel, onMoveToInput }: {
   useLayoutEffect(() => {
     const node = inputRef.current;
     if (!node) return;
-    const wrap = node.parentElement;
-    const prevWrapHeight = wrap ? wrap.getBoundingClientRect().height : 0;
-    const prevScrollTop = node.scrollTop;
-    if (wrap && prevWrapHeight > 0) wrap.style.minHeight = `${prevWrapHeight}px`;
-    node.style.height = 'auto';
-    const raw = node.scrollHeight;
-    const height = Math.min(raw, EDITOR_MAX_HEIGHT);
-    node.style.height = `${height}px`;
-    if (raw > height && prevScrollTop > 0) node.scrollTop = prevScrollTop;
-    if (wrap) wrap.style.minHeight = '';
+    const measure = () => {
+      const wrap = node.parentElement;
+      const prevWrapHeight = wrap?.getBoundingClientRect().height ?? 0;
+      const prevScrollTop = node.scrollTop;
+      if (wrap && prevWrapHeight > 0) wrap.style.minHeight = `${prevWrapHeight}px`;
+      node.style.height = 'auto';
+      const raw = node.scrollHeight + 2;
+      const height = Math.min(raw, EDITOR_MAX_HEIGHT);
+      node.style.height = `${height}px`;
+      if (raw > height && prevScrollTop > 0) node.scrollTop = prevScrollTop;
+      if (wrap) wrap.style.minHeight = '';
+    };
+    // A reopened queue can mount its editor before the dialog calls showModal().
+    if (node.clientWidth) {
+      measure();
+      return;
+    }
+    const frame = requestAnimationFrame(measure);
+    return () => cancelAnimationFrame(frame);
   }, [text]);
   function save() {
     if (savable) onSave(text.trim());
@@ -71,7 +83,10 @@ function QueueEditor({ entry, onSave, onCancel, onMoveToInput }: {
       rows={1}
       value={text}
       aria-label={t('sessions.acpQueueEditLabel')}
-      onChange={(event) => setText(event.target.value)}
+      onChange={(event) => {
+        setText(event.target.value);
+        onChange(event.target.value);
+      }}
       onCompositionStart={ime.onCompositionStart}
       onCompositionEnd={ime.onCompositionEnd}
       onBlur={ime.reset}
@@ -90,7 +105,7 @@ function QueueEditor({ entry, onSave, onCancel, onMoveToInput }: {
     <div className={styles.queueEditorBar}>
       {entry.attachments.length > 0 && <span className={styles.queueMeta}>{t('sessions.acpQueueAttachments', { count: entry.attachments.length })}</span>}
       <span className={styles.queueEditorHint} aria-hidden="true">{t('sessions.acpQueueEditKeys')}</span>
-      <button type="button" className={styles.button} data-variant="quiet" data-acp-queue-to-input="" title={t('sessions.acpQueueEditHint')} onClick={onMoveToInput}>{t('sessions.acpQueueToInput')}</button>
+      <button type="button" className={styles.button} data-variant="quiet" data-acp-queue-to-input="" title={t('sessions.acpQueueEditHint')} disabled={!savable} onClick={() => onMoveToInput(text)}>{t('sessions.acpQueueToInput')}</button>
       <button type="button" className={styles.button} data-variant="quiet" data-acp-queue-cancel="" onClick={onCancel}>{t('sessions.acpQueueEditCancel')}</button>
       <button type="button" className={styles.button} data-variant="primary" data-acp-queue-save="" disabled={!savable} onClick={save}>{t('sessions.acpQueueEditSave')}</button>
     </div>
@@ -104,9 +119,10 @@ function QueueEditor({ entry, onSave, onCancel, onMoveToInput }: {
  * the list is what the queue sends next, after this turn ends, and the heading says so.
  * A paused queue says why a send failed and waits for "continue sending".
  */
-export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupported = false, onChange, onEdit, onSendNow, immediateLabel, onResume, onClearAll }: {
+export function AcpQueue({ queue, hidden = false, hasPendingApproval = false, nativeSteerSupported = false, onChange, onEdit, onSendNow, immediateLabel, onResume, onClearAll }: {
   /** The queue the host holds for this session. */
   queue: AcpQueueState;
+  hidden?: boolean;
   /** Whether a permission approval, access prompt, or AskUserQuestion is currently open. */
   hasPendingApproval?: boolean;
   /** Whether the agent explicitly declared native mid-turn steering (`sessionCapabilities.steer`). */
@@ -114,7 +130,7 @@ export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupport
   /** One change, sent to the host (which answers with the whole queue). */
   onChange: (op: AcpQueueOp) => void | Promise<void>;
   /** Takes the entry out of the queue into the input. */
-  onEdit: (entry: QueuedPrompt) => void;
+  onEdit: (entry: QueuedPrompt, text: string) => void;
   immediateLabel?: string;
   onSendNow?: (entry: QueuedPrompt) => void;
   onResume: () => void;
@@ -123,22 +139,50 @@ export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupport
 }) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement | null>(null);
+  const queueRef = useRef<HTMLElement | null>(null);
+  const [shortPane, setShortPane] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [dialog, setDialog] = useState(false);
+  // A resize or closing the queue sheet must not discard a partially edited prompt.
+  const editDraft = useRef<{ id: string; text: string } | null>(null);
+  const editor = queue.items.find((entry) => entry.editing);
+  const present = queue.items.length > 0;
+  const inline = !shortPane && !dialog;
+  const showList = dialog || (inline && !collapsed);
+  useLayoutEffect(() => {
+    const pane = queueRef.current?.closest<HTMLElement>('[data-acp-body]');
+    if (!pane || !present || hidden) return;
+    const measure = () => {
+      if (pane.clientHeight > 0) setShortPane(pane.clientHeight < 420);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [present, hidden]);
+  useLayoutEffect(() => {
+    if (hidden || !present) setDialog(false);
+    if (!present || queue.paused || queue.error) setCollapsed(false);
+    if (editDraft.current?.id !== editor?.id) editDraft.current = null;
+  }, [present, hidden, queue.paused, queue.error, editor?.id]);
   // The editor closed: the keyboard goes back to that row's edit button.
   const refocus = useRef<string | null>(null);
   // Guard destructive Clear All with a lightweight inline two-click confirmation.
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearRequest, setClearRequest] = useState<string | null>(null);
+  const queueIds = JSON.stringify(queue.items.map((item) => item.id));
+  const confirmClear = clearRequest === queueIds;
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const draggingIdRef = useRef<string | null>(null);
   const reorderingRef = useRef(false);
   useEffect(() => {
-    if (!confirmClear) return undefined;
-    const timer = window.setTimeout(() => setConfirmClear(false), 3200);
+    if (!confirmClear || !showList || hidden) {
+      setClearRequest(null);
+      return;
+    }
+    const timer = window.setTimeout(() => setClearRequest(null), 3200);
     return () => window.clearTimeout(timer);
-  }, [confirmClear]);
-  useEffect(() => {
-    if (queue.items.length < 2) setConfirmClear(false);
-  }, [queue.items.length]);
+  }, [confirmClear, showList, hidden, queueIds]);
   // Which edge of a bounded list still has rows beyond it, so the edge that can be reached
   // says so instead of cutting a row in half with nothing to explain it.
   const [overflow, setOverflow] = useState<'none' | 'more' | 'start' | 'both'>('none');
@@ -158,7 +202,7 @@ export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupport
     for (const child of node.children) observer?.observe(child);
     node.addEventListener('scroll', measure, { passive: true });
     return () => { observer?.disconnect(); node.removeEventListener('scroll', measure); };
-  }, [queue.items.length, queue.paused, queue.error, hasPendingApproval]);
+  }, [queue.items.length, queue.paused, queue.error, hasPendingApproval, showList, dialog]);
   useEffect(() => {
     const id = refocus.current;
     if (!id || queue.items.some((item) => item.editing)) return;
@@ -191,15 +235,25 @@ export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupport
       reorderingRef.current = false;
     }
   };
-  return <section
-    className={styles.queue}
-    aria-label={t('sessions.acpQueueLabel', { count: queue.items.length })}
-    data-acp-queue=""
-    data-paused={queue.paused || undefined}
-    data-steer-mode={hasSteerItem ? effectiveSteerMode : undefined}
-    data-pending-guard={blockedByPending ? 'true' : undefined}
-  >
+  const title = t('sessions.acpQueueLabel', { count: queue.items.length });
+  const pendingHint = editor ? t('sessions.acpQueueEditing') : queue.paused ? t('sessions.acpQueuePaused')
+    : blockedByPending && hasSteerItem ? t('sessions.acpQueueSteerPendingGuard') : steerHint || t('sessions.acpQueueAfterTurn');
+  const compactHint = queue.paused ? t('sessions.acpQueuePausedShort')
+    : editor ? t('sessions.acpQueueEditing')
+    : hasSteerItem ? t(blockedByPending ? 'sessions.acpQueueSteerHeld'
+      : effectiveSteerMode === 'native' ? 'sessions.acpQueueShortNative' : 'sessions.acpQueueShortInterrupt')
+      : t('sessions.acpQueueAfterTurn');
+  function toggleInline() {
+    setCollapsed(!collapsed);
+    requestAnimationFrame(() => queueRef.current?.querySelector<HTMLButtonElement>('[data-acp-queue-toggle]')?.focus({ preventScroll: true }));
+  }
+  const content = <>
     <div className={styles.queueHead}>
+      {inline && <button type="button" className={styles.queueToggle} data-acp-queue-toggle=""
+        title={t('sessions.acpQueueFoldList')} aria-label={t('sessions.acpQueueFoldList')} aria-expanded
+        onClick={toggleInline}>
+        <Icon name="chevronDown" size={13} />
+      </button>}
       {queue.paused ? <span className={styles.queuePaused} role="status" data-acp-queue-paused="" title={t('sessions.acpQueuePaused')}>
         {t('sessions.acpQueuePaused')}
       </span> : <p className={styles.queueHint} data-acp-queue-hint="">
@@ -216,13 +270,13 @@ export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupport
         data-acp-queue-clear=""
         data-confirming={confirmClear ? '' : undefined}
         title={t('sessions.acpQueueClearAllHint')}
-        onBlur={() => setConfirmClear(false)}
+        onBlur={() => setClearRequest(null)}
         onClick={() => {
           if (!confirmClear) {
-            setConfirmClear(true);
+            setClearRequest(queueIds);
             return;
           }
-          setConfirmClear(false);
+          setClearRequest(null);
           onClearAll();
         }}
       >
@@ -255,9 +309,11 @@ export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupport
               <Icon name="pencil" size={12} className={styles.queueGlyph} />
               <QueueEditor
                 entry={entry}
+                initialText={editDraft.current?.id === entry.id ? editDraft.current.text : entry.text}
+                onChange={(text) => { editDraft.current = { id: entry.id, text }; }}
                 onSave={(text) => closeEditor(entry, text)}
                 onCancel={() => closeEditor(entry)}
-                onMoveToInput={() => onEdit(entry)}
+                onMoveToInput={(text) => { setDialog(false); onEdit(entry, text); }}
               />
             </li>;
           }
@@ -358,7 +414,7 @@ export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupport
                   : effectiveSteerMode === 'native'
                     ? t('sessions.acpQueueSteerNativeHint')
                     : t('sessions.acpQueueSendNowHint'))}
-                onClick={() => onSendNow(entry)}
+                onClick={() => { setDialog(false); onSendNow(entry); }}
               >
                 <Icon name="arrowUp" size={11} />
               </button>}
@@ -370,6 +426,28 @@ export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupport
         })}
       </ol>
     </div>
+  </>;
+  return <section
+    ref={queueRef}
+    className={styles.queue}
+    aria-label={title}
+    data-acp-queue=""
+    data-collapsed={!inline || collapsed || undefined}
+    data-paused={queue.paused || undefined}
+    data-steer-mode={hasSteerItem ? effectiveSteerMode : undefined}
+    data-pending-guard={blockedByPending ? 'true' : undefined}
+  >
+    {inline && showList ? content : <button type="button" data-acp-queue-toggle=""
+      className={styles.queueSummary} aria-haspopup={shortPane ? 'dialog' : undefined} aria-expanded={dialog}
+      title={queue.error || pendingHint} onClick={() => shortPane ? setDialog(true) : toggleInline()}>
+      <Icon name={queue.error ? 'alert' : editor ? 'pencil' : 'list'} size={13} />
+      <strong>{title}</strong>
+      <span>{compactHint}</span>
+      <Icon name={shortPane ? 'arrowUpRight' : 'chevronUp'} size={13} />
+    </button>}
+    {dialog && <GuideDialog open title={title} onClose={() => setDialog(false)}>
+      <div className={styles.queueSheet} data-acp-queue-sheet="">{content}</div>
+    </GuideDialog>}
   </section>;
 }
 

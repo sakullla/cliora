@@ -3,11 +3,14 @@ import { useTranslation } from 'react-i18next';
 import { native, nativeAvailable } from '../../lib/native';
 import { FOCUS_REFRESH_INTERVAL, WORKSPACES_CHANGED } from '../../lib/workspaceEvents';
 import { confirmAction } from '../../lib/confirm';
+import { isSensitiveName } from '../../lib/mcpMask';
 import { formatFailure } from '../../lib/feedback';
 import { saveShortcutHint } from '../../lib/shortcut';
 import { writeClipboard } from '../../lib/clipboard';
 import { useToastContext, useToasts } from '../../lib/toast';
 import { GuideDialog } from '../../components/GuideDialog';
+import { MatchedText } from '../../components/MatchedText';
+import { navigateChoices } from '../../lib/choiceNavigation';
 import { SearchField } from '../../components/SearchField';
 import { FilterSelect } from '../../components/FilterSelect';
 import { Icon } from '../../components/Icon';
@@ -38,6 +41,7 @@ import type {
 } from '../../types/envVars';
 import styles from './EnvGroupLibrary.module.css';
 
+const PAGE_SIZE = 40;
 type ViewMode = 'all' | 'defaults' | 'favorites' | 'recent';
 
 type EditorRow = {
@@ -53,7 +57,7 @@ type EditorRow = {
   /** True when the user explicitly edited the value in this session. */
   touched: boolean;
   revealed: boolean;
-  revealing?: boolean;
+  revealing?: number;
 };
 
 type EditorDraft = {
@@ -87,7 +91,7 @@ function emptyRow(): EditorRow {
 }
 
 function isBoundToStoredSecret(row: EditorRow): boolean {
-  return row.storedSecret && row.originalKey !== null && row.key.trim() === row.originalKey;
+  return row.secret && row.storedSecret && row.originalKey !== null && row.key.trim() === row.originalKey;
 }
 
 function isBoundToOriginalMissingSecret(row: EditorRow): boolean {
@@ -201,6 +205,12 @@ export function EnvGroupLibrary({
   const [dialogNotice, setDialogNotice] = useState('');
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
+  const pasteInput = useRef<HTMLTextAreaElement>(null);
+  const editorFields = useRef<HTMLDivElement>(null);
+  const focusAdded = useRef(false);
+  const revealRequest = useRef(0);
+  const liveDraft = useRef(draft);
+  liveDraft.current = draft;
 
   const mounted = useRef(true);
   const queryGeneration = useRef(0);
@@ -209,7 +219,24 @@ export function EnvGroupLibrary({
   const seenDiscard = useRef(discardSignal);
 
   const filtering = !!search.trim() || scopeFilter !== '*' || !!tagFilter || mode !== 'all';
-  const dirty = !!draft && snapshotDraft(draft, tagText) !== savedSnapshot;
+  const dirty = !!draft && (!!pasteText.trim() || snapshotDraft(draft, tagText) !== savedSnapshot);
+
+  useEffect(() => {
+    if (pasteOpen) pasteInput.current?.focus();
+  }, [pasteOpen]);
+
+  useEffect(() => {
+    if (!draft || !focusAdded.current) return;
+    focusAdded.current = false;
+    editorFields.current?.querySelector<HTMLInputElement>('[data-env-editor-row]:last-child > input')?.focus();
+  }, [draft]);
+
+  function cancelPaste() {
+    setPasteOpen(false);
+    setPasteText('');
+    setDialogNotice('');
+    if (!dialogConflict) setDialogError('');
+  }
 
   useEffect(() => {
     mounted.current = true;
@@ -220,29 +247,53 @@ export function EnvGroupLibrary({
     onDirtyChange(dirty);
   }, [dirty, onDirtyChange]);
 
-  const loadList = useCallback(async () => {
+  const needle = search.trim();
+  const listKey = JSON.stringify([needle, scopeFilter, tagFilter, mode]);
+  const [displayKey, setDisplayKey] = useState('');
+  const [offset, setOffset] = useState(0);
+  const lastPage = useRef({ key: '', offset: 0 });
+  const retryOffset = useRef<number | null>(null);
+  const reportCount = useRef(onCountChange);
+  reportCount.current = onCountChange;
+  const root = useRef<HTMLElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const focusRowsOnLoad = useRef(false);
+  const currentResults = !nativeAvailable || displayKey === listKey;
+  const loadList = useCallback(async (requested?: number) => {
     if (!nativeAvailable) return;
     const generation = ++queryGeneration.current;
+    let start = requested ?? (lastPage.current.key === listKey ? lastPage.current.offset : 0);
     setLoading(true);
     setListError('');
+    retryOffset.current = null;
+    const read = (from: number) => native.queryEnvGroups({
+      search: needle,
+      scopeFilter: scopeFilter === '*' ? null : parseEnvScopeValue(scopeFilter),
+      tags: tagFilter ? [tagFilter] : [],
+      includeOtherScopes: true,
+      favoritesOnly: mode === 'favorites',
+      recentOnly: mode === 'recent',
+      autoAttachOnly: mode === 'defaults',
+      offset: from,
+      limit: PAGE_SIZE,
+    });
     try {
-      const next = await native.queryEnvGroups({
-        search: search.trim(),
-        scopeFilter: scopeFilter === '*' ? null : parseEnvScopeValue(scopeFilter),
-        tags: tagFilter ? [tagFilter] : [],
-        includeOtherScopes: true,
-        favoritesOnly: mode === 'favorites',
-        recentOnly: mode === 'recent',
-        autoAttachOnly: mode === 'defaults',
-        offset: 0,
-        limit: 100,
-      });
+      let next = await read(start);
       if (!mounted.current || generation !== queryGeneration.current) return;
+      // Deleting or unpinning the last item can remove the current page.
+      if (start && start >= next.total) {
+        start = Math.max(0, Math.floor((next.total - 1) / PAGE_SIZE) * PAGE_SIZE);
+        if (next.total) next = await read(start);
+        if (!mounted.current || generation !== queryGeneration.current) return;
+      }
+      lastPage.current = { key: listKey, offset: start };
+      setOffset(start);
       setPage(next);
+      setDisplayKey(listKey);
       setLoaded(true);
       if (!filtering) {
         setAllCount(next.total);
-        onCountChange(next.total);
+        reportCount.current(next.total);
       }
       setExpandedId((prev) => {
         if (prev && next.items.some((item) => item.id === prev)) return prev;
@@ -251,17 +302,25 @@ export function EnvGroupLibrary({
       });
     } catch (error) {
       if (!mounted.current || generation !== queryGeneration.current) return;
+      retryOffset.current = start;
       setListError(formatFailure(error, t('library.env.readFailed'), t('library.env.retry')));
     } finally {
       if (mounted.current && generation === queryGeneration.current) setLoading(false);
     }
-  }, [search, scopeFilter, tagFilter, mode, filtering, onCountChange, t]);
+  }, [needle, listKey, scopeFilter, tagFilter, mode, filtering, t]);
 
   useEffect(() => {
     if (!active) return;
-    const timer = setTimeout(() => { void loadList(); }, search ? 140 : 0);
-    return () => clearTimeout(timer);
-  }, [active, loadList, search]);
+    setListError('');
+    retryOffset.current = null;
+    focusRowsOnLoad.current = false;
+    const timer = setTimeout(() => { void loadList(0); }, needle ? 140 : 0);
+    return () => {
+      clearTimeout(timer);
+      // Invalidate immediately, including the gap before the next debounced read.
+      queryGeneration.current++;
+    };
+  }, [active, loadList, needle]);
 
   useEffect(() => {
     if (!active) return;
@@ -269,6 +328,31 @@ export function EnvGroupLibrary({
     window.addEventListener(ENV_GROUPS_CHANGED, onChanged);
     return () => window.removeEventListener(ENV_GROUPS_CHANGED, onChanged);
   }, [active, loadList]);
+
+  function changePage(next: number) {
+    if (loading || !currentResults) return;
+    focusRowsOnLoad.current = true;
+    void loadList(next);
+  }
+  function retryList() {
+    void loadList(retryOffset.current ?? undefined);
+  }
+  const rowButtons = () => Array.from(root.current?.querySelectorAll<HTMLButtonElement>('[data-env-group-id] button[aria-expanded][data-env-toggle]') ?? []);
+  function focusRow(button: HTMLButtonElement | undefined) {
+    if (!button) return;
+    button.focus({ preventScroll: true });
+    button.scrollIntoView({ block: 'nearest' });
+  }
+  useEffect(() => {
+    if (!active || loading || !focusRowsOnLoad.current) return;
+    if (listError) {
+      root.current?.querySelector<HTMLElement>('[data-env-retry]')?.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    focusRowsOnLoad.current = false;
+    root.current?.scrollIntoView({ block: 'start' });
+    focusRow(rowButtons()[0]);
+  }, [active, loading, page, listError]);
 
   useEffect(() => {
     if (!active || !nativeAvailable) return;
@@ -296,13 +380,13 @@ export function EnvGroupLibrary({
     [expandedId, page.items],
   );
 
-  const loadDetail = useCallback(async (id: string) => {
+  const loadDetail = useCallback(async (id: string, version: number) => {
     if (!nativeAvailable) return;
     const generation = ++detailGeneration.current;
     setDetailLoading(true);
     setDetailError('');
     try {
-      const doc = await native.getEnvGroup(id);
+      const doc = await native.getEnvGroup(id, version);
       if (!mounted.current || generation !== detailGeneration.current) return;
       setDetailDoc(doc);
     } catch (error) {
@@ -314,13 +398,16 @@ export function EnvGroupLibrary({
   }, [t]);
 
   useEffect(() => {
-    if (!active || !expandedItem?.id) {
+    if (!active || !expandedItem?.id || !currentResults) {
+      detailGeneration.current++;
+      setDetailLoading(false);
       setDetailDoc(null);
       setDetailError('');
       return;
     }
-    void loadDetail(expandedItem.id);
-  }, [active, expandedItem?.id, expandedItem?.version, loadDetail]);
+    void loadDetail(expandedItem.id, expandedItem.version);
+    return () => { detailGeneration.current++; };
+  }, [active, currentResults, expandedItem?.id, expandedItem?.version, loadDetail]);
 
   const canDiscard = useCallback(async () => {
     return !dirty || await confirmAction(t('library.env.discardConfirm'), () => mounted.current);
@@ -386,6 +473,7 @@ export function EnvGroupLibrary({
     setDialogConflict(false);
     setDialogNotice('');
     setPasteOpen(false);
+    setPasteText('');
   }, [discardSignal]);
 
   const validateAndBuildDraft = (currentDraft: EditorDraft): { payload?: EnvGroupDraft; error?: string } => {
@@ -436,6 +524,12 @@ export function EnvGroupLibrary({
 
   async function saveDraft() {
     if (!draft || busy) return;
+    if (pasteText.trim()) {
+      setPasteOpen(true);
+      setDialogError(t('library.env.pastePending'));
+      pasteInput.current?.focus();
+      return;
+    }
     const { payload, error } = validateAndBuildDraft(draft);
     if (error || !payload) {
       setDialogError(error ?? t('library.env.saveFailed'));
@@ -452,11 +546,12 @@ export function EnvGroupLibrary({
       setDraft(null);
       setTagText('');
       setSavedSnapshot('');
+      setPasteText('');
+      setPasteOpen(false);
       userCollapsed.current = false;
       setExpandedId(saved.id);
       toasts.showNotice(t('library.env.saved'));
       notifyEnvGroupsChanged();
-      await loadList();
     } catch (err) {
       if (!mounted.current) return;
       const conflict = isEnvGroupConflictError(err);
@@ -480,6 +575,9 @@ export function EnvGroupLibrary({
       setTagText('');
       setSavedSnapshot(snapshotDraft(next, ''));
       setDetailDoc(fresh);
+      setPasteOpen(false);
+      setPasteText('');
+      void loadList();
     } catch (err) {
       if (mounted.current) setDialogError(formatFailure(err, t('library.env.readFailed'), t('library.env.retry')));
     } finally {
@@ -509,7 +607,6 @@ export function EnvGroupLibrary({
       if (expandedId === id) setExpandedId(null);
       toasts.showNotice(t('library.env.deleted'));
       notifyEnvGroupsChanged();
-      await loadList();
     } catch (err) {
       if (!mounted.current) return;
       const msg = formatFailure(err, t('library.page.deleteFailed'), t('library.page.deleteFailedNext'));
@@ -575,7 +672,7 @@ export function EnvGroupLibrary({
 
   async function copyGroupAsDotEnv(summary: EnvGroupSummary) {
     try {
-      const doc = detailDoc?.id === summary.id ? detailDoc : await native.getEnvGroup(summary.id);
+      const doc = await native.getEnvGroup(summary.id, summary.version);
       if (!mounted.current) return;
       const plain = doc.entries.filter((entry) => !entry.secret);
       if (plain.length === 0) {
@@ -605,25 +702,27 @@ export function EnvGroupLibrary({
     }
     if (draft.id && isBoundToStoredSecret(row) && !row.touched && row.originalKey) {
       const revealKey = row.originalKey;
+      const request = ++revealRequest.current;
       setDraft((prev) => prev ? {
         ...prev,
-        rows: prev.rows.map((item) => item.uid === row.uid ? { ...item, revealing: true } : item),
+        rows: prev.rows.map((item) => item.uid === row.uid ? { ...item, revealing: request } : item),
       } : prev);
       try {
         const revealedValue = await native.revealEnvGroupSecret(draft.id, revealKey);
         if (!mounted.current) return;
         setDraft((prev) => prev ? {
           ...prev,
-          rows: prev.rows.map((item) => item.uid === row.uid
-            ? { ...item, value: revealedValue, revealed: true, revealing: false }
+          rows: prev.rows.map((item) => item.uid === row.uid && item.revealing === request
+            && !item.touched && isBoundToStoredSecret(item) && item.originalKey === revealKey
+            ? { ...item, value: revealedValue, revealed: true, revealing: undefined }
             : item),
         } : prev);
       } catch (err) {
-        if (!mounted.current) return;
+        if (!mounted.current || !liveDraft.current?.rows.some(item => item.uid === row.uid && item.revealing === request)) return;
         setDialogError(formatFailure(err, t('library.env.revealFailed'), ''));
         setDraft((prev) => prev ? {
           ...prev,
-          rows: prev.rows.map((item) => item.uid === row.uid ? { ...item, revealing: false } : item),
+          rows: prev.rows.map((item) => item.uid === row.uid && item.revealing === request ? { ...item, revealing: undefined } : item),
         } : prev);
       }
       return;
@@ -643,6 +742,8 @@ export function EnvGroupLibrary({
         : t('library.env.pasteEmpty'));
       return;
     }
+    const existingKeys = new Set(draft.rows.map(row => row.key.trim()));
+    const suggested = new Set(parsed.entries.filter(entry => !existingKeys.has(entry.key) && entry.value && isSensitiveName(entry.key)).map(entry => entry.key));
     setDraft((prev) => {
       if (!prev) return prev;
       const nextRows = prev.rows.filter((row) => row.key.trim() !== '' || row.value !== '' || isBoundToStoredSecret(row));
@@ -658,6 +759,8 @@ export function EnvGroupLibrary({
             ...existing,
             value: entry.value,
             touched: true,
+            revealed: false,
+            revealing: undefined,
           };
         } else {
           indexByKey.set(entry.key, nextRows.length);
@@ -666,7 +769,7 @@ export function EnvGroupLibrary({
             key: entry.key,
             originalKey: null,
             value: entry.value,
-            secret: false,
+            secret: suggested.has(entry.key),
             storedSecret: false,
             touched: true,
             revealed: false,
@@ -678,7 +781,9 @@ export function EnvGroupLibrary({
     setPasteOpen(false);
     setPasteText('');
     setDialogError(parsed.errors.length > 0 ? t('library.env.pasteErrors', { count: parsed.errors.length }) : '');
-    setDialogNotice(t('library.env.pasteApplied', { count: parsed.entries.length }));
+    setDialogNotice(suggested.size
+      ? t('library.env.pasteProtected', { count: parsed.entries.length, secret: suggested.size })
+      : t('library.env.pasteApplied', { count: parsed.entries.length }));
   }
 
   const options = useMemo(() => scopeOptions(workspaces, t), [workspaces, t]);
@@ -688,6 +793,26 @@ export function EnvGroupLibrary({
   );
   const defaultCount = page.defaultCount ?? page.items.filter((item) => item.autoAttach).length;
   const totalCount = allCount ?? page.total;
+
+  function browseRows(event: React.KeyboardEvent<HTMLButtonElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Escape'].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const buttons = rowButtons();
+    const index = buttons.indexOf(event.currentTarget);
+    if (event.key === 'Escape' || (event.key === 'ArrowUp' && index === 0)) return searchInput.current?.focus();
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : index + (event.key === 'ArrowDown' ? 1 : -1);
+    focusRow(buttons[next]);
+  }
+  const multiplePages = currentResults && (offset > 0 || page.nextOffset !== null);
+  const pager = multiplePages && <div className={styles.paging} data-env-pager="">
+    <span aria-live="polite">{t('library.env.range', { start: offset + 1, end: offset + page.items.length, total: page.total })}</span>
+    <IconButton size="sm" aria-label={t('library.env.previous')} title={t('library.env.previous')} icon={<Icon name="chevronLeft" size={15} />}
+      disabled={loading || offset === 0} onClick={() => changePage(Math.max(0, offset - PAGE_SIZE))} />
+    <IconButton size="sm" aria-label={t('library.env.next')} title={t('library.env.next')} icon={<Icon name="chevronRight" size={15} />}
+      disabled={loading || page.nextOffset == null || page.nextOffset <= offset} onClick={() => changePage(page.nextOffset ?? offset)} />
+  </div>;
 
   function clearFilters() {
     setSearch('');
@@ -761,26 +886,27 @@ export function EnvGroupLibrary({
   }
 
   return (
-    <section className={styles.vault} data-env-library="" aria-label={t('library.env.listAria')}>
+    <section ref={root} className={styles.vault} data-env-library="" aria-label={t('library.env.listAria')}>
       {remoteTargetId !== 'local' && (
         <StatusBanner tone="warning">{t('library.env.remoteNotice')}</StatusBanner>
       )}
-      {loaded && listError && (
+      {loaded && currentResults && listError && (
         <StatusBanner
           tone="warning"
-          action={<Button size="sm" onClick={() => void loadList()}>{t('library.env.retry')}</Button>}
+          action={<Button size="sm" data-env-retry="" onClick={retryList}>{t('library.env.retry')}</Button>}
         >
           {listError}
         </StatusBanner>
       )}
 
       <div className={styles.head}>
-        <div className={styles.tabs} role="tablist" aria-label={t('library.env.listAria')}>
+        <div className={styles.tabs} role="tablist" onKeyDown={navigateChoices} aria-label={t('library.env.listAria')}>
           <button
             type="button"
             role="tab"
             className={styles.tab}
             aria-selected={mode === 'all'}
+            tabIndex={mode === 'all' ? 0 : -1}
             onClick={() => setMode('all')}
           >
             <span>{t('library.env.allMode')}</span>
@@ -791,6 +917,7 @@ export function EnvGroupLibrary({
             role="tab"
             className={styles.tab}
             aria-selected={mode === 'defaults'}
+            tabIndex={mode === 'defaults' ? 0 : -1}
             onClick={() => setMode('defaults')}
           >
             <span>{t('library.env.defaultsMode')}</span>
@@ -801,6 +928,7 @@ export function EnvGroupLibrary({
             role="tab"
             className={styles.tab}
             aria-selected={mode === 'favorites'}
+            tabIndex={mode === 'favorites' ? 0 : -1}
             onClick={() => setMode('favorites')}
           >
             <span>{t('library.env.favoritesMode')}</span>
@@ -810,6 +938,7 @@ export function EnvGroupLibrary({
             role="tab"
             className={styles.tab}
             aria-selected={mode === 'recent'}
+            tabIndex={mode === 'recent' ? 0 : -1}
             onClick={() => setMode('recent')}
           >
             <span>{t('library.env.recentMode')}</span>
@@ -821,6 +950,13 @@ export function EnvGroupLibrary({
       <div className={styles.controls}>
         <SearchField
           className={styles.searchField}
+          inputRef={searchInput}
+          onKeyDown={event => {
+            if (event.key !== 'Enter' && event.key !== 'ArrowDown') return;
+            event.preventDefault();
+            if (!currentResults || loading) return;
+            focusRow(rowButtons()[0]);
+          }}
           label={t('library.env.searchLabel')}
           value={search}
           onChange={setSearch}
@@ -850,7 +986,7 @@ export function EnvGroupLibrary({
         </div>
       </div>
 
-      {filtering && page.items.length > 0 && (
+      {currentResults && (filtering || multiplePages) && page.items.length > 0 && (
         <div className={styles.activeFilters}>
           {tagFilter && (
             <FilterChip size="sm" active onClick={() => setTagFilter('')}>
@@ -858,20 +994,21 @@ export function EnvGroupLibrary({
               <Icon name="close" size={12} />
             </FilterChip>
           )}
-          <Button variant="ghost" size="sm" onClick={clearFilters}>
+          {filtering && <Button variant="ghost" size="sm" onClick={clearFilters}>
             {t('library.env.clearFilters')}
-          </Button>
+          </Button>}
+          {pager}
         </div>
       )}
 
-      {loading && !loaded ? (
+      {!currentResults && (loading || !listError) ? (
         <StatePanel state="loading" rows={5} twoLine />
-      ) : !loaded && listError ? (
+      ) : !currentResults && listError ? (
         <EmptyState
           state="error"
           title={t('library.env.loadFailedTitle')}
           detail={listError}
-          action={<Button icon={<Icon name="refresh" size={14} />} onClick={() => void loadList()}>{t('library.env.retry')}</Button>}
+          action={<Button icon={<Icon name="refresh" size={14} />} data-env-retry="" onClick={retryList}>{t('library.env.retry')}</Button>}
         />
       ) : page.items.length === 0 && !filtering ? (
         <EmptyState
@@ -890,10 +1027,13 @@ export function EnvGroupLibrary({
         <ul className={styles.list} aria-label={t('library.env.listAria')} aria-busy={loading || undefined}>
           {page.items.map((item) => {
             const isExpanded = expandedId === item.id;
-            const activeDoc = isExpanded && detailDoc?.id === item.id ? detailDoc : null;
+            const activeDoc = isExpanded && detailDoc?.id === item.id && detailDoc.version === item.version ? detailDoc : null;
             const hasMissingSecrets = (activeDoc?.entries.some((entry) => entry.secret && entry.secretStatus === 'missing'))
               || item.missingSecretCount > 0;
             const hasUnreadableSecrets = activeDoc?.entries.some((entry) => entry.secret && entry.secretStatus === 'unreadable') ?? false;
+            const match = needle.toLowerCase();
+            const keyMatch = match && item.keys.find(key => key.toLowerCase().includes(match));
+            const tagMatch = match && item.tags.find(tag => tag.toLowerCase().includes(match));
             const keyPreview = item.keys.slice(0, 5).join(', ');
             const keyExtra = item.keys.length > 5 ? ` +${item.keys.length - 5}` : '';
 
@@ -909,13 +1049,15 @@ export function EnvGroupLibrary({
                   <button
                     type="button"
                     className={styles.rowTrigger}
+                    data-env-toggle=""
+                    onKeyDown={browseRows}
                     aria-expanded={isExpanded}
                     onClick={() => toggleExpand(item.id)}
                   >
                     <Icon name="chevronRight" size={14} className={styles.chevron} />
                     <span className={styles.rowCopy}>
                       <span className={styles.rowTitleLine}>
-                        <span className={styles.rowTitle} data-card-title="" title={item.name}>{item.name}</span>
+                        <span className={styles.rowTitle} data-card-title="" title={item.name}><MatchedText text={item.name} query={needle} literal /></span>
                         {item.favorite && (
                           <span className={styles.favoriteMark} aria-label={t('library.env.favoritesMode')}>
                             <Icon name="star" size={12} />
@@ -943,9 +1085,12 @@ export function EnvGroupLibrary({
                           )}
                         </span>
                       </span>
-                      {(item.description || keyPreview) && (
+                      {(item.description || keyPreview || tagMatch) && (
                         <span className={styles.rowSub}>
-                          {item.description ? item.description : <span className={styles.rowKeys}>{keyPreview}{keyExtra}</span>}
+                          {keyMatch ? <span className={styles.rowKeys}><MatchedText text={keyMatch} query={needle} literal /></span>
+                            : tagMatch ? <MatchedText text={`#${tagMatch}`} query={needle} literal />
+                              : item.description ? <MatchedText text={item.description} query={needle} literal />
+                                : <span className={styles.rowKeys}>{keyPreview}{keyExtra}</span>}
                         </span>
                       )}
                     </span>
@@ -1014,7 +1159,10 @@ export function EnvGroupLibrary({
                       <p className={styles.error} role="alert">{t('library.env.unreadableSecretHint')}</p>
                     )}
                     {detailError && (
-                      <p className={styles.error} role="alert">{detailError}</p>
+                      <div>
+                        <p className={styles.error} role="alert">{detailError}</p>
+                        <Button size="sm" disabled={detailLoading} onClick={() => { void loadList(); void loadDetail(item.id, item.version); }}>{t('library.env.retry')}</Button>
+                      </div>
                     )}
 
                     {detailLoading && !activeDoc ? (
@@ -1023,7 +1171,7 @@ export function EnvGroupLibrary({
                       <div className={styles.varList} role="list" aria-label={t('library.env.detailVariables')}>
                         {activeDoc.entries.map((entry) => (
                           <div key={entry.key} className={styles.varRow} role="listitem" data-env-entry={entry.key}>
-                            <span className={styles.varKey} title={entry.key}>{entry.key}</span>
+                            <span className={styles.varKey} title={entry.key}><MatchedText text={entry.key} query={needle} literal /></span>
                             {entry.secret ? (
                               <span className={styles.varValMasked} data-secret-masked="true">
                                 {t('library.env.maskedValue')}
@@ -1061,7 +1209,7 @@ export function EnvGroupLibrary({
                         ))}
                       </div>
                     ) : (
-                      <p className={styles.emptyEntries}>{t('library.env.emptyEntries')}</p>
+                      !detailError && <p className={styles.emptyEntries}>{t('library.env.emptyEntries')}</p>
                     )}
                   </div>
                 )}
@@ -1071,6 +1219,7 @@ export function EnvGroupLibrary({
         </ul>
       )}
 
+      {pager}
       <GuideDialog
         wide
         open={!!draft}
@@ -1087,54 +1236,55 @@ export function EnvGroupLibrary({
               setDialogConflict(false);
               setDialogNotice('');
               setPasteOpen(false);
+              setPasteText('');
             }
           })();
         }}
+        footer={draft && <>
+          {(dialogError || dialogNotice) && <div className={styles.feedback}>
+            {dialogError && <div className={styles.error} role="alert">
+              <span>{dialogError}</span>
+              {dialogConflict && draft.id && <Button size="sm" disabled={busy} onClick={() => void reloadDraftFromDisk()}>
+                {t('library.env.retry')}
+              </Button>}
+            </div>}
+            {dialogNotice && <div className={styles.notice} role="status">{dialogNotice}</div>}
+          </div>}
+          {draft.id && <Button variant="ghost" className={styles.danger} disabled={busy} icon={<Icon name="trash" size={14} />}
+            onClick={() => void deleteGroup(draft.id!, draft.name, draft.expectedVersion)}>
+            {t('library.env.deleteAction')}
+          </Button>}
+          <span className="dialog-footer-gap" />
+          <Button variant="primary" data-dialog-save title={saveShortcutHint()} disabled={busy || !draft.name.trim()}
+            onClick={() => void saveDraft()}>
+            {t('home.launcher.save')}
+          </Button>
+        </>}
       >
         {draft && (
-          <div
-            className={styles.form}
-            aria-busy={busy}
-            onKeyDown={(event) => {
-              if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
-                event.preventDefault();
-                if (!busy && draft.name.trim()) void saveDraft();
-              }
-            }}
-          >
-            {dialogError && (
-              <div className={styles.error} role="alert">
-                <span>{dialogError}</span>
-                {dialogConflict && draft.id && (
-                  <Button size="sm" onClick={() => void reloadDraftFromDisk()}>
-                    {t('library.env.retry')}
-                  </Button>
-                )}
-              </div>
-            )}
-            {dialogNotice && <div className={styles.notice} role="status">{dialogNotice}</div>}
+          <div ref={editorFields} className={styles.form} aria-busy={busy}>
+            <div className={styles.scopeRow}>
+              <label>
+                <span>{t('library.env.nameLabel')}</span>
+                <input
+                  autoFocus={!draft.id}
+                  disabled={busy}
+                  value={draft.name}
+                  placeholder={t('library.env.namePlaceholder')}
+                  onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+                />
+              </label>
 
-            <label>
-              <span>{t('library.env.nameLabel')}</span>
-              <input
-                autoFocus={!draft.id}
-                disabled={busy}
-                value={draft.name}
-                placeholder={t('library.env.namePlaceholder')}
-                onChange={(event) => setDraft({ ...draft, name: event.target.value })}
-              />
-            </label>
-
-            <label>
-              <span>{t('library.env.descriptionLabel')}</span>
-              <input
-                disabled={busy}
-                value={draft.description}
-                placeholder={t('library.env.descriptionPlaceholder')}
-                onChange={(event) => setDraft({ ...draft, description: event.target.value })}
-              />
-            </label>
-
+              <label>
+                <span>{t('library.env.descriptionLabel')}</span>
+                <input
+                  disabled={busy}
+                  value={draft.description}
+                  placeholder={t('library.env.descriptionPlaceholder')}
+                  onChange={(event) => setDraft({ ...draft, description: event.target.value })}
+                />
+              </label>
+            </div>
             <div className={styles.scopeRow}>
               <label>
                 <span>{t('library.env.scopeLabel')}</span>
@@ -1189,7 +1339,8 @@ export function EnvGroupLibrary({
                     variant="ghost"
                     icon={<Icon name="clipboard" size={14} />}
                     disabled={busy}
-                    onClick={() => setPasteOpen((prev) => !prev)}
+                    aria-expanded={pasteOpen}
+                    onClick={() => { if (pasteOpen) cancelPaste(); else setPasteOpen(true); }}
                   >
                     {t('library.env.pasteDotEnv')}
                   </Button>
@@ -1197,7 +1348,7 @@ export function EnvGroupLibrary({
                     size="sm"
                     icon={<Icon name="plus" size={14} />}
                     disabled={busy}
-                    onClick={() => setDraft({ ...draft, rows: [...draft.rows, emptyRow()] })}
+                    onClick={() => { focusAdded.current = true; setDraft({ ...draft, rows: [...draft.rows, emptyRow()] }); }}
                   >
                     {t('library.env.addRow')}
                   </Button>
@@ -1212,21 +1363,25 @@ export function EnvGroupLibrary({
                       size="sm"
                       aria-label={t('common.dialog.cancel')}
                       icon={<Icon name="close" size={14} />}
-                      onClick={() => setPasteOpen(false)}
+                      onClick={cancelPaste} disabled={busy}
                     />
                   </div>
                   <p className={styles.pasteHint}>{t('library.env.pasteDialogHint')}</p>
                   <textarea
                     aria-label={t('library.env.pasteDialogTitle')}
+                    ref={pasteInput}
+                    spellCheck={false}
+                    autoComplete="off"
+                    disabled={busy}
                     value={pasteText}
                     placeholder={t('library.env.pastePlaceholder')}
                     onChange={(event) => setPasteText(event.target.value)}
                   />
                   <div className={styles.pasteActions}>
-                    <Button size="sm" variant="ghost" onClick={() => setPasteOpen(false)}>
+                    <Button size="sm" variant="ghost" onClick={cancelPaste} disabled={busy}>
                       {t('common.dialog.cancel')}
                     </Button>
-                    <Button size="sm" onClick={applyDotEnvPaste} disabled={!pasteText.trim()}>
+                    <Button size="sm" onClick={applyDotEnvPaste} disabled={busy || !pasteText.trim()}>
                       {t('library.env.pasteApply')}
                     </Button>
                   </div>
@@ -1243,7 +1398,7 @@ export function EnvGroupLibrary({
                         : boundMissing
                           ? t('library.env.secretValueMissingPlaceholder')
                           : t('library.env.valuePlaceholder'))
-                    : t('library.env.valuePlaceholder');
+                    : row.storedSecret && !row.touched ? t('library.env.plainReentry') : t('library.env.valuePlaceholder');
                   return (
                     <div key={row.uid} className={styles.entryEditorRow} data-env-editor-row>
                       <input
@@ -1258,7 +1413,13 @@ export function EnvGroupLibrary({
                           const nextKey = event.target.value;
                           setDraft((prev) => prev ? {
                             ...prev,
-                            rows: prev.rows.map((item) => item.uid === row.uid ? { ...item, key: nextKey } : item),
+                            rows: prev.rows.map((item) => item.uid === row.uid ? {
+                              ...item,
+                              key: nextKey,
+                              revealing: undefined,
+                              revealed: false,
+                              value: item.storedSecret && !item.touched ? '' : item.value,
+                            } : item),
                           } : prev);
                         }}
                       />
@@ -1267,7 +1428,7 @@ export function EnvGroupLibrary({
                           data-mono="true"
                           aria-label={t('library.env.valuePlaceholder')}
                           type={row.secret && !row.revealed ? 'password' : 'text'}
-                          disabled={busy || row.revealing}
+                          disabled={busy || !!row.revealing}
                           value={row.value}
                           placeholder={placeholder}
                           autoComplete="new-password"
@@ -1289,7 +1450,7 @@ export function EnvGroupLibrary({
                             aria-pressed={row.revealed}
                             aria-label={t(row.revealed ? 'library.env.hideSecret' : 'library.env.revealSecret')}
                             title={t(row.revealed ? 'library.env.hideSecret' : 'library.env.revealSecret')}
-                            disabled={busy || row.revealing}
+                            disabled={busy || !!row.revealing}
                             onClick={() => void toggleRevealRow(row)}
                           >
                             <Icon name={row.revealed ? 'eyeOff' : 'eye'} size={14} />
@@ -1310,10 +1471,10 @@ export function EnvGroupLibrary({
                                 ? {
                                     ...item,
                                     secret: checked,
+                                    revealing: undefined,
                                     revealed: false,
-                                    touched: true,
-                                    storedSecret: checked ? item.storedSecret : false,
-                                    originalKey: checked ? item.originalKey : null,
+                                    // A value fetched for viewing must never become a plain draft value.
+                                    value: item.storedSecret && !item.touched ? '' : item.value,
                                   }
                                 : item),
                             } : prev);
@@ -1340,28 +1501,6 @@ export function EnvGroupLibrary({
               </div>
             </section>
 
-            <div className="dialog-footer">
-              <span className="dialog-footer-gap" />
-              {draft.id && (
-                <Button
-                  variant="ghost"
-                  className={styles.danger}
-                  disabled={busy}
-                  onClick={() => void deleteGroup(draft.id!, draft.name, draft.expectedVersion)}
-                >
-                  {t('library.env.deleteAction')}
-                </Button>
-              )}
-              <Button
-                variant="primary"
-                data-dialog-save
-                title={saveShortcutHint()}
-                disabled={busy || !draft.name.trim()}
-                onClick={() => void saveDraft()}
-              >
-                {t('home.launcher.save')}
-              </Button>
-            </div>
           </div>
         )}
       </GuideDialog>

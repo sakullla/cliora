@@ -1,6 +1,7 @@
 import { useRemoteReads, RemoteReadStatus } from '../../lib/remoteReads';
 import { uiAdapterFor } from '../../adapters';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { MatchedText, matchesWords, searchWords } from '../../components/MatchedText';
 import { useTranslation } from 'react-i18next';
 import { native } from '../../lib/native';
 import { displayPath } from '../../lib/paths';
@@ -133,8 +134,8 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
   // The adapter publishes the diagnostic entry id only while that row exists;
   // never infer a doctor row from state/root or show it on an unsupported scope.
   const doctorEntry = snapshot?.doctor ? entries.find(entry => entry.id === snapshot.doctor) : undefined;
-  const needle = search.trim().toLocaleLowerCase();
-  const filtered = entries.filter(entry => `${entry.name} ${entry.source} ${entry.id}`.toLocaleLowerCase().includes(needle) && (filter === 'all' || (filter === 'readonly' ? entry.readOnly : filter === 'enabled' ? entry.enabled === true : entry.enabled === false)));
+  const words = searchWords(search);
+  const filtered = entries.filter(entry => matchesWords(words, entry.name, displayPath(entry.source), entry.id, entry.version) && (filter === 'all' || (filter === 'readonly' ? entry.readOnly : filter === 'enabled' ? entry.enabled === true : entry.enabled === false)));
   const installedCount = entries.filter(entry => entry.state !== 'not_installed').length;
   const filteredInstalledCount = filtered.filter(entry => entry.state !== 'not_installed').length;
   const sourceIssue = sourceProblem(source.trim());
@@ -540,10 +541,10 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
     count={countText}
     actions={<>
       <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.plugins.rescan')} title={t('tools.plugins.rescan')} disabled={busy || working || doctorBusy} data-spinning={(busy && !!snapshot) || undefined} onClick={() => void refresh()} icon={<Icon name="refresh" size={15} />} />
-      {offersInstall && <IconButton size="sm" variant={entries.length ? 'primary' : 'secondary'} aria-label={t('tools.plugins.installTitle')} title={t('tools.plugins.installTitle')} disabled={!canInstall} onClick={openInstall} icon={<Icon name="plus" size={16} />} />}
+      {offersInstall && !showEmpty && <IconButton size="sm" variant={entries.length ? 'primary' : 'secondary'} aria-label={t('tools.plugins.installTitle')} title={t('tools.plugins.installTitle')} disabled={!canInstall} onClick={openInstall} icon={<Icon name="plus" size={16} />} />}
     </>}
-    search={snapshot ? <SearchField type="search" pageSearch title={searchShortcutHint()} label={t('tools.plugins.searchLabel')} placeholder={t('tools.plugins.searchPlaceholder')} value={search} onChange={setSearch} /> : undefined}
-    filters={snapshot ? <select className={panel.filter} aria-label={t('tools.plugins.filterLabel')} value={filter} onChange={event => setFilter(event.target.value)}><option value="all">{t('tools.plugins.filterAll')}</option><option value="enabled">{t('tools.plugins.enabled')} {entries.filter(entry => entry.enabled === true).length}</option><option value="disabled">{t('tools.plugins.disabled')} {entries.filter(entry => entry.enabled === false).length}</option><option value="readonly">{t('tools.plugins.filterReadonly')}</option></select> : undefined}
+    search={snapshot && entries.length > 0 ? <SearchField type="search" pageSearch title={searchShortcutHint()} label={t('tools.plugins.searchLabel')} placeholder={t('tools.plugins.searchPlaceholder')} value={search} onChange={setSearch} /> : undefined}
+    filters={snapshot && entries.length > 0 ? <select className={panel.filter} aria-label={t('tools.plugins.filterLabel')} value={filter} onChange={event => setFilter(event.target.value)}><option value="all">{t('tools.plugins.filterAll')}</option><option value="enabled">{t('tools.plugins.enabled')} {entries.filter(entry => entry.enabled === true).length}</option><option value="disabled">{t('tools.plugins.disabled')} {entries.filter(entry => entry.enabled === false).length}</option><option value="readonly">{t('tools.plugins.filterReadonly')}</option></select> : undefined}
     notices={<><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={agentError} onRetry={() => void refresh(true)} />
       {busy && snapshot && <p className={panel.progress} role="status">{snapshot.baseline ? t('tools.plugins.refreshing') : t('tools.plugins.verifying')}</p>}
       {stale && snapshot?.baseline && <div className={panel.staleNotice} role="status"><strong>{t('tools.plugins.staleTitle')}</strong><span>{t('tools.plugins.staleDetail')}</span><Button size="sm" disabled={busy || working} onClick={() => void refresh()}>{t('tools.plugins.rescan')}</Button></div>}
@@ -563,13 +564,13 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
         ? <Button variant="primary" onClick={openInstall}>{installLabel}</Button>
         : <Button variant="primary" disabled={busy} onClick={() => void refresh()}>{t('tools.plugins.rescan')}</Button>} />}
       {!showFailed && !showEmpty && filtered.length === 0 && entries.length > 0 && <div className={panel.noMatch}><strong>{t('tools.plugins.noMatch')}</strong><p>{t('tools.plugins.noMatchDetail')}</p><Button size="sm" onClick={clearFilters}>{t('tools.plugins.clearFilter')}</Button></div>}
-      {filtered.length > 0 && <ul className={doc.rows} aria-label={t('tools.plugins.title')}>{filtered.map(entry => {
+      {filtered.length > 0 && <ul className={doc.rows} data-resources="" aria-label={t('tools.plugins.title')}>{filtered.map(entry => {
         const key = pluginKey(entry);
         const pendingOperation = operationFor(entry);
         const kinds = sortedKinds(entry.resources.map(resource => resource.kind));
         return <li key={key}><button type="button" className={doc.row} data-plugin-key={key} data-status={statusTone(entry)} aria-current={opened && pluginKey(opened) === key ? 'true' : undefined} onClick={() => setSelectedKey(key)}>
-          <span className={doc.rowTitle}><strong title={entry.name}>{entry.name}</strong>{entry.version && <small>{entry.version}</small>}</span>
-          <span className={doc.rowSummary} title={`${displayPath(entry.source)} · ${scopeLabel(entry.scope)}`}>{`${displayPath(entry.source)} · ${scopeLabel(entry.scope)}`}</span>
+          <span className={doc.rowTitle}><strong title={entry.name}><MatchedText text={entry.name} query={search} /></strong>{entry.version && <small><MatchedText text={entry.version} query={search} /></small>}</span>
+          <span className={doc.rowSummary} title={`${displayPath(entry.source)} · ${scopeLabel(entry.scope)}`}><MatchedText text={displayPath(entry.source)} query={search} /> · {scopeLabel(entry.scope)}</span>
           <span className={doc.rowMeta}>
             {kinds.length > 0 && <span className={styles.kindMarks} data-minor title={kinds.map(kindLabel).join(' · ')}>{kinds.slice(0, 5).map(kind => <Icon key={kind} name={kindIcon(kind)} size={13} />)}<span className="sr-only">{kinds.map(kindLabel).join(' · ')}</span></span>}
             {entry.readOnly && <span className={styles.lock} title={snapshot?.baseline ? t('tools.plugins.readonly') : t('tools.plugins.pendingReview')}><Icon name="lock" size={12} />{snapshot?.baseline ? t('tools.plugins.readonly') : t('tools.plugins.pendingReview')}</span>}

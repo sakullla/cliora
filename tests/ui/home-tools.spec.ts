@@ -205,6 +205,16 @@ test('applying a profile reports the native write, and failure keeps the previou
   const current = tools.getByRole('button', { name: '切换Codex的配置' });
   const choose = (name: string) => chooseProfile(tools, '切换Codex的配置', name);
   await expect(current).toHaveText('日常');
+  // Moving focus or exploring the picker must not write an unconfirmed profile.
+  await current.press('ArrowLeft');
+  await current.press('ArrowRight');
+  await current.press('ArrowDown');
+  await expect(page.getByRole('listbox', { name: '切换Codex的配置' })).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Escape');
+  await expect(current).toBeFocused();
+  await expect(current).toHaveText('日常');
+  expect(await page.evaluate(() => (window as any).__applyCalls)).toEqual([]);
   await page.evaluate(() => (window as unknown as { __holdNextApply: () => void }).__holdNextApply());
   await choose('工作');
   const progress = tools.getByRole('status');

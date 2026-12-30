@@ -6,7 +6,7 @@ import { Fragment, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useM
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
-import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { getCurrentWebview, type DragDropEvent } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useLaunchSettings } from '../home/useLaunchSettings';
 import { acp, getRemoteHostResults, getRemoteIdentity, localSessionPrompt, mobileRemote, native, nativeAvailable, onAcpDependencyChanged, onAcpEvent, SESSION_CLOSED_EVENT, SESSION_CREATED_EVENT, SESSION_GRID_EVENT } from '../../lib/native';
@@ -43,8 +43,10 @@ import { SessionActivityIcon } from './SessionActivityIcon';
 import { SessionFind } from './SessionFind';
 import { splitActivityGlyph } from './railTitle';
 import type { TerminalTheme } from './terminalTheme';
+import { useAppTheme } from '../../lib/useAppTheme';
 import { TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT, getTerminalPreferences, setTerminalCursorBlink, setTerminalDensity, setTerminalFontSize, setTerminalScrollSpeed, setTerminalSoundEnabled, setTerminalThemePreference, useTerminalPreferences, type TerminalDensity, type TerminalScrollSpeed, type TerminalThemePreference } from '../../lib/terminalPreferences';
-import { commandActivityTone, commandReplacesTask, groupRailSessions, PlaceLabel, SessionRail, shortWaitLabel, type RailProjectPrefill, type RailSession, type RailStatusFilter, type SessionCommand, type SessionTone } from './SessionRail';
+import { commandActivityTone, commandReplacesTask, groupRailSessions, shortWaitLabel, type RailProjectPrefill, type RailSession, type RailStatusFilter, type SessionCommand, type SessionTone } from './railGroups';
+import { PlaceLabel, SessionRail } from './SessionRail';
 import { remoteSessionMayExist, sessionConfirmedEnded } from './sessionState';
 import { buildAttentionSnapshot, completedTurns } from '../../lib/attention';
 import { DEFAULT_SIDEBAR_WIDTH, FOLDED_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, readSidebarWidth, storeSidebarWidth } from '../../lib/sidebarWidth';
@@ -58,10 +60,13 @@ import { TwiglaneDeliveryBanner } from './TwiglaneDeliveryBanner';
 import type { CommandItem } from '../../components/CommandPalette';
 import type { LaunchStage, Theme } from '../../types/domain';
 import { WorktreeCloseDialog } from './WorktreeCloseDialog';
+import { useWorktreeCleanup } from './useWorktreeCleanup';
+import { sameInspection } from './worktreeInspection';
 import { TOPOLOGY_LABEL_KEY, WorkbenchGridPicker } from './grid/WorkbenchGrid';
 import gridStyles from './grid/WorkbenchGrid.module.css';
 import {
   addPaneToGrid,
+  assignSessionToPane,
   ALL_GRID_TOPOLOGIES,
   clampGridRatio,
   closePaneFromGrid,
@@ -102,7 +107,9 @@ import {
   type CompareGroup,
 } from './compare/compareGroupModel';
 import { searchOpenAcpSessions, type CrossSessionAcpMatch } from './acp/acpSearch';
-import { attachmentPayload, composePromptWithContexts, submittedAttachmentText, type ComposerAttachment } from './acp/composerModel';
+import { attachmentPayload, composePromptWithContexts, submittedAttachmentText } from './acp/composerModel';
+import { launchAttachmentBlock, type AttachmentTarget, type LaunchAttachment } from './useLauncherAttachments';
+import { useRemoteIdentity } from '../../lib/remoteReads';
 import { uploadDisplayName, useSessionUploads, type SessionUploadTask } from './sessionUploads';
 import uploadStyles from './sessionUploads.module.css';
 import { AcpConversation, type AcpConversationBridge, type AcpConversationHandle, type AcpFindMatch, type AcpInspectorSummary } from './AcpConversation';
@@ -112,6 +119,7 @@ import { readLastLaunchTool, readProjectChoice, rememberLaunchTool, writeProject
 import { publishLiveSessions } from './liveSessions';
 import type { TaskEntry } from './taskCenterModel';
 import { visibleMessageText } from './acp/acpView';
+import { searchWords } from '../../components/MatchedText';
 import { finishedPlanLabel } from './acp/timelineModel';
 import { WorkbenchLauncher, type LauncherQuickProject, type QuickProjectDirectory } from './WorkbenchLauncher';
 import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
@@ -477,9 +485,6 @@ function readRailArrangement(): RailArrangement {
   return { pinned: [], order: [] };
 }
 
-function currentAppTheme(): TerminalTheme {
-  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
-}
 
 function formatDuration(startedAt: number | undefined, now: number): string {
   if (!startedAt || startedAt <= 0 || now < startedAt) return '';
@@ -699,7 +704,7 @@ async function moveDraftAttachments(fromId: string, toId: string) {
 const EMPTY_COMMAND_ITEMS: CommandItem[] = [];
 const EMPTY_REMOTE_TARGETS: RemoteTarget[] = [];
 
-export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onOpenRecords, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
+export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, onOpenRecords, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
   /** Home-to-Workbench launcher prefill request (e.g. "New Worktree thread", R1). */
   launcherPrefill?: (LauncherPrefillRequest & { token: number }) | null;
@@ -753,6 +758,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   failure: WorkbenchFailure | null;
   onFailure: (failure: WorkbenchFailure | null) => void;
   onOpenHome: () => void;
+  onManageTools: () => void;
   onOpenRecords?: () => void;
   onOpenLibrary?: () => void;
   onOpenTool?: (toolId: string, resource?: 'config' | 'skills') => void;
@@ -913,7 +919,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setNarrowRailOpen(false);
     if (selectedIdRef.current !== id) setWorktreeMenuOpen(false);
     setGridLayout((current) => current.topology !== '1' && !current.panes.includes(id) ? { topology: '1', panes: [], ratio: 0.5 } : current);
-    setRailSearch((current) => current ? '' : current);
+    setRailSearch('');
+    setRailStatusFilter('all');
     setCollapsedProjects((current) => {
       if (!current.size) return current;
       const key = projectId || null;
@@ -960,6 +967,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [worktreeMenuBox, setWorktreeMenuBox] = useState<{ top: number; left: number } | null>(null);
   const [railSearch, setRailSearch] = useState('');
   const [railStatusFilter, setRailStatusFilter] = useState<RailStatusFilter>('all');
+  // A host switch and a folded rail must not leave a filter with no visible way to clear it.
+  useLayoutEffect(() => {
+    setRailSearch('');
+    setRailStatusFilter('all');
+  }, [activeTargetId]);
+  useLayoutEffect(() => {
+    if (railSlim && railHost) {
+      setRailSearch('');
+      setRailStatusFilter('all');
+    }
+  }, [railSlim, railHost]);
   const [starredKeys, setStarredKeys] = useState<Set<string>>(readTaskStars);
   const [gitRoots, setGitRoots] = useState<Record<string, GitRootInfo>>({});
   const [inboxOpen, setInboxOpen] = useState(false);
@@ -1013,7 +1031,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     companionIdsByOwner.current.delete(ownerId);
   }, []);
   const [findMode, setFindMode] = useState<'current' | 'all'>('current');
-  const [initialAttachments, setInitialAttachments] = useState<ComposerAttachment[]>([]);
+  const [initialAttachments, setInitialAttachments] = useState<LaunchAttachment[]>([]);
   const [worktreeCopyFiles, setWorktreeCopyFiles] = useState<string[]>([]);
   const [worktreeCopyFilesSaved, setWorktreeCopyFilesSaved] = useState<string[] | null>(null);
   const [worktreeCopyFilesTarget, setWorktreeCopyFilesTarget] = useState<string | null>(null);
@@ -1038,8 +1056,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const terminalPrefs = useTerminalPreferences();
   const { fontSize, soundEnabled, cursorBlink, density, scrollSpeed } = terminalPrefs;
   const themePreference = terminalPrefs.theme;
-  const [appTheme, setAppTheme] = useState<TerminalTheme>(currentAppTheme);
+  const appTheme = useAppTheme();
   const [gridLayout, setGridLayout] = useState<WorkbenchGridState>(readStoredGridLayout);
+  const [enlargedPane, setEnlargedPane] = useState<string | null>(null);
   const [stageWidth, setStageWidth] = useState(0);
   const [canvasWidth, setCanvasWidth] = useState(0);
   const [canvasHeight, setCanvasHeight] = useState(0);
@@ -1170,8 +1189,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [ledgerQuery, setLedgerQuery] = useState('');
   const [ledgerScope, setLedgerScope] = useState<'repo' | 'all'>('repo');
   const [ledgerLimit, setLedgerLimit] = useState(LEDGER_PAGE);
+  const ledgerRead = useRef(0);
   const [cleanupError, setCleanupError] = useState('');
-  const [cleanupBusy, setCleanupBusy] = useState('');
+  const cleanup = useWorktreeCleanup(refreshLedger);
   const prepareRequest = useRef(0);
   // The per-launch worktree choice; the saved preference only seeds it.
   const [dialogPlace, setDialogPlace] = useState<'direct' | 'worktree'>('direct');
@@ -1187,6 +1207,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [branchDraft, setBranchDraft] = useState('');
   const baseRequest = useRef(0);
   const [worktreeOps, setWorktreeOps] = useState<WorktreeOperation[]>([]);
+  const launcherDrop = useRef<((event: DragDropEvent) => void) | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -1229,7 +1250,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const launchModeTouched = useRef(false);
   /** The mode the page that opened the launcher showed: the saved preference starts no more than that. */
   const launchModeShown = useRef<LaunchMode>('yolo');
-  const launchModeBasis = useRef<{ target: 'cli' | 'project'; toolId: string }>({ target: 'cli', toolId: '' });
+  const launchModeBasis = useRef<{ target: 'cli' | 'project'; toolId: string; interaction: 'acp' | 'terminal' | null }>({ target: 'cli', toolId: '', interaction: null });
   const [resumeLatest, setResumeLatest] = useState(false);
   // Advanced options start folded on every opening; the drafts they hold are dialog state.
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -1314,6 +1335,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       && appliedFocusToken.current !== focusToken
       && scopedSessions.some((item) => item.id === focusSessionId);
     if (takePendingFocus) {
+      setRailSearch('');
+      setRailStatusFilter('all');
       appliedFocusToken.current = focusToken;
       if (pendingSelectionId.current === focusSessionId) pendingSelectionId.current = null;
       setNewDialogOpen(false);
@@ -1954,8 +1977,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }),
     [gridLayout, stageWidth, canvasWidth, selectedId, availableScopedIds],
   );
-  const split = effectiveGrid.multiPane ? effectiveGrid.visiblePanes : null;
-  const visibleIds = effectiveGrid.visiblePanes;
+  // Enlarging a pane is temporary. The picker, rail numbers and directional shortcuts
+  // still describe the saved layout. Only on-screen sessions are marked as read.
+  const gridSlots = effectiveGrid.multiPane ? effectiveGrid.visiblePanes : null;
+  const enlargedId = enlargedPane && enlargedPane === selectedId && gridSlots?.includes(enlargedPane)
+    ? enlargedPane : null;
+  useEffect(() => {
+    if (enlargedPane && !enlargedId) setEnlargedPane(null);
+  }, [enlargedPane, enlargedId]);
+  const split = enlargedId ? null : gridSlots;
+  const visibleIds = useMemo(() => enlargedId ? [enlargedId] : effectiveGrid.visiblePanes, [effectiveGrid, enlargedId]);
   const visibleIdsRef = useRef(visibleIds);
   visibleIdsRef.current = visibleIds;
   const effectiveGridRef = useRef(effectiveGrid);
@@ -2261,13 +2292,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const launchAcp = useMemo(() => {
     const capability = selectedLaunchTool?.acp ?? null;
     const state = capability?.state ?? 'unsupported';
+    const refusal = remoteSshEnabled && activeTargetId !== 'local' ? capability?.remoteRefusal?.trim() : '';
     return {
       capability,
       state,
-      usable: state !== 'unsupported',
-      reason: capability?.reason?.trim() ?? '',
+      usable: state !== 'unsupported' && !refusal,
+      reason: refusal || capability?.reason?.trim() || '',
     };
-  }, [selectedLaunchTool]);
+  }, [selectedLaunchTool, activeTargetId, remoteSshEnabled]);
   /** The saved start mode is a conversation this tool cannot open; the dialog says so
    *  and offers the terminal instead of sending a launch the host would refuse. */
   const acpUnavailable = dialogInteraction === 'acp' && !launchAcp.usable;
@@ -3078,12 +3110,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     });
   }, [selectedId]);
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setAppTheme(currentAppTheme()));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    return () => observer.disconnect();
-  }, []);
-
   useEffect(() => () => {
     window.clearTimeout(copyTimerRef.current);
     window.clearTimeout(linkErrorTimer.current);
@@ -3253,9 +3279,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     void native.listProjects().then((listed) => {
       if (alive) setProjects(Array.isArray(listed) ? listed : []);
     }).catch(() => {});
-    void native.listWorktreeLedger().then((rows) => {
-      if (alive) setLedger(Array.isArray(rows) ? rows : []);
-    }).catch(() => {});
+    refreshLedger();
     return () => { alive = false; };
   }, [active, focusToken, focusSessionId, reload, remoteSshEnabled, t]);
 
@@ -3537,7 +3561,18 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setCompareGroups((current) => remapCompareGroupSessionIds(current, restored));
   }
 
+  function enlargePane(id: string) {
+    selectSession(id);
+    setEnlargedPane(id);
+  }
+
+  function restorePanes(id: string) {
+    setEnlargedPane(null);
+    selectSession(id);
+  }
+
   function selectGridTopology(topology: WorkbenchGridTopology) {
+    setEnlargedPane(null);
     const currentFocused = selectedIdRef.current;
     const candidates = [
       ...(currentFocused ? [currentFocused] : []),
@@ -3562,14 +3597,18 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
   }
 
-  function addNextPaneToGrid() {
-    const current = selectedIdRef.current;
-    const inGrid = new Set(gridLayout.topology === '1' ? (current ? [current] : []) : gridLayout.panes);
-    const candidate = recentSessionIds.find((id) => !inGrid.has(id) && sessionsRef.current.some((item) => item.id === id))
-      ?? sessionsRef.current.find((item) => !inGrid.has(item.id) && item.running)?.id
-      ?? sessionsRef.current.find((item) => !inGrid.has(item.id))?.id;
-    if (!candidate) return;
-    setGridLayout((prev) => addPaneToGrid(prev, candidate, current));
+  function assignGridPane(id: string, replacing: string | null) {
+    if (!splitRoom || !sessionsRef.current.some(item => item.id === id)) return;
+    const slot = replacing ? gridLayout.panes.indexOf(replacing) : -1;
+    if (replacing && slot < 0) return;
+    if (!replacing && gridLayout.panes.length >= 4) return;
+    const next = replacing
+      ? assignSessionToPane(gridLayout, slot, id)
+      : addPaneToGrid(gridLayout, id, selectedIdRef.current);
+    if (!next.panes.includes(id)) return;
+    setEnlargedPane(null);
+    setGridLayout(next);
+    selectSession(id);
   }
 
   function focusGridDirection(direction: GridDirection) {
@@ -3615,6 +3654,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   function toggleSplit() {
+    if (enlargedId) {
+      restorePanes(enlargedId);
+      return;
+    }
     if (gridLayout.topology !== '1') {
       setGridLayout({ topology: '1', panes: [], ratio: 0.5 });
       return;
@@ -3995,7 +4038,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   handleExternalSessionClosedRef.current = (sessionId: string) => {
     const known = acpStore.known(sessionId) || allSessionsRef.current.some((item) => item.id === sessionId);
     if (!known && retiredSessionIds.current.has(sessionId)) return;
-    const order = arrangedSessions.map((item) => item.id);
+    const order = switchableSessionIdsRef.current;
     forgetSession(sessionId);
     const closed = new Set([sessionId]);
     const rest = sessionsRef.current.filter((item) => item.id !== sessionId);
@@ -4003,14 +4046,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setSelectedId((current) => selectionAfterClose(current, closed, order, rest));
   };
 
-  async function performCloseSessionNow(session: WorkbenchSession) {
-    if (conversationOf(session.id)) {
-      await closeConversation(session);
-      return;
-    }
+  async function performCloseSessionNow(session: WorkbenchSession): Promise<boolean> {
+    if (busy) return false;
+    if (conversationOf(session.id)) return closeConversation(session);
     setBusy(session.id);
     setActionError('');
-    const order = arrangedSessions.map((item) => item.id);
+    const order = switchableSessionIdsRef.current;
     try {
       await native.closeWorkbenchSession(session.id);
       forgetSession(session.id);
@@ -4018,8 +4059,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const rest = sessionsRef.current.filter((item) => item.id !== session.id);
       setSessions((current) => current.filter((item) => item.id !== session.id));
       setSelectedId((current) => selectionAfterClose(current, closed, order, rest));
+      return true;
     } catch (value) {
       setActionError(formatFailure(value, t('sessions.closeFailed'), t('sessions.closeNext')));
+      return false;
     } finally { setBusy(''); }
   }
 
@@ -4113,7 +4156,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (!ledgerRow && !gitRoot?.isWorktree) return null;
     const worktreePath = ledgerRow?.worktreePath ?? session.directory;
     const branch = ledgerRow?.branch ?? gitRoot?.branch ?? null;
-    const inspection = await native.inspectWorktreeCleanup(worktreePath, session.id).catch(() => null);
+    const inspection = await native.inspectWorktreeCleanup(worktreePath, session.id);
     if (
       inspection?.managed
       && (!inspection.cleanAndMerged
@@ -4124,42 +4167,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       return { worktreePath, branch, inspection };
     }
     return null;
-  }
-
-  async function clearArchivedSessions() {
-    const archivedList = scopedSessions.filter((session) => isSessionArchived(session, archivedIds));
-    if (!archivedList.length || busy) return;
-    const confirmed = await confirmAction(
-      t('sessions.railClearArchivedConfirm', { count: archivedList.length }),
-      () => true,
-      { title: t('sessions.railClearArchivedTitleDialog'), confirmLabel: t('sessions.railClearArchivedAction'), destructive: true },
-    );
-    if (!confirmed) return;
-    for (const session of archivedList) {
-      const unsafeWorktree = await findUnsafeManagedWorktree(session);
-      if (unsafeWorktree) {
-        setWorktreeCloseState({
-          session,
-          worktreePath: unsafeWorktree.worktreePath,
-          branch: unsafeWorktree.branch,
-          cleanupOnly: false,
-          inspection: unsafeWorktree.inspection,
-          loading: false,
-          busy: false,
-          error: '',
-        });
-        return;
-      }
-      await performCloseSessionNow(session);
-      setArchivedIds((current) => {
-        const next = new Set(current);
-        next.delete(session.id);
-        const rKey = archiveRemoteKey(session);
-        if (rKey) next.delete(rKey);
-        writeStoredArchivedSessions(next);
-        return next;
-      });
-    }
   }
 
   async function reattachSession(session: WorkbenchSession) {
@@ -4176,16 +4183,32 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     } finally { setBusy(''); }
   }
 
-  async function clearEndedSessions() {
-    const all = scopedSessions.filter((session) => sessionConfirmedEnded(session) && !isSessionArchived(session, archivedIds));
-    if (!all.length || busy) return;
-    setBusy('__clear_ended');
+  /** Capture exactly the rows under this heading, including its folded matches. Changes
+   * during a prompt can remove a target but must never add another session to the batch. */
+  async function clearRailGroup(group: 'endedSessions' | 'archivedSessions') {
+    const targets = railGroups[group];
+    if (!targets.length || busy) return;
+    const currentTarget = (id: string) => railGroupsRef.current[group].find((item) => item.session.id === id)?.session;
+    const archived = group === 'archivedSessions';
+    if (archived) {
+      const confirmed = await confirmAction(
+        t('sessions.railClearArchivedConfirm', { count: targets.length }),
+        () => targets.some(({ session }) => !!currentTarget(session.id)),
+        { title: t('sessions.railClearArchivedTitleDialog'), confirmLabel: t('sessions.railClearArchivedAction'), destructive: true },
+      );
+      if (!confirmed) return;
+    }
+    setBusy(archived ? '__clear_archived' : '__clear_ended');
     setActionError('');
-    const order = arrangedSessions.map((item) => item.id);
+    const order = railGroups.renderedIds;
     const closedIds = new Set<string>();
     try {
-      for (const session of all) {
-        const unsafeWorktree = await findUnsafeManagedWorktree(session);
+      for (const { session: { id } } of targets) {
+        const candidate = currentTarget(id);
+        if (!candidate) continue;
+        const unsafeWorktree = await findUnsafeManagedWorktree(candidate);
+        const session = currentTarget(id);
+        if (!session) continue;
         if (unsafeWorktree) {
           setWorktreeCloseState({
             session,
@@ -4199,25 +4222,29 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           });
           break;
         }
-        if (conversationOf(session.id)) {
-          await closeConversationNow(session.id).catch((value) => {
-            setActionError(formatFailure(value, t('sessions.closeFailed'), t('sessions.closeNext')));
-          });
-        } else {
-          await native.closeWorkbenchSession(session.id);
-          closedIds.add(session.id);
-          forgetSession(session.id);
+        if (!sessionConfirmedEnded(session)) {
+          if (!archived) continue;
+          const stop = await confirmAction(
+            t('sessions.endConfirmMessage', { tool: toolName(session), place: placeOf(session) }),
+            () => !!currentTarget(id),
+            { title: t('sessions.railStopArchived', { name: stableTitle(taskTitle(session)) }), confirmLabel: t('sessions.endConfirmAction'), destructive: true },
+          );
+          if (!stop) break;
+          if (!currentTarget(id)) continue;
         }
+        if (conversationOf(id)) await acp.close(id);
+        else await native.closeWorkbenchSession(id);
+        closedIds.add(id);
+        forgetSession(id);
       }
     } catch (value) {
       setActionError(formatFailure(value, t('sessions.closeFailed'), t('sessions.closeNext')));
     } finally {
-      // A failure part-way keeps the sessions it could not close; the ones already closed
-      // natively must still leave the list instead of lingering as dead rows.
+      // A failure part-way keeps the sessions it could not close, including their archive state.
       if (closedIds.size) {
-        const rest = scopedSessions.filter((item) => !closedIds.has(item.id));
+        const remaining = sessionsRef.current.filter((item) => !closedIds.has(item.id));
         setSessions((current) => current.filter((item) => !closedIds.has(item.id)));
-        setSelectedId((current) => selectionAfterClose(current, closedIds, order, rest));
+        setSelectedId((current) => selectionAfterClose(current, closedIds, order, remaining));
       }
       setBusy('');
     }
@@ -4253,10 +4280,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   function dialogModeTarget(value: string): 'cli' | 'project' {
     return value.startsWith('project:') || value.startsWith('remote:') || businessRepositoryOptions.some((option) => option.value === value) ? 'project' : 'cli';
   }
-  function applyPreferredMode(settings: LaunchSettings | null, target: 'cli' | 'project', toolId: string) {
-    launchModeBasis.current = { target, toolId };
+  function applyPreferredMode(settings: LaunchSettings | null, target: 'cli' | 'project', toolId: string, choice = interactionChoice) {
+    launchModeBasis.current = { target, toolId, interaction: choice };
     const tool = terminalTools.find((item) => item.id === toolId);
-    const interaction = settings?.interactionError ? 'terminal' : settings?.interaction === 'acp' ? 'acp' : 'terminal';
+    const interaction = choice ?? launchInteraction(tool, settings);
     setLaunchMode(cappedLaunchMode(launchModeShown.current, preferredLaunchMode(settings, target, launchYoloSupport(tool, interaction).available)));
   }
 
@@ -4338,7 +4365,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const settled = !nativeAvailable ? Promise.resolve() : launchSettingsReady().then(({ settings, unread }) => {
       if (unread) setNotice(t('home.launcher.settingsUnreadDefault'));
       if (!dialogPlaceTouched.current) setDialogPlace(placeOf(settings));
-      if (!launchModeTouched.current) applyPreferredMode(settings, launchModeBasis.current.target, launchModeBasis.current.toolId);
+      if (!launchModeTouched.current) applyPreferredMode(settings, launchModeBasis.current.target, launchModeBasis.current.toolId, launchModeBasis.current.interaction);
     });
     setBaseChoice(prefill?.base ? { kind: 'reference', reference: prefill.base } : null);
     setBaseDefaultRef(null);
@@ -4380,19 +4407,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const repoOption = dialogTarget === 'local'
         ? businessRepositoryOptions.find((option) => sameDirectory(option.selection.directory, prefill.directory!))
         : undefined;
-      if (repoOption) {
-        nextWorkspaceValue = repoOption.value;
-        setWorkspaceValue(repoOption.value);
-        setBusinessSelection(repoOption.selection);
-        if (!prefill.place) {
-          setDialogPlace('direct');
-          dialogPlaceTouched.current = true;
-        }
-      } else {
-        nextWorkspaceValue = 'custom:' + prefill.directory;
-        setBusinessSelection(prefill.selection ?? null);
-        setCustomFolderPath(prefill.directory);
-        setWorkspaceValue(nextWorkspaceValue);
+      // A checkout can belong to more than one project. Keep the member chosen on Home
+      // even if our de-duplicated picker lists this path under a different project.
+      const selection = dialogTarget === 'local' && prefill.selection && sameDirectory(prefill.selection.directory, prefill.directory)
+        ? prefill.selection : repoOption?.selection;
+      nextWorkspaceValue = repoOption?.value ?? 'custom:' + prefill.directory;
+      setWorkspaceValue(nextWorkspaceValue);
+      setBusinessSelection(selection ?? null);
+      if (!repoOption) setCustomFolderPath(prefill.directory);
+      if (selection && !prefill.place) {
+        setDialogPlace('direct');
+        dialogPlaceTouched.current = true;
       }
     }
     if (prefill?.home) {
@@ -4406,7 +4431,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (prefill || choice) setLaunchToolId(nextToolId);
     // Each opening starts from the saved default mode, not the previous dialog's choice.
     launchModeTouched.current = false;
-    applyPreferredMode(launchSettings, dialogModeTarget(nextWorkspaceValue), nextToolId);
+    const initialInteraction = prefill?.interaction ?? choice?.interaction ?? null;
+    applyPreferredMode(launchSettings, dialogModeTarget(nextWorkspaceValue), nextToolId, initialInteraction);
     setAdvancedOpen(false);
     // Every opening starts from the tool's declared default protocol (until the
     // user changes it in this dialog) and an empty session environment.
@@ -4418,7 +4444,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setAcpPromptMode('append');
     setAcpServers([]);
     setAcpInitialSettings([]);
-    setInteractionChoice(prefill?.interaction ?? choice?.interaction ?? null);
+    setInteractionChoice(initialInteraction);
     setNewDialogOpen(true);
     return settled;
   }
@@ -4613,6 +4639,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       setDialogError(t('sessions.launchDraftOnly'));
       return;
     }
+    // Recheck the exact destination before any native side effect, including alternate
+    // launch paths such as a terminal retry or an endpoint chosen after composing.
+    const blocked = launchAttachmentBlock(initialAttachments, attachmentScope, fallback ?? attachmentTarget);
+    if (blocked) {
+      setDialogError(t(blocked.message));
+      return;
+    }
     if (choiceUnavailable && !endpointId) {
       setDialogError(t('sessions.launchUnavailable'));
       return;
@@ -4647,6 +4680,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         dialogPrefillDraftOnly.current = false;
         setNewDialogOpen(false);
         setInitialPrompt('');
+        setInitialAttachments([]);
         setEndpointId('');
         // An endpoint conversation has no local project; it belongs to this
         // machine's workbench list even while the rail is showing a host.
@@ -4711,22 +4745,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         projectId = `remote:${project.id}`;
       }
       const directory = !activeRemoteTarget && workspaceValue.startsWith('custom:') ? workspaceValue.slice('custom:'.length) : null;
-      // The secondary path opens a terminal with no task: no prompt, no generated title or branch.
-      const effectiveInteraction = fallback ?? dialogInteraction;
       const payloadAttachments = attachmentPayload(initialAttachments);
-      if (payloadAttachments.length > 0 && effectiveInteraction !== 'acp') {
-        setDialogError(t('sessions.launcherAttachmentsTerminalBlocked'));
-        return;
-      }
       const composedPrompt = composePromptWithContexts(submittedAttachmentText(rawDraft, initialAttachments), initialAttachments, { zh: !i18n.language?.startsWith('en') });
       const promptText = prefillOnly ? null : (composedPrompt.trim() || null);
       const remoteLaunch = !!projectId?.startsWith('remote:');
-      const resume = !remoteLaunch && resumeLatest && !!selectedLaunchTool?.resumeLatestAvailable;
+      const resume = !remoteLaunch && (fallback ?? dialogInteraction) === 'terminal' && resumeLatest && !!selectedLaunchTool?.resumeLatestAvailable;
       const taskLine = firstTaskLine(promptText);
       // The dialog's own choice decides this launch. It only falls back to the
       // saved preference when that preference picked the worktree and no base can
       // be confirmed, which keeps the historical plain-directory behaviour.
-      if (effectiveLaunchToolId.startsWith('custom:') && !remoteLaunch) {
+      if (customLaunch && !remoteLaunch) {
         const resolvedDirectory = dialogPrepareDirectory() ?? '';
         const servers = acpServerSpecs();
         const effectiveInitialSettings = launchInitialSettings(
@@ -5247,19 +5275,22 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
    *  report its own exit, and a later list read must not put the row back. Its queued
    *  prompts and the pictures kept for its messages go with it. */
   async function closeConversationNow(sessionId: string) {
-    const order = arrangedSessions.map((item) => item.id);
+    const order = switchableSessionIdsRef.current;
     await acp.close(sessionId);
     forgetSession(sessionId);
     const rest = sessionsRef.current.filter((item) => item.id !== sessionId);
     setSelectedId((current) => selectionAfterClose(current, new Set([sessionId]), order, rest));
   }
 
-  async function closeConversation(session: WorkbenchSession) {
-    if (busy) return;
+  async function closeConversation(session: WorkbenchSession): Promise<boolean> {
+    if (busy) return false;
     setBusy(session.id);
     setActionError('');
-    try { await closeConversationNow(session.id); }
-    catch (value) { setActionError(formatFailure(value, t('sessions.closeFailed'), t('sessions.closeNext'))); }
+    try { await closeConversationNow(session.id); return true; }
+    catch (value) {
+      setActionError(formatFailure(value, t('sessions.closeFailed'), t('sessions.closeNext')));
+      return false;
+    }
     finally { setBusy(''); }
   }
 
@@ -5793,33 +5824,35 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     focusSession(selectedId);
   }
 
-  const filteredSessions = useMemo(() => {
-    const query = railSearch.trim().toLowerCase();
-    if (!query) return scopedSessions;
-    return scopedSessions.filter((session) => {
-      if (
-        toolName(session).toLowerCase().includes(query)
-        || (titles.get(session.id) ?? '').toLowerCase().includes(query)
-        || (conversationOf(session.id)?.title ?? '').toLowerCase().includes(query)
-        || (customSessionNames[session.id] ?? '').toLowerCase().includes(query)
-        || taskTitle(session).toLowerCase().includes(query)
-        || placeOf(session).toLowerCase().includes(query)
-        || (session.directory ?? '').toLowerCase().includes(query)
-      ) {
-        return true;
-      }
-      const snap = acpStore.get(session.id)?.snapshot;
-      return snap?.timeline.some((item) => {
-        if (item.kind === 'message' && item.role !== 'thought') {
-          return visibleMessageText(item).toLowerCase().includes(query);
-        }
-        if (item.kind !== 'tool') return false;
-        return item.title.toLowerCase().includes(query)
-          || item.locations.some((loc) => loc.path.toLowerCase().includes(query))
-          || item.content.some((part) => part.type === 'diff' && part.path.toLowerCase().includes(query));
-      }) ?? false;
-    });
-  }, [scopedSessions, railSearch, projects, remoteProjects, gitContexts, tools, titles, conversations, customSessionNames, acpStore]);
+  // Keep message scans off the elapsed-time tick. Words can mix labels with the contents
+  // of a single message or tool call. Never search reasoning or a tool's raw output.
+  const matchingSessionIds = useMemo(() => {
+    const words = searchWords(railSearch);
+    if (!words.length) return null;
+    const matching = new Set<string>();
+    for (const session of scopedSessions) {
+      const git = gitContexts.get(session.id);
+      const project = remoteProjects.find((entry) => session.projectId === `remote:${entry.id}`);
+      const root = project ? undefined : lookupGitRoot(session.directory, gitRoots);
+      const labels = [
+        taskTitle(session), toolName(session), placeOf(session), project?.name, session.directory,
+        titles.get(session.id), conversationOf(session.id)?.title, git?.branch, git?.repository,
+        git?.worktree, root?.branch, root?.mainCheckout,
+      ].join(' ').toLowerCase();
+      const remaining = words.filter(word => !labels.includes(word));
+      if (!remaining.length || acpStore.get(session.id)?.snapshot?.timeline.some((item) => {
+        let field: string;
+        if (item.kind === 'message' && item.role !== 'thought') field = visibleMessageText(item);
+        else if (item.kind === 'tool') {
+          field = [item.title, ...item.locations.map((loc) => loc.path),
+            ...item.content.flatMap((part) => part.type === 'diff' ? [part.path] : [])].join(' ');
+        } else return false;
+        const lower = field.toLowerCase();
+        return remaining.every(word => lower.includes(word));
+      })) matching.add(session.id);
+    }
+    return matching;
+  }, [scopedSessions, railSearch, sessionNameById, projects, remoteProjects, gitContexts, gitRoots, tools, titles, conversations, acpStore]);
 
   // Every session of this host in list order; a search only narrows what is shown of it.
   const arrangedHostSessions = useMemo(() => {
@@ -5841,11 +5874,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const byId = new Map(scopedSessions.map((session) => [session.id, session]));
     return [...pinned.map((id) => byId.get(id)!), ...rest];
   }, [scopedSessions, arrangement]);
-  const arrangedSessions = useMemo(() => {
-    if (filteredSessions === scopedSessions) return arrangedHostSessions;
-    const matching = new Set(filteredSessions.map((session) => session.id));
-    return arrangedHostSessions.filter((session) => matching.has(session.id));
-  }, [arrangedHostSessions, filteredSessions, scopedSessions]);
 
   // Every session holds an explicit rank, not only the ones moved by hand. A restart restores
   // sessions under new ids and maps the ranks across, so the rail comes back in the same order;
@@ -5904,7 +5932,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (archive && selectedIdRef.current && targets.some((item) => item.id === selectedIdRef.current)) {
       const unarchived = scopedSessions.filter((item) => !isSessionArchived(item, nextArchived));
       if (unarchived.length > 0) {
-        const order = arrangedSessions.map((item) => item.id);
+        const order = switchableSessionIdsRef.current;
         const hidden = new Set(scopedSessions.filter((item) => isSessionArchived(item, nextArchived)).map((item) => item.id));
         const nextId = selectionAfterClose(selectedIdRef.current, hidden, order, unarchived);
         if (nextId) setSelectedId(nextId);
@@ -5934,7 +5962,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (!currentlyArchived && selectedIdRef.current === session.id) {
       const unarchived = scopedSessions.filter((item) => item.id !== session.id && !isSessionArchived(item, nextArchived));
       if (unarchived.length > 0) {
-        const order = arrangedSessions.map((item) => item.id);
+        const order = switchableSessionIdsRef.current;
         const hidden = new Set(scopedSessions.filter((item) => isSessionArchived(item, nextArchived)).map((item) => item.id));
         const nextId = selectionAfterClose(session.id, hidden, order, unarchived);
         if (nextId) setSelectedId(nextId);
@@ -6164,9 +6192,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   function refreshLedger() {
     if (!nativeAvailable) return;
+    const epoch = ++ledgerRead.current;
     void native.listWorktreeLedger().then((rows) => {
+      if (ledgerRead.current !== epoch) return;
       setLedger(Array.isArray(rows) ? rows : []);
-    }).catch(() => {});
+      setCleanupError('');
+    }).catch(() => {
+      if (ledgerRead.current === epoch) setCleanupError(t('settings.worktrees.ledgerReadFailed'));
+    });
   }
 
   function openLocalPrepare(directory: string | null) {
@@ -6226,90 +6259,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     } finally { setPrepareSaving(false); }
   }
 
-  async function cleanWorktree(row: WorktreeLedgerEntry) {
-    if (cleanupBusy) return;
-    // A running local session keeps this checkout in use. Native refuses the same
-    // case; saying it here names the one action that unblocks the removal.
-    const inUse = worktreeUser(row);
-    if (inUse) {
-      setCleanupError(t('sessions.worktreeCleanupRunning', { tool: toolName(inUse) }));
-      return;
-    }
-    setCleanupBusy(row.worktreePath);
-    setCleanupError('');
-    try {
-      const preview = await native.cleanupWorktree(row.worktreePath, false);
-      if (preview.needsConfirmation) {
-        const refreshed = await native.inspectWorktreeCleanup(row.worktreePath, null).catch(() => null);
-        const inspection: WorktreeCleanupInspection = refreshed
-          ? {
-            ...refreshed,
-            managed: true,
-            branch: refreshed.branch || row.branch || null,
-            cleanAndMerged: false,
-            detail: preview.detail || refreshed.detail || null,
-          }
-          : {
-            managed: true,
-            worktreePath: row.worktreePath,
-            mainCheckout: row.mainCheckout,
-            branch: row.branch,
-            missing: false,
-            otherRunningSessions: [],
-            dirtyFiles: [],
-            unmergedCommits: [],
-            cleanAndMerged: false,
-            detail: preview.detail || t('sessions.worktreeCloseDirtySummary'),
-          };
-        setWorktreeCloseState({
-          session: null,
-          worktreePath: row.worktreePath,
-          branch: row.branch,
-          inspection,
-          loading: false,
-          busy: false,
-          error: '',
-          cleanupOnly: true,
-        });
-        return;
-      }
-      refreshLedger();
-    } catch (value) {
-      setCleanupError(formatFailure(value, t('sessions.worktreeCleanupFailed'), t('sessions.failureHint')));
-    } finally { setCleanupBusy(''); }
-  }
-
-  /** Remove one row; unmerged commits or uncommitted work still ask first. */
-  async function removeLedgerRow(row: WorktreeLedgerEntry): Promise<boolean> {
-    const preview = await native.cleanupWorktree(row.worktreePath, false);
-    if (!preview.needsConfirmation) return preview.removed;
-    const accepted = await confirmAction(preview.detail || t('sessions.worktreeCleanupConfirmTitle'), () => true, {
-      title: t('sessions.worktreeCleanupConfirmTitle'),
-      confirmLabel: t('sessions.worktreeCleanupConfirm'),
-      destructive: true,
-    });
-    if (!accepted) return false;
-    await native.cleanupWorktree(row.worktreePath, true);
-    return true;
-  }
-
-  /** Forget every listed worktree whose folder another tool already deleted. */
-  async function forgetMissing(rows: WorktreeLedgerEntry[]) {
-    if (cleanupBusy) return;
-    setCleanupError('');
-    try {
-      for (const row of rows) {
-        if (worktreeUser(row)) continue;
-        setCleanupBusy(row.worktreePath);
-        await removeLedgerRow(row);
-      }
-    } catch (value) {
-      setCleanupError(formatFailure(value, t('sessions.worktreeCleanupFailed'), t('sessions.failureHint')));
-    } finally {
-      setCleanupBusy('');
-      refreshLedger();
-    }
-  }
 
   function dialogPrepareDirectory(): string | null {
     if (activeRemoteTarget) return null;
@@ -6340,8 +6289,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const directory = worktreeSetup?.directory ?? null;
     const command = directory && prepareTarget && sameDirectory(prepareTarget, directory) ? prepareCommand : '';
     const prepareLoading = !!directory && prepareSavedCommand === null && !prepareError;
-    // Save is offered only for a real change; after a failed read any typed command counts.
-    const prepareDirty = prepareSavedCommand === null ? !!prepareError && !!command.trim() : command.trim() !== prepareSavedCommand.trim();
+    const prepareDirty = prepareSavedCommand !== null && command.trim() !== prepareSavedCommand.trim();
     const repository = directory ? availableProjects.find((item) => item.path && sameDirectory(item.path, directory))?.name ?? null : null;
     const prepareStatus = prepareSaving ? t('sessions.worktreePrepareSaving') : prepareJustSaved && !prepareDirty ? t('sessions.worktreePrepareSaved') : '';
     // The dialog opens on the current project's worktrees: the repository is the main checkout of
@@ -6362,9 +6310,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       groups.set(key, [...(groups.get(key) ?? []), row]);
     }
     const showFilter = scopedRows.length >= LEDGER_FILTER_MIN || !!ledgerQuery;
-    const missingRows = scopedRows.filter((row) => row.missing);
+    const missingRows = matchedRows.filter(row => row.missing && !worktreeUser(row));
     const projectName = repositoryRoot ? availableProjects.find((item) => item.path && sameDirectory(item.path, repositoryRoot))?.name ?? folderName(repositoryRoot) : '';
-    return <GuideDialog open={!!worktreeSetup} title={t('sessions.worktreeSetupTitle')} hint={t('sessions.worktreeSetupHint')} onClose={() => setWorktreeSetup(null)}>
+    return <GuideDialog open={!!worktreeSetup} title={t('sessions.worktreeSetupTitle')} hint={t('sessions.worktreeSetupHint')} closeDisabled={prepareSaving} onClose={() => setWorktreeSetup(null)}>
       <div className={styles.setupForm}>
         <section className={styles.setupSection} aria-labelledby="worktree-setup-cleanup">
           <header className={styles.setupHead}>
@@ -6375,9 +6323,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               </button>)}
             </div>}
             <p>{t('sessions.worktreeCleanupDesc')}</p>
-            {missingRows.length > 1 && <Button size="sm" variant="ghost" className={styles.setupForgetAll} disabled={!!cleanupBusy} icon={<Icon name="trash" size={13} />} onClick={() => void forgetMissing(missingRows)}>{t('sessions.worktreeForgetMissing', { count: missingRows.length })}</Button>}
+            {missingRows.length > 1 && <Button size="sm" variant="ghost" className={styles.setupForgetAll} disabled={!!cleanupError || cleanup.busy} icon={<Icon name="trash" size={13} />} onClick={() => cleanup.confirmMissing(missingRows)}>{t('sessions.worktreeForgetMissing', { count: missingRows.length })}</Button>}
           </header>
-          {cleanupError && <p className={styles.setupError} role="alert"><Icon name="alert" size={14} /><span>{cleanupError}</span></p>}
+          {cleanupError && <div className={styles.setupError} role="alert"><Icon name="alert" size={14} /><span>{cleanupError}</span><Button size="sm" onClick={refreshLedger}>{t('settings.worktrees.retryRead')}</Button></div>}
           {showFilter && <div className={styles.setupFilter} data-field-frame="">
             <Icon name="search" size={14} />
             <input type="search" value={ledgerQuery} placeholder={t('sessions.worktreeFilterPlaceholder')} aria-label={t('sessions.worktreeFilterLabel')} spellCheck={false} autoComplete="off" onChange={(event) => { setLedgerQuery(event.target.value); setLedgerLimit(LEDGER_PAGE); }} onKeyDown={(event) => { if (event.key === 'Escape' && ledgerQuery) { event.preventDefault(); event.stopPropagation(); setLedgerQuery(''); } }} />
@@ -6387,10 +6335,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             {[...groups.entries()].map(([repository, rows]) => <Fragment key={repository || 'repo'}>
               {repository && <li className={styles.setupGroup} role="presentation" title={repository}><Icon name="folder" size={12} /><strong>{folderName(repository)}</strong><code>{shortPath(repository)}</code><em>{rows.length}</em></li>}
               {rows.map((row) => {
-              const removing = cleanupBusy === row.worktreePath;
               const user = worktreeUser(row);
               const missing = !!row.missing;
-              return <li key={row.worktreePath} className={styles.setupRow} data-busy={removing || undefined} data-in-use={user ? '' : undefined} data-missing={missing || undefined}>
+              return <li key={row.worktreePath} className={styles.setupRow} data-in-use={user ? '' : undefined} data-missing={missing || undefined}>
                 <span className={styles.setupRowGlyph} aria-hidden="true"><Icon name="gitWorktree" size={14} /></span>
                 <span className={styles.cleanupCopy}>
                   <span className={styles.cleanupTitle} title={row.branch}>{row.branch}</span>
@@ -6403,17 +6350,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     <Button size="sm" variant="ghost" icon={<Icon name="gitCompare" size={13} />} onClick={() => { setWorktreeSetup(null); selectSession(user.id, false); void startStageReview(user); }}>
                       {t('sessions.worktreeSetupOpenTwiglane')}
                     </Button>
-                    <Button size="sm" variant="ghost" data-worktree-end-clean={row.worktreePath} disabled={!!cleanupBusy} icon={<Icon name="trash" size={13} />} onClick={() => { setWorktreeSetup(null); void openWorktreeCloseFlow({ session: user, worktreePath: row.worktreePath, branch: row.branch, cleanupOnly: false }); }}>
+                    <Button size="sm" variant="ghost" data-worktree-end-clean={row.worktreePath} disabled={!!cleanupError || cleanup.busy} icon={<Icon name="trash" size={13} />} onClick={() => { setWorktreeSetup(null); void openWorktreeCloseFlow({ session: user, worktreePath: row.worktreePath, branch: row.branch, cleanupOnly: false }); }}>
                       {t('sessions.worktreeSetupEndAndClean')}
                     </Button>
                   </>
                 )}
-                <Button size="sm" variant="ghost" className={styles.setupRemove} aria-label={t('sessions.worktreeCleanupAction', { branch: row.branch })} title={missing ? t('sessions.worktreeMissingHint') : undefined} disabled={!!cleanupBusy} icon={<Icon name={removing ? 'refresh' : missing ? 'close' : 'trash'} size={13} />} onClick={() => void cleanWorktree(row)}>{removing ? t('sessions.worktreeCleaning') : missing ? t('sessions.worktreeForgetButton') : t('sessions.worktreeCleanupButton')}</Button>
+                {!user && <Button size="sm" variant="ghost" className={styles.setupRemove} aria-label={t('sessions.worktreeCleanupAction', { branch: row.branch })} title={missing ? t('sessions.worktreeMissingHint') : undefined} disabled={!!cleanupError || cleanup.busy} icon={<Icon name={missing ? 'close' : 'trash'} size={13} />} onClick={() => void cleanup.inspect(row)}>{missing ? t('sessions.worktreeForgetButton') : t('sessions.worktreeCleanupButton')}</Button>}
               </li>;
             })}
             </Fragment>)}
             {matchedRows.length > shownRows.length && <li className={styles.setupMore} role="presentation"><Button size="sm" variant="ghost" onClick={() => setLedgerLimit((value) => value + LEDGER_PAGE)}>{t('sessions.worktreeShowMore', { count: Math.min(LEDGER_PAGE, matchedRows.length - shownRows.length) })}</Button><span>{shownRows.length} / {matchedRows.length}</span></li>}
-          </ul> : <p className={styles.setupEmpty}><Icon name={query ? 'search' : 'gitWorktree'} size={14} /><span>{query ? t('sessions.worktreeFilterEmpty', { query }) : scope === 'repo' && ledger.length ? t('sessions.worktreeCleanupEmptyRepo') : t('sessions.worktreeCleanupEmpty')}</span></p>}
+          </ul> : !cleanupError && <p className={styles.setupEmpty}><Icon name={query ? 'search' : 'gitWorktree'} size={14} /><span>{query ? t('sessions.worktreeFilterEmpty', { query }) : scope === 'repo' && ledger.length ? t('sessions.worktreeCleanupEmptyRepo') : t('sessions.worktreeCleanupEmpty')}</span></p>}
         </section>
         <section className={styles.setupSection} aria-labelledby="worktree-setup-prepare">
           <header className={styles.setupHead}>
@@ -6422,10 +6369,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             <p>{t('sessions.worktreePrepareHint')}</p>
           </header>
           {directory ? <>
-            {prepareError && <p className={styles.setupError} role="alert"><Icon name="alert" size={14} /><span>{prepareError}</span></p>}
+            {prepareError && <div className={styles.setupError} role="alert"><Icon name="alert" size={14} /><span>{prepareError}</span>{prepareSavedCommand === null && <Button size="sm" onClick={() => openLocalPrepare(directory)}>{t('settings.worktrees.retryRead')}</Button>}</div>}
             <div className={styles.setupCommand}>
               <span className={styles.setupPrompt} aria-hidden="true">$</span>
-              <input value={command} placeholder={prepareLoading ? t('sessions.worktreePrepareLoading') : t('sessions.worktreePreparePlaceholder')} aria-label={t('sessions.worktreePrepare')} spellCheck={false} autoComplete="off" disabled={prepareLoading || prepareSaving} onChange={(event) => { setPrepareTarget(directory); setPrepareCommand(event.target.value); setPrepareJustSaved(false); }} onKeyDown={(event) => { if (event.key === 'Enter' && prepareDirty) { event.preventDefault(); void savePrepare(directory); } }} />
+              <textarea rows={2} value={command} placeholder={prepareLoading ? t('sessions.worktreePrepareLoading') : t('sessions.worktreePreparePlaceholder')} aria-label={t('sessions.worktreePrepare')} spellCheck={false} autoComplete="off" disabled={prepareSavedCommand === null || prepareSaving}
+                onChange={(event) => { setPrepareTarget(directory); setPrepareCommand(event.target.value); setPrepareJustSaved(false); setPrepareError(''); }} />
               <Button size="sm" variant={prepareDirty ? 'primary' : 'secondary'} data-dialog-save disabled={prepareSaving || prepareLoading || !prepareDirty} onClick={() => void savePrepare(directory)}>{t('sessions.worktreePrepareSave')}</Button>
             </div>
             <p className={styles.setupStatus} role="status" data-tone={prepareJustSaved && !prepareDirty ? 'success' : undefined}>{prepareJustSaved && !prepareDirty && !prepareSaving && <Icon name="check" size={12} />}{prepareStatus}</p>
@@ -6438,6 +6386,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const availableProjects = useMemo(() => projects.filter((item) => item.available && item.path), [projects]);
   const availableRemoteProjects = useMemo(() => !launcherOpen || activeTargetId === 'local' ? [] : remoteProjects.filter((item) => item.path && item.targetId === activeTargetId).sort((a, b) => b.updatedAt - a.updatedAt), [launcherOpen, activeTargetId, remoteProjects]);
   const activeRemoteTarget = remoteSshEnabled && activeTargetId !== 'local' ? remoteTargets.find((target) => target.id === activeTargetId) ?? null : null;
+  const customLaunch = activeTargetId === 'local' && customAgentRows.some(agent => agent.toolId === effectiveLaunchToolId);
+  const attachmentTarget: AttachmentTarget = endpointId ? 'endpoint' : customLaunch ? 'custom' : dialogInteraction === 'acp' ? 'chat' : 'terminal';
+  const hostIdentity = useRemoteIdentity(activeTargetId);
   const quickProjectDirectories = useMemo<QuickProjectDirectory[]>(() => {
     if (activeRemoteTarget) {
       return availableRemoteProjects.map((project) => ({
@@ -6469,6 +6420,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   // The dialog reads its base from the directory it will really use; the home
   // entry has none, so a worktree cannot be chosen there.
   const dialogDirectory = launcherOpen ? dialogPrepareDirectory() : null;
+  const attachmentScope = JSON.stringify([hostIdentity, workspaceValue, dialogDirectory]);
   // The branch a creation would allocate follows the task text, so the first line
   // of the prompt is part of the preview request.
   const dialogTaskLine = useMemo(() => firstTaskLine(initialPrompt), [initialPrompt]);
@@ -6654,17 +6606,28 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         : t('sessions.wbPaletteHostLocal');
       const archived = isSessionArchived(row, archivedIds);
       const titleText = stableTitle(taskTitle(row));
+      const tone = sessionTone(row);
+      const state = tone === 'idle' ? undefined : taskLabelOf(row);
+      const branch = gitContexts.get(row.id)?.branch;
+      const project = rp?.name || projectForSessionDirectory(row, projects)?.name;
+      const place = shortPath(displayPath(row.directory));
+      const subtitle = [
+        titleText === toolName(row) ? null : toolName(row),
+        place || project,
+        branch,
+        archived && state ? t('sessions.archived') : null,
+      ].filter(Boolean).join(' · ');
       items.push({
         id: `session:${row.id}`,
         group: t('sessions.wbPaletteGroupSessions'),
         category: 'sessions',
         label: titleText,
-        subtitle: `${toolName(row)} · ${shortPath(displayPath(row.directory))}`,
-        keywords: `${row.directory} ${row.toolId} ${hostLabel} ${archived ? 'archived 归档' : 'active'}`,
+        subtitle,
+        keywords: `${row.directory} ${row.toolId} ${project ?? ''} ${hostLabel} ${archived ? 'archived 归档' : 'active'}`,
         hostLabel,
         isRemote,
-        badge: archived ? t('sessions.archived') : (row.running ? '●' : undefined),
-        badgeTone: row.running ? 'accent' : 'neutral',
+        badge: state ?? (archived ? t('sessions.archived') : undefined),
+        badgeTone: tone === 'error' ? 'danger' : tone === 'bell' || tone === 'warning' ? 'warning' : tone === 'live' ? 'success' : 'neutral',
         toolId: row.toolId !== 'endpoint' ? row.toolId : undefined,
         icon: row.toolId === 'endpoint' ? 'globe' : undefined,
         contextBoost: row.id === selectedId ? 14 : archived ? 0 : 10,
@@ -6937,7 +6900,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           label: `${t('sessions.gridLayoutTitle')} · ${t(TOPOLOGY_LABEL_KEY[topology])}`,
           keywords: `grid layout split pane ${topology} 网格 分屏 布局 四列`,
           icon: 'grid',
-          badge: gridLayout.topology === topology ? '●' : undefined,
+          badge: gridLayout.topology === topology ? t('common.theme.current') : undefined,
           badgeTone: gridLayout.topology === topology ? 'accent' : 'neutral',
           contextBoost: 6,
           searchOnly: true,
@@ -7019,6 +6982,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     active,
     paletteOpen,
     sessions,
+    sessionNameById,
+    semanticsById,
+    commandById,
+    activeOutputIds,
+    attentionIds,
+    unreadIds,
+    reviewStates,
     conversationRows,
     projects,
     remoteProjects,
@@ -7030,7 +7000,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     selectedId,
     launcherOpen,
     dialogPlace,
-    gridLayout.topology,
+    gridLayout,
+    enlargedId,
     activeTargetId,
     hasThemeChange,
     t,
@@ -7156,7 +7127,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [active, launcherOpen, filteredSessions, terminalTools, selected?.running, focusMode, narrowFrame]);
+  }, [active, launcherOpen, matchingSessionIds, terminalTools, selected?.running, focusMode, narrowFrame, gridLayout, enlargedId, splitRoom]);
 
   useEffect(() => {
     if (!active || !nativeAvailable) return;
@@ -7179,7 +7150,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     };
     try {
       void getCurrentWebview().onDragDropEvent((event) => {
-        const payload = event.payload as { type: string; paths?: string[]; position?: { x: number; y: number } };
+        if (!alive) return;
+        const payload = event.payload;
+        // A launcher overlays the canvas. A native drop must never reach a
+        // conversation or terminal behind it, even if its pane is still mounted.
+        if (launcherDrop.current) {
+          setDropTarget(null);
+          launcherDrop.current(payload);
+          return;
+        }
         if (payload.type === 'leave') { setDropTarget(null); return; }
         if (payload.type === 'enter' || payload.type === 'over') { setDropTarget(paneAt(payload.position)); return; }
         if (payload.type === 'drop') {
@@ -7405,7 +7384,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         taskLabel: taskLabelOf(session),
         taskHint: taskHintOf(session),
         command: commandOf(session),
-        pane: split ? (split.indexOf(session.id) >= 0 ? split.indexOf(session.id) : null) : null,
+        pane: gridSlots?.includes(session.id) ? gridSlots.indexOf(session.id) : null,
         kind: conversationOf(session.id) ? 'acp' : 'terminal',
         customName: customSessionNames[session.id],
         groupKey,
@@ -7416,12 +7395,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         isWorktree: rowIsWorktree,
       };
     });
-  }, [activeTargetId, archivedIds, arrangedHostSessions, arrangement, attentionIds, activeOutputIds, clock, codeStatusReviews, commandById, conversations, customSessionNames, gitContexts, gitRoots, ledger, projects, remoteProjects, reviewStates, semanticsById, sessions, split, starredKeys, t, titles, tools, unreadIds]);
+  }, [activeTargetId, archivedIds, arrangedHostSessions, arrangement, attentionIds, activeOutputIds, clock, codeStatusReviews, commandById, conversations, customSessionNames, gitContexts, gitRoots, ledger, projects, remoteProjects, reviewStates, semanticsById, sessions, gridSlots, starredKeys, t, titles, tools, unreadIds]);
   const railSessions = useMemo(() => {
-    if (arrangedSessions === arrangedHostSessions) return hostRailSessions;
-    const shown = new Set(arrangedSessions.map((session) => session.id));
-    return hostRailSessions.filter((item) => shown.has(item.session.id));
-  }, [hostRailSessions, arrangedSessions, arrangedHostSessions]);
+    if (!matchingSessionIds) return hostRailSessions;
+    return hostRailSessions.filter((item) => matchingSessionIds.has(item.session.id));
+  }, [hostRailSessions, matchingSessionIds]);
 
   // Cross-host Global Inbox items aggregated across ALL loaded local + SSH sessions (never clipped by activeTargetId or railSearch, R3).
   const globalInboxItems: GlobalInboxItem[] = useMemo(() => {
@@ -7568,7 +7546,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setNarrowRailOpen(false);
     setWorktreeMenuOpen(false);
     setGridLayout((current) => (current.topology !== '1' && !current.panes.includes(sessionId) ? { topology: '1', panes: [], ratio: 0.5 } : current));
-    setRailSearch((current) => (current ? '' : current));
+    setRailSearch('');
+    setRailStatusFilter('all');
     setArchivedCollapsed(false);
     setCollapsedProjects((current) => (current.size ? new Set() : current));
     pendingSelectionId.current = sessionId;
@@ -7788,8 +7767,18 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const paneInspectorOpen = paneInspector?.open ?? false;
     const paneChangesCount = paneInspector?.changesCount ?? paneInspector?.badgeCount ?? 0;
     const description = [row?.directory || place, row?.branch, status, focused && t('sessions.paneFocused')].filter(Boolean).join(' · ');
-    return <div className={styles.paneHead} data-pane-head="" role="group" aria-label={title} aria-description={description}>
-      <ToolIcon toolId={session.toolId} size={13} />
+    return <div
+      className={styles.paneHead}
+      data-pane-head=""
+      role="group"
+      aria-label={title}
+      aria-description={description}
+      onDoubleClick={(event) => {
+        if (event.target instanceof Element && !event.target.closest('button')) enlargePane(session.id);
+      }}
+    >
+      <span className={styles.paneIndex} data-pane-index={paneIndex + 1} aria-hidden="true">{paneIndex + 1}</span>
+      <ToolIcon toolId={session.toolId} size={14} />
       <strong title={`${title}\n${description}`}><ActivityGlyph sessionId={session.id} /><SessionTitle title={title} /></strong>
       {place && place !== title && <span className={styles.panePlace} title={row?.directory || place}>{place}</span>}
       <span className={styles.paneMeta} title={status} data-tone={tone}>
@@ -7818,6 +7807,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             {paneChangesCount > 0 && <span className={styles.paneChangesCount}>{paneChangesCount}</span>}
           </button>
         )}
+        <button type="button" className={styles.paneAction} data-pane-enlarge={session.id} aria-label={t('sessions.enlargePane')} title={t('sessions.enlargePane')} onClick={() => enlargePane(session.id)}><Icon name="maximize" size={13} /></button>
         <button type="button" className={styles.paneAction} data-pane-swap="" aria-label={t('sessions.splitSwap')} title={t('sessions.splitSwap')} onClick={(event) => { event.stopPropagation(); swapSplitPanes(paneIndex); }}><Icon name="migration" size={11} /></button>
         <button type="button" className={styles.paneClose} aria-label={t('sessions.closePane', { name: toolName(session) })} title={t('sessions.closePane', { name: toolName(session) })} onClick={(event) => { event.stopPropagation(); closePane(session.id); }}><Icon name="close" size={11} /></button>
       </span>
@@ -8033,7 +8023,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     publishLiveSessions(scopedSessions.filter((item) => item.running).map((item) => {
       const state = taskStateOf(item);
       return {
-        id: item.id, toolId: item.toolId, directory: item.directory, place: railPlaceOf(item),
+        id: item.id, targetId: activeTargetId, toolId: item.toolId, directory: item.directory, place: railPlaceOf(item),
         title: splitActivityGlyph(taskTitle(item)).text,
         state: state === 'needsYou' || state === 'readyReview' ? 'waiting' as const : state === 'error' ? 'failed' as const : state === 'working' ? 'working' as const : 'idle' as const,
         label: taskLabelOf(item),
@@ -8364,8 +8354,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     onNewSessionForProject: (prefill) => { setNarrowRailOpen(false); openNewSessionDialog(prefill); },
     onOpenMenu: openRowMenu,
     onRemove: (session) => { void endSession(session); },
-    onClearEnded: () => { void clearEndedSessions(); },
-    onClearArchived: () => { void clearArchivedSessions(); },
+    onClearEnded: () => { void clearRailGroup('endedSessions'); },
+    onClearArchived: () => { void clearRailGroup('archivedSessions'); },
     onBatchArchive: batchArchiveSessions,
     onToggleSlim: toggleRail,
     onToggleProjectGroup: toggleProjectGroup,
@@ -8403,7 +8393,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
     return map;
   }, [conversations, remoteProjects, acpStore]);
-  const switchableSessionIds = useMemo(() => groupRailSessions(railSessions, {
+  const railGroups = useMemo(() => groupRailSessions(railSessions, {
+    compareGroups,
+    collapsedCompareGroups,
     endedCollapsed,
     archivedCollapsed,
     collapsedProjects,
@@ -8411,8 +8403,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     search: railSearch,
     filter: railStatusFilter,
     selectedId,
-  }).renderedIds, [railSessions, endedCollapsed, archivedCollapsed, collapsedProjects, railSearch, railStatusFilter, selectedId]);
-  switchableSessionIdsRef.current = switchableSessionIds;
+  }), [railSessions, compareGroups, collapsedCompareGroups, endedCollapsed, archivedCollapsed, collapsedProjects, railSearch, railStatusFilter, selectedId]);
+  const railGroupsRef = useRef(railGroups);
+  railGroupsRef.current = railGroups;
+  switchableSessionIdsRef.current = railGroups.renderedIds;
   const railInboxSlot = globalInboxItems.length > 0 ? <GlobalInboxTrigger
     open={inboxOpen}
     compact
@@ -8446,8 +8440,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       });
     }
   }
-  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} compareGroups={compareGroups} collapsedCompareGroups={collapsedCompareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onOpenCompareSummary={(groupId) => setCompareSummaryGroupId(groupId)} onFocusCompareGroup={focusCompareGroupInGrid} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
-    endedCollapsed={endedCollapsed} archivedCollapsed={archivedCollapsed}
+  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} grouped={railGroups} onToggleProjectGroup={railToggleProjectGroup} compareGroups={compareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onOpenCompareSummary={(groupId) => setCompareSummaryGroupId(groupId)} onFocusCompareGroup={focusCompareGroupInGrid} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     onToggleEnded={toggleEndedCollapsed} onToggleArchived={toggleArchivedCollapsed} onSearch={setRailSearch} onSelect={railSelect} scrollMemory={railScroll} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onClearArchived={railClearArchived} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
   return <div ref={rootRef} className={styles.root} data-focus-mode={focusMode || undefined} data-empty={(showEmpty && !listError) || undefined} data-launcher-open={launcherOpen || undefined} data-narrow={narrowFrame || undefined} data-compact={compactFrame || undefined} data-tight={tightFrame || undefined} data-rail-docked={railDocked || undefined} data-rail-slim={(railDocked && railSlim) || undefined}>
@@ -8912,12 +8905,21 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                         </>}
                       />
                     )}
+                    {enlargedId && (
+                      <Button
+                        variant="ghost" size="sm" className={`${styles.toolButton} ${styles.restorePanes}`}
+                        data-restore-panes="" aria-label={t('sessions.restorePanes')}
+                        title={`${t('sessions.restorePanes')} (${modLabel}+Shift+D)`}
+                        onClick={() => restorePanes(enlargedId)}
+                        icon={<Icon name="minimize" size={15} />}
+                      >{!tightFrame && t('sessions.restorePanes')}</Button>
+                    )}
                     <WorkbenchGridPicker
                       effective={effectiveGrid}
-                      sessionCount={scopedSessions.length}
+                      sessions={hostRailSessions}
                       canAddPane={splitRoom && scopedSessions.length > (effectiveGrid.multiPane ? effectiveGrid.visiblePanes.length : 1) && (effectiveGrid.multiPane ? effectiveGrid.visiblePanes.length : 1) < 4}
                       onSelectTopology={selectGridTopology}
-                      onAddPane={addNextPaneToGrid}
+                      onAssignPane={assignGridPane}
                       onFocusNextPane={() => focusGridDirection('next')}
                     />
                     {focusMode && <IconButton size="sm" className={`${styles.toolButton} ${styles.focusBtn}`} aria-pressed={focusMode} aria-label={t('sessions.exitFocusMode')} title={t('sessions.exitFocusMode')} onClick={() => setFocusMode((value) => !value)} icon={<Icon name="minimize" size={15} />} />}
@@ -9044,7 +9046,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 ref={canvasRef}
                 className={styles.canvas}
                 data-split={split ? 'true' : undefined}
-                data-grid-topology={effectiveGrid.effectiveTopology}
+                data-grid-topology={enlargedId ? '1' : effectiveGrid.effectiveTopology}
+                data-grid-enlarged={enlargedId ?? undefined}
                 data-grid-collapsed={effectiveGrid.collapsedByWidth ? 'true' : undefined}
                 onKeyDownCapture={(event) => {
                   if (!menuKey(event)) return;
@@ -9266,6 +9269,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           onTargetChange={(targetId) => { switchHost(targetId); onRemoteTargetChange?.(targetId); }}
           onManageHosts={() => setHostManagerOpen(true)}
           onOpenHome={onOpenHome}
+          onManageTools={onManageTools}
           onOpenRecords={onOpenRecords}
           recentProjects={launcherRecentProjects}
           recentSessions={launcherRecentHistory}
@@ -9360,6 +9364,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           initialPrompt={initialPrompt}
           onChangeInitialPrompt={setInitialPrompt}
           initialAttachments={initialAttachments}
+          attachmentTarget={attachmentTarget}
+          attachmentScope={attachmentScope}
+          dropHandler={launcherDrop}
           onChangeInitialAttachments={dialogPrefillDraftOnly.current ? undefined : setInitialAttachments}
           promptContext={dialogPromptContext}
           businessWorkspaces={businessWorkspaces}
@@ -9374,7 +9381,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           dialogYolo={dialogYolo}
           resumeLatest={resumeLatest}
           onChangeResumeLatest={setResumeLatest}
-          prepareDirectory={dialogPrepareDirectory()}
+          prepareDirectory={dialogDirectory}
           dialogTaskLine={dialogTaskLine ?? ''}
           basePreview={basePreview}
           baseDefaultRef={baseDefaultRef}
@@ -9984,6 +9991,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       onClose={closeShortcuts}
     />
     {worktreeSetupDialog()}
+    {cleanup.dialog}
     <WorktreeCloseDialog
       open={!!worktreeCloseState}
       worktreePath={worktreeCloseState?.worktreePath ?? ''}
@@ -10004,48 +10012,44 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         void performCloseSessionNow(targetSession);
       } : undefined}
       onCloseAndClean={(force) => {
-        const currentClose = worktreeCloseState;
-        if (!currentClose || currentClose.busy) return;
-        setWorktreeCloseState((prev) => (prev ? { ...prev, busy: true, error: '' } : prev));
+        const current = worktreeCloseState;
+        if (!current?.inspection?.managed || current.busy || current.loading) return;
+        const reviewed = current.inspection;
+        const path = reviewed.worktreePath;
+        setWorktreeCloseState({ ...current, busy: true, error: '' });
         void (async () => {
+          let session = current.session;
+          const update = (inspection: WorktreeCleanupInspection | null, error: string) => {
+            setWorktreeCloseState(prev => prev?.inspection === reviewed ? {
+              ...prev, session, busy: false, cleanupOnly: !session, inspection, error,
+            } : prev);
+          };
           try {
-            if (currentClose.session) {
-              await performCloseSessionNow(currentClose.session);
+            // Do not close a live session against stale details. In particular, a
+            // discard approved for an earlier set of files needs a new review.
+            const fresh = await native.inspectWorktreeCleanup(path, session?.id ?? null);
+            if (!fresh?.managed || !sameInspection(reviewed, fresh)) {
+              update(fresh, t('sessions.worktreeInspectionChanged'));
+              return;
             }
-            const report = await native.cleanupWorktree(currentClose.worktreePath, force);
-            if (report?.needsConfirmation && !force) {
-              const refreshed = await native.inspectWorktreeCleanup(currentClose.worktreePath, null).catch(() => null);
-              setWorktreeCloseState((prev) => {
-                if (!prev) return prev;
-                const nextInspection: WorktreeCleanupInspection = refreshed
-                  ? { ...refreshed, cleanAndMerged: false, detail: refreshed.detail || report.detail || null }
-                  : {
-                    managed: true,
-                    worktreePath: currentClose.worktreePath,
-                    mainCheckout: prev.inspection?.mainCheckout ?? null,
-                    branch: prev.inspection?.branch ?? prev.branch ?? null,
-                    missing: false,
-                    otherRunningSessions: [],
-                    dirtyFiles: prev.inspection?.dirtyFiles ?? [],
-                    unmergedCommits: prev.inspection?.unmergedCommits ?? [],
-                    cleanAndMerged: false,
-                    detail: report.detail || t('sessions.worktreeCloseDirtySummary'),
-                  };
-                return {
-                  ...prev,
-                  session: null,
-                  cleanupOnly: prev.cleanupOnly,
-                  inspection: nextInspection,
-                  busy: false,
-                  error: report.detail || t('sessions.worktreeCloseDirtySummary'),
-                };
-              });
+            if (session) {
+              if (!await performCloseSessionNow(session)) {
+                update(reviewed, t('sessions.closeFailed'));
+                return;
+              }
+              session = null;
+            }
+            const report = await native.cleanupWorktree(path, force, {
+              branch: reviewed.branch ?? '', mainCheckout: reviewed.mainCheckout ?? '', missing: reviewed.missing,
+            });
+            if (!report.removed || report.needsConfirmation) {
+              update(await native.inspectWorktreeCleanup(path, null), t('sessions.worktreeInspectionChanged'));
               return;
             }
             refreshLedger();
             setWorktreeCloseState(null);
           } catch (err) {
-            setWorktreeCloseState((prev) => (prev ? { ...prev, busy: false, error: formatFailure(err, t('sessions.worktreeCleanupFailed'), t('sessions.failureHint')) } : prev));
+            update(null, formatFailure(err, t('sessions.worktreeCleanupFailed'), t('sessions.failureHint')));
           }
         })();
       }}
@@ -10062,13 +10066,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         selectSession(sessionId, false);
       }}
       onRefreshInspection={worktreeCloseState ? () => {
-        const path = worktreeCloseState.worktreePath;
-        const excludeId = worktreeCloseState.session?.id ?? null;
-        void native.inspectWorktreeCleanup(path, excludeId)
-          .then((refreshed) => {
-            setWorktreeCloseState((prev) => (prev && prev.worktreePath === path ? { ...prev, inspection: refreshed, error: '' } : prev));
-          })
-          .catch(() => {});
+        const { session, worktreePath, branch, cleanupOnly } = worktreeCloseState;
+        void openWorktreeCloseFlow({ session, worktreePath, branch, cleanupOnly });
       } : undefined}
       onAskAgentPrompt={worktreeCloseState?.session && acpStore.has(worktreeCloseState.session.id) ? async (prompt) => {
         const sid = worktreeCloseState.session!.id;

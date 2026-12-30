@@ -1,3 +1,4 @@
+import { scrollStripWithWheel } from '../../../lib/horizontalWheel';
 import { reviewReceipt, reconcileReviewQueue } from './diffCommentsModel';
 import { deliveryUncertain } from './acpBatchApproval';
 import { useRunningSend } from '../../../components/RunningSend';
@@ -7,10 +8,10 @@ import { displayPath, distinctPaths } from '../../../lib/paths';
 import { createPortal } from 'react-dom';
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
 import { useTranslation } from 'react-i18next';
-import { highlightRuns } from '../../../components/CommandPalette';
+import { MatchedText } from '../../../components/MatchedText';
 import { Icon } from '../../../components/Icon';
 import { nativeAvailable } from '../../../lib/native';
-import { modLabel } from '../../../lib/shortcut';
+import { modAria, modLabel } from '../../../lib/shortcut';
 import type { AcpAttachment, AcpFileList, AcpImageFile, AcpPromptSuggestion, AcpSessionSnapshot, AcpWorktreeChanges, AcpWorktreeFileDiff } from '../../../types/acp';
 import type { PromptContext, PromptSummary } from '../../../types/prompts';
 import type { PromptSecret, PromptSecretStatus } from '../../../types/secrets';
@@ -48,9 +49,9 @@ function changeAcpQueue(sessionId: string, op: AcpQueueOp): Promise<AcpQueueChan
   return acp.queue(sessionId, op);
 }
 import {
-  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, availableMentionCategories, baseName, buildMultiCategoryMentions, composePromptWithContexts, composerAttachmentsFromDraft, composerCapabilities, composerPlaceholder, draftAttachmentsOf, draftReferences, expandTextBlock, expandTextBlocks, fileReferenceTag, filesUnavailableKey, findFileReferences, foldsPastedText,
-  formatGitDiffContextContent, formatTerminalContextContent, imageAttachmentLabel, imageDataUrl, imageReferenceTag, insertFileReference, insertImageReference, insertMention, insertTextBlock, isImagePath, matchCommands,
-  mentionHeadKey, mentionLabelMono, mentionQuery, nextFileIndex, nextImageIndex, nextRateFits, pastedFirstLine, promptHistory, readBase64, remapFileReferences, remapImageReferences, removeFileReference, removeImageReference, removeMentionToken, removeReference, removeTextBlock, slashQuery, stripFileReferences, stripImageReferences, submittedAttachmentText, withImageDataUrl,
+  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, availableMentionCategories, baseName, buildMultiCategoryMentions, composePromptWithContexts, composerAttachmentsFromDraft, composerCapabilities, composerPlaceholder, draftAttachmentsOf, draftReferences, expandTextBlock, expandTextBlocks, extractClipboardFiles, fileReferenceTag, filesUnavailableKey, findFileReferences, foldsPastedText,
+  enterMentionDirectory, formatGitDiffContextContent, formatTerminalContextContent, imageAttachmentLabel, imageDataUrl, imageReferenceTag, insertFileReference, insertImageReference, insertMention, insertTextBlock, isImagePath, matchCommands,
+  mentionHeadKey, mentionLabelMono, mentionQuery, nextFileIndex, nextImageIndex, nextRateFits, pastedFirstLine, promptHistory, readBase64, remapFileReferences, remapImageReferences, removeFileReference, removeImageReference, removeMentionToken, removeReference, removeTextBlock, slashQuery, startComposerPicker, stripFileReferences, stripImageReferences, submittedAttachmentText, validateImageDataUrl, withImageDataUrl,
   type ComposerAttachment, type MentionCategory, type MentionOption, type PastedTextBlock, type TextBlockLabels,
 } from './composerModel';
 import {
@@ -58,7 +59,7 @@ import {
   type AcpRateReading,
 } from './acpRate';
 import { acpRunPhase } from './acpView';
-import { useImeGuard } from './useImeGuard';
+import { useImeGuard } from '../../../lib/useImeGuard';
 import { useComposerPopover } from './useComposerPopover';
 import styles from './acpComposer.module.css';
 
@@ -171,28 +172,6 @@ function formatImageSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-// WebView2 can expose the same screenshot as two File objects with different
-// metadata. Each clipboard view describes the whole paste.
-function extractClipboardFiles(data: DataTransfer): File[] {
-  if (data.files?.length) return Array.from(data.files);
-  return Array.from(data.items ?? []).flatMap((item) => {
-    const file = item.kind === 'file' ? item.getAsFile() : null;
-    return file ? [file] : [];
-  });
-}
-
-/** Verifies that an image actually decodes to non-zero pixels before attaching (R9).
- *  The data URL is built here, once, and the attachment keeps it. */
-function validateImageDataUrl(mimeType: string, dataBase64: string): Promise<boolean> {
-  if (typeof Image === 'undefined') return Promise.resolve(true);
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => resolve(img.naturalWidth > 0 && img.naturalHeight > 0);
-    img.onerror = () => resolve(false);
-    img.src = `data:${mimeType};base64,${dataBase64}`;
-  });
 }
 
 let attachmentSeq = 0;
@@ -372,8 +351,13 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     lines: (count) => t('sessions.acpPastedTextLines', { count }),
   };
   const textBlockPrefixes = [textBlockLabels.prefix];
+  /** An untouched picker placeholder belongs to the open menu. Never persist or export it. */
+  function savedDraft(): string {
+    const pending = pickerInsertion.current;
+    return pending?.after === draftRef.current ? pending.before : draftRef.current;
+  }
   /** The draft as it is sent and saved: each folded paste in its reference's place. */
-  function expandedDraft(text = draftRef.current): string {
+  function expandedDraft(text = savedDraft()): string {
     return expandTextBlocks(text, textBlocksRef.current, textBlockPrefixes);
   }
   /** The session whose saved attachments have been read back, so nothing is saved
@@ -424,6 +408,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const [menuIndex, setMenuIndex] = useState(0);
   /** The token the person dismissed with Escape; its menu stays closed until it changes. */
   const [dismissed, setDismissed] = useState<string | null>(null);
+  const pickerInsertion = useRef<{ before: string; caret: number; after: string } | null>(null);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [secretPickerOpen, setSecretPickerOpen] = useState(false);
   const [secretItems, setSecretItems] = useState<PromptSecret[]>([]);
@@ -482,6 +467,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       writeAcpDraft(draftSessionRef.current, expandedDraft());
       draftDirtyRef.current = false;
     }
+    pickerInsertion.current = null;
+    setDismissed(null);
     // The restored draft is saved expanded: its blocks are ordinary text now.
     setTextBlocks([]);
     draftSessionRef.current = sessionId;
@@ -793,6 +780,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const mentionOpen = mentionActive && (canListFiles || hasNonFileContext || mention!.query === '');
   const menuItems = slashOpen ? slashMatches.length : mentionOpen && mentionReady ? mentionRows.length : 0;
   const menuOpen = slashOpen || mentionOpen;
+  const pickerPending = pickerInsertion.current?.after === draft;
   const activeIndex = menuItems ? Math.min(menuIndex, menuItems - 1) : 0;
   /** The draft's `@` references, shown as removable chips under the input. */
   const references = useMemo(() => draftReferences(draft), [draft]);
@@ -806,11 +794,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   }, [mentionKey]);
 
   useEffect(() => {
+    if (pickerPending && (!menuOpen || !live || hidden)) dismissPicker(false);
     if (!live || hidden) {
       setAddMenuOpen(false);
       setSecretPickerOpen(false);
     }
-  }, [live, hidden]);
+  }, [live, hidden, menuOpen, pickerPending]);
 
   function secretStatusKey(status: PromptSecretStatus): string {
     switch (status) {
@@ -2043,7 +2032,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   }
 
   /** A queued prompt goes back into the input (after any text already there). */
-  async function editQueued(entry: QueuedPrompt) {
+  async function editQueued(entry: QueuedPrompt, editedText: string) {
     let taken;
     try {
       taken = (await changeAcpQueue(sessionId, { op: 'remove', id: entry.id })).taken;
@@ -2055,7 +2044,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     const current = draftRef.current;
     const rawRestored = composerAttachments(taken.attachments, taken.labels)
       .map((item) => item.type === 'image' ? withImageDataUrl(item) : item);
-    let restoredText = taken.text;
+    // Keep edits made immediately before moving. If nothing changed, prefer
+    // the text returned alongside the attachments by the host.
+    let restoredText = editedText === entry.text ? taken.text : editedText;
     if (rawRestored.length) {
       const usedImageIndices = new Set(
         attachmentsRef.current.flatMap((item) => (item.type === 'image' && item.index != null ? [item.index] : [])),
@@ -2193,29 +2184,28 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
 
   function triggerPrefix(prefix: '/' | '@') {
     if (!live || hidden) return;
-    const current = draftRef.current;
+    const before = draftRef.current;
+    const caret = inputRef.current?.selectionStart ?? caretRef.current;
+    const next = startComposerPicker(before, caret, prefix);
     setDismissed(null);
     setError('');
     setBlocked(null);
-    if (prefix === '/') {
-      if (current.startsWith('/')) {
-        setText(current, Math.max(1, Math.min(current.length, caretRef.current || 1)));
-        return;
-      }
-      setText(`/${current}`, 1);
-      return;
+    pickerInsertion.current = next.text !== before ? { before, caret, after: next.text } : null;
+    setText(next.text, next.caret);
+  }
+
+  function dismissPicker(restoreFocus: boolean) {
+    setDismissed(slashOpen ? slashKey : mentionKey);
+    const edit = pickerInsertion.current;
+    pickerInsertion.current = null;
+    if (!edit || edit.after !== draftRef.current) return;
+    if (restoreFocus) setText(edit.before, edit.caret);
+    else {
+      draftRef.current = edit.before;
+      caretRef.current = edit.caret;
+      setDraft(edit.before);
+      setCaret(edit.caret);
     }
-    const node = inputRef.current;
-    const pos = Math.max(0, Math.min(current.length, node?.selectionStart ?? caretRef.current));
-    const end = Math.max(pos, Math.min(current.length, node?.selectionEnd ?? pos));
-    if (mentionQuery(current, pos)) {
-      setText(current, pos);
-      return;
-    }
-    const before = current.slice(0, pos);
-    const after = current.slice(end);
-    const inserted = before.length > 0 && !/\s$/.test(before) ? ' @' : '@';
-    setText(`${before}${inserted}${after}`, before.length + inserted.length);
   }
 
   function triggerMentionCategory(category: MentionCategory) {
@@ -2271,7 +2261,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   }
 
   function submit(now = false) {
-    if (!canSend || unresolved) return;
+    if (!canSend || unresolved || pickerPending) return;
     if (imagesBusyNow()) {
       setBlocked('reading');
       return;
@@ -2308,6 +2298,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
 
   function choose(index: number) {
     if (slashOpen) {
+      pickerInsertion.current = null;
       const command = slashMatches[index];
       if (!command) return;
       const rest = draft.slice(caret).replace(/^\S*/, '').replace(/^ /, '');
@@ -2320,12 +2311,13 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       if (!option) return;
       if (option.kind === 'directory') {
         // A directory opens: the query narrows to it and the list stays open.
-        const next = insertMention(draft, mention.start, caret, option.path);
-        const text = next.text.replace(/\s+$/, '');
+        const next = enterMentionDirectory(draft, mention.start, caret, option.path);
+        if (pickerInsertion.current?.after === draft) pickerInsertion.current.after = next.text;
         setDismissed(null);
-        setText(`${text}`, text.length);
+        setText(next.text, next.caret);
         return;
       }
+      pickerInsertion.current = null;
       if (option.kind === 'file') {
         const next = insertMention(draft, mention.start, caret, option.path);
         attachFile(option.path, true);
@@ -2454,7 +2446,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        setDismissed(slashOpen ? slashKey : mentionKey);
+        dismissPicker(true);
         return;
       }
     }
@@ -2533,8 +2525,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     base: t('sessions.acpPlaceholderBase'), command: t('sessions.acpPlaceholderCommand'), file: t('sessions.acpPlaceholderFile'), image: t('sessions.acpPlaceholderImage'),
     lead: t('sessions.acpPlaceholderLead'), separator: t('sessions.acpPlaceholderSeparator'),
   });
-  const hasDraft = !!draft.trim() || attachments.length > 0;
-  const sendable = canSend && !unresolved && !turnBusy && !sending && !imagesBusy && hasDraft;
+  const hasDraft = !!savedDraft().trim() || attachments.length > 0;
+  const sendable = canSend && !pickerPending && !unresolved && !turnBusy && !sending && !imagesBusy && hasDraft;
   const isStopping = snapshot.state === 'stopping';
   const localStoppingSinceRef = useRef<{ sessionId: string; since: number } | null>(null);
   if (isStopping) {
@@ -2567,7 +2559,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const stopButton = showForceStop
     ? <button type="button" className={styles.button} data-variant="force-stop" disabled={busy && !stopPending} aria-label={t('sessions.acpForceStop')} title={t('sessions.acpForceStopHint')} onClick={forceStopTurn}><Icon name="square" size={12} />{t('sessions.acpForceStop')}</button>
     : <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} aria-label={isStopping ? t('sessions.acpStopping') : t('sessions.acpStop')} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{isStopping ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>;
-  const sendHint = t('sessions.acpSendHint', { mod: modLabel });
+  const sendHint = t('sessions.acpSendHint');
+  const runningHint = t('sessions.acpRunningKeys', {
+    mod: modLabel,
+    selected: delivery.labels[delivery.selected],
+    alternate: delivery.labels[delivery.alternative ?? delivery.selected],
+  });
   const queueing = live && phase.action === 'stop' && hasDraft && canSend;
   const rateTrackerRef = useRef(createAcpRateTracker(snapshot.id));
   const [rateReading, setRateReading] = useState<AcpRateReading>(() => {
@@ -2702,21 +2699,32 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
 
   const fileLabels = useMemo(() => distinctPaths(attachments.flatMap(item => item.type === 'file' ? [item.path] : []), 1), [attachments]);
   const chipCount = attachments.length + textBlocks.length + reading.length + pendingImages.length + looseReferences.length;
+  const hasTray = chipCount > 0;
+  useEffect(() => {
+    const tray = trayRef.current;
+    if (!tray || !hasTray) return;
+    const wheel = (event: WheelEvent) => {
+      if (tray.scrollHeight <= tray.clientHeight + 1) scrollStripWithWheel(tray, event);
+    };
+    tray.addEventListener('wheel', wheel, { passive: false });
+    return () => tray.removeEventListener('wheel', wheel);
+  }, [hasTray]);
   const previousTray = useRef({ count: 0, blocks: 0, arrival: 0 });
   useLayoutEffect(() => {
     const previous = previousTray.current;
     previousTray.current = { count: chipCount, blocks: textBlocks.length, arrival: arrivedPaths.seq };
     const tray = trayRef.current;
-    if (!tray || tray.scrollHeight <= tray.clientHeight) return;
+    if (!tray || (tray.scrollHeight <= tray.clientHeight && tray.scrollWidth <= tray.clientWidth)) return;
     // A second drop can point to an existing attachment far above the last row.
     // Reveal the affected chip without moving the reader's place on every edit.
     if (arrivedPaths.seq !== previous.arrival) {
       const arrived = tray.querySelectorAll('[data-arrived]');
-      arrived[arrived.length - 1]?.scrollIntoView({ block: 'nearest' });
+      arrived[arrived.length - 1]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     } else if (textBlocks.length > previous.blocks) {
-      tray.children[textBlocks.length - 1]?.scrollIntoView({ block: 'nearest' });
+      tray.children[textBlocks.length - 1]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     } else if (chipCount > previous.count) {
       tray.scrollTop = tray.scrollHeight;
+      tray.scrollLeft = tray.scrollWidth;
     }
   }, [chipCount, textBlocks.length, arrivedPaths.seq]);
   const terminalCount = snapshot.terminals?.length ?? 0;
@@ -2731,15 +2739,17 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         <span data-acp-menu-head={mentionCategory}>{t(mentionHeadKey(mentionCategory, canListFiles))}</span>
         {mention && onHistoryReference && <button type="button" className={styles.menuTab}
           data-mention-history="" onMouseDown={event => event.preventDefault()} onClick={() => {
-            setDismissed(mentionKey);
+            const expected = savedDraft();
+            dismissPicker(false);
             onHistoryReference(text => {
-              if (sessionIdRef.current !== sessionId || draftRef.current !== draft) {
+              if (sessionIdRef.current !== sessionId || draftRef.current !== expected) {
                 setNotices(current => [...new Set([...current, t('sessions.referenceStale')])]);
                 return;
               }
-              const prefix = draft.slice(0, mention.start);
-              const inserted = prefix + text;
-              setText(inserted + draft.slice(caret), inserted.length);
+              const { text: base, caret: at } = removeMentionToken(draft, mention.start, caret);
+              const inserted = base.slice(0, at) + text;
+              const tail = base.slice(at);
+              setText(inserted + (/\S$/.test(inserted) && /^\S/.test(tail) ? ' ' : '') + tail, inserted.length);
             });
           }}><Icon name="clock" size={12} />{t('sessions.referenceHistory')}</button>}
       </p>}
@@ -2762,7 +2772,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         {slashMatches.map((command, index) => <div key={`${command.name}:${index}`} id={`${listId}-option-${index}`} role="option" aria-selected={index === activeIndex} className={styles.menuOption}
           data-acp-command={command.name}
           onMouseDown={(event) => event.preventDefault()} onMouseMove={(event) => hoverSelect(index, event)} onClick={() => choose(index)}>
-          <span className={styles.menuLabel} data-mono="">/{highlightRuns(command.name, slash ?? '').map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
+          <span className={styles.menuLabel} data-mono="">/<MatchedText text={command.name} query={slash ?? ''} /></span>
           {command.description && <span className={styles.menuDetail} title={command.description}>{command.description}</span>}
           {command.hint && <span className={styles.menuHint} title={command.hint}>{command.hint}</span>}
         </div>)}
@@ -2885,11 +2895,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     <p className={styles.srOnly} role="status" aria-live="polite" data-acp-send-status="">{announcement}</p>
     {delivery.prompt}
     {live && <AcpQueue
+      hidden={hidden}
       queue={queue}
       hasPendingApproval={snapshot.pending.length > 0 || snapshot.state === 'waiting_permission'}
       nativeSteerSupported={Boolean(snapshot.agent?.sessionCapabilities?.steer)}
       onChange={changeQueue}
-      onEdit={(entry) => void editQueued(entry)}
+      onEdit={(entry, text) => void editQueued(entry, text)}
       onSendNow={delivery.alternative || (snapshot.state === 'ready' && !snapshot.pending.length) ? sendQueuedNow : undefined}
       immediateLabel={delivery.alternative ? delivery.labels[delivery.alternative] : undefined}
       onResume={() => changeQueue({ op: 'resume' })}
@@ -3133,6 +3144,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         autoCorrect="off"
         autoCapitalize="off"
         onChange={(event) => {
+          pickerInsertion.current = null;
           const nextValue = event.target.value;
           const nextPos = event.target.selectionStart ?? nextValue.length;
           draftRef.current = nextValue;
@@ -3171,7 +3183,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         onBlur={() => {
           ime.reset();
           // Leaving the input closes its menu; options keep focus on the input while clicked.
-          if (menuOpen) setDismissed(slashOpen ? slashKey : mentionKey);
+          if (menuOpen) dismissPicker(false);
         }}
         onPaste={(event) => {
           const data = event.clipboardData;
@@ -3542,11 +3554,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
               {phase.action === 'stop'
                 ? hasDraft && canSend
                   ? <>
-                      {delivery.control(() => submit(), !!pendingEnqueue || !!unresolved)}
+                      {delivery.control(() => submit(), pickerPending || !!pendingEnqueue || !!unresolved, runningHint)}
                       {stopButton}
                     </>
                   : stopButton
-                : <button type="button" className={styles.button} data-variant="primary" disabled={phase.action !== 'send' || !sendable} aria-busy={sending || undefined} title={sendHint} onClick={() => submit()}>{sending ? <><span className={styles.buttonSpinner} aria-hidden="true" />{t('sessions.acpSending')}</> : <><Icon name="arrowUp" size={13} />{t('sessions.acpSend')}</>}</button>}
+                : <button type="button" className={styles.button} data-variant="primary" disabled={phase.action !== 'send' || !sendable} aria-busy={sending || undefined} title={sendHint} aria-keyshortcuts={`Enter ${modAria}+Enter`} onClick={() => submit()}>{sending ? <><span className={styles.buttonSpinner} aria-hidden="true" />{t('sessions.acpSending')}</> : <><Icon name="arrowUp" size={13} />{t('sessions.acpSend')}</>}</button>}
             </span>}
           </div>
         </div>

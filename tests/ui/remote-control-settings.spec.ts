@@ -47,6 +47,7 @@ type MobileMockOptions = {
   relayWebAbsent?: boolean;
   relayUrl?: string;
   ticketWebUrlBase?: string;
+  expireFirstTicket?: boolean;
   ticketEndpointsOverride?: Array<{ kind: 'lan' | 'tailscale' | 'tunnel' | 'relay'; url: string; priority: number }>;
   diagnoseChecks?: Array<Record<string, unknown>>;
   ptySessions?: Array<Record<string, unknown>>;
@@ -391,7 +392,7 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
           hostFingerprint: status.hostFingerprint,
           endpoints: ticketEndpoints,
           issuedAt: now,
-          expiresAt: now + 300,
+          expiresAt: opts.expireFirstTicket && ticketSeq === 1 ? now - 1 : now + 300,
           ttlSeconds: 300,
         };
       }
@@ -742,6 +743,155 @@ async function openMobileRemoteSettings(page: Page) {
 
 const getCalls = (page: Page) => page.evaluate(() => (window as any).__mobileRemoteTest.calls);
 
+test('pairing hides expired and used codes, changes tracks by keyboard and recovers from a denied copy', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  await installAcpMock(page);
+  await installMobileRemoteHarness(page, { enabled: true, expireFirstTicket: true });
+  await page.goto('/');
+  const modal = await openMobileRemoteSettings(page);
+  await modal.getByRole('button', { name: '配对新设备' }).click();
+  const view = modal.locator('[data-mobile-pair-view]');
+  const qr = view.locator('[data-mobile-pair-qr]');
+  await expect(view.getByText('配对码已过期，请重新生成')).toBeVisible();
+  await expect(qr).toHaveCount(0);
+  await view.getByRole('button', { name: '重新生成' }).click();
+  await expect(qr).toBeInViewport({ ratio: 1 });
+  const web = await qr.getAttribute('src');
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+    configurable: true, value: { writeText: async () => { throw new Error('denied'); } },
+  }));
+  await view.getByRole('button', { name: '复制链接' }).click();
+  await expect(view.getByText(/未能写入剪贴板/)).toBeVisible();
+  await view.getByRole('radio', { name: '手机相机' }).press('ArrowRight');
+  await expect(view.getByRole('radio', { name: '伴侣 App' })).toBeChecked();
+  await expect(view.getByText(/未能写入剪贴板/)).toHaveCount(0);
+  await expect(qr).not.toHaveAttribute('src', web!);
+  const code = view.locator('[data-mobile-pair-uri]');
+  await expect(code).not.toBeVisible();
+  await view.getByText('显示一次性文本配对码').click();
+  await expect(code).toHaveText('cliora-pair://v1/MOCK_TICKET_2_SECURE');
+  await view.getByRole('radio', { name: '手机相机' }).click();
+  await expect(qr).toHaveAttribute('src', web!);
+  await page.evaluate(() => (window as any).__mobileRemoteTest.emitMobileRemoteChanged({
+    kind: 'device_paired', deviceId: 'dev-07', deviceName: 'Office iPad', platform: 'ios',
+  }));
+  await expect(view.locator('[data-mobile-pair-success]')).toContainText('Office iPad');
+  await expect(qr).toHaveCount(0);
+  await view.getByRole('button', { name: '管理已配对设备' }).click();
+  await expect(modal.locator('#settings-mobile-devices')).toBeFocused();
+  await expect(modal.locator('[data-paired-device="dev-07"]')).toBeInViewport();
+  expect((await getCalls(page)).ticketRequests).toHaveLength(2);
+});
+
+test('settings refresh, unrelated switches and subviews preserve drafts, disabling clears temporary credentials', async ({ page }) => {
+  await installAcpMock(page);
+  await installMobileRemoteHarness(page, { enabled: true });
+  await page.goto('/');
+  const modal = await openMobileRemoteSettings(page);
+  const panel = modal.locator('[data-mobile-remote-settings]');
+  await panel.locator('#settings-mobile-network > button').click();
+  await panel.getByLabel('自托管 E2EE 中继 URL（可选）').fill('wss://draft.example.com/ws');
+  await panel.getByRole('button', { name: '一键生成房间与密钥' }).click();
+  const input = panel.getByLabel('中继房间密钥');
+  const draft = await input.inputValue();
+  expect(draft).toHaveLength(44);
+  await panel.getByRole('button', { name: '刷新', exact: true }).click();
+  await panel.getByRole('switch', { name: '远程控制开启时阻止系统休眠' }).click();
+  await panel.getByRole('button', { name: '配对新设备' }).click();
+  await expect(modal.locator('[data-mobile-pair-qr]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(panel.locator('[data-remote-entry="pair"]')).toBeFocused();
+  await expect(input).toHaveValue(draft);
+  await expect(panel.getByLabel('自托管 E2EE 中继 URL（可选）')).toHaveValue('wss://draft.example.com/ws');
+  expect((await getCalls(page)).configUpdates).toEqual([{ keepAwake: true }]);
+  const toggle = panel.getByRole('switch', { name: '开启手机远程控制' });
+  await toggle.click();
+  await expect(input).toHaveCount(0);
+  await toggle.click();
+  await expect(input).toHaveValue('');
+  await expect(panel.getByLabel('自托管 E2EE 中继 URL（可选）')).toHaveValue('');
+});
+
+test('online devices sort first and filtering keeps each repeated name tied to its own permission', async ({ page }) => {
+  await installAcpMock(page);
+  await installMobileRemoteHarness(page, { enabled: true });
+  await page.goto('/');
+  const modal = await openMobileRemoteSettings(page);
+  await page.evaluate(() => {
+    for (let n = 0; n < 5; n++) (window as any).__mobileRemoteTest.emitMobileRemoteChanged({
+      kind: 'device_paired', deviceId: 'dev-11110' + n, deviceName: 'Office iPad', platform: 'ios', transport: 'tailscale',
+    });
+  });
+  const list = modal.locator('#settings-mobile-devices');
+  const rows = list.locator('[data-paired-device]');
+  await expect(rows).toHaveCount(7);
+  await expect(rows.first()).toHaveAttribute('data-paired-device', 'dev-iphone');
+  const field = list.getByRole('textbox');
+  await field.fill('iPad tailscale 111103');
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toHaveAttribute('data-paired-device', 'dev-111103');
+  await rows.getByRole('radio', { name: '完整控制' }).click();
+  await expect(rows.getByRole('radio', { name: '完整控制' })).toBeChecked();
+  expect((await getCalls(page)).permissionChanges).toEqual([{ deviceId: 'dev-111103', permission: 'control' }]);
+  await list.getByRole('radio', { name: '在线', exact: true }).click();
+  await expect(rows).toHaveCount(0);
+  await list.getByRole('button', { name: '清除筛选' }).click();
+  await expect(field).toBeFocused();
+  await list.getByRole('radiogroup', { name: '筛选设备' }).getByText('完整控制').click();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toHaveAttribute('data-paired-device', 'dev-111103');
+  await expect(list).not.toContainText('DDDDDDDD');
+});
+
+test('audit refresh keeps the search, Escape clears it before restoring focus and scroll to the opener', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  await installAcpMock(page);
+  await installMobileRemoteHarness(page, { enabled: true });
+  await page.goto('/');
+  const modal = await openMobileRemoteSettings(page);
+  await modal.locator('#settings-mobile-security > button').click();
+  const opener = modal.getByRole('button', { name: '查看审计日志' });
+  await opener.click();
+  const log = modal.locator('[data-mobile-audit-view]');
+  const rows = log.locator('[data-audit-kind]');
+  await expect(rows).toHaveCount(3);
+  await log.getByRole('radio', { name: '已拒绝' }).click();
+  const field = log.getByRole('textbox');
+  await field.fill('iphone redline');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.locator('mark')).toHaveCount(2);
+  await log.getByRole('button', { name: '刷新' }).click();
+  await expect.poll(async () => (await getCalls(page)).auditRequests).toBe(2);
+  await expect(field).toHaveValue('iphone redline');
+  await field.press('Escape');
+  await expect(field).toHaveValue('');
+  await expect(rows).toHaveCount(1);
+  await field.press('Escape');
+  await expect(opener).toBeFocused();
+  await expect(opener).toBeInViewport();
+});
+
+test('notification edits require explicit discard and restore focus on the channel row', async ({ page }) => {
+  await installAcpMock(page);
+  await installMobileRemoteHarness(page, { enabled: true });
+  await page.goto('/');
+  const modal = await openMobileRemoteSettings(page);
+  await modal.locator('#settings-mobile-notify > button').click();
+  const opener = modal.locator('[data-notify-channel="ch-1"] [data-remote-entry="edit"]');
+  await opener.click();
+  const field = modal.getByLabel('通道名称');
+  await field.fill('Office alerts');
+  await field.press('Escape');
+  const discard = page.getByRole('button', { name: '放弃更改', exact: true });
+  await expect(discard).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(field).toHaveValue('Office alerts');
+  await field.press('Escape');
+  await discard.click();
+  await expect(opener).toBeFocused();
+  expect((await getCalls(page)).channelSaves).toHaveLength(0);
+});
+
 test('relay setup copies the unsaved room token only on request and keeps the Docker template redacted', async ({ page }) => {
   await installAcpMock(page);
   await installMobileRemoteHarness(page, { enabled: true });
@@ -839,7 +989,8 @@ test('sidebar capsule & workbench handoff entries are hidden when off, appear wh
   const dialog = page.locator('[data-mobile-handoff-dialog]');
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('[data-mobile-pair-qr]')).toBeVisible();
-  await expect(dialog.locator('[data-mobile-pair-web-url]')).toContainText('http://192.168.1.42:37219/#pair=MOCK_WEB_1');
+  await expect(dialog.locator('[data-mobile-pair-web-url]')).toHaveText('http://192.168.1.42:37219');
+  await expect(dialog.locator('[data-mobile-pair-web-url]')).toHaveAttribute('href', 'http://192.168.1.42:37219/#pair=MOCK_WEB_1&session=a1&kind=acp');
   await expect(dialog.locator('[data-mobile-pair-short-code]')).toHaveText('ABCD-1001');
 
   // Real-time `device_paired` event shows immediate pairing success banner with device name & Web platform.
@@ -856,6 +1007,7 @@ test('sidebar capsule & workbench handoff entries are hidden when off, appear wh
   await expect(success).toBeVisible();
   await expect(success).toContainText('已配对成功：Safari on iPhone');
   await expect(success).toContainText('Web 浏览器');
+  await expect(dialog.locator('[data-mobile-pair-qr], [data-mobile-pair-web-url], [data-mobile-pair-short-code]')).toHaveCount(0);
 
   // Turning off remote control from the dialog auto-closes the dialog and hides all mobile remote desktop entries.
   await dialog.getByRole('button', { name: '关闭远程控制' }).click();

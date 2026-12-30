@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { EmptyState } from '../../components/EmptyState';
 import { Icon } from '../../components/Icon';
@@ -6,7 +6,6 @@ import { StatusBanner } from '../../components/StatusBanner';
 import { Badge, Button, IconButton, Segmented, StatePanel, Switch } from '../../components/ui';
 import { confirmAction } from '../../lib/confirm';
 import { mobileRemote, nativeAvailable, onMobileRemoteChanged } from '../../lib/native';
-import type { Tone } from '../../lib/statusTone';
 import {
   CONFIGURABLE_NOTIFY_EVENTS,
   type AuditEventKind,
@@ -44,6 +43,8 @@ import {
   resolveDiagnosticCodeKey,
   validateVapidSubject,
 } from '../remote/mobileRemoteHelpers';
+import { PairedDevices, RemoteAudit } from './MobileAccessLists';
+import { useMobileRemoteDrafts } from './useMobileRemoteDrafts';
 import { SettingsSubView } from './SettingsLayout';
 import styles from './RemoteControlSettings.module.css';
 
@@ -53,7 +54,7 @@ type SubViewState =
   | { kind: 'audit' }
   | { kind: 'channel'; editing: NotifyChannelRecord | null };
 
-type BannerState = { tone: 'success' | 'error' | 'warning'; text: string } | null;
+type BannerState = { devices?: boolean; tone: 'success' | 'error' | 'warning'; text: string } | null;
 
 type ChannelFormState = {
   channelId: string | null;
@@ -66,14 +67,6 @@ type ChannelFormState = {
   enabled: boolean;
   events: Exclude<NotifyEventType, 'test'>[];
 };
-
-function auditOutcomeTone(outcome: AuditOutcome): Tone {
-  switch (outcome) {
-    case 'allowed': return 'success';
-    case 'denied': return 'danger';
-    default: return 'warning';
-  }
-}
 
 function initialChannelForm(existing: NotifyChannelRecord | null): ChannelFormState {
   if (!existing) {
@@ -130,6 +123,23 @@ export function RemoteControlSettings({
   const [banner, setBanner] = useState<BannerState>(null);
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [subView, setSubView] = useState<SubViewState>({ kind: 'main' });
+  const mainPanel = useRef<HTMLDivElement>(null);
+  const returnPoint = useRef<{ anchor: string; top: number } | null>(null);
+  const openView = (next: SubViewState, anchor: string) => {
+    const scroll = mainPanel.current?.closest('[data-settings-scroll]');
+    returnPoint.current = { anchor, top: scroll?.scrollTop ?? 0 };
+    setSubView(next);
+  };
+  useLayoutEffect(() => {
+    if (subView.kind !== 'main' || !mainPanel.current || !returnPoint.current) return;
+    const { anchor, top } = returnPoint.current;
+    returnPoint.current = null;
+    const scroll = mainPanel.current.closest('[data-settings-scroll]');
+    const target = mainPanel.current.querySelector<HTMLElement>(anchor);
+    if (scroll) scroll.scrollTop = top;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: anchor === '#settings-mobile-devices' ? 'start' : 'nearest' });
+  }, [subView.kind]);
 
   // Progressive disclosure states (single-level disclosure — no nested collapsibles, R10)
   const [networkOpen, setNetworkOpen] = useState(false);
@@ -162,18 +172,10 @@ export function RemoteControlSettings({
     return () => { observers.forEach((observer) => observer.disconnect()); };
   }, [status?.config.enabled, subView.kind]);
 
-  // Editable host / network form states synced from status.config
-  const [hostNameDraft, setHostNameDraft] = useState('');
-  const [bindPortDraft, setBindPortDraft] = useState('37219');
+  const { draft, edit, clearEdits, acknowledge } = useMobileRemoteDrafts(status?.config);
   const [bindPortError, setBindPortError] = useState('');
-  const [tunnelUrlDraft, setTunnelUrlDraft] = useState('');
-  const [relayUrlDraft, setRelayUrlDraft] = useState('');
-  const [relayRoomDraft, setRelayRoomDraft] = useState('');
-  const [relayTokenDraft, setRelayTokenDraft] = useState('');
   const relayTokenInput = useRef<HTMLInputElement>(null);
   const [tokenCopy, setTokenCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
-  const [companionEntryUrlDraft, setCompanionEntryUrlDraft] = useState('');
-  const [vapidSubjectDraft, setVapidSubjectDraft] = useState(DEFAULT_VAPID_SUBJECT);
   const [vapidSubjectError, setVapidSubjectError] = useState('');
   const [dockerCopied, setDockerCopied] = useState(false);
   const [quickTunnelUrlCopied, setQuickTunnelUrlCopied] = useState(false);
@@ -214,25 +216,24 @@ export function RemoteControlSettings({
     return () => { mountedRef.current = false; };
   }, []);
 
-  const syncDraftsFromStatus = useCallback((next: MobileRemoteStatus) => {
-    setHostNameDraft(next.config.hostName);
-    setBindPortDraft(String(next.config.bindPort));
-    setBindPortError('');
-    setTunnelUrlDraft(next.config.tunnelUrl);
-    setRelayUrlDraft(next.config.relayUrl);
-    setRelayRoomDraft(next.config.relayRoomId);
-    setRelayTokenDraft('');
-    setTokenCopy('idle');
-    setCompanionEntryUrlDraft(next.config.companionEntryUrl ?? '');
-    setVapidSubjectDraft(next.config.vapidSubject?.trim() || DEFAULT_VAPID_SUBJECT);
-    setVapidSubjectError('');
-  }, []);
-
-  const applyFreshStatus = useCallback((next: MobileRemoteStatus, syncDrafts: boolean) => {
+  const statusRequest = useRef(0);
+  const deviceRequest = useRef(0);
+  const channelRequest = useRef(0);
+  const reloadRequest = useRef(0);
+  const pairRequest = useRef(0);
+  const applyFreshStatus = useCallback((next: MobileRemoteStatus) => {
+    statusRequest.current++;
     setStatus(next);
     onStatusChange?.(next);
-    if (syncDrafts) syncDraftsFromStatus(next);
     if (!next.config.enabled) {
+      clearEdits();
+      setBindPortError('');
+      setVapidSubjectError('');
+      setTokenCopy('idle');
+      setChannelForm(initialChannelForm(null));
+      pairRequest.current++;
+      setTicket(null);
+      setPairLoading(false);
       setSubView((current) => (current.kind === 'main' ? current : { kind: 'main' }));
       setPairedDeviceNotice(null);
       setDiagnosis(null);
@@ -250,13 +251,17 @@ export function RemoteControlSettings({
         setNetworkOpen(true);
       }
     }
-  }, [onStatusChange, syncDraftsFromStatus]);
+  }, [onStatusChange, clearEdits]);
 
   const reloadAll = useCallback(async () => {
     if (!nativeAvailable) {
       setLoading(false);
       return;
     }
+    const request = ++reloadRequest.current;
+    const statusRead = ++statusRequest.current;
+    const deviceRead = ++deviceRequest.current;
+    const channelRead = ++channelRequest.current;
     setLoading(true);
     try {
       const [nextStatus, nextDevices, nextChannels] = await Promise.all([
@@ -264,17 +269,17 @@ export function RemoteControlSettings({
         mobileRemote.listDevices(false),
         mobileRemote.listNotifyChannels(),
       ]);
-      if (!mountedRef.current) return;
-      applyFreshStatus(nextStatus, true);
-      setDevices(Array.isArray(nextDevices) ? nextDevices : []);
-      setChannels(Array.isArray(nextChannels) ? nextChannels : []);
+      if (!mountedRef.current || request !== reloadRequest.current) return;
+      if (statusRead === statusRequest.current) applyFreshStatus(nextStatus);
+      if (deviceRead === deviceRequest.current) setDevices(Array.isArray(nextDevices) ? nextDevices : []);
+      if (channelRead === channelRequest.current) setChannels(Array.isArray(nextChannels) ? nextChannels : []);
       setLoadError('');
     } catch (error) {
-      if (mountedRef.current) {
+      if (mountedRef.current && request === reloadRequest.current) {
         setLoadError(readMobileRemoteError(error, t('settings.mobileRemote.loadFailed')));
       }
     } finally {
-      if (mountedRef.current) setLoading(false);
+      if (mountedRef.current && request === reloadRequest.current) setLoading(false);
     }
   }, [applyFreshStatus, t]);
 
@@ -295,14 +300,20 @@ export function RemoteControlSettings({
           platform: event.platform ?? null,
         });
       }
+      const statusRead = ++statusRequest.current;
+      const deviceRead = ++deviceRequest.current;
       void Promise.all([
         mobileRemote.status(),
         mobileRemote.listDevices(false),
       ]).then(([freshStatus, freshDevices]) => {
         if (!active || !mountedRef.current || restartingRef.current) return;
-        applyFreshStatus(freshStatus, false);
-        if (Array.isArray(freshDevices)) setDevices(freshDevices);
-      }).catch(() => {});
+        if (statusRead === statusRequest.current) applyFreshStatus(freshStatus);
+        if (deviceRead === deviceRequest.current && Array.isArray(freshDevices)) setDevices(freshDevices);
+      }).catch(() => {
+        if (active && mountedRef.current && statusRead === statusRequest.current) {
+          setLoadError(t('settings.mobileRemote.loadFailed'));
+        }
+      });
     }).then((unlisten) => {
       if (!active) unlisten();
       else dispose = unlisten;
@@ -402,12 +413,15 @@ export function RemoteControlSettings({
   }, [t]);
 
   const applyConfigUpdate = useCallback(async (key: string, update: MobileRemoteConfigUpdate, successMessage: string) => {
+    if (savingKey) return;
     setSavingKey(key);
     setBanner(null);
     try {
       const next = await mobileRemote.updateConfig(update);
       if (!mountedRef.current) return;
-      applyFreshStatus(next, true);
+      acknowledge(update);
+      if (update.relayToken !== undefined) setTokenCopy('idle');
+      applyFreshStatus(next);
       if (!next.listenError) {
         setBanner({ tone: 'success', text: successMessage });
       }
@@ -418,7 +432,7 @@ export function RemoteControlSettings({
     } finally {
       if (mountedRef.current) setSavingKey(null);
     }
-  }, [applyFreshStatus, t]);
+  }, [applyFreshStatus, acknowledge, savingKey, t]);
 
   /** Force a full listener restart when `config.enabled` is already true with a stale `listenError`. */
   const handleRetryListener = useCallback(async () => {
@@ -427,12 +441,12 @@ export function RemoteControlSettings({
     restartingRef.current = true;
     try {
       if (status?.config.enabled) {
+        // Complete the requested restart even when settings closes mid-call.
         await mobileRemote.updateConfig({ enabled: false });
-        if (!mountedRef.current) return;
       }
       const next = await mobileRemote.updateConfig({ enabled: true });
       if (!mountedRef.current) return;
-      applyFreshStatus(next, true);
+      applyFreshStatus(next);
       if (!next.listenError && next.running) {
         setBanner({ tone: 'success', text: t('settings.mobileRemote.enabledSaved') });
       }
@@ -450,7 +464,7 @@ export function RemoteControlSettings({
 
   const handleSaveHost = (event: FormEvent) => {
     event.preventDefault();
-    const parsedPort = Number(bindPortDraft);
+    const parsedPort = Number(draft.bindPort);
     if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
       setBindPortError(t('settings.mobileRemote.bindPortInvalid'));
       return;
@@ -459,7 +473,7 @@ export function RemoteControlSettings({
     void applyConfigUpdate(
       'host',
       {
-        hostName: hostNameDraft.trim(),
+        hostName: draft.hostName.trim(),
         bindPort: parsedPort,
       },
       t('settings.mobileRemote.hostSaved'),
@@ -469,12 +483,12 @@ export function RemoteControlSettings({
   const handleSaveNetwork = (event: FormEvent) => {
     event.preventDefault();
     const update: MobileRemoteConfigUpdate = {
-      tunnelUrl: tunnelUrlDraft.trim(),
-      relayUrl: relayUrlDraft.trim(),
-      relayRoomId: relayRoomDraft.trim(),
+      tunnelUrl: draft.tunnelUrl.trim(),
+      relayUrl: draft.relayUrl.trim(),
+      relayRoomId: draft.relayRoomId.trim(),
     };
-    if (relayTokenDraft.trim()) {
-      update.relayToken = relayTokenDraft.trim();
+    if (draft.relayToken.trim()) {
+      update.relayToken = draft.relayToken.trim();
     }
     void applyConfigUpdate('network', update, t('settings.mobileRemote.networkSaved'));
   };
@@ -489,7 +503,7 @@ export function RemoteControlSettings({
     try {
       const next = await mobileRemote.reconnectRelay();
       if (!mountedRef.current) return;
-      applyFreshStatus(next, false);
+      applyFreshStatus(next);
       setBanner({ tone: 'success', text: t('settings.mobileRemote.reconnectRelayNotice') });
     } catch (error) {
       if (mountedRef.current) {
@@ -504,15 +518,15 @@ export function RemoteControlSettings({
 
   const handleGenerateRelayCredentials = () => {
     const generated = generateRelayCredentials();
-    setRelayRoomDraft(generated.roomId);
-    setRelayTokenDraft(generated.token);
+    edit('relayRoomId', generated.roomId);
+    edit('relayToken', generated.token);
     setTokenCopy('idle');
     setDockerCopied(false);
     setBanner({ tone: 'success', text: t('settings.mobileRemote.relayGeneratedNotice') });
   };
 
   const handleCopyRelayToken = async () => {
-    const token = relayTokenDraft.trim();
+    const token = draft.relayToken.trim();
     if (!token) return;
     const ok = await copyTextSafe(token);
     if (relayTokenInput.current?.value.trim() === token) setTokenCopy(ok ? 'copied' : 'failed');
@@ -520,7 +534,7 @@ export function RemoteControlSettings({
 
   const handleSaveVapidSubject = (event: FormEvent) => {
     event.preventDefault();
-    const trimmed = vapidSubjectDraft.trim();
+    const trimmed = draft.vapidSubject.trim();
     const validation = validateVapidSubject(trimmed);
     if (validation !== 'ok') {
       const errorKey = validation === 'localhost_forbidden'
@@ -533,7 +547,7 @@ export function RemoteControlSettings({
     }
     setVapidSubjectError('');
     const effectiveSubject = trimmed || DEFAULT_VAPID_SUBJECT;
-    setVapidSubjectDraft(effectiveSubject);
+    edit('vapidSubject', effectiveSubject);
     void applyConfigUpdate(
       'vapidSubject',
       { vapidSubject: effectiveSubject },
@@ -554,7 +568,7 @@ export function RemoteControlSettings({
     try {
       const next = await mobileRemote.startQuickTunnel();
       if (!mountedRef.current) return;
-      applyFreshStatus(next, false);
+      applyFreshStatus(next);
       setQuickTunnelUrlCopied(false);
       if (next.quickTunnel?.state === 'running') {
         setBanner({ tone: 'success', text: t('settings.mobileRemote.quickTunnelStartedNotice') });
@@ -576,7 +590,7 @@ export function RemoteControlSettings({
     try {
       const next = await mobileRemote.stopQuickTunnel();
       if (!mountedRef.current) return;
-      applyFreshStatus(next, false);
+      applyFreshStatus(next);
       setBanner({ tone: 'success', text: t('settings.mobileRemote.quickTunnelStoppedNotice') });
     } catch (error) {
       if (mountedRef.current) {
@@ -607,58 +621,72 @@ export function RemoteControlSettings({
   };
 
   const issueTicket = useCallback(async () => {
+    const request = ++pairRequest.current;
+    setTicket(null);
     setPairLoading(true);
     setPairError('');
     try {
       const next = await mobileRemote.issuePairingTicket();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || request !== pairRequest.current) return;
       setTicket(next);
     } catch (error) {
-      if (mountedRef.current) {
+      if (mountedRef.current && request === pairRequest.current) {
         setPairError(readMobileRemoteError(error, t('settings.mobileRemote.pairError')));
       }
     } finally {
-      if (mountedRef.current) setPairLoading(false);
+      if (mountedRef.current && request === pairRequest.current) setPairLoading(false);
     }
   }, [t]);
 
   const openPairSubView = () => {
     setTicket(null);
     setPairedDeviceNotice(null);
-    setSubView({ kind: 'pair' });
+    openView({ kind: 'pair' }, '[data-remote-entry="pair"]');
     void issueTicket();
   };
 
-  const handleDevicePermissionChange = async (device: PairedDeviceRecord, permission: DevicePermission) => {
+  const closePair = (manage = false) => {
+    pairRequest.current++;
+    if (manage) returnPoint.current = { anchor: '#settings-mobile-devices', top: 0 };
+    setTicket(null);
+    setPairedDeviceNotice(null);
+    setPairLoading(false);
+    setSubView({ kind: 'main' });
+    void reloadAll();
+  };
+
+  const handleDevicePermissionChange = async (device: PairedDeviceRecord, permission: DevicePermission, name: string) => {
     if (device.permission === permission) return;
     setSavingKey(`perm:${device.deviceId}`);
     setBanner(null);
     try {
       const updated = await mobileRemote.setDevicePermission(device.deviceId, permission);
       if (!mountedRef.current) return;
+      deviceRequest.current++;
       setDevices((current) => current.map((item) => (item.deviceId === updated.deviceId ? updated : item)));
       const permLabel = permission === 'control'
         ? t('settings.mobileRemote.permissionControl')
         : t('settings.mobileRemote.permissionReadonly');
       setBanner({
+        devices: true,
         tone: 'success',
-        text: t('settings.mobileRemote.permissionSaved', { name: device.name, permission: permLabel }),
+        text: t('settings.mobileRemote.permissionSaved', { name, permission: permLabel }),
       });
     } catch (error) {
       if (mountedRef.current) {
-        setBanner({ tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.permissionSaveFailed')) });
+        setBanner({ devices: true, tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.permissionSaveFailed')) });
       }
     } finally {
       if (mountedRef.current) setSavingKey(null);
     }
   };
 
-  const handleRevokeDevice = async (device: PairedDeviceRecord) => {
+  const handleRevokeDevice = async (device: PairedDeviceRecord, name: string) => {
     const confirmed = await confirmAction(
       t('settings.mobileRemote.revokeMessage'),
       () => true,
       {
-        title: t('settings.mobileRemote.revokeTitle', { name: device.name }),
+        title: t('settings.mobileRemote.revokeTitle', { name }),
         confirmLabel: t('settings.mobileRemote.revokeConfirm'),
         destructive: true,
       },
@@ -669,13 +697,14 @@ export function RemoteControlSettings({
     try {
       await mobileRemote.revokeDevice(device.deviceId);
       if (!mountedRef.current) return;
+      deviceRequest.current++;
       setDevices((current) => current.filter((item) => item.deviceId !== device.deviceId));
       const nextStatus = await mobileRemote.status().catch(() => null);
-      if (mountedRef.current && nextStatus) applyFreshStatus(nextStatus, false);
-      setBanner({ tone: 'success', text: t('settings.mobileRemote.revokedNotice', { name: device.name }) });
+      if (mountedRef.current && nextStatus) applyFreshStatus(nextStatus);
+      setBanner({ devices: true, tone: 'success', text: t('settings.mobileRemote.revokedNotice', { name }) });
     } catch (error) {
       if (mountedRef.current) {
-        setBanner({ tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.revokeFailed')) });
+        setBanner({ devices: true, tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.revokeFailed')) });
       }
     } finally {
       if (mountedRef.current) setSavingKey(null);
@@ -686,7 +715,9 @@ export function RemoteControlSettings({
     setChannelForm(initialChannelForm(existing));
     setChannelFormError('');
     setChannelPresetNotice('');
-    setSubView({ kind: 'channel', editing: existing });
+    openView({ kind: 'channel', editing: existing }, existing
+      ? `[data-notify-channel="${CSS.escape(existing.channelId)}"] [data-remote-entry="edit"]`
+      : '[data-remote-entry="add"]');
   };
 
   const applyNotifyPreset = (kind: NotifyChannelKind) => {
@@ -704,6 +735,7 @@ export function RemoteControlSettings({
 
   const handleSaveChannel = async (event: FormEvent) => {
     event.preventDefault();
+    if (savingKey) return;
     const name = channelForm.name.trim();
     const endpointUrl = channelForm.endpointUrl.trim();
     if (!name) {
@@ -736,6 +768,7 @@ export function RemoteControlSettings({
       };
       const saved = await mobileRemote.saveNotifyChannel(draft);
       if (!mountedRef.current) return;
+      channelRequest.current++;
       setChannels((current) => {
         const exists = current.some((item) => item.channelId === saved.channelId);
         return exists
@@ -743,6 +776,7 @@ export function RemoteControlSettings({
           : [...current, saved];
       });
       setNotifyOpen(true);
+      setChannelForm(initialChannelForm(null));
       setSubView({ kind: 'main' });
       setBanner({ tone: 'success', text: t('settings.mobileRemote.channelSaved', { name: saved.name }) });
     } catch (error) {
@@ -767,6 +801,7 @@ export function RemoteControlSettings({
         events: channel.events,
       });
       if (!mountedRef.current) return;
+      channelRequest.current++;
       setChannels((current) => current.map((item) => (item.channelId === saved.channelId ? saved : item)));
     } catch (error) {
       if (mountedRef.current) {
@@ -793,6 +828,7 @@ export function RemoteControlSettings({
     try {
       await mobileRemote.deleteNotifyChannel(channel.channelId);
       if (!mountedRef.current) return;
+      channelRequest.current++;
       setChannels((current) => current.filter((item) => item.channelId !== channel.channelId));
       setBanner({ tone: 'success', text: t('settings.mobileRemote.notifyDeleted', { name: channel.name }) });
     } catch (error) {
@@ -810,7 +846,9 @@ export function RemoteControlSettings({
     try {
       const result = await mobileRemote.testNotifyChannel(channel.channelId);
       if (!mountedRef.current) return;
+      const channelRead = ++channelRequest.current;
       const refreshed = await mobileRemote.listNotifyChannels().catch(() => null);
+      if (channelRead !== channelRequest.current) return;
       if (mountedRef.current && Array.isArray(refreshed)) {
         setChannels(refreshed);
       } else if (mountedRef.current) {
@@ -868,7 +906,7 @@ export function RemoteControlSettings({
   }, [t]);
 
   const openAuditSubView = () => {
-    setSubView({ kind: 'audit' });
+    openView({ kind: 'audit' }, '[data-remote-entry="audit"]');
     void loadAudit();
   };
 
@@ -881,9 +919,7 @@ export function RemoteControlSettings({
     return (
       <SettingsSubView
         title={t('settings.mobileRemote.pairViewTitle')}
-        hint={t('settings.mobileRemote.pairViewHint')}
-        onBack={() => { setSubView({ kind: 'main' }); setPairedDeviceNotice(null); void reloadAll(); }}
-        backDisabled={pairLoading}
+        onBack={() => closePair()}
       >
         <div className={styles.panel} data-mobile-pair-view="">
           <MobilePairingPanel
@@ -896,11 +932,7 @@ export function RemoteControlSettings({
             showEndpoints
             onRegenerate={() => void issueTicket()}
             onClearPairedNotice={() => setPairedDeviceNotice(null)}
-            onManageDevices={() => {
-              setSubView({ kind: 'main' });
-              setPairedDeviceNotice(null);
-              void reloadAll();
-            }}
+            onManageDevices={() => closePair(true)}
           />
         </div>
       </SettingsSubView>
@@ -910,6 +942,21 @@ export function RemoteControlSettings({
   // --- Sub-view 2: Notification Channel Create / Edit (with preset templates) ---
   if (status?.config.enabled && subView.kind === 'channel') {
     const isEdit = Boolean(channelForm.channelId);
+    const closeEditor = async () => {
+      if (savingKey) return;
+      const original = initialChannelForm(subView.editing);
+      const dirty = (Object.keys(original) as (keyof ChannelFormState)[]).some(key =>
+        key === 'events'
+          ? original.events.length !== channelForm.events.length || original.events.some(value => !channelForm.events.includes(value))
+          : original[key] !== channelForm[key]);
+      if (dirty && !await confirmAction(t('settings.mobileRemote.channelDiscardDetail'), () => true, {
+        title: t('settings.mobileRemote.channelDiscard'),
+        confirmLabel: t('settings.mobileRemote.channelDiscardConfirm'),
+        destructive: true,
+      })) return;
+      setChannelForm(initialChannelForm(null));
+      setSubView({ kind: 'main' });
+    };
     const urlPlaceholder = channelForm.kind === 'ntfy'
       ? t('settings.mobileRemote.channelUrlPlaceholderNtfy')
       : channelForm.kind === 'bark'
@@ -932,7 +979,7 @@ export function RemoteControlSettings({
       <SettingsSubView
         title={isEdit ? t('settings.mobileRemote.channelViewEditTitle') : t('settings.mobileRemote.channelViewCreateTitle')}
         hint={t('settings.mobileRemote.channelViewHint')}
-        onBack={() => setSubView({ kind: 'main' })}
+        onBack={() => void closeEditor()}
         backDisabled={savingKey === 'channel-save'}
       >
         <form className={styles.panel} onSubmit={handleSaveChannel} data-mobile-channel-form="">
@@ -942,7 +989,7 @@ export function RemoteControlSettings({
               {channelPresetNotice}
             </StatusBanner>
           )}
-          <div className={styles.formCard}>
+          <div className={styles.formCard} inert={savingKey === 'channel-save'}>
             {!isEdit && (
               <div className={styles.field}>
                 <span className={styles.fieldLabel}>{t('settings.mobileRemote.notifyPresetsLabel')}</span>
@@ -1083,7 +1130,7 @@ export function RemoteControlSettings({
               type="button"
               variant="secondary"
               disabled={savingKey === 'channel-save'}
-              onClick={() => setSubView({ kind: 'main' })}
+              onClick={() => void closeEditor()}
             >
               {t('settings.mobileRemote.channelCancelButton')}
             </Button>
@@ -1104,45 +1151,13 @@ export function RemoteControlSettings({
         hint={t('settings.mobileRemote.auditViewHint')}
         onBack={() => setSubView({ kind: 'main' })}
       >
-        <div className={styles.panel} data-mobile-audit-view="">
-          <div className={styles.sectionActions}>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={auditLoading}
-              icon={<Icon name="refresh" size={14} />}
-              onClick={() => void loadAudit()}
-            >
-              {t('settings.mobileRemote.refresh')}
-            </Button>
-          </div>
-          {auditError && <StatusBanner tone="error">{auditError}</StatusBanner>}
-          {auditLoading && auditEntries.length === 0 ? (
-            <StatePanel state="loading" title={t('settings.mobileRemote.auditLoading')} rows={4} twoLine />
-          ) : auditEntries.length === 0 ? (
-            <StatePanel layout="inline" state="empty" icon="smartphone" title={t('settings.mobileRemote.auditEmptyTitle')} detail={t('settings.mobileRemote.auditEmptyDetail')} />
-          ) : (
-            <ul className={styles.list}>
-              {auditEntries.map((entry) => (
-                <li key={entry.id} className={styles.listItem} data-audit-kind={entry.event_kind}>
-                  <div className={styles.itemMain}>
-                    <div className={styles.itemTitleRow}>
-                      <strong>{auditKindLabel(entry.event_kind)}</strong>
-                      <Badge tone={auditOutcomeTone(entry.outcome)}>{auditOutcomeLabel(entry.outcome)}</Badge>
-                      {entry.transport && <Badge tone="neutral">{transportLabel(entry.transport)}</Badge>}
-                    </div>
-                    <div className={styles.auditMeta}>
-                      <span>{formatUnixSeconds(entry.timestamp, locale)}</span>
-                      {entry.device_name && <span>{entry.device_name}</span>}
-                      {entry.action && <code>{entry.action}</code>}
-                      {entry.reason_code && <code>{entry.reason_code}</code>}
-                    </div>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+        <RemoteAudit
+          entries={auditEntries} loading={auditLoading} locale={locale}
+          failed={Boolean(auditError)}
+          notice={auditError && <StatusBanner tone="error">{auditError}</StatusBanner>}
+          onRefresh={loadAudit} transportLabel={transportLabel}
+          kindLabel={auditKindLabel} outcomeLabel={auditOutcomeLabel}
+        />
       </SettingsSubView>
     );
   }
@@ -1235,13 +1250,20 @@ export function RemoteControlSettings({
     </div>
   );
 
+  const feedback = banner && (
+    <StatusBanner tone={banner.tone} onDismiss={() => setBanner(null)}>
+      {banner.text}
+    </StatusBanner>
+  );
+
   return (
-    <div className={styles.panel} data-mobile-remote-settings="">
-      {banner && (
-        <StatusBanner tone={banner.tone} onDismiss={() => setBanner(null)}>
-          {banner.text}
-        </StatusBanner>
-      )}
+    <div className={styles.panel} ref={mainPanel} data-mobile-remote-settings="">
+      {loadError && <StatusBanner tone="error" action={
+        <Button variant="secondary" size="sm" disabled={loading} onClick={() => void reloadAll()}>
+          {t('settings.mobileRemote.retry')}
+        </Button>
+      }>{loadError}</StatusBanner>}
+      {(!banner?.devices || !isEnabled) && feedback}
       {isEnabled && status.listenError && (
         <StatusBanner
           tone="error"
@@ -1280,7 +1302,7 @@ export function RemoteControlSettings({
         <div className={styles.sectionHead}>
           <div className={styles.sectionCopy}>
             <div className={styles.sectionTitleRow}>
-              <h2>{t('settings.mobileRemote.title')}</h2>
+              <h2>{config.hostName || t('settings.mobileRemote.title')}</h2>
               <Badge tone={isEnabled ? (status.listenError ? 'danger' : status.running ? 'success' : 'neutral') : 'neutral'} dot>
                 {!isEnabled
                   ? t('settings.mobileRemote.statusStopped')
@@ -1315,13 +1337,14 @@ export function RemoteControlSettings({
               <Button
                 variant="primary"
                 size="sm"
-                disabled={!config.enabled || !status.running || Boolean(status.listenError)}
+                disabled={!status.running || Boolean(status.listenError) || savingKey !== null}
                 title={status.listenError
                   ? t('settings.mobileRemote.statusListenError', { error: status.listenError })
                   : !config.enabled
                     ? t('settings.mobileRemote.pairDisabledHint')
                     : undefined}
                 icon={<Icon name="plus" size={14} />}
+                data-remote-entry="pair"
                 onClick={openPairSubView}
               >
                 {t('settings.mobileRemote.pairNewButton')}
@@ -1408,74 +1431,12 @@ export function RemoteControlSettings({
       {isEnabled && (
         <>
       {/* 2. Paired Devices */}
-      <section className={styles.section} id="settings-mobile-devices">
-        <div className={styles.sectionHead}>
-          <div className={styles.sectionCopy}>
-            <h3>{t('settings.mobileRemote.devicesTitle')}</h3>
-            <p>{t('settings.mobileRemote.devicesDescription')}</p>
-          </div>
-        </div>
-
-        {!config.enabled && (
-          <p className={styles.fieldHint}>{t('settings.mobileRemote.pairDisabledHint')}</p>
-        )}
-
-        {devices.length === 0 ? (
-          <StatePanel layout="inline" state="empty" icon="smartphone" title={t('settings.mobileRemote.devicesEmptyTitle')} detail={t('settings.mobileRemote.devicesEmptyDetail')} />
-        ) : (
-          <ul className={styles.list}>
-            {devices.map((device) => {
-              const liveTransport = activeDeviceMap.get(device.deviceId);
-              const isOnline = liveTransport !== undefined;
-              const shownTransport = liveTransport ?? device.lastTransport ?? null;
-              const deviceBusy = savingKey === `perm:${device.deviceId}` || savingKey === `revoke:${device.deviceId}`;
-              return (
-                <li key={device.deviceId} className={styles.listItem} data-paired-device={device.deviceId}>
-                  <div className={styles.itemMain}>
-                    <div className={styles.itemTitleRow}>
-                      <strong>{device.name}</strong>
-                    </div>
-                    <div className={styles.itemMeta}>
-                      <span data-online={isOnline || undefined}>
-                        {isOnline ? t('settings.mobileRemote.deviceOnline') : t('settings.mobileRemote.deviceOffline')}
-                      </span>
-                      <span>{platformLabel(device.platform)}</span>
-                      {shownTransport && <span>{transportLabel(shownTransport)}</span>}
-                      <span>
-                        {device.lastSeenAt > 0
-                          ? t('settings.mobileRemote.deviceLastSeen', { time: formatUnixSeconds(device.lastSeenAt, locale) })
-                          : t('settings.mobileRemote.deviceNeverSeen')}
-                      </span>
-                    </div>
-                  </div>
-                  <div className={styles.itemActions}>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className={styles.dangerBtn}
-                      disabled={deviceBusy}
-                      icon={<Icon name="ban" size={14} />}
-                      onClick={() => void handleRevokeDevice(device)}
-                    >
-                      {t('settings.mobileRemote.revokeButton')}
-                    </Button>
-                    <Segmented<DevicePermission>
-                      size="sm"
-                      label={t('settings.mobileRemote.permissionGroupLabel', { name: device.name })}
-                      value={device.permission}
-                      onChange={(next) => void handleDevicePermissionChange(device, next)}
-                      options={[
-                        { value: 'readonly', label: t('settings.mobileRemote.permissionReadonly'), disabled: deviceBusy },
-                        { value: 'control', label: t('settings.mobileRemote.permissionControl'), disabled: deviceBusy },
-                      ]}
-                    />
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
+      <PairedDevices
+        devices={devices} active={activeDeviceMap} busy={savingKey !== null}
+        platformLabel={platformLabel} transportLabel={transportLabel} locale={locale}
+        onRevoke={handleRevokeDevice} onPermission={handleDevicePermissionChange}
+        notice={banner?.devices && feedback}
+      />
 
       {/* 3. Progressive Disclosure Advanced Settings Group */}
       <section className={styles.section} data-advanced-settings="">
@@ -1533,7 +1494,7 @@ export function RemoteControlSettings({
                   <RelayVerification
                     status={status}
                     onPair={openPairSubView}
-                    onStatusChange={(next) => applyFreshStatus(next, false)}
+                    onStatusChange={(next) => applyFreshStatus(next)}
                   />
                 )}
 
@@ -1664,7 +1625,7 @@ export function RemoteControlSettings({
                                   disabled={savingKey !== null}
                                   onClick={() => {
                                     const url = status.tailscale?.serveHttpsUrl ?? '';
-                                    setCompanionEntryUrlDraft(url);
+                                    edit('companionEntryUrl', url);
                                     void applyConfigUpdate(
                                       'companionEntryUrl',
                                       { companionEntryUrl: url },
@@ -1681,7 +1642,7 @@ export function RemoteControlSettings({
                                   disabled={savingKey !== null}
                                   onClick={() => {
                                     const url = status.tailscale?.serveHttpsUrl ?? '';
-                                    setTunnelUrlDraft(url);
+                                    edit('tunnelUrl', url);
                                     setNetworkOpen(true);
                                     setBanner({ tone: 'success', text: t('settings.mobileRemote.tailscaleEndpointFilled') });
                                   }}
@@ -1856,9 +1817,9 @@ export function RemoteControlSettings({
                               <input
                                 id={tunnelUrlId}
                                 type="text"
-                                value={tunnelUrlDraft}
+                                value={draft.tunnelUrl}
                                 placeholder={t('settings.mobileRemote.tunnelUrlPlaceholder')}
-                                onChange={(e) => setTunnelUrlDraft(e.currentTarget.value)}
+                                onChange={(e) => edit('tunnelUrl', e.currentTarget.value)}
                               />
                             </label>
 
@@ -1867,9 +1828,9 @@ export function RemoteControlSettings({
                               <input
                                 id={relayUrlId}
                                 type="text"
-                                value={relayUrlDraft}
+                                value={draft.relayUrl}
                                 placeholder={t('settings.mobileRemote.relayUrlPlaceholder')}
-                                onChange={(e) => setRelayUrlDraft(e.currentTarget.value)}
+                                onChange={(e) => edit('relayUrl', e.currentTarget.value)}
                               />
                             </label>
 
@@ -1878,16 +1839,16 @@ export function RemoteControlSettings({
                               <input
                                 id={relayRoomId}
                                 type="text"
-                                value={relayRoomDraft}
+                                value={draft.relayRoomId}
                                 placeholder={t('settings.mobileRemote.relayRoomIdPlaceholder')}
-                                onChange={(e) => setRelayRoomDraft(e.currentTarget.value)}
+                                onChange={(e) => edit('relayRoomId', e.currentTarget.value)}
                               />
                             </label>
 
                             <div className={styles.field}>
                               <div className={styles.fieldLabel}>
                                 <label htmlFor={relayTokenId}>{t('settings.mobileRemote.relayTokenLabel')}</label>
-                                {relayTokenDraft.trim() ? (
+                                {draft.relayToken.trim() ? (
                                   <Button
                                     type="button"
                                     variant="ghost"
@@ -1907,11 +1868,11 @@ export function RemoteControlSettings({
                                 id={relayTokenId}
                                 ref={relayTokenInput}
                                 type="password"
-                                value={relayTokenDraft}
+                                value={draft.relayToken}
                                 placeholder={config.hasRelayToken
                                   ? t('settings.mobileRemote.relayTokenPlaceholderConfigured')
                                   : t('settings.mobileRemote.relayTokenPlaceholderEmpty')}
-                                onChange={(e) => { setRelayTokenDraft(e.currentTarget.value); setTokenCopy('idle'); }}
+                                onChange={(e) => { edit('relayToken', e.currentTarget.value); setTokenCopy('idle'); }}
                               />
                               {tokenCopy === 'failed' && (
                                 <span className={styles.fieldError} role="alert">{t('settings.mobileRemote.relayTokenCopyFailed')}</span>
@@ -1999,6 +1960,8 @@ export function RemoteControlSettings({
                       variant="secondary"
                       size="sm"
                       icon={<Icon name="plus" size={14} />}
+                      data-remote-entry="add"
+                      disabled={savingKey !== null || testingChannelId !== null}
                       onClick={() => openChannelEditor(null)}
                     >
                       {t('settings.mobileRemote.notifyAddButton')}
@@ -2063,7 +2026,7 @@ export function RemoteControlSettings({
                     e.preventDefault();
                     void applyConfigUpdate(
                       'companionEntryUrl',
-                      { companionEntryUrl: companionEntryUrlDraft.trim() },
+                      { companionEntryUrl: draft.companionEntryUrl.trim() },
                       t('settings.mobileRemote.companionEntryUrlSaved'),
                     );
                   }}
@@ -2073,9 +2036,9 @@ export function RemoteControlSettings({
                     <input
                       id={companionEntryUrlId}
                       type="url"
-                      value={companionEntryUrlDraft}
+                      value={draft.companionEntryUrl}
                       placeholder={t('settings.mobileRemote.companionEntryUrlPlaceholder')}
-                      onChange={(e) => setCompanionEntryUrlDraft(e.currentTarget.value)}
+                      onChange={(e) => edit('companionEntryUrl', e.currentTarget.value)}
                     />
                     <span className={styles.fieldHint}>{t('settings.mobileRemote.companionEntryUrlHint')}</span>
                   </label>
@@ -2088,7 +2051,7 @@ export function RemoteControlSettings({
                         disabled={savingKey !== null}
                         onClick={() => {
                           const detected = status.tailscale?.serveHttpsUrl || quickTunnel.publicUrl || '';
-                          if (detected) setCompanionEntryUrlDraft(detected);
+                          if (detected) edit('companionEntryUrl', detected);
                         }}
                       >
                         {t('settings.mobileRemote.companionEntryUrlUseDetected')}
@@ -2110,10 +2073,10 @@ export function RemoteControlSettings({
                     <input
                       id={vapidSubjectId}
                       type="text"
-                      value={vapidSubjectDraft}
+                      value={draft.vapidSubject}
                       placeholder={t('settings.mobileRemote.vapidSubjectPlaceholder')}
                       onChange={(e) => {
-                        setVapidSubjectDraft(e.currentTarget.value);
+                        edit('vapidSubject', e.currentTarget.value);
                         if (vapidSubjectError) setVapidSubjectError('');
                       }}
                     />
@@ -2125,14 +2088,14 @@ export function RemoteControlSettings({
                     )}
                   </label>
                   <div className={styles.formActions}>
-                    {vapidSubjectDraft.trim() !== DEFAULT_VAPID_SUBJECT && (
+                    {draft.vapidSubject.trim() !== DEFAULT_VAPID_SUBJECT && (
                       <Button
                         type="button"
                         variant="ghost"
                         size="sm"
                         disabled={savingKey !== null}
                         onClick={() => {
-                          setVapidSubjectDraft(DEFAULT_VAPID_SUBJECT);
+                          edit('vapidSubject', DEFAULT_VAPID_SUBJECT);
                           setVapidSubjectError('');
                         }}
                       >
@@ -2151,8 +2114,7 @@ export function RemoteControlSettings({
                   <ul className={styles.list}>
                     {channels.map((channel) => {
                       const testing = testingChannelId === channel.channelId;
-                      const busy = savingKey === `channel-toggle:${channel.channelId}`
-                        || savingKey === `channel-delete:${channel.channelId}`;
+                      const busy = savingKey !== null || testingChannelId !== null;
                       return (
                         <li key={channel.channelId} className={styles.listItem} data-notify-channel={channel.channelId}>
                           <div className={styles.itemMain}>
@@ -2205,6 +2167,7 @@ export function RemoteControlSettings({
                               title={t('settings.mobileRemote.notifyEditButton')}
                               disabled={busy}
                               icon={<Icon name="pencil" size={14} />}
+                              data-remote-entry="edit"
                               onClick={() => openChannelEditor(channel)}
                             />
                             <IconButton
@@ -2283,6 +2246,7 @@ export function RemoteControlSettings({
                         variant="secondary"
                         size="sm"
                         icon={<Icon name="shield" size={14} />}
+                        data-remote-entry="audit"
                         onClick={openAuditSubView}
                       >
                         {t('settings.mobileRemote.auditOpenButton')}
@@ -2298,9 +2262,9 @@ export function RemoteControlSettings({
                       <input
                         id={hostNameId}
                         type="text"
-                        value={hostNameDraft}
+                        value={draft.hostName}
                         placeholder={t('settings.mobileRemote.hostNamePlaceholder')}
-                        onChange={(e) => setHostNameDraft(e.currentTarget.value)}
+                        onChange={(e) => edit('hostName', e.currentTarget.value)}
                       />
                     </label>
                     <label className={styles.field} htmlFor={bindPortId}>
@@ -2310,8 +2274,8 @@ export function RemoteControlSettings({
                         type="number"
                         min={1024}
                         max={65535}
-                        value={bindPortDraft}
-                        onChange={(e) => { setBindPortDraft(e.currentTarget.value); setBindPortError(''); }}
+                        value={draft.bindPort}
+                        onChange={(e) => { edit('bindPort', e.currentTarget.value); setBindPortError(''); }}
                       />
                       {bindPortError && <span className={styles.fieldError}>{bindPortError}</span>}
                     </label>

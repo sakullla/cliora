@@ -71,6 +71,7 @@ export function HomePage({
   const resumeButton = useRef<HTMLButtonElement>(null);
   const [resumeSlot, setResumeSlot] = useState<HTMLElement | null>(null);
   const composer = useRef<HomeComposerHandle>(null);
+  const [taskPlace, setTaskPlace] = useState('');
   const canStart = nativeAvailable && !!onNewSession;
   // The session-id form launches a local CLI. Remote sessions are resumed in Records.
   const canResumeById = remoteTargetId === 'local' && tools.some(tool => tool.launchForm !== 'desktop');
@@ -88,24 +89,28 @@ export function HomePage({
   }
 
   return <div className="home">
-    {/* The heading keeps the page's name for assistive technology and the shell; the eye gets a greeting. */}
-    <header className="page-head home-head" data-compact>
-      <h1 tabIndex={-1} aria-label={title}>{t(`home.hero.${greetingPart()}`)}</h1>
-      <div className="page-head-actions">
-        {onNewSession && <Button variant="ghost" size="sm" icon={<Icon name="plus" size={14} />} title={`${t('home.hero.newSessionTitle')} (${altLabel}+N)`} aria-keyshortcuts="Alt+N" onClick={onNewSession}>{t('home.hero.newSession')}</Button>}
+    <div className="home-start">
+      <div className="home-task">
+        {/* The heading keeps the page's name for assistive technology and the shell; the eye gets a greeting. */}
+        <header className="page-head home-head" data-compact>
+          <h1 tabIndex={-1} aria-label={title}>{t(`home.hero.${greetingPart()}`)}</h1>
+          <div className="page-head-actions">
+            {onNewSession && <Button variant="ghost" size="sm" icon={<Icon name="plus" size={14} />} title={`${t('home.hero.newSessionTitle')} (${altLabel}+N)`} aria-keyshortcuts="Alt+N" onClick={onNewSession}>{t('home.hero.newSession')}<kbd aria-hidden="true">{altLabel} N</kbd></Button>}
+          </div>
+        </header>
+        {onboarding && <OnboardingCard {...onboarding} onGoLaunch={revealLaunchArea} />}
+        {canStart && <HomeComposer key={remoteIdentity} ref={composer} onPlaceChange={setTaskPlace} tools={tools} targets={targets} settings={launchPreferences.settings}
+          remoteTargetId={remoteTargetId} remoteIdentity={remoteIdentity}
+          installs={installs.host === remoteIdentity ? installs.tools : {}}
+          onInstall={(toolId) => onOpenTool(toolId, { resource: 'config' })} onLaunch={(request) => onOpenLauncherPrefill?.(request)} />}
       </div>
-    </header>
-    {onboarding && <OnboardingCard {...onboarding} onGoLaunch={revealLaunchArea} />}
-    {canStart && <HomeComposer key={remoteIdentity} ref={composer} tools={tools} targets={targets} settings={launchPreferences.settings}
-      remoteTargetId={remoteTargetId} remoteIdentity={remoteIdentity}
-      installs={installs.host === remoteIdentity ? installs.tools : {}}
-      onInstall={(toolId) => onOpenTool(toolId, { resource: 'config' })} onLaunch={(request) => onOpenLauncherPrefill?.(request)} />}
-    {nativeAvailable && <RecentSessions settings={launchPreferences.settings}
-      tools={tools} active remoteTargetId={remoteTargetId} onResume={onResumeSession} onOpenSession={onOpenSessionRecord} onOpenLive={onWorkbenchSession} onOpenRecords={onOpenRecords}
-      actions={canResumeById && <Button ref={resumeButton} size="sm" variant="ghost" aria-expanded={resumeOpen} aria-controls={resumeOpen ? 'home-resume-by-id' : undefined} title={t('home.launcher.resumeHint')} onClick={() => setResumeOpen(!resumeOpen)}>{t('home.launcher.resumeTitle')}</Button>}
-    >
-      {canResumeById && resumeOpen && <div ref={setResumeSlot} className="home-resume" />}
-    </RecentSessions>}
+      {nativeAvailable && <RecentSessions key={remoteIdentity} settings={launchPreferences.settings}
+        tools={tools} active remoteTargetId={remoteTargetId} onResume={onResumeSession} onOpenSession={onOpenSessionRecord} onOpenLive={onWorkbenchSession} onOpenRecords={onOpenRecords}
+        actions={canResumeById && <Button ref={resumeButton} size="sm" variant="ghost" icon={<Icon name="terminal" size={14} />} aria-label={t('home.launcher.resumeTitle')} aria-expanded={resumeOpen} aria-controls={resumeOpen ? 'home-resume-by-id' : undefined} title={t('home.launcher.resumeHint')} onClick={() => setResumeOpen(!resumeOpen)}><span>{t('home.launcher.resumeTitle')}</span></Button>}
+      >
+        {canResumeById && resumeOpen && <div ref={setResumeSlot} className="home-resume" />}
+      </RecentSessions>}
+    </div>
     {nativeAvailable
       ? <ProjectLauncher
         launchPreferences={launchPreferences}
@@ -119,6 +124,7 @@ export function HomePage({
         repair={repair}
         spotlight={spotlight}
         onTargets={setTargets}
+        taskPlace={canStart ? taskPlace : undefined}
         onChooseTarget={canStart ? (target) => composer.current?.choose(target) : undefined}
         resumeSlot={canResumeById && resumeOpen ? resumeSlot : null}
         onCloseResume={closeResume}
@@ -132,8 +138,8 @@ export function HomePage({
         </section>}
     {previewTools.length > 0 ? <section className="home-tools" data-home-section="tools">
       <div className="section-heading">
-        <h2 id="home-tools-title">{t('home.managed.title')}</h2>
-        <Button variant="ghost" size="sm" onClick={onManageTools}>{t('home.managed.adjust')}</Button>
+        <h2 id="home-tools-title"><Icon name="connections" size={18} />{t('home.managed.title')}<small>{previewTools.length}</small></h2>
+        <Button variant="ghost" size="sm" icon={<Icon name="sliders" size={14} />} onClick={onManageTools}>{t('home.managed.adjust')}</Button>
       </div>
       {nativeAvailable
           ? <ManagedTools key={remoteIdentity} visible tools={tools} launchPreferences={launchPreferences} remoteTargetId={remoteTargetId} onInstalls={(found) => setInstalls({ host: remoteIdentity, tools: found })} onOpenTool={onOpenTool} onWorkbenchSession={onWorkbenchSession} onWorkbenchFailure={onWorkbenchFailure} />

@@ -113,17 +113,17 @@ main.content:focus, main.content:focus-visible { outline: none; }
 .brandmark {
   display: block;
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   object-fit: contain;
   border-radius: var(--radius-logo);
 }
 .brand-name {
   overflow: hidden;
   font-family: var(--font-display);
-  font-size: var(--fs-body);
+  font-size: var(--fs-heading);
   font-weight: var(--fw-semibold);
-  letter-spacing: -.015em;
+  letter-spacing: -.035em;
   color: var(--text);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -298,6 +298,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.nav-key { display: none; }
 .nav-hint {
   flex: none;
   margin-left: auto;
@@ -456,7 +457,27 @@ main.content:focus, main.content:focus-visible { outline: none; }
 .page-head[data-variant="hero"] h1 { font-size: var(--fs-page); }
 
 @media (min-width: 761px) {
-  /* Match the workbench search field without a second frame around the shortcut. */
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav-group[data-group="pages"] {
+    gap: var(--space-1);
+  }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav-group[data-group="pages"] > button {
+    gap: var(--space-3);
+    padding-inline: var(--space-3);
+    font-size: var(--fs-body);
+  }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav-key {
+    display: inline-flex;
+    margin-left: auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-3);
+    font-family: var(--font-sans);
+    opacity: 0;
+    transition: opacity var(--fast) var(--ease);
+  }
+  .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav button:is(:hover, :focus-visible) .nav-key { opacity: 1; }
+  /* The command palette is reachable from every page. Its shortcut stays visible. */
   .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command,
   .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command:hover:not(:disabled) {
     height: var(--control-h);
@@ -473,9 +494,11 @@ main.content:focus, main.content:focus-visible { outline: none; }
     color: var(--text-2);
   }
   .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command .nav-hint {
-    padding: 0;
+    padding: 0 var(--space-1_5);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-xs);
     color: var(--text-3);
-    font-family: inherit;
+    font-family: var(--font-sans);
     font-size: var(--fs-micro);
     line-height: 18px;
   }

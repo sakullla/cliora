@@ -5,16 +5,11 @@ import { getVersion } from '@tauri-apps/api/app';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { Icon } from '../../components/Icon';
-import { SearchField } from '../../components/SearchField';
-import { ToolIcon } from '../../components/ToolIcon';
-import { ToolIconActions } from './ToolIconSettings';
 import { TraySettings } from './TerminalSettings';
 import { navigateChoices } from '../../lib/choiceNavigation';
 import { confirmAction } from '../../lib/confirm';
 import { acp, native, nativeAvailable } from '../../lib/native';
 import { INTERFACE_DENSITY_PREFERENCES, setInterfaceDensity, useInterfaceDensity } from '../../lib/interfaceDensity';
-import { searchShortcutHint } from '../../lib/shortcut';
-import { useToastContext } from '../../lib/toast';
 import { setUpdateOffer, useUpdateOffer, type UpdateOffer } from '../../lib/appUpdate';
 import { setLanguage, supportedLanguages, type AppLanguage } from '../../i18n';
 import type { Theme } from '../../types/domain';
@@ -23,15 +18,11 @@ import { ruleScopeText } from '../sessions/acp/AcpAutoApproval';
 import { DEFAULT_NOTIFICATION_PREFERENCES, type NotificationPreferences, type NotificationStatus } from '../../types/attention';
 import { RemoteHosts } from './RemoteHosts';
 import { AcpEndpoints } from './AcpEndpoints';
+import { ManagedTools, type ManagedToolsProps } from './ManagedTools';
 import { AcpCustomAgents } from './AcpCustomAgents';
 import styles from './GeneralSettings.module.css';
 
 type ToolItem = { id: string; name: string };
-
-/** The write a row started, so its result can be read from the preferences handed back. */
-type PendingSave =
-  | { kind: 'theme'; value: Theme; target: string; text: string }
-  | { kind: 'managed'; id: string; value: boolean; target: string; text: string };
 
 const themeOrder: Theme[] = ['system', 'light', 'dark'];
 
@@ -226,9 +217,14 @@ export function RemoteSshSettings({ enabled, busy, onChange, showHosts = true, s
   const { t } = useTranslation();
   if (showHosts && !showToggle) return enabled ? <RemoteHosts /> : null;
   const toggle = <section className="settings-group" id={showHosts ? 'settings-remote' : 'remote-ssh-settings'}>
-    <div className="setting-intro"><h2>{t('settings.remoteSsh.title')}</h2><p>{t('settings.remoteSsh.description')}</p></div>
+    {!showHosts && <div className="setting-intro"><h2>{t('settings.remoteSsh.title')}</h2><p>{t('settings.remoteSsh.description')}</p></div>}
     {showToggle && <div className="setting-row">
-      <span><strong>{t('settings.remoteSsh.enable')}</strong><small>{t('settings.remoteSsh.enableHint')}</small></span>
+      <span><strong>{t('settings.remoteSsh.enable')}</strong><small>{t(enabled ? 'settings.remoteSsh.enableHint' : 'settings.remoteSsh.description')}</small></span>
+      {showHosts && enabled && <Button size="sm" variant="ghost" onClick={() => {
+        const panel = document.getElementById('acp-endpoint-settings');
+        panel?.focus({ preventScroll: true });
+        panel?.scrollIntoView({ block: 'start' });
+      }}>{t('settings.remoteSsh.jumpEndpoints')}<Icon name="arrowDown" size={13} /></Button>}
       <Switch aria-label={t('settings.remoteSsh.enable')} checked={enabled} disabled={busy} onChange={onChange} />
     </div>}
     {enabled && !showHosts && <div className="setting-row"><span><strong>{t('settings.remoteSsh.manageHosts')}</strong><small>{t('settings.remoteSsh.manageHostsHint')}</small></span><Button icon={<Icon name="server" size={14} />} onClick={onOpenHosts}>{t('settings.remoteSsh.openHosts')}</Button></div>}
@@ -589,153 +585,43 @@ export function AdvancedSettings({ tools = [] }: { tools?: readonly ToolItem[] }
 }
 
 /** Settings → General (appearance, updates, tray, help) or Settings → CLI tools, by `pane`. */
-export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons, busy, theme, externalToolQuery, onThemeChange, onManagedChange, onIconChange, onIconError, onOpenShortcutHelp, onReopenOnboarding, notifications, onNotificationsChange }: {
+export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons, busy, theme, externalToolQuery, onThemeChange, onManagedChange, onIconChange, onOpenShortcutHelp, onReopenOnboarding, notifications, onNotificationsChange }: ManagedToolsProps & {
   pane: 'general' | 'tools';
-  tools: ToolItem[];
-  managed: string[];
-  preservedUnknown: { id: string; profileCount: number }[];
-  icons: Record<string, string>;
-  busy: boolean;
   theme: Theme;
-  externalToolQuery?: { query: string; token: number } | null;
   onThemeChange: (theme: Theme) => void;
-  onManagedChange: (id: string, checked: boolean) => void;
-  onIconChange: (toolId: string, dataUrl: string | null) => Promise<void>;
-  onIconError: (message: string) => void;
   onOpenShortcutHelp: () => void;
   onReopenOnboarding: () => void;
   notifications?: NotificationPreferences;
   onNotificationsChange?: (next: NotificationPreferences) => Promise<void>;
 }) {
   const { t, i18n } = useTranslation();
-  const toasts = useToastContext();
   const language: AppLanguage = i18n.language === 'en' ? 'en' : 'zh';
-  const catalogKey = tools.map((item) => item.id).join('\0');
-  const managedKey = managed.join('\0');
-  const [toolQuery, setToolQuery] = useState('');
-  const [iconFailure, setIconFailure] = useState('');
-
+  const pendingTheme = useRef<Theme | null>(null);
+  const [saved, setSaved] = useState(false);
   useEffect(() => {
-    if (!externalToolQuery) return;
-    setToolQuery(externalToolQuery.query);
-  }, [externalToolQuery]);
-
-  const toolNeedle = toolQuery.trim().toLowerCase();
-  const managedShown = toolNeedle
-    ? tools.filter((item) => `${item.name} ${item.id}`.toLowerCase().includes(toolNeedle))
-    : tools;
-
-  async function handleIconChange(toolId: string, dataUrl: string | null) {
-    setIconFailure('');
-    try {
-      await onIconChange(toolId, dataUrl);
-      toasts?.showNotice(dataUrl ? t('settings.icons.updated') : t('settings.icons.restored'));
-    } catch { /* Page error banner presents native rejection detail. */ }
-  }
-
-  function handleIconValidationError(message: string) {
-    setIconFailure(message);
-    onIconError(message);
-  }
-
-  const pendingSave = useRef<PendingSave | null>(null);
-  const [saved, setSaved] = useState<{ target: string; text: string } | null>(null);
-  useEffect(() => {
-    const waiting = pendingSave.current;
-    if (!waiting) return;
-    const landed = waiting.kind === 'theme' ? theme === waiting.value : managed.includes(waiting.id) === waiting.value;
-    if (landed) {
-      pendingSave.current = null;
-      setSaved({ target: waiting.target, text: waiting.text });
-    } else if (!busy) {
-      pendingSave.current = null;
-    }
-  }, [theme, catalogKey, managedKey, busy]);
+    if (!pendingTheme.current) return;
+    if (theme === pendingTheme.current) {
+      pendingTheme.current = null;
+      setSaved(true);
+    } else if (!busy) pendingTheme.current = null;
+  }, [theme, busy]);
 
   useEffect(() => {
     if (!saved) return;
-    const timer = window.setTimeout(() => setSaved(null), 4000);
+    const timer = window.setTimeout(() => setSaved(false), 4000);
     return () => window.clearTimeout(timer);
   }, [saved]);
 
   function chooseTheme(next: Theme) {
     if (next === theme) return;
-    if (!nativeAvailable) { setSaved(null); onThemeChange(next); return; }
-    pendingSave.current = { kind: 'theme', value: next, target: 'settings-interface', text: t('settings.saved.theme') };
-    setSaved(null);
+    if (nativeAvailable) pendingTheme.current = next;
+    setSaved(false);
     onThemeChange(next);
   }
 
-  function chooseManaged(id: string, checked: boolean) {
-    const item = tools.find((candidate) => candidate.id === id);
-    pendingSave.current = { kind: 'managed', id, value: checked, target: `managed:${id}`, text: t('settings.saved.managed', { name: item?.name ?? id }) };
-    setSaved(null);
-    onManagedChange(id, checked);
-  }
-
-  const ack = (target: string) => saved?.target === target
-    ? <span className="setting-saved" role="status"><Icon name="check" size={13} />{saved.text}</span>
-    : null;
-
   if (pane === 'tools') return <div className={styles.stack}>
-    <section className="settings-group" id="settings-managed">
-      {/* Only this row sticks; it stays opaque until it has left with its group (see syncStickyGroupHeaders). */}
-      <div className="setting-intro managed-head" data-solid-sticky="">
-        <h2>
-          {t('settings.managed.title')}
-          {tools.length > 0 && <Badge className="heading-count">{t('settings.managed.enabledCount', { enabled: tools.filter((item) => managed.includes(item.id)).length, total: tools.length })}</Badge>}
-        </h2>
-        {tools.length > 0 && <div className="managed-search">
-          <SearchField
-            size="sm"
-            type="search"
-            pageSearch
-            title={searchShortcutHint()}
-            label={t('settings.managed.searchLabel')}
-            placeholder={t('settings.managed.searchPlaceholder')}
-            value={toolQuery}
-            onChange={setToolQuery}
-          />
-        </div>}
-      </div>
-      <p className="managed-description">{t('settings.managed.description')} {t('settings.icons.description')}</p>
-      {iconFailure && <p className={styles.iconAlert} role="alert"><Icon name="alert" size={14} /><span>{iconFailure}</span></p>}
-      {managedShown.length > 0 ? <ul className="managed-tool-list" aria-label={t('settings.managed.title')}>
-        {managedShown.map((item) => {
-          const enabled = managed.includes(item.id);
-          const hasCustomIcon = Boolean(icons[item.id]);
-          return <li key={item.id} className="managed-tool-row" data-enabled={enabled || undefined}>
-            <span className="managed-tool-main">
-              <ToolIcon toolId={item.id} size={20} />
-              <span className="managed-tool-copy">
-                <strong title={item.name}>{item.name}</strong>
-                {hasCustomIcon && <Badge tone="accent">{t('settings.icons.customBadge')}</Badge>}
-                {ack(`managed:${item.id}`)}
-              </span>
-            </span>
-            <ToolIconActions
-              toolId={item.id}
-              toolName={item.name}
-              hasCustomIcon={hasCustomIcon}
-              disabled={!nativeAvailable || busy}
-              onChange={handleIconChange}
-              onError={handleIconValidationError}
-            />
-            <Switch
-              aria-label={item.name}
-              checked={enabled}
-              disabled={!nativeAvailable || busy}
-              onChange={(checked) => chooseManaged(item.id, checked)}
-            />
-          </li>;
-        })}
-      </ul> : !!toolNeedle && <div className="managed-empty">
-        <StatePanel layout="inline" state="no-results" title={t('settings.managed.noMatch', { query: toolQuery.trim() })} action={<Button size="sm" variant="ghost" onClick={() => setToolQuery('')}>{t('common.search.clear')}</Button>} />
-      </div>}
-      {preservedUnknown.map((item) => <div className="setting-row" key={item.id}>
-        <span><strong>{item.id}</strong><small>{t('settings.managed.preservedUnknown', { count: item.profileCount })}</small></span>
-      </div>)}
-    </section>
+    <ManagedTools tools={tools} managed={managed} icons={icons} preservedUnknown={preservedUnknown} busy={busy}
+      externalToolQuery={externalToolQuery} onManagedChange={onManagedChange} onIconChange={onIconChange} />
     {nativeAvailable && <AcpCustomAgents />}
   </div>;
 
@@ -744,7 +630,7 @@ export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons,
       <div className="setting-intro">
         <h2>{t('settings.interface.title')}</h2>
         <p>{t('settings.interface.description')}</p>
-        {ack('settings-interface')}
+        {saved && <span className="setting-saved" role="status"><Icon name="check" size={13} />{t('settings.saved.theme')}</span>}
       </div>
       <div className="setting-row">
         <span><strong>{t('settings.theme.label')}</strong><small>{t('settings.theme.hint')}</small></span>

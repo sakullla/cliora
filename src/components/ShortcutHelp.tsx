@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { GuideDialog } from './GuideDialog';
-import { altLabel, isMac, modLabel } from '../lib/shortcut';
+import { altLabel, isMac, modLabel, terminalPaletteKeys } from '../lib/shortcut';
 
 export function ShortcutHelp({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useTranslation();
@@ -17,6 +17,7 @@ export function ShortcutHelp({ open, onClose }: { open: boolean; onClose: () => 
         <div><dt><kbd>?</kbd></dt><dd>{t('common.shortcuts.openPanel')}</dd></div>
       </dl></section>
       <section><h3>{t('common.shortcuts.workbench')}</h3><dl>
+        {!isMac && <div><dt><kbd>{terminalPaletteKeys.join('+')}</kbd></dt><dd>{t('common.shortcuts.terminalPalette')}</dd></div>}
         <div><dt><kbd>{modLabel}+{altLabel}+←/→/↑/↓</kbd></dt><dd>{t('common.shortcuts.gridFocus')}</dd></div>
         <div><dt><kbd>{modLabel}+Shift+D</kbd></dt><dd>{t('common.shortcuts.toggleSplit')}</dd></div>
         <div><dt><kbd>{modLabel}+Shift+I</kbd></dt><dd>{t('common.shortcuts.openInbox')}</dd></div>

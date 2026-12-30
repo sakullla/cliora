@@ -1,6 +1,6 @@
 /* Two columns of CLI rows when both can keep their names and controls. */
 .list {
-  --tool-name-w: clamp(154px, 38%, 192px);
+  --tool-name-w: clamp(132px, 31%, 212px);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   column-gap: var(--group-gap);
@@ -23,8 +23,32 @@
 }
 .row:hover, .row:focus-within { background: var(--row-hover); }
 
-.name { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
-.name strong { min-width: 0; overflow: hidden; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.name, .create {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: var(--control-h-sm);
+  max-width: 100%;
+  border-radius: var(--radius-sm);
+  text-align: left;
+  color: var(--text);
+}
+.name strong, .create span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.name strong { font-size: var(--fs-body); font-weight: var(--fw-medium); }
+.name:hover, .create:hover { color: var(--accent-ink); }
+.name:hover strong { text-decoration: underline; text-underline-offset: .18em; }
+.name:focus-visible, .create:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+.create { gap: var(--space-1); padding-inline: var(--space-1_5); color: var(--text-3); font-size: var(--fs-caption); }
+.create:hover { background: var(--selected); }
+.create svg, .pending { flex: none; }
+.pending { display: inline-flex; color: var(--warning); }
 .pinned { display: inline-flex; flex: none; color: var(--wait); }
 .pinned svg { fill: currentColor; }
 
@@ -35,7 +59,7 @@
   overflow: hidden;
   max-width: 10em;
   color: var(--text-3);
-  font-size: var(--fs-micro);
+  font-size: var(--fs-caption);
   font-variant-numeric: tabular-nums;
   letter-spacing: -.01em;
   text-overflow: ellipsis;
@@ -46,9 +70,9 @@
 
 .switch { display: flex; align-items: center; min-width: 0; }
 .loadingBar { display: block; width: min(120px, 100%); height: var(--space-2); border-radius: var(--radius-pill); background: var(--surface-3); }
-.switcher { display: flex; min-width: 0; }
+.switcher { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
 .switchSelect { flex: 0 1 auto; width: max-content; min-width: 0; max-width: 100%; }
-.switchSelect > button[data-select-trigger] { min-height: var(--control-h-xs); font-size: var(--fs-control); }
+.switchSelect > button[data-select-trigger] { min-height: var(--control-h-sm); padding-left: var(--space-1_5); font-size: var(--fs-control); }
 .switchSelect > button[data-empty="true"] { font-weight: var(--fw-regular); }
 
 .rowActions {
@@ -90,8 +114,11 @@
 .favorite[aria-pressed="true"] { color: var(--wait); }
 .favorite[aria-pressed="true"] svg { fill: currentColor; }
 
-@container (min-width: 740px) { .list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@container (max-width: 940px) { .row:not([data-attention]) .favorite, .row[data-missing] .recheck { display: none; } }
+/* Two columns need room for the profile even while the launch button is busy. */
+@container (min-width: 1030px) { .list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 570px) or (1030px <= width <= 1140px) {
+  .row:not([data-attention]) .favorite, .row[data-missing] .recheck { display: none; }
+}
 
 /* A missing CLI keeps the install action visible. */
 .row[data-missing] { grid-template-columns: minmax(120px, var(--tool-name-w)) max-content auto; }
@@ -186,8 +213,9 @@
 .empty { padding: var(--space-4); color: var(--text-2); font-size: var(--fs-body); text-align: center; }
 @keyframes pulse { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { .status [data-status="managedTool.loading"] > span:first-child { animation: none; } }
-@container (max-width: 520px) {
-  .row[data-attention] { grid-template-columns: minmax(0, 1fr) auto; }
+@container (max-width: 690px) {
+  .row[data-attention] { grid-template-columns: minmax(140px, 1fr) auto; }
+  .row[data-attention] .favorite { display: none; }
   .row[data-attention] .status { grid-column: 2; }
   .row[data-attention] .switch { grid-row: 2; grid-column: 1; }
   .row[data-attention] .rowActions { grid-row: 2; grid-column: 2; }

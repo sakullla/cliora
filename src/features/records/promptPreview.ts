@@ -1,7 +1,7 @@
 /**
  * Parses CLI-injected inline image markup (e.g. Codex clipboard `<image name=[Image #1] path="...">...</image>`)
  * into structured attachment chips plus clean prompt text for readable display and concise outline labels.
- * Raw mode and in-session search bypass this parser so original text stays verbatim.
+ * Raw mode and searches inside hidden attachment markup show the original text verbatim.
  */
 
 export type PromptAttachment = {

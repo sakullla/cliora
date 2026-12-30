@@ -5,13 +5,18 @@
 
 .page { --library-w: clamp(312px, 31%, 380px); display: flex; flex: 1; flex-direction: column; gap: var(--space-2); min-width: 0; min-height: 0; overflow: hidden; }
 .page > :not(.board) { flex: none; margin: var(--space-2) var(--space-4) 0; }
-.board { position: relative; display: grid; flex: 1; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: var(--library-w) minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; }
+.board { container: records-board / size; position: relative; display: grid; flex: 1; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: var(--library-w) minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; }
 .usagePane { display: flex; flex: 1; grid-row: 2; grid-column: 1 / -1; min-width: 0; min-height: 0; background: var(--surface); }
 .usagePane[hidden] { display: none; }
 .usagePane > * { padding: var(--space-4) var(--space-5) var(--space-6); }
 
 /* Two rows: where you are, then what to look for. The filters open below them. */
 .toolbar.toolbar { display: flex; grid-row: 1; grid-column: 1; flex-wrap: wrap; align-content: start; align-items: center; justify-content: flex-start; gap: var(--space-1_5) var(--space-1_5); min-width: 0; margin: 0; padding: var(--space-2_5) var(--space-3) var(--space-1); background: var(--surface-2); }
+/* Many active filters can be taller than the results on a short display. Allow the filters
+   to scroll independently so the first result is still reachable. */
+@container records-board (max-height: 680px) {
+  .toolbar[data-view="sessions"] { max-height: 58cqh; overflow-y: auto; overscroll-behavior: contain; }
+}
 .toolbar > h1 { flex: none; margin-right: var(--space-2_5); padding-left: var(--space-1); letter-spacing: -.02em; }
 .tabs { flex: none; }
 .refresh.refresh { flex: none; margin-left: auto; }
@@ -32,9 +37,9 @@
 .advancedContent[hidden] { display: none; }
 .advancedContent > *, .advancedContent > div > div { width: 100%; min-width: 0; }
 .advancedContent :global(button[data-select-trigger]) { min-height: var(--control-h-sm); font-size: var(--fs-control); }
-.sortField { display: flex; align-items: center; min-width: 0; color: var(--text-3); font-size: var(--fs-control); font-weight: var(--fw-regular); }
+.sortField { display: flex; grid-column: 1 / -1; align-items: center; min-width: 0; color: var(--text-3); font-size: var(--fs-control); font-weight: var(--fw-regular); }
 .sortField > span { flex: none; padding-left: var(--space-1); }
-.sortField > select { flex: 1; width: 0; min-width: 0; min-height: var(--control-h-sm); padding-top: 0; padding-bottom: 0; border-color: transparent; background-color: transparent; box-shadow: none; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-regular); }
+.sortField > select { text-align: end; flex: 1; width: 0; min-width: 0; min-height: var(--control-h-sm); padding-top: 0; padding-bottom: 0; border-color: transparent; background-color: transparent; box-shadow: none; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-regular); }
 .sortField > select:hover { background-color: var(--row-hover); }
 .resultLine { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-1_5); min-width: 0; padding-left: var(--space-1); color: var(--text-2); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
 .activeFilters { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; }
@@ -92,6 +97,9 @@
   text-align: left;
   white-space: normal;
 }
+.sessionButton { scroll-margin-block: calc(var(--row-h-compact) + var(--space-1)) var(--space-1); }
+.excerpt { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.searchHit { border-radius: var(--radius-xs); background: var(--warning-soft); color: var(--warning); font-weight: var(--fw-semibold); }
 .sessionButton:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .rowTool { display: grid; grid-row: 1 / 3; }
 .rowTitle { min-width: 0; overflow: hidden; font-size: var(--fs-body); font-weight: var(--fw-medium); line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
@@ -140,14 +148,25 @@
 /* Reader column. On a wide page the outline and the details stand beside the scrolling text. */
 .readerColumn { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; }
 .backToList { display: none; }
-.detail { display: flex; flex: 1 1 0; flex-direction: column; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
-.detailHead { display: flex; flex: 1 1 100%; align-items: center; gap: var(--space-3); min-width: 0; }
+.detail { container: reader / size; display: flex; flex: 1 1 0; flex-direction: column; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.detailHead { position: relative; display: flex; flex: 1 1 100%; align-items: center; gap: var(--space-3); min-width: 0; }
 .closedBar { position: sticky; z-index: 3; top: 0; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); padding: var(--space-3_5) var(--space-5) var(--space-3) var(--space-6); border-bottom: 1px solid var(--line-subtle); background: var(--surface); }
 .detailTitle { flex: 1 1 0; min-width: 0; overflow: hidden; }
 .detailHead h2 { margin: 0; overflow: hidden; color: var(--text); font-size: var(--fs-heading); font-weight: var(--fw-semibold); letter-spacing: -.015em; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
 .detailMeta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); min-width: 0; color: var(--text-3); font-variant-numeric: tabular-nums; }
-.detailMeta > * { flex: none; flex-wrap: wrap; row-gap: 0; }
+.detailMeta > * { flex: none; row-gap: 0; }
 .detailMeta > :first-child { flex: 0 1 auto; min-width: 0; }
+@container reader (max-width: 712px) {
+  .detailHead { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-0_5) var(--space-2); }
+  .detailTitle { display: contents; }
+  .detailMeta { grid-column: 1 / -1; grid-row: 2; }
+  .detailActions { grid-column: 2; grid-row: 1; }
+}
+@container reader (max-width: 540px) {
+  .detailMeta[data-count] > span > span:has(> time),
+  .detailMeta[data-count] > span > span:has(> time) + [aria-hidden] { display: none; }
+  .detailMeta span:has(> :is(.metaName, .metaButton)) { min-width: var(--space-6); }
+}
 .detailActions { display: flex; flex: none; align-items: center; gap: var(--space-0_5); }
 .resumeButton { margin-left: var(--space-1_5); }
 .detailIntro { display: grid; flex: none; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding: var(--space-1) var(--space-4) 0 var(--space-6); }
@@ -165,7 +184,7 @@
 .metaButton[data-copied],
 .metaButton[data-copied]:hover:not(:disabled) { color: var(--text); }
 /* A model or a folder with a very long name leaves room for the others. */
-.detailMeta span:has(> :is(.metaName, .metaButton)) { min-width: 3em; max-width: 200px; }
+.detailMeta :where(span:has(> :is(.metaName, .metaButton))) { min-width: 3em; max-width: 200px; }
 .metaName, .detailMeta .metaButton { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .metaWarn { color: var(--warning); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; }
 .metaButton[data-full] { white-space: normal; overflow-wrap: anywhere; }
@@ -188,12 +207,12 @@
 .moreActions > summary:hover, .moreActions[open] > summary { background: var(--row-hover); color: var(--text); }
 .moreActions[open] > summary { background: var(--selected); }
 .moreActions > summary:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
-.actionPanel { position: absolute; z-index: 6; top: calc(100% - var(--space-1)); right: var(--space-4); display: grid; width: min(288px, calc(100% - var(--space-8))); max-height: min(600px, 72vh); overflow: auto; overscroll-behavior: contain; padding: var(--space-1); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--shadow-md); }
+.actionPanel { position: absolute; z-index: 6; top: calc(100% + var(--space-1)); right: 0; display: grid; width: min(324px, 100%); max-height: min(600px, calc(100cqh - 100% - var(--space-9))); overflow: auto; overscroll-behavior: contain; padding: var(--space-1); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--shadow-md); }
 .actionPanel [role="group"], .menuGroup { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
 .actionPanel > * + * { margin-top: var(--space-1); padding-top: var(--space-1); border-top: 1px solid var(--line); }
-.actionPanel [role="group"] :is(button, label):not(ol button),
-.actionPanel [role="group"] button:not(ol button):hover:not(:disabled) { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2); width: 100%; min-width: 0; min-height: var(--menu-item-h); height: auto; padding: 0 var(--space-2_5); border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-regular); text-align: left; }
-.actionPanel [role="group"] :is(button, label):not(ol button):hover { background: var(--row-hover); }
+.actionPanel [role="group"] :is(button, label):not(ol button, [data-compact] button),
+.actionPanel [role="group"] button:not(ol button, [data-compact] button):hover:not(:disabled) { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2); width: 100%; min-width: 0; min-height: var(--menu-item-h); height: auto; padding: 0 var(--space-2_5); border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-regular); text-align: left; }
+.actionPanel [role="group"] :is(button, label):not(ol button, [data-compact] button):hover { background: var(--row-hover); }
 .actionPanel [role="group"] button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .actionPanel [role="group"] :is(button, label, p) > svg { flex: none; color: var(--text-3); }
 .actionPanel [role="group"] button > svg + svg { margin-left: auto; }

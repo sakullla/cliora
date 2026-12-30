@@ -21,6 +21,8 @@ export interface DensityMetrics {
   row: number;
   /** --row-h-compact */
   rowCompact: number;
+  /** --row-h-detail, for a name above a second line of context. */
+  rowTwoLine: number;
   /** Two-line option in a picker, at the top level and nested under a parent. */
   rowDetail: number;
   rowDetailNested: number;
@@ -28,11 +30,11 @@ export interface DensityMetrics {
   rowGroup: number;
 }
 
-/** Heights JavaScript lays out with. The first four mirror tokens.css; a native test compares them. */
+/** Heights JavaScript lays out with. A native test checks shared heights against tokens.css. */
 export const DENSITY_METRICS: Record<InterfaceDensity, DensityMetrics> = {
-  compact: { control: 28, controlSmall: 24, row: 30, rowCompact: 26, rowDetail: 40, rowDetailNested: 36, rowGroup: 26 },
-  standard: { control: 36, controlSmall: 30, row: 44, rowCompact: 36, rowDetail: 52, rowDetailNested: 48, rowGroup: 32 },
-  relaxed: { control: 40, controlSmall: 34, row: 50, rowCompact: 40, rowDetail: 58, rowDetailNested: 54, rowGroup: 36 },
+  compact: { control: 28, controlSmall: 24, row: 30, rowCompact: 26, rowTwoLine: 40, rowDetail: 40, rowDetailNested: 36, rowGroup: 26 },
+  standard: { control: 36, controlSmall: 30, row: 44, rowCompact: 36, rowTwoLine: 60, rowDetail: 52, rowDetailNested: 48, rowGroup: 32 },
+  relaxed: { control: 40, controlSmall: 34, row: 50, rowCompact: 40, rowTwoLine: 66, rowDetail: 58, rowDetailNested: 54, rowGroup: 36 },
 };
 
 export interface InterfaceDensityState {

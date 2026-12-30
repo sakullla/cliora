@@ -10,8 +10,14 @@
 @container page (max-width: 760px) { .header { gap: var(--space-2); padding-inline: var(--space-3); } }
 /* Keep every section visible beside the expanded sidebar, including the last tab. */
 @container page (max-width: 640px) {
-  .header { display: grid; grid-template-columns: 1fr auto; padding-bottom: var(--space-2); }
+  .header { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding-bottom: var(--space-2); }
   .sectionTabs { grid-row: 2; grid-column: 1 / -1; }
+}
+/* Reserve the full English action width even on the shorter sections, so moving
+   between tabs doesn't move the focused control to a different row. */
+@container page (max-width: 880px) {
+  .header:lang(en) { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding-bottom: var(--space-2); }
+  .sectionTabs:lang(en) { grid-row: 2; grid-column: 1 / -1; }
 }
 
 .tabPanel { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
@@ -95,6 +101,12 @@
    Field labels sit one step below the group heading. */
 .editorFields { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 .editorFields .titleField { grid-column: 1 / -1; }
+.editorFields[hidden] { display: none; }
+@media (max-height: 640px) and (min-width: 620px) {
+  .fields.editorFields { grid-template-columns: minmax(188px, 1.3fr) repeat(2, minmax(0, 1fr)); }
+  .editorFields .titleField { grid-column: auto; }
+  .editorFields .groupTitle { display: none; }
+}
 .fields.editorFields > label, .fields.editorFields > .tags { color: var(--text-2); font-size: var(--fs-control); }
 @media (max-width: 560px) { .editorFields { grid-template-columns: minmax(0, 1fr); } }
 .fields label, .launchModeField, .tags, .body { display: grid; gap: var(--space-1_5); min-width: 0; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-medium); }

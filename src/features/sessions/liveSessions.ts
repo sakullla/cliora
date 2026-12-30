@@ -1,8 +1,9 @@
-import { useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 
 /** A running session as the workbench names it, for pages that only point at it. */
 export type LiveSession = {
   id: string;
+  targetId: string;
   title: string;
   toolId: string;
   directory: string;
@@ -30,6 +31,11 @@ export function publishLiveSessions(next: LiveSession[]) {
 
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
-export function useLiveSessions(): LiveSession[] {
-  return useSyncExternalStore(subscribe, () => current, () => EMPTY);
+const order = { waiting: 0, failed: 1, working: 2, idle: 3 };
+
+/** Changing hosts can precede the workbench's next publication by a frame. */
+export function useLiveSessions(targetId: string): LiveSession[] {
+  const sessions = useSyncExternalStore(subscribe, () => current, () => EMPTY);
+  return useMemo(() => sessions.filter(item => item.targetId === targetId)
+    .sort((a, b) => order[a.state] - order[b.state] || b.startedAt - a.startedAt), [sessions, targetId]);
 }

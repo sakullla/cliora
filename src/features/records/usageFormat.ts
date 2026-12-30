@@ -99,3 +99,51 @@ export function shortDate(ms: number | null) {
   if (date.getFullYear() === now.getFullYear()) return i18n.t('records.format.dayOfYear', { month: date.getMonth() + 1, day: date.getDate() });
   return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
 }
+
+
+export type TokenPart = ReturnType<typeof tokenParts>[number]['key'];
+export type UsageMetric = 'tokens' | 'cost' | 'requests' | 'cacheRate' | `native:${string}`;
+
+function promptTokens(totals: UsageTotals) {
+  return totals.input + totals.cacheRead + totals.cacheWrite;
+}
+
+/** Empty periods count as zero usage. An unreported reading has no value, so it cannot
+ * lower the average or turn an unpriced period into a zero-cost one. */
+export function periodValue(totals: UsageTotals, metric: UsageMetric, part: TokenPart | null = null): number | null {
+  if (metric === 'cacheRate') return promptTokens(totals) > 0 && knownTokens(totals) ? cacheHitRate(totals) : null;
+  if (!totals.usageRecords) return 0;
+  if (metric === 'tokens') return knownTokens(totals) ? totals[part ?? 'total'] : null;
+  if (metric === 'cost') return totals.cost;
+  if (metric === 'requests') return !totals.requests && totals.unknownRequestRecords > 0 ? null : totals.requests;
+  const unit = metric.slice(7);
+  return totals.nativeUsage?.some(item => item.unit === unit) ? nativeValue(totals, unit) : null;
+}
+
+export function trendSeries(buckets: readonly UsageBucket[], metric: UsageMetric, part: TokenPart | null, now: number) {
+  let peak: number | null = null;
+  let sum = 0;
+  let weight = 0;
+  let periods = 0;
+  const values = buckets.map(({ totals, start }) => {
+    const value = periodValue(totals, metric, part);
+    if (value === null) return null;
+    if (start <= now) {
+      // Cache hit rates must be weighted by prompt tokens, not averaged across hours.
+      sum += metric === 'cacheRate' ? totals.cacheRead : value;
+      weight += metric === 'cacheRate' ? promptTokens(totals) : 1;
+      periods++;
+    }
+    return value;
+  });
+  let high = 0;
+  for (let index = 0; index < values.length; index++) {
+    const value = values[index];
+    if (value !== null && value > high) { high = value; peak = index; }
+  }
+  const scale = metric === 'cacheRate'
+    ? { top: 1, ticks: [0, .25, .5, .75, 1] }
+    : niceScale(high);
+  if (metric === 'requests' || metric === 'tokens') scale.ticks = scale.ticks.filter(Number.isInteger);
+  return { values, peak, ...scale, average: weight ? sum / weight : null, periods };
+}

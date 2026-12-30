@@ -306,3 +306,30 @@ export function maskMcpArgs(args: string[]): string[] {
     return bounded(arg, argument);
   });
 }
+
+/**
+ * Native and proposed entries can have different adapter-specific shapes. Build
+ * a read-only copy for comparison, leaving the draft and host tokens untouched.
+ */
+export function mcpComparisonText(value: unknown): string {
+  function display(item: unknown, key: string, depth: number): unknown {
+    if (item == null || typeof item === 'boolean') return item;
+    if (depth > 48) return MASKED_VALUE;
+    if (typeof item === 'string') {
+      if (isSecretEntry(key, item)) return MASKED_VALUE;
+      return /^(?:url|uri|endpoint)$/i.test(key) ? maskMcpUrl(item) : maskMcpCommand(item);
+    }
+    if (isSensitiveName(key)) return MASKED_VALUE;
+    if (Array.isArray(item)) {
+      if (item.every(value => typeof value === 'string')) return maskMcpArgs(item);
+      return item.map(value => display(value, '', depth + 1));
+    }
+    if (typeof item !== 'object') return item;
+    const record = item as Record<string, unknown>;
+    const field = typeof record.key === 'string' ? record.key : record.name;
+    return Object.fromEntries(Object.entries(record).map(([name, value]) => [
+      name, display(value, name === 'value' && typeof field === 'string' ? field : name, depth + 1),
+    ]));
+  }
+  return JSON.stringify(display(value, '', 0), null, 2) ?? 'null';
+}

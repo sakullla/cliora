@@ -2,32 +2,34 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../components/Icon';
-import { FilterChip, IconButton, SearchField } from '../../components/ui';
+import { MatchedText } from '../../components/MatchedText';
+import { Button, FilterChip, IconButton, SearchField } from '../../components/ui';
 import { extractRemoteAgentFailure } from '../../lib/feedback';
 import { hostAddress, hostQuery, togglePinnedHost, useHostOrder } from '../../lib/hostList';
-import { useInterfaceDensity } from '../../lib/interfaceDensity';
+import { DENSITY_METRICS, useInterfaceDensity } from '../../lib/interfaceDensity';
 import { getRemoteHostResults, subscribeRemoteHostResults } from '../../lib/native';
 import { RemoteAgentRecovery } from '../remote/RemoteAgentRecovery';
 import type { RemoteTarget } from '../../types/remote';
+import type { PasswordStatus } from './RemoteHosts';
 import styles from './RemoteHostList.module.css';
 
 export type HostTest = { state: 'running' } | { state: 'ok'; detail: string } | { state: 'failed'; detail: string; error?: unknown };
 type HostState = 'running' | 'ok' | 'failed' | 'untested' | 'disabled';
 type Filter = 'all' | Exclude<HostState, 'running'>;
 
-const ROW = { compact: 36, standard: 40, relaxed: 44 } as const;
 /** Longer lists scroll inside the page and get a search, so what follows them stays in reach. */
 const INLINE_HOSTS = 8;
 const stateIcon: Partial<Record<HostState, IconName>> = { ok: 'check', failed: 'alert' };
 const stateKey = { running: 'testing', ok: 'statusOk', failed: 'statusFailed', untested: 'statusUntested', disabled: 'statusDisabled' } as const;
 
-export function RemoteHostList({ targets, tests, passwords, focusHost, onVisible, onTest, onCancelTest, onRecovery, onEdit, onRemove, onAgentImported }: {
+export function RemoteHostList({ targets, tests, passwords, focusHost, removing, onVisible, onTest, onCancelTest, onRecovery, onEdit, onRemove, onAgentImported }: {
   targets: RemoteTarget[];
   tests: Record<string, HostTest>;
   /** Whether a host has a saved password, for the hosts looked up so far. */
-  passwords: ReadonlyMap<string, boolean>;
+  passwords: ReadonlyMap<string, PasswordStatus>;
+  removing: string;
   /** The host to show and focus when the list appears, after its editor closed. */
-  focusHost: string | null;
+  focusHost: RemoteTarget | null;
   /** The hosts now on screen. */
   onVisible: (ids: string[]) => void;
   onTest: (target: RemoteTarget) => void;
@@ -45,9 +47,12 @@ export function RemoteHostList({ targets, tests, passwords, focusHost, onVisible
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   /** The row whose buttons are in the Tab order; the arrow keys move it. */
-  const [activeId, setActiveId] = useState<string | null>(focusHost);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const previousFocus = useRef<RemoteTarget | null>(null);
+  const rowHeight = DENSITY_METRICS[density].rowTwoLine;
   const scroller = useRef<HTMLDivElement>(null);
-  const focusWanted = useRef<{ id: string; action: string } | null>(focusHost ? { id: focusHost, action: 'edit' } : null);
+  const focusWanted = useRef<{ id: string; action: string } | null>(null);
   const long = targets.length > INLINE_HOSTS;
   // Hosts removed until few are left take the search away; it must not keep filtering unseen.
   const needle = long ? query : '';
@@ -70,7 +75,7 @@ export function RemoteHostList({ targets, tests, passwords, focusHost, onVisible
   const virtualizer = useVirtualizer({
     count: shown.length,
     getScrollElement: () => scroller.current,
-    estimateSize: () => ROW[density],
+    estimateSize: () => rowHeight,
     getItemKey: (index) => shown[index]?.id ?? index,
     overscan: 6,
     // The row with the keyboard focus stays mounted when it is scrolled out of view.
@@ -87,17 +92,31 @@ export function RemoteHostList({ targets, tests, passwords, focusHost, onVisible
   const visible = items.map((item) => shown[item.index]?.id).filter(Boolean).join('\n');
   useEffect(() => { if (visible) onVisible(visible.split('\n')); }, [visible, targets]);
 
+  useLayoutEffect(() => {
+    if (!focusHost || focusHost === previousFocus.current) return;
+    previousFocus.current = focusHost;
+    if (!shown.some(item => item.id === focusHost.id)) {
+      setQuery('');
+      setFilter('all');
+    }
+    focusWanted.current = { id: focusHost.id, action: 'edit' };
+    setActiveId(focusHost.id);
+  }, [focusHost, shown]);
+
   // Focus a row that may not be rendered yet: bring it into view, then take it on the render that has it.
   useEffect(() => {
     const wanted = focusWanted.current;
     if (!wanted) return;
     const index = shown.findIndex((target) => target.id === wanted.id);
-    if (index < 0) { focusWanted.current = null; return; }
+    if (index < 0) { if (!needle && shownFilter === 'all') focusWanted.current = null; return; }
     const button = scroller.current?.querySelector<HTMLElement>(`[data-index="${index}"] [data-host-action="${wanted.action}"]`);
     if (!button) { virtualizer.scrollToIndex(index); return; }
     focusWanted.current = null;
     button.focus({ preventScroll: true });
-    virtualizer.scrollToIndex(index);
+    virtualizer.scrollToIndex(index, { align: 'auto' });
+    requestAnimationFrame(() => {
+      if (button.isConnected && document.activeElement === button) button.closest('li')?.scrollIntoView({ block: 'nearest' });
+    });
   });
 
   function focusRow(index: number, action: string) {
@@ -106,11 +125,35 @@ export function RemoteHostList({ targets, tests, passwords, focusHost, onVisible
     focusWanted.current = { id: target.id, action };
     setActiveId(target.id);
     virtualizer.scrollToIndex(shown.indexOf(target));
+    const ready = scroller.current?.querySelector<HTMLElement>(`[data-index="${shown.indexOf(target)}"] [data-host-action="${action}"]`);
+    if (ready) {
+      focusWanted.current = null;
+      ready.focus({ preventScroll: true });
+      ready.closest('li')?.scrollIntoView({ block: 'nearest' });
+    }
   }
   function onKeyDown(event: KeyboardEvent<HTMLUListElement>) {
     const action = (event.target as HTMLElement).dataset.hostAction;
-    const steps: Record<string, number> = { ArrowDown: active + 1, ArrowUp: active - 1, PageDown: active + 10, PageUp: active - 10, Home: 0, End: shown.length - 1 };
-    if (!action || !(event.key in steps)) return;
+    if (!action || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (long && event.key === 'Escape' && (query || filter !== 'all')) {
+      event.preventDefault();
+      event.stopPropagation();
+      const selected = shown[active];
+      if (selected) focusWanted.current = { id: selected.id, action };
+      setQuery('');
+      setFilter('all');
+      return;
+    }
+    if (long && event.key === '/') {
+      event.preventDefault();
+      event.stopPropagation();
+      input.current?.focus();
+      input.current?.select();
+      return;
+    }
+    const step = Math.max(1, Math.floor((scroller.current?.clientHeight ?? rowHeight) / rowHeight) - 1);
+    const steps: Record<string, number> = { ArrowDown: active + 1, ArrowUp: active - 1, PageDown: active + step, PageUp: active - step, Home: 0, End: shown.length - 1 };
+    if (!Object.hasOwn(steps, event.key)) return;
     event.preventDefault();
     focusRow(steps[event.key], action);
   }
@@ -127,13 +170,25 @@ export function RemoteHostList({ targets, tests, passwords, focusHost, onVisible
 
   return <div className={styles.hosts}>
     {long && <div className={styles.tools}>
-      <SearchField className={styles.search} label={t('common.host.search')} placeholder={t('common.host.searchHint')} value={query} onChange={(value) => narrow(() => setQuery(value))} />
+      <SearchField className={styles.search} size="sm" pageSearch inputRef={input} label={t('common.host.search')}
+        placeholder={t('settings.remoteSsh.searchHint')} value={query} onChange={value => narrow(() => setQuery(value))}
+        onKeyDown={event => {
+          if (!shown.length || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+          if (!['Enter', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
+          event.preventDefault();
+          focusRow(event.key === 'ArrowUp' ? shown.length - 1 : 0, 'edit');
+        }} />
       <div className={styles.filters} role="group" aria-label={t('settings.remoteSsh.filterLabel')}>
         {(['all', 'ok', 'failed', 'untested', 'disabled'] as const).filter((item) => item === 'all' || item === filter || counts[item] > 0).map((item) =>
           <FilterChip key={item} size="sm" active={filter === item} count={counts[item]} onClick={() => narrow(() => setFilter(item))}>{t(item === 'all' ? 'settings.remoteSsh.filterAll' : `settings.remoteSsh.${stateKey[item]}`)}</FilterChip>)}
       </div>
     </div>}
-    {!shown.length && <p className={styles.noMatch} role="status">{t('common.host.noMatch')}</p>}
+    {!shown.length && <div className={styles.noMatch} role="status">{t('common.host.noMatch')}
+      <Button size="sm" onClick={() => {
+        narrow(() => { setQuery(''); setFilter('all'); });
+        input.current?.focus();
+      }}>{t('settings.remoteSsh.reset')}</Button>
+    </div>}
     <div ref={scroller} className={styles.scroller} data-long={long || undefined} hidden={!shown.length}>
       <ul className={styles.list} aria-label={t('settings.remoteSsh.hostsTitle')} style={{ height: virtualizer.getTotalSize() }} onKeyDown={onKeyDown}>
         {items.map((item) => {
@@ -150,21 +205,33 @@ export function RemoteHostList({ targets, tests, passwords, focusHost, onVisible
           const pinText = t(isPinned ? 'common.host.unpin' : 'common.host.pin');
           return <li key={item.key} ref={virtualizer.measureElement} data-index={item.index} className={styles.host} data-connection={state} aria-setsize={shown.length} aria-posinset={item.index + 1}
             style={{ transform: `translateY(${item.start}px)` }} onFocus={() => setActiveId(target.id)}>
-            <div className={styles.hostLine} style={{ minHeight: ROW[density] }}>
-              <span className={styles.hostGlyph} aria-hidden="true"><Icon name="server" size={15} /></span>
-              <strong title={target.name}>{target.name}</strong>
-              <span className={styles.address} title={[address, target.defaultPath].filter(Boolean).join('\n')}>{address}{target.defaultPath && <span className={styles.path}>{target.defaultPath}</span>}</span>
-              <span className={styles.state} data-state={state}>{stateIcon[state] && <Icon name={stateIcon[state]} size={12} />}{t(`settings.remoteSsh.${stateKey[state]}`)}</span>
+            <div className={styles.hostLine} style={{ minHeight: rowHeight }}>
+              <span className={styles.hostGlyph} data-pinned={isPinned || undefined} aria-hidden="true">
+                <Icon name={isPinned ? 'pin' : 'server'} size={15} />
+              </span>
+              <div className={styles.copy}>
+                <strong title={target.name}><MatchedText text={target.name} query={needle} /></strong>
+                <span className={styles.address} title={[address, target.defaultPath].filter(Boolean).join('\n')}>
+                  <MatchedText text={address} query={needle} />
+                  {target.defaultPath && <span className={styles.path}><MatchedText text={target.defaultPath} query={needle} /></span>}
+                </span>
+              </div>
+              <span className={styles.state} data-state={state}>
+                {stateIcon[state] && <Icon name={stateIcon[state]} size={12} />}{t(`settings.remoteSsh.${stateKey[state]}`)}
+              </span>
               <span className={styles.tail}>
-                <span className={styles.auth} data-missing={target.authMethod === 'password' && passwordSaved === false || undefined}>{target.authMethod === 'key' ? t('settings.remoteSsh.keyBadge') : passwordSaved === undefined ? '' : t(passwordSaved ? 'settings.remoteSsh.passwordSavedBadge' : 'settings.remoteSsh.passwordAskBadge')}</span>
+                <span className={styles.auth} data-missing={target.authMethod === 'password' && (passwordSaved === false || passwordSaved === 'failed') || undefined}>
+                  {target.authMethod === 'key' ? t('settings.remoteSsh.keyBadge') : passwordSaved === undefined ? '' : passwordSaved === 'failed'
+                    ? t('settings.remoteSsh.unknown') : t(passwordSaved ? 'settings.remoteSsh.passwordSavedBadge' : 'settings.remoteSsh.passwordAskBadge')}
+                </span>
                 <span className={styles.hostActions}>
                   {running
-                    ? <IconButton size="sm" tabIndex={tab} data-host-action="test" aria-label={t('settings.remoteSsh.cancelTest')} icon={<Icon name="close" size={14} />} onClick={() => onCancelTest(target.id)} />
-                    : <IconButton size="sm" tabIndex={tab} data-host-action="test" aria-label={t('settings.remoteSsh.test')} icon={<Icon name="refresh" size={14} />} onClick={() => onTest(target)} />}
-                  <IconButton size="sm" tabIndex={tab} data-host-action="pin" aria-pressed={isPinned} aria-label={`${pinText} ${target.name}`} title={pinText} icon={<Icon name="pin" size={14} />} onClick={() => togglePinnedHost(target.id)} />
-                  <IconButton size="sm" tabIndex={tab} data-host-action="recovery" aria-label={`${t('settings.remoteSsh.writeRecoveryAction')} ${target.name}`} title={t('settings.remoteSsh.writeRecoveryAction')} data-remote-write-recovery-trigger={target.id} icon={<Icon name="records" size={14} />} onClick={() => onRecovery(target)} />
-                  <IconButton size="sm" tabIndex={tab} data-host-action="edit" aria-label={`${t('settings.remoteSsh.edit')} ${target.name}`} title={t('settings.remoteSsh.edit')} icon={<Icon name="pencil" size={14} />} onClick={() => onEdit(target)} />
-                  <IconButton size="sm" tabIndex={tab} data-host-action="delete" className={styles.danger} aria-label={`${t('settings.remoteSsh.delete')} ${target.name}`} title={t('settings.remoteSsh.delete')} icon={<Icon name="trash" size={14} />} onClick={() => void remove(target, item.index)} />
+                    ? <IconButton size="sm" tabIndex={tab} disabled={removing === target.id} data-host-action="test" aria-label={t('settings.remoteSsh.cancelTest')} icon={<Icon name="close" size={14} />} onClick={() => onCancelTest(target.id)} />
+                    : <IconButton size="sm" tabIndex={tab} disabled={removing === target.id} data-host-action="test" aria-label={t('settings.remoteSsh.test')} icon={<Icon name="refresh" size={14} />} onClick={() => onTest(target)} />}
+                  <IconButton size="sm" tabIndex={tab} disabled={removing === target.id} data-host-action="pin" aria-pressed={isPinned} aria-label={`${pinText} ${target.name}`} title={pinText} icon={<Icon name="pin" size={14} />} onClick={() => togglePinnedHost(target.id)} />
+                  <IconButton size="sm" tabIndex={tab} disabled={removing === target.id} data-host-action="recovery" aria-label={`${t('settings.remoteSsh.writeRecoveryAction')} ${target.name}`} title={t('settings.remoteSsh.writeRecoveryAction')} data-remote-write-recovery-trigger={target.id} icon={<Icon name="records" size={14} />} onClick={() => onRecovery(target)} />
+                  <IconButton size="sm" tabIndex={tab} disabled={removing === target.id} data-host-action="edit" aria-label={`${t('settings.remoteSsh.edit')} ${target.name}`} title={t('settings.remoteSsh.edit')} icon={<Icon name="pencil" size={14} />} onClick={() => onEdit(target)} />
+                  <IconButton size="sm" tabIndex={tab} disabled={!!removing} data-host-action="delete" className={styles.danger} aria-label={`${t('settings.remoteSsh.delete')} ${target.name}`} title={t('settings.remoteSsh.delete')} icon={<Icon name="trash" size={14} />} onClick={() => void remove(target, item.index)} />
                 </span>
               </span>
             </div>

@@ -1,6 +1,7 @@
 /* One section of the library, edge to edge in the page: the list on the left, the current item on the
    right. Both scroll on their own, so the search, the filters and the item's actions stay in view. */
 .split { --library-w: clamp(296px, 31%, 388px); display: grid; flex: 1 1 auto; grid-template-rows: minmax(0, 1fr); grid-template-columns: var(--library-w) minmax(0, 1fr); min-width: 0; min-height: 0; }
+.split[data-pending] :is(.list, .detailColumn, .footer) { opacity: .64; cursor: progress; }
 .split[data-bare] { grid-template-columns: minmax(0, 1fr); }
 .listColumn { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface-2); }
 .split[data-bare] > .listColumn { background: var(--surface); }
@@ -70,3 +71,26 @@
   .split[data-opened]:not([data-bare]) > .listColumn { display: none; }
   .back { display: inline-flex; flex: none; align-self: flex-start; margin: var(--space-2) var(--space-2) 0; }
 }
+
+.reader { min-width: 0; }
+.matches {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+  padding-block: var(--space-0_5);
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+  background: var(--surface);
+}
+.matches > span { margin-right: var(--space-1); }
+.text mark {
+  border-radius: var(--radius-2xs);
+  background: color-mix(in srgb, var(--warning) 28%, transparent);
+  color: inherit;
+}
+.text mark[data-current] { background: var(--accent); color: var(--on-accent); }

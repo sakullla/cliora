@@ -33,7 +33,7 @@ test('a saved preference is kept and anything else means automatic', () => {
 });
 
 test('the heights JavaScript lays out with match the stylesheet at every density', () => {
-  const mirrored = { control: '--control-h', controlSmall: '--control-h-sm', row: '--row-h', rowCompact: '--row-h-compact' };
+  const mirrored = { control: '--control-h', controlSmall: '--control-h-sm', row: '--row-h', rowCompact: '--row-h-compact', rowTwoLine: '--row-h-detail' };
   for (const [density, metrics] of Object.entries(DENSITY_METRICS)) {
     for (const [name, token] of Object.entries(mirrored)) assert.equal(`${metrics[name]}px`, css[density][token], `${density} ${token}`);
   }

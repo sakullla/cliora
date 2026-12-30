@@ -117,6 +117,12 @@ test('the list and the open entry mask credentials in arguments and addresses, a
   await expect(list(page).getByRole('listitem').filter({ hasText: 'remote-service' })).toContainText('https://••••••@example.test/mcp?token=••••••&team=orchard');
   const readable = () => page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll('[title], [aria-label]')].map(node => `${node.getAttribute('title')} ${node.getAttribute('aria-label')}`)].join('\n'));
   expect(await readable()).not.toContain('canary');
+  const search = page.locator('[data-document-shell] [data-page-search]');
+  await search.fill('canary');
+  await expect(page.locator('[data-resources] button')).toHaveCount(0);
+  await search.fill('orchard remote');
+  await expect(row(page, 'remote-service').locator('mark')).toHaveText(['remote', 'orchard']);
+  await search.press('Escape');
   await row(page, 'remote-service').click();
   await expect(card(page, 'remote-service')).toContainText('team=orchard');
   expect(await readable()).not.toContain('canary');

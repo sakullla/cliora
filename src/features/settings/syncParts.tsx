@@ -26,6 +26,21 @@ export function endpointHost(endpoint: string | null | undefined) {
   try { return new URL(endpoint).host; } catch { return ''; }
 }
 
+/** Match the schemes and address fields accepted by portable::sync::endpoint. */
+export function webdavAddressError(raw: string) {
+  const value = raw.trim();
+  if (!value) return null;
+  try {
+    if (!/^https?:\/\/[^/\\\s]/i.test(value) || value.includes('\\')) return 'settings.webdav.endpointInvalid';
+    const url = new URL(value);
+    if (url.username || url.password || value.includes('?') || value.includes('#')) return 'settings.webdav.endpointPrivate';
+    if (url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return 'settings.webdav.endpointInsecure';
+    return null;
+  } catch {
+    return 'settings.webdav.endpointInvalid';
+  }
+}
+
 export function Notice({ tone, children, onDismiss }: { tone: 'error' | 'success' | 'info' | 'warning'; children: ReactNode; onDismiss?: () => void }) {
   const { t } = useTranslation();
   const icon: IconName = tone === 'error' ? 'alert' : tone === 'success' ? 'check' : tone === 'warning' ? 'alert' : 'info';
@@ -37,7 +52,7 @@ export function Notice({ tone, children, onDismiss }: { tone: 'error' | 'success
 }
 
 /** One passphrase input with a reveal toggle and an optional length meter toward the minimum. */
-export function PassphraseField({ label, value, onChange, placeholder, autoComplete, onEnter, meter, hint, autoFocus }: {
+export function PassphraseField({ label, value, onChange, placeholder, autoComplete, onEnter, meter, hint, autoFocus, disabled }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
@@ -45,6 +60,7 @@ export function PassphraseField({ label, value, onChange, placeholder, autoCompl
   autoComplete: string;
   onEnter?: () => void;
   meter?: boolean;
+  disabled?: boolean;
   hint?: ReactNode;
   autoFocus?: boolean;
 }) {
@@ -56,13 +72,13 @@ export function PassphraseField({ label, value, onChange, placeholder, autoCompl
     <label htmlFor={id}>{label}</label>
     <div className={styles.secret}>
       <span className={styles.fieldIcon} aria-hidden="true"><Icon name="lock" size={16} /></span>
-      <input id={id} type={reveal ? 'text' : 'password'} value={value} autoComplete={autoComplete} placeholder={placeholder} autoFocus={autoFocus} spellCheck={false}
+      <input id={id} disabled={disabled} aria-describedby={hint ? `${id}-hint` : undefined} type={reveal ? 'text' : 'password'} value={value} autoComplete={autoComplete} placeholder={placeholder} autoFocus={autoFocus} spellCheck={false}
         onChange={(event) => onChange(event.target.value)}
-        onKeyDown={(event) => { if (event.key === 'Enter' && onEnter) { event.preventDefault(); onEnter(); } }} />
-      <IconButton size="sm" className={styles.reveal} aria-label={reveal ? t('settings.migration.hidePassword') : t('settings.migration.showPassword')} aria-pressed={reveal} icon={<Icon name={reveal ? 'eyeOff' : 'eye'} size={16} />} onClick={() => setReveal((current) => !current)} />
+        onKeyDown={(event) => { if (event.key === 'Enter' && onEnter && !event.repeat && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); onEnter(); } }} />
+      <IconButton size="sm" disabled={disabled} className={styles.reveal} aria-label={reveal ? t('settings.migration.hidePassword') : t('settings.migration.showPassword')} aria-pressed={reveal} icon={<Icon name={reveal ? 'eyeOff' : 'eye'} size={16} />} onClick={() => setReveal((current) => !current)} />
     </div>
     {meter && <div className={styles.meter} data-ok={ratio >= 1 || undefined} aria-hidden="true"><span style={{ width: `${Math.round(ratio * 100)}%` }} /></div>}
-    {hint && <small className={styles.fieldHint} data-ok={meter && ratio >= 1 ? '' : undefined}>{hint}</small>}
+    {hint && <small id={`${id}-hint`} className={styles.fieldHint} data-ok={meter && ratio >= 1 ? '' : undefined}>{hint}</small>}
   </div>;
 }
 
@@ -72,9 +88,9 @@ export function TextField({ label, icon, hint, ...input }: { label: string; icon
     <label htmlFor={id}>{label}</label>
     <div className={styles.secret}>
       <span className={styles.fieldIcon} aria-hidden="true"><Icon name={icon} size={16} /></span>
-      <input id={id} spellCheck={false} {...input} />
+      <input id={id} spellCheck={false} aria-describedby={hint ? `${id}-hint` : undefined} {...input} />
     </div>
-    {hint && <small className={styles.fieldHint}>{hint}</small>}
+    {hint && <small id={`${id}-hint`} className={styles.fieldHint}>{hint}</small>}
   </div>;
 }
 

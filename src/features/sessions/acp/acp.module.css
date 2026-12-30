@@ -303,11 +303,15 @@ details[open] > summary > .disclosure,
   transition: none;
 }
 .timelineInner[data-empty] { flex: 1 0 auto; }
-@media (max-height: 620px) {
+@container acp-body (max-height: 580px) {
   .timeline { --find-offset: var(--space-2); padding-block: var(--space-2); scroll-padding-bottom: var(--space-2); }
   .plan[open] > .planHead { min-height: var(--control-h-sm); }
 }
-.timeline:has(> .timelineInner[data-empty]) { padding-bottom: 0; }
+@container acp-body (max-height: 340px) {
+  .timeline { padding-block: 0; --find-offset: 0px; }
+  .timelineFrame::before, .timelineFrame::after { content: none; }
+}
+.timeline:has(> .timelineInner[data-empty]) { padding-block: 0; }
 .timelineFrame[data-find-match] .timeline { padding-top: var(--find-offset); }
 .timelineInner > * { min-width: 0; }
 /* Keep native scroll anchoring off the growing/streaming tail row and its descendants so
@@ -353,7 +357,8 @@ details[open] > summary > .disclosure,
    `.timeline` clientHeight (no 36px flicker loop), and it never covers the input card. */
 .jumpFloat {
   position: absolute; inset-inline: var(--space-2); bottom: var(--space-2_5); z-index: var(--z-acp-sticky);
-  display: flex; align-items: center; justify-content: center; gap: var(--space-1);
+  display: flex; align-items: center; justify-content: flex-end; gap: var(--space-1);
+  max-width: calc(var(--acp-column, 860px) + 360px); margin-inline: auto;
   pointer-events: none; container-type: inline-size;
 }
 .earlierTurnsBar {
@@ -369,27 +374,88 @@ details[open] > summary > .disclosure,
 }
 .earlierTurnsBtn:hover { border-color: var(--line-strong); background: var(--acp-process-hover); color: var(--text); }
 .toolStepStack { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.timelineFrame:has(.timelineInner[data-empty]) { container: first-turn / size; }
+.timelineFrame:has(.timelineInner[data-empty])::before,
+.timelineFrame:has(.timelineInner[data-empty])::after { content: none; }
 .emptyState {
-  display: flex; flex: 1 1 auto; flex-direction: column; align-items: center; justify-content: center;
-  min-width: 0; gap: var(--space-2); padding: var(--space-4);
-  text-align: center; color: var(--text-2);
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  gap: var(--space-1);
+  padding: var(--space-4);
+  text-align: center;
+  color: var(--text-2);
 }
+.emptyLogo { display: grid; place-items: center; margin-bottom: var(--space-3); }
+.emptyLogo :global(.tool-logo) { border-radius: var(--radius-lg); }
 .emptyTitle {
-  margin: 0; color: var(--text); font-family: var(--font-display);
-  font-size: var(--fs-page); font-weight: var(--fw-semibold); line-height: 1.35; overflow-wrap: anywhere;
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: var(--fs-page);
+  font-weight: var(--fw-semibold);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .emptyDir, .emptyTrigger {
-  display: inline-flex; align-items: center; gap: var(--space-1_5); min-width: 0; max-width: 100%;
-  padding: 0 var(--space-2_5); min-height: var(--control-h-sm);
-  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2);
-  font: inherit; font-size: var(--fs-caption); font-weight: var(--fw-medium); cursor: pointer;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--control-h-sm);
+  padding: 0 var(--space-2_5);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
 }
-.emptyDir { cursor: copy; color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-regular); }
+.emptyDir { cursor: copy; color: var(--text-3); font-weight: var(--fw-regular); }
 .emptyDir > span[dir] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .emptyDir > svg, .emptyTrigger > svg { flex: none; }
-.emptyDir:hover:not(:disabled), .emptyTrigger:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
-.emptyTriggers { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-1); margin-top: var(--space-2); }
+.emptyTriggers { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); margin-top: var(--space-3); }
+.emptyTrigger {
+  min-height: var(--control-h);
+  padding: 0 var(--space-3);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--fs-control);
+}
+.emptyTrigger > svg { color: var(--text-2); }
+.emptyDir:hover:not(:disabled), .emptyTrigger:hover:not(:disabled) { background: var(--row-hover); color: var(--text); box-shadow: none; }
+.emptyTrigger:hover:not(:disabled) > svg { color: var(--accent-ink); }
+.emptyDir:focus-visible, .emptyTrigger:focus-visible { outline: var(--focus-ring); }
+.copyResult { flex: none; display: inline-flex; align-items: center; gap: var(--space-1); color: var(--success); }
+.copyResult[data-result='failed'] { color: var(--danger); }
+/* The same welcome is used in a full window and a quarter of a split. */
+@container first-turn (max-height: 276px) or (max-width: 490px) {
+  .emptyState { padding: var(--space-2); }
+  .emptyLogo { display: none; }
+  .emptyTitle { font-size: var(--fs-title); }
+  .emptyTriggers { margin-top: var(--space-1); gap: var(--space-1); }
+  .emptyTrigger { min-height: var(--control-h-sm); padding-inline: var(--space-2); font-size: var(--fs-caption); }
+}
+@container first-turn (max-height: 148px) {
+  .emptyState { gap: 0; padding-block: var(--space-1); }
+  .emptyTriggers { margin-top: 0; }
+}
+@container first-turn (max-height: 108px) {
+  .emptyState:has(.emptyTriggers) .emptyTitle {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+}
+@container first-turn (max-height: 75px) {
+  .emptyState:has(.emptyTriggers) .emptyDir { display: none; }
+  .emptyState { padding-block: 0; }
+}
 .jumpLatest {
   pointer-events: auto;
   display: inline-flex; align-items: center; gap: var(--space-1_5); max-width: calc(100% - var(--space-4)); min-height: 30px; padding: 0 var(--space-3_5);
@@ -402,7 +468,14 @@ details[open] > summary > .disclosure,
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .jumpLatest > svg { color: var(--accent); }
-.jumpFloat[data-finding] { justify-content: flex-end; }
+/* Keep the full label where there is a gutter. In a narrow pane or while
+   searching, leave the middle of the reading column free. */
+@container (max-width: 1090px) {
+  .jumpLatest { justify-content: center; min-width: var(--control-h-sm); padding-inline: var(--space-2); }
+  .jumpLatest > span:first-of-type {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+}
 .jumpFloat[data-finding] .jumpLatest { padding-inline: var(--space-2); }
 .jumpFloat[data-finding] .jumpLatest > span:first-of-type {
   position: absolute;
@@ -435,6 +508,15 @@ details[open] > summary > .disclosure,
 }
 /* The shared fold button under a message, an output or a note: quiet, and in line with the text. */
 .contentFold { flex: none; align-self: flex-start; font-size: var(--fs-micro); }
+.message:has([data-acp-reply-outline]:not([hidden])) .replyStart { display: none; }
+.replyStart {
+  display: inline-flex; gap: var(--space-1); align-items: center;
+  min-height: var(--control-h-sm); padding-inline: var(--space-1_5);
+  border: 0; background: transparent; color: var(--text-2); cursor: pointer;
+  font: inherit;
+}
+.replyStart:hover { color: var(--text); }
+.replyStart:focus-visible { outline: var(--focus-ring); }
 .messageHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 26px; }
 .roleLabel {
   display: inline-flex; align-items: center; gap: var(--space-2);
@@ -1004,6 +1086,7 @@ details[open] > summary > .disclosure,
 .processPager { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-top: var(--space-1); }
 
 .step {
+  --step-lead: calc(11px + 18px + 2 * var(--space-1_5));
   display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1_5); min-width: 0;
   border: 0; border-radius: var(--radius-sm);
   transition: background-color var(--fast) var(--ease);
@@ -1038,7 +1121,7 @@ details[open] > summary > .disclosure,
 .stepSummary[data-failed-hint] { color: color-mix(in srgb, var(--danger) 82%, var(--text-2)); }
 /* A failed step: the command alone on its line, so a long one gives way there; then the reason
    whole and the path in the room beside it, never less than a readable part. */
-.stepToggle:has(> [data-failed-hint]) { --step-lead: calc(11px + 18px + 2 * var(--space-1_5)); flex-wrap: wrap; row-gap: 0; }
+.stepToggle:has(> [data-failed-hint]) { flex-wrap: wrap; row-gap: 0; }
 .stepToggle:has(> [data-failed-hint]) > .stepTitle { flex: 1 0 calc(100% - var(--step-lead) - 1px); max-width: calc(100% - var(--step-lead) - 1px); }
 .stepToggle > .stepSummary[data-failed-hint] { max-width: calc(100% - var(--step-lead)); margin-left: var(--step-lead); }
 .stepSummary[data-failed-hint] + .stepSummary { flex: 1 1 min(14ch, 40%); }
@@ -2145,8 +2228,17 @@ button.autoApproveRow:hover .autoApproveSubject,
 .diffDrawerErrorMain { display: inline-flex; align-items: flex-start; gap: var(--space-1_5); flex: 1 1 14em; min-width: 0; }
 .diffDrawerErrorMain > svg { flex: none; margin-top: var(--space-0_5); }
 .diffDrawerErrorActions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; }
-.diffDrawerBody { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
+.diffDrawerBody {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
 .diffDrawerSidebar {
+  grid-area: 1 / 1 / -1 / 2;
   display: flex; flex: none; flex-direction: column; width: 200px; min-width: 0; min-height: 0;
   border-right: 1px solid var(--line);
   background: color-mix(in srgb, var(--acp-surface-subtle) 36%, var(--acp-canvas));
@@ -2189,6 +2281,7 @@ button.autoApproveRow:hover .autoApproveSubject,
 .diffDrawerFileItem:focus-within .diffDrawerFileHoverActions { opacity: 1; pointer-events: auto; }
 @media (hover: none) { .diffDrawerFileHoverActions { position: static; transform: none; background: transparent; padding: 0 var(--space-1) 0 0; opacity: 1; pointer-events: auto; } }
 .diffDrawerContent {
+  grid-area: 2 / 2;
   display: flex; flex: 1 1 auto; flex-direction: column; gap: var(--space-2_5); min-width: 0; min-height: 0;
   overflow-y: auto; overscroll-behavior: contain; padding: var(--space-2_5) var(--space-3);
   scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
@@ -2235,6 +2328,7 @@ button.autoApproveRow:hover .autoApproveSubject,
   background: color-mix(in srgb, var(--warning) 32%, transparent);
   color: inherit;
 }
+.diffText[data-diff-find-current] .findMark,
 .timeline mark[data-find-current] {
   color: var(--on-accent);
   background: var(--accent);
@@ -2270,11 +2364,6 @@ button.autoApproveRow:hover .autoApproveSubject,
 /* Medium / split panes: fluid full-width column. */
 @container acp-body (max-width: 900px) {
   .plan, .timelineInner, .statusDock { max-width: none; }
-}
-
-@container acp-body (max-width: 680px) {
-  .diffDrawerBody[data-has-sidebar] { flex-direction: column; }
-  .diffDrawerSidebar { width: 100%; max-height: 150px; border-right: 0; border-bottom: 1px solid var(--line); }
 }
 
 /* The phase line under the timeline (R4, R21): single calm frameless status line with soft pulse and elapsed time. */
@@ -2342,6 +2431,30 @@ button.autoApproveRow:hover .autoApproveSubject,
   .step > .workItemStop > span { display: none; }
   .step > .workItemStop > svg { display: block; }
   .stepStatusWord { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+/* A filter narrows the list to commands which may differ only in a trailing
+   argument. The name gets a full line and its matching file or reason follows. */
+[data-acp-steps-list][data-filtered] .step > .stepToggle {
+  display: grid;
+  grid-template-columns: 11px 18px minmax(0, 1fr);
+  flex-basis: 100%;
+  row-gap: var(--space-0_5);
+  padding-right: var(--space-7);
+}
+[data-acp-steps-list][data-filtered] .step > .stepToggle > :is(.stepTitle, .stepSummary, .stepPreview) {
+  display: -webkit-box;
+  grid-column: 3;
+  max-width: 100%;
+  margin-left: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+[data-acp-steps-list][data-filtered] .step > .stepStatus {
+  margin-left: calc(var(--step-lead) + var(--space-1));
+  line-height: 1.5;
 }
 @container acp-step (max-width: 340px) {
   .step > .stepTime { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }

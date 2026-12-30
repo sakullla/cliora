@@ -182,7 +182,7 @@ export function useRunningSend(session: AcpSessionSnapshot, writable: boolean, z
     </svg>;
   }
 
-  function control(submit: () => void, disabled: boolean, mobile = false) {
+  function control(submit: () => void, disabled: boolean, hint: string, mobile = false) {
     const next = selected === 'queue' ? alternative : 'queue';
     const change = next ? copy.switchTo.replace('{{mode}}', labels[next]) : undefined;
     return <span className={styles.group} data-send-mode={selected} data-mobile={mobile || undefined}>
@@ -191,6 +191,8 @@ export function useRunningSend(session: AcpSessionSnapshot, writable: boolean, z
         className={styles.main}
         disabled={disabled}
         data-acp-enqueue=""
+        title={hint}
+        aria-keyshortcuts="Enter"
         data-send-mode={selected}
         data-testid={mobile ? 'acp-enqueue-btn' : undefined}
         onClick={submit}

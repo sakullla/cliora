@@ -329,6 +329,8 @@ test("remote target identity, write recovery, and cache isolation", async () => 
     const imported = await native.importLocalRemoteAgent('/tmp/agent.tar.gz');
     assert.equal(imported.target, 'x86_64-unknown-linux-musl');
 
+    await native.testRemoteTarget({ ...winTarget, host: 'draft.invalid', updatedAt: 0 });
+    assert.equal(getRemoteHostPlatform('win-host'), null, 'an unsaved probe cannot set the platform before listing');
     await native.testRemoteTarget(winTarget);
     const platform = getRemoteHostPlatform('win-host');
     assert.equal(platform.os, 'windows');
@@ -365,7 +367,7 @@ test("remote target identity, write recovery, and cache isolation", async () => 
     return name === 'list_remote_directories' ? { parent: '/', items: [], truncated: false } : { reachable: true };
   };
   try {
-    const { native, subscribeRemoteIdentity, getRemoteHostResults } = await loadNative();
+    const { native, subscribeRemoteIdentity, getRemoteHostResults, getRemoteHostPlatform } = await loadNative();
     // The module is shared with the tests above.
     const results = () => [...getRemoteHostResults()].filter(([id]) => id.startsWith('scale-'));
     let notified = 0;
@@ -393,6 +395,9 @@ test("remote target identity, write recovery, and cache isolation", async () => 
     // An unsaved draft says nothing about the saved host.
     failure = null;
     await native.testRemoteTarget({ ...renamed[5], host: '192.0.2.9', updatedAt: 0 });
+    assert.equal(getRemoteHostPlatform('scale-5'), null, 'a draft cannot set its saved host platform');
+    await native.testRemoteTarget({ ...renamed[5], host: '192.0.2.9', updatedAt: 3 });
+    assert.equal(getRemoteHostPlatform('scale-5'), null, 'a superseded revision cannot set its saved host platform');
     assert.deepEqual(results(), [['scale-1', 'ok'], ['scale-2', 'failed']]);
     // A changed connection makes the old result meaningless, and so does deleting the host.
     hosts[1] = { ...hosts[1], host: '192.0.2.8', updatedAt: 6 };

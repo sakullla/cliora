@@ -225,6 +225,20 @@ test('line comments can be added with Ctrl+Enter, edited and deleted, and "send 
   await drawer.locator('[data-diff-comment-save]').click();
   await expect(drawer.locator('[data-diff-comment-card]')).toHaveCount(2);
   await expect(drawer.locator('[data-acp-diff-comments-count]')).toContainText('2 条批注');
+  const clear = drawer.locator('[data-acp-diff-comments-clear]');
+  await clear.click();
+  await expect(clear).toHaveAttribute('data-confirming', '');
+  await clear.press('Escape');
+  await expect(clear).not.toHaveAttribute('data-confirming', '');
+  // Model an update without moving focus. An old confirmation cannot remove
+  // the revised batch, even when its size stays the same.
+  await card.last().locator('[data-diff-comment-edit]').click();
+  await drawer.locator('[data-diff-comment-edit-input]').fill('更新的临时意见');
+  await clear.click();
+  await expect(clear).toHaveAttribute('data-confirming', '');
+  await drawer.locator('[data-diff-comment-edit-save]').dispatchEvent('click');
+  await expect(card.last()).toContainText('更新的临时意见');
+  await expect(clear).not.toHaveAttribute('data-confirming', '');
   await drawer.locator('[data-acp-diff-comments-send]').click();
   await expect(reviewDraft).toHaveValue(/临时意见/);
   expect((await reviewDraft.inputValue()).match(/## Diff Review/g)).toHaveLength(1);
@@ -382,4 +396,264 @@ test('the process line keeps its count when the session changed other files too'
   await openWorkbench(page);
   await expect(page.locator('[data-tool="inspector"]')).toContainText('2');
   await expect(page.locator('[data-acp-process-files-link]')).toContainText('改动 1 个文件');
+});
+
+test('file filtering follows the review scope and keyboard choices across sidebar, tabs and overview', async ({ page }) => {
+  const paths = ['home', 'tools', 'settings', 'history', 'library', 'sessions'].flatMap(folder =>
+    ['index.ts', 'Layout.module.css', 'Search.tsx'].map(name => `C:/work/src/${folder}/${name}`));
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, {
+    conversations: [diffSnapshot()],
+    worktreeChanges: {
+      available: true, branch: 'feat/filter-files',
+      files: paths.map(path => ({ path, change: 'modify', added: 1, removed: 1, untracked: false })),
+    },
+    worktreeDiffs: Object.fromEntries(paths.map(path => [path, {
+      path, change: 'modify', oldText: SAMPLE_OLD, newText: SAMPLE_NEW, binary: false, truncated: false, unifiedPatch: null,
+    }])),
+  });
+  await openWorkbench(page);
+  await page.locator('[data-tool="inspector"]').click();
+  const inspector = page.locator('[data-acp-inspector]');
+  await inspector.locator('[data-acp-inspector-scopes]').getByRole('radio', { name: /工作树|Git/i }).click();
+  const search = inspector.locator('[data-acp-inspector-filter] input');
+  const matches = inspector.locator('[data-acp-inspector-file]');
+  await search.fill('index src\\settings');
+  await expect(matches).toHaveCount(1);
+  await expect(matches).toHaveAttribute('data-acp-inspector-file', 'C:/work/src/settings/index.ts');
+  await expect(matches.locator('[data-file-part="name"] mark')).toHaveText('index');
+  await expect(matches.locator('[data-file-part="folder"] mark')).toContainText(['src', 'settings']);
+  await search.press('ArrowDown');
+  await expect(matches).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(search).toBeFocused();
+  await search.fill('settings');
+  await search.press('Enter');
+  const drawer = inspector.locator('[data-acp-diff-drawer]');
+  const field = drawer.locator('[data-acp-diff-drawer-filter]');
+  const title = drawer.locator('[data-acp-diff-toolbar-path]');
+  const counter = drawer.locator('[data-acp-diff-drawer-counter]');
+  await expect(field).toHaveValue('settings');
+  await expect(title).toHaveAttribute('title', 'C:/work/src/settings/index.ts');
+  await expect(counter).toHaveText('1 / 3');
+
+  // Filtering should not replace the current review with a different file until asked.
+  await field.fill('library');
+  await expect(counter).toHaveText('3 个文件');
+  await expect(title).toHaveAttribute('title', 'C:/work/src/settings/index.ts');
+  await field.dispatchEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', isComposing: true, bubbles: true });
+  await expect(title).toHaveAttribute('title', 'C:/work/src/settings/index.ts');
+  await field.press('ArrowDown');
+  await expect(title).toHaveAttribute('title', 'C:/work/src/library/index.ts');
+  await expect(field).toBeFocused();
+  await field.fill('index history');
+  await drawer.locator('[data-acp-diff-drawer-next]').click();
+  await expect(title).toHaveAttribute('title', 'C:/work/src/history/index.ts');
+  await expect(counter).toHaveText('1 / 1');
+  await field.fill('tools');
+  await field.press('ArrowUp');
+  await expect(title).toHaveAttribute('title', 'C:/work/src/tools/Search.tsx');
+  await expect(field).toBeFocused();
+  await field.evaluate((node: HTMLInputElement) => node.setSelectionRange(1, 4));
+
+  await page.setViewportSize({ width: 720, height: 480 });
+  const narrow = drawer.locator('[data-acp-diff-strip-filter]');
+  await expect(narrow).toHaveValue('tools');
+  await expect(narrow).toBeFocused();
+  expect(await narrow.evaluate((node: HTMLInputElement) => node.value.slice(node.selectionStart!, node.selectionEnd!))).toBe('ool');
+  await narrow.press('Enter');
+  const tab = drawer.getByRole('tab', { selected: true });
+  await expect(tab).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(title).toHaveAttribute('title', 'C:/work/src/tools/Layout.module.css');
+  await expect(tab).toBeFocused();
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await expect(drawer.getByRole('listbox')).toBeFocused();
+  await expect(field).toHaveValue('tools');
+  await drawer.locator('[data-acp-inspector-back]').click();
+  await expect(search).toHaveValue('tools');
+  await expect(matches).toHaveCount(3);
+  await expect(matches.nth(1)).toBeFocused();
+  await page.keyboard.press('Home');
+  await expect(matches.first()).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(search).toBeFocused();
+  await search.press('Escape');
+  await expect(matches).toHaveCount(paths.length);
+});
+
+test('find in a long patch reaches virtualized rows past the first page and wraps without stealing focus', async ({ page }) => {
+  const path = 'C:/work/src/values.ts';
+  const lines = Array.from({ length: 650 }, (_, index) => `export const value${index} = ${index};`);
+  lines[0] = 'export const Needle = "Needle";';
+  lines[639] = 'export const needle = "last";';
+  await installAcpMock(page, {
+    ...REVIEW_MOCK,
+    reviewFiles: { [path]: { baseText: '', currentText: lines.join('\n') } },
+  });
+  await openWorkbench(page);
+  const drawer = await openFileDrawer(page, path);
+  const virtual = drawer.locator('[data-virtualized="true"]');
+  await expect(virtual).toBeVisible();
+  await drawer.press('Control+f');
+  const find = drawer.locator('[data-acp-diff-find]');
+  const input = find.locator('input');
+  const current = drawer.locator('[data-diff-find-current]');
+  await expect(input).toBeFocused();
+  await input.fill('Needle');
+  await expect(find.getByRole('status')).toHaveText('1 / 2 行');
+  await expect(current.locator('mark')).toHaveCount(2);
+  await input.press('F3');
+  await expect(current).toContainText('last');
+  await expect(current.locator('mark')).toBeInViewport();
+  await expect(input).toBeFocused();
+  await expect.poll(() => virtual.locator('[role="row"]').count()).toBeLessThan(100);
+  await input.press('Enter');
+  await expect(current).toContainText('Needle');
+  await expect(current.locator('mark').first()).toBeInViewport();
+  await input.press('Shift+Enter');
+  await expect(current.locator('mark')).toBeInViewport();
+  await find.getByRole('button', { name: '区分大小写' }).click();
+  await expect(find.getByRole('status')).toHaveText('1 / 1 行');
+  await expect(current).toContainText('Needle');
+  await input.fill('not in this patch');
+  await expect(find.getByRole('status')).toHaveText('无匹配');
+  await expect(find.getByRole('button', { name: '下一处' })).toBeDisabled();
+  await input.fill('value');
+  await input.dispatchEvent('compositionstart');
+  await input.press('Enter');
+  await input.press('Escape');
+  await expect(find.getByRole('status')).toHaveText('1 / 648 行');
+  await input.dispatchEvent('compositionend');
+  await find.getByRole('button', { name: /关闭/ }).click();
+  await expect(find).toHaveCount(0);
+  await expect(drawer).toBeFocused();
+  await expect(drawer.locator('[data-diff-find-current]')).toHaveCount(0);
+});
+
+test('find in diff reveals a kept change and preserves the unsaved line comment when switching views', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 960 });
+  await installAcpMock(page, REVIEW_MOCK);
+  await openWorkbench(page);
+  const drawer = await openFileDrawer(page, 'C:/work/src/values.ts');
+  const more = drawer.locator('[data-acp-diff-drawer-more]');
+  const first = drawer.locator('[data-diff-hunk-group="0"]');
+  await first.locator('[data-diff-hunk-keep]').click();
+  await expect(first).toHaveAttribute('data-folded', 'true');
+  const other = drawer.locator('[data-diff-hunk-group="1"] [data-op="insert"]').first();
+  await other.hover();
+  await other.locator('[data-diff-comment-add]').click();
+  const draft = drawer.locator('[data-diff-comment-input]');
+  await draft.fill('未提交的批注');
+  await more.click();
+  await page.locator('[data-acp-diff-more-item="find"]').click();
+  const input = drawer.locator('[data-acp-diff-find] input');
+  const current = drawer.locator('[data-diff-find-current]');
+  await expect(input).toBeFocused();
+  await input.fill('v2 =');
+  await expect(first).not.toHaveAttribute('data-folded', 'true');
+  await expect(current).toHaveText('export const v2 = 2;');
+  await more.click();
+  await page.locator('[data-acp-diff-more-item="split-view"]').click();
+  await expect(drawer.locator('[data-view-mode="split"] [data-side="old"] [data-diff-find-current]')).toBeVisible();
+  await input.press('Enter');
+  await expect(current).toHaveText('export const v2 = 20;');
+  await expect(drawer.locator('[data-side="new"] [data-diff-find-current]')).toBeVisible();
+  await input.fill('v1 =');
+  await expect(drawer.locator('[data-acp-diff-find] [role="status"]')).toHaveText('1 / 1 行');
+  await page.setViewportSize({ width: 720, height: 480 });
+  await expect(current.locator('mark')).toBeInViewport();
+  await input.press('Escape');
+  await expect(draft).toHaveValue('未提交的批注');
+  await expect(drawer.locator('[data-diff-reviewed="1/2"]')).toBeVisible();
+  await expect(drawer.locator('[data-diff-comment-body]')).toHaveCount(0);
+});
+
+test('comment jumps only clear an obstructing destination filter and keep the source list intact', async ({ page }) => {
+  const paths = Array.from({ length: 10 }, (_, i) => `C:/work/src/item-${i}.ts`);
+  const current = (index: number) => `export const result = ${index};`;
+  await page.setViewportSize({ width: 1440, height: 810 });
+  await installAcpMock(page, {
+    conversations: [diffSnapshot({
+      timeline: paths.map((path, index) => toolItem(`edit-${index}`, {
+        title: path, toolKind: 'edit', status: 'completed', turnId: 'turn-1',
+        content: [{ type: 'diff', path, oldText: null, newText: current(index) }],
+        locations: [{ path, line: 1 }],
+      })),
+    })],
+    worktreeChanges: {
+      available: true, branch: 'shortlist',
+      files: paths.map(path => ({ path, change: 'add', added: 1, removed: 0, untracked: true })),
+    },
+    worktreeDiffs: Object.fromEntries(paths.map((path, index) => [path, {
+      path, change: 'add', oldText: null, newText: current(index), unifiedPatch: null, binary: false, truncated: false,
+    }])),
+  });
+  await openWorkbench(page);
+  const drawer = await openFileDrawer(page, paths[0]);
+  const field = drawer.locator('[data-acp-diff-drawer-filter]');
+  const worktree = async () => {
+    await drawer.locator('[data-acp-diff-scope]').click();
+    await page.locator('[data-acp-diff-drawer-scope="worktree"]').click();
+  };
+  await drawer.locator('[data-op="insert"]').first().hover();
+  await drawer.locator('[data-diff-comment-add]').first().click();
+  await drawer.locator('[data-diff-comment-input]').fill('返回这里');
+  await drawer.locator('[data-diff-comment-save]').click();
+  const card = drawer.locator('[data-diff-comment-card]');
+  await expect(card).toBeVisible();
+  await field.fill('item-9');
+  await worktree();
+  await expect(field).toHaveValue('');
+  await field.fill('item-4');
+  await drawer.locator('[data-acp-diff-comments-toggle]').click();
+  const destination = drawer.locator('[data-acp-diff-comments-list] button').first();
+  await expect(destination).toContainText('item-0.ts');
+  await destination.click();
+  await expect(drawer.locator('[data-acp-diff-scope="all"]')).toBeVisible();
+  await expect(card).toBeFocused();
+  await expect(field).toHaveValue('');
+  await worktree();
+  await expect(field).toHaveValue('item-4');
+  await expect(drawer.locator('[data-acp-diff-drawer-counter]')).toHaveText('1 / 1');
+  await expect(drawer.locator('[data-acp-diff-content]')).toContainText(current(4));
+});
+
+test('find searches separate edits to one file and accepts a code selection', async ({ page }) => {
+  const path = 'C:/work/src/constants.ts';
+  await installAcpMock(page, {
+    conversations: [diffSnapshot({
+      timeline: ['alpha', 'beta', 'gamma'].map((value, index) => toolItem(`step-${index}`, {
+        title: value, toolKind: 'edit', status: 'completed', turnId: 'turn-1',
+        content: [{ type: 'diff', path, oldText: null, newText: `const sample = "${value}";` }],
+        locations: [{ path, line: 1 }],
+      })),
+    })],
+  });
+  await openWorkbench(page);
+  const drawer = await openFileDrawer(page, path);
+  const lines = drawer.locator('[data-op="insert"]');
+  await expect(lines).toHaveCount(3);
+  await drawer.focus();
+  await lines.first().evaluate(row => {
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    let text = walker.nextNode();
+    while (text && !text.textContent?.includes('sample')) text = walker.nextNode();
+    if (!text) throw new Error('missing sample');
+    const start = text.textContent!.indexOf('sample');
+    window.getSelection()!.setBaseAndExtent(text, start, text, start + 6);
+  });
+  await page.keyboard.press('Control+f');
+  const field = drawer.locator('[data-acp-diff-find] input');
+  const current = drawer.locator('[data-diff-find-current]');
+  await expect(field).toHaveValue('sample');
+  await expect(current).toContainText('alpha');
+  await field.press('Shift+F3');
+  await expect(current).toContainText('gamma');
+  await field.press('Shift+Enter');
+  await expect(current).toContainText('beta');
+  await field.fill('gamma');
+  await expect(current).toContainText('gamma');
+  await field.press('Escape');
+  await expect(drawer).toBeFocused();
 });

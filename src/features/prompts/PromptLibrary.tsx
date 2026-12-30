@@ -23,11 +23,14 @@ import { PromptCodeEditor } from './PromptCodeEditor';
 import { PromptImportDialog } from './PromptImportDialog';
 import { PromptSecrets, findReference, insertReferenceAt, removeReference } from './PromptSecrets';
 import type { BodySelection } from './PromptSecrets';
+import { MatchedText } from '../../components/MatchedText';
+import { maskPlainSecrets } from './plainSecrets';
 import { PromptDetailText } from './PromptDetailText';
 import { PromptTagInput, mergeTags } from './PromptTagInput';
 import { reveal } from '../../lib/reveal';
 import { parseScope, scopeLabel, scopeOptions, scopeValue } from './promptScope';
 import { notifyPromptsChanged, promptContextKey, usePromptQuery } from './usePromptQuery';
+import { useLibraryEditor } from '../library/useLibraryEditor';
 import { LibraryDetail, LibrarySplit, useLibraryCurrent } from '../library/LibrarySplit';
 import styles from './Prompts.module.css';
 
@@ -44,6 +47,7 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
   const [scopeError, setScopeError] = useState('');
   const [selected, setSelected] = useState<Record<string, PromptSummary>>({});
   const [draft, setDraft] = useState<PromptDraft | null>(null);
+  const editor = useLibraryEditor(draft?.title);
   // The body caret survives a click into the secret panel so a reference lands where the writer stopped.
   const bodyRef = useRef<HTMLTextAreaElement | null>(null);
   const bodyCaret = useRef<BodySelection | null>(null);
@@ -86,7 +90,7 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
   const seenDiscard = useRef(discardSignal);
   const seenSpotlight = useRef<number | null>(null);
   const searchQuery = { search, scopeFilter: scopeFilter === '*' ? null : parseScope(scopeFilter), tags: tagsOf(tagFilter), includeOtherScopes: true, favoritesOnly: mode === 'favorites', recentOnly: mode === 'recent', offset, limit: 40 };
-  const query = usePromptQuery(context, searchQuery, active, source);
+  const query = usePromptQuery(context, searchQuery, active, source, { keepPrevious: true });
   const all = usePromptQuery(context, { includeOtherScopes: true, limit: 1 }, active, source);
   const dirty = !!draft && JSON.stringify({ ...draft, tags: mergeTags(draft.tags, tagText) }) !== savedText;
   const options = scopeOptions(workspaces, t);
@@ -310,6 +314,13 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
     if (matches) { hasKnownSaved = true; rows = [{ id: known.id, title: known.title, scope: known.scope, tags: known.tags, version: known.version, updatedAt: known.updatedAt, preview: known.body.slice(0, 160) + (known.body.length > 160 ? '…' : ''), favorite: previous?.favorite ?? false, lastUsed: previous?.lastUsed ?? 0 }, ...rows]; }
   }
   const stale = query.stale || hasKnownSaved;
+  const match = query.placeholder || stale ? '' : search;
+  function rowSummary(item: PromptSummary) {
+    const preview = maskPlainSecrets(item.preview).text;
+    const tags = item.tags.map(tag => `#${tag}`).join(' ');
+    const showPreview = !tags || match.trim() && preview.toLowerCase().includes(match.trim().toLowerCase());
+    return <MatchedText text={showPreview ? preview : tags} query={match} literal />;
+  }
   const [current, pickCurrent] = useLibraryCurrent(rows);
 
   const pageSelected = query.page.items.length > 0 && query.page.items.every(item => !!selected[item.id]);
@@ -371,13 +382,13 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
       {(hasKnownSaved && savedReadError ? savedReadError.replace(t('library.page.savedListNext'), t('library.page.listRetryNext')) : query.error) && <> <span className={styles.staleDetail}>{hasKnownSaved && savedReadError ? savedReadError.replace(t('library.page.savedListNext'), t('library.page.listRetryNext')) : query.error}</span></>}
     </StatusBanner>}
     {notice && <StatusBanner tone="success">{notice}</StatusBanner>}
-    <LibrarySplit label={t('library.page.listAria', { kind: t('prompts.title') })} busy={query.loading} currentId={current?.id ?? null} onPick={pickCurrent} onEdit={editPrompt} state={listState} footer={(selectionBar || paging) && <>{selectionBar}{paging}</>}
+    <LibrarySplit query={match} literal pending={query.placeholder} label={t('library.page.listAria', { kind: t('prompts.title') })} busy={query.loading} currentId={current?.id ?? null} onPick={pickCurrent} onEdit={editPrompt} state={listState} footer={(selectionBar || paging) && <>{selectionBar}{paging}</>}
       rows={!active || listState ? [] : rows.map(entry => ({
         id: entry.id,
         title: entry.title,
         before: checkOf(entry),
         leading: <Icon name={entry.favorite ? 'star' : 'file'} size={16} className={entry.favorite ? styles.starMark : undefined} />,
-        meta: <InlineMeta items={[{ content: scopeLabel(entry.scope, workspaces, t), keep: true }, { content: entry.tags.length ? entry.tags.map(tag => `#${tag}`).join(' ') : entry.preview, shrink: true }]} />,
+        meta: <InlineMeta items={[{ content: scopeLabel(entry.scope, workspaces, t), keep: true }, { content: rowSummary(entry), shrink: true }]} />,
         actions: menuOf(entry, true),
         data: { 'data-library-id': entry.id, 'data-source': entry.scope.kind },
       }))}
@@ -404,11 +415,23 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
       {current && <LibraryDetail key={current.id} title={current.title}
         actions={<>{favoriteOf(current)}{copyOf(current)}<Button size="sm" disabled={busy} icon={<Icon name="pencil" size={13} />} onClick={() => void edit(current.id, current.version)}>{t('tools.workspace.edit')}</Button>{launchOf(current)}{menuOf(current)}</>}
         meta={<InlineMeta items={[...factsOf(current), !!current.updatedAt && { content: new Date(current.updatedAt * 1000).toLocaleString(i18n.language === 'en' ? 'en-US' : 'zh-CN'), keep: true }]} />}>
-        <PromptDetailText context={context} source={source} id={current.id} version={current.version} preview={current.preview} known={known?.id === current.id ? known.body : undefined} />
+        <PromptDetailText query={match} context={context} source={source} id={current.id} version={current.version} preview={current.preview} known={known?.id === current.id ? known.body : undefined} />
       </LibraryDetail>}
     </LibrarySplit>
-    <GuideDialog open={!!draft} title={t(draft?.id ? 'prompts.edit' : 'prompts.new')} wide closeDisabled={busy} onClose={() => { void canDiscard().then(allowed => { if (allowed) { setDraft(null); setTagText(''); setError(''); setEditorNotice(''); setActionAgentError(null); documentRead.current++; } }); }}>
-      {draft && <div className={styles.form}>
+    <GuideDialog open={!!draft}
+      title={t(draft?.id ? 'prompts.edit' : 'prompts.new')} wide closeDisabled={busy}
+      onEscape={editor.onEscape}
+      onClose={() => { void canDiscard().then(allowed => { if (allowed) { setDraft(null); setTagText(''); setError(''); setEditorNotice(''); setActionAgentError(null); documentRead.current++; } }); }}
+      footer={draft && <>
+          <Badge tone={dirty ? 'warning' : 'neutral'} dot={dirty}>{dirty ? t('prompts.unsaved') : t('prompts.saved')}</Badge>
+          {draft.id && <Button variant="ghost" className={styles.danger} disabled={busy} icon={<Icon name="trash" size={14} />} onClick={() => void removeDraft()}>{t('prompts.remove')}</Button>}
+          <span className="dialog-footer-gap" />
+          <Button variant="ghost" disabled={!draft.body} icon={<Icon name="copy" size={14} />} onClick={() => void copyDraft()}>{t('prompts.copy')}</Button>
+          {draft.id && (error || savedReadError || dirty) && <Button variant="ghost" disabled={busy} icon={<Icon name="refresh" size={14} />} onClick={() => void edit(draft.id!, null)}>{t('prompts.reload')}</Button>}
+          <Button variant="primary" data-dialog-save title={saveShortcutHint()} loading={busy} disabled={!draft.title.trim() || draft.scope.kind === 'unresolved' || origin.current !== source} onClick={() => void saveDraft()}>{t('prompts.save')}</Button>
+        </>}
+    >
+      {draft && <div className={`${styles.form} ${editor.frame}`} data-writing={editor.expanded || undefined}>
         {actionAgentError
           ? <RemoteAgentRecovery compact error={actionAgentError} busy={busy} onRetry={() => void saveDraft()} onDismiss={() => setActionAgentError(null)} />
           : error
@@ -416,26 +439,32 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
             : origin.current !== source
               ? <p className={styles.error} role="alert">{t('prompts.sourceChanged')}</p>
               : editorNotice && <p className={styles.notice} role="status">{editorNotice}</p>}
-        <label>{t('prompts.name')}<input autoFocus value={draft.title} maxLength={160} onChange={event => setDraft({ ...draft, title: event.target.value })} /></label>
-        <div className={styles.scopeRow}>
-          <div className={styles.field}><span>{t('prompts.scope')}</span><FilterSelect label={t('prompts.scope')} triggerDetail={false} value={scopeValue(draft.scope)} options={options.some(item => item.value === scopeValue(draft.scope)) ? options : [...options, { value: scopeValue(draft.scope), label: scopeLabel(draft.scope, workspaces, t) }]} onChange={value => setDraft({ ...draft, scope: parseScope(value) })} /></div>
-          <div className={styles.field}>
-            <span>{t('prompts.tags')}</span>
-            <PromptTagInput
-              tags={draft.tags}
-              inputValue={tagText}
-              onTagsChange={tags => setDraft({ ...draft, tags })}
-              onInputChange={setTagText}
-              suggestions={tagOptions}
-              ariaLabel={t('library.page.addTagAria')}
-              placeholder={t('prompts.tagHint')}
-              disabled={busy}
-            />
+        <div className={styles.editorMeta} hidden={editor.expanded}>
+          <label>{t('prompts.name')}<input ref={editor.titleInput} autoFocus disabled={busy} value={draft.title} maxLength={160} onChange={event => setDraft({ ...draft, title: event.target.value })} /></label>
+          <div className={styles.scopeRow}>
+            <div className={styles.field}><span>{t('prompts.scope')}</span><FilterSelect disabled={busy} label={t('prompts.scope')} triggerDetail={false} value={scopeValue(draft.scope)} options={options.some(item => item.value === scopeValue(draft.scope)) ? options : [...options, { value: scopeValue(draft.scope), label: scopeLabel(draft.scope, workspaces, t) }]} onChange={value => setDraft({ ...draft, scope: parseScope(value) })} /></div>
+            <div className={styles.field}>
+              <span>{t('prompts.tags')}</span>
+              <PromptTagInput
+                tags={draft.tags}
+                inputValue={tagText}
+                onTagsChange={tags => setDraft({ ...draft, tags })}
+                onInputChange={setTagText}
+                suggestions={tagOptions}
+                ariaLabel={t('library.page.addTagAria')}
+                placeholder={t('prompts.tagHint')}
+                disabled={busy}
+              />
+            </div>
           </div>
         </div>
         {draft.scope.kind === 'unresolved' && <p className={styles.warning}>{t('prompts.oldScope')}</p>}
-        <div className={styles.field}>
-          <span className={styles.labelRow}>{t('prompts.body')}<span className={styles.hint}>{t('prompts.chars', { count: draft.body.length })}</span></span>
+        <div ref={editor.body} className={styles.field} data-body-editor="">
+          <div className={styles.labelRow}>
+            {editor.titleButton || t('prompts.body')}
+            <span className={styles.hint}>{t('prompts.chars', { count: draft.body.length })}</span>
+            {editor.button}
+          </div>
           <PromptCodeEditor
             format="markdown"
             textareaRef={bindBody}
@@ -448,14 +477,8 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
           />
         </div>
         {/* Secret values never enter the draft: only the canonical reference text does. */}
-        <PromptSecrets local={!context.targetId || context.targetId === 'local'} body={draft.body} disabled={busy} onInsert={insertIntoBody} onRemoveReference={id => { bodyCaret.current = null; keepBodyScroll(); setDraft(current => current ? { ...current, body: removeReference(current.body, id) } : current); }} onLocateReference={locateInBody} onReplacePlaceholders={pairs => { bodyCaret.current = null; keepBodyScroll(); setDraft(current => current ? { ...current, body: pairs.reduce((text, pair) => text.split(pair.text).join(pair.reference), current.body) } : current); }} />
-        <div className="dialog-footer">
-          <Badge tone={dirty ? 'warning' : 'neutral'} dot={dirty}>{dirty ? t('prompts.unsaved') : t('prompts.saved')}</Badge>
-          {draft.id && <Button variant="ghost" className={styles.danger} disabled={busy} icon={<Icon name="trash" size={14} />} onClick={() => void removeDraft()}>{t('prompts.remove')}</Button>}
-          <span className="dialog-footer-gap" />
-          <Button variant="ghost" disabled={!draft.body} icon={<Icon name="copy" size={14} />} onClick={() => void copyDraft()}>{t('prompts.copy')}</Button>
-          {draft.id && (error || savedReadError || dirty) && <Button variant="ghost" disabled={busy} icon={<Icon name="refresh" size={14} />} onClick={() => void edit(draft.id!, null)}>{t('prompts.reload')}</Button>}
-          <Button variant="primary" data-dialog-save title={saveShortcutHint()} loading={busy} disabled={!draft.title.trim() || draft.scope.kind === 'unresolved' || origin.current !== source} onClick={() => void saveDraft()}>{t('prompts.save')}</Button>
+        <div hidden={editor.expanded}>
+          <PromptSecrets local={!context.targetId || context.targetId === 'local'} body={draft.body} disabled={busy} onInsert={insertIntoBody} onRemoveReference={id => { bodyCaret.current = null; keepBodyScroll(); setDraft(current => current ? { ...current, body: removeReference(current.body, id) } : current); }} onLocateReference={locateInBody} onReplacePlaceholders={pairs => { bodyCaret.current = null; keepBodyScroll(); setDraft(current => current ? { ...current, body: pairs.reduce((text, pair) => text.split(pair.text).join(pair.reference), current.body) } : current); }} />
         </div>
       </div>}
     </GuideDialog>

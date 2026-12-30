@@ -433,7 +433,11 @@ export async function installWorkbenchFixture(page, { theme, empty = false, acpM
           if (command === 'acp_config_catalog_import') return [];
           if (command === 'acp_custom_agents_list') return [];
           if (command === 'acp_custom_agents_enabled') return [];
-          if (command === 'acp_custom_agent_save') return args.agent || null;
+          if (command === 'acp_custom_agent_save') return args.agent ? {
+            ...args.agent,
+            env: (args.agent.env ?? []).map((row, index) => Object.hasOwn(args.secretValues ?? {}, row.key)
+              ? { key: row.key, credentialReference: 'acp-custom-env-mock-' + index } : row),
+          } : null;
           if (command === 'acp_custom_agent_delete') return null;
           if (command === 'acp_custom_agent_store_secret') return 'acp-custom-env-capture';
           if (command === 'acp_custom_agent_test') return { ok: true, agentName: 'Mock', agentVersion: '1.0.0', protocolVersion: 1, capabilities: null, error: null, diagnostics: [] };

@@ -1,13 +1,15 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { displayPath } from '../../lib/paths';
 import { useTranslation } from 'react-i18next';
-import { highlightRuns } from '../../components/CommandPalette';
+import { MatchedText } from '../../components/MatchedText';
 import { Icon, type IconName } from '../../components/Icon';
 import { ToastHost } from '../../components/Toast';
 import { ToolIcon } from '../../components/ToolIcon';
 import { Badge, Button, IconButton, SearchField, StatePanel } from '../../components/ui';
 import { containDialogScroll } from '../../lib/dialogScroll';
-import { isEditableTarget, searchShortcutHint, withMod } from '../../lib/shortcut';
+import { isEditableTarget, modLabel, searchShortcutHint, withMod } from '../../lib/shortcut';
+import { scrollStripWithWheel } from '../../lib/horizontalWheel';
+import { useImeGuard } from '../../lib/useImeGuard';
 import type { ApiError } from '../../types/domain';
 import { filterSettingsSearchEntries, type SettingsSearchEntry } from './settingsSearch';
 import styles from './SettingsLayout.module.css';
@@ -35,17 +37,25 @@ export function SettingsSubView({ title, hint, onBack, backDisabled = false, chi
   const { t } = useTranslation();
   const titleId = useId();
   const register = useContext(SubViewEscapeContext);
+  const view = useRef<HTMLDivElement>(null);
   const onBackRef = useRef(onBack);
   onBackRef.current = onBack;
   const disabledRef = useRef(backDisabled);
   disabledRef.current = backDisabled;
+  useLayoutEffect(() => {
+    // A subview replaces its parent page. Do not inherit a scroll offset from a
+    // button far down that page or let autofocus hide the back button.
+    const stage = view.current?.closest(`.${styles.body}`);
+    if (stage && view.current?.getClientRects().length) stage.scrollTop = 0;
+  }, []);
   useEffect(() => register?.(() => {
+    if (!view.current?.getClientRects().length) return false;
     // While a save is in flight Escape neither leaves the view nor closes settings.
     if (disabledRef.current) return true;
     onBackRef.current();
     return true;
   }), [register]);
-  return <div className={styles.subView} role="region" aria-labelledby={titleId}>
+  return <div ref={view} className={styles.subView} role="region" aria-labelledby={titleId}>
     <header className={styles.subHead}>
       <IconButton
         className={styles.backBtn}
@@ -99,7 +109,7 @@ function revealFocusedGroupHeader(scroller: HTMLElement, target: EventTarget | n
 }
 
 function Highlighted({ text, query }: { text: string; query: string }) {
-  return <>{highlightRuns(text, query).map((run, idx) => run.hit ? <mark key={idx} className={styles.mark}>{run.text}</mark> : run.text)}</>;
+  return <MatchedText text={text} query={query} className={styles.mark} />;
 }
 
 /**
@@ -144,11 +154,17 @@ export function SettingsModal<T extends string>({
   const navRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const resultsRef = useRef<HTMLUListElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const beforeSearch = useRef<number | null>(null);
+  const ime = useImeGuard();
   const flashTargetRef = useRef<HTMLElement | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const pointerIndex = useRef<number | null>(null);
+  const [previous, setPrevious] = useState<{ query: string; id: string; category: string } | null>(null);
+  const [horizontal, setHorizontal] = useState(false);
   const [flashAnchor, setFlashAnchor] = useState<string | null>(null);
   const [navFade, setNavFade] = useState({ left: false, right: false });
   const [bodyScrolled, setBodyScrolled] = useState(false);
@@ -168,6 +184,7 @@ export function SettingsModal<T extends string>({
   const updateNavFade = useCallback(() => {
     const el = navRef.current;
     if (!el) return;
+    setHorizontal(!!listRef.current && getComputedStyle(listRef.current).display === 'flex');
     const overflow = el.scrollWidth - el.clientWidth > 2;
     const left = overflow && el.scrollLeft > 2;
     const right = overflow && el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
@@ -178,8 +195,7 @@ export function SettingsModal<T extends string>({
     return () => { subViewHandlers.current = subViewHandlers.current.filter((item) => item !== handler); };
   }, []);
   const escapeSubView = useCallback(() => {
-    const handler = subViewHandlers.current[subViewHandlers.current.length - 1];
-    return handler?.() ?? false;
+    return [...subViewHandlers.current].reverse().some(handler => handler());
   }, []);
 
   const active = items.find((item) => item.id === value) ?? items[0];
@@ -201,7 +217,9 @@ export function SettingsModal<T extends string>({
       release();
       if (element.open) element.close();
       const target = returnFocus.current;
-      if (target?.isConnected) requestAnimationFrame(() => target.focus({ preventScroll: true }));
+      if (target?.isConnected) requestAnimationFrame(() => {
+        if (!dialogRef.current?.open && document.activeElement === document.body) target.focus({ preventScroll: true });
+      });
     };
   }, [open]);
 
@@ -209,6 +227,8 @@ export function SettingsModal<T extends string>({
     if (!open) {
       setQuery('');
       setActiveIndex(0);
+      setPrevious(null);
+      beforeSearch.current = null;
       setFlashAnchor(null);
       clearFlashTarget();
     }
@@ -218,6 +238,8 @@ export function SettingsModal<T extends string>({
     if (!open) return;
     const el = navRef.current;
     const raf = requestAnimationFrame(updateNavFade);
+    const wheel = (event: WheelEvent) => { if (el) scrollStripWithWheel(el, event); };
+    el?.addEventListener('wheel', wheel, { passive: false });
     window.addEventListener('resize', updateNavFade);
     let observer: ResizeObserver | null = null;
     if (el && typeof ResizeObserver !== 'undefined') {
@@ -227,16 +249,31 @@ export function SettingsModal<T extends string>({
     }
     return () => {
       cancelAnimationFrame(raf);
+      el?.removeEventListener('wheel', wheel);
       window.removeEventListener('resize', updateNavFade);
       observer?.disconnect();
     };
   }, [open, items.length, updateNavFade]);
 
   useLayoutEffect(() => {
-    if (!open || isSearching) return;
-    if (scrollerRef.current) scrollerRef.current.scrollTop = 0;
+    if (!open) return;
+    const section = scrollerRef.current;
+    if (section) section.scrollTop = isSearching ? 0 : beforeSearch.current ?? 0;
+    if (!isSearching) beforeSearch.current = null;
     updateBodyScrolled();
   }, [open, value, isSearching, updateBodyScrolled]);
+
+  useLayoutEffect(() => {
+    if (!isSearching || !results.length) return;
+    // A partially visible result under the pointer should stay under it.
+    if (pointerIndex.current === safeIndex) {
+      pointerIndex.current = null;
+      return;
+    }
+    const current = resultsRef.current?.children[safeIndex];
+    if (!current) return;
+    current.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [safeIndex, trimmedQuery, isSearching, results.length, horizontal]);
 
   // The narrow category bar scrolls sideways: bring the selected category clear of the edge fades.
   useLayoutEffect(() => {
@@ -247,7 +284,7 @@ export function SettingsModal<T extends string>({
     const box = tab.getBoundingClientRect();
     if (box.right > bar.right - NAV_FADE) nav.scrollLeft += box.right - bar.right + NAV_FADE;
     else if (box.left < bar.left + NAV_FADE) nav.scrollLeft += box.left - bar.left - NAV_FADE;
-  }, [open, active.id]);
+  }, [open, active.id, horizontal]);
 
   // Group heights change without a scroll (async lists, expanded rows, search results):
   // re-derive which sticky headers are stuck or pushed once per frame.
@@ -282,8 +319,15 @@ export function SettingsModal<T extends string>({
     let timeout = 0;
     const applyTarget = () => {
       const target = dialogRef.current?.querySelector<HTMLElement>(`#${CSS.escape(anchor)}`);
-      if (!target) return false;
+      if (!target?.getClientRects().length) return false;
+      if (target instanceof HTMLDetailsElement) target.open = true;
       target.scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior });
+      if (dialogRef.current && (document.activeElement === searchRef.current || document.activeElement === document.body || document.activeElement === dialogRef.current)) {
+        // Tab should continue from the destination instead of traversing the
+        // entire category again. Avoid triggering or selecting a control.
+        if (!target.hasAttribute('tabindex')) target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+      }
       clearFlashTarget();
       target.setAttribute('data-flash-anchor', 'true');
       flashTargetRef.current = target;
@@ -334,30 +378,63 @@ export function SettingsModal<T extends string>({
     return [...document.querySelectorAll('dialog[open]')].some((node) => node !== dialogRef.current);
   }
 
-  function requestClose() {
-    if (closeDisabled) return;
-    if (escapeSubView()) return;
-    if (onSubViewEscape?.()) return;
-    if (query) {
-      setQuery('');
-      setActiveIndex(0);
-      return;
-    }
-    onClose();
+  function search(next: string, index = 0) {
+    pointerIndex.current = null;
+    if (!isSearching && next.trim()) beforeSearch.current = scrollerRef.current?.scrollTop ?? 0;
+    setQuery(next);
+    setActiveIndex(index);
+  }
+
+  function cancelLayer() {
+    if (closeDisabled) return true;
+    if (query) { search(''); searchRef.current?.focus(); return true; }
+    return escapeSubView() || !!onSubViewEscape?.();
   }
 
   function selectCategory(next: T) {
-    if (query) {
-      setQuery('');
-      setActiveIndex(0);
-    }
+    if (value !== next) beforeSearch.current = null;
+    setPrevious(null);
+    search('');
     onChange(next);
   }
 
   function pickSearchResult(entry: SettingsSearchEntry) {
-    setQuery('');
-    setActiveIndex(0);
+    beforeSearch.current = null;
+    setPrevious({ query, id: entry.id, category: entry.category });
+    search('');
     onSelectSearchResult?.(entry);
+  }
+
+  function backToResults() {
+    if (!previous) return;
+    const found = filterSettingsSearchEntries(searchEntries, previous.query);
+    search(previous.query, Math.max(0, found.findIndex(entry => entry.id === previous.id)));
+    setPrevious(null);
+    searchRef.current?.focus();
+  }
+
+  function moveResults(event: KeyboardEvent<HTMLInputElement>) {
+    if (ime.isImeEvent(event)) {
+      if (!event.nativeEvent.isComposing && ['Enter', 'Escape'].includes(event.key)) event.preventDefault();
+      return;
+    }
+    if (!results.length || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key === 'Enter' && results[safeIndex]) {
+      event.preventDefault();
+      if (!event.repeat) pickSearchResult(results[safeIndex]);
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp'].includes(event.key)) return;
+    event.preventDefault();
+    pointerIndex.current = null;
+    const count = results.length;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      setActiveIndex((safeIndex + (event.key === 'ArrowDown' ? 1 : -1) + count) % count);
+    } else {
+      const row = resultsRef.current?.children[safeIndex]?.getBoundingClientRect().height;
+      const step = row ? Math.max(1, Math.floor((scrollerRef.current?.clientHeight ?? 0) / row) - 1) : 1;
+      setActiveIndex(Math.max(0, Math.min(count - 1, safeIndex + (event.key === 'PageDown' ? step : -step))));
+    }
   }
 
   function moveTabs(event: KeyboardEvent<HTMLDivElement>) {
@@ -373,27 +450,16 @@ export function SettingsModal<T extends string>({
   }
 
   function handleDialogKeyDown(event: KeyboardEvent<HTMLDialogElement>) {
+    if (event.defaultPrevented || !(event.target instanceof Element) || event.target.closest('dialog') !== event.currentTarget || ime.isImeEvent(event)) return;
     if (event.key === 'Escape') {
-      if (closeDisabled) {
+      if (cancelLayer()) {
         event.preventDefault();
         event.stopPropagation();
-        return;
-      }
-      if (escapeSubView() || onSubViewEscape?.()) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-      if (query) {
-        event.preventDefault();
-        event.stopPropagation();
-        setQuery('');
-        setActiveIndex(0);
-        return;
       }
       return;
     }
     if (withMod(event) && event.key.toLowerCase() === 's') {
+      if (isSearching) { event.preventDefault(); return; }
       const saveButton = dialogRef.current?.querySelector<HTMLButtonElement>('[data-dialog-save]:not(:disabled)');
       if (saveButton) {
         event.preventDefault();
@@ -411,9 +477,16 @@ export function SettingsModal<T extends string>({
     }
     if (slashShortcut) {
       event.preventDefault();
-      const pageSearch = [...(scrollerRef.current?.querySelectorAll<HTMLInputElement>('input[data-page-search]') ?? [])]
-        .find((node) => node.getClientRects().length > 0);
-      const target = pageSearch ?? searchRef.current;
+      const scroller = scrollerRef.current;
+      const viewport = scroller?.getBoundingClientRect();
+      const fields = [...(scroller?.querySelectorAll<HTMLInputElement>('input[data-page-search]:enabled') ?? [])]
+        .filter(field => field.getClientRects().length && !field.closest('[data-pushed]'));
+      const visible = fields.find(field => {
+        const box = field.getBoundingClientRect();
+        return viewport && box.bottom <= viewport.bottom && box.top >= viewport.top;
+      });
+      const local = event.target.closest('section')?.querySelector<HTMLInputElement>('input[data-page-search]:enabled');
+      const target = local?.getClientRects().length ? local : visible ?? fields[0] ?? searchRef.current;
       target?.focus();
       target?.select();
     }
@@ -426,17 +499,21 @@ export function SettingsModal<T extends string>({
     tabIndex={-1}
     className={styles.modal}
     data-settings-modal="true"
+    data-searching={isSearching || undefined}
     aria-labelledby={titleId}
     data-flash-anchor={flashAnchor ?? undefined}
     onCancel={(event) => {
       if (event.target !== dialogRef.current) return;
       event.preventDefault();
-      requestClose();
+      if (!cancelLayer()) onClose();
     }}
     onMouseDown={(event) => {
       if (event.target === dialogRef.current && !closeDisabled && !hasOtherOpenDialog()) onClose();
     }}
     onKeyDown={handleDialogKeyDown}
+    onCompositionStart={ime.onCompositionStart}
+    onCompositionEnd={ime.onCompositionEnd}
+    onBlur={ime.reset}
   >
     <ToastHost>
     <div className={styles.shell}>
@@ -444,6 +521,7 @@ export function SettingsModal<T extends string>({
         <div className={styles.railTop}>
           <div className={styles.brandRow}>
             <h1 id={titleId} className={styles.modalTitle}>{t('common.pages.settings.title')}</h1>
+            <kbd className={styles.searchKey} aria-hidden="true">{modLabel} F</kbd>
           </div>
           <IconButton
             size="sm"
@@ -464,43 +542,9 @@ export function SettingsModal<T extends string>({
           title={searchShortcutHint()}
           label={t('settings.search.label')}
           placeholder={t('settings.search.placeholder')}
-          onChange={(value) => {
-            setQuery(value);
-            setActiveIndex(0);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              if (closeDisabled) {
-                event.preventDefault();
-                event.stopPropagation();
-                return;
-              }
-              if (escapeSubView() || onSubViewEscape?.()) {
-                event.preventDefault();
-                event.stopPropagation();
-                return;
-              }
-              if (query) {
-                event.preventDefault();
-                event.stopPropagation();
-                setQuery('');
-                setActiveIndex(0);
-                return;
-              }
-              return;
-            }
-            if (!results.length) return;
-            if (event.key === 'ArrowDown') {
-              event.preventDefault();
-              setActiveIndex((idx) => (idx + 1) % results.length);
-            } else if (event.key === 'ArrowUp') {
-              event.preventDefault();
-              setActiveIndex((idx) => (idx - 1 + results.length) % results.length);
-            } else if (event.key === 'Enter' && results[safeIndex]) {
-              event.preventDefault();
-              pickSearchResult(results[safeIndex]);
-            }
-          }}
+          inputData={{ 'aria-controls': isSearching ? `${titleId}-results` : undefined, 'aria-activedescendant': results.length ? `${titleId}-hit-${safeIndex}` : undefined }}
+          onChange={search}
+          onKeyDown={moveResults}
         />
 
         <div
@@ -513,7 +557,7 @@ export function SettingsModal<T extends string>({
               ref={listRef}
               className={styles.list}
               role="tablist"
-              aria-orientation="vertical"
+              aria-orientation={horizontal ? 'horizontal' : 'vertical'}
               aria-label={t('settings.tabs.label')}
               onKeyDown={moveTabs}
             >
@@ -536,7 +580,6 @@ export function SettingsModal<T extends string>({
                   <span className={styles.glyph} aria-hidden="true"><Icon name={item.icon} size={16} /></span>
                   <span className={styles.text}>
                     <strong>{item.label}</strong>
-                    <small>{item.hint}</small>
                   </span>
                 </button>;
               })}
@@ -548,10 +591,15 @@ export function SettingsModal<T extends string>({
       <div className={styles.stage}>
         <header className={styles.stageHead}>
           <div className={styles.stageCopy}>
+            {!isSearching && previous?.category === value && <IconButton
+              size="sm" variant="ghost" className={styles.backSearch}
+              aria-label={t('settings.search.return')} title={t('settings.search.return')}
+              icon={<Icon name="arrowLeft" size={16} />} onClick={backToResults}
+            />}
             <span className={styles.stageTitle}>{isSearching ? t('settings.search.resultsLabel') : active.label}</span>
-            {isSearching && <p className={styles.stageHint}>
+            {isSearching ? <p className={styles.stageHint} role="status">
               {t('settings.search.resultCount', { count: results.length })}
-            </p>}
+            </p> : <p className={styles.stageHint}>{active.hint}</p>}
           </div>
           <IconButton
             size="sm"
@@ -567,6 +615,7 @@ export function SettingsModal<T extends string>({
         <div
           ref={scrollerRef}
           className={styles.body}
+          data-settings-scroll=""
           data-scrolled={bodyScrolled ? 'true' : undefined}
           onScroll={updateBodyScrolled}
         >
@@ -584,14 +633,21 @@ export function SettingsModal<T extends string>({
             {onDismissError && <button type="button" onClick={onDismissError} aria-label={t('common.dismissError')}><Icon name="close" size={14} /></button>}
           </div>}
 
-          {isSearching && <div className={styles.searchPane} role="region" aria-label={t('settings.search.resultsLabel')}>
-            {results.length > 0 ? <ul className={styles.resultList}>
+          {isSearching && <div id={`${titleId}-results`} className={styles.searchPane} role="region" aria-label={t('settings.search.resultsLabel')}>
+            {results.length > 0 ? <ul ref={resultsRef} className={styles.resultList}>
               {results.map((entry, idx) => <li key={entry.id}>
                 <button
                   type="button"
+                  id={`${titleId}-hit-${idx}`}
                   className={styles.resultRow}
                   data-active={idx === safeIndex || undefined}
-                  onMouseEnter={() => setActiveIndex(idx)}
+                  aria-current={idx === safeIndex || undefined}
+                  onFocus={() => setActiveIndex(idx)}
+                  onPointerMove={event => {
+                    if (event.pointerType !== 'mouse' || idx === safeIndex || !(event.movementX || event.movementY)) return;
+                    pointerIndex.current = idx;
+                    setActiveIndex(idx);
+                  }}
                   onClick={() => pickSearchResult(entry)}
                 >
                   <span className={styles.resultIcon} aria-hidden="true">
@@ -614,7 +670,7 @@ export function SettingsModal<T extends string>({
               state="no-results"
               title={t('settings.search.noMatchTitle')}
               detail={t('settings.search.noMatchDetail', { query: trimmedQuery })}
-              action={<Button size="sm" onClick={() => { setQuery(''); setActiveIndex(0); searchRef.current?.focus(); }}>{t('common.search.clear')}</Button>}
+              action={<Button size="sm" onClick={() => { search(''); searchRef.current?.focus(); }}>{t('common.search.clear')}</Button>}
             />}
           </div>}
 

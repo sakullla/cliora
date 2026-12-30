@@ -234,3 +234,63 @@ test('step rows keep the row height and a gap in every density', async ({ page }
   }
 });
 
+test('the steps drawer filters failures, keeps focus while browsing and shows folded host access', async ({ page }) => {
+  const failures = new Set([5, 11]);
+  const calls = Array.from({ length: 17 }, (_, index) => toolItem(`cmd-${index}`, {
+    status: failures.has(index) ? 'failed' : 'completed',
+    toolKind: 'execute',
+    title: `npm test -- export-${index}`,
+    locations: [{ path: `C:/work/tasks/ExportPanel${index}.tsx`, line: 8 }],
+    rawInput: 'not-a-step-title',
+    content: [{ type: 'text', text: 'not-a-step-title' }],
+  }));
+  const access = {
+    id: 'accessed', kind: 'access', accessKind: 'read', path: 'C:/work/README.md', detail: null,
+    decision: 'inside', turnId: 'turn-1', requestId: null, subagent: null, userPath: null, diff: null,
+  };
+  await installAcpMock(page, { conversations: [conversation([...calls, access])] });
+  const inspector = await openInspector(page);
+  await narrowTo280(page, inspector);
+  await inspector.getByRole('tab').nth(1).click();
+  const search = inspector.getByRole('searchbox', { name: '搜索本轮步骤' });
+  const filter = inspector.getByRole('button', { name: '只看失败步骤（2）' });
+  const rows = inspector.locator('[data-inspector-step]');
+  const toggles = rows.locator('[data-step] > button[aria-expanded]');
+  await expect(rows).toHaveCount(18);
+  await filter.click();
+  await expect(filter).toHaveAttribute('aria-pressed', 'true');
+  await expect(rows).toHaveCount(2);
+  await expect(toggles.first()).toContainText('export-5');
+  await search.press('ArrowDown');
+  await expect(toggles.first()).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(toggles.last()).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(toggles.last()).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press('ArrowUp');
+  await expect(toggles.first()).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(search).toBeFocused();
+  await search.fill('npm TEST -- export-5');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.locator('mark').first()).toHaveText('npm test -- export-5');
+  await search.press('Escape');
+  await expect(rows).toHaveCount(2);
+  await search.press('Escape');
+  await expect(rows).toHaveCount(18);
+  await search.fill('ExportPanel11.tsx');
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('export-11');
+  await search.fill('not-a-step-title');
+  await expect(rows).toHaveCount(0);
+  await inspector.getByRole('button', { name: '显示全部步骤' }).click();
+  await expect(search).toBeFocused();
+  await search.fill('readme');
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('README.md');
+  await search.press('Enter');
+  await expect(rows).toBeFocused();
+  await expectNoSideScroll(inspector);
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[role=log] [data-item-id=accessed]')).toBeInViewport();
+});

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { EmptyState } from '../../components/EmptyState';
 import { Icon } from '../../components/Icon';
@@ -45,20 +45,18 @@ export function MobilePairingPanel({
   const { t } = useTranslation();
   const [track, setTrack] = useState<PairingTrack>('web');
   const [copiedTarget, setCopiedTarget] = useState<'web' | 'app' | 'short' | null>(null);
+  const [feedback, setFeedback] = useState<'copy' | 'open' | null>(null);
+  const copyRequest = useRef(0);
   const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
 
   useEffect(() => {
-    setCopiedTarget(null);
-  }, [ticket?.ticketId, track]);
-
-  useEffect(() => {
-    if (!ticket) return;
+    if (!ticket || pairedDevice) return;
     setNowSecs(Math.floor(Date.now() / 1000));
     const timer = window.setInterval(() => {
       setNowSecs(Math.floor(Date.now() / 1000));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [ticket]);
+  }, [ticket, pairedDevice]);
 
   const platformLabel = (platform: DevicePlatform | null | undefined): string => {
     switch (platform) {
@@ -98,7 +96,7 @@ export function MobilePairingPanel({
       : null;
   const probeKey = JSON.stringify([ticket?.ticketId, origin, stage, revision]);
   useEffect(() => {
-    if (!stage || track !== 'web' || !origin || expired) return;
+    if (!stage || track !== 'web' || !origin || expired || pairedDevice) return;
     let active = true;
     void mobileRemote.diagnose(stage).then((result) => {
       if (!active) return;
@@ -111,7 +109,7 @@ export function MobilePairingPanel({
       setProbe({ key: probeKey, code });
     }).catch(() => { if (active) setProbe({ key: probeKey, code: 'web_unverified' }); });
     return () => { active = false; };
-  }, [stage, track, origin, expired, url, probeKey]);
+  }, [stage, track, origin, expired, url, probeKey, pairedDevice]);
   const probeCode = probe?.key === probeKey ? probe.code : null;
   const webProbePending = Boolean(track === 'web' && stage && origin && !expired && probeCode === null);
   const webProbeFailed = Boolean(track === 'web' && stage && probeCode !== null && probeCode !== 'web_available');
@@ -134,52 +132,82 @@ export function MobilePairingPanel({
     ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(activeQrSvg)}`
     : '';
 
-  const copyValue = async (target: 'web' | 'app' | 'short', value: string) => {
-    if (!value) return;
-    const ok = await copyTextSafe(value);
-    if (ok) setCopiedTarget(target);
+  useEffect(() => {
+    setCopiedTarget(null);
+    setFeedback(null);
+    return () => { ++copyRequest.current; };
+  }, [ticket?.ticketId, track, useRelay, expired, pairedDevice]);
+
+  useEffect(() => {
+    if (!copiedTarget) return;
+    const timer = window.setTimeout(() => setCopiedTarget(null), 2200);
+    return () => window.clearTimeout(timer);
+  }, [copiedTarget]);
+
+  const available = () => {
+    const now = Math.floor(Date.now() / 1000);
+    setNowSecs(now);
+    return ticket && !loading && !pairedDevice && now < ticket.expiresAt;
   };
 
-  const openPairingLink = () => {
-    if (!url) return;
-    void native.openExternalUrl(url).catch(() => {});
+  const copyValue = async (target: 'web' | 'app' | 'short', value: string) => {
+    if (!value || !available()) return;
+    const request = ++copyRequest.current;
+    setFeedback(null);
+    setCopiedTarget(null);
+    const ok = await copyTextSafe(value);
+    if (copyRequest.current !== request) return;
+    if (ok) setCopiedTarget(target);
+    else setFeedback('copy');
   };
+
+  const openLink = async (target: string) => {
+    const request = ++copyRequest.current;
+    setFeedback(null);
+    try {
+      await native.openExternalUrl(target);
+    } catch {
+      if (copyRequest.current === request) setFeedback('open');
+    }
+  };
+
+  if (pairedDevice) return (
+    <div className={styles.root} data-mobile-pair-panel="">
+      <div className={styles.successCard} role="status" data-mobile-pair-success="">
+        <div className={styles.successCopy}>
+          <strong>
+            <Icon name="check" size={16} />
+            {t('settings.mobileRemote.pairSuccessTitle', { name: pairedDevice.deviceName })}
+          </strong>
+          <p>
+            {t('settings.mobileRemote.pairSuccessDetail', {
+              platform: platformLabel(pairedDevice.platform),
+            })}
+          </p>
+        </div>
+        <div className={styles.actions}>
+          {onManageDevices && (
+            <Button variant="primary" size="sm" onClick={onManageDevices}>
+              {t('settings.mobileRemote.pairSuccessManage')}
+            </Button>
+          )}
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              onClearPairedNotice?.();
+              onRegenerate();
+            }}
+          >
+            {t('settings.mobileRemote.pairSuccessContinue')}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
 
   return (
     <div className={styles.root} data-mobile-pair-panel="">
-      {pairedDevice && (
-        <div className={styles.successCard} role="status" data-mobile-pair-success="">
-          <div className={styles.successCopy}>
-            <strong>
-              <Icon name="check" size={16} />
-              {t('settings.mobileRemote.pairSuccessTitle', { name: pairedDevice.deviceName })}
-            </strong>
-            <p>
-              {t('settings.mobileRemote.pairSuccessDetail', {
-                platform: platformLabel(pairedDevice.platform),
-              })}
-            </p>
-          </div>
-          <div className={styles.actions}>
-            {onManageDevices && (
-              <Button variant="primary" size="sm" onClick={onManageDevices}>
-                {t('settings.mobileRemote.pairSuccessManage')}
-              </Button>
-            )}
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                onClearPairedNotice?.();
-                onRegenerate();
-              }}
-            >
-              {t('settings.mobileRemote.pairSuccessContinue')}
-            </Button>
-          </div>
-        </div>
-      )}
-
       {error && (
         <StatusBanner
           tone="error"
@@ -189,7 +217,12 @@ export function MobilePairingPanel({
         </StatusBanner>
       )}
 
-      {loading && !ticket ? (
+      {feedback && (
+        <StatusBanner tone="error" onDismiss={() => setFeedback(null)}>
+          {t(feedback === 'copy' ? 'settings.mobileRemote.pairCopyFailed' : 'settings.mobileRemote.pairOpenFailed')}
+        </StatusBanner>
+      )}
+      {loading ? (
         <div className={styles.loadingBox} role="status" aria-label={t('settings.mobileRemote.pairLoading')}>
           <SkeletonRows count={2} />
           <strong>{t('settings.mobileRemote.pairLoading')}</strong>
@@ -227,41 +260,41 @@ export function MobilePairingPanel({
                   data-mobile-pair-qr=""
                 />
               </div>
-              {track === 'app' && Boolean(endpoint) && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setTrack('web')}
-                >
-                  {t('settings.mobileRemote.pairBackToSmartQr')}
-                </Button>
-              )}
             </div>
 
             <div className={styles.details}>
               <div className={styles.headerRow}>
-                <div className={styles.titleRow}>
-                  <strong>{ticket.hostName}</strong>
-                  {ticket.targetSessionId && (
-                    <Badge tone="info">
-                      {ticket.targetSessionKind === 'pty'
-                        ? t('settings.mobileRemote.handoffTargetPty')
-                        : t('settings.mobileRemote.handoffTargetAcp')}
-                    </Badge>
-                  )}
-                  {webProbePending && (
-                    <Badge tone="info" dot data-mobile-pair-probing="">
-                      {t('settings.mobileRemote.verifyingWeb')}
-                    </Badge>
-                  )}
-                </div>
-                <Badge tone={expired ? 'danger' : 'neutral'} dot={!expired}>
-                  {expired
-                    ? t('settings.mobileRemote.pairExpired')
-                    : t('settings.mobileRemote.pairExpiresIn', { time: formatCountdown(remainingSecs) })}
-                </Badge>
+                {appCode && ticket.qrSvg && Boolean(endpoint || ticket.webUrl) && (
+                  <Segmented<PairingTrack>
+                    size="sm"
+                    label={t('settings.mobileRemote.pairMethod')}
+                    value={track}
+                    onChange={setTrack}
+                    options={[
+                      { value: 'web', label: t('settings.mobileRemote.pairCamera') },
+                      { value: 'app', label: t('settings.mobileRemote.pairApp') },
+                    ]}
+                  />
+                )}
+                <span className={styles.timer} data-urgent={remainingSecs <= 30 || undefined}>
+                  {t('settings.mobileRemote.pairTime', { time: formatCountdown(remainingSecs) })}
+                </span>
               </div>
-
+              <div className={styles.titleRow}>
+                <strong>{ticket.hostName}</strong>
+                {ticket.targetSessionId && (
+                  <Badge tone="info">
+                    {ticket.targetSessionKind === 'pty'
+                      ? t('settings.mobileRemote.handoffTargetPty')
+                      : t('settings.mobileRemote.handoffTargetAcp')}
+                  </Badge>
+                )}
+                {webProbePending && (
+                  <Badge tone="info" dot data-mobile-pair-probing="">
+                    {t('settings.mobileRemote.verifyingWeb')}
+                  </Badge>
+                )}
+              </div>
               <p className={styles.hint}>
                 {track === 'web'
                   ? (useRelay || !isDirectWeb
@@ -284,14 +317,14 @@ export function MobilePairingPanel({
                         href={url}
                         target="_blank"
                         rel="noreferrer"
-                        title={url}
+                        title={t('settings.mobileRemote.pairOpen')}
                         data-mobile-pair-web-url=""
                         onClick={(event) => {
                           event.preventDefault();
-                          openPairingLink();
+                          if (available()) void openLink(url);
                         }}
                       >
-                        {url}
+                        {origin}
                       </a>
                       <Button
                         variant="primary"
@@ -329,8 +362,10 @@ export function MobilePairingPanel({
                 </div>
               ) : (
                 <div className={styles.fieldGroup}>
-                  <span className={styles.fieldLabel}>{t('settings.mobileRemote.pairTextCodeLabel')}</span>
-                  <code className={styles.codeText} data-mobile-pair-uri="">{appCode}</code>
+                  <details className={styles.inlineDisclosure}>
+                    <summary>{t('settings.mobileRemote.pairShowCode')}</summary>
+                    <code className={styles.codeText} data-mobile-pair-uri="">{appCode}</code>
+                  </details>
                   {ticket.appTarget && (
                     <details className={styles.inlineDisclosure}>
                       <summary>{t('settings.mobileRemote.pairLegacy')}</summary>
@@ -353,7 +388,7 @@ export function MobilePairingPanel({
               )}
 
               <div className={styles.cardFooter}>
-                <span className={styles.footnote}>{t('settings.mobileRemote.pairSmartFooterNote')}</span>
+                <span className={styles.footnote}>{t('settings.mobileRemote.pairSafety')}</span>
                 <Button
                   variant="ghost"
                   size="sm"
@@ -393,37 +428,6 @@ export function MobilePairingPanel({
                 </div>
               )}
 
-              {track === 'web' && appCode && (
-                <div className={styles.fieldGroup}>
-                  <div className={styles.advancedRow}>
-                    <span className={styles.fieldLabel}>{t('settings.mobileRemote.pairAdvancedAppTitle')}</span>
-                    <div className={styles.actions}>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        icon={<Icon name={copiedTarget === 'app' ? 'check' : 'copy'} size={14} />}
-                        onClick={() => void copyValue('app', appCode)}
-                      >
-                        {copiedTarget === 'app'
-                          ? t('settings.mobileRemote.pairCopied')
-                          : t('settings.mobileRemote.pairCopyButton')}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setTrack('app')}
-                      >
-                        {t('settings.mobileRemote.pairAdvancedAppQrButton')}
-                      </Button>
-                    </div>
-                  </div>
-                  <code className={styles.codeText} data-mobile-pair-uri="">{appCode}</code>
-                  {ticket.appTarget && (
-                    <p className={styles.hint}>{t('settings.mobileRemote.pairLegacy')}</p>
-                  )}
-                </div>
-              )}
-
               <div className={styles.guideCard} data-companion-install-guide="">
                 <div className={styles.advancedRow}>
                   <strong>{t('settings.mobileRemote.pairCompanionGuideTitle')}</strong>
@@ -432,7 +436,7 @@ export function MobilePairingPanel({
                     size="sm"
                     icon={<Icon name="arrowUpRight" size={14} />}
                     onClick={() => {
-                      void native.openExternalUrl(CLIORA_RELEASES_URL).catch(() => {});
+                      void openLink(CLIORA_RELEASES_URL);
                     }}
                   >
                     {t('settings.mobileRemote.pairCompanionDownloadButton')}

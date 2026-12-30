@@ -293,3 +293,37 @@ fn claude_counts_subagent_calls_without_replaying_snapshots() {
     assert!(session.usage.iter().all(|item| item.input != Some(999)));
 }
 
+
+#[test]
+fn history_search_previews_match_the_decoded_body_without_reading_unrequested_records() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join(".codex/sessions");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("rollout-search.jsonl");
+    fs::copy(fixtures().join("codex-subagent-notification.jsonl"), &path).unwrap();
+    let db = Database::open(&temp.path().join("index.db")).unwrap();
+    let registry = Registry::with_adapters(vec![&CODEX]).unwrap();
+    refresh(&db, &registry, temp.path()).unwrap();
+    let id = indexed_id(&db, &path);
+    let query = r#"C:\example\测试_50% "demo""#;
+    let body = serde_json::json!([
+        {"role":"user","text":query,"kind":"project_context","id":"injected"},
+        {"role":"user","text":format!("Find {query} now"),"id":"request"}
+    ]);
+    db.with_connection(|conn| {
+        conn.execute("UPDATE history_sessions SET messages_json = ?1 WHERE id = ?2", params![body.to_string(), id])
+            .map(|_| ()).map_err(|error| error.to_string())
+    }).unwrap();
+    let filter = HistoryFilter { search: Some(query.into()), tools: Some(vec!["codex".into(), "other".into()]), limit: Some(1), ..HistoryFilter::default() };
+    let listed = list(&db, &filter).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, id);
+    assert!(!serde_json::to_string(&listed).unwrap().contains("example"));
+    let results = search_previews(&db, &["missing".into(), id.clone(), id.clone()], query).unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].message_id, "request");
+    assert_eq!(results[0].hit, query);
+    assert_eq!(results[0].before, "Find ");
+    assert!(search_previews(&db, &[id], " ").unwrap().is_empty());
+    assert_eq!(list(&db, &HistoryFilter { search: None, ..filter }).unwrap().len(), 1);
+}

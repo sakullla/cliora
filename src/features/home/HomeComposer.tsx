@@ -4,12 +4,14 @@ import { FilterSelect, type FilterSelectOption } from '../../components/FilterSe
 import { Icon } from '../../components/Icon';
 import { SessionEnvPicker } from '../../components/SessionEnvPicker';
 import { toolOptions } from '../../components/ToolIcon';
-import { Button, IconButton } from '../../components/ui';
+import { Button } from '../../components/ui';
 import { emptyEnvironmentSelection, normalizeEnvironmentSelection } from '../../lib/envVars';
 import { native } from '../../lib/native';
 import { displayPath, distinctPaths, shortPath } from '../../lib/paths';
 import { preferredLaunchMode, type GitRootInfo, type LaunchEnvironmentSelection, type LaunchSettings, type WorktreeBasePreview } from '../../types/launch';
-import { preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
+import { launchInteraction, launchYoloSupport, type AdapterDescriptor } from '../../types/native';
+import { InteractionPicker } from '../sessions/InteractionPicker';
+import { TaskInput } from '../sessions/TaskInput';
 import { readLastLaunchTool, readProjectChoice, type LauncherPrefillRequest } from '../sessions/projectLaunchChoice';
 import { repositoryPlaces } from '../workspaces/WorkspaceBrowser';
 import { homeMemory } from './homeMemory';
@@ -26,7 +28,7 @@ export type HomeComposerHandle = { focus: () => void; choose: (target: ComposeTa
  * Type a task, see where and with what it runs, start. The workbench launcher does the launching: this only
  * says what it should start with, so checks, attachments, errors and retries exist once.
  */
-export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, remoteIdentity, installs, onInstall, onLaunch }: {
+export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, remoteIdentity, installs, onInstall, onLaunch, onPlaceChange }: {
   ref?: Ref<HomeComposerHandle>;
   tools: AdapterDescriptor[];
   targets: LaunchTargets;
@@ -37,15 +39,18 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
   installs: ToolInstalls;
   /** Opens the page where the CLI is installed. */
   onInstall: (toolId: string) => void;
+  onPlaceChange: (place: string) => void;
   onLaunch: (request: LauncherPrefillRequest) => void;
 }) {
   const { t } = useTranslation();
   const draft = homeMemory.drafts.get(remoteTargetId);
   const kept = draft?.identity === remoteIdentity ? draft : undefined;
   const [text, setText] = useState(kept?.text ?? '');
+  const [readingPrompt, setReadingPrompt] = useState(false);
   const [pickedPlace, setPickedPlace] = useState(kept?.place ?? '');
   const [pickedTool, setPickedTool] = useState(kept?.tool ?? '');
   const [pickedBranch, setPickedBranch] = useState(kept?.branch ?? '');
+  const [pickedInteraction, setPickedInteraction] = useState(kept?.interaction);
   const [pickedEnv, setPickedEnv] = useState<LaunchEnvironmentSelection>(() => kept?.environment ?? emptyEnvironmentSelection());
   const field = useRef<HTMLTextAreaElement>(null);
   const started = useRef(false);
@@ -61,16 +66,17 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
       setPickedPlace(place);
       setPickedTool(tool);
       setPickedBranch(checkout ?? '');
+      setPickedInteraction(undefined);
       focusTask();
     },
   }), []);
 
   useEffect(() => {
     const normalizedEnv = normalizeEnvironmentSelection(pickedEnv);
-    if (text || pickedPlace || pickedTool || pickedBranch || normalizedEnv) {
-      homeMemory.drafts.set(remoteTargetId, { identity: remoteIdentity, text, place: pickedPlace, tool: pickedTool, branch: pickedBranch, ...(normalizedEnv ? { environment: normalizedEnv } : {}) });
+    if (text || pickedPlace || pickedTool || pickedBranch || pickedInteraction || normalizedEnv) {
+      homeMemory.drafts.set(remoteTargetId, { identity: remoteIdentity, text, place: pickedPlace, tool: pickedTool, branch: pickedBranch, interaction: pickedInteraction, ...(normalizedEnv ? { environment: pickedEnv } : {}) });
     } else homeMemory.drafts.delete(remoteTargetId);
-  }, [remoteTargetId, remoteIdentity, text, pickedPlace, pickedTool, pickedBranch, pickedEnv]);
+  }, [remoteTargetId, remoteIdentity, text, pickedPlace, pickedTool, pickedBranch, pickedInteraction, pickedEnv]);
   // The launcher has the task once this page is left; a refused page change leaves it here.
   useEffect(() => () => { if (started.current) homeMemory.drafts.delete(remoteTargetId); }, [remoteTargetId]);
   useLayoutEffect(() => {
@@ -96,6 +102,7 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
   // A vanished selection must never send the draft to a different repository or CLI.
   const placeValue = pickedPlace || recentPlace(places, targets.projects);
   const placeMissing = !places.has(placeValue);
+  useLayoutEffect(() => { onPlaceChange(placeMissing ? '' : placeValue); }, [placeMissing, placeValue, onPlaceChange]);
   const place = places.get(placeValue) ?? { kind: 'home' as const };
   const directory = place.kind === 'repository' ? place.path : place.kind === 'project' ? place.project.path : null;
 
@@ -111,7 +118,10 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
     || (ready.find((tool) => installs[tool.id] === 'installed') ?? ready[0] ?? launchable[0])?.id || '';
   const missing = installs[toolId] === 'missing';
   const tool = launchable.find((item) => item.id === toolId);
-  const yolo = preferredLaunchMode(settings, place.kind === 'home' ? 'cli' : 'project', preferredYoloAvailable(tool, settings, { remote })) === 'yolo';
+  const interaction = pickedInteraction ?? (saved?.tool === toolId ? saved.interaction : launchInteraction(tool, settings, { remote }));
+  const supportsChat = (tool?.acp?.state ?? 'unsupported') !== 'unsupported' && !(remote && tool?.acp?.remoteRefusal);
+  const chatUnavailable = interaction === 'acp' && !supportsChat;
+  const yolo = preferredLaunchMode(settings, place.kind === 'home' ? 'cli' : 'project', launchYoloSupport(tool, interaction).available) === 'yolo';
 
   // A directory's branch is asked for once it is the chosen place; a repository brings its own.
   const [roots, setRoots] = useState<Record<string, GitRootInfo | null>>({});
@@ -157,7 +167,7 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
   const problem = placeMissing ? t('home.composer.placeUnavailable')
     : branchMissing ? t('home.composer.branchUnavailable')
     : pickedTool && !tool ? t('home.composer.toolUnavailable') : '';
-  const disabled = !tool || !!problem;
+  const disabled = !tool || !!problem || readingPrompt;
 
   const placeOptions = useMemo<FilterSelectOption[]>(() => {
     const list: FilterSelectOption[] = [];
@@ -204,11 +214,12 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
         : place.kind === 'repository' && checkout ? { directory: checkout, selection: { workspaceId: place.workspace.id, repositoryId: place.repository.id, directory: checkout, projectId: place.projectId, label: `${place.workspace.name} / ${place.repository.name}` } }
         : { home: true }),
       toolId,
-      ...(saved?.tool === toolId ? { interaction: saved.interaction } : {}),
+      // Preserve what the picker showed. An unread preference still waits for the launcher's read.
+      ...(pickedInteraction || saved?.tool === toolId || settings ? { interaction } : {}),
       ...(place.kind === 'repository' || pickedBranch ? { place: worktree ? 'worktree' as const : 'direct' as const } : {}),
       ...(base ? { base } : {}),
       ...(text.trim() ? { initialPrompt: text } : {}),
-      ...(environment ? { environment } : {}),
+      ...(environment ? { environment: pickedEnv } : {}),
       ...(submit ? { submit, shownMode: yolo ? 'yolo' as const : 'normal' as const } : {}),
     };
   }
@@ -216,42 +227,64 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
     if (disabled) return;
     // The task stays here for when the user comes back.
     if (submit && missing) { onInstall(toolId); return; }
+    if (submit && chatUnavailable) return;
     started.current = true;
     onLaunch(request(submit));
   }
   function onKey(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.nativeEvent.isComposing) return;
+    if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     // An empty Enter is more likely a slip than a wish for a blank session; the button still starts one.
     if (!event.repeat && text.trim()) start(true);
   }
 
   return <section className={styles.composer} aria-label={t('home.composer.label')} data-home-composer>
-    <textarea ref={field} rows={1} className={styles.input} value={text} aria-label={t('home.composer.task')} placeholder={t('home.composer.placeholder')} onChange={(event) => setText(event.target.value)} onKeyDown={onKey} />
+    <TaskInput field={field} rows={1} className={styles.input} value={text}
+      active={!placeMissing && !branchMissing}
+      source={JSON.stringify([remoteIdentity, placeValue, branchValue, toolId])}
+      directory={remote ? null : branchValue.startsWith(NEW_WORKTREE) ? directory : branchValue || null}
+      context={{
+        targetId: remote ? remoteTargetId : null,
+        workspaceId: place.kind === 'repository' ? place.workspace.id : null,
+        repositoryId: place.kind === 'repository' ? place.repository.id : null,
+      }}
+      aria-label={t('home.composer.task')} placeholder={t('home.composer.placeholder')}
+      onChange={setText} onReading={setReadingPrompt} onKeyDown={onKey}
+    />
     <div className={styles.bar}>
       <div className={styles.destination}>
-        <FilterSelect variant="quiet" className={styles.choice} triggerDetail={false} label={t('home.composer.place')} searchLabel={t('sessions.searchWorkspace')} value={placeValue} options={placeOptions} onChange={(value) => { setPickedPlace(value); setPickedBranch(''); setPickedTool(''); }} />
+        <FilterSelect variant="quiet" className={styles.choice} triggerDetail={false} label={t('home.composer.place')} searchLabel={t('sessions.searchWorkspace')} value={placeValue} options={placeOptions} onChange={(value) => { setPickedPlace(value); setPickedBranch(''); setPickedTool(''); setPickedInteraction(undefined); }} />
         {directory && (branchOptions.length > 1 || branchMissing) && (
           <span className={styles.branch} onPointerEnter={readBases} onFocus={readBases}>
             <FilterSelect variant="quiet" className={styles.choice} triggerDetail={false} label={t('home.composer.branch')} value={branchValue} options={branchOptions} onChange={(value) => { setPickedPlace(placeValue); setPickedBranch(value); }} />
           </span>
         )}
       </div>
-      <FilterSelect variant="quiet" className={styles.choice} triggerDetail={false} label={t('home.composer.tool')} searchLabel={t('home.launcher.searchTool')} value={toolId} options={toolOptions(launchable).map((option) => installs[option.value] === 'missing' ? { ...option, note: t('home.composer.notInstalled') } : option)} placeholder={t('home.launcher.pickTool')} onChange={setPickedTool} />
+      <FilterSelect variant="quiet" className={styles.choice} triggerDetail={false} label={t('home.composer.tool')} searchLabel={t('home.launcher.searchTool')} value={toolId} options={toolOptions(launchable).map((option) => installs[option.value] === 'missing' ? { ...option, note: t('home.composer.notInstalled') } : option)} placeholder={t('home.launcher.pickTool')} onChange={value => { setPickedTool(value); setPickedInteraction(undefined); }} />
+      {tool && (supportsChat || chatUnavailable) && <InteractionPicker
+        className={styles.interaction} value={interaction} acpUnavailable={chatUnavailable}
+        onChange={value => {
+          setPickedInteraction(value);
+          if (chatUnavailable) focusTask();
+        }}
+      />}
       <SessionEnvPicker
+        className={styles.environment}
         variant="quiet"
         value={pickedEnv}
         onChange={setPickedEnv}
         context={place.kind === 'repository' ? { workspaceId: place.workspace.id, repositoryId: place.repository.id } : null}
         disabled={disabled}
       />
-      <Button size="sm" variant="ghost" className={styles.more} icon={<Icon name="sliders" size={14} />} disabled={disabled} aria-label={t('home.composer.more')} title={t('home.composer.moreHint')} onClick={() => start(false)}><span>{t('home.composer.more')}</span></Button>
+      <Button size="sm" variant="ghost" className={styles.more} icon={<Icon name="more" size={16} strokeWidth={3} />} disabled={disabled} aria-label={t('home.composer.more')} title={t('home.composer.moreHint')} onClick={() => start(false)}><span>{t('home.composer.more')}</span></Button>
       <span className={styles.end}>
-        {!disabled && yolo && !missing && <span className={styles.mode} title={t('home.composer.yoloHint')} data-composer-mode="yolo">YOLO</span>}
+        {!disabled && !chatUnavailable && yolo && !missing && <span className={styles.mode} title={t('home.composer.yoloHint')} data-composer-mode="yolo">YOLO</span>}
         {!disabled && missing ? <Button size="sm" variant="primary" onClick={() => start(true)}>{t('home.tools.goInstall')}</Button>
-          : <IconButton variant="primary" className={styles.send} disabled={disabled} aria-label={t('home.composer.start')} title={t('home.composer.startHint')} icon={<Icon name="arrowUp" size={16} />} onClick={() => start(true)} />}
+          : <Button variant="primary" className={styles.send} disabled={disabled || chatUnavailable} aria-label={t('home.composer.start')} title={t('home.composer.startHint')} onClick={() => start(true)}>
+            <span>{t('home.composer.start')}</span><Icon name="arrowUp" size={17} strokeWidth={2.2} />
+          </Button>}
       </span>
     </div>
-    <p className={styles.missing} role="status">{problem || (missing && t('home.composer.missing', { name: tool?.name }))}</p>
+    <p className={styles.missing} role="status">{problem || (missing ? t('home.composer.missing', { name: tool?.name }) : chatUnavailable && t('home.composer.noChat', { name: tool?.name }))}</p>
   </section>;
 }

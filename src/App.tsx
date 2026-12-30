@@ -55,7 +55,7 @@ import { acp, mobileRemote, native, nativeAvailable, onMobileRemoteChanged } fro
 import { formatFailure, launchFailureDetail } from './lib/feedback';
 import { formatSkippedProtectedKeysNotice } from './lib/envVars';
 import { confirmAction } from './lib/confirm';
-import { altLabel, isEditableTarget, isMac, isSidebarShortcut, modAria, modLabel, withMod } from './lib/shortcut';
+import { altLabel, isEditableTarget, isMac, isSidebarShortcut, modAria, modLabel, terminalPaletteKeys, withMod } from './lib/shortcut';
 import { shouldOpenWorkbenchPalette } from './features/sessions/acp/m1Models';
 import { displayPath, shortPath } from './lib/paths';
 import { focusPageHeading, usePageScroll } from './lib/uiNavigation';
@@ -245,6 +245,7 @@ export default function App() {
   const [toolOpenSequence, setToolOpenSequence] = useState(0);
   const [toolIntent, setToolIntent] = useState<WorkspaceOpenIntent | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [writingBundle, setWritingBundle] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [settingsAnchor, setSettingsAnchor] = useState<{ anchor?: string; token: number } | null>(null);
   const [settingsToolQuery, setSettingsToolQuery] = useState<{ query: string; token: number } | null>(null);
@@ -252,7 +253,7 @@ export default function App() {
     if (intent?.tab) setSettingsTab(intent.tab);
     if (intent?.anchor) setSettingsAnchor({ anchor: intent.anchor, token: Date.now() });
     else setSettingsAnchor(null);
-    if (intent?.toolQuery !== undefined) setSettingsToolQuery({ query: intent.toolQuery, token: Date.now() });
+    setSettingsToolQuery(intent?.toolQuery !== undefined ? { query: intent.toolQuery, token: Date.now() } : null);
     setSettingsOpen(true);
   }, []);
   const openSettingsRef = useRef(openSettings);
@@ -365,11 +366,13 @@ export default function App() {
   const activePage = useRef<Page>(page);
   activePage.current = page;
   const workspaceDirty = useRef(false);
+  const workspaceTool = useRef('');
+  const rememberWorkspaceTool = useCallback((id: string) => { workspaceTool.current = id; }, []);
   const mcpIntentToken = useRef(0);
   const skillIntentToken = useRef(0);
   const pendingCatalog = useRef<AdapterCatalog | null>(null);
   const refreshSequence = useRef(0);
-  const preferenceEdits = useRef({ theme: 0, remote_ssh_enabled: 0, tool_icons: 0, language: 0, notifications: 0 });
+  const preferenceEdits = useRef({ theme: 0, remote_ssh_enabled: 0, tool_icons: 0, language: 0, notifications: 0, managed: 0 });
   const onWorkspaceDirtyChange = useCallback((dirty: boolean) => {
     workspaceDirty.current = dirty;
     if (!dirty && pendingCatalog.current) { setCatalog(pendingCatalog.current); pendingCatalog.current = null; }
@@ -484,17 +487,25 @@ export default function App() {
     void native.listWorkbenchSessions().then((result) => {
       if (!live || !Array.isArray(result)) return;
       setPaletteLiveSessions(result.filter((item) => !!item && item.running));
-    }).catch(() => {});
+    }).catch(markFailed);
     // Favorites come first in the snapshot, so read past them before keeping the latest 20.
     void native.listHistorySessions({ limit: 200 }).then((result) => {
       if (!live || !Array.isArray(result)) return;
       setPaletteSessions([...result].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, 20));
     }).catch(markFailed);
-    void Promise.all([native.listLibraryTitles('prompt'), native.listLibraryTitles('rule')])
-      .then((groups) => {
-        if (live) setPaletteLibrary(groups.flatMap((entries) => entries.map((item, entryIndex) => ({ item, searchOnly: entryIndex >= 5 }))));
-      })
-      .catch(markFailed);
+    // Library sections arrive independently. A slow or unavailable section must not
+    // hide the titles the reader can already open in the other one.
+    for (const kind of ['prompt', 'rule'] as const) {
+      void native.listLibraryTitles(kind).then((entries) => {
+        if (!live) return;
+        if (!Array.isArray(entries)) { markFailed(); return; }
+        const next = entries.map((item, index) => ({ item, searchOnly: index >= 5 }));
+        setPaletteLibrary(current => {
+          const other = current.filter(row => row.item.kind !== kind);
+          return kind === 'prompt' ? [...next, ...other] : [...other, ...next];
+        });
+      }).catch(markFailed);
+    }
     return () => { live = false; };
   }, [paletteOpen, paletteReload]);
 
@@ -721,7 +732,9 @@ export default function App() {
         language: edits.language === preferenceEdits.current.language ? nextBootstrap.preferences.language : current.preferences.language,
         notifications: edits.notifications === preferenceEdits.current.notifications ? nextBootstrap.preferences.notifications : current.preferences.notifications,
       } }));
-      if (workspaceDirty.current) {
+      if (edits.managed !== preferenceEdits.current.managed) {
+        setCatalog(current => current ? { ...nextCatalog, managedIds: current.managedIds } : nextCatalog);
+      } else if (workspaceDirty.current) {
         pendingCatalog.current = nextCatalog;
         setCatalog((current) => current ? { ...nextCatalog, managedIds: current.managedIds } : nextCatalog);
       } else { pendingCatalog.current = null; setCatalog(nextCatalog); }
@@ -777,7 +790,11 @@ export default function App() {
     let cancelled = false;
     ++preferenceEdits.current.language;
     void native.setLanguage(local).then((next) => {
-      if (!cancelled) setBootstrap((current) => ({ ...current, preferences: { ...current.preferences, language: next.preferences.language } }));
+      // Keep the local language if migration returns no usable preference.
+      const language = next?.preferences?.language;
+      if (!cancelled && (language === 'zh' || language === 'en')) {
+        setBootstrap((current) => ({ ...current, preferences: { ...current.preferences, language } }));
+      }
     }).catch(() => {}).finally(() => { ++preferenceEdits.current.language; });
     return () => { cancelled = true; };
   }, [bootstrap.preferences.language]);
@@ -825,6 +842,19 @@ export default function App() {
       if (findShortcut || slashShortcut) {
         if (anyDialogOpen) return;
         const input = [...document.querySelectorAll<HTMLInputElement>('main input[data-page-search]')].find((item) => item.getClientRects().length);
+        // A narrow record reader replaces the list. In split view, respect focus inside the
+        // transcript and leave the page shortcut available from the list.
+        if (activePage.current === 'records' && !event.isComposing && event.keyCode !== 229) {
+          const reader = document.querySelector<HTMLElement>('main [data-reader-root]');
+          const find = reader?.querySelector<HTMLButtonElement>('[data-reader-find]');
+          if (find?.getClientRects().length && (!input || (findShortcut && !event.shiftKey && reader?.contains(event.target as Node)))) {
+            event.preventDefault();
+            const field = reader?.querySelector<HTMLInputElement>('[data-reader-query]');
+            if (field) { field.focus(); field.select(); }
+            else find.click();
+            return;
+          }
+        }
         if (input) {
           event.preventDefault();
           input.focus();
@@ -1326,12 +1356,32 @@ export default function App() {
       ];
 
   async function updateManaged(id: string, checked: boolean) {
-    if (!nativeAvailable || busy) return;
+    if (!nativeAvailable || busy || !catalog) return false;
+    if (checked === managed.includes(id)) return true;
     const next = checked ? [...managed, id] : managed.filter((item) => item !== id);
+    // A cancelled CLI switch can leave the shell's requested tool different
+    // from the one whose draft the workspace is actually displaying.
+    const discardsDraft = workspaceDirty.current && !checked && id === (workspaceTool.current || selectedTool);
+    if (discardsDraft) {
+      const accepted = await confirmAction(t('settings.managed.dirty'), () => workspaceDirty.current, {
+        title: t('common.app.leaveDirtyTitle'), confirmLabel: t('common.app.leaveDirtyConfirm'), destructive: true,
+      });
+      if (!accepted) return false;
+    }
+    ++preferenceEdits.current.managed;
     setBusy(true); setError(null);
-    try { setCatalog(await native.setRegisteredManagedTools(next)); }
-    catch (value) { setError(value as ApiError); }
-    finally { setBusy(false); }
+    try {
+      const saved = await native.setRegisteredManagedTools(next);
+      if (saved.managedIds.includes(id) !== checked) throw new Error(t('settings.managed.failed'));
+      // Keep the editor intact when the write failed or the user cancelled.
+      if (discardsDraft) {
+        workspaceDirty.current = false;
+        setWorkspaceDiscard(value => value + 1);
+      }
+      pendingCatalog.current = null;
+      setCatalog(saved);
+      return true;
+    } finally { ++preferenceEdits.current.managed; setBusy(false); }
   }
 
   async function updateTheme(theme: Theme) {
@@ -1387,14 +1437,13 @@ export default function App() {
   }
 
   async function updateIcon(toolId: string, dataUrl: string | null) {
-    if (!nativeAvailable || busy) return;
+    if (!nativeAvailable || busy) throw new Error(t('settings.icons.repick'));
     ++preferenceEdits.current.tool_icons;
     setBusy(true); setError(null);
     try {
       const next = await native.setToolIcon(toolId, dataUrl);
       setBootstrap((current) => ({ ...current, preferences: { ...current.preferences, tool_icons: next.preferences.tool_icons } }));
     }
-    catch (value) { setError(value as ApiError); throw value; }
     finally { ++preferenceEdits.current.tool_icons; setBusy(false); }
   }
 
@@ -1419,12 +1468,21 @@ export default function App() {
       aria-description={sidebarFolded && counts.length ? counts.join(' · ') : undefined}
       {...named(sidebarFolded ? [itemTitle, ...counts].join('\n') : [itemTitle, ...counts].join(' · '))}
       onClick={() => void go(item.id)}
-    ><span className="nav-glyph" aria-hidden="true"><Icon name={item.glyph} size={16} /></span><span className="nav-text">{label}</span>{waiting > 0 && <span className="nav-wait-pill" data-nav-waiting="" aria-hidden="true">{count(waiting)}</span>}{live > 0 && <span className="nav-live-pill" aria-hidden="true">{count(live)}</span>}</button>;
+    >
+      <span className="nav-glyph" aria-hidden="true"><Icon name={item.glyph} size={18} /></span>
+      <span className="nav-text">{label}</span>
+      {waiting > 0 && <span className="nav-wait-pill" data-nav-waiting="" aria-hidden="true">{count(waiting)}</span>}
+      {live > 0 && <span className="nav-live-pill" aria-hidden="true">{count(live)}</span>}
+      {!counts.length && <kbd className="nav-key" aria-hidden="true">{modLabel} {index + 1}</kbd>}
+    </button>;
   };
   const currentTheme = themes[Math.max(0, themes.findIndex((item) => item.id === bootstrap.preferences.theme))];
   const nextTheme = themes[(themes.indexOf(currentTheme) + 1) % themes.length];
   const themeLabel = `${t('common.theme.switch')} (${t(`common.theme.${currentTheme.id}`)} → ${t(`common.theme.${nextTheme.id}`)})`;
-  const searchTitle = t('common.shell.commandTitle', { shortcut: `${modLabel}+K` });
+  const searchTitle = [
+    t('common.shell.commandTitle', { shortcut: `${modLabel}+K` }),
+    page === 'sessions' && !isMac && t('common.shell.terminalCommand', { shortcut: terminalPaletteKeys.join('+') }),
+  ].filter(Boolean).join('\n');
   const mobileState = getMobileRemoteCapsuleState(mobileRemoteStatus);
   const mobileActive = mobileRemoteStatus?.activeDeviceCount ?? 0;
   const mobileText = mobileState === 'online' ? t('common.shell.mobileRemoteOnline', { count: mobileActive })
@@ -1576,19 +1634,24 @@ export default function App() {
           onWorkbenchFailure={openWorkbenchFailure}
         />}
         <HostPage key={`connections:${remoteIdentity}`} active={page === 'connections'}>
-          {selectedTool ? nativeAvailable ? <Suspense fallback={<>{page === 'connections' && <PageHeader compact title={title[0]} />}<PageSkeleton /></>}><ToolWorkspacePage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} initialTool={selectedTool} openSequence={toolOpenSequence} openIntent={toolIntent} active={page === 'connections'} repair={trayRepair?.page === 'connections' ? trayRepair : null} onDirtyChange={onWorkspaceDirtyChange} discardSignal={workspaceDiscard} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} onOpenMcpLibrary={definitionId => void openMcpLibrary(definitionId)} onOpenSkillLibrary={packageId => void openSkillLibrary(packageId)} onPickTool={openTool} onManageTools={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })} /></Suspense> : <EmptyState title={t('tools.preview.configTitle', { name: selectedToolName })} detail={t('tools.preview.emptyDetail')} /> : <EmptyState title={t('tools.empty.title')} detail={t('tools.empty.detail')} action={<Button variant="primary" size="sm" className="empty-state-action" onClick={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })}>{t('common.goSettings')}</Button>} />}
+          {selectedTool ? nativeAvailable ? <Suspense fallback={<>{page === 'connections' && <PageHeader compact title={title[0]} />}<PageSkeleton /></>}><ToolWorkspacePage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} initialTool={selectedTool} openSequence={toolOpenSequence} openIntent={toolIntent} active={page === 'connections'} repair={trayRepair?.page === 'connections' ? trayRepair : null} onDirtyChange={onWorkspaceDirtyChange} discardSignal={workspaceDiscard} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} onOpenMcpLibrary={definitionId => void openMcpLibrary(definitionId)} onOpenSkillLibrary={packageId => void openSkillLibrary(packageId)} onToolChange={rememberWorkspaceTool} onPickTool={openTool} onManageTools={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })} /></Suspense> : <EmptyState title={t('tools.preview.configTitle', { name: selectedToolName })} detail={t('tools.preview.emptyDetail')} /> : <EmptyState title={t('tools.empty.title')} detail={t('tools.empty.detail')} action={<Button variant="primary" size="sm" className="empty-state-action" onClick={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })}>{t('common.goSettings')}</Button>} />}
         </HostPage>
         <HostPage key={`library:${remoteIdentity}`} className="records-shell" active={page === 'library'}><Suspense fallback={<>{page === 'library' && <PageHeader compact title={title[0]} />}<PageSkeleton /></>}><LibraryPage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} active={page === 'library'} spotlight={page === 'library' && spotlight?.target === 'library' ? spotlight : null} mcpSpotlight={page === 'library' && spotlight?.target === 'mcp' ? spotlight : null} skillSpotlight={page === 'library' && spotlight?.target === 'skill' ? spotlight : null} sectionIntent={page === 'library' ? librarySectionIntent : null} onOpenConnections={() => { setSpotlight(null); void go('connections'); }} onOpenToolSkills={() => { void openToolSkills(); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
         <HostPage key={`records:${remoteIdentity}`} className="records-shell" active={page === 'records'}><Suspense fallback={<>{page === 'records' && <PageHeader compact title={title[0]} subtitle={title[1]} />}<PageSkeleton /></>}><RecordsPage active={page === 'records'} remoteTargetId={remoteTargetId} tools={visibleDescriptors} tabIntent={page === 'records' ? recordsTabIntent : null} onOpenProjects={() => go('home')} onOpenConnections={(toolId) => { if (toolId) openTool(toolId); else void go('connections'); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
-        <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} launcherPrefill={launcherPrefill} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={openHomePage} onOpenRecords={openRecordsPage} onOpenLibrary={openLibraryPage} onOpenTool={openToolFromWorkbench} onOpenMobileHandoff={mobileRemoteEnabled ? openMobileHandoff : undefined} theme={bootstrap.preferences.theme} onThemeChange={handleThemeChange} paletteOpen={paletteOpen} onTogglePalette={togglePalette} onRegisterPaletteCommands={registerWorkbenchPaletteCommands} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navFolded.workbench} onToggleRailSlim={toggleFold} sessionTitleRef={workbenchSessionTitle} onRailLayout={onRailLayout} onHostIssue={setHostIssue} onLiveCountChange={setLiveSessionCount} onAttentionCountChange={setWaitingSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
+        <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} launcherPrefill={launcherPrefill} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={openHomePage} onManageTools={openOnboardingToolSetup} onOpenRecords={openRecordsPage} onOpenLibrary={openLibraryPage} onOpenTool={openToolFromWorkbench} onOpenMobileHandoff={mobileRemoteEnabled ? openMobileHandoff : undefined} theme={bootstrap.preferences.theme} onThemeChange={handleThemeChange} paletteOpen={paletteOpen} onTogglePalette={togglePalette} onRegisterPaletteCommands={registerWorkbenchPaletteCommands} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navFolded.workbench} onToggleRailSlim={toggleFold} sessionTitleRef={workbenchSessionTitle} onRailLayout={onRailLayout} onHostIssue={setHostIssue} onLiveCountChange={setLiveSessionCount} onAttentionCountChange={setWaitingSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
       </>}
     </div></main>
   </div>
   <SettingsModal
     open={settingsOpen}
+    closeDisabled={writingBundle}
     onClose={() => setSettingsOpen(false)}
     value={settingsTab}
-    onChange={setSettingsTab}
+    onChange={tab => {
+      setSettingsAnchor(null);
+      setSettingsToolQuery(null);
+      setSettingsTab(tab);
+    }}
     items={settingsCategories}
     searchEntries={settingsOpen ? buildSettingsSearchEntries(t, nativeAvailable ? catalog?.registered ?? [] : bootstrap.tools, nativeAvailable, mobileRemoteEnabled) : []}
     onSelectSearchResult={(entry: SettingsSearchEntry) => {
@@ -1610,9 +1673,8 @@ export default function App() {
         theme={bootstrap.preferences.theme}
         externalToolQuery={settingsTab === 'tools' ? settingsToolQuery : null}
         onThemeChange={handleThemeChange}
-        onManagedChange={(id, checked) => void updateManaged(id, checked)}
+        onManagedChange={updateManaged}
         onIconChange={updateIcon}
-        onIconError={(message) => setError({ code: 'icon_error', message, action: t('settings.icons.repick') })}
         onOpenShortcutHelp={() => setHelpOpen(true)}
         onReopenOnboarding={reopenOnboardingGuide}
         notifications={bootstrap.preferences.notifications}
@@ -1622,7 +1684,7 @@ export default function App() {
       {settingsTab === 'worktrees' && <Suspense fallback={<PageSkeleton />}>{nativeAvailable ? <WorktreeSettings /> : <EmptyState icon="gitWorktree" title={t('settings.categories.nativeOnly')} />}</Suspense>}
       {settingsTab === 'hosts' && <Suspense fallback={<PageSkeleton />}><RemoteSshSettings enabled={bootstrap.preferences.remote_ssh_enabled} busy={busy} onChange={(enabled) => void updateRemoteSsh(enabled)} showHosts showToggle /></Suspense>}
       {settingsTab === 'mobile' && <Suspense fallback={<PageSkeleton />}><RemoteControlSettings onStatusChange={setMobileRemoteStatus} /></Suspense>}
-      <div hidden={settingsTab !== 'migration'}>{hasVisited('settings:migration') && <Suspense fallback={<PageSkeleton />}><MigrationSettings active={settingsOpen && settingsTab === 'migration'} onImported={() => void refreshAfterImport()} /></Suspense>}</div>
+      <div hidden={settingsTab !== 'migration'}>{hasVisited('settings:migration') && <Suspense fallback={<PageSkeleton />}><MigrationSettings active={settingsOpen && settingsTab === 'migration'} onWriting={setWritingBundle} onImported={() => void refreshAfterImport()} /></Suspense>}</div>
     </>}
   </SettingsModal>
   {savedReview && <TwiglaneReviewResult key={savedReview.intent} sessionId={savedReview.sessionId} reviewId={savedReview.reviewId}

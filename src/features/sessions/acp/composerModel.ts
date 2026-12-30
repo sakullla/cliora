@@ -277,31 +277,65 @@ export function matchCommands(commands: AcpAvailableCommand[], query: string): A
   return [...prefix, ...inside].slice(0, 50);
 }
 
-/** The `@reference` the caret sits in: an `@` at the start or after a blank, then
- *  no blank up to the caret. `start` is the index of the `@`. */
+/** A bare mention ends at whitespace. A quoted path may contain blanks or another @. */
 export function mentionQuery(draft: string, caret: number): { start: number; query: string } | null {
   const head = draft.slice(0, caret);
+  const quote = head.lastIndexOf('@"');
+  if (quote >= 0 && (quote === 0 || /\s/.test(head[quote - 1]))) {
+    const path = head.slice(quote + 2);
+    if (!/["\r\n]/.test(path)) return { start: quote, query: path };
+  }
   const at = head.lastIndexOf('@');
-  if (at < 0) return null;
-  if (at > 0 && !/\s/.test(head[at - 1])) return null;
+  if (at < 0 || (at > 0 && !/\s/.test(head[at - 1]))) return null;
   const query = head.slice(at + 1);
-  if (/\s/.test(query)) return null;
-  return { start: at, query };
+  return /[\s"]/.test(query) ? null : { start: at, query };
 }
 
-/** Replace the `@query` at `start` (up to the caret) with `@path `. */
+/** Buttons open a token without treating the rest of a sentence as part of the query. */
+export function startComposerPicker(draft: string, at: number, prefix: '/' | '@') {
+  const caret = Math.max(0, Math.min(draft.length, at));
+  if (prefix === '/') {
+    if (draft.startsWith('/')) {
+      const end = draft.search(/\s/);
+      return { text: draft, caret: end < 0 ? draft.length : end };
+    }
+    return { text: draft ? `/ ${draft}` : '/', caret: 1 };
+  }
+  if (mentionQuery(draft, caret)) return { text: draft, caret };
+  const before = draft.slice(0, caret);
+  const after = draft.slice(caret);
+  const left = /\S$/.test(before) ? `${before} @` : `${before}@`;
+  return { text: left + (/^\S/.test(after) ? ' ' : '') + after, caret: left.length };
+}
+
+function mentionTail(draft: string, start: number, caret: number): string {
+  const tail = draft.slice(caret);
+  return draft.startsWith('@"', start) ? tail.replace(/^[^"\r\n]*"/, '') : tail.replace(/^\S*/, '');
+}
+
+function mentionPath(path: string): string {
+  return /[\s@]/.test(path) ? `"${path}"` : path;
+}
+
+/** Keep the caret inside the token while walking a folder, even in the middle of the draft. */
+export function enterMentionDirectory(draft: string, start: number, caret: number, path: string) {
+  const token = `@${mentionPath(path)}`;
+  const text = draft.slice(0, start) + token + mentionTail(draft, start, caret);
+  return { text, caret: start + token.length - (token.endsWith('"') ? 1 : 0) };
+}
+
+/** Replace the `@query` at `start` with `@path `. */
 export function insertMention(draft: string, start: number, caret: number, path: string): { text: string; caret: number } {
-  const quoted = /\s/.test(path) ? `"${path}"` : path;
   const before = draft.slice(0, start);
-  const after = draft.slice(caret).replace(/^\S*/, '');
-  const inserted = `@${quoted} `;
+  const after = mentionTail(draft, start, caret);
+  const inserted = `@${mentionPath(path)} `;
   return { text: before + inserted + after.replace(/^ /, ''), caret: before.length + inserted.length };
 }
 
-/** Removes the active `@query` token at `start..caret` (used when attaching a context chip or inserting a prompt). */
+/** Removes the active `@query` token (used when attaching a context chip or inserting a prompt). */
 export function removeMentionToken(draft: string, start: number, caret: number): { text: string; caret: number } {
   const before = draft.slice(0, start);
-  const after = draft.slice(caret).replace(/^\S*/, '');
+  const after = mentionTail(draft, start, caret);
   if (before.endsWith(' ') && after.startsWith(' ')) {
     return { text: `${before}${after.slice(1)}`, caret: before.length };
   }
@@ -1489,6 +1523,28 @@ export function validateForm(schema: AcpElicitationSchema, values: Record<string
   return { errors, content: Object.keys(errors).length ? null : content };
 }
 
+// WebView2 can expose the same screenshot as two File objects with different
+// metadata. Each clipboard view describes the whole paste.
+export function extractClipboardFiles(data: DataTransfer): File[] {
+  if (data.files?.length) return Array.from(data.files);
+  return Array.from(data.items ?? []).flatMap((item) => {
+    const file = item.kind === 'file' ? item.getAsFile() : null;
+    return file ? [file] : [];
+  });
+}
+
+/** Verifies that an image actually decodes to non-zero pixels before attaching (R9).
+ *  The data URL is built here, once, and the attachment keeps it. */
+export function validateImageDataUrl(mimeType: string, dataBase64: string): Promise<boolean> {
+  if (typeof Image === 'undefined') return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img.naturalWidth > 0 && img.naturalHeight > 0);
+    img.onerror = () => resolve(false);
+    img.src = `data:${mimeType};base64,${dataBase64}`;
+  });
+}
+
 /** Read a picked or pasted file as base64 without the data-URL prefix. */
 export function readBase64(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -1498,7 +1554,7 @@ export function readBase64(file: Blob): Promise<string> {
       const comma = value.indexOf(',');
       resolve(comma >= 0 ? value.slice(comma + 1) : value);
     };
-    reader.onerror = () => reject(reader.error ?? new Error('read failed'));
+    reader.onerror = reader.onabort = () => reject(reader.error ?? new Error('read failed'));
     reader.readAsDataURL(file);
   });
 }

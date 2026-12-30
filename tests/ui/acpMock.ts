@@ -1517,6 +1517,8 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           }
           if (command === 'acp_custom_agent_save') {
             const agent = { ...(args.agent ?? {}), id: args.agent?.id || `custom-agent-${state.customAgents.length + 1}`, updatedAt: Date.now() };
+            agent.env = (agent.env ?? []).map((row: any, index: number) => Object.hasOwn(args.secretValues ?? {}, row.key)
+              ? { key: row.key, credentialReference: 'acp-custom-env-mock-' + index } : row);
             const idx = state.customAgents.findIndex((a) => a.id === agent.id);
             if (idx >= 0) state.customAgents[idx] = agent; else state.customAgents.push(agent);
             return agent;

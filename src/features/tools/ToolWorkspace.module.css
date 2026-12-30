@@ -8,7 +8,7 @@
 .pageTitle:focus { outline: none; }
 
 /* ---------- Title line and cards ---------- */
-.searchSlot { flex: 0 1 auto; min-width: 0; margin-left: var(--space-3); }
+.searchSlot { flex: 0 1 auto; min-width: min-content; margin-left: var(--space-2); }
 .searchSlot:empty { display: none; }
 .chrome { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); min-width: 0; }
 .chromeHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; min-height: var(--control-h); }
@@ -24,14 +24,25 @@
 
 /* The version is always whole; the note beside it ends in an ellipsis. */
 .installStatus { display: flex; flex: 1 1 0; align-items: baseline; gap: var(--space-2); min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
-.installStatus > strong { flex: none; max-width: 100%; overflow: hidden; color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
-.installStatus > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Above the cards, the selected card already names the CLI; keep the heading for screen readers only. */
-.workspace[data-list] .chromeTitle { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-.workspace[data-list] .installStatus { flex: 0 1 auto; margin-left: auto; }
-.workspace[data-list] .chromeTitle + .manage { margin-left: auto; }
-/* The open card has the version already. */
-.workspace[data-list] .installStatus > strong { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.installStatus > strong { flex: 0 1 auto; max-width: 100%; overflow: hidden; color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
+.installStatus > span { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A search or a horizontal scroll can hide the open card. Keep the update target beside its
+   version, independently of the card strip. */
+.workspace[data-list] .chromeTitle { margin-left: auto; max-width: min(28%, 240px); font-size: var(--fs-body); }
+.workspace[data-list] .installStatus { flex: 0 1 auto; max-width: min(26%, 260px); }
+.workspace[data-list] .chromeHead:has(.searchSlot:not(:empty)) .chromeTitle { max-width: 20%; }
+@container tools-main (max-width: 917px) {
+  .workspace[data-list] .chromeHead:has(.searchSlot:not(:empty)) .installStatus > span { display: none; }
+  .workspace[data-list] .chromeHead:has(.searchSlot:not(:empty)) .installStatus > span:only-child { display: block; }
+}
+@container tools-main (max-width: 555px) {
+  .chromeHead { column-gap: var(--space-1); }
+  .pageTitle + .chromeTitle { margin-left: 0; }
+  .installStatus > span:not(:only-child) { display: none; }
+  .chromeHead .installStatus > strong { font-size: var(--fs-caption); }
+  .chromeHead .updateEntry > button { --control-pad-x-sm: var(--space-1); font-size: var(--fs-control); }
+  .chromeHead .toolPicker > button[data-select-trigger] { padding-inline: var(--space-1_5); }
+}
 /* The one update entry: lightweight button + quiet fold button, no heavy double box or shadow. */
 .updateEntry { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); }
 .updateEntry > button[aria-controls] { margin-left: 0; }
@@ -40,7 +51,7 @@
 .updateEntry > button[data-compact] { position: relative; justify-content: center; width: var(--control-h-sm); padding: 0; }
 /* A long CLI name leaves the progress enough room beside it. */
 .chromeHead:has(.installProgress) > .chromeTitle { max-width: 26%; }
-.workspace[data-list] .chromeHead:has(.installProgress) > .chromeTitle { max-width: none; }
+.workspace[data-list] .chromeHead:has(.installProgress) > .chromeTitle { margin-left: var(--space-2); }
 .installProgress { flex: 1 1 0; min-width: 0; }
 .workspace[data-list] .installProgress { margin-left: var(--space-3); }
 /* A failure keeps its whole reason; it takes a line of its own. */
@@ -56,62 +67,58 @@
 }
 
 /* ---------- Tabs, and on the same line the scope and the actions of the open one ---------- */
-.bar { position: sticky; top: var(--window-bar-h); z-index: 4; display: flex; align-items: center; justify-content: space-between; gap: 0 var(--space-3); min-width: 0; margin: var(--space-4) 0 var(--space-5); padding: 0; border-bottom: 1px solid var(--line); background: var(--bg); }
-.taskBar { flex: 0 1 auto; min-width: 0; }
+.bar { position: sticky; top: var(--window-bar-h); z-index: 4; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-3); min-width: 0; margin: var(--space-4) 0 var(--space-5); padding: 0; border-bottom: 1px solid var(--line); background: var(--bg); }
+/* Keep the tabs whole, whatever the CLI supports. They use any spare room on a shared line.
+   When the toolbar needs its own line, its scope and actions move to opposite ends. */
+.taskBar { flex: 999 0 max-content; min-width: 0; max-width: 100%; }
 /* Crisp bottom-indicator tab strip aligned flush on the bar's hairline divider. */
 .taskBar > .views { gap: var(--space-3); padding: 0; box-shadow: none; }
 .taskBar > .views > button { height: calc(var(--control-h) + var(--space-0_5)); padding: 0 var(--space-0_5); font-size: var(--fs-control); font-weight: var(--fw-medium); }
 .taskBar > .views > button[aria-selected="false"] { color: var(--text-2); font-weight: var(--fw-medium); }
 .taskBar > .views > button[aria-selected="false"]:hover { color: var(--text); }
 .taskBar > .views > button[aria-selected="true"] { color: var(--accent-ink); font-weight: var(--fw-semibold); }
-.toolbar { display: flex; flex: 0 1 auto; align-items: center; justify-content: flex-end; gap: var(--space-1_5); min-width: 0; padding-bottom: var(--space-1); }
+.toolbar { display: flex; flex: 1 0 max-content; align-items: center; justify-content: space-between; gap: var(--space-1_5); min-width: 0; max-width: 100%; padding-block: var(--space-1); }
 .toolbar[hidden], .scopeBar[hidden] { display: none; }
 .scopeBar { display: flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .scopeLabel { flex: none; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; }
-.scopeBar .projectSelect { flex: 0 1 164px; width: 164px; min-width: 132px; }
+.scopeBar .projectSelect { flex: 0 1 164px; width: 164px; min-width: 112px; }
 .scopeBar .projectSelect > button { min-height: var(--control-h-sm); font-size: var(--fs-control); }
 .barActions { display: flex; flex: none; align-items: center; gap: var(--space-1); }
 .barSecondary { --control-pad-x-sm: var(--space-1_5); display: none; align-items: center; gap: 0; }
 .barMore { display: inline-flex; }
 @container tools-main (min-width: 640px) {
   .barSecondary { display: inline-flex; }
-  .barMore { display: none; }
+  .barMore:not([data-options]) { display: none; }
 }
 /* A window this narrow keeps the scope and the new configuration; the rest is in the menu. */
 @media (max-width: 760px) {
   .barSecondary { display: none; }
-  .barMore { display: inline-flex; }
+  .barMore, .barMore:not([data-options]) { display: inline-flex; }
 }
 /* English labels need more room. */
 @container tools-main (max-width: 799px) {
   .bar:lang(en) .barSecondary { display: none; }
   .bar:lang(en) .barMore { display: inline-flex; }
 }
-/* Keep all tabs and configuration actions on one unclipped line at mid-width desktop windows (~1160px). */
-@container tools-main (min-width: 830px) and (max-width: 960px) {
-  .bar[data-actions] { gap: 0 var(--space-2); }
+/* Shorten the scope before wrapping the toolbar. Its accessible name stays on the selector. */
+@container tools-main (min-width: 800px) and (max-width: 960px) {
+  .bar[data-actions] { column-gap: var(--space-2); }
   .bar[data-actions] > .taskBar > .views { gap: var(--space-2_5); }
-  .bar[data-actions] .scopeLabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .bar[data-actions] .scopeBar .projectSelect { flex-basis: 136px; width: 136px; min-width: 112px; }
-}
-/* Where both do not fit side by side, the scope and the actions take the next line, from edge to edge. */
-@container tools-main (max-width: 829px) {
-  .bar[data-actions] { flex-wrap: wrap; }
-  .bar[data-actions] > .taskBar { flex-basis: 100%; border-bottom: 1px solid var(--line-subtle); }
-  .bar[data-actions] > .toolbar { flex: 1 1 100%; justify-content: space-between; padding: var(--space-1_5) 0; }
-}
-@container tools-main (max-width: 1059px) {
-  .bar[data-actions]:lang(en) { flex-wrap: wrap; }
-  .bar[data-actions]:lang(en) > .taskBar { flex-basis: 100%; border-bottom: 1px solid var(--line-subtle); }
-  .bar[data-actions]:lang(en) > .toolbar { flex: 1 1 100%; justify-content: space-between; padding: var(--space-1_5) 0; }
-}
-@container tools-main (max-width: 679px) {
-  .bar[data-scoped] { flex-wrap: wrap; }
-  .bar[data-scoped] > .taskBar { flex-basis: 100%; border-bottom: 1px solid var(--line-subtle); }
-  .bar[data-scoped] > .toolbar { flex: 1 1 100%; justify-content: space-between; padding: var(--space-1_5) 0; }
+  .bar[data-actions] .scopeLabel { display: none; }
+  .bar[data-actions] .projectSelect { flex-basis: 136px; width: 136px; }
 }
 @container tools-main (max-width: 520px) {
-  .taskBar > .views { gap: var(--space-3); }
+  .taskBar > .views { gap: var(--space-2); }
+  .bar:lang(en) .scopeLabel { display: none; }
+}
+
+/* A short reader scrolls the tool cards out of view. Keep the target next to its scope. */
+.scopeTool { display: none; }
+@media (max-height: 600px) {
+  .scopeBar:has(.scopeTool) .scopeLabel { display: none; }
+  .scopeTool { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); max-width: 144px; min-width: 0; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; }
+  .scopeTool > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+  .bar:not([data-actions]) { margin-bottom: var(--space-2); }
 }
 
 /* ---------- Status messages ---------- */
@@ -169,23 +176,32 @@ div > .feedback { margin-bottom: var(--space-3); }
 .boardBody { display: flex; flex-direction: column; min-width: 0; padding: 0; overflow: clip; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .boardBody > div[role="radiogroup"] { min-width: 0; }
 .profileCards, .profileGroup { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); min-width: 0; }
-.profileFilter { display: flex; align-items: center; gap: var(--space-2_5); padding: 0 0 var(--space-2); color: var(--text-3); }
-.profileFilter > :global(.search-field) { flex: 0 1 320px; min-width: 0; }
-.profileFilter > span:last-child:not(:global(.search-field)) { flex: none; font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
+.profileFilter { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); padding-bottom: var(--space-2_5); color: var(--text-3); }
+.profileFilter > :global(.search-field) { flex: 0 1 320px; min-width: min(200px, 100%); }
+.filterChoices { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.filterChoices:empty { display: none; }
+.profileCount { flex: none; font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
+@container tools-main (max-width: 660px) {
+  .profileFilter > :global(.search-field) { flex: 1 1 200px; }
+}
+@container tools-main (max-width: 540px) {
+  .profileFilter:has(.filterChoices button + button) > :global(.search-field) { flex-basis: 100%; }
+}
+.profileName, .choice, .profileFilter input { scroll-margin-block: calc(var(--window-bar-h) + var(--control-h) * 2 + var(--space-6)) var(--row-h); }
 .groupLabel { display: flex; align-items: center; gap: var(--space-1_5); min-height: var(--rail-group-h); padding: var(--space-1) var(--space-3) 0; color: var(--text-3); font-size: var(--fs-caption); }
 .groupLabel > strong { font-weight: var(--fw-semibold); }
 .groupLabel > span { font-variant-numeric: tabular-nums; }
 
 /* The choice, the name over its model and source, the quotas, the actions: one place each in every row and state. */
-.profileRow { --choice-w: 20px; --warning-min: 64px; min-width: 0; border-radius: var(--radius); transition: background-color var(--fast) var(--ease); container: tools-row / inline-size; }
+.profileRow { --choice-w: var(--space-8); --warning-min: 64px; min-width: 0; border-radius: var(--radius); transition: background-color var(--fast) var(--ease); container: tools-row / inline-size; }
 .profileRow:hover { background: var(--row-hover); }
 .profileRow[data-active] { background: var(--selected); }
 .profileRow[data-active]:hover { background: var(--selected-hover); }
 /* The short wordings of a warning take more room in English; the name keeps its own. */
 .profileCards[data-language="en"] > * > .profileRow { --warning-min: calc(var(--fs-caption) * 6.4 + var(--space-3)); }
-.rowGrid { display: grid; grid-template-columns: var(--choice-w) minmax(0, 1fr) max-content; align-items: center; column-gap: var(--space-2); min-width: 0; min-height: var(--row-h-config); padding: 0 var(--space-2); }
+.rowGrid { display: grid; grid-template-columns: var(--choice-w) minmax(172px, 1fr) max-content; align-items: center; column-gap: var(--space-1_5); min-width: 0; min-height: var(--row-h-config); padding: 0 var(--space-2) 0 var(--space-1); }
 @container tools-row (max-width: 520px) {
-  .rowGrid { column-gap: var(--space-1_5); padding: 0 var(--space-1_5); }
+  .rowGrid { column-gap: var(--space-1); padding-inline: var(--space-1); }
   .profileDetails > summary { width: 18px; }
 }
 .profileHead { display: grid; grid-row: 1; grid-column: 1 / -1; grid-template-columns: subgrid; align-self: stretch; align-items: center; min-width: 0; cursor: pointer; }
@@ -255,45 +271,34 @@ div > .feedback { margin-bottom: var(--space-3); }
 
 /* The quotas stand under the name where the row is narrow, and between the name and the actions where it is not. */
 .rowGrid > section:not([data-empty="true"]) { grid-row: 2; grid-column: 2 / -1; min-width: 0; padding: 0 var(--space-1) var(--space-2) 0; }
+/* Reserve useful widths for the name and for two readings. The same rules apply to every row,
+   including those without a plan, so choosing or refreshing one never shifts the others. */
 @container tools-row (min-width: 820px) {
-  .rowGrid { grid-template-columns: var(--choice-w) minmax(0, .9fr) minmax(0, 1.18fr) max-content; align-items: start; column-gap: var(--space-1_5); padding: 0 var(--space-1_5); }
+  .rowGrid { grid-template-columns: var(--choice-w) minmax(246px, .86fr) minmax(364px, 1.34fr) max-content; align-items: start; }
   .rowGrid > .profileHead { align-self: start; grid-auto-rows: var(--row-h-config); }
   .rowGrid > section:not([data-empty="true"]) { grid-row: 1; grid-column: 3; align-self: center; padding: var(--space-1) 0; }
-  .rowGrid:not(:has(> section:not([data-empty="true"]))) .profileMain { grid-column: 2 / 4; }
-  /* With quotas the line and the menu are the way to edit, and the quotas have the room. */
+  /* Without a plan the edit button has a place beside Use, and the name takes all other room. */
+  .rowGrid:not(:has(> section:not([data-empty="true"]))) { grid-template-columns: var(--choice-w) minmax(172px, 1fr) max-content; }
   .rowGrid:has(> section:not([data-empty="true"])) .rowEdit { display: none; }
 }
-@container tools-row (min-width: 868px) {
-  .rowGrid { grid-template-columns: var(--choice-w) minmax(0, .76fr) minmax(0, 1.34fr) max-content; }
+@container tools-row (min-width: 1060px) {
+  .rowGrid { grid-template-columns: var(--choice-w) minmax(312px, 1fr) minmax(470px, 1.45fr) max-content; column-gap: var(--space-2_5); }
 }
-@container tools-row (min-width: 1020px) {
-  .rowGrid { grid-template-columns: var(--choice-w) minmax(0, .74fr) minmax(0, 1.4fr) max-content; column-gap: var(--space-2); padding: 0 var(--space-2); }
-}
-/* With its quota details open a row is tall; what it is stays on the first line, where it was pressed. */
 .rowGrid:has(details[open] > [data-quota-summary]) { align-items: start; }
 .rowGrid:has(details[open] > [data-quota-summary]) .profileHead { align-self: start; grid-auto-rows: var(--row-h-config); }
-/* In English, name + model + host + quota wordings need a wider row before sitting side by side. */
-@container tools-row (min-width: 820px) and (max-width: 979px) {
-  .profileCards[data-language="en"] .rowGrid { grid-template-columns: var(--choice-w) minmax(0, 1fr) max-content; }
+@container tools-row (min-width: 820px) and (max-width: 899.98px) {
+  .profileCards[data-language="en"] .rowGrid { grid-template-columns: var(--choice-w) minmax(172px, 1fr) max-content; }
   .profileCards[data-language="en"] .rowGrid > section:not([data-empty="true"]) { grid-row: 2; grid-column: 2 / -1; padding: 0 var(--space-1) var(--space-1_5) 0; }
-  .profileCards[data-language="en"] .rowGrid .profileMain { grid-column: 2; }
-}
-@container tools-row (min-width: 820px) and (max-width: 1080px) {
-  :global(:root[data-density="relaxed"]) .profileCards[data-language="en"] .rowGrid { grid-template-columns: var(--choice-w) minmax(0, 1fr) max-content; }
-  :global(:root[data-density="relaxed"]) .profileCards[data-language="en"] .rowGrid > section:not([data-empty="true"]) { grid-row: 2; grid-column: 2 / -1; padding: 0 var(--space-1) var(--space-1_5) 0; }
-  :global(:root[data-density="relaxed"]) .profileCards[data-language="en"] .rowGrid .profileMain { grid-column: 2; }
-}
-/* Relaxed CJK also folds quotas cleanly below when a row is too tight for long model+host+quotas side by side. */
-@container tools-row (min-width: 820px) and (max-width: 920px) {
-  :global(:root[data-density="relaxed"]) .rowGrid { grid-template-columns: var(--choice-w) minmax(0, 1fr) max-content; }
-  :global(:root[data-density="relaxed"]) .rowGrid > section:not([data-empty="true"]) { grid-row: 2; grid-column: 2 / -1; padding: 0 var(--space-1) var(--space-1_5) 0; }
-  :global(:root[data-density="relaxed"]) .rowGrid .profileMain { grid-column: 2; }
 }
 @container tools-row (max-width: 819.98px) {
   .profileCards[data-language="en"] .profileRow[data-long-name] .rowEdit { display: none; }
 }
 @container tools-main (max-width: 640px) {
   .rowEdit { display: none; }
+}
+@media (hover: none) {
+  .profileRow { --choice-w: var(--space-9); }
+  .profileActions { --control-h-sm: var(--space-8); }
 }
 
 /* Why the rows above wait. It stays in view under a long list. */
@@ -304,7 +309,7 @@ div > .feedback { margin-bottom: var(--space-3); }
 
 .profileEmpty { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 var(--space-3); min-height: var(--row-h-config); padding: var(--space-1_5) var(--space-2) var(--space-1_5) var(--space-3); color: var(--text-3); font-size: var(--fs-control); line-height: 1.5; }
 .profileEmpty > strong { grid-column: 1; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-medium); }
-.profileEmpty > span { grid-column: 1; min-width: 0; }
+.profileEmpty > span { grid-column: 1; min-width: 0; overflow-wrap: anywhere; }
 .profileEmpty > button { grid-row: 1 / span 2; grid-column: 2; }
 .profileEmpty > span:first-child + button { grid-row: 1; }
 

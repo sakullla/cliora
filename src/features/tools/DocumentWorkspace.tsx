@@ -55,6 +55,8 @@ const focusKey = 'cliora:document-focus';
 const minWidth = 240;
 const maxWidth = 560;
 const defaultWidth = 320;
+// Leave the reader enough room for a name, controls and a line of text after a resize.
+const readerMin = 420;
 
 function storedWidth() {
   try { const value = Number(localStorage.getItem(widthKey)); return Number.isFinite(value) && value >= minWidth && value <= maxWidth ? value : defaultWidth; } catch { return defaultWidth; }
@@ -69,15 +71,16 @@ function storedFocus() {
  * and filters; the document column reads and edits. The divider resizes the
  * list, and focus mode hides it so a long document gets the full width.
  * Without an open document the list has the whole width and is as high as its rows.
- * At 760px and under only one column is visible.
- * Page height is the content area left after the chrome, so the outer page
- * never scrolls the reader away.
+ * A narrow window or content area shows one column at a time.
+ * Short windows let the outer page scroll so the controls and several entries fit.
  */
 export function DocumentWorkspace({ label, toolbarLabel, heading, subtitle, count, actions, search, filters, listFooter, listFooterLabel, notices, list, document, documentKey, backLabel, onBack, closeLabel, onKeyDown }: DocumentWorkspaceProps) {
   const { t } = useTranslation();
   const root = useRef<HTMLElement>(null);
   const split = useRef<HTMLDivElement>(null);
   const pane = useRef<HTMLDivElement>(null);
+  const listPane = useRef<HTMLDivElement>(null);
+  const open = !!document;
   // The reader, source editor and details each scroll inside the document pane; rewind all of them.
   useLayoutEffect(() => {
     const node = pane.current;
@@ -95,14 +98,34 @@ export function DocumentWorkspace({ label, toolbarLabel, heading, subtitle, coun
     return next;
   }), []);
 
-  const clamp = (value: number) => {
-    const total = split.current?.clientWidth ?? 1200;
-    return Math.round(Math.max(minWidth, Math.min(maxWidth, total * 0.55, value)));
-  };
+  const [room, setRoom] = useState(maxWidth);
+  useLayoutEffect(() => {
+    const node = split.current;
+    if (!node) return;
+    const measure = () => {
+      const total = node.clientWidth;
+      if (total) setRoom(Math.max(minWidth, Math.min(maxWidth, total - readerMin - 1, Math.floor(total * .55))));
+    };
+    measure();
+    const list = listPane.current;
+    const observer = new ResizeObserver(() => {
+      measure();
+      const active = node.ownerDocument.activeElement;
+      if (pane.current && !list?.clientWidth && active && (list?.contains(active) || active.matches(`.${styles.resizer}`))) {
+        pane.current.focus({ preventScroll: true });
+      }
+    });
+    observer.observe(node);
+    if (list) observer.observe(list);
+    return () => observer.disconnect();
+  }, []);
+  const clamp = (value: number) => Math.round(Math.max(minWidth, Math.min(room, value)));
+  // A resize constrains the visible column, not the preference saved by a drag.
+  const shownWidth = clamp(width);
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
-    drag.current = { pointer: event.pointerId, x: event.clientX, width };
+    drag.current = { pointer: event.pointerId, x: event.clientX, width: shownWidth };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -117,24 +140,50 @@ export function DocumentWorkspace({ label, toolbarLabel, heading, subtitle, coun
   };
   const onSeparatorKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.shiftKey ? 48 : 16;
-    if (event.key === 'ArrowLeft') { event.preventDefault(); setWidth(value => clamp(value - step)); }
-    else if (event.key === 'ArrowRight') { event.preventDefault(); setWidth(value => clamp(value + step)); }
+    if (event.key === 'ArrowLeft') { event.preventDefault(); setWidth(clamp(shownWidth - step)); }
+    else if (event.key === 'ArrowRight') { event.preventDefault(); setWidth(clamp(shownWidth + step)); }
     else if (event.key === 'Home') { event.preventDefault(); setWidth(clamp(minWidth)); }
     else if (event.key === 'End') { event.preventDefault(); setWidth(clamp(maxWidth)); }
   };
 
-  // Arrow keys walk the rows and open each one, like a mail list. Lists that
-  // handle their own keys (memory) prevent the default first.
+  const rows = () => Array.from(listPane.current?.querySelectorAll<HTMLButtonElement>(`.${styles.row}:not(:disabled)`) ?? []);
+  const searchInput = () => listPane.current?.querySelector<HTMLInputElement>(`.${styles.listSearch} input`);
+  const onSearchKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.target !== searchInput()) return;
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown' && event.key !== 'Enter') return;
+    const row = rows().at(event.key === 'ArrowUp' ? -1 : 0);
+    if (!row) return;
+    event.preventDefault();
+    if (event.key === 'Enter' && event.repeat) return;
+    row.focus();
+    if (event.key === 'Enter') row.click();
+  };
+
+  // A list alone keeps focus on the rows until the reader asks to open one. With a document
+  // beside it, arrow keys also move the preview, through the normal unsaved-changes guard.
   const onListKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-    const rows = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(`.${styles.row}:not(:disabled)`)];
-    const index = rows.indexOf(event.target as HTMLButtonElement);
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = event.target as HTMLButtonElement;
+    if (!target.matches(`.${styles.row}`)) return;
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      if (target.matches('[aria-current="true"]')) pane.current?.focus();
+      else if (!event.repeat) target.click();
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const all = rows();
+    const index = all.indexOf(target);
     if (index < 0) return;
     event.preventDefault();
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : Math.max(0, Math.min(rows.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
+    if (index === 0 && event.key === 'ArrowUp' && !open && searchInput()) {
+      searchInput()?.focus();
+      return;
+    }
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? all.length - 1 : Math.max(0, Math.min(all.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
     if (next === index) return;
-    rows[next].focus();
-    rows[next].click();
+    all[next].focus();
+    if (open && pane.current?.clientWidth) all[next].click();
   };
 
   // The first click of a double click opens the document, and the list makes room for it. The second one belongs
@@ -156,7 +205,6 @@ export function DocumentWorkspace({ label, toolbarLabel, heading, subtitle, coun
   // Leaving a document puts focus back on its row, so the keyboard user keeps
   // their place instead of landing on <body> when the document unmounts.
   const lastRow = useRef<HTMLButtonElement | null>(null);
-  const open = !!document;
   const onListFocus = (event: ReactFocusEvent<HTMLDivElement>) => {
     if (open) return; // An open document returns to its own row; a cancelled switch must not steal it.
     const row = (event.target as HTMLElement).closest<HTMLButtonElement>(`.${styles.row}`);
@@ -170,38 +218,72 @@ export function DocumentWorkspace({ label, toolbarLabel, heading, subtitle, coun
     onBack?.();
   };
   const wasOpen = useRef(false);
-  useEffect(() => {
-    if (open) { wasOpen.current = true; return; }
+  useLayoutEffect(() => {
+    if (open) {
+      wasOpen.current = true;
+      const node = pane.current;
+      const owner = node?.ownerDocument;
+      const focus = owner?.activeElement;
+      if (node?.clientWidth && !listPane.current?.clientWidth && (!focus || focus === owner?.body || listPane.current?.contains(focus))) {
+        node.focus({ preventScroll: true });
+      }
+      return;
+    }
     if (!wasOpen.current) return;
     wasOpen.current = false;
-    const rows = [...(root.current?.querySelectorAll<HTMLButtonElement>(`.${styles.row}:not(:disabled)`) ?? [])];
-    const target = lastRow.current?.isConnected ? lastRow.current : rows[0];
+    const target = lastRow.current;
     lastRow.current = null;
-    target?.focus();
+    const row = target?.isConnected && !target.disabled ? target : rows()[0];
+    const next = row ?? searchInput();
+    next?.focus({ preventScroll: true });
+    next?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [open, focused]);
+  useLayoutEffect(() => {
+    // On a short screen the toolbar can otherwise be all that is visible on entry.
+    // Measure the region itself. During a lazy read the list can still be a short skeleton.
+    const node = root.current;
+    const outer = node?.closest<HTMLElement>('.content');
+    if (!node || !outer || !node.clientHeight) return;
+    const box = node.getBoundingClientRect();
+    if (outer.getBoundingClientRect().bottom - box.top < Math.min(260, box.height)) {
+      node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
   }, [open]);
+  const handleKey = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || !event.currentTarget.contains(event.target as Node)) return;
+    onKeyDown?.(event);
+    if (event.defaultPrevented || event.key !== 'Escape' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = event.target as HTMLElement;
+    if (target.closest('input, textarea, select, [contenteditable], [role="combobox"], [role="menu"], [aria-expanded="true"][aria-haspopup], .cm-editor')) return;
+    if (open && onBack) closeDocument();
+    else if (target.closest(`.${styles.row}`) && searchInput()) searchInput()?.focus();
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
 
   const close = document && onBack ? { label: closeLabel ?? t('common.dialog.close'), run: closeDocument } : null;
   const view = document ? 'document' : 'list';
   const single = !document;
   const hasHead = heading || subtitle || count || actions || search || filters;
   return <ShellContext value={{ focused: focused && !!document, toggleFocus, close }}>
-    <section ref={root} className={styles.page} aria-label={label} data-view={view} data-focus={(focused && !!document) || undefined} data-document-shell="" onKeyDown={onKeyDown} onClickCapture={onClickCapture}>
+    <section ref={root} className={styles.page} aria-label={label} data-view={view} data-focus={(focused && !!document) || undefined} data-document-shell="" onKeyDown={handleKey} onClickCapture={onClickCapture}>
       {Children.count(notices) > 0 && <div className={styles.notices}>{notices}</div>}
-      <div ref={split} className={styles.split} data-single={single || undefined} style={{ '--list-width': `${width}px` } as CSSProperties}>
-        <div className={styles.listPane}>
+      <div ref={split} className={styles.split} data-single={single || undefined} style={{ '--list-width': `${shownWidth}px` } as CSSProperties}>
+        <div ref={listPane} className={styles.listPane}>
           {hasHead && <div className={styles.listHead} role="group" aria-label={toolbarLabel}>
             {heading && <strong className="sr-only">{heading}</strong>}
             {subtitle && <span className="sr-only">{subtitle}</span>}
-            {search && <div className={styles.listSearch}>{search}</div>}
+            {search && <div className={styles.listSearch} onKeyDown={onSearchKey}>{search}</div>}
             {filters && <div className={styles.listFilters}>{filters}</div>}
-            {count && <span className={styles.count} title={typeof subtitle === 'string' ? subtitle : undefined}>{count}</span>}
+            {count && <span className={styles.count} aria-live="polite" aria-atomic="true" title={typeof subtitle === 'string' ? subtitle : undefined}>{count}</span>}
             {actions && <span className={styles.listActions}>{actions}</span>}
           </div>}
           <div className={styles.listBody} onKeyDown={onListKey} onFocus={onListFocus}>{list}</div>
           {listFooter && <div className={styles.listFoot} role="group" aria-label={listFooterLabel}>{listFooter}</div>}
         </div>
-        {!single && <div className={styles.resizer} role="separator" aria-orientation="vertical" aria-label={t('common.document.resize')} title={t('common.document.resize')} aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={width} tabIndex={0} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag} onDoubleClick={() => setWidth(defaultWidth)} onKeyDown={onSeparatorKey} />}
-        {!single && <div ref={pane} className={styles.documentPane}>
+        {!single && <div className={styles.resizer} role="separator" aria-orientation="vertical" aria-label={t('common.document.resize')} title={t('common.document.resize')} aria-valuemin={minWidth} aria-valuemax={room} aria-valuenow={shownWidth} tabIndex={0} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag} onDoubleClick={() => setWidth(defaultWidth)} onKeyDown={onSeparatorKey} />}
+        {!single && <div ref={pane} className={styles.documentPane} data-document-pane role="group" aria-label={label} tabIndex={-1}>
           {document ? <>
             {onBack && <Button variant="ghost" size="sm" className={styles.back} icon={<Icon name="arrowLeft" size={14} />} onClick={closeDocument}>{backLabel}</Button>}
             <div className={styles.documentBody}>{document}</div>
@@ -233,7 +315,7 @@ export function DocumentHeader({ title, badges, tools, meta, metaActions }: { ti
       {badges && <span className={styles.badges}>{badges}</span>}
       <span className={styles.tools}>
         {tools}
-        {close && <IconButton size="sm" className={styles.iconButton} aria-label={close.label} title={close.label} onClick={close.run} icon={<Icon name="close" size={15} />} />}
+        {close && <IconButton size="sm" data-document-close="" className={styles.iconButton} aria-label={close.label} title={close.label} onClick={close.run} icon={<Icon name="close" size={15} />} />}
         <FocusToggle />
       </span>
     </div>

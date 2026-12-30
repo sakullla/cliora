@@ -12,14 +12,44 @@ export function usagePercent(metric: UsageMetric): number | null {
   const used = metric.used ?? (metric.remaining === null ? null : metric.total - metric.remaining);
   return used === null ? null : used / metric.total * 100;
 }
-/** `over`: past the limit. `spent`: exactly used up. `near`: at least 90% used. */
-export type UsageLevel = 'over' | 'spent' | 'near' | 'normal';
-export function usageLevel(metric: UsageMetric): UsageLevel {
+/** An entitlement can expire even when its last reading was unlimited or unused. */
+export type UsageLevel = 'expired' | 'over' | 'spent' | 'near' | 'normal';
+export function usageLevel(metric: UsageMetric, now = Date.now()): UsageLevel {
+  if (!metric.neverExpires && metric.expiresAt && Date.parse(metric.expiresAt) <= now) return 'expired';
   if (metric.unlimited) return 'normal';
   const percent = usagePercent(metric);
   if (metric.remaining !== null && metric.remaining < 0 || percent !== null && percent > 100) return 'over';
   if (percent !== null && percent >= 100 || metric.remaining === 0 && metric.total !== null && metric.total > 0) return 'spent';
   return percent !== null && percent >= 90 ? 'near' : 'normal';
+}
+
+const priority = { expired: 3, over: 3, spent: 3, near: 2, normal: 0 };
+
+/** A row has space for three readings. Reserve it for limits that need attention
+ * before healthy ones, then show the selected readings in their usual order.
+ * Details always use the complete original list. */
+export function quotaPreview(metrics: UsageMetric[], now: number) {
+  const ordered = [...metrics.filter(m => m.subject !== 'extra'), ...metrics.filter(m => m.subject === 'extra')];
+  if (ordered.length <= 3) return { primary: ordered, more: 0, alerts: 0 };
+  const ranked = ordered.map(metric => ({ metric, rank: priority[usageLevel(metric, now)] || (metric.missingReason ? 1 : 0) }));
+  const sorted = ranked.slice().sort((a, b) => b.rank - a.rank);
+  const selected = new Set(sorted.slice(0, 3));
+  return {
+    primary: ranked.filter(item => selected.has(item)).map(item => item.metric),
+    more: ordered.length - 3,
+    alerts: sorted.slice(3).filter(item => item.rank > 0).length,
+  };
+}
+
+/** Keep the period visible when each label repeats the same plan prefix. */
+export function quotaShortLabels(labels: string[]): string[] {
+  if (labels.length < 2) return labels;
+  const divider = labels[0].indexOf(' · ');
+  if (divider <= 0) return labels;
+  const prefix = labels[0].slice(0, divider + 3);
+  if (!labels.every(label => label.startsWith(prefix))) return labels;
+  const short = labels.map(label => label.slice(prefix.length).trim());
+  return short.every(Boolean) && new Set(short).size === short.length ? short : labels;
 }
 export function usageUnit(metric: UsageMetric): string {
   const unit = metric.unit;
@@ -31,12 +61,22 @@ export function usageAmount(value: number): string { return new Intl.NumberForma
  * row; the details keep the exact numbers. Without an amount the share itself says what is left.
  */
 export function usageReading(metric: UsageMetric, short = false): { left: string; used: string } {
-  const number = (value: number, digits: number) => new Intl.NumberFormat(numberLocale(), { maximumFractionDigits: short ? digits : 4 }).format(value);
+  const number = (value: number, digits: number, share = false) => {
+    const decimals = short ? digits : 4;
+    const format = new Intl.NumberFormat(numberLocale(), { maximumFractionDigits: decimals });
+    const step = 10 ** -decimals;
+    // A tiny positive balance must remain distinguishable from an exhausted limit.
+    if (value > 0 && value < step) return '<' + format.format(step);
+    if (value < 0 && value > -step) return '>' + format.format(-step);
+    if (share && value < 100 && value > 100 - step / 2) return '>' + format.format(100 - step);
+    if (share && value > 100 && value < 100 + step / 2) return '>100';
+    return format.format(value);
+  };
   if (metric.unlimited) return { left: i18n.t('tools.quota.unlimited'), used: i18n.t(metric.neverExpires ? 'tools.quota.neverExpires' : 'tools.quota.noLimit') };
   const percent = usagePercent(metric);
-  const used = percent === null ? i18n.t('tools.quota.percentUnknown') : i18n.t('tools.quota.percentUsed', { percent: number(percent, 1) });
+  const used = percent === null ? i18n.t('tools.quota.percentUnknown') : i18n.t('tools.quota.percentUsed', { percent: number(percent, 1, true) });
   const left = metric.remaining !== null ? i18n.t('tools.quota.remaining', { amount: number(metric.remaining, 2), unit: usageUnit(metric) })
-    : percent !== null ? i18n.t('tools.quota.percentLeft', { percent: number(Math.max(0, 100 - percent), 1) })
+    : percent !== null ? i18n.t('tools.quota.percentLeft', { percent: number(Math.max(0, 100 - percent), 1, true) })
       : metric.used !== null ? i18n.t('tools.quota.used', { amount: number(metric.used, 2), unit: usageUnit(metric) })
         : metric.missingReason ?? '';
   return { left, used };

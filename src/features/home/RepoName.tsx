@@ -1,10 +1,18 @@
 import { useTranslation } from 'react-i18next';
+import { MatchedText } from '../../components/MatchedText';
 import { displayPath } from '../../lib/paths';
 import styles from './RepoRows.module.css';
 
 /** Choosing the name prepares a draft. Only the separate launch control starts a session. */
-export function RepoName({ name, path, onChoose }: { name: string; path?: string | null; onChoose?: () => void }) {
+export function RepoName({ name, path, query, current, onChoose }: {
+  name: string;
+  path?: string | null;
+  query?: string;
+  current?: boolean;
+  onChoose?: () => void;
+}) {
   const { t } = useTranslation();
+  const text = <MatchedText text={name} query={query ?? ''} />;
   const action = onChoose && t('home.composer.choose', { name });
   const hint = [name, path && displayPath(path), action].filter(Boolean).join('\n');
   return <strong title={onChoose ? name : hint}>{onChoose
@@ -14,7 +22,8 @@ export function RepoName({ name, path, onChoose }: { name: string; path?: string
       title={hint}
       onClick={onChoose}
       aria-label={action}
+      aria-current={current ? 'location' : undefined}
       aria-description={path ? displayPath(path) : undefined}
-    >{name}</button>
-    : name}</strong>;
+    >{text}</button>
+    : text}</strong>;
 }

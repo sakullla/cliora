@@ -6,6 +6,9 @@ export const modAria = isMac ? 'Meta' : 'Control';
 /** The Alt key as printed on this keyboard: macOS labels it Option (⌥). */
 export const altLabel = isMac ? '⌥' : 'Alt';
 
+/** The plain Ctrl+K binding stays with the CLI when its terminal has focus. */
+export const terminalPaletteKeys = isMac ? [modLabel, 'K'] : ['Ctrl', 'Shift', 'K'];
+
 export function withMod(event: KeyboardEvent | { ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }) {
   return (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
 }

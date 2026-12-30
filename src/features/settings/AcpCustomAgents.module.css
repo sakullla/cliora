@@ -1,11 +1,55 @@
-/* Custom ACP Agents: header controls, private source form, and standard GuideDialog confirmation body. */
+.panel, .head, .form, .variables {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-3);
+}
 
-.headControls {
+.panel { grid-template-columns: minmax(0, 1fr); }
+.head h2 { margin: 0; font-size: var(--fs-title); font-weight: var(--fw-semibold); }
+.head p { margin: var(--space-1) 0 0; color: var(--text-2); font-size: var(--fs-control); }
+.head { gap: var(--space-2); }
+
+.line {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--space-2);
 }
+
+.line > [role="tablist"] { min-width: 0; }
+.search { flex: 1 1 220px; }
+.item > svg { flex: none; color: var(--text-3); }
+.item { overflow-wrap: anywhere; }
+.item .name, .detail, .version {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.item .name {
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  box-shadow: none;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+}
+.item .name:hover:not(:disabled) { background: transparent; color: var(--accent); }
+.detail, .time { font-size: var(--fs-caption); color: var(--text-2); }
+.time { margin-left: auto; font-weight: var(--fw-regular); }
+.wait { color: var(--warning); }
+.actions { display: flex; align-items: center; gap: var(--space-1); }
+.actions .test:not([data-visible]) { opacity: 0; }
+.item:is(:hover, :focus-within) .test:not([data-visible]) { opacity: 1; }
+@media (hover: none) { .actions .test:not([data-visible]) { opacity: 1; } }
 
 .sourceForm {
   display: flex;
@@ -91,59 +135,121 @@
   line-height: 1.5;
 }
 
-.checkboxGroup {
+
+.confirmBody { overflow-wrap: anywhere; }
+.confirmBody > :global(.dialog-footer) { margin-top: 0; }
+.confirmBody > strong { font-size: var(--fs-title); }
+.confirmCode { white-space: pre-wrap; }
+.failure, .invalid {
+  color: var(--danger);
+  font-size: var(--fs-caption);
+  line-height: 1.45;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.failure { flex: 1 1 220px; max-height: 4.5em; overflow: auto; }
+.form { border: 0; margin: 0; padding: 0; gap: var(--space-4); }
+.form textarea {
+  width: 100%;
+  min-height: 5em;
+  resize: vertical;
+  font: var(--fs-control) / 1.45 var(--font-mono);
+}
+.form :is(input, textarea, button) { scroll-margin-block: var(--space-3); }
+.form :is(input, textarea)[aria-invalid], .sourceForm input[aria-invalid] { border-color: var(--danger); }
+.sourceForm .invalid { flex-basis: 100%; }
+.pair {
   display: grid;
-  gap: var(--space-2_5);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr));
+  gap: var(--space-3) var(--space-4);
+  align-items: start;
   min-width: 0;
 }
-
-.checkboxField {
+.preview {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
   min-width: 0;
+  margin: 0;
+  background: var(--surface-2);
   color: var(--text);
-  font-size: var(--fs-control);
-  line-height: 1.5;
-  cursor: pointer;
+  border-radius: var(--radius);
+  padding: var(--space-2_5) var(--space-3);
+  font: var(--fs-control) / 1.5 var(--font-mono);
 }
+.preview svg { flex: none; margin-top: var(--space-0_5); color: var(--text-2); }
+.preview span { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 6em; overflow: auto; }
 
-.checkboxField input[type="checkbox"] {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  margin-top: var(--space-0_75);
-}
-
-.checkboxField > span {
-  flex: 1 1 0;
-  min-width: 0;
-}
-
-.envRow {
+.checkboxGroup {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
+  gap: var(--space-1) var(--space-5);
+}
+
+.checkboxField, .saved {
+  display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin-bottom: var(--space-1_5);
+  min-height: var(--control-h);
+  color: var(--text);
+  font-size: var(--fs-control);
+  cursor: pointer;
 }
-
-.envKeyInput {
-  flex: 0 1 190px;
-  width: auto;
-  min-width: 120px;
-}
-
-.envValueInput {
-  flex: 1 1 160px;
-  width: auto;
+.checkboxField[data-plain] { color: var(--warning); }
+.checkboxField input[type="checkbox"] { flex: none; width: 16px; height: 16px; }
+.saved { grid-column: span 2; cursor: auto; color: var(--text-2); }
+.saved button { margin-left: auto; }
+.variables { gap: var(--space-2); }
+.line > strong { font-size: var(--fs-control); font-weight: var(--fw-semibold); }
+.envRow {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(135px, 1fr) minmax(135px, 1.5fr) auto auto;
+  gap: var(--space-2);
   min-width: 0;
 }
+.remove[data-variant]:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
+.valueField { position: relative; }
+.valueField input { padding-right: calc(var(--control-h) + var(--space-1)); }
+.valueField button {
+  position: absolute;
+  top: 50%;
+  right: var(--space-1);
+  transform: translateY(-50%);
+}
+.disclosure { min-width: 0; font-size: var(--fs-control); }
+.disclosure > summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1_5);
+  align-items: center;
+  min-height: var(--control-h);
+  color: var(--text-2);
+  cursor: pointer;
+  list-style: none;
+  font-weight: var(--fw-medium);
+}
+.disclosure > summary::before { display: none; }
+.disclosure > summary:hover { color: var(--text); }
+.disclosure[open] > summary { margin-bottom: var(--space-2); }
+.disclosure[open] > summary svg { transform: rotate(90deg); }
 
-@media (max-width: 760px) {
-  .sourceNameInput,
-  .sourceUrlInput {
-    flex: 1 1 100%;
-    min-width: 0;
+@media (min-width: 620px) {
+  .confirmField {
+    grid-template-columns: minmax(118px, 21%) minmax(0, 1fr);
+    align-items: baseline;
+    gap: var(--space-3);
   }
+  .confirmField > span:nth-child(2) { font-size: var(--fs-control); }
+}
+@media (max-height: 580px) {
+  .confirmFields { gap: var(--space-1_5); }
+  .confirmBody { gap: var(--space-2); }
+  .confirmCode { padding-block: var(--space-1); }
+}
+@media (max-width: 600px) {
+  .envRow { grid-template-columns: 1fr auto; }
+  .envRow > :first-child { grid-column: 1 / -1; }
+  .saved { grid-column: auto; }
 }

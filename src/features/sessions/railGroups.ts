@@ -1,0 +1,260 @@
+import type { TFunction } from 'i18next';
+import type { WorkbenchSession } from '../../types/launch';
+import type { CompareGroup } from './compare/compareGroupModel';
+import type { TaskBucket, TaskState } from './sessionTaskState';
+import { remoteSessionMayExist } from './sessionState.ts';
+
+export type SessionTone = 'live' | 'idle' | 'bell' | 'error' | 'ended' | 'warning';
+
+/** What a session row or badge shows: the task state, or the command fact that replaces it. */
+export type SessionCommand = {
+  /** The semantic slot of the command fact, for styling and tests. */
+  tone: string;
+  label: string;
+  /** The activity icon and colour that belong to that fact; one mapping for rail and stage. */
+  activityTone: SessionTone;
+};
+
+/** Progress moves like output, a warning is amber, a failure is the error tone. */
+export function commandActivityTone(tone: string): SessionTone {
+  if (tone === 'progress' || tone === 'indeterminate' || tone === 'running') return 'live';
+  if (tone === 'warning') return 'warning';
+  if (tone === 'error' || tone === 'failed') return 'error';
+  return 'idle';
+}
+
+/**
+ * A command fact may replace the task state only while the task is neutral. Waiting for a person,
+ * a review, a failure and an ended session stay visible: a progress bar must never hide them.
+ */
+export function commandReplacesTask(task: TaskState): boolean {
+  return task === 'working' || task === 'unknown';
+}
+
+export type RailGroupKind = 'project' | 'directory' | 'endpoint';
+
+export type RailProjectPrefill = {
+  projectId?: string;
+  remoteProjectId?: string;
+  directory?: string;
+};
+
+export type RailSession = {
+  session: WorkbenchSession;
+  name: string;
+  title: string;
+  place: string;
+  directory: string;
+  elapsed: string;
+  tone: SessionTone;
+  pinned: boolean;
+  attention: boolean;
+  requestKinds?: readonly ('approval' | 'question' | 'login')[];
+  unread: boolean;
+  /** The shared task state, computed once for the rail, the stage and the attention entry. */
+  task: TaskState;
+  bucket: TaskBucket;
+  taskLabel: string;
+  taskHint: string | null;
+  /** The terminal's own command phase or program progress, worded; null when there is nothing to say. */
+  command: SessionCommand | null;
+  /** Zero-based position in the visible grid, null outside a split. */
+  pane: number | null;
+  /** Whether this row is an ACP conversation or a terminal session. */
+  kind?: 'acp' | 'terminal';
+  /** Whether this row is starred/favorited (persisted in cliora:workbench-task-stars:v1, R5). */
+  starred?: boolean;
+  /** Whether this row is archived into the bottom collapsible Archived section (R1). */
+  archived?: boolean;
+  /** Pure-frontend user-assigned custom display name, if set (R4). */
+  customName?: string;
+  /** Stable project / directory / endpoint thread grouping metadata (R2). */
+  groupKey: string;
+  groupLabel: string;
+  groupKind: RailGroupKind;
+  projectPrefill?: RailProjectPrefill;
+  /** Resolved Git branch & Worktree flag for per-row badges inside repo-grouped threads (R2). */
+  branch?: string | null;
+  isWorktree?: boolean;
+};
+
+export type RailProjectGroup = {
+  key: string;
+  label: string;
+  kind: RailGroupKind;
+  prefill?: RailProjectPrefill;
+  items: RailSession[];
+  visibleItems: RailSession[];
+  collapsed: boolean;
+  count: number;
+};
+
+export type RailStatusFilter = 'all' | 'attention' | 'approval' | 'question' | 'login' | 'working' | 'error' | 'unread' | 'star';
+
+export function matchesRailFilter(item: RailSession, filter: RailStatusFilter): boolean {
+  if (filter === 'all') return true;
+  // Requests are actionable even after archiving, just as they are in the global inbox.
+  if (filter === 'attention') return railNeedsAttention(item);
+  if (filter === 'approval' || filter === 'question' || filter === 'login') {
+    return item.requestKinds?.includes(filter) ?? false;
+  }
+  if (item.archived) return false;
+  switch (filter) {
+    case 'working':
+      return item.task === 'working';
+    case 'error':
+      return item.task === 'error';
+    case 'unread':
+      return item.unread;
+    case 'star':
+      return !!item.starred;
+  }
+}
+
+/**
+ * Someone has to act on this row: a request, a bell or a failure nobody has looked at. An
+ * archived session can still wait, and counts here as it does in the inbox.
+ */
+export function railNeedsAttention(item: RailSession): boolean {
+  return item.bucket === 'attention' || item.task === 'needsYou' || item.attention;
+}
+
+export function shortWaitLabel(item: RailSession, t: TFunction) {
+  if (item.requestKinds?.includes('approval') || item.taskLabel === t('sessions.taskNeedsApproval')) return t('sessions.railWaitApproval');
+  if (item.requestKinds?.includes('question') || item.taskLabel === t('sessions.taskNeedsAnswer')) return t('sessions.railWaitAnswer');
+  return item.requestKinds?.includes('login') ? t('sessions.railWaitLogin') : t('sessions.railWaitAction');
+}
+
+/** One order for rendering, keyboard stepping, search and batch operations. */
+export function groupRailSessions(
+  sessions: RailSession[],
+  options: {
+    endedCollapsed: boolean;
+    archivedCollapsed?: boolean;
+    collapsedProjects?: ReadonlySet<string>;
+    compareGroups?: readonly CompareGroup[];
+    collapsedCompareGroups?: ReadonlySet<string>;
+    narrow: boolean;
+    search: string;
+    filter?: RailStatusFilter;
+    selectedId: string | null;
+  },
+) {
+  const activeFilter: RailStatusFilter = options.filter ?? 'all';
+  const hasSearch = !!options.search.trim() || activeFilter !== 'all';
+  const visibleSessions = activeFilter === 'all'
+    ? sessions
+    : sessions.filter((item) => matchesRailFilter(item, activeFilter));
+
+  const staysVisible = (item: RailSession) => item.session.id === options.selectedId || railNeedsAttention(item);
+  // Keep finished candidates with their comparison, never twice in the comparison and Ended.
+  // Archiving takes precedence. Ignore stale or duplicate references from older saved groups.
+  const candidates = new Map<string, string>();
+  const comparisons = new Map<string, RailSession[]>();
+  for (const group of options.compareGroups ?? []) {
+    for (const { sessionId } of group.candidates) {
+      if (sessionId && !candidates.has(sessionId)) candidates.set(sessionId, group.id);
+    }
+  }
+  const archivedSessions: RailSession[] = [];
+  const activeSessions: RailSession[] = [];
+  for (const row of visibleSessions) {
+    const comparison = candidates.get(row.session.id);
+    if (row.archived) archivedSessions.push(row);
+    else if (comparison) {
+      const rows = comparisons.get(comparison) ?? [];
+      rows.push(row);
+      comparisons.set(comparison, rows);
+    } else activeSessions.push(row);
+  }
+  const renderedCompareGroups = (options.compareGroups ?? []).flatMap((group) => {
+    const items = comparisons.get(group.id);
+    if (!items) return [];
+    comparisons.delete(group.id);
+    const collapsed = !!options.collapsedCompareGroups?.has(group.id) && !options.narrow && !hasSearch;
+    const visibleItems = collapsed ? items.filter(staysVisible) : items;
+    return [{ group, items, visibleItems, collapsed }];
+  });
+
+  // Confirmed ended sessions (neither pinned nor unconfirmed remote) settle into the ended group.
+  // A failed one goes there at once: reading it changes its bucket and must not move the row
+  // out from under the pointer.
+  const endedSessions = activeSessions.filter(
+    (item) => !item.pinned && !remoteSessionMayExist(item.session)
+      && (item.bucket === 'ended' || (item.task === 'error' && !item.session.running)),
+  );
+  const endedIds = new Set(endedSessions.map((item) => item.session.id));
+  const liveSessions = activeSessions.filter((item) => !endedIds.has(item.session.id));
+
+  // Group active threads by project / directory / endpoint; pinned threads float to the top of
+  // their own group without jumping across groups when state changes.
+  const groupOrder: string[] = [];
+  const groupBuckets = new Map<string, { label: string; kind: RailGroupKind; prefill?: RailProjectPrefill; pinned: RailSession[]; normal: RailSession[] }>();
+  for (const item of liveSessions) {
+    const key = item.groupKey || 'dir:__other';
+    let entry = groupBuckets.get(key);
+    if (!entry) {
+      entry = {
+        label: item.groupLabel || item.place || item.name,
+        kind: item.groupKind ?? 'directory',
+        prefill: item.projectPrefill,
+        pinned: [],
+        normal: [],
+      };
+      groupBuckets.set(key, entry);
+      groupOrder.push(key);
+    } else if (!entry.prefill && item.projectPrefill) {
+      entry.prefill = item.projectPrefill;
+    }
+    if (item.pinned) entry.pinned.push(item);
+    else entry.normal.push(item);
+  }
+
+  const collapsedProjects = options.collapsedProjects ?? new Set<string>();
+  const projectGroups: RailProjectGroup[] = groupOrder.map((key) => {
+    const entry = groupBuckets.get(key)!;
+    const items = [...entry.pinned, ...entry.normal];
+    const collapsed = collapsedProjects.has(key) && !options.narrow && !hasSearch;
+    const visibleItems = collapsed ? items.filter(staysVisible) : items;
+    return {
+      key,
+      label: entry.label,
+      kind: entry.kind,
+      prefill: entry.prefill,
+      items,
+      visibleItems,
+      collapsed,
+      count: items.length,
+    };
+  });
+
+  // Searching temporarily expands folded groups so matches inside them are immediately reachable.
+  const effectiveEndedCollapsed = options.endedCollapsed && !options.narrow && !hasSearch;
+  const endedVisible = effectiveEndedCollapsed ? endedSessions.filter(staysVisible) : endedSessions;
+  const effectiveArchivedCollapsed = (options.archivedCollapsed ?? true) && !options.narrow && !hasSearch;
+  const archivedVisible = effectiveArchivedCollapsed
+    ? archivedSessions.filter((item) => item.session.id === options.selectedId)
+    : archivedSessions;
+  const renderedRows = [
+    ...renderedCompareGroups.flatMap((group) => group.visibleItems),
+    ...projectGroups.flatMap((group) => group.visibleItems),
+    ...endedVisible,
+    ...archivedVisible,
+  ];
+  const renderedIds = renderedRows.map((item) => item.session.id);
+
+  return {
+    hasSearch,
+    renderedRows,
+    renderedCompareGroups,
+    visibleSessions,
+    projectGroups,
+    endedSessions,
+    endedVisible,
+    effectiveEndedCollapsed,
+    archivedSessions,
+    archivedVisible,
+    effectiveArchivedCollapsed,
+    renderedIds,
+  };
+}

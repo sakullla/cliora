@@ -7,18 +7,26 @@ import { expect, test } from './sharedPage';
 // missing. Synthetic data only.
 
 type Installs = Record<string, 'installed' | 'missing' | 'failed' | 'held'>;
-type Options = { yolo?: boolean; remote?: boolean; holdSettings?: boolean; settingsFail?: boolean; installs?: Installs; storage?: Record<string, string> };
+type Options = { acp?: 'supported' | 'unsupported' | 'localOnly'; interaction?: 'terminal' | 'acp'; yolo?: boolean; remote?: boolean; holdSettings?: boolean; settingsFail?: boolean; installs?: Installs; storage?: Record<string, string> };
 
-async function open(page: Page, { holdSettings = false, settingsFail = false, installs = {}, ...options }: Options = {}) {
+async function open(page: Page, { holdSettings = false, settingsFail = false, installs = {}, acp, interaction, ...options }: Options = {}) {
   await page.addInitScript(installHomeFixtures as (options: unknown) => void, { ...options, data: homeData() });
-  await page.addInitScript(({ holdSettings, settingsFail, installs }) => {
+  await page.addInitScript(({ holdSettings, settingsFail, installs, acp, interaction }) => {
     const internals = (window as any).__TAURI_INTERNALS__;
     const invoke = internals.invoke;
     const state = { waiting: [] as Array<() => void>, hold: holdSettings, installs };
     (window as any).__composer = state;
     internals.invoke = async (command: string, args: any) => {
       const value = await invoke(command, args);
+      if (command === 'list_cli_adapters' && acp) {
+        for (const tool of value.registered) tool.acp = {
+          state: acp === 'unsupported' ? 'unsupported' : 'supported',
+          entry: { executable: 'example-acp', capabilities: { session: true } },
+          remoteRefusal: acp === 'localOnly' ? 'Local only' : null,
+        };
+      }
       if (command === 'get_launch_settings') {
+        if (interaction) value.interaction = interaction;
         if (state.hold) await new Promise<void>((resolve) => { state.waiting.push(resolve); });
         if (settingsFail) throw { message: '读取失败' };
       }
@@ -36,7 +44,7 @@ async function open(page: Page, { holdSettings = false, settingsFail = false, in
       }
       return value;
     };
-  }, { holdSettings, settingsFail, installs });
+  }, { holdSettings, settingsFail, installs, acp, interaction });
   await page.goto('/');
   await openHome(page);
 }
@@ -79,3 +87,65 @@ test('a CLI that is not installed is not the default, says so in the menu and le
   await expect.poll(() => launches(page)).toMatchObject([{ toolId: 'codex', prompt: '检查限流' }]);
 });
 
+test('chat and terminal on Home use their own approval support and preserve text across pages', async ({ page }) => {
+  await open(page, { acp: 'supported', yolo: true });
+  const box = composer(page);
+  const terminal = box.getByRole('radio', { name: '终端' });
+  const chat = box.getByRole('radio', { name: '对话' });
+  await expect(terminal).toBeChecked();
+  await expect(box.locator('[data-composer-mode="yolo"]')).toBeVisible();
+  await task(page).fill('核对新的导出格式');
+  await terminal.press('ArrowLeft');
+  await expect(chat).toBeChecked();
+  await expect(box.locator('[data-composer-mode="yolo"]')).toHaveCount(0);
+  await page.getByRole('button', { name: '工具', exact: true }).click();
+  await openHome(page);
+  await expect(task(page)).toHaveValue('核对新的导出格式');
+  await expect(chat).toBeChecked();
+  await task(page).press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as any).__homeCalls
+    .filter((call: any) => call.command === 'launch_workspace_cli').map((call: any) => call.args.request)))
+    .toMatchObject([{ interaction: 'acp', mode: 'normal', initialPrompt: '核对新的导出格式' }]);
+});
+
+test('an unsupported saved chat never silently starts a terminal, even on Enter', async ({ page }) => {
+  await open(page, { acp: 'unsupported', interaction: 'acp', yolo: true });
+  const box = composer(page);
+  await expect(box.getByRole('status')).toContainText('不支持对话');
+  await expect(box.getByRole('button', { name: '开始', exact: true })).toBeDisabled();
+  await task(page).fill('等我确认启动位置');
+  await task(page).press('Enter');
+  await expect(task(page)).toHaveValue('等我确认启动位置');
+  expect(await launches(page)).toEqual([]);
+  await box.getByRole('radio', { name: '终端' }).click();
+  await expect(box.locator('[data-composer-mode="yolo"]')).toBeVisible();
+  await expect(task(page)).toBeFocused();
+  await task(page).press('Enter');
+  await expect.poll(() => launches(page)).toMatchObject([{ mode: 'yolo', prompt: '等我确认启动位置' }]);
+});
+
+test('a local-only conversation is blocked on a remote host without dropping the draft', async ({ page }) => {
+  await open(page, { remote: true, acp: 'localOnly', interaction: 'acp' });
+  const box = composer(page);
+  await expect(box.getByRole('radio', { name: '对话' })).toBeDisabled();
+  await expect(box.getByRole('button', { name: '开始', exact: true })).toBeDisabled();
+  await task(page).fill('只在选中的主机运行');
+  await task(page).press('Enter');
+  expect(await launches(page)).toEqual([]);
+  await box.getByRole('radio', { name: '终端' }).click();
+  await expect(box.getByRole('button', { name: '开始', exact: true })).toBeEnabled();
+  await expect(task(page)).toHaveValue('只在选中的主机运行');
+  await expect(task(page)).toBeFocused();
+});
+
+test('a failed installation check offers a retry without claiming the CLI is missing', async ({ page }) => {
+  await open(page, { installs: { codex: 'failed' } });
+  const row = page.locator('[data-tool-row]').filter({ has: page.getByRole('button', { name: '管理 Codex' }) });
+  await expect(row.getByRole('alert')).toContainText('超时');
+  await expect(row.getByRole('button', { name: /去安装/ })).toHaveCount(0);
+  await page.evaluate(() => { (window as any).__composer.installs.codex = 'installed'; });
+  await row.getByRole('button', { name: '重新检测', exact: true }).click();
+  await expect(row.getByRole('alert')).toHaveCount(0);
+  await expect(row.getByRole('button', { name: '启动', exact: true })).toBeEnabled();
+  expect(await launches(page)).toEqual([]);
+});

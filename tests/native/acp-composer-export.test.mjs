@@ -10,7 +10,12 @@ import {
   composePromptWithContexts,
   formatGitDiffContextContent,
   formatTerminalContextContent,
+  draftReferences,
+  enterMentionDirectory,
+  insertMention,
+  mentionQuery,
   removeMentionToken,
+  startComposerPicker,
   truncateUtf8Text,
 } from '../../src/features/sessions/acp/composerModel.ts';
 import {
@@ -447,4 +452,22 @@ test("ACP summary, Markdown export, and prompt draft insertion redact raw secret
   const exportDialogSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpExportDialog.tsx', import.meta.url), 'utf8');
   assert.match(exportDialogSrc, /if \(savingRef\.current \|\| saving\) return;\s*savingRef\.current = true;\s*setSaving\(true\);/);
   })();
+});
+
+test('composer picker buttons protect the text on both sides of the caret, including quoted folders', () => {
+  assert.deepEqual(startComposerPicker('保留中文草稿', 3, '/'), { text: '/ 保留中文草稿', caret: 1 });
+  assert.deepEqual(startComposerPicker('/review 原文', 10, '/'), { text: '/review 原文', caret: 7 });
+  assert.deepEqual(mentionQuery('my@mailbox', 10), null);
+  assert.deepEqual(mentionQuery('@"two words" ', 13), null);
+  const open = startComposerPicker('检查并修复', 2, '@');
+  assert.deepEqual(open, { text: '检查 @ 并修复', caret: 4 });
+  const dir = enterMentionDirectory(open.text, 3, open.caret, 'work notes/');
+  assert.deepEqual(mentionQuery(dir.text, dir.caret), { start: 3, query: 'work notes/' });
+  assert.deepEqual(removeMentionToken(dir.text, 3, dir.caret), { text: '检查 并修复', caret: 3 });
+  const nested = enterMentionDirectory(dir.text, 3, dir.caret, 'work notes/@me/');
+  assert.deepEqual(mentionQuery(nested.text, nested.caret), { start: 3, query: 'work notes/@me/' });
+  const file = insertMention(nested.text, 3, nested.caret, 'work notes/@me/first draft.md');
+  assert.equal(file.text, '检查 @"work notes/@me/first draft.md" 并修复');
+  assert.equal(file.text.slice(file.caret), '并修复');
+  assert.deepEqual(draftReferences(file.text).map(item => item.path), ['work notes/@me/first draft.md']);
 });

@@ -131,109 +131,7 @@ label.setting-row:hover { background: var(--row-hover); }
   animation: reveal 200ms var(--ease);
 }
 
-.custom-terminal-fields { display: grid; gap: var(--space-2); min-width: 280px; }
-.custom-terminal-actions { display: flex; gap: var(--space-2); justify-content: flex-end; }
 
-/* Unified CLI tools list: enable switch and custom icon controls in one row per tool. */
-/* The sticky part is one row (title, count, filter); the description scrolls away with the list. */
-.setting-intro.managed-head {
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2) var(--space-4);
-}
-.managed-search {
-  flex: 0 1 220px;
-  min-width: 180px;
-}
-.managed-description {
-  margin: 0;
-  padding: 0 var(--setting-pad-x) var(--space-1_5);
-  color: var(--text-3);
-  font-size: var(--fs-caption);
-  line-height: 1.5;
-}
-/* Controls scrolled into view on focus stay clear of the sticky row above. */
-.managed-tool-list :is(button, input) { scroll-margin-top: calc(var(--control-h) + var(--space-6)); }
-.managed-empty { padding: var(--setting-pad-y) var(--setting-pad-x); }
-
-.managed-tool-list {
-  display: grid;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.managed-tool-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-  min-height: var(--row-h);
-  padding: 0 var(--setting-pad-x);
-  border-radius: var(--radius);
-  transition: background-color var(--fast) var(--ease);
-}
-.managed-tool-row:hover {
-  background: var(--row-hover);
-}
-.managed-tool-main {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2_5);
-  flex: 1 1 180px;
-  min-width: 0;
-}
-.managed-tool-copy {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.managed-tool-copy strong {
-  overflow: hidden;
-  font-size: var(--fs-body);
-  font-weight: var(--fw-medium);
-  color: var(--text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.managed-tool-copy > :not(strong) { flex: none; }
-/* The save confirmation shares the name's line. */
-.managed-tool-copy > [role='status'] { margin-top: 0; }
-/* The icon is changed once in a while: its buttons show with the pointer or the focus on the row. */
-.managed-tool-icon-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  flex: none;
-}
-@media (hover: hover) {
-  .managed-tool-icon-actions { opacity: 0; transition: opacity var(--fast) var(--ease); }
-  .managed-tool-row:is(:hover, :focus-within) .managed-tool-icon-actions { opacity: 1; }
-}
-
-/* A file input dressed as a secondary button. */
-.icon-file {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: var(--control-h-sm);
-  padding: 0 var(--space-3);
-  overflow: hidden;
-  border: 1px solid transparent;
-  border-radius: var(--radius);
-  background: transparent;
-  color: var(--text-2);
-  font-size: var(--fs-caption);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-.icon-file:hover { border-color: var(--line); background: var(--surface); color: var(--text); }
-.icon-file:has(input:disabled) { cursor: not-allowed; opacity: .5; }
-.icon-file input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
-.icon-file:focus-within { outline: var(--focus-ring); outline-offset: 2px; }
 
 /* 760 and below: stack controls cleanly without horizontal scroll. */
 @media (max-width: 600px) {
@@ -241,6 +139,4 @@ label.setting-row:hover { background: var(--row-hover); }
   .setting-row select, .setting-row > .setting-select, .setting-row > [role="radiogroup"] { width: 100%; max-width: none; flex-basis: 100%; }
   .setting-row > button { flex: 0 0 auto; align-self: flex-start; }
   .setting-row > span:last-child:not(:first-child) { flex: 1 1 100%; justify-content: flex-start; }
-  .custom-terminal-fields { min-width: 0; }
-  .custom-terminal-actions { justify-content: flex-start; }
 }

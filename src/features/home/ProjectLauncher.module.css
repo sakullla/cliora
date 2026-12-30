@@ -22,8 +22,6 @@
   white-space: nowrap;
 }
 .host > svg { flex: none; }
-.pinned { display: inline-flex; align-self: center; color: var(--wait); }
-.pinned svg { fill: currentColor; }
 .missingTool { flex: none; color: var(--warning); font-weight: var(--fw-medium); }
 .cardPath { flex: 0 1000 auto; min-width: 0; overflow: hidden; color: var(--text-3); text-overflow: ellipsis; white-space: nowrap; }
 .contextProfile { flex: 0 1 auto; color: var(--text-3); }
@@ -35,6 +33,10 @@
 .remotePlace { grid-column: 3 / 5; }
 .toolSelect { flex: 0 1 auto; width: auto; max-width: 150px; margin-right: var(--space-1); }
 .toolSelect > button[data-select-trigger] { min-height: var(--control-h-sm); font-size: var(--fs-control); }
+@container repos (max-width: 600px) {
+  .toolSelect { max-width: 88px; }
+  [data-repo-sessions] ~ span .toolSelect { max-width: 58px; }
+}
 .moreButton { color: var(--text-2); }
 .noMatch { border-radius: var(--radius-lg); }
 

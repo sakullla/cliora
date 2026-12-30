@@ -205,6 +205,48 @@ async function editEntry(page: Page, id: string) {
   await expect(editor(page)).toBeVisible();
 }
 
+test('disabling a CLI keeps a memory draft when declined or rejected, and unrelated switches leave it alone', async ({ page }) => {
+  await install(page);
+  await page.addInitScript(() => {
+    const win = window as any;
+    const ipc = win.__TAURI_INTERNALS__;
+    const invoke = ipc.invoke;
+    win.managedWrites = [];
+    ipc.invoke = async (command: string, args: any) => {
+      if (command !== 'set_registered_managed_tools') return invoke(command, args);
+      win.managedWrites.push(args.managedIds);
+      if (!args.managedIds.includes('alpha')) throw { message: '没有写入工具偏好的权限' };
+      return { ...await invoke('list_cli_adapters', {}), managedIds: args.managedIds };
+    };
+  });
+  await openMemory(page);
+  await editEntry(page, 'a-note');
+  await editor(page).fill('this is a local draft');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
+  await page.locator('[data-category=tools]').click();
+  const tools = page.locator('#settings-managed');
+  const active = tools.locator('[data-managed-id="alpha"] [role=switch]');
+  const other = tools.locator('[data-managed-id="beta"] [role=switch]');
+  const dialog = page.getByRole('dialog', { name: '放弃未保存修改？' });
+  const writes = () => page.evaluate(() => (window as any).managedWrites);
+  await other.click();
+  await expect(other).not.toBeChecked();
+  await expect(dialog).toHaveCount(0);
+  await active.click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  expect(await writes()).toHaveLength(1);
+  await expect(active).toBeChecked();
+  await active.click();
+  await dialog.getByRole('button', { name: '放弃修改' }).click();
+  await expect(tools.getByRole('alert')).toContainText('没有写入工具偏好的权限');
+  await expect(active).toBeChecked();
+  await page.keyboard.press('Escape');
+  await expect(editor(page)).toHaveText('this is a local draft');
+  expect(await writes()).toHaveLength(2);
+});
+
 test('the memory list leads with title, summary, and user or project scope', async ({ page }) => {
   await install(page);
   await openMemory(page);

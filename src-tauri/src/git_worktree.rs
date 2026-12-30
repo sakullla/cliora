@@ -216,6 +216,16 @@ pub struct WorktreeRecord {
     pub missing: bool,
 }
 
+/// The ledger row the user saw. An action to forget a missing checkout must
+/// never switch to deleting a directory that has since come back.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupTarget {
+    pub main_checkout: String,
+    pub branch: String,
+    pub missing: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrepareCommand {
@@ -996,8 +1006,8 @@ pub(crate) fn inspect_worktree_cleanup_with_sessions(
 /// main checkout and worktrees Cliora did not create, are refused before git runs.
 /// A worktree a running local session still sits in is refused before any Git
 /// write: ending that session is the only safe next step.
-pub fn cleanup_worktree(db: &Database, path: &Path, confirm: bool) -> Result<CleanupReport, String> {
-    cleanup_worktree_with_sessions(db, path, confirm, &running_local_sessions())
+pub fn cleanup_worktree(db: &Database, path: &Path, confirm: bool, expected: Option<&CleanupTarget>) -> Result<CleanupReport, String> {
+    cleanup_worktree_with_sessions(db, path, confirm, expected, &running_local_sessions())
 }
 
 /// Running local sessions and their directories, read from the session host.
@@ -1016,6 +1026,7 @@ pub(crate) fn cleanup_worktree_with_sessions(
     db: &Database,
     path: &Path,
     confirm: bool,
+    expected: Option<&CleanupTarget>,
     sessions: &[RunningSession],
 ) -> Result<CleanupReport, String> {
     let record = find_ledger(db, path)?;
@@ -1024,10 +1035,16 @@ pub(crate) fn cleanup_worktree_with_sessions(
     if same_path(&worktree, &main) {
         return Err("主检出不能清理。".into());
     }
+    let missing = matches!(worktree.try_exists(), Ok(false));
+    if expected.is_some_and(|target| {
+        target.missing != missing || target.branch != record.branch || target.main_checkout != record.main_checkout
+            || Path::new(&record.worktree_path) != path
+    }) {
+        return Err("工作树目录或分支已变化，请刷新列表后重新检查。".into());
+    }
     let git = find_git().ok_or_else(|| "找不到 Git，无法清理工作树。".to_string())?;
-    // A directory another tool already removed leaves only the record and Git's
-    // bookkeeping behind; both are cleared without touching anything on disk.
-    if matches!(worktree.try_exists(), Ok(false)) {
+    // A missing directory leaves the ledger, branch and Git bookkeeping.
+    if missing {
         return forget_missing_worktree(db, &git, &record, &worktree, &main, confirm, sessions);
     }
     // A path that exists but cannot be resolved cannot be proven unrelated to a
@@ -1078,8 +1095,7 @@ fn forget_missing_worktree(
     }
     // Without the main checkout there is no repository left to tidy.
     if main.is_dir() {
-        let _ = git_output(git, main, &["worktree", "prune"]);
-        let commits = unmerged_lines(git, main, &record.branch).unwrap_or_default();
+        let commits = unmerged_lines(git, main, &record.branch)?;
         if !commits.is_empty() && !confirm {
             return Ok(CleanupReport {
                 removed: false,
@@ -1087,6 +1103,7 @@ fn forget_missing_worktree(
                 detail: format!("工作树目录已不存在。\n{}", discard_detail(&[], &commits)),
             });
         }
+        let _ = git_output(git, main, &["worktree", "prune"]);
         if !record.branch.is_empty() {
             if commits.is_empty() {
                 let _ = git_output(git, main, &["branch", "-d", &record.branch]);
@@ -2220,6 +2237,28 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_refuses_a_reappeared_directory_or_a_replaced_record_even_after_confirmation() {
+        let (temp, db) = database();
+        let main = temp.path().join("main");
+        let path = temp.path().join("review");
+        std::fs::create_dir(&main).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        record(&db, &main, &path, "review").unwrap();
+        let row = find_ledger(&db, &path).unwrap();
+        let restored = CleanupTarget { main_checkout: row.main_checkout.clone(), branch: row.branch.clone(), missing: true };
+        let changed = CleanupTarget { main_checkout: row.main_checkout.clone(), branch: "other".into(), missing: false };
+        let replaced = CleanupTarget { main_checkout: "elsewhere".into(), branch: row.branch, missing: false };
+        let file = path.join("important.txt");
+        std::fs::write(&file, "intact").unwrap();
+        for target in [restored, changed, replaced] {
+            let refusal = cleanup_worktree_with_sessions(&db, &path, true, Some(&target), &[]).unwrap_err();
+            assert!(refusal.contains("已变化"), "{refusal}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "intact");
+            assert_eq!(recorded_worktrees(&db).unwrap().len(), 1);
+        }
+    }
+
+    #[test]
     fn cleanup_removes_only_a_ledger_worktree_and_keeps_merged_commits() {
         let (temp, db) = database();
         let Some(main) = init_repo(temp.path(), "shop") else {
@@ -2237,14 +2276,14 @@ mod tests {
         assert!(!hash.is_empty());
         let external = temp.path().join("external-wt");
         assert!(run_git(&main, &["worktree", "add", "--quiet", "-b", "external", external.to_str().unwrap(), "HEAD"]));
-        let refused_main = cleanup_worktree(&db, &main, true).unwrap_err();
+        let refused_main = cleanup_worktree(&db, &main, true, None).unwrap_err();
         assert!(refused_main.contains("不是 Cliora 创建的工作树"), "{refused_main}");
         assert!(main.is_dir());
-        let refused_external = cleanup_worktree(&db, &external, true).unwrap_err();
+        let refused_external = cleanup_worktree(&db, &external, true, None).unwrap_err();
         assert!(refused_external.contains("不是 Cliora 创建的工作树"), "{refused_external}");
         assert!(external.is_dir());
         assert!(run_git(&main, &["merge", "--ff-only", "task"]));
-        let removed = cleanup_worktree(&db, &created.directory, false).unwrap();
+        let removed = cleanup_worktree(&db, &created.directory, false, None).unwrap();
         assert!(removed.removed);
         assert!(!removed.needs_confirmation);
         assert!(!created.directory.exists());

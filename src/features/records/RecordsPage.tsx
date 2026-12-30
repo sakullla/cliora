@@ -8,13 +8,16 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { nativeAvailable } from '../../lib/native';
 import { useLaunchSettings } from '../home/useLaunchSettings';
 import type { AdapterDescriptor } from '../../types/native';
-import type { LaunchEnvironmentSelection, Project } from '../../types/launch';
-import { SessionEnvPicker } from '../../components/SessionEnvPicker';
-import { emptyEnvironmentSelection, extractSkippedProtectedKeys, formatSkippedProtectedKeysNotice, normalizeEnvironmentSelection } from '../../lib/envVars';
+import type { Project } from '../../types/launch';
+import { useSessionEnvMenu } from '../../components/SessionEnvPicker';
+import { extractSkippedProtectedKeys, formatSkippedProtectedKeysNotice, normalizeEnvironmentSelection } from '../../lib/envVars';
 import type { HistoryDetail, HistoryFilter, HistoryPrice, HistorySession, RemoteHistorySnapshot, ScanStatus } from '../../types/history';
 import { displayPath } from '../../lib/paths';
 import { FilterSelect } from '../../components/FilterSelect';
 import { SearchField } from '../../components/SearchField';
+import { MatchedText } from '../../components/MatchedText';
+import { findVisit, matchSource, searchLabel, type RecordVisit } from './searchResult';
+import { useHistoryPreviews } from './useHistoryPreviews';
 import { ToastStack } from '../../components/Toast';
 import { useToastContext, useToasts } from '../../lib/toast';
 import { ToolIcon, toolOptions } from '../../components/ToolIcon';
@@ -138,6 +141,11 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const activeRef = useRef(active); activeRef.current = active;
   const tabRef = useRef(tab); tabRef.current = tab;
   const [search, setSearch] = useState('');
+  const queryInput = useRef<HTMLInputElement>(null);
+  const pendingQueryKey = useRef<{ key: string; action: 'ArrowDown' | 'ArrowUp' | 'Enter' } | null>(null);
+  const [visit, setVisit] = useState<RecordVisit | null>(null);
+  const visitSequence = useRef(0);
+  const searchReading = useRef(new ReadingContexts());
   const [toolId, setToolId] = useState('');
   const [model, setModel] = useState('');
   const [projectId, setProjectId] = useState('');
@@ -189,8 +197,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const [lastScanAt, setLastScanAt] = useState<number | null>(null);
   const [scanMode, setScanMode] = useState<'manual' | 'auto'>('manual');
   const [mode, setMode] = useState<'normal' | 'yolo'>('normal');
-  const [resumeEnv, setResumeEnv] = useState<LaunchEnvironmentSelection>(emptyEnvironmentSelection);
-  const [skippedEnvKeys, setSkippedEnvKeys] = useState<string[]>([]);
+  const resumeEnv = useSessionEnvMenu(JSON.stringify([remoteTargetId, remoteReads.identity, selectedId]));
   const [resumeCommand, setResumeCommand] = useState<{ key: string; text: string } | null>(null);
   const [resumeError, setResumeError] = useState<{ key: string; issue: ResumeIssue } | null>(null);
   const [resumeRetry, setResumeRetry] = useState(0);
@@ -319,7 +326,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
         pendingSession.current = null;
         setSelectedId((old) => pending && items.some((item) => item.id === pending) ? pending : old && items.some((item) => item.id === old) ? old : items[0]?.id ?? null);
         if (pending && items.some((item) => item.id === pending)) {
-          requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-session-id="${CSS.escape(pending)}"]`)?.scrollIntoView({ block: 'nearest' }));
+          requestAnimationFrame(() => sessionList.current?.querySelector<HTMLButtonElement>(`[data-session-id="${CSS.escape(pending)}"]`)?.scrollIntoView({ block: 'nearest' }));
         }
       };
       // Filtering an existing snapshot must not cancel an in-flight refresh.
@@ -392,7 +399,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
       pendingSession.current = null;
       setSelectedId((old) => pending && items.some((item) => item.id === pending) ? pending : old && items.some((item) => item.id === old) ? old : items[0]?.id ?? null);
       if (pending && items.some((item) => item.id === pending)) {
-        requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-session-id="${CSS.escape(pending)}"]`)?.scrollIntoView({ block: 'nearest' }));
+        requestAnimationFrame(() => sessionList.current?.querySelector<HTMLButtonElement>(`[data-session-id="${CSS.escape(pending)}"]`)?.scrollIntoView({ block: 'nearest' }));
       }
       return true;
     } catch (value) {
@@ -488,11 +495,26 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const openedChild = openedTrail && childPath.length > 0 && openedTrail.length === childPath.length ? openedTrail[openedTrail.length - 1] : null;
   const readerDetail = useMemo(() => selected && openedChild ? { ...selected, messages: openedChild.messages, session: { ...selected.session, messageCount: openedChild.messages.length } } : selected, [selected, openedChild]);
   const openChild = useCallback((key: string) => setChildPath((path) => [...path, key]), []);
-  const readerKey = readerDetail && !(openedChild && !openedChild.readable) ? readingKey(remoteTargetId, readerDetail.session.id, childPath) : '';
+  // A jump from the result list has a temporary reading position. Closing Find or clearing
+  // the list query returns to the conversation's original place and its own reading settings.
+  const visitIndex = useMemo(() => visit && readerDetail && !childPath.length && visit.id === readerDetail.session.id
+    && remoteTargetId === 'local' && visit.query === search.trim() ? findVisit(readerDetail.messages, visit) : -1,
+  [visit, readerDetail, childPath, remoteTargetId, search]);
+  const visiting = visitIndex >= 0 ? visit : null;
+  const contexts = visiting ? searchReading.current : readingContexts.current;
+  const readerKey = readerDetail && !(openedChild && !openedChild.readable)
+    ? readingKey(remoteTargetId, readerDetail.session.id, visiting ? ['search', String(visiting.token)] : childPath) : '';
+  useEffect(() => {
+    if (visit && (visit.id !== selectedId || visit.query !== search.trim() || remoteTargetId !== 'local')) setVisit(null);
+  }, [selectedId, search, remoteTargetId, visit]);
+  function finishVisit() {
+    setVisit(null);
+    requestAnimationFrame(() => detailRef.current?.querySelector<HTMLButtonElement>('[data-reader-find]')?.focus({ preventScroll: true }));
+  }
   // Read once per opened conversation: the reader only consumes it on mount, and a fresh
   // object on every save would re-render the whole transcript.
-  const readerContext = useMemo(() => readerKey ? readingContexts.current.get(readerKey) : undefined, [readerKey]);
-  const saveReading = useCallback((settings: ReadingSettings) => { if (readerKey) readingContexts.current.update(readerKey, settings); }, [readerKey]);
+  const readerContext = useMemo(() => readerKey ? contexts.get(readerKey) : undefined, [readerKey, contexts]);
+  const saveReading = useCallback((settings: ReadingSettings) => { if (readerKey) contexts.update(readerKey, settings); }, [readerKey, contexts]);
   const yolo = tools.find((item) => item.id === selected?.session.toolId)?.yoloAvailable ?? false;
   const originalCwdMissing = remoteTargetId === 'local' && !!selected?.originalCwdMissing;
   const activeDirectoryOverride = selected && directoryOverride?.sessionId === selected.session.id ? directoryOverride.path : null;
@@ -798,7 +820,8 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     const wantedMode = !shown ? latestMode : shown.picked ? shown.mode : cappedLaunchMode(shown.mode, latestMode);
     const sessionMode = wantedMode === 'yolo' && descriptor?.yoloAvailable ? 'yolo' : 'normal';
     const route = shown ? { interaction: shown.interaction } : settings;
-    const environment = normalizeEnvironmentSelection(resumeEnv);
+    // A list shortcut can target a different record from the one open in the reader.
+    const environment = item.id === selectedId ? normalizeEnvironmentSelection(resumeEnv.value) : undefined;
     const baseRequest = remoteTargetId === 'local'
       ? historyConversationRequest(descriptor, route, item, sessionMode, override)
       : null;
@@ -819,7 +842,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
         : remote ? await native.resumeRemoteHistorySession(remoteTargetId, item.id, sessionMode, remoteInteraction, environment)
         : await native.resumeHistorySession(item.id, sessionMode, override, undefined, environment);
       const skippedKeys = extractSkippedProtectedKeys(result.envSummary);
-      setSkippedEnvKeys(skippedKeys);
+      if (item.id === selectedId) resumeEnv.noteSkipped(skippedKeys);
       const skippedNotice = formatSkippedProtectedKeysNotice(result.envSummary, t);
       const opened = workbenchSessionId(result);
       if (opened) {
@@ -887,7 +910,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     setVisibleSessionCount((count) => Math.max(count, index + 1));
     setSelectedId(next.id);
     requestAnimationFrame(() => {
-      const target = document.querySelector<HTMLButtonElement>(`[data-session-id="${CSS.escape(next.id)}"]`);
+      const target = sessionList.current?.querySelector<HTMLButtonElement>(`[data-session-id="${CSS.escape(next.id)}"]`);
       target?.focus({ preventScroll: true });
       target?.scrollIntoView({ block: 'nearest' });
     });
@@ -931,7 +954,8 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const [activeOutline, setActiveOutline] = useState<{ key: string; id: string | null }>({ key: '', id: null });
   const jumpToMessage = useRef<((id: string) => void) | null>(null);
   const pickQuestion = useCallback((id: string) => jumpToMessage.current?.(id), []);
-  const outline = useMemo(() => outlineOf(readerDetail?.messages ?? []), [readerDetail?.messages]);
+  const outline = useMemo(() => outlineOf(readerDetail?.messages ?? [], readerDetail?.session.toolId ?? ''),
+    [readerDetail?.messages, readerDetail?.session.toolId, t]);
   const handleActiveQuestion = useCallback((id: string | null) => {
     setActiveOutline((prev) => prev.key === readerKeyRef.current && prev.id === id ? prev : { key: readerKeyRef.current, id });
   }, []);
@@ -939,25 +963,36 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const commandRef = useRef<HTMLDetailsElement>(null);
   const actionsRef = useDisclosure();
   const backRef = useRef<HTMLButtonElement>(null);
+  const returnToList = useRef(false);
   function selectSession(id: string) {
     setSelectedId(id); setMobileDetail(true);
-    requestAnimationFrame(() => {
-      // The way back only shows where the list gave its place to the conversation.
-      if (backRef.current?.offsetParent) backRef.current.focus({ preventScroll: true });
-    });
   }
+  // Set initial focus as the list is replaced. A delayed frame would steal it back from
+  // a reader who has already opened Find or another control.
+  useLayoutEffect(() => {
+    if (mobileDetail && backRef.current?.offsetParent) backRef.current.focus({ preventScroll: true });
+    if (!mobileDetail && returnToList.current) {
+      returnToList.current = false;
+      const row = selectedId && sessionList.current?.querySelector<HTMLButtonElement>(`[data-session-id="${CSS.escape(selectedId)}"]`);
+      (row || queryInput.current)?.focus();
+    }
+  }, [mobileDetail]);
   useLayoutEffect(() => { detailRef.current?.scrollTo({ top: 0 }); }, [selectedId, childPath]);
   // Declared after the reset above so a conversation read before returns to its own place.
   const readerKeyRef = useRef('');
   // While a restored place settles (deferred Markdown, fonts), keep re-applying it instead of
   // recording the shifting layout; the reader's own scrolling ends that at once.
   const settling = useRef<(() => void) | null>(null);
+  const scrollFrame = useRef(0);
   useLayoutEffect(() => {
+    cancelAnimationFrame(scrollFrame.current);
+    scrollFrame.current = 0;
     readerKeyRef.current = readerKey;
     settling.current?.();
     const container = detailRef.current;
-    const position = readerKey ? readingContexts.current.get(readerKey)?.position : null;
-    if (!readerKey || !container || !position) return;
+    const position = readerKey ? contexts.get(readerKey)?.position : null;
+    if (!readerKey || !container) return;
+    if (!position) { container.scrollTop = 0; return; }
     if (position.anchorId && !container.querySelector(`[data-message-id="${CSS.escape(position.anchorId)}"]`)) {
       jumpToMessage.current?.(position.anchorId);
     } else {
@@ -975,7 +1010,6 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     for (const name of ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const) container.addEventListener(name, stop, { passive: true });
     settling.current = stop;
   }, [readerKey]);
-  const scrollFrame = useRef(0);
   useEffect(() => () => { cancelAnimationFrame(scrollFrame.current); settling.current?.(); }, []);
   function rememberPosition() {
     if (scrollFrame.current) return;
@@ -986,7 +1020,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
       // A hidden page or tab collapses the scroll box; that is not where the reader stopped.
       if (!key || !container || settling.current || !activeRef.current || tabRef.current !== 'sessions') return;
       const position = capturePosition(container);
-      if (position) readingContexts.current.update(key, { position });
+      if (position) contexts.update(key, { position });
     });
   }
   const retryFocus = useRef(false);
@@ -1023,6 +1057,44 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const listVisible = active && tab === 'sessions';
   const sessionList = useRef<HTMLDivElement>(null);
   const listScrollTop = useRef(0);
+  const filterKey = JSON.stringify(filter);
+  const committedQuery = filterKey === loadedFilter.current ? search.trim() : '';
+  const localQuery = listVisible && remoteTargetId === 'local' ? committedQuery : '';
+  const previews = useHistoryPreviews(sessionList, localQuery, orderedSessions, visibleSessionCount);
+
+  function openResult(item: HistorySession) {
+    if (localQuery && matchSource(item, localQuery, false) !== 'id') {
+      if (!visiting && selectedId === item.id && readerKey && detailRef.current && !settling.current) {
+        const position = capturePosition(detailRef.current);
+        if (position) readingContexts.current.update(readerKey, { position });
+      }
+      setVisit({ id: item.id, query: localQuery, messageId: previews.get(item.id)?.messageId, token: ++visitSequence.current });
+    } else setVisit(null);
+    setChildPath([]);
+    selectSession(item.id);
+  }
+  function runQueryKey(action: 'ArrowDown' | 'ArrowUp' | 'Enter') {
+    const target = action === 'ArrowUp' ? orderedSessions.at(-1) : orderedSessions[0];
+    if (!target) return;
+    focusSession(target);
+    if (action === 'Enter') openResult(target);
+  }
+  useEffect(() => {
+    // Pressing Enter immediately after typing must wait for this query, never open an old result.
+    const pending = pendingQueryKey.current;
+    if (!pending || filterLoading) return;
+    if (!listVisible || listError || document.activeElement !== queryInput.current || pending.key !== filterKey) {
+      pendingQueryKey.current = null;
+      return;
+    }
+    if (loadedFilter.current !== filterKey) return;
+    pendingQueryKey.current = null;
+    runQueryKey(pending.action);
+  }, [orderedSessions, filterKey, filterLoading, listVisible, listError]);
+  useLayoutEffect(() => {
+    listScrollTop.current = 0;
+    if (sessionList.current) sessionList.current.scrollTop = 0;
+  }, [filterKey, sort]);
   useLayoutEffect(() => {
     if (listVisible && sessionList.current) sessionList.current.scrollTop = listScrollTop.current;
   }, [listVisible]);
@@ -1058,7 +1130,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     setChildPath([]);
     setTab('sessions');
     selectSession(id);
-    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-session-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' }));
+    requestAnimationFrame(() => sessionList.current?.querySelector<HTMLButtonElement>(`[data-session-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' }));
   }
 
   const availableRemoteSources = remoteTargetId !== 'local' ? remoteSnapshot.current?.availableSources : undefined;
@@ -1110,8 +1182,12 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     (selected.session.partial || selected.session.stale) && { key: 'state', label: t('records.facts.state'), value: t('records.page.partialCaveat'), tone: 'warning' },
   ] : [];
   const activeOutlineId = activeOutline.key === readerKey ? activeOutline.id : (outline[0]?.id ?? null);
-  const outlineList = <SessionOutline key={readerKey} entries={outline} scroller={detailRef} onPick={pickQuestion} activeId={activeOutlineId} />;
-  const compactOutlineList = <SessionOutline key={`compact:${readerKey}`} entries={outline} scroller={detailRef} onPick={pickQuestion} activeId={activeOutlineId} compact />;
+  const outlineList = <SessionOutline key={readerKey} entries={outline} onPick={pickQuestion} activeId={activeOutlineId} />;
+  const compactOutlineList = <SessionOutline key={`compact:${readerKey}`} entries={outline} activeId={activeOutlineId} compact onPick={id => {
+    actionsRef.current?.querySelector('summary')?.focus({ preventScroll: true });
+    closeMore();
+    pickQuestion(id);
+  }} />;
   const outlineSection = <nav className={sideStyles.section} data-fill="" aria-label={t('records.outline.title')}><h3>{t('records.outline.title')}<span>{outline.length.toLocaleString()}</span></h3>{outlineList}</nav>;
   const hasReader = !!readerDetail && !(openedChild && !openedChild.readable);
   const factsAttention = !!selected && !openedChild && (selected.session.partial || selected.session.stale || originalCwdMissing);
@@ -1142,6 +1218,10 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const closeMore = () => { if (actionsRef.current) actionsRef.current.open = false; };
   const resumeGroup = selected && <div className={styles.menuGroup} role="group" aria-label={t('records.page.optionsResumeGroup')}>
     <label className={styles.menuField}><Icon name="shield" size={14} /><span>{t('records.page.resumeMode')}</span><select aria-label={t('records.page.resumeMode')} value={mode} onChange={(event) => { const next = event.target.value as 'normal' | 'yolo'; pickedMode.current = { sessionId: selected.session.id, mode: next }; setMode(next); }}><option value="normal">{t('settings.terminal.modeNormal')}</option>{yolo && <option value="yolo">{t('settings.terminal.modeYolo')}</option>}</select></label>
+    {canPlanResume && !resumeIssue && resumeEnv.menuItem(busy, () => {
+      closeMore();
+      actionsRef.current?.querySelector('summary')?.focus();
+    })}
     {readyCommand && <>
       <p className={styles.menuField}><Icon name={resumeAsConversation ? 'chat' : 'terminal'} size={14} /><span>{t('records.page.resumePlaceLabel')}</span><b>{resumePlace}</b></p>
       {resumeAsConversation && <button type="button" disabled={busy} title={t('records.page.resumeInTerminalHint')} onClick={() => { closeMore(); void resume('terminal'); }}><Icon name="terminal" size={14} />{t('records.page.resumeInTerminal')}</button>}
@@ -1159,16 +1239,16 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const detailHead = (tools: ReaderTools | null) => selected && <div className={styles.detailHead}>
     <div className={styles.detailTitle}>
       <h2 title={detailTitle}>{detailTitle}</h2>
-      <div className={styles.detailMeta}>
+      <div className={styles.detailMeta} data-count={!!tools || undefined}>
         <InlineMeta items={[
           { key: 'tool', content: toolName(selected.session.toolId), keep: true },
           { key: 'model', content: <span className={styles.metaName}>{selected.session.model ?? t('records.page.modelUnknown')}</span>, title: selected.session.model ?? undefined },
           !openedChild && { key: 'place', content: cwdButton(false) || (folderName(selected.session) ?? t('records.page.cwdUnknown')), title: sessionCwd ? displayPath(sessionCwd) : undefined },
           !openedChild && { key: 'updated', content: <time>{compactDay(selected.session.updatedAt)}</time>, title: t('records.page.updated', { time: day(selected.session.updatedAt) }), keep: true },
           tools && { key: 'count', content: tools.count, keep: true },
-          !openedChild && missingTag && { key: 'missing', content: missingTag, keep: true },
-          !openedChild && partialTag && { key: 'partial', content: partialTag, keep: true },
         ]} />
+        {!openedChild && missingTag}
+        {!openedChild && partialTag}
       </div>
     </div>
     <div className={styles.detailActions}>
@@ -1184,7 +1264,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
         </div>}
       </div></details>}
       {openedChild ? <Button size="sm" onClick={() => setChildPath((path) => path.slice(0, -1))}>{t('records.association.back')}</Button>
-        : canPlanResume && !resumeIssue && <><SessionEnvPicker variant="quiet" value={resumeEnv} onChange={(next) => { setResumeEnv(next); setSkippedEnvKeys([]); }} skippedProtectedKeys={skippedEnvKeys} disabled={busy} /><Button variant="primary" className={styles.resumeButton} data-resume-interaction={resumeAsConversation ? 'acp' : 'terminal'} disabled={busy || launchSettingsReading || !readyCommand}
+        : canPlanResume && !resumeIssue && <>{resumeEnv.editor}<Button variant="primary" className={styles.resumeButton} data-resume-interaction={resumeAsConversation ? 'acp' : 'terminal'} disabled={busy || launchSettingsReading || !readyCommand}
           aria-label={busy || launchSettingsReading ? undefined : `${t('records.page.continueSession')}${launchSettingsUnread ? '' : ` · ${resumePlace}`}${!launchSettingsReading && mode === 'yolo' ? ' · YOLO' : ''}`}
           title={launchSettingsReading ? t('records.page.readingSettingsHint') : !readyCommand ? t('records.page.checkingResume') : launchSettingsUnread ? t('home.launcher.settingsUnreadDefault') : resumePlace} onClick={() => void resume()}>{busy ? busyLabel : launchSettingsReading ? resumePlace : t('records.page.continueSession')}{!launchSettingsReading && mode === 'yolo' && ' · YOLO'}</Button></>}
     </div>
@@ -1250,7 +1330,15 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     {tab === 'usage' && <div className={styles.usageActions} ref={setUsageActions} />}
     <IconButton size="sm" variant="ghost" className={styles.refresh} icon={<Icon name="refresh" size={16} />} loading={refreshing} disabled={backgroundScanning} title={t(refreshing ? 'records.page.refreshing' : 'records.page.refresh')} aria-label={t(remoteTargetId === 'local' ? 'records.page.refreshAria' : 'records.page.remoteRefreshAria')} onClick={() => void refresh()} />
     {tab === 'sessions' && <>
-      <SearchField className={styles.searchBox} label={t('records.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={setSearch} placeholder={t(remoteTargetId === 'local' ? 'records.page.searchPlaceholder' : 'records.page.remoteSearchPlaceholder')} />
+      <SearchField className={styles.searchBox} inputRef={queryInput} label={t('records.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={value => { pendingQueryKey.current = null; setSearch(value); }} placeholder={t(remoteTargetId === 'local' ? 'records.page.searchPlaceholder' : 'records.page.remoteSearchPlaceholder')}
+        onKeyDown={event => {
+          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.repeat) return;
+          const action = event.key;
+          if (action !== 'Enter' && action !== 'ArrowDown' && action !== 'ArrowUp') return;
+          event.preventDefault();
+          if (filterLoading || loadedFilter.current !== filterKey) pendingQueryKey.current = { key: filterKey, action };
+          else runQueryKey(action);
+        }} />
       {/* The group has no box of its own: its two buttons stand beside the search, what they open below it. */}
       <div className={styles.filterBar} role="group" aria-label={t('records.page.filterBarAria')}>
         {remoteTargetId === 'local' && <IconButton variant="ghost" className={styles.favoriteBtn} data-active={favoriteOnly || undefined} aria-pressed={favoriteOnly} aria-label={t('records.page.favoriteOnly')} title={t('records.page.favoriteOnly')} icon={<Icon name="star" size={16} />} onClick={() => setFavoriteOnly((value) => !value)} />}
@@ -1288,15 +1376,42 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
         ...items.map((item) => {
           const quickResumable = canQuickResume(item);
           const selectedRow = selectedId === item.id;
+          const source = matchSource(item, committedQuery, remoteTargetId !== 'local');
+          const preview = source === 'body' ? previews.get(item.id) : null;
+          const field = source === 'id' ? item.nativeId : source === 'model' ? item.model : source === 'directory' ? item.cwd : null;
+          const place = folderName(item) ?? t('records.page.noProject');
+          const placeHint = [place, item.cwd].filter(Boolean).join('\n');
+          const excerpt = preview ? `${preview.before}${preview.hit}${preview.after}` : field;
           return <div key={item.id} className={`${styles.sessionRow} ${selectedRow ? styles.selected : ''}`} data-resumable={quickResumable || undefined}>
-            <button type="button" data-session-id={item.id} aria-current={selectedRow ? 'true' : undefined} className={styles.sessionButton} onClick={() => selectSession(item.id)} onDoubleClick={() => { if (quickResumable) void quickResumeSession(item); }} onKeyDown={(event) => { if (event.key === 'ArrowDown') { event.preventDefault(); moveSession(item, 1); } else if (event.key === 'ArrowUp') { event.preventDefault(); moveSession(item, -1); } else if (event.key === 'Home') { event.preventDefault(); focusSession(orderedSessions[0]); } else if (event.key === 'End') { event.preventDefault(); focusSession(orderedSessions[orderedSessions.length - 1]); } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && quickResumable) { event.preventDefault(); void quickResumeSession(item); } }}>
+            <button type="button" data-session-id={item.id} data-history-preview={source === 'body' || undefined} aria-current={selectedRow ? 'true' : undefined}
+              className={styles.sessionButton} onClick={() => openResult(item)} onDoubleClick={() => { if (quickResumable) void quickResumeSession(item); }}
+              onKeyDown={(event) => {
+                if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey) return;
+                if (event.metaKey || event.ctrlKey) {
+                  if (event.key === 'Enter' && quickResumable) { event.preventDefault(); if (!event.repeat) void quickResumeSession(item); }
+                  return;
+                }
+                if (event.key === 'ArrowDown') { event.preventDefault(); moveSession(item, 1); }
+                else if (event.key === 'ArrowUp') { event.preventDefault(); moveSession(item, -1); }
+                else if (event.key === 'Home') { event.preventDefault(); focusSession(orderedSessions[0]); }
+                else if (event.key === 'End') { event.preventDefault(); focusSession(orderedSessions.at(-1)); }
+                else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); queryInput.current?.focus(); }
+                else if (event.key === 'ArrowRight') { event.preventDefault(); if (!event.repeat) openResult(item); }
+                else if (event.key === 'Enter' && event.repeat) event.preventDefault();
+              }}>
               <span className={styles.rowTool} title={toolName(item.toolId)}><ToolIcon toolId={item.toolId} size={18} /><span className="sr-only">{toolName(item.toolId)}</span></span>
-              <strong className={styles.rowTitle} title={item.title}>{item.title || untitled}</strong>
+              <strong className={styles.rowTitle} title={item.title}>{source === 'title'
+                ? <MatchedText text={searchLabel(item.title, committedQuery)} query={committedQuery} literal className={styles.searchHit} /> : item.title || untitled}</strong>
               <span className={styles.rowMeta}>
                 {item.favorite && <span className={styles.favoriteMark} role="img" aria-label={t('records.page.favorited')}><Icon name="star" size={12} /></span>}
                 {(item.partial || item.stale) && <span className={styles.rowIssue} role="img" title={rowIssue(item)} aria-label={rowIssue(item)}><Icon name="alert" size={12} /></span>}
-                <span className={styles.rowPlace} title={[folderName(item) ?? t('records.page.noProject'), item.cwd].filter(Boolean).join('\n')}>{folderName(item) ?? t('records.page.noProject')}</span>
-                <span className={styles.rowCount} title={t('records.reader.messageCount', { count: (item.messageCount ?? 0).toLocaleString() })}><span aria-hidden="true">{t('records.page.rowCount', { count: (item.messageCount ?? 0).toLocaleString() })}</span><span className="sr-only">{t('records.reader.messageCount', { count: (item.messageCount ?? 0).toLocaleString() })}</span></span>
+                {excerpt ? <span className={styles.excerpt} title={`${placeHint}\n${excerpt}`}>
+                  <span className="sr-only">{place} · {t(preview ? 'records.page.bodyHit' : source === 'id' ? 'records.page.idHit' : source === 'model' ? 'records.page.modelHit' : 'records.page.directoryHit')} </span>
+                  {preview ? <>{preview.before}<mark className={styles.searchHit}>{preview.hit}</mark>{preview.after}</> : <MatchedText text={searchLabel(excerpt, committedQuery)} query={committedQuery} literal className={styles.searchHit} />}
+                </span> : <>
+                  <span className={styles.rowPlace} title={placeHint}>{place}</span>
+                  <span className={styles.rowCount} title={t('records.reader.messageCount', { count: (item.messageCount ?? 0).toLocaleString() })}><span aria-hidden="true">{t('records.page.rowCount', { count: (item.messageCount ?? 0).toLocaleString() })}</span><span className="sr-only">{t('records.reader.messageCount', { count: (item.messageCount ?? 0).toLocaleString() })}</span></span>
+                </>}
                 <time title={day(item.updatedAt)}>{rowTime(item.updatedAt, sort === 'recent' ? group : 'earlier')}</time>
               </span>
             </button>
@@ -1313,7 +1428,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
       <div className={styles.readerArea} ref={measureReader} data-sides={sides}>
       {sides === 'both' && <aside className={sideStyles.side} data-place="start">{hasReader && outlineSection}</aside>}
       <div className={styles.readerColumn}>
-        <Button ref={backRef} variant="ghost" size="sm" className={styles.backToList} onClick={() => { setMobileDetail(false); if (selectedId) requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-session-id="${CSS.escape(selectedId)}"]`)?.focus()); }}>{t('records.page.backToList')}</Button>
+        <Button ref={backRef} variant="ghost" size="sm" className={styles.backToList} onClick={() => { returnToList.current = true; setMobileDetail(false); }}>{t('records.page.backToList')}</Button>
       <div className={styles.detail} ref={detailRef} onScroll={rememberPosition}>
         {selected ? <>
         {openedChild && openedTrail ? <nav className={styles.childTrail} aria-label={t('records.association.trail')}>
@@ -1327,7 +1442,8 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
             </span>;
           })}
         </nav> : null}
-        {openedChild && !openedChild.readable ? <><div className={styles.closedBar}>{detailHead(null)}{detailNotice}</div>{detailIntro}<StatePanel className={styles.detailState} state="empty" icon="records" title={t('records.association.unreadable')} /></> : readerDetail && <SessionReader key={`${selected.session.id}:${childPath.join('\u001f')}`} detail={readerDetail} toolName={toolName(selected.session.toolId)} children={selectedFacet?.state === 'available' ? (openedChild ? openedChild.children : selected.children) : undefined} onOpenChild={openChild} context={readerContext} onContextChange={saveReading} head={detailHead} intro={detailIntro} notice={barNotice} jumpRef={jumpToMessage} onActiveQuestion={handleActiveQuestion} outline={sides === 'none' && outline.length > 1 ? compactOutlineList : undefined} moreRef={actionsRef} />}
+        {openedChild && !openedChild.readable ? <><div className={styles.closedBar}>{detailHead(null)}{detailNotice}</div>{detailIntro}<StatePanel className={styles.detailState} state="empty" icon="records" title={t('records.association.unreadable')} /></> : readerDetail && <SessionReader key={readerKey} detail={readerDetail}
+          visit={visiting ? { query: visiting.query, current: visitIndex, onReturn: finishVisit } : undefined} toolName={toolName(selected.session.toolId)} children={selectedFacet?.state === 'available' ? (openedChild ? openedChild.children : selected.children) : undefined} onOpenChild={openChild} context={readerContext} onContextChange={saveReading} head={detailHead} intro={detailIntro} notice={barNotice} jumpRef={jumpToMessage} onActiveQuestion={handleActiveQuestion} outline={sides === 'none' && outline.length > 1 ? compactOutlineList : undefined} moreRef={actionsRef} />}
       </> : detailError ? <StatePanel className={styles.detailState} state="error" title={t('records.page.openFailed')} detail={detailError} action={<Button size="sm" onClick={retryDetail}>{t('records.page.reloadSession')}</Button>} /> : (selectedId && sessions.some((item) => item.id === selectedId)) || (remoteLoading && !sessions.length) ? <div className={styles.detailLoading} role="status" aria-label={t('records.page.loadingSession')}><span className={styles.detailSkeleton} /><span className={styles.detailSkeleton} data-size="short" /><span className={styles.detailSkeleton} data-size="block" /></div>
       : sessions.length > 0 && <StatePanel className={styles.detailState} state="empty" icon="records" title={t('records.page.pickSessionTitle')} detail={t('records.page.pickSession')} />}</div>
       </div>

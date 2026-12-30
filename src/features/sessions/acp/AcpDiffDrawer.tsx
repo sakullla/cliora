@@ -2,6 +2,11 @@ import { reviewStatus } from './diffCommentsModel';
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { MatchedText } from '../../../components/MatchedText';
+import { SearchField } from '../../../components/SearchField';
+import { scrollStripWithWheel } from '../../../lib/horizontalWheel';
+import { modLabel } from '../../../lib/shortcut';
+import { useDiffFind } from './AcpDiffFind';
 import { writeClipboard } from '../../../lib/clipboard';
 import { distinctPaths } from '../../../lib/paths';
 import { formatUnifiedPatch } from '../../../lib/textDiff';
@@ -11,7 +16,7 @@ import { AcpDiff, type AcpDiffHunkNav, type AcpDiffHunkReview } from './AcpDiff'
 import { AcpMoreMenu, useMenuCopy } from './AcpMoreMenu';
 import { insideDirectory } from './acpView';
 import { AcpRepositoryRootContext, changedFileLabel, changedFilePath } from './repositoryPath';
-import { diffChangeLetter, filterChangedFiles, type AcpFilesScope, type ChangedFileEntry } from './changedFilesModel';
+import { CHANGED_FILES_FILTER_THRESHOLD, diffChangeLetter, fileHighlightQuery, filterChangedFiles, type AcpFilesScope, type ChangedFileEntry } from './changedFilesModel';
 import { readDiffViewMode, subscribeDiffViewMode, writeDiffViewMode, type DiffHunkRange } from './diffHunksModel';
 import { AcpSessionContext } from './acpImageCache';
 import {
@@ -52,8 +57,6 @@ export type AcpDiffDrawerReview = {
 
 type NetDiffState = { fileKey: string; revision: string; data: AcpReviewFileDiff | null };
 
-/** Show file filter box in the drawer when more than this many files changed (R5). */
-const DRAWER_FILTER_THRESHOLD = 12;
 /** Standalone docked drawer width bounds (matches CSS min/default and pointer resize). */
 const DIFF_DRAWER_MIN_WIDTH = 320;
 const DIFF_DRAWER_DEFAULT_MAX_WIDTH = 620;
@@ -85,6 +88,9 @@ export type AcpDiffDrawerProps = {
   open: boolean;
   files: readonly ChangedFileEntry[];
   activePath: string | null;
+  /** The embedded drawer shares its filter with the overview for this scope. */
+  fileQuery?: string;
+  onFileQueryChange?: (value: string) => void;
   directory?: string;
   /** 'auto' docks side-by-side on >= 1040px and overlays below; 'overlay' always overlays. */
   mode?: 'auto' | 'overlay';
@@ -131,6 +137,8 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   open,
   files,
   activePath,
+  fileQuery,
+  onFileQueryChange,
   directory,
   mode = 'auto',
   embedded = false,
@@ -170,7 +178,8 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const [commentsListOpen, setCommentsListOpen] = useState(false);
   const [commentTarget, setCommentTarget] = useState<{ id: string; path: string; scope: AcpFilesScope } | null>(null);
   const clearCommentTarget = useCallback(() => setCommentTarget(null), []);
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearTarget, setClearTarget] = useState<typeof comments | null>(null);
+  const confirmClear = clearTarget === comments;
   const [commentsNotice, setCommentsNotice] = useState<'' | 'inserted' | 'failed' | 'changed'>('');
   const [checkingComments, setCheckingComments] = useState(false);
   const [copyCommentsResult, setCopyCommentsResult] = useState<'' | 'copied' | 'failed'>('');
@@ -181,7 +190,11 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const fileListRef = useRef<HTMLDivElement | null>(null);
   const fileStripRef = useRef<HTMLDivElement | null>(null);
   const listId = useId();
-  const [filter, setFilter] = useState('');
+  const [localFilter, setLocalFilter] = useState('');
+  const filter = fileQuery ?? localFilter;
+  const setFilter = onFileQueryChange ?? setLocalFilter;
+  const canFilter = files.length > CHANGED_FILES_FILTER_THRESHOLD || Boolean(filter);
+  const highlight = fileHighlightQuery(filter);
   const [openError, setOpenError] = useState('');
   const [openErrorKind, setOpenErrorKind] = useState<'' | 'twiglane' | 'external'>('');
   const [opening, setOpening] = useState(false);
@@ -195,7 +208,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const [copyResult, copyFromMenu] = useMenuCopy();
 
   const filtered = useMemo(
-    () => (files.length > DRAWER_FILTER_THRESHOLD ? filterChangedFiles(files, filter, directory, (path) => (
+    () => (filter.trim() ? filterChangedFiles(files, filter, directory, (path) => (
       changedFileLabel(changedFilePath(directory, repositoryRoot, path, scope === 'worktree'))
     )) : [...files]),
     [files, filter, directory, repositoryRoot, scope],
@@ -351,12 +364,12 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
 
   useEffect(() => {
     if (!comments.length) setCommentsListOpen(false);
-    setConfirmClear(false);
-  }, [comments.length]);
+    setClearTarget(null);
+  }, [comments]);
 
   useEffect(() => {
     if (!confirmClear) return undefined;
-    const timer = window.setTimeout(() => setConfirmClear(false), 3200);
+    const timer = window.setTimeout(() => setClearTarget(null), 3200);
     return () => window.clearTimeout(timer);
   }, [confirmClear]);
 
@@ -373,7 +386,11 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       if (strip?.contains(document.activeElement)) tab.focus({ preventScroll: true });
       tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     } else {
-      fileListRef.current?.querySelector<HTMLElement>('[data-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+      const list = fileListRef.current;
+      if (list && list.contains(document.activeElement) && document.activeElement !== list) {
+        list.focus({ preventScroll: true });
+      }
+      list?.querySelector<HTMLElement>('[data-selected="true"]')?.scrollIntoView({ block: 'nearest' });
     }
   }, []);
 
@@ -383,12 +400,20 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
 
   useEffect(() => {
     if (!open) {
-      setFilter('');
+      setLocalFilter('');
       setOpenError('');
       return;
     }
     drawerRef.current?.focus({ preventScroll: true });
   }, [open]);
+
+  useEffect(() => {
+    const strip = fileStripRef.current;
+    if (!strip) return;
+    const wheel = (event: WheelEvent) => scrollStripWithWheel(strip, event);
+    strip.addEventListener('wheel', wheel, { passive: false });
+    return () => strip.removeEventListener('wheel', wheel);
+  }, [open, embedded, files.length > 1]);
 
   const hasActiveEntry = Boolean(activeEntry);
   // The file list and the file strip trade places with the width; keep the open file in view.
@@ -470,14 +495,20 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     setCustomWidth(Math.max(DIFF_DRAWER_MIN_WIDTH, Math.min(maxDrawerWidth, next)));
   }
 
+  const find = useDiffFind(
+    drawerRef,
+    open && activeEntry ? JSON.stringify([scope, activeEntry.path, !!netDiff]) : '',
+    netDiff ? 1 : activeEntry?.diffs.length ?? 0,
+    onUserScrollDiff,
+  );
   if (!open || !activeEntry) return null;
 
   const activePathParts = changedFilePath(directory, repositoryRoot, activeEntry.path, scope === 'worktree');
   const { name: activeName, folder: activeFolder } = activePathParts;
   const shownPath = changedFileLabel(activePathParts);
   const hasMultiple = files.length > 1;
-  const canStepPrev = filtered.length > 1 && activeIndex > 0;
-  const canStepNext = filtered.length > 1 && activeIndex >= 0 && activeIndex < filtered.length - 1;
+  const canStepPrev = filtered.length > 1 && activeIndex !== 0;
+  const canStepNext = activeIndex < filtered.length - 1;
   // The narrow Inspector swaps the sidebar for a pill strip; both are tab patterns.
   const hasFileStrip = embedded && hasMultiple;
   const optionId = (index: number) => `${listId}-option-${index}`;
@@ -500,46 +531,96 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     return t('sessions.acpDiffDrawerScopeTurn');
   }
 
+  // Typing never changes the file under review. If it is outside the filtered
+  // set, the first deliberate step enters at the nearest end of that set.
   function stepFile(delta: -1 | 1) {
     if (!filtered.length) return;
-    const base = activeIndex >= 0 ? activeIndex : 0;
-    const nextIndex = Math.max(0, Math.min(filtered.length - 1, base + delta));
-    const next = filtered[nextIndex];
-    if (next && next.path !== activeEntry?.path) onSelectPath(next.path);
+    const last = filtered.length - 1;
+    const next = activeIndex < 0 ? (delta > 0 ? 0 : last) : Math.max(0, Math.min(last, activeIndex + delta));
+    const path = filtered[next].path;
+    if (path !== activeEntry?.path) onSelectPath(path);
   }
 
-  /** The file list owns the keyboard: the arrows move the active file. */
-  function handleListKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown' && event.key !== 'Home' && event.key !== 'End') return;
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if (!filtered.length) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const last = filtered.length - 1;
-    const base = activeIndex >= 0 ? activeIndex : 0;
-    const nextIndex = event.key === 'ArrowUp'
-      ? Math.max(0, base - 1)
-      : event.key === 'ArrowDown'
-        ? Math.min(last, base + 1)
-        : event.key === 'Home' ? 0 : last;
-    const next = filtered[nextIndex];
-    if (next && next.path !== activeEntry?.path) onSelectPath(next.path);
+  function focusFileChoice() {
+    const strip = fileStripRef.current;
+    if (strip?.clientWidth) strip.querySelector<HTMLButtonElement>('[role="tab"][tabindex="0"]')?.focus();
+    else fileListRef.current?.focus();
   }
 
-  function handlePillKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    if (event.ctrlKey || event.metaKey || event.altKey || !filtered.length) return;
+  function onFileViewBlur(event: React.FocusEvent<HTMLElement>) {
+    const previous = event.target;
+    // Container queries swap the two controls. Only follow a control hidden by
+    // layout, never a click outside or a move to a different editor.
+    if (event.relatedTarget || !previous.isConnected || previous.getClientRects().length) return;
+    const wasField = previous instanceof HTMLInputElement
+      && previous.matches('[data-acp-diff-strip-filter], [data-acp-diff-drawer-filter]');
+    if (!wasField && !fileListRef.current?.contains(previous) && !fileStripRef.current?.contains(previous)) return;
+    const start = wasField ? previous.selectionStart : null;
+    const end = wasField ? previous.selectionEnd : null;
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body || !drawerRef.current?.getClientRects().length) return;
+      if (!wasField) {
+        focusFileChoice();
+        return;
+      }
+      const next = drawerRef.current.querySelector<HTMLInputElement>(
+        fileStripRef.current?.clientWidth ? '[data-acp-diff-strip-filter]' : '[data-acp-diff-drawer-filter]',
+      );
+      next?.focus({ preventScroll: true });
+      if (start != null && end != null) next?.setSelectionRange(start, end);
+    });
+  }
+
+  function handleFileKey(event: React.KeyboardEvent<HTMLDivElement>, horizontal: boolean) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
+      || event.ctrlKey || event.metaKey || event.altKey || !filtered.length) return;
+    const { key } = event;
+    const before = horizontal ? 'ArrowLeft' : 'ArrowUp';
+    const after = horizontal ? 'ArrowRight' : 'ArrowDown';
+    if (![before, after, 'Home', 'End'].includes(key)) return;
     event.preventDefault();
     event.stopPropagation();
-    const last = filtered.length - 1;
-    const base = Math.max(0, activeIndex);
-    const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? last
-      : event.key === 'ArrowLeft' ? Math.max(0, base - 1) : Math.min(last, base + 1);
-    const next = filtered[nextIndex];
-    if (next && next.path !== activeEntry?.path) onSelectPath(next.path);
+    if (key === 'Home' || key === 'End') {
+      const next = filtered[key === 'Home' ? 0 : filtered.length - 1];
+      if (next.path !== activeEntry?.path) onSelectPath(next.path);
+    } else stepFile(key === before ? -1 : 1);
+  }
+
+  function fileSearch(strip: boolean) {
+    if (!canFilter) return null;
+    return <div className={strip ? inspectorStyles.diffStripFilterWrap : styles.diffDrawerFilterWrap}>
+      <SearchField
+        type="search"
+        size="sm"
+        inputData={strip ? { 'data-acp-diff-strip-filter': '' } : { 'data-acp-diff-drawer-filter': '' }}
+        value={filter}
+        label={t('sessions.acpDiffDrawerFilter')}
+        placeholder={t('sessions.acpDiffDrawerFilter')}
+        onChange={setFilter}
+        onKeyDown={(event) => {
+          if (event.altKey || event.ctrlKey || event.metaKey) return;
+          if (event.key === 'Escape' && !filter) {
+            event.preventDefault();
+            event.stopPropagation();
+            focusFileChoice();
+            return;
+          }
+          if (!filtered.length || !['Enter', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.key === 'Enter') {
+            if (event.repeat) return;
+            if (activeIndex < 0) onSelectPath(filtered[0].path);
+            focusFileChoice();
+          } else stepFile(event.key === 'ArrowUp' ? -1 : 1);
+        }}
+      />
+    </div>;
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLElement>) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (find.handleKey(event, textPieces.length > 0)) return;
     if (event.key === 'Escape') {
       const target = event.target as HTMLElement | null;
       if (target?.tagName === 'TEXTAREA' || target?.tagName === 'INPUT' || target?.tagName === 'SELECT') return;
@@ -554,7 +635,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       const inInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.tagName === 'SELECT';
       const inDiffContent = !!target?.closest('[data-acp-diff-content], [data-acp-diff-comments-list]');
       if (!event.altKey && (inInput || inDiffContent)) return;
-      if (filtered.length > 1) {
+      if (filtered.length > 1 || (filtered.length === 1 && activeIndex < 0)) {
         event.preventDefault();
         stepFile(event.key === 'ArrowUp' ? -1 : 1);
       }
@@ -677,6 +758,9 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     });
     divider('view');
     if (textPieces.length > 0) nodes.push({
+      kind: 'action', id: 'find', icon: 'search', shortcut: `${modLabel}+F`,
+      label: t('sessions.acpDiffFind'), onSelect: find.show,
+    }, {
       kind: 'action', id: 'split-view', icon: 'columns', checked: viewMode === 'split', ariaPressed: viewMode === 'split',
       label: t('sessions.acpDiffSplitView'),
       onSelect: () => writeDiffViewMode(viewMode === 'split' ? 'unified' : 'split'),
@@ -857,18 +941,18 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           data-confirming={confirmClear ? '' : undefined}
           aria-label={t(confirmClear ? 'sessions.acpDiffCommentsConfirmClear' : 'sessions.acpDiffCommentsClearAria')}
           title={t('sessions.acpDiffCommentsClearAria')}
-          onBlur={() => setConfirmClear(false)}
+          onBlur={() => setClearTarget(null)}
           onKeyDown={event => {
             if (event.key !== 'Escape' || !confirmClear) return;
             event.stopPropagation();
-            setConfirmClear(false);
+            setClearTarget(null);
           }}
           onClick={() => {
             if (comments.length > 1 && !confirmClear) {
-              setConfirmClear(true);
+              setClearTarget(comments);
               return;
             }
-            setConfirmClear(false);
+            setClearTarget(null);
             commentsCtx.clearComments();
           }}
         >
@@ -885,8 +969,11 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       {comments.map((comment) => {
         const relPath = normalizeReviewPath(comment.path, directory);
         const line = t(comment.side === 'old' ? 'sessions.acpDiffCommentOldLine' : 'sessions.acpDiffCommentLine', { line: comment.line });
-        const location = <><span>{relPath}</span><span>{line}</span></>;
         const targetScope = comment.scope ?? scope ?? 'all';
+        const location = <>
+          <span>{relPath}</span>
+          <span>{targetScope !== (scope ?? 'all') && `${scopeLabel(targetScope)} · `}{line}</span>
+        </>;
         const changeScope = targetScope !== (scope ?? 'all');
         const candidates = changeScope
           ? onChangeScope && availableScopes?.includes(targetScope) && filesByScope?.[targetScope]
@@ -900,7 +987,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                 className={inspectorStyles.commentsPreviewPathBtn}
                 title={`${relPath} · ${line}`}
                 onClick={() => {
-                  setFilter('');
+                  if (!changeScope && !filtered.includes(matchingFile)) setFilter('');
                   setCommentsListOpen(false);
                   setCommentTarget(comment.stale ? null : { id: comment.id, path: matchingFile.path, scope: targetScope });
                   if (changeScope) onChangeScope?.(targetScope, matchingFile.path);
@@ -942,6 +1029,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     aria-label={t('sessions.acpDiffDrawerTitle')}
     tabIndex={-1}
     onKeyDown={handleKeyDown}
+    onBlurCapture={onFileViewBlur}
   >
     {!embedded && mode !== 'overlay' && <div
       className={styles.diffDrawerResizer}
@@ -1025,9 +1113,10 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           >
             <Icon name="arrowUp" size={12} />
           </button>
-          {activeIndex >= 0 && <span className={styles.diffDrawerCounter} data-acp-diff-drawer-counter="">
-            {t('sessions.acpDiffDrawerIndex', { current: activeIndex + 1, total: filtered.length })}
-          </span>}
+          <span className={styles.diffDrawerCounter} data-acp-diff-drawer-counter="" role="status">
+            {activeIndex >= 0 ? t('sessions.acpDiffDrawerIndex', { current: activeIndex + 1, total: filtered.length })
+              : t('sessions.acpDiffFileMatches', { count: filtered.length })}
+          </span>
           <button
             type="button"
             className={styles.iconAction}
@@ -1115,35 +1204,14 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     </div>}
 
     {hasFileStrip && <div className={inspectorStyles.diffStripWrap} data-acp-diff-strip-wrap="">
-      {files.length > DRAWER_FILTER_THRESHOLD && <div className={inspectorStyles.diffStripFilterWrap}>
-        <div className={styles.processFilesFilterBox}>
-          <Icon name="search" size={12} />
-          <input
-            type="search"
-            className={styles.processFilesFilter}
-            data-acp-diff-strip-filter=""
-            value={filter}
-            aria-label={t('sessions.acpDiffDrawerFilter')}
-            placeholder={t('sessions.acpDiffDrawerFilter')}
-            onChange={(event) => setFilter(event.target.value)}
-          />
-          {filter && <button
-            type="button"
-            className={styles.processFilesClear}
-            aria-label={t('sessions.acpProcessFilesFilterClear')}
-            onClick={() => setFilter('')}
-          >
-            <Icon name="close" size={11} />
-          </button>}
-        </div>
-      </div>}
+      {fileSearch(true)}
       <div
         ref={fileStripRef}
         className={inspectorStyles.diffFileStrip}
         data-acp-diff-file-strip=""
         role="tablist"
         aria-label={t('sessions.acpDiffDrawerFiles')}
-        onKeyDown={handlePillKeyDown}
+        onKeyDown={(event) => handleFileKey(event, true)}
       >
         {filtered.length > 0 ? filtered.map((entry, index) => {
           const { name } = changedFilePath(directory, repositoryRoot, entry.path, isWorktreeScope);
@@ -1165,36 +1233,15 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
               <span className={inspectorStyles.diffStatusLetter}>{diffChangeLetter(entry.change, untrackedPaths?.has(entry.path))}</span>
             </span>
             <span className={styles.srOnly}>{t(changeBadgeKey(entry.change))}</span>
-            <span className={inspectorStyles.diffFilePillName}>{tabNames.get(entry.path) || name}</span>
+            <span className={inspectorStyles.diffFilePillName}><MatchedText text={tabNames.get(entry.path) || name} query={highlight} /></span>
           </button>;
         }) : <span className={inspectorStyles.diffStripEmpty}>{t('sessions.acpProcessFilesEmpty')}</span>}
       </div>
     </div>}
 
-    <div className={styles.diffDrawerBody} data-has-sidebar={hasMultiple || undefined}>
+    <div className={styles.diffDrawerBody}>
       {hasMultiple && <div className={`${styles.diffDrawerSidebar} ${inspectorStyles.diffSidebarRefined}`} role="navigation" aria-label={t('sessions.acpDiffDrawerFiles')}>
-        {files.length > DRAWER_FILTER_THRESHOLD && <div className={styles.diffDrawerFilterWrap}>
-          <div className={styles.processFilesFilterBox}>
-            <Icon name="search" size={12} />
-            <input
-              type="search"
-              className={styles.processFilesFilter}
-              data-acp-diff-drawer-filter=""
-              value={filter}
-              aria-label={t('sessions.acpDiffDrawerFilter')}
-              placeholder={t('sessions.acpDiffDrawerFilter')}
-              onChange={(event) => setFilter(event.target.value)}
-            />
-            {filter && <button
-              type="button"
-              className={styles.processFilesClear}
-              aria-label={t('sessions.acpProcessFilesFilterClear')}
-              onClick={() => setFilter('')}
-            >
-              <Icon name="close" size={11} />
-            </button>}
-          </div>
-        </div>}
+        {fileSearch(false)}
         <div
           ref={fileListRef}
           className={styles.diffDrawerFileList}
@@ -1202,7 +1249,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           aria-label={t('sessions.acpDiffDrawerFiles')}
           aria-activedescendant={activeOptionId}
           tabIndex={0}
-          onKeyDown={handleListKeyDown}
+          onKeyDown={(event) => handleFileKey(event, false)}
         >
           {filtered.length > 0 ? filtered.map((entry, index) => {
             const { name, folder } = changedFilePath(directory, repositoryRoot, entry.path, isWorktreeScope);
@@ -1231,13 +1278,13 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                     <span className={inspectorStyles.diffStatusLetter}>{diffChangeLetter(entry.change, untrackedPaths?.has(entry.path))}</span>
                   </span>
                   <span className={styles.srOnly}>{t(changeBadgeKey(entry.change))}</span>
-                  <span className={styles.diffDrawerFileName}>{name}</span>
+                  <span className={styles.diffDrawerFileName}><MatchedText text={name} query={highlight} /></span>
                   {(entry.added > 0 || entry.removed > 0) && <span className={styles.diffDrawerFileDelta}>
                     {entry.added > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: entry.added })}</span>}
                     {entry.removed > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: entry.removed })}</span>}
                   </span>}
                 </span>
-                {folder && <span className={`${styles.diffDrawerFileFolder} ${inspectorStyles.diffFileFolder}`}>{folder}</span>}
+                {folder && <span className={`${styles.diffDrawerFileFolder} ${inspectorStyles.diffFileFolder}`}><bdi dir="ltr"><MatchedText text={folder} query={highlight} /></bdi></span>}
               </button>
               <div className={styles.diffDrawerFileHoverActions}>
                 {entryCanLocate && onLocateStep && <button
@@ -1266,6 +1313,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         </div>
       </div>}
 
+      {find.bar}
       <div
         className={`${styles.diffDrawerContent} ${inspectorStyles.diffContentRefined}`}
         data-acp-diff-content=""
@@ -1288,7 +1336,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
               oldText={netDiff.baseText}
               newText={netDiff.currentText ?? ''}
               truncated={false}
-              toolbar={{ wrap, navRef: hunkNavRef }}
+              toolbar={{ wrap, navRef: hunkNavRef, find: find.forPiece(0) }}
               open
               embedded
               directory={directory}
@@ -1363,7 +1411,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                     open
                     embedded
                     hideStats
-                    toolbar={{ wrap, navRef: multi ? undefined : hunkNavRef }}
+                    toolbar={{ wrap, navRef: multi ? undefined : hunkNavRef, find: find.forPiece(index) }}
                     embeddedActions={hasDistinctSteps && canLocateEntry && onLocateStep ? <button
                       type="button"
                       className={styles.linkAction}

@@ -1,10 +1,11 @@
 import { useRemoteReads, RemoteReadStatus } from '../../lib/remoteReads';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { MatchedText, matchesWords, searchWords } from '../../components/MatchedText';
 import { useTranslation } from 'react-i18next';
 import { confirmAction } from '../../lib/confirm';
 import type { Scope } from '../../types/native';
 import type { McpCommitResult, McpDefinition, McpDraft, McpDraftPreview, McpTargetRequest, NativeMcpEntry } from '../../types/resources';
-import { GuideDialog } from '../../components/GuideDialog';
+import { mcpComparisonText } from '../../lib/mcpMask';
 import { SearchField } from '../../components/SearchField';
 import { modLabel, saveShortcutHint, searchShortcutHint, withMod } from '../../lib/shortcut';
 import { Icon } from '../../components/Icon';
@@ -28,7 +29,7 @@ import { ToolIcon } from '../../components/ToolIcon';
 /** One side of a write conflict: a labelled column of JSON that wraps inside the column and
  *  keeps each wrapped line under its own indentation. The text (spaces included) copies as-is. */
 function ConflictColumn({ head, label, value }: { head: string; label: string; value: unknown }) {
-  const lines = (JSON.stringify(value, null, 2) ?? 'null').split('\n');
+  const lines = mcpComparisonText(value).split('\n');
   return <figure className={styles.conflictColumn}>
     <figcaption>{head}</figcaption>
     <pre aria-label={label} tabIndex={0}>{lines.map((line, index) => {
@@ -185,8 +186,9 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
   const libraryFor = (name: string) => definitions.find(item => item.name === name.trim() && item.inLibrary !== false);
   const linked = definitions.find(item => item.id === draft.id) ?? definitions.find(item => item.name === draft.name.trim());
   const linkedInLibrary = !!linked && linked.inLibrary !== false;
-  const needle = search.trim().toLowerCase();
-  const shown = needle ? entries.filter(item => [item.name, item.command, ...item.args, item.url].join(' ').toLowerCase().includes(needle)) : entries;
+  const words = searchWords(search);
+  // Query only the masked values that actually appear in the list.
+  const shown = words.length ? entries.filter(item => matchesWords(words, item.name, mcpSummary(item))) : entries;
   const openedLibrary = selected ? libraryFor(selected.name) : undefined;
 
   function resetForm(next: McpDraft, nextEnv: KeyValueRow[], nextHeaders: KeyValueRow[], nextEnabled: boolean, nextSync = false) {
@@ -418,17 +420,17 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
   let listBody: ReactNode;
   if (listLoading && !entries.length) listBody = <div className={styles.listWrap} role="status" aria-label={t('tools.mcp.loading')}><SkeletonRows count={3} /></div>;
   else if (loadError && !entries.length) listBody = <div className={styles.listWrap}><div className={styles.blocked}>{!agentError && <StatusBanner tone="error">{loadError}</StatusBanner>}<p>{t('tools.mcp.blocked')}</p><Button icon={<Icon name="refresh" size={14} />} onClick={() => void refreshNative()}>{t('tools.plugins.rescan')}</Button></div></div>;
-  else if (!entries.length) listBody = <div className={styles.listWrap}><EmptyState icon="connections" title={t('tools.mcp.emptyTitle')} detail={[t('tools.mcp.emptyDetail'), scope === 'project' && !project ? t('tools.mcp.pickProjectFirst') : ''].filter(Boolean).join(' ')} action={<div className={styles.emptyActions}><Button variant="primary" disabled={!canAdd} icon={<Icon name="plus" size={14} />} onClick={() => void startNew()}>{t('tools.mcp.add')}</Button><Button disabled={!canAdd} icon={<Icon name="clipboard" size={14} />} onClick={() => void startNew(true)}>{t('library.resources.pasteCreate')}</Button></div>} /></div>;
+  else if (!entries.length) listBody = <div className={styles.listWrap}><EmptyState icon="connections" title={t('tools.mcp.emptyTitle')} detail={[t('tools.mcp.emptyDetail'), scope === 'project' && !project ? t('tools.mcp.pickProjectFirst') : ''].filter(Boolean).join(' ')} action={!creating && <div className={styles.emptyActions}><Button variant="primary" disabled={!canAdd} icon={<Icon name="plus" size={14} />} onClick={() => void startNew()}>{t('tools.mcp.add')}</Button><Button disabled={!canAdd} icon={<Icon name="clipboard" size={14} />} onClick={() => void startNew(true)}>{t('library.resources.pasteCreate')}</Button></div>} /></div>;
   else if (!shown.length) listBody = <div className={styles.listWrap}><div className={doc.noMatch}><Icon name="search" size={18} /><p>{t('tools.mcp.noMatch', { query: search.trim() })}</p><Button size="sm" onClick={() => setSearch('')}>{t('tools.mcp.clearSearch')}</Button></div></div>;
-  else listBody = <div className={styles.listWrap}><ul className={doc.rows} aria-label={t('tools.mcp.title')}>{shown.map(item => {
+  else listBody = <div className={styles.listWrap}><ul className={doc.rows} data-resources="" aria-label={t('tools.mcp.title')}>{shown.map(item => {
     // The row opens the document; a double-click goes straight to editing.
     const summary = mcpSummary(item);
     const inLibrary = libraryFor(item.name);
     const remote = isRemoteMcp(item.transport);
     return <li key={item.name}>
       <button type="button" className={doc.row} aria-current={!creating && selected?.name === item.name ? 'true' : undefined} data-disabled={!item.enabled || undefined} aria-label={t('tools.mcp.rowOpen', { name: item.name })} title={t('tools.mcp.doubleClickHint')} disabled={busy} onClick={() => void openEntry(item)} onDoubleClick={() => void openEntry(item, true)}>
-        <span className={doc.rowTitle}><strong title={item.name}>{item.name}</strong></span>
-        <span className={doc.rowSummary} title={summary || undefined}>{summary || t(remote ? 'library.resources.noUrl' : 'library.resources.noCommand')}</span>
+        <span className={doc.rowTitle}><strong title={item.name}><MatchedText text={item.name} query={search} /></strong></span>
+        <span className={doc.rowSummary} title={summary || undefined}>{summary ? <MatchedText text={summary} query={search} /> : t(remote ? 'library.resources.noUrl' : 'library.resources.noCommand')}</span>
         <span className={doc.rowMeta}>
           {inLibrary && <Badge data-minor="">{t('tools.mcp.inLibrary')}</Badge>}
           {item.protectedValues && <Badge data-minor=""><Icon name="lock" size={10} />{t('tools.mcp.detailProtected')}</Badge>}
@@ -536,12 +538,12 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
       label={t('tools.mcp.title')}
       toolbarLabel={t('tools.mcp.toolbar')}
       heading={t('tools.mcp.title')}
-      count={entries.length > 0 ? needle ? t('tools.mcp.countFiltered', { filtered: shown.length, total: entries.length }) : t('tools.mcp.activeCount', { count: entries.length }) : undefined}
+      count={entries.length > 0 ? words.length ? t('tools.mcp.countFiltered', { filtered: shown.length, total: entries.length }) : t('tools.mcp.activeCount', { count: entries.length }) : undefined}
       actions={<>
         <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.plugins.rescan')} title={t('tools.plugins.rescan')} disabled={listLoading || busy} data-spinning={listLoading || undefined} onClick={() => void refreshNative()} icon={<Icon name="refresh" size={15} />} />
-        <IconButton variant={entries.length ? 'primary' : 'secondary'} size="sm" aria-label={t('tools.mcp.add')} title={t('tools.mcp.add')} disabled={!canAdd} onClick={() => void startNew()} icon={<Icon name="plus" size={16} />} />
+        {entries.length > 0 && <IconButton variant={opened ? 'secondary' : 'primary'} size="sm" aria-label={t('tools.mcp.add')} title={t('tools.mcp.add')} disabled={!canAdd} onClick={() => void startNew()} icon={<Icon name="plus" size={16} />} />}
       </>}
-      search={<SearchField type="search" pageSearch title={searchShortcutHint()} label={t('tools.mcp.searchLabel')} placeholder={t('tools.mcp.searchPlaceholder')} value={search} onChange={setSearch} />}
+      search={entries.length > 0 && <SearchField type="search" pageSearch title={searchShortcutHint()} label={t('tools.mcp.searchLabel')} placeholder={t('tools.mcp.searchPlaceholder')} value={search} onChange={setSearch} />}
       notices={<>
         <RemoteReadStatus state={remoteReads} />
         <RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} />
@@ -562,11 +564,22 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
       closeLabel={t('tools.workspace.closeDocument')}
       onKeyDown={onKey}
     />
-    <GuideDialog wide open={!!batchItems} title={t('tools.mcp.batchTitle')} hint={t('tools.mcp.batchHint')} onClose={() => void closeBatch()}>
-      {batchItems && <McpBatchImport items={batchItems} onCancel={() => setBatchItems(null)} onPreview={value => native.previewMcpDraft(linkDraft(value), [{ ...target, enabled }])}
-        onCommit={(value, candidate, replace) => native.commitMcpDraft(value, candidate.targets.filter(item => item.status === 'ready' || replace && item.status === 'conflict').map(item => ({ toolId: item.toolId, scope: item.scope, projectPath: item.projectPath, contextId: item.contextId ?? contextId, enabled, baselineHash: item.baselineHash, previewToken: item.previewToken, allowReplace: replace && item.status === 'conflict' })))}
-        onDefinitionSaved={result => { setDefinitions(current => [...current.filter(item => item.id !== result.definition.id), result.definition]); void refreshNative(); }}
-        onComplete={() => setImportSource('')} />}
-    </GuideDialog>
+    {batchItems && <McpBatchImport
+      items={batchItems}
+      targets={[target]}
+      targetName={() => toolName || toolId}
+      hint={t('tools.mcp.batchHint', { destination: [toolName || toolId, scopeLabel].filter(Boolean).join(' · ') })}
+      onBack={() => setBatchItems(null)}
+      onClose={() => void closeBatch()}
+      onFinish={() => {
+        setBatchItems(null);
+        setImportSource('');
+        if (!dirty) clearDocument();
+      }}
+      onPreview={(value, targets) => native.previewMcpDraft(linkDraft(value), targets)}
+      onCommit={(value, targets) => native.commitMcpDraft(value, targets)}
+      onDefinitionSaved={result => setDefinitions(current => [...current.filter(item => item.id !== result.definition.id), result.definition])}
+      onRefresh={() => void refreshNative()}
+    />}
   </>;
 }

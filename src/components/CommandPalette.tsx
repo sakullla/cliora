@@ -1,10 +1,12 @@
+import { useCommandRows } from './useCommandRows';
+import { MatchedText } from './MatchedText';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from './Icon';
 import { ToolIcon } from './ToolIcon';
 import { Button } from './ui';
 import { containDialogScroll } from '../lib/dialogScroll';
-import { withMod } from '../lib/shortcut';
+import { altLabel, withMod } from '../lib/shortcut';
 
 export type CommandPaletteCategory = 'all' | 'sessions' | 'actions' | 'pages' | 'library';
 
@@ -99,33 +101,6 @@ function matchScore(item: CommandItem, needle: string): number {
   return 0;
 }
 
-/** Splits a label into plain and matched runs so the reader sees why a row matched. */
-export function highlightRuns(label: string, query: string): { text: string; hit: boolean }[] {
-  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (!tokens.length) return [{ text: label, hit: false }];
-  const lower = label.toLowerCase();
-  const hits = new Array<boolean>(label.length).fill(false);
-  // toLowerCase keeps length for the scripts used in labels; skip when casing would change length.
-  if (lower.length === label.length) {
-    for (const token of tokens) {
-      let from = 0;
-      while (from < lower.length) {
-        const at = lower.indexOf(token, from);
-        if (at < 0) break;
-        hits.fill(true, at, at + token.length);
-        from = at + token.length;
-      }
-    }
-  }
-  const runs: { text: string; hit: boolean }[] = [];
-  for (let index = 0; index < label.length; index += 1) {
-    const last = runs[runs.length - 1];
-    if (last && last.hit === hits[index]) last.text += label[index];
-    else runs.push({ text: label[index], hit: hits[index] });
-  }
-  return runs.length ? runs : [{ text: label, hit: false }];
-}
-
 export function CommandPalette({
   open,
   commands,
@@ -150,7 +125,11 @@ export function CommandPalette({
   const chosen = useRef(false);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<CommandPaletteCategory>(initialCategory);
-  const [active, setActive] = useState(0);
+  const list = useRef<HTMLDivElement>(null);
+  // Results from history, live sessions and both library sections can arrive after
+  // the first keystroke. Keep an explicit choice attached to its command.
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const pointerSelection = useRef(false);
 
   const availableCategories = useMemo<CommandPaletteCategory[]>(() => {
     const present = new Set(commands.map((item) => resolveCommandCategory(item)));
@@ -159,23 +138,25 @@ export function CommandPalette({
 
   const effectiveCategory = availableCategories.includes(category) ? category : 'all';
 
-  const shown = useMemo(() => {
-    const scoped = effectiveCategory === 'all'
-      ? commands
-      : commands.filter((item) => resolveCommandCategory(item) === effectiveCategory);
-    const needle = query.trim().toLowerCase();
-    if (!needle) {
-      const visible = scoped.filter((item) => !item.searchOnly);
-      return effectiveCategory === 'all' ? visible : (visible.length ? visible : scoped);
-    }
-    return scoped
+  const needle = query.trim().toLowerCase();
+  const matches = useMemo(() => {
+    if (!open) return [];
+    if (!needle) return commands;
+    return commands
       .map((item, order) => ({ item, order, score: matchScore(item, needle) }))
       .filter((entry) => entry.score > 0)
       .sort((a, b) => b.score - a.score || a.order - b.order)
       .map((entry) => entry.item);
-  }, [commands, effectiveCategory, query]);
-  const index = shown.length ? Math.min(active, shown.length - 1) : 0;
+  }, [commands, needle, open]);
+  const shown = useMemo(() => {
+    // A category is an explicit request to browse its less common destinations.
+    if (effectiveCategory !== 'all') return matches.filter(item => resolveCommandCategory(item) === effectiveCategory);
+    return needle ? matches : matches.filter(item => !item.searchOnly);
+  }, [matches, effectiveCategory, needle]);
+  const index = activeId === null ? 0 : shown.findIndex(item => item.id === activeId);
   const activeItem = shown[index];
+  const { indices, layout } = useCommandRows(list, shown, index, open);
+  const canSearchAll = !!needle && effectiveCategory !== 'all' && matches.length > 0 && !shown.length;
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -196,13 +177,14 @@ export function CommandPalette({
   useEffect(() => {
     setQuery('');
     setCategory(initialCategory);
-    setActive(0);
+    resetSelection();
   }, [open, initialCategory]);
 
-  useEffect(() => {
-    if (!open) return;
-    document.getElementById(`command-option-${index}`)?.scrollIntoView({ block: 'nearest' });
-  }, [open, index, query, effectiveCategory]);
+  useLayoutEffect(() => {
+    if (!open || !list.current || pointerSelection.current) return;
+    if (index <= 0) list.current.scrollTop = 0;
+    else list.current.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [open, index, activeId, query, effectiveCategory]);
 
   if (!open) return null;
 
@@ -220,19 +202,49 @@ export function CommandPalette({
     item.onSecondary();
   }
 
+  function resetSelection() {
+    pointerSelection.current = false;
+    setActiveId(null);
+  }
+
+  function pointTo(item: CommandItem) {
+    pointerSelection.current = true;
+    setActiveId(item.id);
+  }
+
+  function navigate(next: number) {
+    pointerSelection.current = false;
+    setActiveId(shown[next]?.id ?? null);
+    input.current?.focus({ preventScroll: true });
+  }
+
+  function pageStep() {
+    const container = list.current;
+    if (!container) return 1;
+    const rect = container.getBoundingClientRect();
+    let visible = 0;
+    for (const option of container.querySelectorAll('[role="option"]')) {
+      const bounds = option.getBoundingClientRect();
+      if (bounds.top >= rect.top && bounds.bottom <= rect.bottom) visible += 1;
+      if (bounds.top > rect.bottom) break;
+    }
+    return Math.max(1, visible - 1);
+  }
+
   function clearQuery() {
     setQuery('');
-    setActive(0);
+    resetSelection();
     input.current?.focus();
   }
 
   function selectCategory(next: CommandPaletteCategory, focusInput = true) {
     setCategory(next);
-    setActive(0);
+    resetSelection();
     if (focusInput) input.current?.focus();
   }
 
   function onFilterTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const count = availableCategories.length;
     if (!count) return;
     let targetIndex: number | null = null;
@@ -267,30 +279,47 @@ export function CommandPalette({
 
   const renderFilters = showCategories && availableCategories.length > 2;
 
-  return <dialog ref={dialog} className="command-dialog" data-command-palette="" aria-labelledby="command-dialog-title" onCancel={(event) => { event.preventDefault(); onClose(); }} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }} onKeyDown={(event) => {
-    if (withMod(event) && event.key.toLowerCase() === 'k') { event.preventDefault(); event.stopPropagation(); onClose(); return; }
-    if (event.key === 'ArrowDown' || (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'n')) { event.preventDefault(); setActive(shown.length ? (index + 1) % shown.length : 0); return; }
-    if (event.key === 'ArrowUp' || (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'p')) { event.preventDefault(); setActive(shown.length ? (index - 1 + shown.length) % shown.length : 0); return; }
-    if (event.key === 'PageDown') { event.preventDefault(); setActive(shown.length ? Math.min(shown.length - 1, index + 5) : 0); return; }
-    if (event.key === 'PageUp') { event.preventDefault(); setActive(shown.length ? Math.max(0, index - 5) : 0); return; }
-    if (event.key === 'Home') { event.preventDefault(); setActive(0); return; }
-    if (event.key === 'End') { event.preventDefault(); setActive(Math.max(0, shown.length - 1)); return; }
-    if (event.key === 'Enter' && event.altKey && !event.nativeEvent.isComposing && activeItem?.onSecondary) {
+  function onPaletteKeyDown(event: KeyboardEvent<HTMLDialogElement>) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const key = event.key;
+    const ctrl = event.ctrlKey && !event.metaKey && !event.altKey;
+    if (withMod(event) && key.toLowerCase() === 'k') {
       event.preventDefault();
-      chooseSecondary(activeItem);
+      event.stopPropagation();
+      onClose();
       return;
     }
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing && document.activeElement === input.current) {
+    if (key === 'Enter' && document.activeElement === input.current) {
       event.preventDefault();
-      if (shown.length) choose(shown[index]);
-      else if (query.trim()) clearQuery();
+      if (event.repeat) return;
+      if (event.altKey) chooseSecondary(activeItem);
+      else if (activeItem) choose(activeItem);
+      else if (canSearchAll) selectCategory('all');
+      else if (!shown.length && needle) clearQuery();
+      return;
     }
-  }}>
+    if (!shown.length || event.altKey || event.shiftKey) return;
+    let next: number;
+    if (key === 'ArrowDown' || (ctrl && key.toLowerCase() === 'n')) next = (index + 1) % shown.length;
+    else if (key === 'ArrowUp' || (ctrl && key.toLowerCase() === 'p')) next = index <= 0 ? shown.length - 1 : index - 1;
+    else if (key === 'PageDown') next = Math.min(shown.length - 1, index + pageStep());
+    else if (key === 'PageUp') next = Math.max(0, index - pageStep());
+    else if (key === 'Home') next = 0;
+    else if (key === 'End') next = shown.length - 1;
+    else return;
+    event.preventDefault();
+    navigate(next);
+  }
+
+  return <dialog ref={dialog} className="command-dialog" data-command-palette="" aria-labelledby="command-dialog-title"
+    onCancel={(event) => { event.preventDefault(); onClose(); }}
+    onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    onKeyDown={onPaletteKeyDown}>
     <h2 id="command-dialog-title" className="sr-only">{t('common.palette.title')}</h2>
     {/* The header row is the field: the input stays flat instead of drawing its own focus box. */}
     <div className="command-input-row" data-field-frame="">
       <Icon name="search" size={16} />
-      <input ref={input} role="combobox" aria-expanded="true" aria-controls="command-list" aria-autocomplete="list" aria-activedescendant={shown.length ? `command-option-${index}` : undefined} aria-label={t('common.palette.search')} placeholder={t('common.palette.search')} value={query} onChange={(event) => { setQuery(event.target.value); setActive(0); }} />
+      <input ref={input} role="combobox" aria-expanded="true" aria-controls="command-list" aria-autocomplete="list" aria-activedescendant={activeItem ? `command-option-${index}` : undefined} aria-label={t('common.palette.search')} placeholder={t('common.palette.search')} value={query} onChange={(event) => { setQuery(event.target.value); resetSelection(); }} />
       {query && <button type="button" className="command-clear" aria-label={t('common.palette.clearQuery')} title={t('common.palette.clearQuery')} onClick={clearQuery}><Icon name="close" size={15} /></button>}
     </div>
     {renderFilters && <div className="command-filters" role="tablist" aria-label={t('common.palette.filterLabel')}>
@@ -313,40 +342,54 @@ export function CommandPalette({
     {sourceFailed && <div className="command-source-notice" role="status">
       <Icon name="alert" size={14} />
       <span>{t('common.palette.partialFailed')}</span>
-      {onRetrySources && <Button size="sm" variant="ghost" onClick={onRetrySources}>{t('common.palette.retrySources')}</Button>}
+      {onRetrySources && <Button size="sm" variant="ghost" onClick={() => { input.current?.focus(); onRetrySources(); }}>{t('common.palette.retrySources')}</Button>}
     </div>}
-    <div id="command-list" className="command-list" role="listbox" aria-label={t('common.palette.listLabel')}>
-      {shown.length ? shown.map((item, itemIndex) => {
-        const previous = shown[itemIndex - 1];
-        const hasMeta = Boolean(item.hostLabel || item.badge || item.shortcut || item.hint);
-        return <div key={item.id} role="presentation" className="command-row">
-          {previous?.group !== item.group && <div className="command-group">{item.group}</div>}
-          <div className="command-item-wrap" data-selected={itemIndex === index || undefined}>
-            <button type="button" id={`command-option-${itemIndex}`} role="option" aria-selected={itemIndex === index} className="command-option" data-command-id={item.id} data-command-category={resolveCommandCategory(item)} onMouseMove={() => setActive(itemIndex)} onClick={() => choose(item)}>
-              <span className="command-glyph" aria-hidden="true">{item.toolId ? <ToolIcon toolId={item.toolId} size={18} /> : item.icon ? <Icon name={item.icon} size={16} /> : null}</span>
-              <span className="command-label">{highlightRuns(item.label, query).map((run, runIndex) => run.hit ? <mark key={runIndex}>{run.text}</mark> : run.text)}</span>
-              {item.subtitle && <span className="command-subtitle">{highlightRuns(item.subtitle, query).map((run, runIndex) => run.hit ? <mark key={runIndex}>{run.text}</mark> : run.text)}</span>}
-              {hasMeta && <span className="command-meta">
-                {item.hostLabel && <span className="command-host" data-remote={item.isRemote ? 'true' : undefined}>{item.hostLabel}</span>}
-                {item.badge && <span className="command-badge" data-tone={item.badgeTone ?? 'neutral'}>{item.badge}</span>}
-                {item.shortcut && <kbd className="command-shortcut">{item.shortcut}</kbd>}
-                {item.hint && <small>{item.hint}</small>}
-              </span>}
-            </button>
-            {item.onSecondary && item.secondaryLabel && <button type="button" className="command-secondary" aria-label={`${item.label} · ${item.secondaryLabel}`} title={`${item.secondaryLabel} (Alt+Enter)`} onMouseEnter={() => setActive(itemIndex)} onClick={() => chooseSecondary(item)}>{item.secondaryLabel}</button>}
-          </div>
-        </div>;
-      }) : <div className="command-empty-state">
+    <div ref={list} id="command-list" className="command-list" role="listbox" aria-label={t('common.palette.listLabel')}>
+      {shown.length ? <div className="command-results" role="presentation" data-windowed={layout ? 'true' : undefined}
+        style={layout ? { height: layout.total } : undefined}>
+        {indices.map(itemIndex => {
+          const item = shown[itemIndex];
+          const previous = shown[itemIndex - 1];
+          const hasMeta = Boolean(item.hostLabel || item.badge || item.shortcut || item.hint);
+          return <div key={item.id} role="presentation" className="command-row" style={layout ? { top: layout.offsets[itemIndex] } : undefined}>
+            {previous?.group !== item.group && <div className="command-group">{item.group}</div>}
+            <div className="command-item-wrap" data-selected={itemIndex === index || undefined}>
+              <button type="button" id={`command-option-${itemIndex}`} role="option" tabIndex={-1}
+                aria-posinset={itemIndex + 1} aria-setsize={shown.length} aria-selected={itemIndex === index} className="command-option" data-command-id={item.id}
+                data-command-category={resolveCommandCategory(item)}
+                title={[item.label, item.subtitle, item.hostLabel, item.badge, item.hint].filter(Boolean).join('\n')}
+                onMouseMove={() => pointTo(item)} onClick={() => choose(item)}>
+                <span className="command-glyph" aria-hidden="true">{item.toolId ? <ToolIcon toolId={item.toolId} size={18} /> : item.icon ? <Icon name={item.icon} size={17} /> : null}</span>
+                <span className="command-copy">
+                  <span className="command-label"><MatchedText text={item.label} query={query} /></span>
+                  {item.subtitle && <span className="command-subtitle"><MatchedText text={item.subtitle} query={query} /></span>}
+                </span>
+                {hasMeta && <span className="command-meta">
+                  {item.hostLabel && <span className="command-host" data-remote={item.isRemote || undefined}><MatchedText text={item.hostLabel} query={query} /></span>}
+                  {item.badge && <span className="command-badge" data-tone={item.badgeTone ?? 'neutral'}><MatchedText text={item.badge} query={query} /></span>}
+                  {item.shortcut && <kbd className="command-shortcut">{item.shortcut}</kbd>}
+                  {item.hint && <small>{item.hint}</small>}
+                </span>}
+              </button>
+              {item.onSecondary && item.secondaryLabel && <button type="button" className="command-secondary"
+                tabIndex={itemIndex === index ? 0 : -1} aria-label={`${item.label} · ${item.secondaryLabel}`}
+                aria-keyshortcuts="Alt+Enter" title={`${item.secondaryLabel} (${altLabel}+Enter)`}
+                onMouseMove={() => pointTo(item)} onClick={() => chooseSecondary(item)}>{item.secondaryLabel}</button>}
+            </div>
+          </div>;
+        })}
+      </div> : <div className="command-empty-state">
         <p className="command-empty" role="status">{query.trim() ? t('common.palette.empty', { query: query.trim() }) : t('common.palette.emptyCategory')}</p>
+        {canSearchAll && <Button size="sm" variant="secondary" onClick={() => selectCategory('all')}>{t('common.palette.showAllMatches', { count: matches.length })}</Button>}
         {query.trim() ? <Button size="sm" variant="ghost" onClick={clearQuery}>{t('common.palette.clearQuery')}</Button>
           : effectiveCategory !== 'all' ? <Button size="sm" variant="ghost" onClick={() => selectCategory('all')}>{t('common.palette.filterAll')}</Button>
             : null}
       </div>}
     </div>
     <div className="command-foot">
-      <span><kbd>↑</kbd><kbd>↓</kbd> {t('common.palette.footChoose')}</span>
-      <span><kbd>Enter</kbd> {t('common.palette.footOpen')}</span>
-      {activeItem?.onSecondary && <span><kbd>Alt</kbd><kbd>Enter</kbd> {activeItem.secondaryLabel ?? t('common.palette.footSecondary')}</span>}
+      {shown.length > 0 && <span><kbd>↑</kbd><kbd>↓</kbd> {t('common.palette.footChoose')}</span>}
+      {activeItem && <span><kbd>Enter</kbd> {activeItem.onSecondary && activeItem.hint ? activeItem.hint : t('common.palette.footOpen')}</span>}
+      {activeItem?.onSecondary && <span><kbd>{altLabel}</kbd><kbd>Enter</kbd> {activeItem.secondaryLabel ?? t('common.palette.footSecondary')}</span>}
       <span><kbd>Esc</kbd> {t('common.palette.footClose')}</span>
       <span className="command-foot-count">{t('common.palette.count', { count: shown.length })}</span>
     </div>

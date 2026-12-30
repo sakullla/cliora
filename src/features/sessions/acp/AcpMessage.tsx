@@ -15,6 +15,7 @@ import { AcpSessionContext, imageFileName } from './acpImageCache';
 import { mediaFailure, readAcpMedia, useAcpMedia } from './acpMediaCache';
 import { TimelineFollowContext, useRevealOnce, useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
+import { AcpReplyOutline } from './AcpReplyOutline';
 import { AcpRewindContext, rewindableMessage } from './rewindModel';
 import { classifyAcpMessage, computeFoldAnchorScrollTop, hasNonEmptySelectionIn, inlineRuns, parseSessionMessageMeta, previewText, visibleControls, visibleMessageText, type SessionMetaKind } from './acpView';
 import styles from './acp.module.css';
@@ -836,7 +837,10 @@ export const AcpMessage = memo(function AcpMessage({
     >
       {renderMarkdown && markdownText ? <>
         {referencedMediaIds.map((mediaId) => <AcpMarkdownMediaBridge key={`${sessionId}:${mediaId}`} sessionId={sessionId} mediaId={mediaId} onUrl={handleMediaUrl} />)}
-        <Suspense fallback={plain}><MarkdownView text={markdownText} tone="chat" files={markdownFiles} onOpenExternal={openExternal} resolveImage={markdownResolveImage} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense>
+        <Suspense fallback={plain}>
+          {longAgentReply && !effectiveAgentFolded && !message.subagent && <AcpReplyOutline text={markdownText} />}
+          <MarkdownView text={markdownText} tone="chat" files={markdownFiles} onOpenExternal={openExternal} resolveImage={markdownResolveImage} codeBlock={renderCode} highlight={markdownHighlight} />
+        </Suspense>
       </> : null}
       {truncated}
       {cursor}
@@ -848,6 +852,16 @@ export const AcpMessage = memo(function AcpMessage({
       data-acp-turn-meta={foldAgentButton || showTime ? '' : undefined}
     >
       {foldAgentButton}
+      {longAgentReply && !effectiveAgentFolded && !message.subagent && <button type="button" className={styles.replyStart}
+        data-acp-reply-start="" onClick={() => {
+          const row = messageRef.current;
+          const log = row?.closest<HTMLElement>('[role="log"]');
+          if (!row || !log) return;
+          log.scrollTop += row.getBoundingClientRect().top - log.getBoundingClientRect().top - 16;
+          suspendFollow();
+          log.focus({ preventScroll: true });
+        }}
+      ><Icon name="arrowUp" size={12} />{t('sessions.acpReplyStart')}</button>}
       {effectiveAgentFolded && <span className={styles.turnMetaText}>{t('sessions.acpCodeLines', { count: agentLineCount })}</span>}
       {showTime && <span className={styles.turnMetaText}>
         {turnMeta.durationMs != null && `${formatTurnDuration(turnMeta.durationMs)} · `}

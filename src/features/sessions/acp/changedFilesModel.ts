@@ -6,6 +6,8 @@ import { displayPath } from './acpView.ts';
 export const CHANGED_FILES_PREVIEW = 6;
 /** Rows added at a time to a long list of changed files. */
 export const CHANGED_FILES_PAGE = 40;
+/** Both the overview and the diff keep the same search as the reader switches views. */
+export const CHANGED_FILES_FILTER_THRESHOLD = 8;
 
 /** Above this combined line count, estimate added/removed via O(N) multiset instead of Myers. */
 export const DIFF_EXACT_LINE_LIMIT = 1600;
@@ -353,6 +355,16 @@ export function extractChangedFiles(items: readonly AcpTimelineItem[]): ChangedF
   return [...byPath.values()];
 }
 
+/** Keep a pasted path contiguous, and let separate words name folders and the file in any order. */
+function fileSearchTerms(query: string) {
+  return query.trim().toLowerCase().replaceAll('\\', '/').split(/\s+/).filter(Boolean);
+}
+
+/** A full path may run across separate name and folder elements on screen. */
+export function fileHighlightQuery(query: string): string {
+  return query.replace(/[\\/]+/g, ' ');
+}
+
 /** Case-insensitive path filter matching raw path, session-relative display path, and oldPath. */
 export function filterChangedFiles(
   entries: readonly ChangedFileEntry[],
@@ -361,13 +373,14 @@ export function filterChangedFiles(
   /** The path as the list shows it, when it is not simply relative to `directory`. */
   shownPath?: (path: string) => string,
 ): ChangedFileEntry[] {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return [...entries];
+  const terms = fileSearchTerms(query);
+  if (!terms.length) return [...entries];
   return entries.filter((entry) => {
-    if (entry.path.toLowerCase().includes(needle)) return true;
-    if (entry.oldPath && entry.oldPath.toLowerCase().includes(needle)) return true;
+    const paths = [entry.path, entry.oldPath ?? ''].join('\n').toLowerCase().replaceAll('\\', '/');
+    if (terms.every(term => paths.includes(term))) return true;
     const shown = shownPath ? shownPath(entry.path) : displayPath(directory, entry.path);
-    return shown.toLowerCase().includes(needle);
+    const label = shown.toLowerCase().replaceAll('\\', '/');
+    return terms.every(term => paths.includes(term) || label.includes(term));
   });
 }
 

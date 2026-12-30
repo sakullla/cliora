@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import { homeData, installHomeFixtures } from '../../scripts/capture-home-fixtures.mjs';
+import { installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
 import { openHome } from './loadApp';
 import { expect, test } from './sharedPage';
 
@@ -17,7 +18,7 @@ async function open(page: Page, { live = false, data = homeData(), ...options }:
   await openHome(page);
 }
 const composer = (page: Page) => page.locator('[data-home-composer]');
-const launches = (page: Page) => page.evaluate(() => (window as any).__homeCalls.filter((call: any) => /^(launch_|start_|create_|acp_(?!config_catalog_list|endpoints|custom_agents_enabled))/.test(call.command)));
+const launches = (page: Page) => page.evaluate(() => (window as any).__homeCalls.filter((call: any) => /^(launch_|start_|create_|acp_(?:start_|resume_|fork_|prompt$))/.test(call.command)));
 const rows = (page: Page) => page.locator('[data-repository-id]');
 
 test('the first screen of a 1280x780 window has the task field and the repositories used last, one line each', async ({ page }) => {
@@ -95,3 +96,222 @@ test('running sessions lead the recent row and open in the workbench', async ({ 
   await expect(page.locator('[role="tab"][data-session-id="live-0"]')).toHaveAttribute('aria-selected', 'true');
 });
 
+test('the recent list keeps the chosen session in view across pages, resizes and a keyboard switch', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const data = homeData();
+  // None of these saved sessions is the record of the live session in aurora-api-orders.
+  data.recent[0].cwd = '/Users/demouser/work/aurora/another-folder';
+  await open(page, { live: true, data });
+  const recent = page.locator('[data-home-section="recent"]');
+  const live = recent.getByRole('button', { name: /正在进行/ });
+  const saved = recent.getByRole('button', { name: '最近会话' });
+  await expect(live).toHaveAttribute('aria-pressed', 'true');
+  await live.press('ArrowRight');
+  await expect(saved).toBeFocused();
+  await expect(saved).toHaveAttribute('aria-pressed', 'true');
+  await expect(recent.locator('[data-saved-session]')).toHaveCount(2);
+  const next = recent.getByRole('button', { name: '下一组会话' });
+  const prev = recent.getByRole('button', { name: '上一组会话' });
+  await expect(prev).toHaveAttribute('aria-disabled', 'true');
+  await next.click();
+  await expect(recent.locator('[data-saved-session="record-2"]')).toBeVisible();
+  await next.click();
+  await expect(next).toHaveAttribute('aria-disabled', 'true');
+  await expect(recent.locator('[data-saved-session="record-4"]')).toBeVisible();
+  await page.setViewportSize({ width: 1100, height: 850 });
+  await expect(recent.locator('[data-saved-session]')).toHaveCount(3);
+  await expect(recent.locator('[data-saved-session="record-4"]')).toBeVisible();
+  await prev.click();
+  await expect(recent.locator('[data-saved-session="record-0"]')).toBeVisible();
+  await saved.press('ArrowLeft');
+  await expect(live).toBeFocused();
+  await expect(recent.locator('[data-live-session]')).toHaveCount(2);
+  expect(await launches(page)).toEqual([]);
+});
+
+test('English home controls stay inside the split header in relaxed density', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await page.addInitScript(() => {
+    localStorage.setItem('cliora:language', 'en');
+    localStorage.setItem('cliora:interface-density', 'relaxed');
+  });
+  await open(page, { live: true });
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  const recent = page.locator('[data-home-section="recent"]');
+  await expect(recent.getByRole('button', { name: 'Recent' })).toBeVisible();
+  expect(await recent.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+});
+
+test('a request for approval is visible on the first page ahead of idle work', async ({ page }) => {
+  const permission = {
+    requestId: 'confirm-1', subject: 'run tests', description: '', outcome: null,
+    options: [{ optionId: 'yes', name: '允许', kind: 'allow_once' }, { optionId: 'no', name: '拒绝', kind: 'reject_once' }],
+  };
+  await installAcpMock(page, { conversations: [
+    ...Array.from({ length: 6 }, (_, index) => snapshot({ id: 'idle-' + index })),
+    snapshot({ id: 'approval', state: 'waiting_permission', pending: ['confirm-1'], timeline: [
+      toolItem('test', { title: 'run tests', toolKind: 'execute', status: 'pending', permission }),
+    ] }),
+  ] });
+  await openWorkbench(page);
+  await expect(page.locator('[role="tab"][data-session-id="approval"]')).toBeAttached();
+  await openHome(page);
+  const first = page.locator('[data-home-section="recent"] li').first();
+  await expect(first).toHaveAttribute('data-live-session', 'approval');
+  await expect(first).toHaveAttribute('data-activity', 'waiting');
+  await first.getByRole('button').click();
+  await expect(page.locator('[role="tab"][data-session-id="approval"]')).toHaveAttribute('aria-selected', 'true');
+});
+
+test('search highlights the name and keeps the selected task and IME composition intact', async ({ page }) => {
+  await open(page);
+  const box = composer(page);
+  const draft = box.getByRole('textbox', { name: '要做的事' });
+  await draft.fill('保持这条任务');
+  const repositories = page.locator('[data-business-workspaces]');
+  const search = repositories.getByRole('textbox', { name: '搜索仓库名称或路径' });
+  await search.fill('harbor gateway');
+  await expect(rows(page)).toHaveCount(1);
+  await expect(rows(page).locator('strong mark')).toHaveText(['harbor', 'gateway']);
+  await search.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  await search.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
+  await expect(search).toHaveValue('harbor gateway');
+  await search.press('ArrowDown');
+  await expect(rows(page).locator('[data-row-primary]')).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(search).toBeFocused();
+  const choose = rows(page).getByRole('button', { name: /输入任务/ });
+  await choose.click();
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue('保持这条任务');
+  await expect(choose).toHaveAttribute('aria-current', 'location');
+  await expect(box.getByRole('button', { name: '在哪里做' })).toContainText('harbor-gateway');
+  await repositories.getByRole('button', { name: '清空搜索' }).click();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('');
+  await repositories.getByRole('button', { name: /^仓库/ }).press('ArrowRight');
+  const directories = page.getByRole('button', { name: /^单独目录/ });
+  await expect(directories).toBeFocused();
+  await directories.press('ArrowLeft');
+  await expect(repositories.getByRole('button', { name: /^仓库/ })).toBeFocused();
+  expect(await launches(page)).toEqual([]);
+});
+
+test('a repository shortcut opens only sessions from its own checkout', async ({ page }) => {
+  const data = homeData();
+  const base = data.workspaces[0].repositories[4].locations[0];
+  const live = [base.path, base.path, base.worktrees[1].path].map((directory, index) => ({
+    id: 'session-' + index, toolId: 'codex', projectId: null, directory, mode: 'normal',
+    running: true, exitCode: null, startedAt: 1 + index,
+  }));
+  await page.addInitScript(installHomeFixtures as (options: unknown) => void, { data: { ...data, live } });
+  await page.goto('/');
+  await expect(page.locator('[data-session-id="session-0"]').first()).toBeVisible();
+  await openHome(page);
+  const repo = page.locator('[data-repository-id="repo-4"]');
+  const shortcut = repo.locator('[data-repo-sessions]');
+  await expect(shortcut).toHaveAttribute('data-repo-sessions', '2');
+  await repo.hover();
+  await shortcut.getByRole('button').click();
+  await expect(page.getByRole('menuitem')).toHaveCount(2);
+  await page.keyboard.press('Escape');
+  await expect(shortcut.getByRole('button')).toBeFocused();
+  await repo.locator('select').click({ trial: true });
+  await repo.locator('select').selectOption(base.worktrees[1].path);
+  await expect(shortcut).toHaveAttribute('data-repo-sessions', '1');
+  await shortcut.getByRole('button').click();
+  await expect(page.locator('[role="tab"][data-session-id="session-2"]')).toHaveAttribute('aria-selected', 'true');
+  expect(await launches(page)).toEqual([]);
+});
+
+test('the worktree launcher uses the chosen checkout even for a project with a saved main folder', async ({ page }) => {
+  const data = homeData();
+  const location = data.workspaces[0].repositories[15].locations[0];
+  const checkout = location.worktrees[1].path;
+  expect(location.projectId).toBeTruthy();
+  await open(page, { data });
+  const repo = page.locator('[data-repository-id="repo-15"]');
+  await repo.locator('select').selectOption(checkout);
+  await repo.hover();
+  await repo.locator('[data-workspace-worktree-launch]').click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher.locator('[data-launcher-inline-worktree]')).toBeVisible();
+  await expect(launcher.locator('[data-launcher-inline-base]')).toHaveAttribute('data-value', 'origin/main');
+  const reads = await page.evaluate(() => (window as any).__homeCalls
+    .filter((call: any) => call.command === 'worktree_base_preview').map((call: any) => call.args.directory));
+  expect(reads.at(-1)).toBe(checkout);
+  expect(await launches(page)).toEqual([]);
+});
+
+test('the checkout, session shortcut and launch controls can all be clicked on a small grid card', async ({ page }) => {
+  await page.setViewportSize({ width: 1210, height: 840 });
+  const data = homeData();
+  const directory = data.workspaces[0].repositories[15].locations[0].path;
+  const live = [{ id: 'dev', toolId: 'codex', projectId: null, directory, mode: 'normal', running: true, exitCode: null, startedAt: 1 }];
+  await page.addInitScript(installHomeFixtures as (options: unknown) => void, {
+    data: { ...data, live },
+    storage: { 'cliora:workspace-view-mode': 'grid', 'cliora:language': 'en', 'cliora:interface-density': 'relaxed' },
+  });
+  await page.goto('/');
+  await expect(page.locator('[role="tab"][data-session-id="dev"]')).toBeVisible();
+  await openHome(page);
+  const card = page.locator('[data-view="grid"] [data-repository-id="repo-15"]');
+  await card.hover();
+  for (const selector of ['select', '[data-repo-sessions] button', 'button[data-row-primary]']) {
+    await card.locator(selector).click({ trial: true });
+  }
+  await card.locator('[data-repo-sessions] button').click();
+  await expect(page.locator('[role="tab"][data-session-id="dev"]')).toHaveAttribute('aria-selected', 'true');
+  expect(await launches(page)).toEqual([]);
+});
+
+test('a new user can reach CLI selection directly from the workbench and see the next steps on Home', async ({ page }) => {
+  await page.addInitScript(installHomeFixtures as (options: unknown) => void, {
+    tools: [], data: { projects: [], workspaces: [], live: [], recent: [] },
+  });
+  await page.goto('/');
+  const setup = page.locator('[data-setup-cli]');
+  await setup.getByRole('button', { name: '选择 CLI' }).click();
+  const settings = page.getByRole('dialog', { name: '设置' });
+  await expect(settings.locator('#settings-managed')).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await expect(settings).toHaveCount(0);
+  await setup.getByRole('button', { name: '去首页' }).click();
+  const guide = page.getByRole('region', { name: '首次使用引导' });
+  await expect(guide.getByRole('listitem')).toHaveCount(3);
+  await expect(guide.locator('[aria-current="step"]')).toContainText('管理命令行工具');
+  await expect(guide.getByRole('button', { name: '新建配置' })).toHaveCount(0);
+  await expect(page.locator('main.content [data-variant="primary"]').filter({ visible: true })).toHaveCount(1);
+  await guide.getByRole('button', { name: '关闭引导' }).click();
+  await expect(guide).toHaveCount(0);
+  await page.reload();
+  await openHome(page);
+  await expect(page.getByText('尚未管理工具', { exact: true })).toBeVisible();
+  await expect(guide).toHaveCount(0);
+});
+
+test('the tool list keeps the profile and its dropdown legible next to the launch controls', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('cliora:language', 'en');
+    localStorage.setItem('cliora:interface-density', 'relaxed');
+  });
+  await open(page, { data: homeData({ business: false, directories: 0 }) });
+  const tools = page.locator('[data-home-section="tools"]');
+  const profile = tools.getByRole('button', { name: 'Switch Claude Code profile' });
+  const row = tools.locator('[data-tool-row]').filter({ has: page.getByRole('button', { name: 'Manage Claude Code' }) });
+  await expect(profile).toBeVisible();
+  for (const width of [770, 1080, 1356, 1500]) {
+    await page.setViewportSize({ width, height: 900 });
+    await row.hover();
+    const dims = await profile.evaluate(node => {
+      const title = node.querySelector('span > span')!;
+      return { clipped: title.scrollWidth - title.clientWidth, chevron: parseFloat(getComputedStyle(node).paddingRight) };
+    });
+    expect(dims.clipped, `width ${width}`).toBeLessThanOrEqual(1);
+    expect(dims.chevron).toBeGreaterThanOrEqual(18);
+  }
+  await tools.getByRole('button', { name: 'Manage Claude Code' }).click();
+  await expect(page.locator('[data-tools-page]')).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Configuration', exact: true })).toHaveAttribute('aria-selected', 'true');
+  expect(await launches(page)).toEqual([]);
+});

@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { highlightRuns } from '../../components/CommandPalette';
+import { MatchedText } from '../../components/MatchedText';
 import { Icon, type IconName } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { containDialogScroll } from '../../lib/dialogScroll';
@@ -252,15 +252,11 @@ export const WorkbenchCommandPalette = memo(function WorkbenchCommandPalette({
                     </span>
                     <span className={styles.itemCopy}>
                       <span className={styles.itemLabel}>
-                        {highlightRuns(item.label, query).map((run, rIdx) => (
-                          run.hit ? <mark key={rIdx}>{run.text}</mark> : run.text
-                        ))}
+                        <MatchedText text={item.label} query={query} />
                       </span>
                       {item.subtitle && (
                         <span className={styles.itemSub}>
-                          {highlightRuns(item.subtitle, query).map((run, rIdx) => (
-                            run.hit ? <mark key={rIdx}>{run.text}</mark> : run.text
-                          ))}
+                          <MatchedText text={item.subtitle} query={query} />
                         </span>
                       )}
                     </span>

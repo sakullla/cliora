@@ -17,31 +17,34 @@
   scrollbar-width: none;
 }
 .cards::-webkit-scrollbar { display: none; }
+.cards[data-before] { --fade-start: var(--space-3_5); }
+.cards[data-after] { --fade-end: var(--space-3_5); }
+.cards:is([data-before], [data-after]) {
+  mask-image: linear-gradient(to right, transparent, var(--text) var(--fade-start, 0px), var(--text) calc(100% - var(--fade-end, 0px)), transparent);
+}
 .list[data-many] .cards { gap: var(--space-1_5); }
 
-/* There is more on this side: the line fades out under its arrow. */
-.line[data-before]::before, .line[data-after]::after { content: ''; position: absolute; top: 0; bottom: 0; z-index: 1; width: var(--space-12); pointer-events: none; }
-.line[data-before]::before { left: 0; background: linear-gradient(to right, var(--surface) 45%, transparent); }
-.line[data-after]::after { right: 0; background: linear-gradient(to left, var(--surface) 45%, transparent); }
-.slide, .slide:hover:not(:disabled) {
+/* Gutters are present only on an overflowing line. They stay the same width at both ends so
+   the contents don't jump when the user reaches the first or last tool. */
+.line[data-scrollable] { padding-inline: calc(var(--control-h-sm) + var(--space-1)); }
+.slide {
   position: absolute;
-  top: 0;
-  bottom: 0;
-  z-index: 2;
-  display: flex;
+  inset-block: 0;
+  display: inline-flex;
   align-items: center;
-  width: var(--space-12);
+  justify-content: center;
+  width: var(--control-h-sm);
   min-height: 0;
   padding: 0;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--radius);
   background: transparent;
   box-shadow: none;
   color: var(--text-2);
 }
-.slide:hover:not(:disabled) { color: var(--text); }
-.slide[data-side="before"] { left: 0; justify-content: flex-start; }
-.slide[data-side="after"] { right: 0; justify-content: flex-end; }
+.slide:hover:not(:disabled) { color: var(--text); background: var(--row-hover); box-shadow: none; }
+.slide[data-side="before"] { left: 0; }
+.slide[data-side="after"] { right: 0; }
 
 .card,
 .card:hover:not(:disabled) {
@@ -49,12 +52,12 @@
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  flex: 1 0 200px;
-  gap: var(--space-3);
+  flex: 1 0 152px;
+  gap: var(--space-2_5);
   min-width: 0;
-  max-width: 330px;
+  max-width: 276px;
   min-height: var(--row-h-config);
-  padding: 0 var(--space-4);
+  padding: 0 var(--space-3);
   border: 0;
   border-radius: var(--radius-lg);
   background: transparent;
@@ -81,18 +84,23 @@
 .copy { display: grid; flex: 1 1 auto; min-width: 0; line-height: 1.35; }
 .name { min-width: 0; overflow: hidden; font-size: var(--fs-body); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
 .card[aria-current="true"] .name { color: var(--accent-ink); font-weight: var(--fw-semibold); }
-.version { min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
-.card[aria-current="true"] .version { color: var(--text-2); }
-
-.state { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; }
-.card[data-state="update"] .state { color: var(--warning); }
-.card[data-state="problem"] .state { color: var(--danger); }
+.detail { display: flex; align-items: center; min-width: 0; gap: var(--space-2); margin-top: var(--space-0_5); font-size: var(--fs-caption); color: var(--text-3); }
+.card[aria-current="true"] .detail { color: var(--text-2); }
+.version, .state > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.version { flex: 0 1 auto; font-variant-numeric: tabular-nums; }
+.state { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; }
+.card[data-state="update"] .state { flex: none; color: var(--warning); }
+.card:is([data-state="problem"], [data-state="unknown"]) .state { color: var(--danger); }
 .state > svg, .dot { display: block; flex: none; }
-.state > .dot { display: none; }
-.list[data-many] .state > .dot { display: block; }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--wait); }
-.card[data-state="problem"] .dot { background: var(--danger); }
-.card[data-state="missing"] .dot { background: var(--text-3); }
+.list:not([data-many]) .card { container: tool-card / inline-size; }
+/* Keep the status in the title when the translated text won't fit beside the version. */
+@container tool-card (max-width: 224px) {
+  .detail:lang(en) .version + .state > span { display: none; }
+}
+@container tool-card (max-width: 148px) {
+  .detail .version + .state > span { display: none; }
+}
 
 /* Many: each as wide as its name, so real names are whole; a pathological one still ends in an ellipsis. */
 .list[data-many] .card {
@@ -110,19 +118,8 @@
 .group { display: contents; }
 .card[data-state="missing"]:not([aria-current="true"]) .name { color: var(--text-3); }
 .card[data-state="missing"]:not([aria-current="true"]) > :first-child { opacity: .6; }
-.empty { width: 100%; margin: 0; padding: var(--space-1_5) var(--space-2); color: var(--text-3); font-size: var(--fs-caption); }
-
-/* The name has the room first: on a card too narrow for both, the state is a mark instead of a word.
-   English states are about three times as long. */
-.list:not([data-many]) .card { container-type: inline-size; }
-@container (max-width: 190px) {
-  .list:not([data-many]) .state > span { display: none; }
-  .list:not([data-many]) .state > .dot { display: block; }
-}
-@container (max-width: 290px) {
-  .list:not([data-many]) .state:lang(en) > span { display: none; }
-  .list:not([data-many]) .state:lang(en) > .dot { display: block; }
-}
+.empty { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--row-h); padding: 0 var(--space-2); color: var(--text-3); font-size: var(--fs-control); }
+.empty button { color: var(--accent-ink); }
 
 @media (prefers-reduced-motion: reduce) {
   .card { transition: none; }

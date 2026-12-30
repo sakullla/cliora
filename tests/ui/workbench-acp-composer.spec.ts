@@ -218,5 +218,88 @@ test('the usage number shows from 70% on, or when the window size is unknown', a
   await expect(trigger.locator('svg')).toHaveCount(0);
 });
 
-/** A running conversation whose input holds a draft, with pickers that fill the action row. */
+test('empty conversation actions preserve an existing draft through cancel, command selection and folders with spaces', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'new-draft', directory: 'C:/sample/repo',
+      commands: [{ name: 'review', description: '审查当前改动', inputHint: null }],
+    })],
+    files: ['work notes/first draft.md', 'docs/task.md'],
+  });
+  await openWorkbench(page);
+  const input = page.locator('[data-acp-input-wrap] textarea');
+  const command = page.locator('[data-acp-empty-trigger=slash]');
+  const mention = page.locator('[data-acp-empty-trigger=mention]');
+  const draft = '检查并修复';
+  await input.fill(draft);
+  await command.click();
+  await expect(page.locator('[data-acp-command=review]')).toBeVisible();
+  const send = page.locator('[data-acp-primary] button');
+  await expect(send).toBeDisabled();
+  // A window close or session restore while a menu is open must keep only what was typed.
+  const saved = () => page.evaluate(() => {
+    window.dispatchEvent(new Event('pagehide'));
+    return JSON.parse(localStorage.getItem('cliora:acp-drafts') ?? '{}')['new-draft'];
+  });
+  expect(await saved()).toBe(draft);
+  await expect(input).toBeFocused();
+  await input.press('Escape');
+  await expect(input).toHaveValue(draft);
+  await command.click();
+  await page.locator('[data-acp-command=review]').click();
+  await expect(input).toHaveValue('/review 检查并修复');
+  await expect(send).toBeEnabled();
+  await draftCaretSettled(page);
+  await input.fill(draft);
+  const place = () => input.evaluate((node: HTMLTextAreaElement) => node.setSelectionRange(2, 2));
+  await place();
+  await mention.click();
+  const folder = page.locator('[data-mention-path="work notes/"]');
+  await folder.click();
+  const file = page.locator('[data-mention-path="work notes/first draft.md"]');
+  await expect(file).toBeVisible();
+  await expect(send).toBeDisabled();
+  expect(await saved()).toBe(draft);
+  await input.press('Escape');
+  await expect(input).toHaveValue(draft);
+  await draftCaretSettled(page);
+  await place();
+  await mention.click();
+  await folder.click();
+  await file.click();
+  await expect(input).toHaveValue('检查 @"work notes/first draft.md" 并修复');
+  await expect(send).toBeEnabled();
+  expect(await page.evaluate(() => (window as any).__acpTest.prompts)).toEqual([]);
+});
 
+
+test('a history picker opened from an empty conversation rolls back the placeholder and inserts only the preview', async ({ page }) => {
+  await installAcpMock(page, { conversations: [
+    snapshot({ id: 'a1', directory: 'C:/sample/repo' }),
+    snapshot({ id: 'a2', directory: 'C:/sample/repo', info: { title: '同目录参考', updatedAt: null, usage: null },
+      timeline: [agentMessage('r1', '先核对文件，再运行测试。')] }),
+  ] });
+  await openWorkbench(page);
+  const input = page.locator('[data-acp-body="a1"] [data-acp-input-wrap] textarea');
+  const draft = '前文后文';
+  await input.fill(draft);
+  const openHistory = async () => {
+    await input.evaluate((node: HTMLTextAreaElement) => node.setSelectionRange(2, 2));
+    await page.locator('[data-acp-empty-trigger=mention]').click();
+    await page.locator('[data-mention-history]').click();
+    await expect(page.locator('[data-reference-picker]')).toBeVisible();
+    await expect(input).toHaveValue(draft);
+  };
+  await openHistory();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-reference-picker]')).toHaveCount(0);
+  await expect(input).toHaveValue(draft);
+  await openHistory();
+  await page.locator('[data-reference-picker] button').filter({ hasText: '同目录参考' }).click();
+  const preview = await page.locator('[data-task-handoff] textarea').inputValue();
+  expect(preview).not.toBe('');
+  await page.getByRole('button', { name: '插入草稿' }).click();
+  await expect(input).toHaveValue(`前文 ${preview} 后文`);
+  await expect(input).toBeFocused();
+  expect(await page.evaluate(() => (window as any).__acpTest.prompts)).toEqual([]);
+});

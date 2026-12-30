@@ -344,11 +344,11 @@ export const uiAreaDefinitions = {
     scenes: [
       {
         name: 'records-sessions', daily: true, title: '记录 · 会话列表与 Markdown 阅读', state: 'history session list & reader',
-        run: async (page, { width, t }) => {
+        run: async (page, { t }) => {
           await openPage(page, t, '记录', { exact: false });
           const firstRow = page.getByLabel(t('会话列表')).locator('button[data-session-id]').first();
-          await firstRow.waitFor();
-          if (width <= 760) await firstRow.click();
+          // It is the space left by the sidebar that decides whether a row opens the reader.
+          await firstRow.click();
           await page.getByRole('button', { name: t('复制代码'), exact: true }).waitFor();
         },
       },
@@ -376,11 +376,13 @@ export const uiAreaDefinitions = {
       {
         name: 'qoder-credits', daily: true, title: '记录 · Qoder CN 原生 Credits', state: 'credits trend without invented cost',
         setup: async (page) => { await page.addInitScript(qoderHistoryFixtures, { unknownAmounts: false }); },
-        run: async (page, { width, t }) => {
+        run: async (page, { t }) => {
           await openPage(page, t, '记录', { exact: false });
           await page.getByRole('button', { name: /Qoder CN · 原生 Credits 与会话/ }).click();
           // A narrow page shows the conversation in place of the list and its tabs.
-          if (width <= 760) await page.getByRole('button', { name: t('返回会话列表') }).click();
+          await page.locator('[data-mobile-detail]').waitFor();
+          const back = page.getByRole('button', { name: t('← 返回会话列表'), exact: true });
+          if (await back.isVisible()) await back.click();
           await page.getByRole('tab', { name: t('用量'), exact: true }).click();
           await waitUsageSettled(page, t);
         },

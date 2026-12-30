@@ -1,0 +1,37 @@
+/* The footer has its own space. Only the form scrolls, even when a long rule report opens. */
+.frame { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.frame [data-body-editor] > :first-child { align-items: center; }
+.frame [data-body-editor] > :first-child > span { flex: none; margin-left: auto; }
+.frame .title { min-width: 0; color: var(--accent-ink); }
+.title > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:global(.guide-dialog):has(.frame[data-writing]) {
+  width: min(1120px, calc(100vw - 32px));
+  height: calc(100dvh - 40px);
+}
+:global(.guide-dialog):has(.frame[data-writing]) > :global(.guide-dialog-body),
+.frame.frame[data-writing] { display: flex; flex-direction: column; }
+.frame.frame[data-writing] { flex: 1 0 auto; }
+.frame[data-writing] [data-body-editor] {
+  flex: 1 0 auto;
+  min-height: 166px;
+  display: flex;
+  flex-direction: column;
+}
+.frame[data-writing] :global(.code-editor) { flex: 1 0 auto; position: relative; min-height: 132px; }
+.frame[data-writing] :global(.code-editor) > :is(:global(.cm-editor), [data-editor-stage]) {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+  max-height: none;
+}
+.frame[data-writing] :global(.code-editor) :is(:global(.cm-scroller), [data-editor-stage] > pre, [data-editor-stage] > textarea) {
+  height: 100%;
+  min-height: 0;
+  max-height: none;
+}
+@media (max-height: 640px) {
+  :global(.guide-dialog):has(.frame) > :global(.guide-dialog-body) { padding-block: var(--space-2_5); }
+  :global(.guide-dialog):has(.frame) > :global(.guide-dialog-head),
+  :global(.guide-dialog):has(.frame) > :global(.dialog-footer) { padding-block: var(--space-2_5); }
+  .frame.frame { gap: var(--space-2); }
+}

@@ -1,6 +1,38 @@
 /* Each session is one target. A single soft fill separates it from the repository list. */
 .recent { min-width: 0; container: recent / inline-size; }
-.cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2_5); margin: 0; padding: 0; list-style: none; }
+.recent .heading { gap: var(--space-2); }
+.recent .heading[data-empty] { flex-wrap: wrap; margin-bottom: 0; }
+.heading > [role="status"] { flex: 1 1 150px; color: var(--text-3); font-size: var(--fs-control); line-height: 1.5; }
+.recent .heading h2:has(button) { gap: var(--space-0_5); }
+.heading h2 button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-height: var(--control-h-sm);
+  padding-inline: var(--space-2_5);
+  border-radius: var(--radius);
+  color: var(--text-2);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+}
+.heading h2 button:hover { background: var(--row-hover); }
+.heading h2 button[aria-pressed="true"] { background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); }
+.heading h2 button small { font-size: var(--fs-caption); font-weight: var(--fw-medium); font-variant-numeric: tabular-nums; }
+.pages, .actions { display: inline-flex; flex: none; align-items: center; }
+.pages > span { color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pages > button[aria-disabled="true"] { color: var(--text-3); opacity: .45; background: transparent; cursor: default; }
+.actions > button[aria-expanded="true"] { color: var(--accent-ink); background: var(--selected); }
+@container recent (max-width: 640px) {
+  .actions > button[data-size] { width: var(--control-h-sm); padding: 0; }
+  .actions > button > span:last-child { display: none; }
+}
+@container recent (max-width: 460px) {
+  .recent .heading { gap: var(--space-1); }
+  .heading h2 button { padding-inline: var(--space-1_5); }
+  .heading:lang(en) .pages > span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+}
+.cards { display: grid; grid-template-columns: repeat(var(--session-columns), minmax(0, 1fr)); gap: var(--space-2_5); margin: 0; padding: 0; list-style: none; }
 .card {
   position: relative;
   container: recent-card / inline-size;
@@ -34,14 +66,14 @@
 }
 .open:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 
-.copy { display: grid; gap: 1px; min-width: 0; line-height: 1.35; }
+.copy { display: grid; gap: var(--space-0_5); min-width: 0; line-height: 1.35; }
 .copy strong { overflow: hidden; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .meta { display: flex; gap: var(--space-1); min-width: 0; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .meta > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.meta > span + span { flex: none; }
-.meta > span + span:not([data-state])::before { content: '· '; color: var(--text-3); }
+.meta > span + span { flex: 0 0 auto; max-width: 65%; margin-left: auto; }
 .meta [data-state] { display: inline-flex; align-items: center; gap: var(--space-1); }
 .meta [data-state]::before {
+  flex: none;
   content: '';
   width: 6px;
   height: 6px;
@@ -80,16 +112,4 @@
 
 .pending { display: flex; align-items: center; padding: 0 var(--space-3); }
 .pending > span { flex: 1 1 auto; max-width: 60%; height: 10px; border-radius: var(--radius-xs); }
-.recent .empty { flex-wrap: wrap; margin-bottom: 0; }
-.empty > [role="status"] { flex: 1 1 150px; color: var(--text-3); font-size: var(--fs-control); line-height: 1.5; }
 .recent .state { min-height: var(--row-h-detail); border-radius: var(--radius-lg); }
-.cards > li:nth-child(n + 3) { display: none; }
-@container recent (min-width: 540px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@container recent (min-width: 780px) {
-  .cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .cards > li:nth-child(3) { display: grid; }
-}
-@container recent (min-width: 1020px) {
-  .cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .cards > li:nth-child(4) { display: grid; }
-}

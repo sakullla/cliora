@@ -10,7 +10,7 @@ import { writeClipboard } from '../../../lib/clipboard';
 import type { AcpNativeSession, AcpNativeSessionPage, AcpSessionSnapshot } from '../../../types/acp';
 import { ACP_SUMMARY_MAX_CHARS, buildAcpConversationSummary } from './acpSummary';
 import { visibleControls } from './acpView';
-import { useImeGuard } from './useImeGuard';
+import { useImeGuard } from '../../../lib/useImeGuard';
 import styles from './acpComposer.module.css';
 
 const HISTORY_FILTER_FROM = 3;

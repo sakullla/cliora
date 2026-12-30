@@ -68,12 +68,12 @@ export function hostAddress(target: Pick<RemoteTarget, 'user' | 'host' | 'port'>
   return `${target.user}@${target.host.includes(':') && !target.host.startsWith('[') ? `[${target.host}]` : target.host}:${target.port}`;
 }
 
-/** Words of a query, all of which must appear in the name, address or user. */
-export function hostQuery(query: string): (target: Pick<RemoteTarget, 'name' | 'user' | 'host' | 'port'>) => boolean {
+/** Match all words across the name, address, user and default directory. */
+export function hostQuery(query: string): (target: Pick<RemoteTarget, 'name' | 'user' | 'host' | 'port' | 'defaultPath'>) => boolean {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return () => true;
   return (target) => {
-    const text = `${target.name}\n${hostAddress(target)}\n${target.user}@${target.host}`.toLowerCase();
+    const text = `${target.name}\n${hostAddress(target)}\n${target.user}@${target.host}\n${target.defaultPath ?? ''}`.toLowerCase();
     return words.every((word) => text.includes(word));
   };
 }
