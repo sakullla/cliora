@@ -89,8 +89,9 @@ pub use rpc::{
     RemoteAcpForkPrompt, RemoteEvent, RemoteGitMergeMode, RemoteLaunchInteraction,
     RemoteLaunchMode, RemoteLaunchRequest, RemoteNotifyChannelStatus, RemotePermissionProfile,
     RemotePromptDocument, RemotePromptSummary, RewindTarget, RpcRequest, RpcResponse, RpcResult,
-    SecretApprovalReadonlyNotice, SessionKind, SubscribeResult, TurnAction, WebPushStatusPayload,
+    SecretApprovalReadonlyNotice, SessionKind, SubscribeResult, TurnAction, WebPushPreferences,
+    WebPushStatusPayload,
     WireMessage, WorkbenchSnapshotPayload, WorkbenchSummaryPayload, ATTACHMENT_CHUNK_BYTES,
-    FEATURE_ATTACHMENT_UPLOAD, FEATURE_REPLY_MARKER, MAX_ATTACHMENT_FILE_BYTES,
-    MAX_DEVICE_UNSENT_BYTES, MAX_MESSAGE_ATTACHMENTS,
+    FEATURE_ATTACHMENT_UPLOAD, FEATURE_PUSH_PREFERENCES, FEATURE_REPLY_MARKER,
+    MAX_ATTACHMENT_FILE_BYTES, MAX_DEVICE_UNSENT_BYTES, MAX_MESSAGE_ATTACHMENTS, MAX_MUTED_SESSIONS,
 };

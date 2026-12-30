@@ -436,6 +436,54 @@ fn the_home_summary_reads_the_timeline_in_place_and_marks_new_replies() {
     worker.join().unwrap();
 }
 
+#[test]
+fn a_stopped_turn_the_agent_calls_finished_is_not_reported_as_completed() {
+    use crate::mobile_remote::events::{register_signal_sender, InternalSignal};
+    use mobile_protocol::{RpcRequest, RpcResponse};
+    let temp = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        agent.handshake(false);
+        let stopped = agent.next_line();
+        assert_eq!(agent.next_line()["method"], "session/cancel");
+        reply(&agent, &stopped, json!({ "stopReason": "end_turn" }));
+        let finished = agent.next_line();
+        reply(&agent, &finished, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let (signals, mut received) = tokio::sync::mpsc::unbounded_channel();
+    register_signal_sender(Some(signals));
+    let id = open(spec(temp.path()), io).unwrap().id;
+    let ctx = phone("stop-phone");
+    let outcome = || match rpc_ok(&ctx, RpcRequest::WorkbenchSummary) {
+        RpcResponse::WorkbenchSummary(all) => {
+            all.acp_sessions.into_iter().find(|session| session.id == id).unwrap().reply_marker.unwrap().outcome
+        }
+        other => panic!("expected a summary, got {other:?}"),
+    };
+    let mut completions = || {
+        let mut count = 0;
+        while let Ok(signal) = received.try_recv() {
+            count += usize::from(matches!(signal, InternalSignal::AcpTurnCompleted { session_id } if session_id == id));
+        }
+        count
+    };
+
+    prompt(&id, "会被停止").unwrap();
+    cancel(&id).unwrap();
+    wait_until_idle(&id, Duration::from_secs(8)).unwrap();
+    assert_eq!(snapshot_of(&id).last_turn_reason, "end_turn", "仍保留 CLI 报告的原因");
+    assert_eq!(outcome(), "cancelled");
+    assert_eq!(completions(), 0);
+
+    prompt(&id, "正常完成").unwrap();
+    wait_until_idle(&id, Duration::from_secs(8)).unwrap();
+    assert_eq!(outcome(), "end_turn");
+    assert_eq!(completions(), 1);
+    close(&id).unwrap();
+    worker.join().unwrap();
+}
+
 // ---------------------------------------------------------------- files
 
 // ---------------------------------------------------------------- history

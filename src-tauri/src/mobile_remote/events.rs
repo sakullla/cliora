@@ -17,7 +17,7 @@ use serde_json::Value;
 use tauri::AppHandle;
 use tokio::sync::{broadcast, mpsc};
 
-use crate::acp::{AcpEvent, AcpUpdate};
+use crate::acp::{AcpEvent, AcpStatus, AcpUpdate};
 use crate::mobile_remote::storage::unix_now_secs;
 use crate::session_host::SessionSnapshot;
 
@@ -211,6 +211,16 @@ pub fn broadcast_event(event: RemoteEvent) {
     }
 }
 
+/// Whether this status ends a turn the user would call completed. A turn that was asked to stop
+/// is not, even if the agent answers the stop with `end_turn`; a stop before the prompt was sent
+/// leaves the reason of the turn before it, so `stopping` never leads to a completion either.
+fn is_turn_completion(prev_state: Option<&str>, status: &AcpStatus) -> bool {
+    matches!(prev_state, Some("running" | "waiting_permission"))
+        && status.state == "ready"
+        && status.last_turn_reason == "end_turn"
+        && !status.last_turn_stopped
+}
+
 /// Non-blocking hook called from `acp::emit` (never acquires ACP locks or performs I/O).
 pub fn publish_acp_event(event: &AcpEvent) {
     if !is_active() {
@@ -240,14 +250,7 @@ pub fn publish_acp_event(event: &AcpEvent) {
     match &event.update {
         AcpUpdate::Status { status } => {
             send_signal(InternalSignal::AttentionDirty);
-            let transitioned_from_active = matches!(
-                prev_state,
-                Some("running" | "stopping" | "waiting_permission")
-            );
-            if transitioned_from_active
-                && status.state == "ready"
-                && status.last_turn_reason == "end_turn"
-            {
+            if is_turn_completion(prev_state, status) {
                 send_signal(InternalSignal::AcpTurnCompleted {
                     session_id: event.session_id.clone(),
                 });
@@ -458,5 +461,29 @@ mod tests {
             .expect("after_seq=1 starts at seq 2 which is still retained");
         assert_eq!(after_one.len(), 2048);
         assert_eq!(latest, 2049);
+    }
+
+    #[test]
+    fn a_stopped_turn_is_not_a_completion() {
+        let status = |state, reason, stopped| AcpStatus {
+            state,
+            foreground: Default::default(),
+            background: Default::default(),
+            pending: Vec::new(),
+            last_turn_reason: reason,
+            end_reason: "",
+            last_turn_stopped: stopped,
+            stopping_since: None,
+        };
+        let done = status("ready", "end_turn", false);
+        assert!(is_turn_completion(Some("running"), &done));
+        assert!(is_turn_completion(Some("waiting_permission"), &done));
+        // Stopped before the prompt was sent: the reason is the previous turn's.
+        assert!(!is_turn_completion(Some("stopping"), &done));
+        assert!(!is_turn_completion(Some("ready"), &done));
+        // The `stopping` state was never published, but the turn was asked to stop.
+        assert!(!is_turn_completion(Some("running"), &status("ready", "end_turn", true)));
+        assert!(!is_turn_completion(Some("running"), &status("ready", "cancelled", false)));
+        assert!(!is_turn_completion(Some("running"), &status("running", "end_turn", false)));
     }
 }

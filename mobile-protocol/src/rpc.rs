@@ -176,6 +176,10 @@ pub const FEATURE_REPLY_MARKER: &str = "reply_marker";
 /// `HostStatusPayload::features`: `acp_attachment_upload`, `acp_attachment_discard` and
 /// `RemoteAcpAttachment::Uploaded` are available.
 pub const FEATURE_ATTACHMENT_UPLOAD: &str = "attachment_upload";
+/// `HostStatusPayload::features`: `web_push_set_preferences` is available and applied to every push.
+pub const FEATURE_PUSH_PREFERENCES: &str = "push_preferences";
+/// Most muted sessions one device keeps. The host drops the oldest entries, the front of the list.
+pub const MAX_MUTED_SESSIONS: usize = 200;
 
 /// Largest decoded chunk of one `RpcRequest::AcpAttachmentUpload`.
 pub const ATTACHMENT_CHUNK_BYTES: usize = 256 * 1024;
@@ -359,6 +363,56 @@ pub struct WebPushStatusPayload {
     pub companion_entry_url: Option<String>,
     #[serde(default)]
     pub relay_push_available: bool,
+}
+
+/// What a device wants pushed while it is not connected. Kept by the host with each subscription.
+/// A missing field means what hosts did before preferences existed, except that the session name
+/// is no longer sent unless asked for.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebPushPreferences {
+    /// Waiting for an approval, including one that can only be given on the desktop.
+    pub approval: bool,
+    pub answer: bool,
+    pub completed: bool,
+    pub failure: bool,
+    /// Put the sanitized session name into the push. It then shows on the lock screen.
+    pub show_session_name: bool,
+    /// Sessions that push no completion or failure, by `AcpSessionSummary::native_id`, or by
+    /// session id where there is none. Approvals and questions are pushed regardless.
+    pub muted_sessions: Vec<String>,
+}
+
+impl Default for WebPushPreferences {
+    fn default() -> Self {
+        Self {
+            approval: true,
+            answer: true,
+            completed: true,
+            failure: true,
+            show_session_name: false,
+            muted_sessions: Vec::new(),
+        }
+    }
+}
+
+impl WebPushPreferences {
+    /// Trim and deduplicate the muted sessions, keeping the latest `MAX_MUTED_SESSIONS`.
+    pub fn normalized(mut self) -> Self {
+        let mut kept: Vec<String> = Vec::new();
+        for id in self.muted_sessions.iter().rev() {
+            let id = id.trim();
+            if kept.len() == MAX_MUTED_SESSIONS {
+                break;
+            }
+            if !id.is_empty() && id.len() <= 256 && !kept.iter().any(|known| known == id) {
+                kept.push(id.to_owned());
+            }
+        }
+        kept.reverse();
+        self.muted_sessions = kept;
+        self
+    }
 }
 
 /// Request payload to launch or resume a workbench session on desktop or a configured SSH target (R7).
@@ -881,6 +935,12 @@ pub enum RpcRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         endpoint: Option<String>,
     },
+    /// Replace what this paired device wants pushed (Control). Applies to all its subscriptions
+    /// and is refused while it has none. Answered with the preferences now in effect. Only sent to
+    /// a host whose `HostStatusPayload::features` contains `FEATURE_PUSH_PREFERENCES`.
+    WebPushSetPreferences {
+        preferences: WebPushPreferences,
+    },
 
     // --- R14 Tiered ACP Permission Profile (Manual = Control emergency brake; upgrades = HighRiskPersistent) ---
     AcpSetPermissionProfile {
@@ -973,6 +1033,7 @@ impl RpcRequest {
             Self::WebPushStatus => "web_push_status",
             Self::WebPushSubscribe { .. } => "web_push_subscribe",
             Self::WebPushUnsubscribe { .. } => "web_push_unsubscribe",
+            Self::WebPushSetPreferences { .. } => "web_push_set_preferences",
             Self::AcpSetPermissionProfile { .. } => "acp_set_permission_profile",
         }
     }
@@ -1052,7 +1113,8 @@ impl RpcRequest {
             | Self::AcpSetArchived { .. }
             | Self::AcpHistoryDelete { .. }
             | Self::WebPushSubscribe { .. }
-            | Self::WebPushUnsubscribe { .. } => AuthzTier::Control,
+            | Self::WebPushUnsubscribe { .. }
+            | Self::WebPushSetPreferences { .. } => AuthzTier::Control,
 
             Self::LaunchSession { request } => match request.mode {
                 RemoteLaunchMode::Yolo => AuthzTier::HighRiskPersistent,
@@ -1151,9 +1213,13 @@ pub struct HostStatusPayload {
     pub features: Vec<String>,
 }
 
-/// What the agent last produced in a conversation, compared for equality by the phone to tell
-/// whether there is something new to read. The user's own messages, renaming and archiving leave
-/// it unchanged; a new reply and the end of a turn change it.
+/// What the agent last produced in a conversation, from which the phone tells whether there is
+/// something new to read. The user's own messages, renaming and archiving leave it unchanged; a
+/// new reply and the end of a turn change it.
+///
+/// A different marker does not by itself mean a new reply: after a conversation is restored
+/// `outcome` can be empty, and `turn_id` or `message_id` can differ for the same content. Do not
+/// decide by equality alone.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AcpReplyMarker {
     /// The last reply of the conversation itself, not of a subagent. Absent before the first one.
@@ -1163,7 +1229,8 @@ pub struct AcpReplyMarker {
     #[serde(default)]
     pub length: u64,
     /// How the last turn ended (`end_turn`, `failed`, `cancelled`, ...). Empty while no turn has
-    /// ended since the conversation was opened or restored.
+    /// ended since the conversation was opened or restored. A turn the user stopped is `cancelled`
+    /// even when the agent reports a normal end.
     #[serde(default)]
     pub outcome: String,
     /// The turn that ended last, so a turn that ends without a reply still changes the marker.
@@ -1567,6 +1634,7 @@ pub enum RpcResponse {
         page: serde_json::Value,
     },
     WebPushStatus(WebPushStatusPayload),
+    WebPushPreferences(WebPushPreferences),
     AcpPermissionProfile {
         session_id: String,
         profile: RemotePermissionProfile,

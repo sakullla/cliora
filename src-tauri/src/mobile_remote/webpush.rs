@@ -4,6 +4,8 @@
 //! - Persistent P-256 VAPID private key (PKCS#8) lives exclusively in `CredentialStore` (`CRED_VAPID_KEY`).
 //! - Per-subscription `{ endpoint, p256dh, auth }` capability secrets live exclusively in `CredentialStore`
 //!   (`remote-ctrl-webpush-<sub_id>`), never in SQLite or WebDAV sync.
+//! - Each subscription carries its device's preferences; the payload is built and encrypted for each
+//!   one by them, and a revoked device is never pushed to.
 //! - Payloads are constructed solely from `DesensitizedNotification::to_web_push_payload()` after
 //!   `!notification.has_unsafe_content()` verification — NEVER source code, command text, or Prompt Secrets.
 //! - Expired subscriptions returning HTTP `404` or `410` are automatically pruned from both
@@ -20,7 +22,7 @@ use base64::Engine as _;
 use futures_util::future::join_all;
 use mobile_protocol::{
     compute_relay_register_mac, DesensitizedNotification, NotifyEventType, RelayRole,
-    WebPushStatusPayload,
+    WebPushPreferences, WebPushStatusPayload,
 };
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM};
 use ring::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256};
@@ -36,7 +38,9 @@ use crate::credentials::CredentialStore;
 use crate::database::Database;
 use crate::mobile_remote::network::ws_url_to_http_base;
 use crate::mobile_remote::notify::{redact_url_for_error, HTTP_TIMEOUT};
-use crate::mobile_remote::storage::{load_config, load_relay_room_token, unix_now_secs};
+use crate::mobile_remote::storage::{
+    get_device, load_config, load_relay_room_token, unix_now_secs,
+};
 
 pub const CRED_VAPID_KEY: &str = "remote-ctrl-vapid-key";
 const WEB_PUSH_SUBS_KEY: &str = "remote_mobile_web_push_subs_v1";
@@ -174,6 +178,9 @@ pub struct WebPushSubscriptionMeta {
     pub last_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// What the device wants pushed. Records written before it existed read as the default.
+    #[serde(default)]
+    pub preferences: WebPushPreferences,
 }
 
 /// Sensitive browser PushManager capability URL and encryption keys stored ONLY in `CredentialStore`.
@@ -675,38 +682,84 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
+fn read_subscription_metas(
+    conn: &rusqlite::Connection,
+) -> Result<Vec<WebPushSubscriptionMeta>, String> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = ?1",
+            [WEB_PUSH_SUBS_KEY],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| format!("读取 Web Push 订阅列表失败：{err}"))?;
+    Ok(raw
+        .and_then(|text| serde_json::from_str::<Vec<WebPushSubscriptionMeta>>(&text).ok())
+        .unwrap_or_default())
+}
+
 pub fn list_subscription_metas(db: &Database) -> Result<Vec<WebPushSubscriptionMeta>, String> {
-    db.with_read_connection(|conn| {
-        let raw: Option<String> = conn
-            .query_row(
-                "SELECT value FROM app_settings WHERE key = ?1",
-                [WEB_PUSH_SUBS_KEY],
-                |row| row.get(0),
+    db.with_read_connection(read_subscription_metas)
+}
+
+/// The only way the subscription list is written: read, change and save under the writer lock, so
+/// a delivery that ends late, a preference change and a revocation never undo one another.
+/// `change` must not use `db`.
+fn update_subscription_metas<T>(
+    db: &Database,
+    change: impl FnOnce(&mut Vec<WebPushSubscriptionMeta>) -> T,
+) -> Result<T, String> {
+    db.with_connection(|conn| {
+        let before = read_subscription_metas(conn)?;
+        let mut metas = before.clone();
+        let result = change(&mut metas);
+        if metas != before {
+            let text = serde_json::to_string(&metas)
+                .map_err(|err| format!("序列化 Web Push 订阅列表失败：{err}"))?;
+            conn.execute(
+                "INSERT INTO app_settings(key, value) VALUES(?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![WEB_PUSH_SUBS_KEY, text],
             )
-            .optional()
-            .map_err(|err| format!("读取 Web Push 订阅列表失败：{err}"))?;
-        let Some(text) = raw else {
-            return Ok(Vec::new());
-        };
-        Ok(serde_json::from_str::<Vec<WebPushSubscriptionMeta>>(&text).unwrap_or_default())
+            .map_err(|err| format!("保存 Web Push 订阅列表失败：{err}"))?;
+        }
+        Ok(result)
     })
 }
 
-fn save_subscription_metas(
+/// Replace the preferences of every subscription of `device_id` and return what is now in effect,
+/// or `None` when the device has no subscription to keep them with.
+pub fn set_device_preferences(
     db: &Database,
-    metas: &[WebPushSubscriptionMeta],
-) -> Result<(), String> {
-    let text = serde_json::to_string(metas)
-        .map_err(|err| format!("序列化 Web Push 订阅列表失败：{err}"))?;
-    db.with_connection(|conn| {
-        conn.execute(
-            "INSERT INTO app_settings(key, value) VALUES(?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![WEB_PUSH_SUBS_KEY, text],
-        )
-        .map(|_| ())
-        .map_err(|err| format!("保存 Web Push 订阅列表失败：{err}"))
+    device_id: &str,
+    preferences: WebPushPreferences,
+) -> Result<Option<WebPushPreferences>, String> {
+    let preferences = preferences.normalized();
+    update_subscription_metas(db, |metas| {
+        let mut found = false;
+        for meta in metas.iter_mut().filter(|meta| meta.device_id == device_id) {
+            meta.preferences = preferences.clone();
+            found = true;
+        }
+        found.then_some(preferences)
     })
+}
+
+/// Whether a subscription with these preferences receives this notification.
+fn is_wanted(preferences: &WebPushPreferences, notification: &DesensitizedNotification) -> bool {
+    let muted = || {
+        [&notification.native_session_id, &notification.session_id]
+            .into_iter()
+            .flatten()
+            .any(|id| preferences.muted_sessions.contains(id))
+    };
+    match notification.event_type {
+        NotifyEventType::Approval | NotifyEventType::SecretDesktopOnly => preferences.approval,
+        NotifyEventType::Answer => preferences.answer,
+        NotifyEventType::Completed => preferences.completed && !muted(),
+        NotifyEventType::Failure => preferences.failure && !muted(),
+        NotifyEventType::Test => true,
+    }
 }
 
 /// Register or update a browser PushManager subscription for `device_id`.
@@ -729,9 +782,8 @@ pub fn upsert_subscription(
         .map(|s| mobile_protocol::sanitize_notification_text(s, 64))
         .filter(|s| !s.is_empty());
 
-    let mut metas = list_subscription_metas(db)?;
     let now = unix_now_secs();
-    let sub_id = if let Some(existing) = metas
+    let sub_id = if let Some(existing) = list_subscription_metas(db)?
         .iter()
         .find(|m| m.device_id == device_id && m.endpoint_hash == endpoint_hash)
     {
@@ -751,7 +803,7 @@ pub fn upsert_subscription(
     );
     creds.put(&sub_credential_id(&sub_id), secret_json.as_str())?;
 
-    let meta = WebPushSubscriptionMeta {
+    let mut meta = WebPushSubscriptionMeta {
         id: sub_id.clone(),
         device_id: device_id.to_owned(),
         endpoint_hash,
@@ -761,19 +813,30 @@ pub fn upsert_subscription(
         last_sent_at: None,
         last_status: None,
         last_error: None,
+        preferences: WebPushPreferences::default(),
     };
 
-    if let Some(slot) = metas.iter_mut().find(|m| m.id == sub_id) {
-        *slot = meta.clone();
-    } else {
-        metas.push(meta.clone());
-        // Bound subscription table size, evicting oldest entries & their credentials.
-        while metas.len() > MAX_SUBSCRIPTIONS {
-            let evicted = metas.remove(0);
-            let _ = creds.delete(&sub_credential_id(&evicted.id));
+    let (meta, evicted) = update_subscription_metas(db, |metas| {
+        // The browser may hand out a new endpoint at any time; what the device chose stays.
+        if let Some(known) = metas
+            .iter()
+            .find(|m| m.id == sub_id)
+            .or_else(|| metas.iter().rev().find(|m| m.device_id == device_id))
+        {
+            meta.preferences = known.preferences.clone();
         }
+        if let Some(slot) = metas.iter_mut().find(|m| m.id == sub_id) {
+            *slot = meta.clone();
+        } else {
+            metas.push(meta.clone());
+        }
+        // Bound subscription table size, evicting oldest entries & their credentials.
+        let excess = metas.len().saturating_sub(MAX_SUBSCRIPTIONS);
+        (meta, metas.drain(..excess).map(|m| m.id).collect::<Vec<_>>())
+    })?;
+    for id in evicted {
+        let _ = creds.delete(&sub_credential_id(&id));
     }
-    save_subscription_metas(db, &metas)?;
     Ok(meta)
 }
 
@@ -788,25 +851,24 @@ pub fn remove_device_subscriptions(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(hash_endpoint);
-    let mut metas = list_subscription_metas(db)?;
-    let mut removed_ids = Vec::new();
-    metas.retain(|m| {
-        let matches_device = m.device_id == device_id;
-        let matches_endpoint = target_hash
-            .as_deref()
-            .is_none_or(|h| m.endpoint_hash == h);
-        if matches_device && matches_endpoint {
-            removed_ids.push(m.id.clone());
-            false
-        } else {
-            true
-        }
-    });
+    let removed_ids = update_subscription_metas(db, |metas| {
+        let mut removed_ids = Vec::new();
+        metas.retain(|m| {
+            let matches_device = m.device_id == device_id;
+            let matches_endpoint = target_hash
+                .as_deref()
+                .is_none_or(|h| m.endpoint_hash == h);
+            if matches_device && matches_endpoint {
+                removed_ids.push(m.id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        removed_ids
+    })?;
     for id in &removed_ids {
         let _ = creds.delete(&sub_credential_id(id));
-    }
-    if !removed_ids.is_empty() {
-        save_subscription_metas(db, &metas)?;
     }
     Ok(removed_ids.len())
 }
@@ -816,13 +878,11 @@ pub fn clear_all_subscriptions(
     db: &Database,
     creds: &dyn CredentialStore,
 ) -> Result<usize, String> {
-    let metas = list_subscription_metas(db)?;
-    let count = metas.len();
-    for m in &metas {
+    let removed = update_subscription_metas(db, std::mem::take)?;
+    for m in &removed {
         let _ = creds.delete(&sub_credential_id(&m.id));
     }
-    save_subscription_metas(db, &[])?;
-    Ok(count)
+    Ok(removed.len())
 }
 
 fn load_subscription_secret(
@@ -911,7 +971,9 @@ fn urgency_for_event(event: NotifyEventType) -> &'static str {
     }
 }
 
-/// Deliver a strictly desensitized notification to all registered Web Push subscriptions.
+/// Deliver a strictly desensitized notification to every Web Push subscription that wants it,
+/// each with a payload built by its own preferences. Subscriptions of a revoked or unknown device
+/// are dropped instead.
 ///
 /// Automatically prunes subscriptions returning HTTP `404` or `410` (Gone).
 /// If direct delivery fails with a transport error and a self-hosted `mobile-relay` is
@@ -929,17 +991,31 @@ pub async fn deliver_web_push_to_all(
     if notification.has_unsafe_content() {
         return Vec::new();
     }
-    let mut metas = match list_subscription_metas(db) {
-        Ok(list) if !list.is_empty() => list,
-        _ => return Vec::new(),
-    };
+    let mut metas = Vec::new();
+    for meta in list_subscription_metas(db).unwrap_or_default() {
+        match get_device(db, &meta.device_id) {
+            Ok(Some(device)) if device.revoked_at.is_none() => {
+                if is_wanted(&meta.preferences, notification) {
+                    metas.push(meta);
+                }
+            }
+            Ok(_) => {
+                let _ = remove_device_subscriptions(db, creds, &meta.device_id, None);
+            }
+            // Unknown whether it may still be reached: send nothing, keep the subscription.
+            Err(_) => {}
+        }
+    }
+    if metas.is_empty() {
+        return Vec::new();
+    }
     let vapid = match VapidKeyPair::ensure(creds) {
         Ok(kp) => kp,
         Err(_) => return Vec::new(),
     };
-    let payload_json = match serde_json::to_vec(&notification.to_web_push_payload()) {
-        Ok(bytes) => bytes,
-        Err(_) => return Vec::new(),
+    let payload_for = |meta: &WebPushSubscriptionMeta| {
+        serde_json::to_vec(&notification.to_web_push_payload(meta.preferences.show_session_name))
+            .map_err(|err| format!("序列化 Web Push 载荷失败：{err}"))
     };
     let Some(client) = shared_push_client() else {
         return Vec::new();
@@ -984,7 +1060,8 @@ pub async fn deliver_web_push_to_all(
             });
             continue;
         };
-        let ciphertext = match encrypt_web_push_payload(&secret.p256dh, &secret.auth, &payload_json)
+        let ciphertext = match payload_for(meta)
+            .and_then(|payload| encrypt_web_push_payload(&secret.p256dh, &secret.auth, &payload))
         {
             Ok(ct) => ct,
             Err(err) => {
@@ -1094,7 +1171,6 @@ pub async fn deliver_web_push_to_all(
             Err((Some(code @ (404 | 410)), err)) => {
                 // RFC 8030 §5.2: 404/410 means the subscription is permanently invalid — prune it.
                 pruned_ids.insert(sub_id.clone());
-                let _ = creds.delete(&sub_credential_id(&sub_id));
                 results.push(WebPushDeliveryResult {
                     subscription_id: sub_id,
                     ok: false,
@@ -1118,10 +1194,31 @@ pub async fn deliver_web_push_to_all(
         }
     }
 
-    if !pruned_ids.is_empty() {
-        metas.retain(|m| !pruned_ids.contains(&m.id));
+    // Only the outcome is written, and only to records that are still there and were not registered
+    // again meanwhile: anything else may have changed while the requests ran.
+    let removed = update_subscription_metas(db, |current| {
+        let mut removed = Vec::new();
+        current.retain_mut(|stored| {
+            let Some(sent) = metas
+                .iter()
+                .find(|m| m.id == stored.id && m.created_at == stored.created_at)
+            else {
+                return true;
+            };
+            if pruned_ids.contains(&stored.id) {
+                removed.push(stored.id.clone());
+                return false;
+            }
+            stored.last_sent_at = sent.last_sent_at;
+            stored.last_status = sent.last_status.clone();
+            stored.last_error = sent.last_error.clone();
+            true
+        });
+        removed
+    });
+    for id in removed.unwrap_or_default() {
+        let _ = creds.delete(&sub_credential_id(&id));
     }
-    let _ = save_subscription_metas(db, &metas);
     results
 }
 
@@ -1469,5 +1566,311 @@ mod tests {
         .expect("reset vapid subject");
         assert_eq!(reset.vapid_subject, DEFAULT_VAPID_SUBJECT);
     }
-}
 
+    fn device(db: &Database, id: &str) {
+        crate::mobile_remote::storage::upsert_paired_device(
+            db,
+            &crate::mobile_remote::storage::PairedDeviceRecord {
+                device_id: id.to_owned(),
+                name: id.to_owned(),
+                platform: mobile_protocol::DevicePlatform::Web,
+                pubkey_b64: id.to_owned(),
+                permission: mobile_protocol::DevicePermission::Control,
+                created_at: 1,
+                last_seen_at: 1,
+                last_transport: None,
+                revoked_at: None,
+            },
+        )
+        .expect("save device");
+    }
+
+    fn push_db(creds: &MemoryCreds) -> Database {
+        let db = Database::open(Path::new(":memory:")).expect("in-memory db");
+        save_config(
+            &db,
+            creds,
+            MobileRemoteConfigUpdate { web_push_enabled: Some(true), ..Default::default() },
+        )
+        .expect("enable web push");
+        db
+    }
+
+    /// A browser's push subscription. It can open one message.
+    struct Browser {
+        private: EphemeralPrivateKey,
+        public: Vec<u8>,
+    }
+
+    impl Browser {
+        fn subscribe(db: &Database, creds: &MemoryCreds, device_id: &str, endpoint: &str) -> Self {
+            let private = EphemeralPrivateKey::generate(&ECDH_P256, &SystemRandom::new()).unwrap();
+            let public = private.compute_public_key().unwrap().as_ref().to_vec();
+            upsert_subscription(
+                db,
+                creds,
+                device_id,
+                endpoint,
+                &B64_URL.encode(&public),
+                &B64_URL.encode([7u8; 16]),
+                None,
+                true,
+            )
+            .expect("subscribe");
+            Self { private, public }
+        }
+
+        fn open(self, body: &[u8]) -> serde_json::Value {
+            let salt: [u8; 16] = body[..16].try_into().unwrap();
+            let sender = &body[21..86];
+            let secret = agreement::agree_ephemeral(
+                self.private,
+                &UnparsedPublicKey::new(&ECDH_P256, sender),
+                |shared| shared.to_vec(),
+            )
+            .unwrap();
+            let (cek, nonce) =
+                derive_rfc8291_keys(&secret, &self.public, sender, &[7u8; 16], &salt).unwrap();
+            let mut text = body[86..].to_vec();
+            let plain = LessSafeKey::new(UnboundKey::new(&AES_128_GCM, &cek).unwrap())
+                .open_in_place(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut text)
+                .expect("decrypt");
+            serde_json::from_slice(&plain[..plain.len() - 1]).unwrap()
+        }
+    }
+
+    /// Accepts pushes on loopback. `before_reply` runs while the sender still waits.
+    async fn push_service(
+        before_reply: impl Fn(&str) + Send + 'static,
+    ) -> (String, std::sync::Arc<Mutex<HashMap<String, Vec<u8>>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let received = std::sync::Arc::new(Mutex::new(HashMap::new()));
+        let seen = std::sync::Arc::clone(&received);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut data = Vec::new();
+                let (path, body) = loop {
+                    let mut chunk = [0u8; 4096];
+                    let read = stream.read(&mut chunk).await.unwrap();
+                    assert!(read > 0, "request ended early");
+                    data.extend_from_slice(&chunk[..read]);
+                    let Some(end) = data.windows(4).position(|part| part == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
+                    let length: usize = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse().ok())
+                        .unwrap();
+                    if data.len() >= end + 4 + length {
+                        let path = head.split(' ').nth(1).unwrap().to_owned();
+                        break (path, data[end + 4..].to_vec());
+                    }
+                };
+                before_reply(&path);
+                seen.lock().unwrap().insert(path, body);
+                stream
+                    .write_all(b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
+        });
+        (base, received)
+    }
+
+    fn notification(event: NotifyEventType) -> DesensitizedNotification {
+        DesensitizedNotification::new_sanitized(
+            event,
+            "host-1",
+            "Work Mac",
+            Some("acp-1".to_owned()),
+            Some("secret-project"),
+            Some("secret-project"),
+            Some("claude"),
+            1_700_000_000,
+            "rm -rf /Users/me/secret-project",
+        )
+        .with_session_kind(mobile_protocol::SessionKind::Acp)
+        .with_session_identity(Some("登录改造"), Some("native-1".to_owned()))
+    }
+
+    fn sent_ids(results: &[WebPushDeliveryResult]) -> usize {
+        results.iter().filter(|result| result.ok).count()
+    }
+
+    #[test]
+    fn preferences_decide_by_kind_and_mute() {
+        use NotifyEventType::{Answer, Approval, Completed, Failure, SecretDesktopOnly};
+        let kinds = [Approval, SecretDesktopOnly, Answer, Completed, Failure];
+        let wanted = |preferences: &WebPushPreferences| {
+            kinds
+                .into_iter()
+                .filter(|kind| is_wanted(preferences, &notification(*kind)))
+                .collect::<Vec<_>>()
+        };
+        let all = WebPushPreferences::default();
+        assert_eq!(wanted(&all), kinds);
+        let off = WebPushPreferences {
+            approval: false,
+            answer: false,
+            completed: false,
+            failure: false,
+            ..all.clone()
+        };
+        assert!(wanted(&off).is_empty());
+        assert_eq!(
+            wanted(&WebPushPreferences { approval: true, ..off.clone() }),
+            [Approval, SecretDesktopOnly]
+        );
+        assert_eq!(wanted(&WebPushPreferences { answer: true, ..off.clone() }), [Answer]);
+        assert_eq!(wanted(&WebPushPreferences { completed: true, ..off.clone() }), [Completed]);
+        assert_eq!(wanted(&WebPushPreferences { failure: true, ..off }), [Failure]);
+        // By the agent's id, or by the session's own where there is none.
+        for id in ["native-1", "acp-1"] {
+            let muted = WebPushPreferences { muted_sessions: vec![id.to_owned()], ..all.clone() };
+            assert_eq!(wanted(&muted), [Approval, SecretDesktopOnly, Answer]);
+        }
+        let other = WebPushPreferences { muted_sessions: vec!["native-2".to_owned()], ..all };
+        assert_eq!(wanted(&other), kinds);
+    }
+
+    #[test]
+    fn preferences_read_old_records_and_survive_a_new_endpoint() {
+        let creds = MemoryCreds::default();
+        let db = push_db(&creds);
+        assert_eq!(set_device_preferences(&db, "phone", WebPushPreferences::default()).unwrap(), None);
+
+        Browser::subscribe(&db, &creds, "phone", "http://127.0.0.1:9/a");
+        Browser::subscribe(&db, &creds, "tablet", "http://127.0.0.1:9/t");
+        // A record as an older desktop wrote it.
+        db.with_connection(|conn| {
+            let text: String = conn
+                .query_row("SELECT value FROM app_settings WHERE key = ?1", [WEB_PUSH_SUBS_KEY], |row| row.get(0))
+                .unwrap();
+            let mut list: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+            for item in &mut list {
+                assert!(item.as_object_mut().unwrap().remove("preferences").is_some());
+            }
+            conn.execute(
+                "UPDATE app_settings SET value = ?2 WHERE key = ?1",
+                params![WEB_PUSH_SUBS_KEY, serde_json::to_string(&list).unwrap()],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let metas = list_subscription_metas(&db).unwrap();
+        assert_eq!(metas.len(), 2);
+        assert!(metas.iter().all(|meta| meta.preferences == WebPushPreferences::default()));
+
+        let chosen = WebPushPreferences {
+            completed: false,
+            show_session_name: true,
+            muted_sessions: vec![" native-1 ".to_owned(), "native-1".to_owned()],
+            ..Default::default()
+        };
+        let effective = set_device_preferences(&db, "phone", chosen).unwrap().unwrap();
+        assert_eq!(effective.muted_sessions, ["native-1"]);
+        // The same endpoint again, then one the browser replaced it with.
+        Browser::subscribe(&db, &creds, "phone", "http://127.0.0.1:9/a");
+        Browser::subscribe(&db, &creds, "phone", "http://127.0.0.1:9/b");
+        for meta in list_subscription_metas(&db).unwrap() {
+            let expected = if meta.device_id == "phone" { effective.clone() } else { Default::default() };
+            assert_eq!(meta.preferences, expected);
+        }
+        assert_eq!(list_subscription_metas(&db).unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn every_subscription_gets_its_own_payload() {
+        let creds = MemoryCreds::default();
+        let db = push_db(&creds);
+        for id in ["plain", "named", "quiet"] {
+            device(&db, id);
+        }
+        let (base, received) = push_service(|_| ()).await;
+        let plain = Browser::subscribe(&db, &creds, "plain", &format!("{base}/plain"));
+        let named = Browser::subscribe(&db, &creds, "named", &format!("{base}/named"));
+        Browser::subscribe(&db, &creds, "quiet", &format!("{base}/quiet"));
+        let set = |id: &str, preferences| set_device_preferences(&db, id, preferences).unwrap().unwrap();
+        set("named", WebPushPreferences { show_session_name: true, ..Default::default() });
+        set("quiet", WebPushPreferences { completed: false, ..Default::default() });
+
+        let results = deliver_web_push_to_all(&db, &creds, &notification(NotifyEventType::Completed)).await;
+        assert_eq!(sent_ids(&results), 2, "{results:?}");
+        let received = std::mem::take(&mut *received.lock().unwrap());
+        assert!(!received.contains_key("/quiet"));
+        let plain = plain.open(&received["/plain"]);
+        let named = named.open(&received["/named"]);
+        assert_eq!(plain["session_kind"], "acp");
+        assert_eq!(plain["event_kind"], "completed");
+        assert!(!plain.to_string().contains("登录改造"));
+        assert_eq!(named["session_title"], "登录改造");
+        for payload in [plain, named] {
+            let text = payload.to_string();
+            for hidden in ["secret-project", "rm -rf", "claude", "native-1"] {
+                assert!(!text.contains(hidden), "{hidden} leaked into {text}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delivery_does_not_undo_what_changed_meanwhile() {
+        let creds = MemoryCreds::default();
+        let db = std::sync::Arc::new(push_db(&creds));
+        for id in ["phone", "leaving"] {
+            device(&db, id);
+        }
+        let chosen = WebPushPreferences {
+            failure: false,
+            muted_sessions: vec!["native-9".to_owned()],
+            ..Default::default()
+        };
+        let (during, preferences) = (std::sync::Arc::clone(&db), chosen.clone());
+        let (base, _) = push_service(move |path| {
+            if path == "/phone" {
+                set_device_preferences(&during, "phone", preferences.clone()).unwrap().unwrap();
+            } else {
+                remove_device_subscriptions(&during, &MemoryCreds::default(), "leaving", None).unwrap();
+            }
+        })
+        .await;
+        Browser::subscribe(&db, &creds, "phone", &format!("{base}/phone"));
+        Browser::subscribe(&db, &creds, "leaving", &format!("{base}/leaving"));
+
+        let results = deliver_web_push_to_all(&db, &creds, &notification(NotifyEventType::Failure)).await;
+        assert_eq!(sent_ids(&results), 2, "{results:?}");
+        let metas = list_subscription_metas(&db).unwrap();
+        assert_eq!(metas.len(), 1, "the removed subscription stays removed");
+        assert_eq!(metas[0].preferences, chosen);
+        assert_eq!(metas[0].last_status.as_deref(), Some("ok"));
+
+        let results = deliver_web_push_to_all(&db, &creds, &notification(NotifyEventType::Failure)).await;
+        assert!(results.is_empty(), "the new preference applies: {results:?}");
+    }
+
+    #[tokio::test]
+    async fn a_revoked_device_is_not_pushed_to() {
+        let creds = MemoryCreds::default();
+        let db = push_db(&creds);
+        for id in ["kept", "revoked"] {
+            device(&db, id);
+        }
+        let (base, received) = push_service(|_| ()).await;
+        Browser::subscribe(&db, &creds, "kept", &format!("{base}/kept"));
+        Browser::subscribe(&db, &creds, "revoked", &format!("{base}/revoked"));
+        // Only the device record says so, as if removing the subscription had failed.
+        crate::mobile_remote::storage::revoke_device(&db, "revoked", 2).unwrap();
+
+        let results = deliver_web_push_to_all(&db, &creds, &notification(NotifyEventType::Approval)).await;
+        assert_eq!(sent_ids(&results), 1, "{results:?}");
+        assert!(!received.lock().unwrap().contains_key("/revoked"));
+        let metas = list_subscription_metas(&db).unwrap();
+        assert_eq!(metas.iter().map(|m| m.device_id.as_str()).collect::<Vec<_>>(), ["kept"]);
+        let secrets = creds.0.lock().unwrap();
+        assert_eq!(secrets.keys().filter(|key| key.starts_with("remote-ctrl-webpush-")).count(), 1);
+    }
+}

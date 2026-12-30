@@ -339,6 +339,25 @@ export type WebPushStatusPayload = {
   relay_push_available: boolean;
 };
 
+/**
+ * Mirrors `mobile_protocol::WebPushPreferences`: what the desktop pushes to this device in the background. It applies
+ * to the device's subscriptions, so the desktop refuses it before `web_push_subscribe`, keeps it when the endpoint
+ * changes and forgets it with `web_push_unsubscribe`: send it again after subscribing.
+ */
+export type WebPushPreferences = {
+  /** Includes approvals that can only be given on the desktop. */
+  approval: boolean;
+  answer: boolean;
+  completed: boolean;
+  failure: boolean;
+  show_session_name: boolean;
+  /**
+   * `native_id ?? id` of the sessions that push no completion or failure; approvals and questions still come. The
+   * desktop keeps the last 200.
+   */
+  muted_sessions: string[];
+};
+
 /** Mirrors `mobile-app/src-tauri/src/storage.rs::DeviceIdentitySummary`. */
 export type DeviceIdentitySummary = {
   deviceId: string;
@@ -566,9 +585,12 @@ export type OfflineOverviewCache = {
 export type HostFeature = 'reply_marker' | 'attachment_upload' | 'push_preferences';
 
 /**
- * Mirrors `mobile_protocol::AcpReplyMarker`: what the agent last produced, compared for equality only. Sending a
- * message, renaming and archiving leave it unchanged. `outcome` is empty while no turn has ended since the desktop
- * opened or restored the conversation.
+ * Mirrors `mobile_protocol::AcpReplyMarker`: what the agent last produced. Sending a message, renaming and archiving
+ * leave it unchanged. `outcome` is empty while no turn has ended since the desktop opened or restored the conversation,
+ * and `cancelled` for a turn the user stopped, whatever the agent reported.
+ *
+ * A different marker does not by itself mean a new reply: after a restore `outcome` can be empty, and `turn_id` or
+ * `message_id` can differ for the same content. Do not decide by equality alone.
  */
 export type AcpReplyMarker = {
   message_id?: string | null;
@@ -962,6 +984,7 @@ export type RpcRequest =
       params: { endpoint: string; p256dh: string; auth: string; label?: string | null };
     }
   | { method: 'web_push_unsubscribe'; params: { endpoint?: string | null } }
+  | { method: 'web_push_set_preferences'; params: { preferences: WebPushPreferences } }
   // R14 Permission Profile
   | {
       method: 'acp_set_permission_profile';
@@ -1032,6 +1055,7 @@ export type RpcResponse =
   | { kind: 'acp_history_list'; payload: { page: AcpHistoryListPage } }
   // R9 Web Push (VAPID)
   | { kind: 'web_push_status'; payload: WebPushStatusPayload }
+  | { kind: 'web_push_preferences'; payload: WebPushPreferences }
   // R14 Permission Profile
   | {
       kind: 'acp_permission_profile';

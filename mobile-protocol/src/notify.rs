@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::rpc::SessionKind;
+
 /// Supported external offline notification channel types (R8).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -174,6 +176,16 @@ pub struct DesensitizedNotification {
     /// NEVER carries pairing tickets (`#pair=`), credentials, or secret values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub click_url: Option<String>,
+    /// Whether `session_id` is a conversation or a terminal, so a tap opens the right screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_kind: Option<SessionKind>,
+    /// The session's own name, sanitized. Unlike `session_title` it never falls back to the
+    /// project. Only a Web Push subscription that asked for it receives it.
+    #[serde(skip)]
+    pub session_name: Option<String>,
+    /// The agent's own session id, matched against muted sessions. Never leaves the host.
+    #[serde(skip)]
+    pub native_session_id: Option<String>,
 }
 
 /// Formatted payload for `ntfy` HTTP POST / JSON publish.
@@ -215,6 +227,10 @@ pub struct WebPushPayload {
     pub host_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// `acp` or `pty`. Absent without a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_kind: Option<SessionKind>,
+    /// The sanitized session name, only for a subscription that asked for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_title: Option<String>,
     pub title: String,
@@ -327,14 +343,40 @@ impl DesensitizedNotification {
             timestamp,
             summary,
             click_url: None,
+            session_kind: None,
+            session_name: None,
+            native_session_id: None,
         }
     }
 
-    /// Attach a strictly desensitized companion deep-link (`?hostId=...&sessionId=...`) when
-    /// a valid companion entry URL is configured (R9).
+    /// Say what `session_id` refers to. Call before `with_companion_entry_url`, whose link opens a
+    /// terminal only when it is known to be one.
+    pub fn with_session_kind(mut self, kind: SessionKind) -> Self {
+        self.session_kind = (self.session_id.is_some() && kind != SessionKind::SecretPrompt)
+            .then_some(kind);
+        self
+    }
+
+    /// Attach what a Web Push subscription's preferences need: the session's own name and the
+    /// agent's session id.
+    pub fn with_session_identity(mut self, name: Option<&str>, native_id: Option<String>) -> Self {
+        self.session_name = name
+            .map(|text| sanitize_notification_text(text, MAX_SHORT_FIELD_CHARS))
+            .filter(|text| !text.is_empty());
+        self.native_session_id = native_id;
+        self
+    }
+
+    /// Attach a strictly desensitized companion deep-link (`?hostId=...&sessionId=...`, plus
+    /// `&sessionKind=pty` for a terminal) when a valid companion entry URL is configured (R9).
     pub fn with_companion_entry_url(mut self, entry_url: Option<&str>) -> Self {
         self.click_url = entry_url.and_then(|url| {
-            build_desensitized_deep_link(url, &self.host_id, self.session_id.as_deref())
+            let mut link =
+                build_desensitized_deep_link(url, &self.host_id, self.session_id.as_deref())?;
+            if self.session_kind == Some(SessionKind::Pty) {
+                link.push_str("&sessionKind=pty");
+            }
+            Some(link)
         });
         self
     }
@@ -356,6 +398,7 @@ impl DesensitizedNotification {
             Some(self.host_name.as_str()),
             self.session_id.as_deref(),
             self.session_title.as_deref(),
+            self.session_name.as_deref(),
             self.project_name.as_deref(),
             self.tool_id.as_deref(),
             Some(self.summary.as_str()),
@@ -446,7 +489,10 @@ impl DesensitizedNotification {
     }
 
     /// Build a strictly desensitized Web Push payload for RFC 8291 encryption (R7, R9).
-    pub fn to_web_push_payload(&self) -> WebPushPayload {
+    /// It carries the host, the kind of event and where a tap leads. The session name joins only
+    /// with `show_session_name`; the project and the summary never do.
+    pub fn to_web_push_payload(&self, show_session_name: bool) -> WebPushPayload {
+        let session_name = self.session_name.clone().filter(|_| show_session_name);
         WebPushPayload {
             schema: "cliora-webpush-v2".to_owned(),
             event_type: self.event_type,
@@ -454,9 +500,12 @@ impl DesensitizedNotification {
             host_id: self.host_id.clone(),
             host_name: self.host_name.clone(),
             session_id: self.session_id.clone(),
-            session_title: self.session_title.clone(),
+            session_kind: self.session_kind,
             title: self.formatted_title(),
-            body: self.formatted_body(),
+            body: session_name
+                .clone()
+                .unwrap_or_else(|| "Attention required in Cliora".to_owned()),
+            session_title: session_name,
             click_url: self.click_url.clone(),
             timestamp: self.timestamp,
         }

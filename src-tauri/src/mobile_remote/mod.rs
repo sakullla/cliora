@@ -78,7 +78,8 @@ use crate::mobile_remote::tunnel::{
 };
 use crate::mobile_remote::web_assets::has_embedded_web_bundle;
 use crate::mobile_remote::webpush::{
-    clear_all_subscriptions, desktop_web_push_summary, DesktopWebPushSummary,
+    clear_all_subscriptions, desktop_web_push_summary, remove_device_subscriptions,
+    DesktopWebPushSummary,
 };
 use crate::secrets::approval::{self, ReadonlyObservation};
 
@@ -496,6 +497,7 @@ pub(crate) fn plan_offline_notifications(
                 now,
                 &item.summary,
             )
+            .with_session_kind(item.session_kind)
             .with_companion_entry_url(entry_url),
         );
     }
@@ -515,6 +517,7 @@ pub(crate) fn plan_offline_notifications(
                     now,
                     "Turn completed",
                 )
+                .with_session_kind(mobile_protocol::SessionKind::Acp)
                 .with_companion_entry_url(entry_url),
             );
         }
@@ -546,6 +549,25 @@ pub(crate) fn plan_offline_notifications(
     }
 
     out
+}
+
+/// Add what each Web Push subscription decides by: the session's own name and the agent's id for
+/// it. The name is what the user or the agent gave the session, never the project or the CLI.
+fn with_push_identity(
+    notification: DesensitizedNotification,
+    sessions: &[crate::acp::AcpAttentionSummary],
+    metas: &std::collections::BTreeMap<String, storage::RemoteSessionMeta>,
+) -> DesensitizedNotification {
+    let Some(id) = notification.session_id.clone() else {
+        return notification;
+    };
+    let session = sessions.iter().find(|session| session.id == id);
+    let name = metas
+        .get(&id)
+        .and_then(|meta| meta.custom_title.as_deref())
+        .filter(|title| !title.trim().is_empty())
+        .or_else(|| session.map(|session| session.title.as_str()));
+    notification.with_session_identity(name, session.and_then(|session| session.native_id.clone()))
 }
 
 fn handle_internal_signal(
@@ -602,7 +624,10 @@ fn handle_internal_signal(
     }
 
     let creds: Arc<dyn CredentialStore + Send + Sync> = Arc::new(AppCredentialStore);
+    let sessions = crate::acp::list_attention_summaries();
+    let metas = storage::load_all_session_meta(&db);
     for notification in notifications {
+        let notification = with_push_identity(notification, &sessions, &metas);
         dispatch_offline_nonblocking(
             Arc::clone(&db),
             Arc::clone(&creds),
@@ -1472,6 +1497,8 @@ pub fn update_device_permission(
 pub fn revoke_paired_device(db: &Database, device_id: &str) -> Result<PairedDeviceRecord, String> {
     let now = unix_now_secs();
     let revoked = revoke_device(db, device_id, now)?;
+    // If this fails, delivery still refuses the device and drops the subscription then.
+    let _ = remove_device_subscriptions(db, &AppCredentialStore, device_id, None);
     let _ = record_audit(
         db,
         AuditEventKind::Revoked,
@@ -2036,5 +2063,91 @@ mod tests {
             true,
             Some("error"),
         ));
+    }
+
+    #[test]
+    fn planned_pushes_know_the_session_kind_and_its_own_name() {
+        use mobile_protocol::{NotifyEventType, SessionKind};
+        let mut cfg = super::MobileRemoteConfig {
+            enabled: true,
+            companion_entry_url: "https://mac.tailnet.ts.net".to_owned(),
+            ..Default::default()
+        };
+        cfg.host_id = "host-1".to_owned();
+        let item = |id: &str, kind| mobile_protocol::AttentionItem {
+            item_id: id.to_owned(),
+            kind: mobile_protocol::AttentionKind::Failure,
+            session_id: Some(id.to_owned()),
+            session_kind: kind,
+            host_label: "local".to_owned(),
+            target_id: None,
+            title: "project-folder".to_owned(),
+            project_name: Some("project-folder".to_owned()),
+            tool_id: None,
+            summary: "failed".to_owned(),
+            pending_count: 1,
+            expires_at: None,
+            updated_at: 1,
+            secret_aliases: Vec::new(),
+        };
+        let planned = super::plan_offline_notifications(
+            &cfg,
+            0,
+            &mut super::AttentionTracker::default(),
+            &super::attention::BackendAttentionSnapshot {
+                items: vec![item("term-1", SessionKind::Pty), item("acp-1", SessionKind::Acp)],
+                ..Default::default()
+            },
+            &super::InternalSignal::AcpTurnCompleted { session_id: "acp-2".to_owned() },
+            None,
+            1,
+        );
+        let session = |id: &str, title: &str| crate::acp::AcpAttentionSummary {
+            id: id.to_owned(),
+            native_id: Some(format!("native-{id}")),
+            tool_id: "claude".to_owned(),
+            directory: "/work/project-folder".to_owned(),
+            title: title.to_owned(),
+            state: "ready",
+            last_turn_reason: "",
+            end_reason: "",
+            auth_error: None,
+            target_id: None,
+            host_label: "local".to_owned(),
+            pending_approvals: 0,
+            pending_answers: 0,
+            seq: 1,
+        };
+        let metas = [(
+            "acp-2".to_owned(),
+            super::storage::RemoteSessionMeta {
+                custom_title: Some("改过的名字".to_owned()),
+                archived: false,
+                updated_at: 1,
+            },
+        )]
+        .into();
+        let sessions = [session("acp-1", ""), session("acp-2", "原名")];
+        let seen: Vec<_> = planned
+            .into_iter()
+            .map(|notification| super::with_push_identity(notification, &sessions, &metas))
+            .map(|n| (n.event_type, n.session_kind, n.session_name, n.native_session_id, n.click_url.unwrap()))
+            .collect();
+        let link = |rest: &str| format!("https://mac.tailnet.ts.net/?hostId=host-1&sessionId={rest}");
+        assert_eq!(
+            seen,
+            [
+                // Without a name of its own, nothing stands in for it.
+                (NotifyEventType::Failure, Some(SessionKind::Pty), None, None, link("term-1&sessionKind=pty")),
+                (NotifyEventType::Failure, Some(SessionKind::Acp), None, Some("native-acp-1".to_owned()), link("acp-1")),
+                (
+                    NotifyEventType::Completed,
+                    Some(SessionKind::Acp),
+                    Some("改过的名字".to_owned()),
+                    Some("native-acp-2".to_owned()),
+                    link("acp-2"),
+                ),
+            ]
+        );
     }
 }

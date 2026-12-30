@@ -13,7 +13,7 @@ use mobile_protocol::{
     RemoteNotifyChannelStatus, RemotePermissionProfile, RemotePromptDocument, RemotePromptSummary,
     RewindTarget, RpcErrorPayload, RpcRequest, RpcResponse, RpcResult, SubscribeResult,
     TransportKind, WorkbenchSnapshotPayload, WorkbenchSummaryPayload, FEATURE_ATTACHMENT_UPLOAD,
-    FEATURE_REPLY_MARKER, MAX_MESSAGE_ATTACHMENTS, PROTOCOL_NAME,
+    FEATURE_PUSH_PREFERENCES, FEATURE_REPLY_MARKER, MAX_MESSAGE_ATTACHMENTS, PROTOCOL_NAME,
 };
 use serde_json::{json, Value};
 use tauri::AppHandle;
@@ -1005,6 +1005,24 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
                     .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
             Ok(RpcResponse::WebPushStatus(payload))
         }
+        RpcRequest::WebPushSetPreferences { preferences } => {
+            let effective =
+                webpush::set_device_preferences(&ctx.db, &ctx.device_id, preferences)
+                    .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?
+                    .ok_or_else(|| {
+                        RpcErrorPayload::new(
+                            ErrorCode::InvalidRequest,
+                            "此设备尚未开启后台推送，无法保存推送偏好",
+                        )
+                    })?;
+            audit_allowed(
+                ctx,
+                AuditEventKind::ApprovalSubmitted,
+                "web_push_set_preferences",
+                None,
+            );
+            Ok(RpcResponse::WebPushPreferences(effective))
+        }
 
         // --- R14 Tiered ACP Permission Profile ---
         RpcRequest::AcpSetPermissionProfile {
@@ -1039,7 +1057,10 @@ fn handle_host_status(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayload> 
 /// What this desktop offers beyond the base protocol. The phone hides a function whose name is
 /// missing instead of guessing from an error.
 fn host_features() -> Vec<String> {
-    let mut features = vec![FEATURE_REPLY_MARKER.to_owned()];
+    let mut features = vec![
+        FEATURE_REPLY_MARKER.to_owned(),
+        FEATURE_PUSH_PREFERENCES.to_owned(),
+    ];
     if attachments::available() {
         features.push(FEATURE_ATTACHMENT_UPLOAD.to_owned());
     }
@@ -3870,7 +3891,23 @@ mod tests {
             panic!("expected a host status");
         };
         assert_eq!(status.protocol, "cliora-remote-v2");
-        assert_eq!(status.features, ["reply_marker", "attachment_upload"]);
+        assert_eq!(status.features, ["reply_marker", "push_preferences", "attachment_upload"]);
+    }
+
+    #[tokio::test]
+    async fn push_preferences_need_control_and_a_subscription() {
+        let db = setup_db_with_devices();
+        let request = RpcRequest::WebPushSetPreferences { preferences: Default::default() };
+        let bytes =
+            serde_json::to_vec(&WireMessage::Request { id: 6, request: request.clone() }).unwrap();
+        let rejection = parse_and_authorize(&db, "dev-ro", TransportKind::Lan, &bytes)
+            .err()
+            .expect("a read-only device is refused");
+        assert_eq!(rejection.error.code, ErrorCode::ForbiddenReadOnly);
+        let RpcResult::Err { error } = dispatch_rpc(make_ctx(db), request).await else {
+            panic!("there is no subscription to keep the preferences with");
+        };
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
     }
 
     #[tokio::test]

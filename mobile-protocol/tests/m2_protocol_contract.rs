@@ -7,7 +7,8 @@ use mobile_protocol::{
     decode_host_announcement, encode_default_announcement, encode_ptr_query,
     is_cliora_service_query, AuthzPolicy, AuthzTier, DesensitizedNotification, DevicePermission,
     ErrorCode, MdnsHostRecord, NotifyEventType, RemoteEvent, RemoteGitMergeMode,
-    RemotePermissionProfile, RpcRequest, RpcResponse, RpcResult, WebPushStatusPayload,
+    RemotePermissionProfile, RpcRequest, RpcResponse, RpcResult, SessionKind,
+    WebPushPreferences, WebPushStatusPayload,
     WireMessage,
 };
 use serde_json::json;
@@ -174,6 +175,17 @@ fn m2_rpcs_roundtrip_and_method_names() {
                 endpoint: Some("https://push.example.com/sub/123".into()),
             },
             "web_push_unsubscribe",
+            AuthzTier::Control,
+        ),
+        (
+            RpcRequest::WebPushSetPreferences {
+                preferences: WebPushPreferences {
+                    completed: false,
+                    muted_sessions: vec!["native-1".into()],
+                    ..Default::default()
+                },
+            },
+            "web_push_set_preferences",
             AuthzTier::Control,
         ),
         (
@@ -362,6 +374,10 @@ fn m2_responses_and_events_roundtrip() {
             companion_entry_url: Some("https://desktop.tailnet.ts.net".into()),
             relay_push_available: false,
         }),
+        RpcResponse::WebPushPreferences(WebPushPreferences {
+            show_session_name: true,
+            ..Default::default()
+        }),
         RpcResponse::AcpPermissionProfile {
             session_id: "s1".into(),
             profile: RemotePermissionProfile::WorkspaceSafe,
@@ -450,7 +466,7 @@ fn desensitized_deep_links_and_web_push_payload_never_leak_secrets_or_pair_fragm
         notif.click_url.as_deref()
     );
 
-    let wp = notif.to_web_push_payload();
+    let wp = notif.to_web_push_payload(false);
     assert_eq!(wp.schema, "cliora-webpush-v2");
     assert_eq!(wp.event_kind, mobile_protocol::PushEventKind::Approval);
     assert_eq!(wp.host_id, "host-abc123");
@@ -458,6 +474,70 @@ fn desensitized_deep_links_and_web_push_payload_never_leak_secrets_or_pair_fragm
     assert_eq!(wp.session_id.as_deref(), Some("acp-session-9"));
     assert!(!wp.body.contains("deadbeef"));
     assert!(!wp.body.contains("cliora-secret"));
+}
+
+#[test]
+fn web_push_payload_names_the_session_only_when_asked() {
+    let notif = DesensitizedNotification::new_sanitized(
+        NotifyEventType::Failure,
+        "host-1",
+        "Work Mac",
+        Some("term-1".into()),
+        Some("secret-project"),
+        Some("secret-project"),
+        Some("claude"),
+        1_700_000_000,
+        "cargo run /Users/me/secret-project",
+    )
+    .with_session_kind(SessionKind::Pty)
+    .with_session_identity(
+        Some("登录\n{{cliora-secret:abc}}改造"),
+        Some("native-1".into()),
+    )
+    .with_companion_entry_url(Some("https://mac.tailnet.ts.net/"));
+
+    let plain = serde_json::to_value(notif.to_web_push_payload(false)).unwrap();
+    assert_eq!(plain["session_kind"], "pty");
+    assert_eq!(
+        plain["click_url"],
+        "https://mac.tailnet.ts.net/?hostId=host-1&sessionId=term-1&sessionKind=pty"
+    );
+    assert!(plain.get("session_title").is_none());
+    let mut named = serde_json::to_value(notif.to_web_push_payload(true)).unwrap();
+    assert_eq!(named["session_title"], "登录 [redacted]改造");
+    assert_eq!(named["body"], "登录 [redacted]改造");
+    for payload in [&plain, &named] {
+        let text = payload.to_string();
+        for hidden in ["secret-project", "cargo", "claude", "native-1", "cliora-secret"] {
+            assert!(!text.contains(hidden), "{hidden} leaked into {text}");
+        }
+    }
+    // The name is all the switch adds.
+    named["body"] = plain["body"].clone();
+    named.as_object_mut().unwrap().remove("session_title");
+    assert_eq!(named, plain);
+    // Channels configured on the desktop keep what they had; the push-only fields stay inside.
+    let webhook = notif.to_webhook_json().to_string();
+    assert!(!webhook.contains("native-1") && !webhook.contains("登录"));
+    assert!(!serde_json::to_string(&notif).unwrap().contains("native-1"));
+}
+
+#[test]
+fn web_push_preferences_default_to_everything_without_names() {
+    let absent: WebPushPreferences = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(absent, WebPushPreferences::default());
+    assert!(absent.approval && absent.answer && absent.completed && absent.failure);
+    assert!(!absent.show_session_name && absent.muted_sessions.is_empty());
+    let newer: WebPushPreferences =
+        serde_json::from_value(json!({ "completed": false, "later": 1 })).unwrap();
+    assert!(!newer.completed && newer.failure);
+
+    let mut muted: Vec<String> = (0..250).map(|n| format!("s{n}")).collect();
+    muted.extend([" s249 ".into(), String::new(), "x".repeat(300)]);
+    let kept = WebPushPreferences { muted_sessions: muted, ..Default::default() }.normalized();
+    assert_eq!(kept.muted_sessions.len(), mobile_protocol::MAX_MUTED_SESSIONS);
+    assert_eq!(kept.muted_sessions.first().unwrap(), "s50");
+    assert_eq!(kept.muted_sessions.last().unwrap(), "s249");
 }
 
 #[test]

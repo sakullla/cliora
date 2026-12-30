@@ -432,7 +432,7 @@ fn v2_rpcs_events_authz_and_desensitized_push_fields_roundtrip() {
             1_765_000_000,
             "Waiting",
         );
-        let wp = notif.to_web_push_payload();
+        let wp = notif.to_web_push_payload(true);
         assert_eq!(wp.event_kind, expected_kind);
         assert_eq!(wp.host_name, "MacBook [redacted]");
         assert!(!wp.host_name.contains('\n'));

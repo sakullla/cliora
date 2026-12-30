@@ -348,6 +348,16 @@ export type MdnsStatus = {
   port?: number | null;
 };
 
+/** Mirrors `mobile_protocol::WebPushPreferences`, in snake_case as on the wire. */
+export type WebPushPreferences = {
+  approval: boolean;
+  answer: boolean;
+  completed: boolean;
+  failure: boolean;
+  show_session_name: boolean;
+  muted_sessions: string[];
+};
+
 export type WebPushSubscriptionMeta = {
   id: string;
   deviceId: string;
@@ -358,6 +368,7 @@ export type WebPushSubscriptionMeta = {
   lastSentAt?: number | null;
   lastStatus?: string | null;
   lastError?: string | null;
+  preferences: WebPushPreferences;
 };
 
 export type DesktopWebPushSummary = {

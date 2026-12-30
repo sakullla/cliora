@@ -75,6 +75,7 @@ import type {
   RpcResponse,
   SecretApprovalReadonlyNotice,
   UsageReport,
+  WebPushPreferences,
   WebPushStatusPayload,
   WorkbenchSnapshotPayload,
   WorkbenchSummaryPayload,
@@ -1946,6 +1947,19 @@ export const remoteRpc = {
         hostId,
       ),
       'web_push_status',
+    ),
+
+  /** Needs the `push_preferences` host feature and a subscription. What comes back is what applies. */
+  webPushSetPreferences: async (
+    preferences: WebPushPreferences,
+    hostId?: string | null,
+  ): Promise<WebPushPreferences> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        { method: 'web_push_set_preferences', params: { preferences } },
+        hostId,
+      ),
+      'web_push_preferences',
     ),
 
   // --- R14 Shared-Service Permission Profile ---

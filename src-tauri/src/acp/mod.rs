@@ -602,6 +602,10 @@ pub struct AcpStatus {
     pub pending: Vec<String>,
     pub last_turn_reason: &'static str,
     pub end_reason: &'static str,
+    /// The last turn ended after a stop was requested, whatever reason the agent gave. Read only
+    /// by this host's notifications.
+    #[serde(skip)]
+    pub last_turn_stopped: bool,
     /// Unix timestamp in milliseconds when the session entered `stopping` (ADR-12).
     pub stopping_since: Option<u64>,
 }
@@ -1271,6 +1275,9 @@ pub(crate) struct Session {
     children: Mutex<HashMap<String, Option<String>>>,
     diagnostics: Mutex<Vec<String>>,
     last_turn_reason: Mutex<&'static str>,
+    /// Whether a stop was requested for the turn that ended last. Agents may still report
+    /// `end_turn` for it.
+    last_turn_stopped: AtomicBool,
     /// Why the conversation stopped being live (see the snapshot field). Written
     /// once, by the end that happened first: a deliberate close and a process
     /// that died at almost the same moment must not turn into each other.
@@ -1543,6 +1550,7 @@ impl Session {
             children: Mutex::new(HashMap::new()),
             diagnostics: Mutex::new(Vec::new()),
             last_turn_reason: Mutex::new(""),
+            last_turn_stopped: AtomicBool::new(false),
             end_reason: Mutex::new(""),
             seq: AtomicU64::new(0),
             silent: AtomicBool::new(spec.ssh_owner.is_some_and(|(_, attaching)| attaching)),
@@ -1650,6 +1658,7 @@ impl Session {
             pending: self.pending_ids(),
             last_turn_reason: *guard(&self.last_turn_reason),
             end_reason: *guard(&self.end_reason),
+            last_turn_stopped: self.last_turn_stopped.load(Ordering::SeqCst),
             stopping_since,
         };
         self.emit_update(AcpUpdate::Status { status });
@@ -6049,12 +6058,14 @@ impl Session {
     }
 
     fn finish_turn_inner(&self, turn_id: &str, reason: &'static str, forced: bool) {
+        let mut stopped = forced;
         {
             let mut turn = guard(&self.turn);
             if let Some(active) = turn.as_ref().filter(|active| active.id == turn_id) {
                 if !forced && active.force_stopping {
                     return;
                 }
+                stopped |= active.cancel_requested;
                 *turn = None;
             }
             let mut settled = guard(&self.settled_turns);
@@ -6072,6 +6083,7 @@ impl Session {
                 foreground.action_turn_id = None;
             }
         }
+        self.last_turn_stopped.store(stopped, Ordering::SeqCst);
         *guard(&self.last_turn_reason) = reason;
         *guard(&self.stopping_since) = None;
         if self.version() == WireVersion::V1 {
@@ -6569,7 +6581,9 @@ impl Session {
         if withdrew {
             self.emit_pending();
         }
-        if guard(&self.turn).is_some() {
+        // Closing stops the turn as well, so its end is not a completion.
+        let open_turn = guard(&self.turn).as_mut().map(|turn| turn.cancel_requested = true).is_some();
+        if open_turn {
             let params = match version {
                 WireVersion::V1 => protocol::v1::cancel(&native),
                 WireVersion::V2 => protocol::v2::cancel(&native),
@@ -7361,6 +7375,8 @@ pub(crate) fn emit_worktree_changed(session_id: &str, reason: &str) {
 #[derive(Clone, Debug)]
 pub(crate) struct AcpAttentionSummary {
     pub id: String,
+    /// The agent's own session id, which survives a restore.
+    pub native_id: Option<String>,
     pub tool_id: String,
     pub directory: String,
     pub title: String,
@@ -7414,6 +7430,7 @@ pub(crate) fn list_attention_summaries() -> Vec<AcpAttentionSummary> {
         };
         out.push(AcpAttentionSummary {
             id: session.id.clone(),
+            native_id: guard(&session.native_session_id).clone(),
             tool_id: session.tool_id.clone(),
             directory: session.directory.display().to_string(),
             title,
@@ -7579,7 +7596,11 @@ impl Session {
         let _order = self.order();
         let state = *guard(&self.state);
         let pending_count = self.pending_ids().len();
-        let last_turn_reason = *guard(&self.last_turn_reason);
+        let last_turn_reason = match *guard(&self.last_turn_reason) {
+            // The user ended it, even if the agent calls it a normal end.
+            "end_turn" if self.last_turn_stopped.load(Ordering::SeqCst) => "cancelled",
+            reason => reason,
+        };
         let end_reason = *guard(&self.end_reason);
         let (title, updated_at) = {
             let info = guard(&self.info);
